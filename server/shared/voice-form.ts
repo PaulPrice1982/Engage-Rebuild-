@@ -1,3 +1,4 @@
+import {pauseRemainder,resolveSelfRepair,joinSpelledLetters,isNonCommittal} from './turn-taking.ts';
 import {scopedHandoverFields} from './team-handover.ts';
 import {slotLabel} from './calendar.ts';
 import {createHash,randomUUID} from 'node:crypto';
@@ -19,7 +20,8 @@ const reviewAgrees=(text:string)=>agrees(text)||/^(?:no )?(?:(?:theyre|they are|
 export function holdsRequest(text:string){
  const latest=latestUtterance(text),value=command(latest).replace(/\./g,' ').replace(/\s+/g,' ');
  if(labelledContacts(latest).length||/\b(?:change|correct|replace|update) (?:the|my|our|that|this|it)\b/.test(value))return false;
- const afterPause=value.replace(/^(?:please )?(?:hold on|hang on|wait(?: a (?:moment|second|minute))?|give me a (?:moment|second|minute))(?: please)?(?: |$)/,'');
+ // P2-03: the shared pause rule covers "one sec", "hold on a second", "let me think" and "bear with me" too.
+ const remainder=pauseRemainder(latest),afterPause=remainder===null?value:remainder;
  return !afterPause||/^(?:please )?(?:dont|do not) (?:book|confirm|send|submit|schedule)\b/.test(afterPause)||
   /^(?:not yet|i (?:just )?need (?:a moment|to (?:think|check|decide)))\b/.test(afterPause);
 }
@@ -41,8 +43,8 @@ function correctionTarget(form:any,text:string){
 function correctionQuestion(form:any){const field=formFields(form).find(f=>f.key===form.correctionKey);return field?.key==='name'?'What is the correct full name? You can spell it if needed.':field?.key==='email'?'What is the correct email address? You can say at and dot.':field?.key==='phone'?'What is the correct phone number?':'What is the correct '+(field?.label||'detail')+'?';}
 export const refuses=(text:string)=>/^(no( thanks| thank you)?( not now)?|i do not agree|i dont agree|i do not consent|i dont consent)$/.test(command(text));
 export const cancels=(text:string)=>/^(cancel|stop|never mind|nevermind)( (this|the|my))?( (request|form|callback|appointment))?( please)?$/.test(normal(text));
-export function spokenEmail(text:string){text=String(text||'').replace(/\bdouble\s+([a-z])\b/gi,'$1$1').replace(/\btriple\s+([a-z])\b/gi,'$1$1$1');const digits:any={zero:'0',one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9'};text=String(text||'').replace(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine)(?:\s+(?:zero|one|two|three|four|five|six|seven|eight|nine))+\b/gi,run=>run.toLowerCase().split(/\s+/).map(word=>digits[word]).join(''));return String(text||'').toLowerCase().replace(/^(?:my )?e ?mail(?: address)? (?:is )?|^(?:it is|its) /g,'').replace(/\bat\b/g,'@').replace(/\bdot\b/g,'.').replace(/\b(underscore)\b/g,'_').replace(/\b(dash|hyphen)\b/g,'-').replace(/\bplus\b/g,'+').replace(/[\s,]/g,'').replace(/[.;]+$/,'');}
-export function spokenPhone(text:string){const numbers:any={zero:'0',oh:'0',o:'0',nought:'0',one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9'};let value=String(text||'').toLowerCase().replace(/^(?:my )?(?:phone|telephone|mobile)(?: number)? (?:is )?|^(?:it is|its) /g,'');for(const [word,digit]of Object.entries(numbers))value=value.replace(new RegExp('\\b'+word+'\\b','g'),String(digit));return value.replace(/\bplus\b/g,'+').replace(/\bdouble\s*(\d)/g,'$1$1').replace(/\btriple\s*(\d)/g,'$1$1$1').replace(/[\s().,-]/g,'');}
+export function spokenEmail(text:string){text=joinSpelledLetters(resolveSelfRepair(String(text||''))).replace(/\bdouble\s+([a-z])\b/gi,'$1$1').replace(/\btriple\s+([a-z])\b/gi,'$1$1$1');const digits:any={zero:'0',one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9'};text=String(text||'').replace(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine)(?:\s+(?:zero|one|two|three|four|five|six|seven|eight|nine))+\b/gi,run=>run.toLowerCase().split(/\s+/).map(word=>digits[word]).join(''));return String(text||'').toLowerCase().replace(/^(?:my )?e ?mail(?: address)? (?:is )?|^(?:it is|its) /g,'').replace(/\bat\b/g,'@').replace(/\bdot\b/g,'.').replace(/\b(underscore)\b/g,'_').replace(/\b(dash|hyphen)\b/g,'-').replace(/\bplus\b/g,'+').replace(/[\s,]/g,'').replace(/[.;]+$/,'');}
+export function spokenPhone(text:string){text=resolveSelfRepair(String(text||''));const numbers:any={zero:'0',oh:'0',o:'0',nought:'0',one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9'};let value=String(text||'').toLowerCase().replace(/^(?:my )?(?:phone|telephone|mobile)(?: number)? (?:is )?|^(?:it is|its) /g,'');for(const [word,digit]of Object.entries(numbers))value=value.replace(new RegExp('\\b'+word+'\\b','g'),String(digit));return value.replace(/\bplus\b/g,'+').replace(/\bdouble\s*(\d)/g,'$1$1').replace(/\btriple\s*(\d)/g,'$1$1$1').replace(/[\s().,-]/g,'');}
 function parts(text:string,bytes=210){const result:string[]=[];let part='';for(const character of String(text)){if(Buffer.byteLength(part+character)>bytes){result.push(part);part='';}part+=character;}if(part)result.push(part);return result;}
 const spokenLabel=(label:string)=>parts(label,70)[0]||'answer';
 export const calendarForm=(form:any)=>form.kind==='callback'||(form.kind==='appointment'&&form.bookInCalendar===true&&form.config.provider==='internal');
@@ -107,7 +109,7 @@ export function formQuestion(form:any){
  if(form.phase==='complete')return form.receipt?.message||'Your request has been saved.';
  return 'I have cancelled this draft request. Nothing new has been submitted.';
 }
-export function formPayload(form:any){return {active:!['complete','cancelled'].includes(form.phase),phase:form.phase,kind:form.kind,version:form.version,timeLabel:form.start?slotLabel(form.start,form.config.timezone,form.config.time_format):'',question:formQuestion(form),privacyText:form.requestedDetails?form.config.privacy_text:'',fields:formFields(form).map(f=>({key:f.key,label:f.label,value:form.values[f.key]??'',type:f.type,required:f.required,options:f.options||[],maxLength:f.max_length})),choices:form.phase==='time'&&form.preferenceFirst?[{label:'Yes',value:'Yes'},{label:'Choose another time',value:'Another time'}]:form.phase==='time'?[...form.slots.slice(form.page||0,(form.page||0)+3).map((s,i)=>({label:slotLabel(s.start,form.config.timezone,form.config.time_format),value:'Option '+(i+1)})),{label:'None of these suit me',value:'Arrange a time'},{label:'More times',value:'More times'}]:['consent','review','confirm'].includes(form.phase)?[{label:'Yes',value:'Yes'},{label:'No',value:'No'}]:[],receipt:form.receipt||null};}
+export function formPayload(form:any){const collecting=form.phase==='correction'?formFields(form).find((f:any)=>f.key===form.correctionKey):form.phase==='field'?currentField(form):null;return {active:!['complete','cancelled'].includes(form.phase),phase:form.phase,currentField:collecting?.type||'',kind:form.kind,version:form.version,timeLabel:form.start?slotLabel(form.start,form.config.timezone,form.config.time_format):'',question:formQuestion(form),privacyText:form.requestedDetails?form.config.privacy_text:'',fields:formFields(form).map(f=>({key:f.key,label:f.label,value:form.values[f.key]??'',type:f.type,required:f.required,options:f.options||[],maxLength:f.max_length})),choices:form.phase==='time'&&form.preferenceFirst?[{label:'Yes',value:'Yes'},{label:'Choose another time',value:'Another time'}]:form.phase==='time'?[...form.slots.slice(form.page||0,(form.page||0)+3).map((s,i)=>({label:slotLabel(s.start,form.config.timezone,form.config.time_format),value:'Option '+(i+1)})),{label:'None of these suit me',value:'Arrange a time'},{label:'More times',value:'More times'}]:['consent','review','confirm'].includes(form.phase)?[{label:'Yes',value:'Yes'},{label:'No',value:'No'}]:[],receipt:form.receipt||null};}
 function review(form:any){form.phase='review';form.reviewIndex=0;form.reviewHash=formDigest(form);}
 function advance(form:any){
  form.optionPage=0;
@@ -160,9 +162,11 @@ export async function advanceVoiceForm(original:any,text:string,parse:Function){
  if(form.phase==='availability')return {form,answer:formQuestion(form),effect:'availability'};
  if(form.phase==='preference'){
   const field={key:'preferred',label:'Preferred callback day and time',type:'short_text',required:true,max_length:150};
-  const proposal=await parse({form,text,field});if(proposal.intent==='business_question')return {form,answer:'',effect:'business'};
-  const raw=proposal.raw||text,value=normaliseField(field,proposal.value,raw);
-  if(value===undefined||!normal(text).includes(normal(raw))||proposal.intent==='skip')return {form,answer:'Please tell me a day and time that works for you. '+formQuestion(form),effect};
+  // P2-03: "Thursday... actually Friday" is captured as Friday; the replaced day is never sent to availability.
+  const said=resolveSelfRepair(text);
+  const proposal=await parse({form,text:said,field});if(proposal.intent==='business_question')return {form,answer:'',effect:'business'};
+  const raw=proposal.raw||said,value=normaliseField(field,proposal.value,raw);
+  if(value===undefined||!normal(said).includes(normal(raw))||proposal.intent==='skip')return {form,answer:'Please tell me a day and time that works for you. '+formQuestion(form),effect};
   form.preferenceHint=(form.preferenceHint&&form.preferenceMessage?form.preferenceHint+'; updated preference: '+value:value).slice(-300);form.values.preferred=form.preferenceHint;form.answered=[...new Set([...form.answered,'preferred'])];form.collectPreference=true;delete form.preferenceMessage;form.phase='availability';return {form,answer:formQuestion(form),effect:'availability'};
  }
  if(form.phase==='time'&&form.preferenceFirst){
@@ -177,6 +181,8 @@ export async function advanceVoiceForm(original:any,text:string,parse:Function){
  if(form.phase==='time'&&/^(more( times)?|next( options)?)$/i.test(text.trim())){form.page=(form.page||0)+3;if(form.page>=form.slots.length)form.page=0;return {form,answer:formQuestion(form),effect};}
  if(form.phase==='time'&&(/^(arrange( a time)?|manual( follow.?up)?|ask the team( to arrange a time)?)\.?$/i.test(text.trim())||refuses(text)||/\b(none|not suitable|dont suit|do not suit|doesnt suit|does not suit|dont work|do not work|different (day|time)|another (day|time))\b/i.test(normal(text)))){form.start='';form.collectPreference=true;form.answered=form.answered.filter(key=>key!=='preferred');form.phase='field';return {form,answer:formQuestion(form),effect};}
  if(form.phase==='correction'&&/^(?:can|could|do|does|what|which|how|hello)\b|\bi (?:need|want|am looking)\b/i.test(text)&&!labelledContacts(text).length)return {form,answer:'',effect:'business'};
+ // P2-03: "mm-hm" or "uh huh" never approves, consents or picks a time; ask for a clear answer instead.
+ if(isNonCommittal(text)&&['review','confirm','consent','time'].includes(form.phase))return {form,answer:'Just to be sure, please say yes or no. '+formQuestion(form),effect};
  const reviewing=['review','confirm','correction'].includes(form.phase);
  const field=reviewing?formFields(form).find(f=>f.key===correctionTarget(form,text)):currentField(form);
  if(reviewing&&correctionTarget(form,text)==='time'){form.start='';form.collectPreference=true;delete form.values.preferred;form.answered=form.answered.filter(key=>key!=='preferred');form.reviewHash='';if(form.preferenceFirst){form.collectPreference=false;form.preferenceHint='';form.phase='preference';}else form.phase='field';return {form,answer:formQuestion(form),effect};}
@@ -195,6 +201,8 @@ export async function advanceVoiceForm(original:any,text:string,parse:Function){
   }
  }
  if(form.phase==='field'&&field?.options?.length&&/^more( options| choices)?\.?$/i.test(text.trim())){form.optionPage=((form.optionPage||0)+2)%field.options.length;return {form,answer:formQuestion(form),effect};}
+ // P2-03: a value replaced inside one utterance keeps only the replacement for times, emails and phone numbers.
+ if(field&&(['email','phone'].includes(field.type)||field.key==='preferred'))text=resolveSelfRepair(text);
  const proposal=await parse({form,text,field});
  if(proposal.intent==='repeat')return {form,answer:formQuestion(form),effect};
  if(proposal.intent==='business_question')return {form,answer:'',effect:'business'};

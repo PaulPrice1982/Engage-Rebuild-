@@ -1,3 +1,4 @@
+import {waitRequest} from '../../shared/turn-taking.ts';
 import {bookingRedirect,declinesPhoneContact,handoffRequestType,handoffOffer,schedulingIntent} from '../../shared/request-type.mjs';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 // Voice/text evidence parity and readable approved HTML, revision 2026-10-22-passages-2.
@@ -141,16 +142,20 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   if(declinedOffer)smallTalk='Understood.';
   if(smallTalk&&/^(?:(?:okay|ok|right|so)[, ]+)?(?:anything else|what else)[?.! ]*$/i.test(message)&&history.some(turn=>turn.role==='agent'&&turn.grounded===true))smallTalk='';
   if(guided&&smallTalk.startsWith("You're welcome."))smallTalk="You're welcome.";
+  // P2-03: "give me a moment" pauses prompting. No lookup, no qualification and no next question; the outstanding
+  // question stays pending for when the visitor is ready.
+  const holdTurn=!humanRequest&&!suspicious&&waitRequest(message);
+  if(holdTurn)smallTalk='Of course, take your time. Just tell me when you’re ready.';
   // A request to repeat the question returns the stored, delivered wording of the outstanding question.
   const outstanding=!humanRequest&&!suspicious&&conversation.bd_pending_question&&REPEAT_QUESTION_REQUEST.test(message)?pendingQuestion(conversation,(await knownAnswers(service,workspace.id,conversation.id)).map):null;
   if(outstanding)smallTalk='';
   // "I don't know" or "I'd rather not say" in reply to the outstanding question settles it for now, so it is not asked again in a loop.
-  const unanswerable=!outstanding&&conversation.bd_pending_question?.key?nonAnswer(message):null;
+  const unanswerable=!outstanding&&!holdTurn&&conversation.bd_pending_question?.key?nonAnswer(message):null;
   const unansweredConcept=unanswerable?conceptFor(conversation.bd_pending_question):'';
   if(unanswerable)applyState(s=>setQuestionStatus(recordFacts(s,[{concept:unansweredConcept,status:unanswerable,inputSeq,reason:'visitor_'+unanswerable}],factOptions).state,unansweredConcept,unanswerable==='declined'?'declined':'deferred',{messageId:visitorMessage.id}));
-  const clarification=outstanding||humanRequest||suspicious||declinedOffer?'':requestClarification(message,history);let needsClarification=!!clarification;
+  const clarification=outstanding||humanRequest||suspicious||declinedOffer||holdTurn?'':requestClarification(message,history);let needsClarification=!!clarification;
   let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='';
-  let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':smallTalk?'conversation':'no_approved_knowledge';
+  let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':holdTurn?'hold':smallTalk?'conversation':'no_approved_knowledge';
   const inheritedScope=guided&&contactOnly&&!suspicious&&!declineHandoff&&
    await hasActiveHandoffScope(service,workspace,conversation).catch(()=>false);
   if(inheritedScope){

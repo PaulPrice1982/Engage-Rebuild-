@@ -20,6 +20,9 @@ export function createVoiceClipPlayer({onStart,onEnd,onError,onReceipt=(/** @typ
   enqueue(clip){if(closed||typeof clip.audio!=='string'||clip.audio.length>6000000||typeof clip.text!=='string')return;queue.push(clip);if(queue.length>CLIP_QUEUE_LIMIT){drop('unplayed');onError('Voice playback fell behind. Start voice again to continue.');return;}play();},
   // Stops audible output immediately. Returns true when something was playing or queued.
   interrupt(){const active=!!current||queue.length>0;generation++;if(current){receipt(current.clip,'interrupted',now()-current.started,current.started);}finish();drop('unplayed');return active;},
+  // P2-03: lower the current clip while the visitor may be interrupting; restore it if they were not.
+  duck(){if(current)current.audio.volume=0.25;return !!current;},
+  restore(){if(current)current.audio.volume=1;},
   get playing(){return !!current;},
   close(){closed=true;generation++;if(current)receipt(current.clip,'interrupted',now()-current.started);finish();drop('unplayed');},
  };

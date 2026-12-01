@@ -1,6 +1,7 @@
 // Media stays on WebRTC. Only the trusted Engage backend can supply business
 // results or configure the voice model; the browser can request session closure.
 import {createVoiceClipPlayer} from './voiceClipPlayer.js';
+import {createSemanticBargeIn,describeDevice} from './turnTaking.js';
 import {createVoiceCapture} from './voiceCapture.js';
 import {transcribeRecording} from './voiceUpload.js';
 import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
@@ -63,7 +64,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  }
  const realtime=voiceProvider==='openai-realtime';
  const voiceSession=()=>({...session(),...(realtime?{voiceProvider:'openai-realtime'}:{})});
- let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
+ let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
  // CH05: stop application speech locally the moment the visitor speaks; the server reconciles the turn.
  const stopForVisitor=()=>{if(clips?.interrupt()){playing=false;onset?.stop();onState('listening');}};
  const greet=async()=>{if(closed||!lease||!providerStarted||greetingRequested||channel?.readyState!=='open')return;greetingRequested=true;try{const {data}=await invoke('manageLiveVoice',{action:'ready',...voiceSession(),...lease});if(data.error)throw Error(data.error);}catch{greetingRequested=false;}};
@@ -107,13 +108,16 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed)return;
    if(realtime){
     if(event.type==='session.created'){providerStarted=true;onState('listening');void greet();}
-    if(event.type==='input_audio_buffer.speech_started'){stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
+    // P2-03: in a semantic session, speech start ducks the reply; only a confirmed interruption stops it.
+    if(event.type==='input_audio_buffer.speech_started'){if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
+    if(event.type==='input_audio_buffer.speech_stopped')bargeIn?.speechStopped();
     if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta){
      const line=(partialTranscripts.get(event.item_id)||'')+event.delta;
      partialTranscripts.set(event.item_id,line);
      onCaption('You',line,false,event.item_id);
     }
     if(event.type==='conversation.item.input_audio_transcription.completed'&&event.transcript?.trim()){
+     bargeIn?.transcript(event.transcript);
      partialTranscripts.delete(event.item_id);
      onCaption('You',event.transcript.trim(),false,event.item_id);
     }
@@ -136,7 +140,8 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    peer.addEventListener('icegatheringstatechange',ready);ready();
   });
   if(closed)return api;
-  const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp})).data;
+  const device=realtime?await (dependencies.describeDevice||describeDevice)(dependencies).catch(()=>null):null;
+  const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,...(device?{device}:{})})).data;
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
   if(realtime&&result.voiceProvider!=='openai-realtime'){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('The voice settings changed. Refresh the page to start voice again.');}
@@ -144,6 +149,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
   // source is ever audible; the provider's own voice activity detection handles barge-in for both.
   const ownPlayback=muted=>{if(realtime&&player)player.muted=muted;};
+  if(realtime&&result.semanticTurns===true)bargeIn=createSemanticBargeIn({duck:()=>clips?.duck?.(),restore:()=>clips?.restore?.(),stop:()=>stopForVisitor()});
   clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{ownPlayback(false);playing=false;onset?.stop();if(!closed)onState('listening');},onError:message=>{ownPlayback(false);playing=false;onset?.stop();if(!closed){onState('listening');onError(message);}},onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();}},dependencies);
   if(closed){invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});return api;}
   onSession(result);

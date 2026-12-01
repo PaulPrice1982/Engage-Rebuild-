@@ -21,7 +21,7 @@ export const NATIVE_PROVIDER_MATRIX:Record<string,any>={
 };
 
 // Replies the native layer may voice: they ask or steer, they do not assert anything about the business.
-export const CONVERSATIONAL_STATUSES=['clarification','handoff','handoff_declined','request_form'];
+export const CONVERSATIONAL_STATUSES=['clarification','handoff','handoff_declined','request_form','hold'];
 // Any figure, currency, percentage, address, web or email detail makes a reply a claim, whatever its status.
 const DETAIL=/[£$€%@]|\d|https?:|www\.|\.(?:com|co\.uk|org|net|uk)\b/i;
 

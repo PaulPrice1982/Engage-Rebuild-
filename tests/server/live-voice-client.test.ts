@@ -143,3 +143,20 @@ test('P2-01 a native session plays exact clips with the native audio muted, and 
  assert.equal(interrupts,before+2,'Visitor speech stops exact playback locally at once');
  connection.close();
 });
+test('P2-03 a pilot session ducks playback on visitor speech, restores it after "mm-hm" and stops it for a real interruption',async()=>{
+ const {state,deps,options}=fixture(),original=options.invoke;const log=[];let startBody=null;
+ options.voiceProvider='openai-realtime';
+ options.invoke=async(name,body)=>{if(body.action==='start'){startBody=body;const result=await original(name,body);result.data.voiceProvider='openai-realtime';result.data.semanticTurns=true;return result;}return {data:{turns:[],audioGeneration:0,audioClips:[]}};};
+ deps.describeDevice=async()=>({form:'mobile',output:'speaker'});
+ deps.createClipPlayer=()=>({enqueue(){},duck(){log.push('duck');return true;},restore(){log.push('restore');},interrupt(){log.push('stop');return true;},close(){}});
+ const connection=await connectLiveVoice(options,deps);
+ try{
+ assert.deepEqual(startBody.device,{form:'mobile',output:'speaker'},'The device profile is sent for listening settings');
+ const emit=event=>state.peer.channel.onmessage({data:JSON.stringify(event)});
+ emit({type:'input_audio_buffer.speech_started',item_id:'a'});emit({type:'input_audio_buffer.speech_stopped',item_id:'a'});
+ emit({type:'conversation.item.input_audio_transcription.completed',item_id:'a',transcript:'mm-hm'});
+ assert.deepEqual(log,['duck','restore']);
+ emit({type:'input_audio_buffer.speech_started',item_id:'b'});await new Promise(resolve=>setTimeout(resolve,400));
+ assert.deepEqual(log,['duck','restore','duck','stop'],'Speech still going after the confirmation window stops playback');
+ }finally{connection.close();}
+});
