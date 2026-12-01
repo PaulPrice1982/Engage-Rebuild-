@@ -13,6 +13,7 @@ import {calendarForm,voiceFormsEnabled,newVoiceForm,beginRequestedForm,editVoice
 import {offerSlots} from '../../shared/callback-service.ts';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 import {knowledgeReviewTurn} from '../../shared/knowledge-review.ts';
+import {readState,currentContacts,formFactEntries,recordFacts} from '../../shared/conversation-state.ts';
 import chatWithAgent from '../chatWithAgent/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
 import manageLeadRequest from '../manageLeadRequest/entry.ts';
@@ -43,7 +44,7 @@ export async function eligibleForm(service:any,workspace:any,conversation:any,re
  const reusableSubject=subject.length<=180&&!/[@\d]|\b(?:my name|my e.mail|my phone|not|never|don.t|cancel)\b/i.test(subject)?subject:'';
  const need=String(knownNeed||reusableSubject);
  const form={...newVoiceForm(conversation.guided_request_type==='appointment'?'appointment':'callback',callback,need),scopeKey:conversation.approved_handoff_scope_key};
- return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need));
+ return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need,currentContacts(readState(conversation))));
 }
 export async function conversationTurn(req:Request,control:any={}){
  if(!voiceFormsEnabled())return chatWithAgent(req);
@@ -108,7 +109,10 @@ export async function conversationTurn(req:Request,control:any={}){
    try{if(body.fieldEdits!==undefined){operation=editVoiceForm(form,body.fieldEdits);if(operation.errors)throw Object.assign(new HttpError(400,'Check the edited details.'),{fields:operation.errors});}else operation=await advanceVoiceForm(form,text,context=>extractFormAnswer(service,workspace,context,generateTurn));}catch(error){if(error instanceof HttpError)throw error;operation={form:{...form,version:form.version+1,turns:form.turns+1},answer:'I could not catch that answer. '+formQuestion(form),effect:''};}await assertAccess();
    operation.form.seen=[...(form.seen||[]),...(body.turnId?[String(body.turnId).slice(0,160)]:[])].slice(-120);
    const visitor=operation.effect==='business'?null:await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'visitor',content:text,sources:[],grounded:false});operation.visitorId=visitor?.id;
-   await entity('Conversation').update(conversation.id,{voice_form:operation.form,message_count:(fresh.message_count||0)+(operation.effect==='business'?0:1),...(operation.form.phase==='cancelled'?{bd_state:'answering',bd_handoff:'declined',bd_booking_requested:false}: {})});
+   // Values the visitor supplied or corrected in the form become the conversation's current facts, so a
+   // later typed or spoken turn reads them instead of asking again.
+   const facts=recordFacts(fresh.conversation_state,formFactEntries(form.values,operation.form.values),{messageId:operation.visitorId||'',channel:body.fieldEdits!==undefined?'form':channel});
+   await entity('Conversation').update(conversation.id,{voice_form:operation.form,...(facts.changed.length?{conversation_state:facts.state}:{}),message_count:(fresh.message_count||0)+(operation.effect==='business'?0:1),...(operation.form.phase==='cancelled'?{bd_state:'answering',bd_handoff:'declined',bd_booking_requested:false}: {})});
   });
   let {form,answer,effect}=operation;
   if(effect==='business'){

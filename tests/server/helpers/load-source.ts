@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import nodePath from 'node:path';
+import {pathToFileURL} from 'node:url';
 import ts from 'typescript';
 let serial=0;
 export async function loadSource(path:string,deps:any){
@@ -9,6 +11,9 @@ export async function loadSource(path:string,deps:any){
   const binding=match[1].trim().startsWith('{')?match[1].replace(/\b(\w+)\s+as\s+(\w+)\b/g,'$1:$2'):'{default:'+match[1]+'}';
   source=source.replace(match[0],`const ${binding}=globalThis.${key};`);
  }
+ // Relative imports a test does not stub load the real module. A data: URL cannot resolve a relative
+ // specifier, so unlisted shared modules previously failed to load at all.
+ source=source.replace(/(import\s+[^;]+?\s+from\s+['"])(\.{1,2}\/[^'"]+)(['"])/g,(_m,head,spec,tail)=>head+pathToFileURL(nodePath.resolve(nodePath.dirname(path),spec)).href+tail);
  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  return import('data:text/javascript;base64,'+Buffer.from(js+'\n// '+serial++).toString('base64'));
 }
