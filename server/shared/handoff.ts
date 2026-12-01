@@ -1,7 +1,9 @@
 import {defaultQuestionCollection} from './question-collection.ts';
 import {activeConfig,applicableQuestions} from './bd.ts';
 import {readAssistantBehaviour} from './assistant-behaviour.mjs';
-export const guidedHandoffEnabled=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk';
+import {capabilityEnabled} from './capabilities.ts';
+// CH11: explicit environment capability (ENGAGE_CAPABILITIES); the Dev origin keeps it by default.
+export const guidedHandoffEnabled=()=>capabilityEnabled('guided_handoff');
 
 // Qualification before a contact form is separate from a fully qualified CRM
 // lead, which still requires reviewed contact details and consent.

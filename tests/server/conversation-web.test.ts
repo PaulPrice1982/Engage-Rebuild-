@@ -87,9 +87,11 @@ test('existing published supporting answers map into approved variants backed by
  assert.deepEqual(web.variantsFromSupportingAnswers({version:3,meta:{workspace_id:'other'},questions:[{key:'need',supporting_answer:'x'}]},'ws'),[]);
 });
 
+// CH11: the environment must allow the capability (ENGAGE_CAPABILITIES) as well as the tenant opting in.
+async function withEnvironment(value:string|undefined,work:()=>Promise<void>){const previous=process.env.ENGAGE_CAPABILITIES;if(value===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=value;try{await work();}finally{if(previous===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=previous;}}
 const webFixture=(capabilities:string[])=>fixture({workspaceExtra:{capabilities},configExtra:{conversation_web:graph()},seed:{KnowledgeChunk:[{id:'chunk-x',workspace_id:'ws-synthetic',source_id:'source-1',position:1,content:chunks[0].content}]}});
 
-test('the chat runtime tracks the route, limits follow-ups to the node and answers from an approved variant when retrieval fails',()=>withNonGuidedOrigin(async()=>{
+test('the chat runtime tracks the route, limits follow-ups to the node and answers from an approved variant when retrieval fails',()=>withNonGuidedOrigin(()=>withEnvironment(web.CAPABILITY,async()=>{
  const ctx=await webFixture([web.CAPABILITY]);
  ctx.setAnswerUnavailable(true);
  const data=await (await ctx.post(ctx.chat,{message:'How much does a garden office cost?'})).json();
@@ -100,12 +102,16 @@ test('the chat runtime tracks the route, limits follow-ups to the node and answe
  ctx.setAnswerUnavailable(false);
  const second=await (await ctx.post(ctx.chat,{message:'What are your prices for offices?',conversationId:data.conversationId,sessionToken:data.sessionToken})).json();
  assert.notEqual(second.bd?.question?.key,'need','The pricing node only allows a timeframe follow-up, so the need question is not asked here');
-}));
+})));
 
-test('without the tenant capability the Conversation Web has no effect',()=>withNonGuidedOrigin(async()=>{
- const ctx=await webFixture([]);
- ctx.setAnswerUnavailable(true);
- const data=await (await ctx.post(ctx.chat,{message:'How much does a garden office cost?'})).json();
- assert.equal(data.grounded,false);
- assert.equal(web.webPosition(ctx.tables.Conversation[0]).route,'');
+test('without both the environment and the tenant capability the Conversation Web has no effect',()=>withNonGuidedOrigin(async()=>{
+ for(const [environment,tenant] of [[web.CAPABILITY,[]],[undefined,[web.CAPABILITY]],['guided_handoff',[web.CAPABILITY]]] as const){
+  await withEnvironment(environment,async()=>{
+   const ctx=await webFixture([...tenant]);
+   ctx.setAnswerUnavailable(true);
+   const data=await (await ctx.post(ctx.chat,{message:'How much does a garden office cost?'})).json();
+   assert.equal(data.grounded,false,String(environment)+' / '+tenant.join(','));
+   assert.equal(web.webPosition(ctx.tables.Conversation[0]).route,'');
+  });
+ }
 }));

@@ -1,5 +1,6 @@
 export const ELEVEN_MODELS=['eleven_flash_v2_5','eleven_turbo_v2_5','eleven_multilingual_v2','eleven_v3'];
-export const elevenLabsEnabled=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk';
+import {capabilityEnabled} from './capabilities.ts';
+export const elevenLabsEnabled=()=>capabilityEnabled('elevenlabs');
 export async function elevenRequest(route:string,options:any={},upstream=fetch){
  if(!elevenLabsEnabled())throw Error('ElevenLabs is available in Engage Dev only.');
  if(!process.env.ELEVENLABS_API_KEY)throw Error('Add an API key in ElevenLabs integration first.');

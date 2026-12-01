@@ -1,4 +1,6 @@
 import {findWorkspaceByKey} from './access.ts';
+import {providerReady} from './capabilities.ts';
+import {elevenLabsEnabled} from './elevenlabs.ts';
 import {asList,widgetAccess,digestToken} from './guardrails.ts';
 import {bridalLiveProvider,bridalRealtimeAvailable,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from './speech-engine.ts';
 export const VOICES=['coral','marin','cedar','alloy','sage'];
@@ -31,7 +33,7 @@ export async function voiceAccess(base44,req,body) {
  if(body.voiceProvider===BRIDAL_REALTIME_PROVIDER){
   if(!bridalRealtimeAvailable(body))return {error:'GPT-Realtime-2 is unavailable for this assistant.',status:403};
  }else if(workspace.voice_provider==='elevenlabs'||(!body.testHarness&&bridalSpeechEngine(body.key,body.hostOrigin))){
-  if(process.env.PUBLIC_ORIGIN!=='https://engage-dev.mialab.co.uk'||!process.env.ELEVENLABS_API_KEY)return {error:'ElevenLabs voice is awaiting configuration. You can still type your question.',status:503};
+  if(!elevenLabsEnabled()||!providerReady('elevenlabs'))return {error:'ElevenLabs voice is awaiting configuration. You can still type your question.',status:503};
  }else if(!apiKey)return {error:'Voice is awaiting configuration. You can still type your question.',status:503};
  return {workspace,apiKey};
 }

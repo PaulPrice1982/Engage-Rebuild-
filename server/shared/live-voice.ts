@@ -1,8 +1,10 @@
 import {LIVE_VOICES,ASSISTANT_LOCALE} from './tenant-preferences.mjs';
 import {createProgressGate} from './progress.ts';
+import {capabilityEnabled,providerReady} from './capabilities.ts';
 export const LIVE_VOICE_MAX_MS=15*60*1000;
 export const LIVE_VOICE_ORIGIN='https://engage-dev.mialab.co.uk';
-export const liveVoiceEnabled=()=>process.env.PUBLIC_ORIGIN===LIVE_VOICE_ORIGIN&&!!(process.env.OPENAI_API_KEY||process.env.ELEVENLABS_API_KEY);
+// CH11: live voice needs the environment capability and at least one configured provider key.
+export const liveVoiceEnabled=()=>capabilityEnabled('live_voice')&&(providerReady('openai')||providerReady('elevenlabs'));
 export const LIVE_VOICE_INSTRUCTIONS=`You are a warm, helpful British English AI receptionist.
 Language and accent: speak English with a natural, neutral British (UK) accent throughout, never an American accent. Keep the accent stable from the first greeting through questions, read-backs and confirmations. Use British English vocabulary and UK date phrasing. Do not imitate the caller’s accent or change language because of a name or an address. Keep pronunciation clear without exaggerating the accent.
 Write and speak full words. Always use full weekday and month names, for example Friday 20 November, never Fri 20 Nov. Avoid unexplained abbreviations and jargon. Preserve names, email addresses, web addresses, reference codes and exact values. Before answering, use the conversation so far to understand what the caller wants. If the application asks for clarification, ask that one question and wait; do not answer a guessed request. Do not rush into qualification while the caller is clarifying their need.

@@ -1,6 +1,7 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
+import {elevenLabsEnabled} from '../../shared/elevenlabs.ts';
 export default async function(req){try{
  const client=createClientFromRequest(req),user=await requestUser(client,req);if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),service=client.asServiceRole,admin=body.platform===true;
@@ -25,7 +26,7 @@ export default async function(req){try{
   if(!name||name.length>120||!description||description.length>1200||!['available','planned'].includes(raw.availability)||!['calendar','information','voice'].includes(raw.connection_type))return Response.json({error:'Check the connector name, description and availability.'},{status:400});
   // Available listings may only open an implemented in-product connection journey.
   const existing=raw.id?await service.entities.IntegrationCatalog.get(String(raw.id)).catch(()=>null):null;
-  const implementedVoice=existing?.key==='elevenlabs-voice'&&process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk';
+  const implementedVoice=existing?.key==='elevenlabs-voice'&&elevenLabsEnabled();
   if(raw.connection_type==='voice'&&!implementedVoice||raw.availability==='available'&&!['calendar','voice'].includes(raw.connection_type))return Response.json({error:'Only implemented calendar or voice connectors can be marked available.'},{status:400});
   const changes={name,description,category:String(raw.category||'Other').slice(0,80),availability:raw.availability,connection_type:raw.connection_type,published:raw.published===true,updated_by:user.email};
   const item=raw.id?await service.entities.IntegrationCatalog.update(String(raw.id),changes):await service.entities.IntegrationCatalog.create(changes);return Response.json({item});

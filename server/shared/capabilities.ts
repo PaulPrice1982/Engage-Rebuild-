@@ -1,0 +1,28 @@
+// CH11 explicit capabilities. Features are enabled per environment by ENGAGE_CAPABILITIES (a comma-separated
+// list) instead of by matching the Dev hostname. When the variable is not set, the Dev origin keeps exactly
+// the features it had before this change and every other environment has none, so deploying this file
+// changes nothing. Tenant capabilities additionally require the workspace to opt in. Host and origin
+// authorisation, session checks and server-side credentials are unchanged.
+export const DEV_ORIGIN='https://engage-dev.mialab.co.uk';
+export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voice','elevenlabs','platform_guardrails','conversation_examples','conversation_web_v1'] as const;
+export const TENANT_CAPABILITIES=['conversation_web_v1'] as const;
+
+const LEGACY_DEV=['guided_handoff','voice_forms','live_voice','elevenlabs','conversation_examples','conversation_web_v1'];
+
+export function environmentCapabilities(env:any=process.env){
+ const raw=env.ENGAGE_CAPABILITIES;
+ if(typeof raw==='string')return new Set(raw.split(',').map((item:string)=>item.trim()).filter((item:string)=>(ENVIRONMENT_CAPABILITIES as readonly string[]).includes(item)));
+ if(env.PUBLIC_ORIGIN!==DEV_ORIGIN)return new Set<string>();
+ return new Set([...LEGACY_DEV,...(env.SQL_DATABASE==='Detent-Engage-Dev'?['platform_guardrails']:[])]);
+}
+export const capabilityEnabled=(name:string,env:any=process.env)=>environmentCapabilities(env).has(name);
+
+// A tenant feature is on only when the environment allows it and the workspace has opted in.
+export function tenantCapability(workspace:any,name:string,env:any=process.env){
+ return (TENANT_CAPABILITIES as readonly string[]).includes(name)&&capabilityEnabled(name,env)&&Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes(name);
+}
+
+// A provider is ready only when its server-side key is configured. Keys are never exposed.
+export function providerReady(provider:'openai'|'elevenlabs',env:any=process.env){
+ return provider==='openai'?!!env.OPENAI_API_KEY:!!env.ELEVENLABS_API_KEY;
+}

@@ -6,6 +6,8 @@ import {memoryService} from './helpers/memory-service.ts';
 import {loadSource} from './helpers/load-source.ts';
 import * as access from '../../server/shared/access.ts';
 import * as ti from '../../server/shared/transcript-import.ts';
+// CH11: the environment and the workspace must both enable the Conversation Web.
+process.env.ENGAGE_CAPABILITIES='conversation_web_v1';
 
 const TRANSCRIPT=`Agent: Hello, Synthetic Garden Rooms, how can I help?
 Customer: Hi, my name is Jo Bloggs. How much does a garden office cost?
@@ -62,7 +64,7 @@ test('AT35 and AT36 a conflicting historical price blocks that wording; an exist
 });
 
 async function endpoint({autoApprove=false}={}){
- const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',auto_approve_sources:autoApprove};
+ const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',auto_approve_sources:autoApprove,capabilities:['conversation_web_v1']};
  const {service,tables}=memoryService({Workspace:[workspace,{id:'ws-other',owner_email:'other@example.invalid',status:'active'}],
   BDConfigVersion:[{id:'published-1',workspace_id:workspace.id,version:1,status:'published',conversation_web:{routes:[],nodes:[],edges:[]}}],
   KnowledgeSource:[{id:'source-1',workspace_id:workspace.id,approved:true,status:'ready'}],KnowledgeChunk:[{id:'c1',workspace_id:workspace.id,source_id:'source-1',position:1,content:'Garden offices start from £18,000 excluding VAT.'}]});
@@ -106,6 +108,9 @@ test('AT37 and AT67 imports are idempotent, new revisions are explicit, and merg
 
 test('AT51 another customer cannot read or import into this workspace; unsupported files are refused',async()=>{
  const ctx=await endpoint();
+ ctx.tables.Workspace[0].capabilities=[];
+ assert.equal((await ctx.call({action:'list'})).status,404,'A business without the Conversation Web cannot use imports');
+ ctx.tables.Workspace[0].capabilities=['conversation_web_v1'];
  await ctx.call(upload());
  ctx.setUser({email:'other@example.invalid',role:'user'});
  assert.equal((await ctx.call({action:'list'})).status,403);

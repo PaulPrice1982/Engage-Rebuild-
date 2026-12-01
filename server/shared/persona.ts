@@ -1,6 +1,7 @@
 // Per-client agent profile: instructions box, persona, sector scripts and adopted guidance.
 // Guidance shapes wording only. Facts still come exclusively from approved, retrieved records.
 import {ASSISTANT_LOCALE} from './tenant-preferences.mjs';
+import {capabilityEnabled} from './capabilities.ts';
 
 export const SECTORS = [
   {
@@ -144,7 +145,7 @@ export function profileGuidance(workspace, guidance = []) {
   if (client.length) lines.push('Approved client improvements (highest precedence): ' + client.join(' '));
   if (shared.length) lines.push('Shared sector guidance (use only where it does not conflict with the client instructions above): ' + shared.join(' '));
   if (clean(workspace?.sector_script, 4000)) lines.push('Business script to follow where it fits the question: ' + clean(workspace.sector_script, 4000));
-  if (process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk') {
+  if (capabilityEnabled('conversation_examples')) {
     lines.push('Conversation examples teach these moves. Apply the one that fits the current turn and the workspace instructions. Use natural, concise language and keep one useful next question at most.\n' + CONVERSATION_PATTERNS);
   }
   if (!lines.length) return '';

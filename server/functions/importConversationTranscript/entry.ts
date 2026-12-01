@@ -10,6 +10,7 @@ import {authorizeWorkspace} from '../../shared/access.ts';
 import {formatOf,decodeText,checksum,parseTranscript,redactTurns,proposeChanges,applyChangeSet,LIMITS} from '../../shared/transcript-import.ts';
 import {listImports,saveImport,deleteImport,draftGraph,saveDraftGraph,expiry} from '../../shared/transcript-store.ts';
 import {activeSources} from '../../shared/website-workflow.ts';
+import {tenantCapability} from '../../shared/capabilities.ts';
 
 const fail=(error:string,status:number)=>Response.json({error},{status});
 const summary=(job:any)=>({id:job.id,revision:job.revision,status:job.status,file_name:job.file_name,format:job.format,purpose:job.purpose,checksum:job.checksum,created_at:job.created_at,created_by:job.created_by,expires_at:job.expires_at,
@@ -28,6 +29,7 @@ export default async function(req:Request){
   const user=await requestUser(client,req),auth=await authorizeWorkspace(client,user,body.workspaceId);
   if(auth.error)return fail(auth.error,auth.status);
   const workspace=auth.workspace,email=String(user?.email||'');
+  if(!tenantCapability(workspace,'conversation_web_v1'))return fail('The Conversation Web is not enabled for this business.',404);
   return await atomic('conversation-web-draft:'+workspace.id,async()=>{
    const {record,imports}=await listImports(service,workspace,email);
    if(body.action==='list')return Response.json({imports:imports.map(summary),draft:draftGraph(record)});

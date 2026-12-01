@@ -3,6 +3,7 @@
 // before use; an invalid graph is never published or run. Business wording comes only from approved
 // response variants whose evidence is current, tenant-owned and contains every figure the wording states.
 import {currentFact,readState} from './conversation-state.ts';
+import {tenantCapability} from './capabilities.ts';
 
 export const CAPABILITY='conversation_web_v1';
 export const LIMITS={nodes:200,edges:600,routes:40,phrases:20,variants:8,conditions:12,text:800,quote:800,hops:8,stack:5};
@@ -193,7 +194,7 @@ export function webPosition(conversation:any){
 }
 export function setWebPosition(state:any,position:any){return {...state,web:{version:position.version,route:position.route,node:position.node,stack:position.stack||[]},state_version:(Number(state.state_version)||0)+1};}
 
-export const webEnabled=(workspace:any,config:any)=>Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes(CAPABILITY)&&isObject(config?.meta?.conversation_web);
+export const webEnabled=(workspace:any,config:any)=>tenantCapability(workspace,CAPABILITY)&&isObject(config?.meta?.conversation_web);
 export {currentFact};
 
 // Deterministic first-pass intent from the visitor's words. A model may propose an intent later; this list

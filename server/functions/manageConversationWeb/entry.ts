@@ -11,6 +11,7 @@ import {list} from '../../shared/bd.ts';
 import {validateGraph,LIMITS} from '../../shared/conversation-web.ts';
 import {publicationBlockers,publishVersion,simulate,digest} from '../../shared/conversation-web-authoring.ts';
 import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/transcript-store.ts';
+import {tenantCapability} from '../../shared/capabilities.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
 
@@ -34,6 +35,7 @@ export default async function(req:Request){
   const user=await requestUser(client,req),auth=await authorizeWorkspace(client,user,body.workspaceId);
   if(auth.error)return fail(auth.error,auth.status);
   const workspace=auth.workspace,email=String(user?.email||''),separation=workspace.conversation_web_separation===true;
+  if(!tenantCapability(workspace,'conversation_web_v1'))return fail('The Conversation Web is not enabled for this business.',404);
   return await atomic('conversation-web-draft:'+workspace.id,async()=>{
    const {record,imports}=await listImports(service,workspace,email);
    const {graph,revision}=draftGraph(record);

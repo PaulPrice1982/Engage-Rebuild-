@@ -8,13 +8,15 @@ import {loadSource} from './helpers/load-source.ts';
 import * as access from '../../server/shared/access.ts';
 import * as bd from '../../server/shared/bd.ts';
 import {routeTree,describeChange,nodeUsage} from '../../src/lib/conversationWebView.js';
+// CH11: the environment and the workspace must both enable the Conversation Web.
+process.env.ENGAGE_CAPABILITIES='conversation_web_v1';
 
 const QUOTE='Garden offices start from £18,000 excluding VAT.';
 const GRAPH={routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer prices.',intents:['pricing'],phrases:['How much is a garden office?'],tools:['create_booking','send_email'],
  variants:[{id:'v1',text:QUOTE,evidence:[{source_id:'source-1',quote:QUOTE}]}]}],edges:[]};
 
 async function fixture({workspaceExtra={}}={}){
- const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',admin_emails:['editor@example.invalid','reviewer@example.invalid'],status:'active',...workspaceExtra};
+ const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',admin_emails:['editor@example.invalid','reviewer@example.invalid'],status:'active',capabilities:['conversation_web_v1'],...workspaceExtra};
  const questions=bd.defaultBank().slice(0,3).map((q,i)=>({id:'q'+i,...bd.rowFor(workspace,q,1,'published','owner@example.invalid')}));
  const {service,tables}=memoryService({Workspace:[workspace],BDConfigVersion:[{id:'published-1',workspace_id:workspace.id,version:1,status:'published',goal:'qualify_and_book',service_label:'Garden office consultation'}],BDQuestion:questions,
   KnowledgeSource:[{id:'source-1',workspace_id:workspace.id,title:'Prices',approved:true,status:'ready'}],KnowledgeChunk:[{id:'c1',workspace_id:workspace.id,source_id:'source-1',position:1,content:'Prices. '+QUOTE}],
@@ -29,7 +31,9 @@ async function fixture({workspaceExtra={}}={}){
 }
 
 test('AT67 two editors saving against the same draft revision: one succeeds, the other gets a conflict',async()=>{
- const ctx=await fixture();
+ const ctx=await fixture({workspaceExtra:{capabilities:[]}});
+ assert.equal((await ctx.web({action:'get'})).status,404,'Not available until enabled for the business');
+ ctx.tables.Workspace[0].capabilities=['conversation_web_v1'];
  assert.equal((await ctx.web({action:'save',graph:GRAPH,expectedRevision:0})).data.revision,1);
  const stale=await ctx.web({action:'save',graph:{...GRAPH,nodes:[]},expectedRevision:0});
  assert.equal(stale.status,409);

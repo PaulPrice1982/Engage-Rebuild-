@@ -3,6 +3,7 @@ import {mkdir,readFile,rename,unlink,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {APPROVED_SCOPE_POLICY} from './approved-scope.ts';
 import {RESPONSE_QUALITY_POLICY} from './response-quality.ts';
+import {capabilityEnabled} from './capabilities.ts';
 
 const DEFAULT_NEGATIVE_PROMPTS=[
   'Do not say the answer is unavailable when approved material directly answers the question.',
@@ -22,7 +23,7 @@ export const DEFAULT_GUARDRAILS = Object.freeze({
   negativePrompts:DEFAULT_NEGATIVE_PROMPTS,
 });
 
-export const guardrailsEnabled = () => process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev';
+export const guardrailsEnabled = () => capabilityEnabled('platform_guardrails');
 
 const settingsError = (message,status) => Object.assign(Error(message),{status});
 function validateSettings(input,previous=DEFAULT_GUARDRAILS) {
