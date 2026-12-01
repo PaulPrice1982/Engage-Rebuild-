@@ -18,6 +18,9 @@ export const NATIVE_PROVIDER_MATRIX:Record<string,any>={
  'gpt-realtime-2':{transport:'webrtc',listening_during_playback:'server_vad interrupt_response',cancel:['response.cancel','output_audio_buffer.clear'],
   delivery_events:['output_audio_buffer.started','output_audio_buffer.stopped','output_audio_buffer.cleared','response.done'],
   exact_wording:false,pre_playback_transcript:false,tools:'disabled',verified:null},
+ // native_claims_v1: the same model as a sentence renderer for the strict path. Each sentence is checked before it
+ // plays (server/shared/native-claims.ts), so the strict renderer keeps its guarantee in the conversation's own voice.
+ 'gpt-realtime-2-claims':{transport:'websocket, out of band',exact_wording:'checked before playback',pre_playback_transcript:true,independent_audio_check:true,tools:'disabled',fallback:'gpt-4o-mini-tts',verified:null},
 };
 
 // Replies the native layer may voice: they ask or steer, they do not assert anything about the business.

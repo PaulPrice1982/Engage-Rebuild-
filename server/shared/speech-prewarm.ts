@@ -11,6 +11,7 @@ import {elevenLabsEnabled,elevenSpeech,recordElevenUsage} from './elevenlabs.ts'
 import {openAIRequest} from './voice.ts';
 import {recordSpeechUsage} from './usage.ts';
 import {approvedSpeech,prewarmSpeech,speechVoice,defaultSpeechStore,SPEECH_CACHE_CAP,type SpeechStore} from './speech-cache.ts';
+import {realtimeRenderer,checkedRender,audioTranscriber,nativeRenderable,NATIVE_CLAIMS_CAPABILITY} from './native-claims.ts';
 
 // Must match the instructions server/runtime/live-voice.ts sends with gpt-4o-mini-tts, or cached audio would differ
 // from live audio. tests/server/speech-cache.test.ts checks they stay the same.
@@ -30,7 +31,25 @@ export function prewarmVoices(service:any,workspace:any,{env=process.env}:{env?:
   const voice=speechVoice(workspace,{eleven:true});
   if(voice&&elevenLabsEnabled()&&providerReady('elevenlabs',env))voices.push({...voice,synthesise:async(text:string)=>{const result=await elevenSpeech(text,workspace);await recordElevenUsage(service,workspace,voice.model,text.length);return result;}});
  }else if(apiKey){const voice=speechVoice(workspace);if(voice)voices.push(openai(voice));}
- if(apiKey&&tenantCapability(workspace,'native_voice_v1',env))voices.push(openai(speechVoice(workspace,{realtime:true})));
+ if(apiKey&&tenantCapability(workspace,'native_voice_v1',env)){
+  // Next build, change 1: with native_claims_v1 approved wording is recorded by the live model in the conversation's
+  // own voice. Every recording is checked against the approved words, by the model's transcript and by an independent
+  // transcription of the audio, before it is stored; a recording that fails is not stored and plays live instead.
+  if(tenantCapability(workspace,NATIVE_CLAIMS_CAPABILITY,env)){
+   const voice=speechVoice(workspace,{realtime:true,nativeClaims:true})!;
+   const transcribe=audioTranscriber({apiKey,request:openAIRequest,onUsage:(seconds:number)=>void recordSpeechUsage(service,workspace,'openai','gpt-4o-mini-transcribe','speech_recognition',{duration_seconds:Math.round(seconds),duration_reported:true}).catch(()=>{})});
+   voices.push({...voice,synthesise:async(text:string)=>{
+    if(!nativeRenderable(text))throw Error('Not renderable.');
+    const {default:WebSocket}=await import('ws');
+    const renderer=realtimeRenderer({apiKey,voice:voice.voice,model:voice.model,Socket:WebSocket,timeoutMs:20_000});
+    try{
+     const checked=await checkedRender(text,{render:async(value:string)=>{const result=await renderer.render(value);await recordSpeechUsage(service,workspace,'openai',voice.model,'speech',{characters_submitted:Array.from(value).length});return result;},transcribe,verify:'audio'});
+     if(!checked)throw Error('Rendered audio did not match the approved words.');
+     return checked;
+    }finally{renderer.close();}
+   }});
+  }else voices.push(openai(speechVoice(workspace,{realtime:true})!));
+ }
  return voices;
 }
 

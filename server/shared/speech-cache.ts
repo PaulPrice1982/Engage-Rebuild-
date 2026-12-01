@@ -19,14 +19,17 @@ import {handoffOffer} from './request-type.mjs';
 import {CONTINUATION_OPENING} from './mode-switch.ts';
 import {validateVariant} from './conversation-web.ts';
 import {tenantAI,validateAI} from './ai.ts';
+import {BRIDAL_REALTIME_MODEL} from './speech-engine.ts';
 
 // Bumped when the way audio is produced changes (for example the speaking instructions), so old audio is not reused.
 export const SPEECH_CACHE_VERSION='1';
 export const SPEECH_CACHE_CAP=300;
 export const SPEECH_PREWARM_CONCURRENCY=3;
 const MANIFEST='approved.json';
-const AUDIO=/^([a-f0-9]{64})\.mp3$/;
-const NAME=/^(?:[a-f0-9]{64}\.mp3|approved\.json)$/;
+const AUDIO=/^([a-f0-9]{64})\.(?:mp3|wav)$/;
+const NAME=/^(?:[a-f0-9]{64}\.(?:mp3|wav)|approved\.json)$/;
+// Validated live-model audio (native_claims_v1) is stored as WAV under its own voice; every other voice as MP3.
+export const audioFormat=(provider:string)=>provider==='openai-realtime'?{extension:'.wav',mimeType:'audio/wav'}:{extension:'.mp3',mimeType:'audio/mpeg'};
 const WORKSPACE=/^[A-Za-z0-9_-]{1,100}$/;
 const EMAIL=/[^\s@]+@[^\s@]+\.[^\s@]+/;
 const MAX_BYTES=4*1024*1024;
@@ -78,19 +81,20 @@ export const defaultSpeechStore=()=>defaultStore||=fileSpeechStore();
 export function withSpeechCache(speak:(text:string,signal?:AbortSignal)=>Promise<any>,{store,workspace,provider,model,voice,allowed}:{store:SpeechStore,workspace:any,provider:string,model:string,voice:string,allowed:Set<string>|((text:string,key:string)=>boolean|Promise<boolean>)}){
  const workspaceId=workspaceIdOf(workspace),usable=WORKSPACE.test(workspaceId)&&!!provider&&!!model&&!!voice;
  const stats={hits:0,misses:0,stored:0},known=new Set<string>();
- const keyFor=(text:string)=>speechCacheKey(workspaceId,{provider,model,voice},text);
+ const keyFor=(text:string)=>speechCacheKey(workspaceId,{provider,model,voice},text),format=audioFormat(provider);
  const ready=usable?store.list(workspaceId).then(names=>{for(const name of names){const match=AUDIO.exec(name);if(match)known.add(match[1]);}}).catch(()=>{console.error('Speech cache could not be listed.');}):Promise.resolve();
  const approved=async(text:string,key:string)=>typeof allowed==='function'?!!(await allowed(text,key)):allowed instanceof Set?allowed.has(text):false;
  const cached:any=async(text:string,signal?:AbortSignal)=>{
   if(!usable)return speak(text,signal);
   const key=keyFor(text);await ready;
-  let bytes:Buffer|null=null;try{bytes=await store.read(workspaceId,key+'.mp3');}catch{console.error('Speech cache could not be read.');}
-  if(bytes?.length){stats.hits++;known.add(key);return {audio:bytes.toString('base64'),mimeType:'audio/mpeg'};}
+  let bytes:Buffer|null=null;try{bytes=await store.read(workspaceId,key+format.extension);}catch{console.error('Speech cache could not be read.');}
+  if(bytes?.length){stats.hits++;known.add(key);return {audio:bytes.toString('base64'),mimeType:format.mimeType};}
   stats.misses++;
   const result=await speak(text,signal);
-  if(typeof result?.audio==='string'&&/^audio\/mpeg$/i.test(String(result.mimeType||''))&&!EMAIL.test(text)&&await approved(text,key)){
+  // Only audio in this voice's own format is stored, so an exact-engine fallback is never filed as validated native audio.
+  if(typeof result?.audio==='string'&&String(result.mimeType||'').toLowerCase()===format.mimeType&&!EMAIL.test(text)&&await approved(text,key)){
    const audio=Buffer.from(result.audio,'base64');
-   if(audio.length&&audio.length<=MAX_BYTES)try{await store.write(workspaceId,key+'.mp3',audio);known.add(key);stats.stored++;}catch{console.error('Speech cache could not be written.');}
+   if(audio.length&&audio.length<=MAX_BYTES)try{await store.write(workspaceId,key+format.extension,audio);known.add(key);stats.stored++;}catch{console.error('Speech cache could not be written.');}
   }
   return result;
  };
@@ -103,7 +107,9 @@ export function withSpeechCache(speak:(text:string,signal?:AbortSignal)=>Promise
 // The voice live voice uses for exact wording. Mirrors server/runtime/live-voice.ts: native sessions speak in the
 // workspace realtime voice through gpt-4o-mini-tts, ElevenLabs workspaces in their ElevenLabs voice, and others in
 // the settings voice. Returns null when the voice cannot be determined, which turns caching off for the session.
-export function speechVoice(workspace:any,{realtime=false,eleven=false}:{realtime?:boolean,eleven?:boolean}={}):SpeechVoice|null{
+export function speechVoice(workspace:any,{realtime=false,eleven=false,nativeClaims=false}:{realtime?:boolean,eleven?:boolean,nativeClaims?:boolean}={}):SpeechVoice|null{
+ // native_claims_v1: approved wording is voiced by the live model itself, checked before it is stored or played.
+ if(realtime&&nativeClaims)return {provider:'openai-realtime',model:BRIDAL_REALTIME_MODEL,voice:String(workspace?.realtime_voice_name||'marin')};
  if(realtime)return {provider:'openai',model:'gpt-4o-mini-tts',voice:String(workspace?.realtime_voice_name||'marin')};
  if(eleven)return workspace?.elevenlabs_model&&workspace?.elevenlabs_voice_id?{provider:'elevenlabs',model:String(workspace.elevenlabs_model),voice:String(workspace.elevenlabs_voice_id)}:null;
  try{const settings:any=validateAI(tenantAI(workspace||{}));return settings?.speech_model&&settings?.voice_name?{provider:'openai',model:String(settings.speech_model),voice:String(settings.voice_name)}:null;}catch{return null;}
@@ -116,8 +122,8 @@ async function readManifest(store:SpeechStore,workspaceId:string){
 
 // One live voice session. The approved set is the manifest the last prewarm wrote (hashes only), so a session can
 // complete the cache for approved wording the prewarm did not reach, and nothing else.
-export function liveSpeechCache(workspace:any,{realtime=false,eleven=false,store=defaultSpeechStore()}:{realtime?:boolean,eleven?:boolean,store?:SpeechStore}={}){
- const voice=speechVoice(workspace,{realtime,eleven}),workspaceId=workspaceIdOf(workspace);
+export function liveSpeechCache(workspace:any,{realtime=false,eleven=false,nativeClaims=false,store=defaultSpeechStore()}:{realtime?:boolean,eleven?:boolean,nativeClaims?:boolean,store?:SpeechStore}={}){
+ const voice=speechVoice(workspace,{realtime,eleven,nativeClaims}),workspaceId=workspaceIdOf(workspace);
  let manifest:Promise<Set<string>>|null=null;
  return (speak:(text:string,signal?:AbortSignal)=>Promise<any>)=>voice?withSpeechCache(speak,{store,workspace:workspaceId,...voice,allowed:async(_text,key)=>(await (manifest||=readManifest(store,workspaceId))).has(key)}):Object.assign((text:string,signal?:AbortSignal)=>speak(text,signal),{stats:{hits:0,misses:0,stored:0},ready:Promise.resolve(),has:()=>false});
 }
@@ -182,8 +188,9 @@ export async function prewarmSpeech({store,workspace,texts,voices,cap=SPEECH_CAC
   try{
    const result=await entry.voice.synthesise(entry.text);
    const audio=typeof result?.audio==='string'?Buffer.from(result.audio,'base64'):null;
-   if(!audio?.length||audio.length>MAX_BYTES)throw Error('No usable audio.');
-   await store.write(workspaceId,entry.key+'.mp3',audio);report.synthesised++;
+   const format=audioFormat(entry.voice.provider);
+   if(!audio?.length||audio.length>MAX_BYTES||(result?.mimeType&&String(result.mimeType).toLowerCase()!==format.mimeType))throw Error('No usable audio.');
+   await store.write(workspaceId,entry.key+format.extension,audio);report.synthesised++;
   }catch{report.failed++;}
  });
  if(report.failed)console.error('Speech prewarm: '+report.failed+' segment(s) could not be recorded.');
