@@ -8,6 +8,7 @@ import {pendingQuestion,restoredQuestion} from '../../shared/pending-question.ts
 import {guidedHandoffEnabled,handoffConfig,handoffQualification} from '../../shared/handoff.ts';
 import {hasApprovedHandoff} from '../../shared/approved-scope.ts';
 
+const MESSAGE_PAGE=200;
 export default async function(req) {
   try {
     const base44=createClientFromRequest(req), service=base44.asServiceRole;
@@ -18,8 +19,14 @@ export default async function(req) {
     if(!conversation || conversation.workspace_id!==workspace.id || conversation.session_digest!==await digestToken(String(body.sessionToken||'')) ||
       (conversation.access_version||'')!==(workspace.access_version||'') || !Number.isFinite(Date.parse(conversation.expires_at)) || Date.parse(conversation.expires_at)<=Date.now())
       return Response.json({error:'This chat session has expired. Start a new conversation.'},{status:403});
-    const messages=list(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},'created_date',200))
-      .map(row=>({id:row.id,role:row.role,content:row.content,sources:row.sources||[]}));
+    // CH04: return the latest window, newest last, with a cursor for older history. A long request form can
+    // create more than 200 messages; returning the oldest 200 hid the current question and outcome.
+    const before=typeof body.before==='string'&&Number.isFinite(Date.parse(body.before))?body.before:'';
+    const page=list(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id,...(before?{created_date:{$lt:before}}:{})},'-created_date',MESSAGE_PAGE+1));
+    const hasOlder=page.length>MESSAGE_PAGE;
+    const messages=page.slice(0,MESSAGE_PAGE).reverse().map(row=>({id:row.id,role:row.role,content:row.content,sources:row.sources||[],created_date:row.created_date}));
+    const history={hasOlder,before:hasOlder?messages[0]?.created_date||'':'',stateVersion:Number(conversation.conversation_state?.state_version)||0,inputRevision:Number(conversation.input_revision)||0};
+    if(before)return Response.json({messages,history});
     const guided=guidedHandoffEnabled(),config=guided?await handoffConfig(service,workspace,conversation):await activeConfig(service,workspace.id,conversation.bd_version||0);
     const approved=await hasApprovedHandoff(service,workspace,conversation);
     let bd=null, confirmation='';
@@ -50,6 +57,6 @@ export default async function(req) {
         callMinutes:Number(config.meta.call_minutes)||20,confirmationText:DEFAULT_CONFIRMATION,questionRestored:!!restored};
     }
     if(approved&&conversation.voice_form?.scopeKey===conversation.approved_handoff_scope_key&&conversation.voice_form?.scopeKey&&!['complete','cancelled'].includes(conversation.voice_form.phase)){const form=formPayload(conversation.voice_form);bd={...(bd||{}),state:'details_required',detailsRequired:true,qualifiedForHandoff:true,question:null,requestType:form.kind,voiceForm:form};}
-    return Response.json({messages,bd,confirmation});
+    return Response.json({messages,bd,confirmation,history});
   } catch { return Response.json({error:'The saved conversation could not be restored. Try again.'},{status:500}); }
 }

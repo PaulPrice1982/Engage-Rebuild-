@@ -231,7 +231,13 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    answer='I don’t have enough information to answer that accurately.'+(contactRoute?' You can contact the team at '+contactRoute+'.':'');
    replyMode='escalation';
   }
-  const preserveScope=smallTalk||declineHandoff||!!outstanding;
+  // CH04: an active request (accepted handoff, requested booking or an open request form) keeps its own identity.
+  // A side question, a different matching passage or a temporary retrieval failure answers this turn but does not
+  // move or reset the request; only an explicit new request or a decline does.
+  const openForm=!!conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase);
+  const activeRequest=conversation.bd_handoff==='accepted'||conversation.bd_booking_requested===true||openForm;
+  const sideTurn=activeRequest&&!!conversation.approved_handoff_scope_key&&!requestsHandoff&&!startBooking&&!declineHandoff;
+  const preserveScope=smallTalk||declineHandoff||!!outstanding||sideTurn;
   const sameScope=!!handoffScopeKey&&handoffScopeKey===conversation.approved_handoff_scope_key;
   const priorHandoff=preserveScope||sameScope?conversation:{...conversation,bd_handoff:'',bd_booking_requested:false};
   if(!preserveScope)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{
@@ -331,6 +337,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    bd={state:'qualifying',version:engagement?.version??conversation.bd_version??0,question:bdQuestionPayload(question),questionRepeated:true,handoff:conversation.bd_handoff||''};
   }
   if(!bd&&conversation.callback_request_ids?.length)bd={state:'requested',detailsRequired:false,requestSaved:true};
+  // The side question was answered (or could not be checked); the open request is still there.
+  if(!bd&&sideTurn&&conversation.bd_state==='details_required')bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:conversation.guided_request_type||'callback',calendar:{live:false},question:null,requestPreserved:true};
   if(!bd&&!guided&&handoffSourceId&&!outsideApprovedScope&&requestsHandoff){
    await service.entities.Conversation.update(conversation.id,{bd_state:'details_required',bd_handoff:'accepted',bd_booking_requested:true});
    bd={state:'details_required',detailsRequired:true,calendar:{live:false}};
@@ -348,7 +356,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   else if(humanRequest&&!handoffSourceId&&!grounded&&(contactOnly||domain==='uncertain'&&!needsClarification)){answer=HANDOFF_SUBJECT_QUESTION;answerStatus='clarification';needsClarification=true;}
   else if(guided&&bd?.declined&&!grounded&&!smallTalk&&/^(?:no|not now|not yet|maybe later)\b/i.test(message)){answer='Understood.';sources=[];knowledgeUsed=[];grounded=false;answerStatus='handoff_declined';}
   if(guidedHandoffEnabled()&&bd&&!grounded&&!smallTalk){
-   if(bd.detailsRequired){answer=bd.requestType==='appointment'?'Please complete the appointment request below. The team will confirm a time.':'Please add your details below, then review and confirm your callback request.';answerStatus='handoff';}
+   if(bd.detailsRequired&&!bd.requestPreserved){answer=bd.requestType==='appointment'?'Please complete the appointment request below. The team will confirm a time.':'Please add your details below, then review and confirm your callback request.';answerStatus='handoff';}
   }
   // Configured clients without a published BD version keep the sector script follow-up as before.
   if(grounded&&handoffSourceId&&!bd&&(workspace.sector||workspace.agent_instructions||workspace.sector_script)){

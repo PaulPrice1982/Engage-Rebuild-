@@ -180,3 +180,20 @@ test('CH03 AT44 AT45 the action ledger records a lost submission as unknown and 
   assert.equal(f.writes,1,'Still exactly one callback');
  }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
 });
+test('CH04 AT40 withdrawn service evidence holds the submission and keeps the draft until it is re-established',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const f=await fixture();await f.collect();
+  const stored=()=>f.tables.Conversation.find(row=>row.id===f.conversation.id);
+  const values=structuredClone(stored().voice_form.values);
+  f.tables.KnowledgeSource[0].archived=true;
+  let result=await f.call('Yes, please send it.');
+  assert.equal(f.writes,0,'Nothing is sent while the service cannot be confirmed');
+  assert.match(result.data.answer,/have not sent this request/);
+  assert.equal(stored().voice_form.evidenceHold,true);
+  assert.deepEqual(stored().voice_form.values,values,'Every collected detail is kept');
+  f.tables.KnowledgeSource[0].archived=false;
+  result=await f.call('Yes, please send it.');
+  assert.equal(f.writes,1,'Once the service is approved again the same draft is sent once');
+  assert.equal(result.data.bd.voiceForm.phase,'complete');
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});

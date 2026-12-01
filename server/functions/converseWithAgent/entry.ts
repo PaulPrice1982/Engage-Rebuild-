@@ -64,13 +64,15 @@ export async function conversationTurn(req:Request,control:any={}){
   const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),lock:(key,work)=>atomic(key,work),signal:control.signal}));
   const businessReply=async(form:any)=>{
    await assertAccess();const response=await answerConversation();if(!response.ok)return response;const data=await response.json(),paused=data.answerStatus==='clarification';
-   await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form?.version!==form.version)fail(409,'The request changed. Please repeat your latest answer.');form=fresh.approved_handoff_scope_key===form.scopeKey&&await hasApprovedHandoff(service,workspace,{...fresh,voice_form:null})?{...fresh.voice_form,pausedBusiness:paused,version:fresh.voice_form.version+1}:null;await entity('Conversation').update(conversation.id,{voice_form:form});});
+   await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form?.version!==form.version)fail(409,'The request changed. Please repeat your latest answer.');form=fresh.approved_handoff_scope_key===form.scopeKey?{...fresh.voice_form,pausedBusiness:paused,version:fresh.voice_form.version+1}:null;await entity('Conversation').update(conversation.id,{voice_form:form});});
    if(!form)return Response.json(data);
    const bd=responseFor(form,data.answer,conversation,body.sessionToken).bd;if(paused)bd.voiceForm={...bd.voiceForm,question:data.answer,choices:[]};return Response.json({...data,bd});
   };
   if(conversation?.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)){
    const activeForm=conversation.voice_form;
-   if(!activeForm.scopeKey||activeForm.scopeKey!==conversation.approved_handoff_scope_key||!await hasApprovedHandoff(service,workspace,{...conversation,voice_form:null})){
+   // CH04: only a new request identity replaces the draft. Lapsed or changed evidence keeps the draft; the
+   // submission step revalidates the service and holds the action until it is re-established.
+   if(!activeForm.scopeKey||activeForm.scopeKey!==conversation.approved_handoff_scope_key){
     await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form?.version!==activeForm.version)fail(409,'The request changed. Please repeat your latest answer.');conversation=await entity('Conversation').update(conversation.id,{voice_form:null});});
    }else if((activeForm.pausedBusiness||/\b(?:book|schedule|arrange|call me|call ?back|speak to|talk to)\b.{0,55}\b(?:about|regarding|concerning|for)\b/i.test(text))&&!/^(cancel|stop|never ?mind)\b/i.test(text)&&!holdsRequest(text)){
     if(body.formVersion!==undefined&&Number(body.formVersion)!==activeForm.version)fail(409,'The request details changed. Refresh to continue.');return await businessReply(activeForm);
@@ -143,7 +145,14 @@ export async function conversationTurn(req:Request,control:any={}){
    const current=await entity('Conversation').get(conversation.id);
    if(current.voice_form.phase==='complete')return Response.json(responseFor(current.voice_form,formQuestion(current.voice_form),conversation,body.sessionToken));
    if(current.voice_form.phase!=='submitting'||form.reviewHash!==formDigest(form)||!form.consent)fail(409,'Please review and confirm your details again.');
-   const qualified=await eligibleForm(service,workspace,current,true);if(!qualified||qualified.scopeKey!==form.scopeKey)fail(403,'Please confirm your request through the conversation again.');
+   const qualified=await eligibleForm(service,workspace,current,true);
+   if(!qualified||qualified.scopeKey!==form.scopeKey){
+    // The service can no longer be confirmed from approved information: send nothing, keep every detail.
+    await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);form={...fresh.voice_form,phase:'confirm',evidenceHold:true,version:fresh.voice_form.version+1};await entity('Conversation').update(conversation.id,{voice_form:form});});
+    const held='I can\u2019t confirm that service from the business\u2019s current approved information, so I have not sent this request. Your details are kept. You can ask about the service again, or contact the team directly.';
+    const message=await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:held,sources:[],grounded:false});
+    return Response.json(responseFor(form,held,conversation,body.sessionToken,message.id));
+   }
    try{await assertAccess();}catch(error){await checkConfirmation();throw error;}
    await checkConfirmation();
    const values=form.values,payload={key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,action:'submit',name:values.name,email:values.email,phone:values.phone,details:values.details||'',preferredTime:values.preferred||'',confirmed:true,consent:true,marketingOptIn:false};
