@@ -13,6 +13,7 @@ import BdBookingStatus from './BdBookingStatus';
 import useVoiceConversation from './useVoiceConversation';
 import useLiveVoiceConversation from './useLiveVoiceConversation';
 import { widgetHostOrigin } from '@/lib/widget-origin';
+import { readMemoryToken, createMemoryToken, clearMemoryToken } from './visitorMemory';
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
 const isConfirmedAppointment = data => {
@@ -51,6 +52,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const tokenRef = useRef('');
   const hostOrigin = widgetHostOrigin();
   const visitorRef = useRef('');
+  // Recommendation 8: memory is off unless the visitor ticks the option; the token never leaves this device except to this assistant.
+  const memoryRef = useRef('');
+  const [remember, setRemember] = useState(false);
+  const [memoryNote, setMemoryNote] = useState('');
   const endRef = useRef(null);
   const framed = typeof window !== 'undefined' && window.self !== window.top;
 
@@ -61,6 +66,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     } catch {
       visitorRef.current = createVisitorId();
     }
+    memoryRef.current = readMemoryToken(workspaceKey);
+    setRemember(!!memoryRef.current);
     try {
       const saved = JSON.parse(sessionStorage.getItem(`detent_session_${workspaceKey}`) || 'null');
       conversationRef.current = saved?.id || null; tokenRef.current = saved?.token || '';
@@ -107,6 +114,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       const response = await base44.functions.invoke(config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent', {
         key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
         sessionToken: tokenRef.current, hostOrigin, visitorId: visitorRef.current, inputMode,fieldEdits,
+        ...(memoryRef.current ? { memoryToken: memoryRef.current } : {}),
       });
       const data = response?.data ?? response;
       if (data?.error) throw new Error(data.error);
@@ -120,6 +128,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       tokenRef.current = data.sessionToken || tokenRef.current;
       try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
       setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[]}]);
+      if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
       setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
       setChanging(false);
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
@@ -142,7 +151,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
   };
   const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:setError,onHandover:applyHandover,
-    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness}),
+    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
     onTurn:({question,reply,interrupted})=>{
@@ -193,6 +202,25 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive)return;
     setInput('');try {await ask(text);} catch {setInput(text);}
+  };
+  // Unticking or "Forget me" removes the token from this device first, then asks the server to forget it and reports what happened.
+  const forgetMe = async () => {
+    const token=memoryRef.current;
+    clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);
+    try {
+      const { data } = await base44.functions.invoke('manageVisitorMemory',{action:'forget',key:workspaceKey,hostOrigin,memoryToken:token||undefined,conversationId:conversationRef.current,sessionToken:tokenRef.current});
+      if (data?.error) throw new Error(data.error);
+      setMemoryNote(data?.message||'This device no longer remembers you.');
+    } catch (err) {
+      setMemoryNote('This device no longer holds your memory key, but the assistant could not confirm it has forgotten you. Please try Forget me again later.');
+    }
+  };
+  const toggleRemember = event => {
+    if (event.target.checked) {
+      const token=createMemoryToken(workspaceKey);
+      memoryRef.current=token;setRemember(!!token);
+      setMemoryNote(token?'This device will remember what you asked about for the business’s retention period.':'This browser does not allow saving, so nothing will be remembered.');
+    } else void forgetMe();
   };
   const cancelAppointment = async () => {
     const booking = bd?.booking;
@@ -316,6 +344,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             <ArrowUp className="h-3.5 w-3.5" />
           </button>
         </div>
+        {!testHarness && <details className="mt-2 text-[10px] text-muted-foreground"><summary className="cursor-pointer">Privacy and memory</summary>
+          <label className="mt-1 flex items-start gap-2"><input type="checkbox" checked={remember} onChange={toggleRemember} className="mt-0.5"/><span>Remember this conversation on this device</span></label>
+          <p className="mt-1">Off unless you tick it. When on, a random key is saved in this browser so a later conversation can recall what you asked about and your preferred time and meeting format. Contact details and budgets are never recalled. Memory ends when this business’s retention period for the earlier conversation ends, or when you choose Forget me or type “forget me”.</p>
+          {remember && <button type="button" className="mt-1 underline" onClick={()=>{void forgetMe();}}>Forget me</button>}
+          {memoryNote && <p role="status" className="mt-1">{memoryNote}</p>}
+        </details>}
         <p className="mt-2 text-center text-[10px] text-muted-foreground">AI assistant · Answers from approved knowledge</p><img src="/brand/powered-by-detent-light.svg" alt="Powered by Detent" className="mx-auto mt-2 h-3"/>
       </form>
     </div>
