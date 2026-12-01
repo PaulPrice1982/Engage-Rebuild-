@@ -2,6 +2,7 @@
 // results or configure the voice model; the browser can request session closure.
 import {createVoiceClipPlayer} from './voiceClipPlayer.js';
 import {createSemanticBargeIn,describeDevice} from './turnTaking.js';
+import {deviceSupport,missingForVoice,unsupportedMessage,OPTIONAL} from './deviceSupport.js';
 import {createVoiceCapture} from './voiceCapture.js';
 import {transcribeRecording} from './voiceUpload.js';
 import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
@@ -64,14 +65,14 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  }
  const realtime=voiceProvider==='openai-realtime';
  const voiceSession=()=>({...session(),...(realtime?{voiceProvider:'openai-realtime'}:{})});
- let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
+ let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,detachVisibility=()=>{},audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
  // CH05: stop application speech locally the moment the visitor speaks; the server reconciles the turn.
  const stopForVisitor=()=>{if(clips?.interrupt()){playing=false;onset?.stop();onState('listening');}};
  const greet=async()=>{if(closed||!lease||!providerStarted||greetingRequested||channel?.readyState!=='open')return;greetingRequested=true;try{const {data}=await invoke('manageLiveVoice',{action:'ready',...voiceSession(),...lease});if(data.error)throw Error(data.error);}catch{greetingRequested=false;}};
  const receive=data=>{for(const turn of data.turns||[]){if(turn.seq<=after)continue;after=turn.seq;onTurn(turn);}};
  const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;clips?.interrupt();}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;clips?.enqueue(clip);}};
  const close=()=>{
-  if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);
+  if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);detachVisibility();
   signal?.removeEventListener('abort',close);
   stream?.getTracks().forEach(track=>track.stop());onset?.dispose();clips?.close();player?.pause();if(player)player.srcObject=null;
   if(!realtime&&channel?.readyState==='open')channel.send(JSON.stringify({type:'session.close'}));
@@ -88,6 +89,10 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  signal?.addEventListener('abort',close,{once:true});
  try{
   if(signal?.aborted)throw Error('Voice start was cancelled.');
+  // P2-07: name any missing feature this browser needs, instead of failing with a generic error.
+  const support=(dependencies.deviceSupport||deviceSupport)({...dependencies,media,Peer,AudioPlayer});
+  const missing=missingForVoice(support);
+  if(missing.length)throw Object.assign(Error(unsupportedMessage(missing)),{name:'UnsupportedDevice',missing});
   onState('starting');
   stream=await media.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   if(closed){stream.getTracks().forEach(track=>track.stop());return api;}
@@ -140,8 +145,9 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    peer.addEventListener('icegatheringstatechange',ready);ready();
   });
   if(closed)return api;
-  const device=realtime?await (dependencies.describeDevice||describeDevice)(dependencies).catch(()=>null):null;
-  const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,...(device?{device}:{})})).data;
+  const described=realtime?await (dependencies.describeDevice||describeDevice)(dependencies).catch(()=>null):null;
+  const device={...(described||{}),support:Object.fromEntries(OPTIONAL.map(key=>[key,support[key]===true]))};
+  const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,device})).data;
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
   if(realtime&&result.voiceProvider!=='openai-realtime'){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('The voice settings changed. Refresh the page to start voice again.');}
@@ -179,6 +185,10 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    return waited;
   };
   const loop=async()=>{while(!closed){const longPolled=await poll();if(!closed&&!longPolled)await sleep(STATUS_IDLE_MS);}};
+  // P2-07: a backgrounded page reports what was heard before it may be suspended, and catches up as soon as it returns.
+  const doc=dependencies.document||globalThis.document;
+  const onVisibility=()=>{if(closed||!lease)return;if(doc.visibilityState==='hidden'){const sent=receipts.splice(0);if(sent.length)void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,receipts:sent}).catch(()=>{receipts.unshift(...sent);});}else void poll();};
+  doc?.addEventListener?.('visibilitychange',onVisibility);detachVisibility=()=>doc?.removeEventListener?.('visibilitychange',onVisibility);
   const duration=Number.isInteger(result.maxDurationMs)&&result.maxDurationMs>=60000&&result.maxDurationMs<=900000?result.maxDurationMs:300000;
   // The first status request follows connection setup, as before; later ones wait server-side for new audio.
   setTimeout(()=>{if(!closed)void loop();},STATUS_IDLE_MS);limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue from the current question.');},duration);

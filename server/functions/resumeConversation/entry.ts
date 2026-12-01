@@ -1,3 +1,4 @@
+import {actionSummary,UNCERTAIN_ACTION_MESSAGE} from '../../shared/action-attempts.ts';
 import {handoffRequestType} from '../../shared/request-type.mjs';
 import {formPayload} from '../../shared/voice-form.ts';
 import { createClientFromRequest } from '../../runtime/client.ts';
@@ -57,6 +58,9 @@ export default async function(req) {
         callMinutes:Number(config.meta.call_minutes)||20,confirmationText:DEFAULT_CONFIRMATION,questionRestored:!!restored};
     }
     if(approved&&conversation.voice_form?.scopeKey===conversation.approved_handoff_scope_key&&conversation.voice_form?.scopeKey&&!['complete','cancelled'].includes(conversation.voice_form.phase)){const form=formPayload(conversation.voice_form);bd={...(bd||{}),state:'details_required',detailsRequired:true,qualifiedForHandoff:true,question:null,requestType:form.kind,voiceForm:form};}
-    return Response.json({messages,bd,confirmation,history});
+    // P2-07: bookings in flight are reported, so a reconnecting device reconciles instead of starting again.
+    const actions=actionSummary(conversation.action_attempts);
+    if(actions.some(item=>item.status==='uncertain')&&!confirmation)confirmation=UNCERTAIN_ACTION_MESSAGE;
+    return Response.json({messages,bd,confirmation,history,actions});
   } catch { return Response.json({error:'The saved conversation could not be restored. Try again.'},{status:500}); }
 }

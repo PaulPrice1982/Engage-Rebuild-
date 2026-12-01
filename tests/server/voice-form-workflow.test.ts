@@ -11,7 +11,7 @@ import {validVoiceSession} from '../../server/shared/voice.ts';
 import {digestToken} from '../../server/shared/guardrails.ts';
 import {handoffQualification} from '../../server/shared/handoff.ts';
 async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
- let serial=0,current=true,interruptFinal=false,loseResponse=false,writes=0,parsePause:any=null,resolveParse:any=null;
+ let serial=0,current=true,interruptFinal=false,loseResponse=false,dropBefore=false,writes=0,parsePause:any=null,resolveParse:any=null;
  const workspace={id:'A',embed_key:'public-synthetic-key',status:'active',owner_email:'owner@example.invalid',access_version:'one'},config={...DEFAULT_CALLBACK,provider:slots.length?'internal':'manual',fields:[]};
  const conversation={id:'thread',workspace_id:'A',access_version:'one',expires_at:new Date(Date.now()+86400000).toISOString(),session_digest:await digestToken('synthetic-secret'),callback_config:config,bd_state:'details_required',bd_handoff:'accepted',approved_handoff_source_id:'service-source',approved_handoff_scope_key:'service-passage',approved_handoff_subject_message_id:'',guided_request_type:'callback',message_count:0};
  const tables:any={Workspace:[workspace],Conversation:[conversation],KnowledgeSource:[{id:'service-source',workspace_id:'A',status:'ready',approved:true}],Message:[]};
@@ -20,7 +20,7 @@ async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
  const client={asServiceRole:{entities:new Proxy({},{get:(_,key:string)=>entity(key)})}};
  const known={[needKey]:'A garden office',buying_stage:'ready',timeframe:'soon'};
  const submissions:any[]=[],receipts=new Map();
- const callback=async req=>{const body=await req.json();submissions.push(body);let result=receipts.get(body.idempotencyKey);if(!result){writes++;result={requestId:'request-'+writes,status:'New',message:'Your callback request has been saved. The team will contact you to arrange a time.'};receipts.set(body.idempotencyKey,result);conversation.callback_request_ids=[result.requestId];conversation.bd_state='requested';}if(loseResponse){loseResponse=false;return Response.json({error:'Synthetic lost response'},{status:502});}return Response.json(result);};
+ const callback=async req=>{if(dropBefore){dropBefore=false;throw Error('Synthetic network failure before the provider received the request');}const body=await req.json();submissions.push(body);let result=receipts.get(body.idempotencyKey);if(!result){writes++;result={requestId:'request-'+writes,status:'New',message:'Your callback request has been saved. The team will contact you to arrange a time.'};receipts.set(body.idempotencyKey,result);conversation.callback_request_ids=[result.requestId];conversation.bd_state='requested';}if(loseResponse){loseResponse=false;return Response.json({error:'Synthetic lost response'},{status:502});}return Response.json(result);};
  const deps:any={'../../shared/approved-scope.ts':scope,'../../shared/team-handover.ts':team,
  '../../runtime/client.ts':{createClientFromRequest:()=>client},'../../runtime/store.ts':{entity,atomic:async(_key,fn)=>fn()},'../../runtime/errors.ts':errors,
  '../../shared/access.ts':{findWorkspaceByKey},'../../shared/guardrails.ts':{widgetAccess:async(_client,_ws,_req,origin)=>origin==='https://demo.example.invalid'},'../../shared/voice.ts':{validVoiceSession},
@@ -33,7 +33,7 @@ async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
  const {conversationTurn:handler,eligibleForm}=await loadSource('server/functions/converseWithAgent/entry.ts',deps);
  const call=async(message,extra={},control={})=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/functions/converseWithAgent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://demo.example.invalid',conversationId:conversation.id,sessionToken:'synthetic-secret',message,turnId:crypto.randomUUID(),...extra})}),control);return {status:response.status,data:await response.json()};};
  const collect=async(kind='callback',checkAll=true)=>{conversation.guided_request_type=kind;for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three','skip']){const result=await call(text);assert.equal(result.status,200,JSON.stringify(result));}if(kind==='callback'&&conversation.voice_form.phase==='field')await call('skip');if(conversation.voice_form.phase==='preference')await call('Friday morning');assert.equal(conversation.voice_form.phase,'review');};
- return {workspace,conversation,tables,submissions,call,collect,known,prepareCurrentForm:()=>eligibleForm(client.asServiceRole,workspace,conversation),get writes(){return writes;},isCurrent:()=>current,interruptFinal(){interruptFinal=true;},loseResponse(){loseResponse=true;},pause(){parsePause=new Promise(resolve=>resolveParse=resolve);},resume(){parsePause=null;resolveParse();},stop(){current=false;}};
+ return {workspace,conversation,tables,submissions,call,collect,known,prepareCurrentForm:()=>eligibleForm(client.asServiceRole,workspace,conversation),get writes(){return writes;},isCurrent:()=>current,interruptFinal(){interruptFinal=true;},loseResponse(){loseResponse=true;},dropBeforeCommit(){dropBefore=true;},pause(){parsePause=new Promise(resolve=>resolveParse=resolve);},resume(){parsePause=null;resolveParse();},stop(){current=false;}};
 }
 test('spoken callback details are tenant/session-bound and no request is written before final review',async()=>{
  const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
@@ -296,3 +296,18 @@ test('P2-06 at the time step, a question with a corrected day keeps only the cor
  assert.match(result.data.answer,/^Ordinary answer /);
  assert.ok(f.conversation.voice_form.answered.includes('preferred'),'The corrected day was used for the availability check');
 }));
+
+for(const [when,lose] of [['before',f=>f.dropBeforeCommit()],['after',f=>f.loseResponse()]])
+ test('P2-07 connection lost '+when+' the booking reached the provider: a retry from text sends exactly one, and nothing is asked again',()=>devOrigin(async()=>{
+  const f=await fixture();await f.collect();
+  lose(f);
+  const lost=await f.call('Yes, please send it.',{inputMode:'voice'});
+  assert.notEqual(lost.data.bd?.voiceForm?.phase,'complete','The outcome is not claimed while it is uncertain');
+  const ledger=f.conversation.action_attempts;assert.equal(ledger.at(-1).status,'unknown','The attempt is recorded as uncertain');
+  // The visitor reconnects and continues by typing.
+  const retried=await f.call('Yes, please send it.',{inputMode:'text'});
+  assert.equal(retried.status,200);assert.equal(retried.data.bd.voiceForm.phase,'complete');
+  assert.equal(f.writes,1,'Exactly one callback');
+  const settled=f.conversation.action_attempts;assert.equal(settled.at(-1).status,'succeeded');assert.equal(settled.at(-1).reconciles,settled.at(-2).id);
+  assert.doesNotMatch(retried.data.answer,/name|email|phone number/i,'No detail is asked for again');
+ }));

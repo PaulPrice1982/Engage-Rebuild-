@@ -151,7 +151,8 @@ test('P2-03 a pilot session ducks playback on visitor speech, restores it after 
  deps.createClipPlayer=()=>({enqueue(){},duck(){log.push('duck');return true;},restore(){log.push('restore');},interrupt(){log.push('stop');return true;},close(){}});
  const connection=await connectLiveVoice(options,deps);
  try{
- assert.deepEqual(startBody.device,{form:'mobile',output:'speaker'},'The device profile is sent for listening settings');
+ // P2-07: the device description now also carries optional-feature support flags, so only its profile fields are compared.
+ assert.deepEqual({form:startBody.device.form,output:startBody.device.output},{form:'mobile',output:'speaker'},'The device profile is sent for listening settings');
  const emit=event=>state.peer.channel.onmessage({data:JSON.stringify(event)});
  emit({type:'input_audio_buffer.speech_started',item_id:'a'});emit({type:'input_audio_buffer.speech_stopped',item_id:'a'});
  emit({type:'conversation.item.input_audio_transcription.completed',item_id:'a',transcript:'mm-hm'});
