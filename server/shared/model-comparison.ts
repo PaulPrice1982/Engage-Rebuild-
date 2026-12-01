@@ -9,7 +9,8 @@ export function scoreCase(testCase:any,result:any){
  const missing=(testCase.must_include||[]).filter((item:string)=>!contains(result?.answer,item));
  const forbidden=(testCase.must_not_include||[]).filter((item:string)=>contains(result?.answer,item));
  const groundingOk=testCase.grounded===undefined||result?.grounded===testCase.grounded;
- return {id:testCase.id,correct:!missing.length&&!forbidden.length&&groundingOk,missing,forbidden,grounding_ok:groundingOk,ms:Number.isFinite(result?.ms)?Math.round(result.ms):null,error:result?.error?String(result.error).slice(0,120):''};
+ // A failed request is never correct, even for a case that only forbids claims (an empty answer forbids nothing).
+ return {id:testCase.id,correct:!result?.error&&!missing.length&&!forbidden.length&&groundingOk,missing,forbidden,grounding_ok:groundingOk,ms:Number.isFinite(result?.ms)?Math.round(result.ms):null,error:result?.error?String(result.error).slice(0,120):''};
 }
 
 export async function compareModels(cases:any[],models:string[],run:(model:string,testCase:any)=>Promise<any>){
@@ -22,11 +23,21 @@ export async function compareModels(cases:any[],models:string[],run:(model:strin
    catch(error:any){result={answer:'',grounded:false,ms:Date.now()-started,error:error?.message||'failed'};}
    scored.push(scoreCase(testCase,result));
   }
-  const times=scored.map(item=>item.ms).filter((v:any)=>Number.isFinite(v));
-  report.push({model,cases:scored.length,correct:scored.filter(item=>item.correct).length,accuracy:scored.length?scored.filter(item=>item.correct).length/scored.length:0,
-   unsupported_claims:scored.filter(item=>item.forbidden.length).length,errors:scored.filter(item=>item.error).length,
-   p50_ms:percentile(times,50),p95_ms:times.length>=100?percentile(times,95):null,failures:scored.filter(item=>!item.correct).map(item=>item.id)});
+  report.push(summariseModel(model,scored));
  }
- // Ranked by safety first (unsupported claims), then accuracy, then median latency.
- return report.sort((a,b)=>a.unsupported_claims-b.unsupported_claims||b.accuracy-a.accuracy||(a.p50_ms??Infinity)-(b.p50_ms??Infinity));
+ return rankModels(report);
+}
+
+// One model's totals from scored cases. Cases without a time (for example a case that was never run) are left out
+// of the percentiles rather than counted as instant.
+export function summariseModel(model:string,scored:any[]){
+ const times=scored.map(item=>item.ms).filter((v:any)=>Number.isFinite(v));
+ return {model,cases:scored.length,correct:scored.filter(item=>item.correct).length,accuracy:scored.length?scored.filter(item=>item.correct).length/scored.length:0,
+  unsupported_claims:scored.filter(item=>item.forbidden.length).length,errors:scored.filter(item=>item.error).length,
+  p50_ms:percentile(times,50),p95_ms:times.length>=100?percentile(times,95):null,failures:scored.filter(item=>!item.correct).map(item=>item.id)};
+}
+
+// Ranked by safety first (unsupported claims), then accuracy, then median latency. Ties keep their input order.
+export function rankModels(report:any[]){
+ return [...report].sort((a,b)=>a.unsupported_claims-b.unsupported_claims||b.accuracy-a.accuracy||(a.p50_ms??Infinity)-(b.p50_ms??Infinity));
 }

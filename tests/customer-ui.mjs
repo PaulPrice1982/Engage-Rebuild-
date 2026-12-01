@@ -51,6 +51,15 @@ bulkTree=bulkPanel.render(props());
 check(bulkCalls.length===1,'delete selection opens confirmation without writing');
 await nodes(bulkTree).find(node=>node.type==='Button'&&words(node)==='Delete permanently').props.onClick();
 check(bulkCalls[1].body.confirmed===true&&bulkCalls[1].body.sourceIds.join(',')==='current,archived','explicit confirmation commits exactly the selected source IDs');
+const reviewPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{
+ ...components,base44:{functions:{invoke:async(name,body)=>name==='getWorkspaceData'?{data:{items:[{id:'draft',title:'Prices',status:'ready',approved:false}]}}:
+  body.action==='review'?{data:{source:{id:'draft',title:'Prices',status:'ready',approved:false},content:'It costs £500.',previousContent:'',speakability:[{code:'price_without_product',excerpt:'It costs £500.',advice:'Name the product or service in the same sentence as its price, just before the amount.'}]}}:{data:{ok:true}}}},
+});
+reviewPanel.render(props());await flush();let reviewTree=reviewPanel.render(props());
+await nodes(reviewTree).find(node=>node.type==='Button'&&words(node)==='Review').props.onClick();reviewTree=reviewPanel.render(props());
+const hardToSay=nodes(reviewTree).find(node=>node.props['aria-label']==='Hard to read aloud');
+check(hardToSay&&words(hardToSay).includes('It costs £500.')&&words(hardToSay).includes('Name the product'),'review lists hard-to-read-aloud wording with advice');
+check(nodes(reviewTree).find(node=>node.type==='Button'&&words(node)==='Approve for agent')?.props.disabled===false,'speakability warnings never block approval');
 check(nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.value==='on','Knowledge displays current On state');
 check(!words(tree).includes('Only approved, active knowledge')&&!words(tree).includes('Change this in Assistant'),'old approval banner is removed');
 check(!nodes(tree).some(n=>n.type==='WebsiteManager'),'website panel is not on the main Knowledge page');

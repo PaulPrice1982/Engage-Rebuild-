@@ -4,6 +4,7 @@ import { createClientFromRequest } from '../../runtime/client.ts';
 import { authorizeWorkspace } from '../../shared/access.ts';
 import {fetchWebsite} from '../../shared/website.ts';
 import { stripHtml, indexKnowledge, isPublicHttpUrl } from '../../shared/knowledge.ts';
+import {speakabilityIssues} from '../../shared/speakability.ts';
 
 export default async function (req) {
   try {
@@ -35,7 +36,7 @@ export default async function (req) {
     if(text.length>400000)return Response.json({error:'This page has too much text. Add a more specific page or paste a shorter section.'},{status:422});
     const title = String(body.title || readable.title || new URL(url).hostname).trim().slice(0,140);
 
-    if(body.previewOnly===true)return Response.json({preview:{title,text,url,char_count:text.length}});
+    if(body.previewOnly===true)return Response.json({preview:{title,text,url,char_count:text.length,speakability:speakabilityIssues(text)}});
 
     const source = await indexKnowledge(base44, auth.workspace, {
       title,

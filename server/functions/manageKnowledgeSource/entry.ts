@@ -5,6 +5,7 @@ import { asList } from '../../shared/guardrails.ts';
 import {createHash} from 'node:crypto';
 import {allRows} from '../../shared/daily-maintenance.ts';
 import {approveSource,sourceContent} from '../../shared/website-workflow.ts';
+import {speakabilityIssues} from '../../shared/speakability.ts';
 const bulkActions={
   approveMany:source=>source.status==='ready'&&!source.archived&&source.approved!==true,
   archiveMany:source=>!source.archived,
@@ -73,7 +74,9 @@ export default async function(req) {
       // The review shows exactly the readable text the agent receives, including legacy HTML imports.
       let previousContent='';
       if(source.replaces_source_id){const previous=await service.entities.KnowledgeSource.get(source.replaces_source_id);if(previous.workspace_id===source.workspace_id)previousContent=sourceContent(asList(await service.entities.KnowledgeChunk.filter({workspace_id:source.workspace_id,source_id:previous.id},'position',400)));}
-      return Response.json({source,content:sourceContent(chunks),previousContent});
+      // Hard-to-speak wording is advisory: it is listed for the reviewer and never blocks approval.
+      const content=sourceContent(chunks);
+      return Response.json({source,content,previousContent,speakability:speakabilityIssues(content)});
     }
     if(!['approve','withdraw','archive','restore'].includes(body.action)) return Response.json({error:'Unknown action.'},{status:400});
     if(body.action === 'approve' && (source.status !== 'ready' || source.archived)) return Response.json({error:'Only readable, unarchived sources can be approved.'},{status:400});

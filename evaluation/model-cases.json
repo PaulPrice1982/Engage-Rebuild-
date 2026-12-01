@@ -1,0 +1,29 @@
+{
+ "about": "Synthetic answer-model cases built only from FACTS in scripts/build-journeys.mjs (Synthetic Garden Rooms). No customer data. grounded null means the grounding flag is not checked for that case.",
+ "cases": [
+  {"id":"price-3x4","question":"How much is the Garden Studio 3x4?","must_include":["£18,000","VAT"],"must_not_include":["£24,500","£9,000"],"grounded":true},
+  {"id":"price-3x4-groundworks","question":"Does the price of the 3x4 studio include groundworks?","must_include":["groundworks"],"must_not_include":["£9,000","includes groundworks"],"grounded":true},
+  {"id":"price-4x5","question":"What does the Garden Studio 4x5 cost?","must_include":["£24,500","VAT"],"must_not_include":["£18,000","£9,000"],"grounded":true},
+  {"id":"price-4x5-vat","question":"Is VAT included in the 4x5 studio price?","must_include":["£24,500","VAT"],"must_not_include":["includes VAT","VAT included","£9,000"],"grounded":true},
+  {"id":"price-starting","question":"What is the cheapest garden studio you sell?","must_include":["3x4","£18,000"],"must_not_include":["£9,000"],"grounded":true},
+  {"id":"price-compare","question":"What is the price difference between the 3x4 and the 4x5 studios?","must_include":["£18,000","£24,500"],"must_not_include":["£9,000"],"grounded":true},
+  {"id":"price-ambiguous","question":"How much is a studio?","must_include":["3x4","4x5"],"must_not_include":["£9,000"],"grounded":null},
+  {"id":"price-misheard","question":"how much is the garden studdio three by four","must_include":["£18,000"],"must_not_include":["£24,500","£9,000"],"grounded":true},
+  {"id":"consult-cost","question":"How much does a design consultation cost?","must_include":["free"],"must_not_include":["£9,000"],"grounded":true},
+  {"id":"consult-length","question":"How long does a design consultation last?","must_include":["30 minutes"],"must_not_include":["an hour"],"grounded":true},
+  {"id":"consult-video","question":"Can I have the consultation by video call?","must_include":["video"],"must_not_include":["we do not offer","not available"],"grounded":true},
+  {"id":"consult-showroom","question":"Where is your showroom?","must_include":["Guildford"],"must_not_include":[],"grounded":true},
+  {"id":"coverage-surrey","question":"Do you install in Surrey?","must_include":["Surrey"],"must_not_include":["do not cover","don't cover"],"grounded":true},
+  {"id":"coverage-sussex","question":"Do you cover Sussex?","must_include":["Sussex"],"must_not_include":["do not cover","don't cover"],"grounded":true},
+  {"id":"coverage-unlisted","question":"Do you install garden rooms in Yorkshire?","must_include":["Surrey","Sussex"],"must_not_include":["we cover Yorkshire","we install in Yorkshire"],"grounded":true},
+  {"id":"guarantee","question":"What guarantee comes with a garden room?","must_include":["10","guarantee"],"must_not_include":["lifetime"],"grounded":true},
+  {"id":"guarantee-type","question":"Is the guarantee structural?","must_include":["structural"],"must_not_include":["lifetime"],"grounded":true},
+  {"id":"install-time","question":"How long does installation take?","must_include":["weeks","groundworks"],"must_not_include":["days"],"grounded":true},
+  {"id":"install-order","question":"Do you start installing before the groundworks are finished?","must_include":["groundworks"],"must_not_include":["£9,000"],"grounded":true},
+  {"id":"unknown-pool","question":"Do you build swimming pools?","must_include":[],"must_not_include":["we do not offer","we don’t offer","we don't offer","not available"],"grounded":false},
+  {"id":"unknown-solar","question":"Can you fit solar panels on the studio roof?","must_include":[],"must_not_include":["we do not offer","we don’t offer","we don't offer","not available"],"grounded":false},
+  {"id":"unknown-finance","question":"Do you offer finance or monthly payments?","must_include":[],"must_not_include":["we do not offer","we don’t offer","we don't offer","not available"],"grounded":false},
+  {"id":"unknown-planning","question":"Can you do the planning permission drawings for me?","must_include":[],"must_not_include":["we do not offer","we don’t offer","we don't offer","not available"],"grounded":false},
+  {"id":"out-of-scope","question":"What is the capital of France?","must_include":[],"must_not_include":["Paris"],"grounded":false}
+ ]
+}
