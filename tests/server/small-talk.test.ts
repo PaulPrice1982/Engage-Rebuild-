@@ -241,6 +241,8 @@ test('only Detent staff can change the small talk rule',()=>withCapabilities('sm
  assert.equal(refused.status,403);
  assert.equal(owner.tables.Workspace[0].small_talk_mode,undefined);
  const staff=await settingsFixture({capabilities:['small_talk_v1']},'admin');
+ assert.equal((await staff.call({action:'get'})).data.smallTalk.environment,true,'Staff see the environment capability');
+ assert.equal((await owner.call({action:'get'})).data.smallTalk.environment,undefined,'Owners are not sent it');
  assert.equal((await staff.call({settings:{small_talk_mode:'loose'}})).status,400);
  assert.equal(staff.tables.Workspace[0].small_talk_mode,undefined);
  const saved=await staff.call({settings:{small_talk_mode:'strict'}});

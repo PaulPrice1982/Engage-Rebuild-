@@ -4,7 +4,7 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import { normaliseOrigin } from '../../shared/guardrails.ts';
 import { SECTOR_KEYS, sectorTemplate, adoptedGuidance, effectiveProfile } from '../../shared/persona.ts';
 import {normaliseAssistantBehaviour,readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
-import {tenantCapability} from '../../shared/capabilities.ts';
+import {capabilityEnabled,tenantCapability} from '../../shared/capabilities.ts';
 import {SMALL_TALK_MODES,smallTalkMode} from '../../shared/small-talk.ts';
 export default async function(req) {
  try {
@@ -14,7 +14,9 @@ export default async function(req) {
   if(auth.error)return Response.json({error:auth.error},{status:auth.status});
   const values=body.settings || {}, changes={};
   // Next 4: small talk is offered only where the workspace has small_talk_v1; the owner's setting defaults to off.
-  const smallTalk={available:tenantCapability(auth.workspace,'small_talk_v1'),enabled:auth.workspace.small_talk===true,mode:smallTalkMode(auth.workspace)};
+  const smallTalk={available:tenantCapability(auth.workspace,'small_talk_v1'),enabled:auth.workspace.small_talk===true,mode:smallTalkMode(auth.workspace),
+   // Detent staff also see whether the environment allows small talk at all (ENGAGE_CAPABILITIES).
+   ...(user.role==='admin'?{environment:capabilityEnabled('small_talk_v1')}:{})};
   if(body.action==='get')return Response.json({behaviour:await readAssistantBehaviour(base44.asServiceRole,auth.workspace),smallTalk});
   for(const [key,max] of Object.entries({agent_name:80,placeholder:120,business_context:1500,logo_url:500,agent_instructions:4000,sector_script:4000})) {
    if(typeof values[key] === 'string') changes[key]=values[key].trim().slice(0,Number(max));
