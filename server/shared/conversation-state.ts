@@ -35,10 +35,28 @@ export function emptyState(){
  return {schema:STATE_SCHEMA_VERSION,state_version:0,sequence:0,facts:{} as Record<string,any>,questions:[] as any[],events:[] as any[]};
 }
 
-// Older documents without state start empty; unknown shapes are never trusted as facts.
+// CH14 strict contract for a stored state. Extra keys are allowed (later features add them); the core shape is not
+// negotiable, because a fact read from a malformed record could be presented to the visitor as their own words.
+export function stateProblems(raw:any){
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return ['not an object'];
+ const problems:string[]=[];
+ if(raw.schema!==STATE_SCHEMA_VERSION)problems.push('schema '+String(raw.schema));
+ for(const key of ['state_version','sequence'])if(raw[key]!==undefined&&!(Number.isFinite(raw[key])&&raw[key]>=0))problems.push(key);
+ if(raw.facts!==undefined&&(!raw.facts||typeof raw.facts!=='object'||Array.isArray(raw.facts)))problems.push('facts');
+ else for(const [concept,fact] of Object.entries<any>(raw.facts||{}))
+  if(!CONCEPT_PATTERN.test(concept)||!fact||typeof fact!=='object'||!FACT_STATUSES.includes(fact.status)||typeof fact.value!=='string'){problems.push('fact '+concept.slice(0,40));break;}
+ for(const key of ['questions','events'])if(raw[key]!==undefined&&(!Array.isArray(raw[key])||raw[key].some((item:any)=>!item||typeof item!=='object')))problems.push(key);
+ return problems;
+}
+
+// Older documents without state start empty; unknown shapes are never trusted as facts. A record that fails the
+// contract, including one written by a newer release before a rollback, is not discarded: it is carried, unread,
+// in preserved_unreadable, so the next write keeps it and a later release or a person can recover it.
 export function readState(conversation:any){
  const raw=conversation?.conversation_state;
- if(!raw||typeof raw!=='object'||raw.schema!==STATE_SCHEMA_VERSION)return emptyState();
+ if(raw===undefined||raw===null)return emptyState();
+ const problems=stateProblems(raw);
+ if(problems.length)return {...emptyState(),preserved_unreadable:{reason:problems.slice(0,5).join(', '),schema:raw?.schema??null,data:structuredClone(raw)}};
  return {...emptyState(),...structuredClone(raw),facts:{...(raw.facts||{})},questions:[...(raw.questions||[])],events:[...(raw.events||[])]};
 }
 

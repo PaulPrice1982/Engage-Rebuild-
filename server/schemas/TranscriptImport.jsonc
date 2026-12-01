@@ -1,0 +1,98 @@
+{
+  "name": "TranscriptImport",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "import_id": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "number"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "proposed",
+        "merged"
+      ]
+    },
+    "file_name": {
+      "type": "string"
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "txt",
+        "srt",
+        "vtt",
+        "docx"
+      ]
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "checksum": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "created_by": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "flags": {
+      "type": "array"
+    },
+    "redaction": {
+      "type": "object"
+    },
+    "turns": {
+      "type": "array"
+    },
+    "proposal": {
+      "type": "object"
+    },
+    "merged_items": {
+      "type": "array"
+    },
+    "resolved_items": {
+      "type": "array"
+    },
+    "resolved_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "import_id",
+    "checksum",
+    "expires_at"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -83,7 +83,9 @@ test('AT33 a transcript stays quarantined even when knowledge auto-approval is o
  assert.equal(ctx.tables.KnowledgeSource.length,1,'No knowledge source is created');
  assert.equal(ctx.tables.KnowledgeChunk.length,1);
  assert.deepEqual(ctx.tables.BDConfigVersion.find(r=>r.id==='published-1').conversation_web,{routes:[],nodes:[],edges:[]},'The published version is untouched');
- const stored=JSON.stringify(ctx.tables.BDConfigVersion);
+ // CH14: imports now live in TranscriptImport, so the check covers that table as well as the configuration.
+ const stored=JSON.stringify([ctx.tables.BDConfigVersion,ctx.tables.TranscriptImport]);
+ assert.equal(ctx.tables.TranscriptImport.length,1,'The redacted import is stored in its own table');
  for(const secret of ['jo@example.invalid','07700 900123','Jo Bloggs','GU1 1AA'])assert.ok(!stored.includes(secret),'The original personal data is not stored: '+secret);
  assert.ok(Date.parse(result.data.import.expires_at)-Date.now()>29*86_400_000,'Imports carry a retention expiry');
 });

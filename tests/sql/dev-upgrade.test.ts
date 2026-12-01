@@ -9,7 +9,8 @@ test('real SQL upgrades the previous Dev schema additively, rolls back DDL failu
  const previous=process.env.SQL_DATABASE;
  const read=file=>readFile(new URL('../../'+file,import.meta.url),'utf8');
  const installedSchema=await read('tests/fixtures/engage-schema-before-features.sql'),migration=await read('database/002-dev-knowledge-telemetry.sql');
- reviewDevSchema({installedSchema,migration,sourceSchema:await read('database/001-initial.sql'),manifest:JSON.parse(await read('deploy/dev-schema-review.json'))});
+ // CH14: the reviewed package also carries migration 003, which the review checks before anything is applied.
+ reviewDevSchema({installedSchema,migration,migrations:{'database/003-transcript-import.sql':await read('database/003-transcript-import.sql')},sourceSchema:await read('database/001-initial.sql'),manifest:JSON.parse(await read('deploy/dev-schema-review.json'))});
  try{
   process.env.SQL_DATABASE='master';await query("IF DB_ID(N'EngageTestSchemaUpgrade') IS NULL CREATE DATABASE [EngageTestSchemaUpgrade];");await closeDatabase();process.env.SQL_DATABASE='EngageTestSchemaUpgrade';
   await atomic('upgrade-fixture',async()=>{for(const batch of installedSchema.split(/^GO\s*$/mi))if(batch.trim())await query(batch);});

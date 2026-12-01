@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import nodePath from 'node:path';
-import {pathToFileURL} from 'node:url';
+import {pathToFileURL,fileURLToPath} from 'node:url';
 import ts from 'typescript';
 let serial=0;
-export async function loadSource(path:string,deps:any){
+export async function loadSource(location:string|URL,deps:any){
+ // Callers pass either a repository-relative path or a file URL; relative imports resolve against either.
+ const path=location instanceof URL?fileURLToPath(location):location;
  let source=fs.readFileSync(path,'utf8');
  for(const match of [...source.matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"];?/g)]){
   if(!(match[2] in deps))continue;

@@ -815,6 +815,10 @@
     {
      "file": "tests/server/question-selector-resume.test.ts",
      "test": "AT62 resume restores the outstanding question instead of selecting an earlier or unasked one"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "CH14 AT57 a booking left running when the service stopped reconciles once after restart and keeps the accepted facts"
     }
    ],
    "remaining": "Rehearse a real process restart on Dev."
@@ -1004,4 +1008,4 @@
    "remaining": "The widget transcript change has no component test."
   }
  ]
-}
+}

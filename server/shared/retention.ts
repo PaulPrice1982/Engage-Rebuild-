@@ -45,6 +45,8 @@ export async function applyRetention({service,lock,now=new Date(),tenantEntities
     // Remove copied transcript evidence as well as primary messages.
     for(const insight of await allRows(service.entities.LearningInsight,{workspace_id:ws.id,created_date:{$lt:cutoff}}))if(insight.evidence?.length)await service.entities.LearningInsight.update(insight.id,{evidence:[],rationale:''});
     await service.entities.ConversationArchive.deleteMany({workspace_id:ws.id,expires_at:{$lte:now.toISOString()}});
+    // CH14: redacted transcript imports expire after 30 days; the editor already hides them, this removes them.
+    await service.entities.TranscriptImport.deleteMany({workspace_id:ws.id,expires_at:{$lte:now.toISOString()}});
     await service.entities.Conversation.deleteMany({workspace_id:ws.id,anonymised:true,last_activity_at:{$lte:new Date(now.getTime()-90*DAY_MS).toISOString()}});
    }
    await service.entities.Workspace.update(ws.id,{retention_checked_at:now.toISOString(),retention_error:''});

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {reviewDevSchema,readDevSchemaReview,schemaHash} from '../../server/runtime/dev-schema-review.mjs';
 const read=file=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
-const input=()=>({sourceSchema:read('database/001-initial.sql'),installedSchema:read('tests/fixtures/engage-schema-before-features.sql'),migration:read('database/002-dev-knowledge-telemetry.sql'),manifest:JSON.parse(read('deploy/dev-schema-review.json'))});
+// CH14: the package now carries two reviewed migrations (002 and 003), so the review input includes both.
+const input=()=>({sourceSchema:read('database/001-initial.sql'),installedSchema:read('tests/fixtures/engage-schema-before-features.sql'),migration:read('database/002-dev-knowledge-telemetry.sql'),migrations:{'database/003-transcript-import.sql':read('database/003-transcript-import.sql')},manifest:JSON.parse(read('deploy/dev-schema-review.json'))});
 test('reviewed Dev migration accepts the installed baseline and harmless Windows line endings',()=>{
- const original=input(),result=reviewDevSchema(original);assert.equal(result.tables.length,8);
+ const original=input(),result=reviewDevSchema(original);assert.equal(result.tables.length,9);// CH14: 8 feature tables plus TranscriptImport
  assert.equal(reviewDevSchema({...original,installedSchema:'\uFEFF'+original.installedSchema.replace(/\r?\n/g,'\r\n')}).installedHash,result.installedHash);
  assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:original.sourceSchema}));
 });
@@ -17,7 +18,7 @@ test('unknown schemas, changed migration files and destructive SQL remain blocke
 });
 test('staging may defer only permission-denied baseline reads; installation and package checks remain strict',async()=>{
  const original=input();let deniedCode='EPERM',tamper=false;
- const read=async file=>{if(file.includes('installed-app'))throw Object.assign(Error('restricted installed baseline'),{code:deniedCode});if(file.endsWith('dev-schema-review.json'))return JSON.stringify(original.manifest);if(file.endsWith('002-dev-knowledge-telemetry.sql'))return original.migration;return original.sourceSchema+(tamper?'\n-- changed':'');};
+ const read=async file=>{if(file.includes('installed-app'))throw Object.assign(Error('restricted installed baseline'),{code:deniedCode});if(file.endsWith('dev-schema-review.json'))return JSON.stringify(original.manifest);if(file.endsWith('002-dev-knowledge-telemetry.sql'))return original.migration;if(file.endsWith('003-transcript-import.sql'))return original.migrations['database/003-transcript-import.sql'];return original.sourceSchema+(tamper?'\n-- changed':'');};
  await assert.rejects(readDevSchemaReview('source-package','installed-app',{read}),/restricted/);
  assert.equal((await readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true})).deferred,true);
  tamper=true;await assert.rejects(readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true}),/staged SQL/);
@@ -45,4 +46,27 @@ test('Dev startup checks installed tables and seeds catalogues using CRUD only',
   await assert.rejects(module.ensureFeatureSchema(),/reviewed Dev database migration/);assert.equal(created.length,0);
   missing=[];await module.ensureFeatureSchema();assert.equal(created.length,4);assert.ok(created.filter(row=>row.connection_type==='calendar').every(row=>row.published));const voice=created.find(row=>row.key==='elevenlabs-voice');assert.equal(voice.published,false);assert.equal(voice.connection_type,'voice');
  }finally{for(const [key,value] of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;}
+});
+
+test('CH14 migration 003 is reviewed on its own checksum and table list, and the earlier baseline stays installable',()=>{
+ const original=input(),file='database/003-transcript-import.sql',text=original.migrations[file];
+ assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:read('tests/fixtures/engage-schema-before-transcript-import.sql')}),'The current Dev baseline upgrades');
+ assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:original.sourceSchema}),'A fresh install with the table is a reviewed baseline for the next release');
+ assert.throws(()=>reviewDevSchema({...original,migrations:{}}),/missing from the package/);
+ assert.throws(()=>reviewDevSchema({...original,migrations:{[file]:text+'\n-- changed'}}),/checksum/);
+ const extra=text+'\nCREATE TABLE [engage].[Unreviewed] ([id] nvarchar(64) NOT NULL PRIMARY KEY);';
+ const reseal=(sql,tables=['TranscriptImport'])=>({...original,migrations:{[file]:sql},manifest:{...original.manifest,migrations:[original.manifest.migrations[0],{...original.manifest.migrations[1],sha256:schemaHash(sql),tables}]}});
+ assert.throws(()=>reviewDevSchema(reseal(extra)),/only its reviewed feature tables/,'A re-sealed checksum cannot add a table');
+ assert.throws(()=>reviewDevSchema(reseal(extra,['TranscriptImport','Unreviewed'])),/not approved/,'The manifest alone cannot approve a table');
+ assert.throws(()=>reviewDevSchema(reseal(text+'\nALTER TABLE [engage].[Conversation] ADD [x] int;')),/cannot alter/);
+ assert.throws(()=>reviewDevSchema(reseal(text+'\nDROP TABLE [engage].[Conversation];')),/additive/);
+ assert.throws(()=>reviewDevSchema({...original,manifest:{...original.manifest,version:1}}),/Unrecognised/);
+ const rollback=read('database/rollback/003-transcript-import.sql');assert.match(rollback,/IF EXISTS \(SELECT 1 FROM \[engage\]\.\[TranscriptImport\]\)\s+THROW/,'The rollback refuses while imports exist');
+});
+test('CH14 the Dev installer ships migration 003, records it and waits for the transcript store to report ready',()=>{
+ const installer=read('deploy/Apply-Dev-Voice.ps1');
+ assert.match(installer,/'database\\003-transcript-import\.sql'/);
+ assert.match(installer,/foreach \(\$migration in @\('002-dev-knowledge-telemetry','003-transcript-import'\)\)/);
+ assert.match(installer,/-contains 'transcript-import-store-v1'/);
+ assert.match(read('server/app.ts'),/SELECT TOP 1 id FROM \[engage\]\.\[TranscriptImport\][^\n]*'transcript-import-store-v1'/);
 });

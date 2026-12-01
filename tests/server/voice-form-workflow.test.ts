@@ -180,6 +180,25 @@ test('CH03 AT44 AT45 the action ledger records a lost submission as unknown and 
   assert.equal(f.writes,1,'Still exactly one callback');
  }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
 });
+test('CH14 AT57 a booking left running when the service stopped reconciles once after restart and keeps the accepted facts',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const f=await fixture();await f.collect();
+  const stored=()=>f.tables.Conversation.find(row=>row.id===f.conversation.id);
+  stored().conversation_state={schema:1,state_version:2,sequence:2,facts:{'purchase.budget':{value:'£12,000',status:'confirmed'},'service.need':{value:'A garden office',status:'confirmed'}},questions:[],events:[]};
+  f.loseResponse();await f.call('Yes, please send it.');
+  assert.equal(f.writes,1,'The provider accepted the booking before the service stopped');
+  // The release stopped between starting the action and recording its outcome.
+  stored().action_attempts=stored().action_attempts.map(item=>({...item,status:'running',settled_at:undefined,http_status:undefined}));
+  const facts=structuredClone(stored().conversation_state.facts);
+  await f.call('Yes, please send it.');
+  const ledger=stored().action_attempts;
+  assert.equal(ledger.length,2);assert.equal(ledger[1].status,'succeeded');
+  assert.equal(ledger[1].reconciles,ledger[0].id,'The retry reconciles the attempt that was left running');
+  assert.equal(ledger[1].idempotency_key,ledger[0].idempotency_key);
+  assert.equal(f.writes,1,'Still exactly one callback');
+  assert.deepEqual(stored().conversation_state.facts,facts,'Accepted facts survive the restart untouched');
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
 test('CH04 AT40 withdrawn service evidence holds the submission and keeps the draft until it is re-established',async()=>{
  const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
   const f=await fixture();await f.collect();

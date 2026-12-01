@@ -882,3 +882,31 @@ BEGIN
  CREATE INDEX [IX_OAuthConnection_account_id] ON [engage].[OAuthConnection] ([idx_account_id]);
 END;
 GO
+-- 2026.12.01v0.15 CH14: transcript imports move from the draft configuration record to their own table.
+-- Appended by hand rather than regenerated so that every earlier table stays byte-identical; see database/003-transcript-import.sql.
+IF OBJECT_ID(N'engage.TranscriptImport',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[TranscriptImport] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [import_id] AS JSON_VALUE([data], '$.import_id'),
+ [revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.revision')),
+ [status] AS JSON_VALUE([data], '$.status'),
+ [file_name] AS JSON_VALUE([data], '$.file_name'),
+ [format] AS JSON_VALUE([data], '$.format'),
+ [purpose] AS JSON_VALUE([data], '$.purpose'),
+ [checksum] AS JSON_VALUE([data], '$.checksum'),
+ [created_at] AS JSON_VALUE([data], '$.created_at'),
+ [expires_at] AS JSON_VALUE([data], '$.expires_at'),
+ [flags] AS JSON_QUERY([data], '$.flags'),
+ [redaction] AS JSON_QUERY([data], '$.redaction'),
+ [turns] AS JSON_QUERY([data], '$.turns'),
+ [proposal] AS JSON_QUERY([data], '$.proposal'),
+ [merged_items] AS JSON_QUERY([data], '$.merged_items'),
+ [resolved_items] AS JSON_QUERY([data], '$.resolved_items'),
+ [resolved_by] AS JSON_VALUE([data], '$.resolved_by')
+ );
+ CREATE INDEX [IX_TranscriptImport_created] ON [engage].[TranscriptImport] ([created_date]);
+ ALTER TABLE [engage].[TranscriptImport] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_TranscriptImport_workspace_id] ON [engage].[TranscriptImport] ([idx_workspace_id]);
+END;
+GO

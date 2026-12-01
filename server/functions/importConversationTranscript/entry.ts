@@ -69,7 +69,7 @@ export default async function(req:Request){
     const result=applyChangeSet(current.graph,accepted,{sourceIds:approved.sourceIds});
     if(!result.valid)return Response.json({error:'The merged draft would not be valid.',errors:result.errors},{status:422});
     await saveDraftGraph(service,record,result.graph,current.revision+1);
-    await saveImport(service,{...record,transcript_imports:imports},{...job,status:'merged',merged_items:[...job.merged_items,...accepted.map((item:any)=>item.id)]});
+    await saveImport(service,record,{...job,status:'merged',merged_items:[...job.merged_items,...accepted.map((item:any)=>item.id)]});
     return Response.json({merged:accepted.map((item:any)=>item.id),draft:{graph:result.graph,revision:current.revision+1}});
    }
    return fail('Unknown transcript action.',400);

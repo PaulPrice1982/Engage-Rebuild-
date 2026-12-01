@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "sourceSchemaSha256": "7c2f0ce3ac997e112ad8ca470f44ba494a6138b2799252b3278cd1d92a1503d1",
+  "version": 2,
+  "sourceSchemaSha256": "4b5a490a8ec1a29ba34098567f9987859fdada87fb4836652c17835f4aed0aec",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -13,19 +13,35 @@
     {
       "sha256": "7c2f0ce3ac997e112ad8ca470f44ba494a6138b2799252b3278cd1d92a1503d1",
       "description": "Fresh-install baseline without the retired threshold field"
+    },
+    {
+      "sha256": "4b5a490a8ec1a29ba34098567f9987859fdada87fb4836652c17835f4aed0aec",
+      "description": "Fresh-install baseline with the TranscriptImport table (2026.12.01v0.15 CH14)"
     }
   ],
-  "migrationFile": "database/002-dev-knowledge-telemetry.sql",
-  "migrationSha256": "2745f26fdc97c5f26ec25a6a97f28165ee048ef15339775c65551702049acaf5",
-  "tables": [
-    "AgentUsage",
-    "ArchiveAccessAudit",
-    "CommercialRequest",
-    "ConversationArchive",
-    "CustomerErasure",
-    "IntegrationCatalog",
-    "IntegrationSuggestion",
-    "UsageAlert"
+  "migrations": [
+    {
+      "file": "database/002-dev-knowledge-telemetry.sql",
+      "sha256": "2745f26fdc97c5f26ec25a6a97f28165ee048ef15339775c65551702049acaf5",
+      "tables": [
+        "AgentUsage",
+        "ArchiveAccessAudit",
+        "CommercialRequest",
+        "ConversationArchive",
+        "CustomerErasure",
+        "IntegrationCatalog",
+        "IntegrationSuggestion",
+        "UsageAlert"
+      ]
+    },
+    {
+      "file": "database/003-transcript-import.sql",
+      "sha256": "ce001b5c61f10966d081089abb2311b38b3755b3acc8fd94b62abad3f6344c94",
+      "tables": [
+        "TranscriptImport"
+      ],
+      "rollback": "database/rollback/003-transcript-import.sql (manual; refuses while the table holds imports)"
+    }
   ],
   "existingTableChanges": [
     {
