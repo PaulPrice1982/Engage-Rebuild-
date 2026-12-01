@@ -17,7 +17,7 @@ async function load(path){
    const module=await load(target);
    const key='__module_'+moduleCount++;
    globalThis[key]=module;
-   source=source.replace(match[0],'const '+match[1]+'=globalThis['+JSON.stringify(key)+'];');
+   source=source.replace(match[0],'const '+match[1].replace(/\b(\w+)\s+as\s+(\w+)\b/g,'$1:$2')+'=globalThis['+JSON.stringify(key)+'];');
   }
  }
  const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;

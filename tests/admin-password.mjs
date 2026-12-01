@@ -10,7 +10,7 @@ async function load(path){
  for(const match of [...source.matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"];?/g)]){
   if((match[2].startsWith('npm:')||match[2].endsWith('/runtime/client.ts')))source=source.replace(match[0],'const createClientFromRequest=()=>globalThis.__client;');
   else if(match[2].startsWith('node:'))continue;
-  else {const target=fileURLToPath(new URL(match[2],pathToFileURL(path)));const mod=await load(target),key='__improvement_'+count++;globalThis[key]=mod;source=source.replace(match[0],'const '+match[1]+'=globalThis['+JSON.stringify(key)+'];');}
+  else {const target=fileURLToPath(new URL(match[2],pathToFileURL(path)));const mod=await load(target),key='__improvement_'+count++;globalThis[key]=mod;source=source.replace(match[0],'const '+match[1].replace(/\b(\w+)\s+as\s+(\w+)\b/g,'$1:$2')+'=globalThis['+JSON.stringify(key)+'];');}
  }
  const result=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));
  cache.set(path,result);return result;

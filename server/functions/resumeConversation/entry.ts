@@ -3,7 +3,8 @@ import {formPayload} from '../../shared/voice-form.ts';
 import { createClientFromRequest } from '../../runtime/client.ts';
 import { findWorkspaceByKey } from '../../shared/access.ts';
 import { digestToken, widgetAccess } from '../../shared/guardrails.ts';
-import { activeConfig, knownAnswers, list, nextQuestion, bdQuestionPayload, DEFAULT_CONFIRMATION } from '../../shared/bd.ts';
+import { activeConfig, knownAnswers, list, nextQuestion as selectNextQuestion, bdQuestionPayload, DEFAULT_CONFIRMATION } from '../../shared/bd.ts';
+import {pendingQuestion,restoredQuestion} from '../../shared/pending-question.ts';
 import {guidedHandoffEnabled,handoffConfig,handoffQualification} from '../../shared/handoff.ts';
 import {hasApprovedHandoff} from '../../shared/approved-scope.ts';
 
@@ -36,13 +37,17 @@ export default async function(req) {
       const known=(await knownAnswers(service,workspace.id,conversation.id)).map;
       const requesting=conversation.bd_booking_requested===true || conversation.bd_handoff==='accepted';
       const qualified=guided&&handoffQualification(config,conversation.bd_lead_qualified===true,requesting);
-      const question=guided?null:nextQuestion(config,known,{bookingRequested:requesting,handoffDeclined:conversation.bd_handoff==='declined'});
+      // Restore the question the visitor was actually shown. Only when none is outstanding does the selector
+      // choose, and then it honours the persisted ledger of questions already asked.
+      const restored=guided?null:restoredQuestion(config,pendingQuestion(conversation,known),{bookingRequested:requesting});
+      const askedKeys=Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[];
+      const question=guided?null:restored||selectNextQuestion(config,known,{bookingRequested:requesting,handoffDeclined:conversation.bd_handoff==='declined',askedKeys});
       const detailsRequired=requesting&&!question&&(!guided||qualified)&&conversation.bd_handoff!=='declined';
       bd={state:detailsRequired?'details_required':question?'qualifying':'answering',version:config.version,
         mode:'callback_request',calendarReady:false,calendar:{live:false},question:bdQuestionPayload(question),
         collectedFields:config.questions.filter(item=>item.enabled!==false&&item.collect_in_form).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type,choices:item.choices||[],required:item.required_mode!=='optional'})),detailsRequired,qualifiedForHandoff:qualified,requestType:handoffRequestType(config,conversation),answers:known,handoff:conversation.bd_handoff||'',
         hostName:config.meta.host_name||'',service:config.meta.service_label||'specialist callback',
-        callMinutes:Number(config.meta.call_minutes)||20,confirmationText:DEFAULT_CONFIRMATION};
+        callMinutes:Number(config.meta.call_minutes)||20,confirmationText:DEFAULT_CONFIRMATION,questionRestored:!!restored};
     }
     if(approved&&conversation.voice_form?.scopeKey===conversation.approved_handoff_scope_key&&conversation.voice_form?.scopeKey&&!['complete','cancelled'].includes(conversation.voice_form.phase)){const form=formPayload(conversation.voice_form);bd={...(bd||{}),state:'details_required',detailsRequired:true,qualifiedForHandoff:true,question:null,requestType:form.kind,voiceForm:form};}
     return Response.json({messages,bd,confirmation});

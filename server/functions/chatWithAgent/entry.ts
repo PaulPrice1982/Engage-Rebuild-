@@ -10,7 +10,7 @@ import {businessOverviewQuestion,contextualQuery,conversationalReply,priceAuthor
 import {adoptedGuidance,profileGuidance,scriptQuestions} from '../../shared/persona.ts';
 import {knowledgeReviewTurn,workspaceKnowledgeSearch} from '../../shared/knowledge-review.ts';
 import {generateEvidence} from '../../shared/ai.ts';
-import {activeConfig,explicitHumanRequest,knownAnswers,recordAnswers,extractTurn,formulateFollowUp,journeyFlags,nextQuestion,scoreLead,bdQuestionPayload,DEFAULT_CONFIRMATION,list as listRows} from '../../shared/bd.ts';
+import {activeConfig,explicitHumanRequest,knownAnswers,recordAnswers,extractTurn,formulateFollowUp,journeyFlags,nextQuestion as selectNextQuestion,scoreLead,bdQuestionPayload,DEFAULT_CONFIRMATION,list as listRows} from '../../shared/bd.ts';
 import {APPROVED_SCOPE_POLICY,HANDOFF_SUBJECT_QUESTION,hasActiveHandoffScope,isUnspecifiedContactRequest,MISSING_KNOWLEDGE,SCOPE_BOUNDARY} from '../../shared/approved-scope.ts';
 import {approvedContactRoute,renderApprovedReply,RESPONSE_QUALITY_POLICY} from '../../shared/response-quality.ts';
 import {platformGuardrails} from '../../shared/platform-guardrails.mjs';
@@ -19,6 +19,7 @@ import {guidedHandoffEnabled,handoffConfig,handoffQualification,nextAnswerFirstQ
 import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
+import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -114,9 +115,12 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
   if(declinedOffer)smallTalk='Understood.';
   if(smallTalk&&/^(?:(?:okay|ok|right|so)[, ]+)?(?:anything else|what else)[?.! ]*$/i.test(message)&&history.some(turn=>turn.role==='agent'&&turn.grounded===true))smallTalk='';
   if(guided&&smallTalk.startsWith("You're welcome."))smallTalk="You're welcome.";
-  const clarification=humanRequest||suspicious||declinedOffer?'':requestClarification(message,history);let needsClarification=!!clarification;
-  let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',nextQuestion='';
-  let answer=clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=clarification?'clarification':smallTalk?'conversation':'no_approved_knowledge';
+  // A request to repeat the question returns the stored, delivered wording of the outstanding question.
+  const outstanding=!humanRequest&&!suspicious&&conversation.bd_pending_question&&REPEAT_QUESTION_REQUEST.test(message)?pendingQuestion(conversation,(await knownAnswers(service,workspace.id,conversation.id)).map):null;
+  if(outstanding)smallTalk='';
+  const clarification=outstanding||humanRequest||suspicious||declinedOffer?'':requestClarification(message,history);let needsClarification=!!clarification;
+  let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='';
+  let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':smallTalk?'conversation':'no_approved_knowledge';
   const inheritedScope=guided&&contactOnly&&!suspicious&&!declineHandoff&&
    await hasActiveHandoffScope(service,workspace,conversation).catch(()=>false);
   if(inheritedScope){
@@ -124,7 +128,7 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
    handoffSourceId=conversation.approved_handoff_source_id;
    handoffScopeKey=conversation.approved_handoff_scope_key;
   }
-  const needsLookup=!inheritedScope&&!needsClarification&&!smallTalk&&!suspicious&&!declineHandoff&&(!contactOnly||conversation.approved_handoff_scope_key);
+  const needsLookup=!outstanding&&!inheritedScope&&!needsClarification&&!smallTalk&&!suspicious&&!declineHandoff&&(!contactOnly||conversation.approved_handoff_scope_key);
   const knowledgeFetchStarted=performance.now();
   const lookup=needsLookup?await workspaceKnowledgeSearch(service,workspace.id):null;
   knowledgeFetchMs=Math.round(performance.now()-knowledgeFetchStarted);
@@ -177,7 +181,7 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
        const rendered=await renderApprovedReply({message,draft:parsed.draft_answer,alternative:parsed.brief_answer,evidence,recoveryEvidence,leadConversation,nextQuestion:leadConversation?parsed.next_question:'',history,maxSentences:guardrails.maxSentences,allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})});
        answerVerificationMs=Math.round(performance.now()-started);
        replyMode=rendered.method;
-       nextQuestion=rendered.nextQuestion||(rendered.method!=='quotation'&&rendered.answer?explorationQuestion:'');
+       suggestedFollowUpText=rendered.nextQuestion||(rendered.method!=='quotation'&&rendered.answer?explorationQuestion:'');
        answerStatus=rendered.answer?'answered':'answer_unverified';
        if(rendered.answer){
         const used=rendered.recoveryIndexes?rendered.recoveryIndexes.map(index=>recoveryEvidence[index]):replyMode==='quotation'?evidence.slice(0,1):evidence;
@@ -199,7 +203,7 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
    answer='I don’t have enough information to answer that accurately.'+(contactRoute?' You can contact the team at '+contactRoute+'.':'');
    replyMode='escalation';
   }
-  const preserveScope=smallTalk||declineHandoff;
+  const preserveScope=smallTalk||declineHandoff||!!outstanding;
   const sameScope=!!handoffScopeKey&&handoffScopeKey===conversation.approved_handoff_scope_key;
   const priorHandoff=preserveScope||sameScope?conversation:{...conversation,bd_handoff:'',bd_booking_requested:false};
   if(!preserveScope)await service.entities.Conversation.update(conversation.id,{
@@ -253,15 +257,15 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
       state='answering';
      }else if((flags.bookingRequested||flags.handoff==='accepted')&&calendarLive){
       // A live calendar takes over the handoff: routing essentials first, then the published times.
-      question=nextQuestion(journeyConfig,known,{handoffDeclined:false,bookingRequested:true,askedKeys,allowRepeat});
+      question=selectNextQuestion(journeyConfig,known,{handoffDeclined:false,bookingRequested:true,askedKeys,allowRepeat});
       if(question)state='qualifying';else state='finding_time';
      }else if(flags.bookingRequested||flags.handoff==='accepted'){
       // Arranging a call skips optional questions; only the routing essentials are asked first.
-      question=nextQuestion(journeyConfig,known,{handoffDeclined:false,bookingRequested:true,askedKeys,allowRepeat});
+      question=selectNextQuestion(journeyConfig,known,{handoffDeclined:false,bookingRequested:true,askedKeys,allowRepeat});
       if(question)state='qualifying';else{state='details_required';detailsRequired=true;}
      }else{
-      question=guided?nextAnswerFirstQuestion(config,known,{suggestedKey:needsTeamAnswer?'':proposal.nextQuestionKey,qualified:handoffQualified,discussionUseful,handoff:flags.handoff,askedKeys,allowRepeat}):nextQuestion(config,known,{handoffDeclined:flags.handoff==='declined',bookingRequested:false,askedKeys,allowRepeat});
-      if(question?.key==='handoff_interest'&&grounded&&explorationQuestion&&nextQuestion)question=null;
+      question=guided?nextAnswerFirstQuestion(config,known,{suggestedKey:needsTeamAnswer?'':proposal.nextQuestionKey,qualified:handoffQualified,discussionUseful,handoff:flags.handoff,askedKeys,allowRepeat}):selectNextQuestion(config,known,{handoffDeclined:flags.handoff==='declined',bookingRequested:false,askedKeys,allowRepeat});
+      if(question?.key==='handoff_interest'&&grounded&&explorationQuestion&&suggestedFollowUpText)question=null;
       state=question?'qualifying':'answering';
       if(question&&question.key==='handoff_interest'&&!flags.handoff)flags.handoff='offered';
      }
@@ -286,6 +290,10 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
       ...(!guided||testHarness?{score:scored.percentage,scorePercentage:scored.percentage,reasons:scored.reasons}:{}),qualified:!offTopic&&handoffQualified,qualifiedForHandoff:!offTopic&&handoffQualified,requestType,answers:known};
     }
    }catch{bdRoutingFailed=true;/* Qualification state is best-effort; the grounded answer is never lost. */}
+  }
+  if(!bd&&outstanding){
+   const question=restoredQuestion(engagement,outstanding)||{key:outstanding.key,wording:outstanding.wording};
+   bd={state:'qualifying',version:engagement?.version??conversation.bd_version??0,question:bdQuestionPayload(question),questionRepeated:true,handoff:conversation.bd_handoff||''};
   }
   if(!bd&&conversation.callback_request_ids?.length)bd={state:'requested',detailsRequired:false,requestSaved:true};
   if(!bd&&!guided&&handoffSourceId&&!outsideApprovedScope&&requestsHandoff){
@@ -328,7 +336,7 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
    }else if(needsClarification&&history.some(item=>item.role==='agent'&&item.clarification&&item.content===answer)){
     answer='I still can’t tell which service or detail you mean. Could you name it or ask another way?';
    }
-   if(grounded&&nextQuestion&&!requestsHandoff&&!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!answer.includes(nextQuestion))answer+='\n\n'+nextQuestion;
+   if(grounded&&suggestedFollowUpText&&!requestsHandoff&&!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!answer.includes(suggestedFollowUpText))answer+='\n\n'+suggestedFollowUpText;
    if(replyMode!=='quotation')answer=plainConversationText(answer)||fallback;
   }
   const qualificationQuestion=bd?.question?.wording || '';
@@ -346,7 +354,9 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
   if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});
-  await service.entities.Conversation.update(conversation.id,{message_count:(conversation.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...(testHarness?{test_harness:true}:{})});
+  // Only a question actually stored in the transcript becomes the outstanding question; a repeat keeps the original record.
+  const questionState=outstanding?{bd_question_repeats:repeatRecords(conversation.bd_question_repeats,outstanding.key,reply.id)}:bd?.question?{bd_pending_question:pendingRecord(bd.question,questionMessage?.id||reply.id)}:{};
+  await service.entities.Conversation.update(conversation.id,{message_count:(conversation.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,...(testHarness?{test_harness:true}:{})});
   return Response.json({conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1'});
  } catch {return Response.json({error:'The assistant could not check that right now. Please try again.'},{status:500});}
 }

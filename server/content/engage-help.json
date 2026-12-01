@@ -129,8 +129,8 @@
     "key": "qualification-bank",
     "category": "Enquiry setup",
     "title": "How the assistant qualifies enquiries",
-    "body": "Engage uses built-in qualification guidance in chat and voice. It answers from approved Knowledge first and asks one direct follow-up question when it will help the visitor make a decision or take the next step. Enquiry setup is where you configure callback details and team handover.",
-    "reviewed_at": "2026-11-27"
+    "body": "Engage uses built-in qualification guidance in chat and voice. It answers from approved Knowledge first and asks one direct follow-up question when it will help the visitor make a decision or take the next step. A question the assistant has already asked is not asked again in different words. If the visitor asks what the question was, the assistant repeats the outstanding question in the words it was first asked. When a visitor reopens a saved chat after asking for a callback, the outstanding question is shown again as it was asked instead of a new one being chosen. Enquiry setup is where you configure callback details and team handover.",
+    "reviewed_at": "2026-12-01"
   },
   {
     "key": "qualification-fields",
