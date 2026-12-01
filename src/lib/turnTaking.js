@@ -6,15 +6,39 @@ const normal=text=>String(text||'').toLowerCase().replace(/[’']/g,'').replace(
 const BACKCHANNEL=/^(?:m+[- ]?h+m+|m+h+m+|mhm|uh[- ]?huh|yeah|yep|yes|ok(?:ay)?|right|sure|i see|got it|ah+|oh+|alright|cool|great|lovely)(?: (?:yeah|yep|okay|ok|right|sure))?$/;
 export const isBackchannel=text=>BACKCHANNEL.test(normal(text).replace(/[.]/g,'').trim());
 
-// Device form and likely audio output, for the server's listening settings. Labels are read only when the
-// browser already exposes them; nothing is requested for this.
+// Next 3: the kind of audio device, for per-class listening timings. Read from what the browser already exposes:
+// device labels from enumerateDevices (only present once microphone permission is granted), the live microphone
+// track's settings, and the user agent as a fallback. Labels and ids stay in the browser; only the class name, the
+// form and the likely output are sent. Anything that cannot be told apart stays 'default'.
+export const DEVICE_CLASSES=['default','mobile','desktop','wired_headset','bluetooth_headset','speakerphone'];
+const BLUETOOTH=/bluetooth|airpods|\bbuds\b|galaxy buds|pixel buds|hands-?free|\bhfp\b|\ba2dp\b|\bbt\b|\bbeats\b|\bwh-\d|\bwf-\d/i;
+const WIRED=/head(?:set|phone)|earphone|earpods|in-?ear|\busb\b.*\b(?:audio|headset)\b|\bwired\b|lightning|3\.5 ?mm|headset earpiece/i;
+const EXTERNAL_SPEAKER=/speakerphone|conference|\bspeak \d|\bsync \d|powerconf|\bemeet\b|soundbar|\bmonitor\b|\bhdmi\b|displayport|\bexternal\b|\bjbl\b|\bsonos\b|\bbose\b.*speaker|\bspeaker\b/i;
+const BUILT_IN=/built-?in|internal|macbook|imac|\brealtek\b|conexant|cirrus|intel|smart sound|microphone array|\biphone\b|\bipad\b|\bphone\b|\bhandset\b|speakers? *\(/i;
+const pick=(devices,kind,id)=>{const list=devices.filter(d=>d.kind===kind);return list.find(d=>id&&d.deviceId===id)||list.find(d=>d.deviceId==='default')||list[0]||null;};
+// Pure: decides the class from the active input and output labels, the microphone track settings and whether the
+// browser reports a phone or tablet.
+/** @param {{mobile?:boolean,input?:string,output?:string,settings?:{sampleRate?:number}}} [options] */
+export function classifyAudioDevice({mobile=false,input='',output='',settings={}}={}){
+ const labels=[input,output].map(label=>String(label||'').replace(/^default\s*-\s*/i,'').trim()),text=labels.join(' ');
+ const narrowband=Number(settings?.sampleRate)>0&&Number(settings.sampleRate)<=16000;
+ if(BLUETOOTH.test(text))return EXTERNAL_SPEAKER.test(labels[1])&&!WIRED.test(labels[1])&&!/airpods|buds|head/i.test(labels[1])?'speakerphone':'bluetooth_headset';
+ // A headset label on a narrowband hands-free microphone is a Bluetooth headset even when the label does not say so.
+ if(WIRED.test(text))return narrowband?'bluetooth_headset':'wired_headset';
+ if(labels[1]&&EXTERNAL_SPEAKER.test(labels[1])&&!BUILT_IN.test(labels[1]))return 'speakerphone';
+ if(mobile)return 'mobile';
+ if(labels.some(label=>label&&BUILT_IN.test(label)))return 'desktop';
+ return 'default';
+}
 export async function describeDevice(dependencies={}){
  const nav=dependencies.navigator||globalThis.navigator||{};
  const mobile=nav.userAgentData?.mobile===true||/Mobi|Android|iPhone|iPad/i.test(String(nav.userAgent||''));
- let output='unknown';
- try{const devices=await nav.mediaDevices?.enumerateDevices?.()||[];const labels=devices.filter(d=>d.kind==='audiooutput'||d.kind==='audioinput').map(d=>String(d.label||''));
-  if(labels.some(label=>/head(?:set|phone)|airpods|buds|bluetooth|hands-?free/i.test(label)))output='headset';else if(mobile)output='speaker';}catch{}
- return {form:mobile?'mobile':'desktop',output};
+ let settings={},input='',output='';
+ try{settings=dependencies.stream?.getAudioTracks?.()[0]?.getSettings?.()||{};}catch{settings={};}
+ try{const devices=await nav.mediaDevices?.enumerateDevices?.()||[];input=pick(devices,'audioinput',settings.deviceId)?.label||'';output=pick(devices,'audiooutput','')?.label||'';}catch{}
+ const deviceClass=classifyAudioDevice({mobile,input,output,settings:{sampleRate:settings.sampleRate}});
+ const out=deviceClass==='wired_headset'||deviceClass==='bluetooth_headset'?'headset':deviceClass==='speakerphone'||deviceClass==='mobile'?'speaker':'unknown';
+ return {form:mobile?'mobile':'desktop',output:out,class:deviceClass};
 }
 
 export function createSemanticBargeIn({duck,restore,stop,confirmMs=CONFIRM_MS,schedule=(fn,ms)=>setTimeout(fn,ms),cancel=t=>clearTimeout(t)}){

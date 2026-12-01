@@ -29,6 +29,8 @@ import {createTurnTimer,timingSummary} from '../shared/voice-timing.ts';
 import {createEvidencePrefetch} from '../shared/evidence-prefetch.ts';
 import {workspaceKnowledgeSearch} from '../shared/knowledge-review.ts';
 import {createTurnGate,createBargeIn,turnDetection,deviceProfile} from '../shared/turn-taking.ts';
+// Next 3: per-device-class timings and turn-taking counts.
+import {deviceClass,createTurnTakingStats} from '../shared/turn-taking.ts';
 import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
 
@@ -64,7 +66,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},auth.workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
  const openingQuestion=voiceOpening(conversation,{formQuestion:requestOpening,greeting:assistantOpening(behaviour),known});
  // P2-03: semantic turn-taking is part of the native voice pilot. The Bridal demo keeps its existing listening settings.
- const semantic=realtime&&tenantCapability(auth.workspace,'native_voice_v1'),profile=deviceProfile(body.device),tuning=voiceTuning(auth.workspace);
+ const semantic=realtime&&tenantCapability(auth.workspace,'native_voice_v1'),profile=deviceProfile(body.device),deviceClassName=deviceClass(body.device),tuning=voiceTuning(auth.workspace,process.env,deviceClassName);
  const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,auth.workspace.realtime_voice_name,semantic?turnDetection(profile,{tuning}):null):null;
  let data=null,providerId=null;
  if(!eleven&&!realtime){
@@ -115,7 +117,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   };
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];waiter.close();
-   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued,entry.speech?.cacheStats),voice_timing:timingSummary(entry.timing.turns),early_answer_releases:entry.earlyReleases||0,rehearsals:entry.rehearsals||0,rehearsal_reuse:memoStats(memoScope(conversation.id,body.sessionToken)).hits,evidence_prefetches:entry.prefetch.records.length,device_unsupported:entry.deviceUnsupported,...(entry.turnTaking?.semantic?{device_profile:entry.turnTaking.profile,backchannels_ignored:entry.turnTaking.dropped,barge_in_detection_ms:entry.turnTaking.detections.slice(-50)}:{}),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls,acknowledgements:coordinator.acknowledgements}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued,entry.speech?.cacheStats),voice_timing:{...timingSummary(entry.timing.turns),device_class:deviceClassName,...(entry.turnStats?.summary()||{})},device_class:deviceClassName,early_answer_releases:entry.earlyReleases||0,rehearsals:entry.rehearsals||0,rehearsal_reuse:memoStats(memoScope(conversation.id,body.sessionToken)).hits,evidence_prefetches:entry.prefetch.records.length,device_unsupported:entry.deviceUnsupported,...(entry.turnTaking?.semantic?{device_profile:entry.turnTaking.profile,backchannels_ignored:entry.turnTaking.dropped,barge_in_detection_ms:entry.turnTaking.detections.slice(-50)}:{}),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls,acknowledgements:coordinator.acknowledgements}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){transcriptRouter?.close();gate?.close();coordinator?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
    entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref();
@@ -165,14 +167,16 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   // that is not a backchannel, confirms the interruption. A backchannel while the assistant speaks is not a turn, and
   // an unfinished spelled email or phone number waits for the rest.
   entry.turnTaking={profile,semantic,dropped:0,detections:[] as number[]};
+  // Next 3: counts for per-device-class tuning (premature replies, spelling waits and splits). Numbers only.
+  entry.turnStats=createTurnTakingStats();
   const speaking=()=>entry.voiceState==='speaking'||[...entry.issued.values()].some((clip:any)=>clip.status==='issued'&&clip.generation===entry.speech?.generation);
-  const bargeIn=semantic?createBargeIn({confirmMs:tuning.confirm_ms,onStop:(detectionMs:number)=>{entry.speech?.interrupt();entry.turnTaking.detections.push(detectionMs);if(entry.turnTaking.detections.length>200)entry.turnTaking.detections.shift();}}):null;
-  const gate=semantic?createTurnGate({waitMs:tuning.spelling_wait_ms,deliver:(text:string)=>{void entry.controller.transcript(text);},field:()=>entry.spellingField||'',assistantSpeaking:()=>entry.speakingAtSpeechStart===true||speaking(),onDropped:()=>{entry.turnTaking.dropped++;}}):null;
+  const bargeIn=semantic?createBargeIn({confirmMs:tuning.confirm_ms,onStop:(detectionMs:number)=>{entry.turnStats.interrupted();entry.speech?.interrupt();entry.turnTaking.detections.push(detectionMs);if(entry.turnTaking.detections.length>200)entry.turnTaking.detections.shift();}}):null;
+  const gate=semantic?createTurnGate({waitMs:tuning.spelling_wait_ms,deliver:(text:string)=>{void entry.controller.transcript(text);},field:()=>entry.spellingField||'',assistantSpeaking:()=>entry.speakingAtSpeechStart===true||speaking(),onDropped:()=>{entry.turnTaking.dropped++;},onWait:(event:string)=>entry.turnStats.wait(event)}):null;
   entry.applyFormField=(type:string)=>{const next=['email','phone'].includes(type)?type:'';if(!semantic||next===(entry.spellingField||''))return;entry.spellingField=next;sendProvider({type:'session.update',session:{type:'realtime',audio:{input:{turn_detection:turnDetection(profile,{spelling:!!next,tuning})}}}});};
   if(realtimeSpeech)transcriptRouter=createRealtimeTranscriptRouter({
    controller:semantic?{interrupt:()=>{},transcript:(text:string)=>{bargeIn.transcript(text);gate.transcript(text);return Promise.resolve();}}:entry.controller,deferInterrupt:semantic,
    // Whether the assistant was speaking is captured before this speech changes the state to listening.
-   onSpeech:()=>{entry.speakingAtSpeechStart=speaking();if(semantic)bargeIn.speechStarted();else{realtimeSpeech.interrupt(false);entry.speech?.interrupt();}entry.audioError='';entry.voiceState='listening';},
+   onSpeech:()=>{entry.speakingAtSpeechStart=speaking();entry.turnStats.speechStarted(entry.speakingAtSpeechStart);if(semantic)bargeIn.speechStarted();else{realtimeSpeech.interrupt(false);entry.speech?.interrupt();}entry.audioError='';entry.voiceState='listening';},
    onFailure:()=>{entry.audioError='I didn’t catch the full question. Please try again or type it here.';entry.voiceState='listening';},
   });
   if(socket){socket.on('message',bytes=>{try{const event=JSON.parse(bytes.toString());
@@ -181,7 +185,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
      if(['response_cancel_not_active','output_audio_buffer_clear_not_active'].includes(event.error?.code))return;
      entry.audioError='OpenAI voice could not complete this turn. You can continue in chat.';entry.voiceState='listening';return;
     }
-    if(event.type==='input_audio_buffer.speech_stopped'){entry.timing.speechEnded('provider_vad');bargeIn?.speechStopped();
+    if(event.type==='input_audio_buffer.speech_stopped'){entry.timing.speechEnded('provider_vad');bargeIn?.speechStopped();entry.turnStats?.speechStopped();
      // Recommendation 7 (pilot): rehearse the turn on the words heard so far while the final transcript is produced.
      const heard=typeof event.item_id==='string'?String(partials.get('rt:'+event.item_id)||'').trim():'';
      if(semantic&&!entry.formActive&&heard.split(/\s+/).length>=4&&!(entry.rehearsed||=new Set()).has(event.item_id)){entry.rehearsed.add(event.item_id);entry.rehearsals=(entry.rehearsals||0)+1;
@@ -204,7 +208,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
     if(checking||entry.closed)return;checking=true;
     try{const client=createClientFromRequest(req),current=await voiceAccess(client,req,body);if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}
    },15000);entry.heartbeat.unref();
-   return {id,secret,...(eleven?{}:{sdp:realtimeCall?.sdp||data.transport.sdp}),maxDurationMs:LIVE_VOICE_MAX_MS,voiceProvider:realtime?BRIDAL_REALTIME_PROVIDER:eleven?'elevenlabs':'openai',...(semantic?{semanticTurns:true,deviceProfile:profile,tuning:{confirm_ms:tuning.confirm_ms}}:{})};
+   return {id,secret,...(eleven?{}:{sdp:realtimeCall?.sdp||data.transport.sdp}),maxDurationMs:LIVE_VOICE_MAX_MS,voiceProvider:realtime?BRIDAL_REALTIME_PROVIDER:eleven?'elevenlabs':'openai',...(semantic?{semanticTurns:true,deviceProfile:profile,deviceClass:deviceClassName,tuning:{confirm_ms:tuning.confirm_ms}}:{})};
   }catch(error){entry.close();throw error;}
  });
 }

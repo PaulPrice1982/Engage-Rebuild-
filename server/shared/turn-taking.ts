@@ -1,3 +1,4 @@
+import {isDeviceClass} from './voice-tuning.ts';
 // P2-03 semantic turn-taking. Pure rules shared by text, the request form and live voice:
 // - a request to wait pauses prompting instead of being answered as a question;
 // - a backchannel ("mm-hm") while the assistant is speaking is not a turn and never approves anything;
@@ -90,11 +91,35 @@ export function turnDetection(profile:string,{spelling=false,tuning={}}:{spellin
  if(profile==='speakerphone')return {...base,type:'server_vad',threshold:0.7,prefix_padding_ms:300,silence_duration_ms:spelling?(tuning.spelling_silence_ms??1400):(tuning.speaker_silence_ms??900)};
  return {...base,type:'semantic_vad',eagerness:spelling?'low':tuning.eagerness||(profile==='mobile'?'medium':'auto')};
 }
+// Next 3: the class the browser detected wins when it is one of the known classes; older widgets send only form and
+// output. Device labels and ids are never read here.
+const HEADSETS=['wired_headset','bluetooth_headset'];
 export function deviceProfile(input:any){
+ if(HEADSETS.includes(input?.class))return 'headset';
+ if(input?.class==='speakerphone')return 'speakerphone';
  const form=input?.form==='mobile'?'mobile':'desktop',output=String(input?.output||'');
  if(output==='headset')return 'headset';
  if(output==='speaker'&&form==='mobile')return 'speakerphone';
  return form;
+}
+
+// The device class used for per-class tuning. Unknown stays 'default'. An older widget that reports a phone on its own
+// loudspeaker is the built-in mobile class; a headset it cannot tell apart, or a computer, stays 'default'.
+export function deviceClass(input:any){
+ if(isDeviceClass(input?.class))return input.class as string;
+ if(input?.form==='mobile'&&input?.output==='speaker')return 'mobile';
+ return 'default';
+}
+
+// Utterances that continue a spelled email or phone number: mostly letters, or the rest of an address or number.
+const SPELLING_WORDS=['at','dot','underscore','dash','hyphen','for','double','triple','plus'];
+export function continuesSpelling(text:string,field:string){
+ const value=normal(text);if(!value||isBackchannel(text)||waitRequest(text))return false;
+ const tokens=value.split(' '),spelled=tokens.filter(t=>letterOf(t)!==undefined||NATO[t]||SPELLING_WORDS.includes(t));
+ if(spelled.length/tokens.length>=0.6)return true;
+ if(field==='email')return /@|\bat\b|\bdot\b/.test(value);
+ if(field==='phone')return /\d|\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b/.test(value);
+ return false;
 }
 
 // Live voice turn gate. Sits between the provider transcripts and the conversation controller:
@@ -102,9 +127,14 @@ export function deviceProfile(input:any){
 // - an unfinished spelling for an email or phone field waits up to waitMs for the rest, then goes as one answer;
 // - everything else goes straight through, which also interrupts any work for the previous input.
 export const SPELLING_WAIT_MS=2500;
-export function createTurnGate({deliver,field=()=>'',assistantSpeaking=()=>false,waitMs=SPELLING_WAIT_MS,onDropped=(_kind:string)=>{},schedule=(fn:()=>void,ms:number)=>{const t=setTimeout(fn,ms);(t as any).unref?.();return t;},cancel=(t:any)=>clearTimeout(t)}:any){
- let pending='',timer:any=null,closed=false;
+// A spelling wait that ran out, followed this soon by more of the same detail, split one answer in two.
+export const SPLIT_WINDOW_MS=5000;
+// onWait (Next 3, counts only): 'start' when a spelling wait begins, 'joined' when more speech completed it, 'timeout'
+// when the wait ran out, and 'split' when the rest of the detail arrived after a timeout.
+export function createTurnGate({deliver,field=()=>'',assistantSpeaking=()=>false,waitMs=SPELLING_WAIT_MS,onDropped=(_kind:string)=>{},onWait=(_event:string)=>{},now=()=>Date.now(),schedule=(fn:()=>void,ms:number)=>{const t=setTimeout(fn,ms);(t as any).unref?.();return t;},cancel=(t:any)=>clearTimeout(t)}:any){
+ let pending='',timer:any=null,closed=false,timedOutAt:number|null=null,timedOutField='';
  const release=()=>{if(timer!==null){cancel(timer);timer=null;}const text=pending;pending='';if(text&&!closed)deliver(text);};
+ const expire=()=>{timer=null;timedOutAt=now();timedOutField=field();onWait('timeout');release();};
  return {
   transcript(text:string){
    if(closed)return 'closed';
@@ -112,9 +142,12 @@ export function createTurnGate({deliver,field=()=>'',assistantSpeaking=()=>false
    if(!pending&&assistantSpeaking()&&isBackchannel(value)){onDropped('backchannel');return 'dropped';}
    const combined=pending?pending+' '+value:value;
    const active=field();
+   if(timedOutAt!==null){if(active&&active===timedOutField&&now()-timedOutAt<=SPLIT_WINDOW_MS&&continuesSpelling(value,active))onWait('split');timedOutAt=null;}
    if(active&&incompleteSpelling(combined,active)&&!waitRequest(value)){
-    pending=combined;if(timer!==null)cancel(timer);timer=schedule(release,waitMs);return 'waiting';
+    if(!pending)onWait('start');
+    pending=combined;if(timer!==null)cancel(timer);timer=schedule(expire,waitMs);return 'waiting';
    }
+   if(pending)onWait('joined');
    pending=combined;release();return 'delivered';
   },
   flush(){release();},
@@ -135,5 +168,21 @@ export function createBargeIn({onDuck=()=>{},onRestore=()=>{},onStop=(_detection
   speechStopped(){ended=true;},
   transcript(text:string){if(started===null||stopped)return;if(isBackchannel(text)){if(timer!==null){cancel(timer);timer=null;}started=null;onRestore();return;}stop();},
   get active(){return started!==null&&!stopped;},
+ };
+}
+
+// Next 3: per-session turn-taking counts for device tuning. Numbers only; no transcript text is kept.
+// A premature reply is a genuine interruption that started while the assistant's reply was already under way and
+// within PREMATURE_GAP_MS of the end of the visitor's previous speech: the visitor had not finished.
+export const PREMATURE_GAP_MS=4000;
+export function createTurnTakingStats({now=()=>Date.now()}:any={}){
+ let lastSpeechEnd:number|null=null,candidate=false;
+ const counts={premature_replies:0,spelling_waits:0,spelling_joined:0,spelling_timeouts:0,spelling_splits:0};
+ return {
+  speechStarted(assistantSpeaking:boolean,at=now()){candidate=assistantSpeaking&&lastSpeechEnd!==null&&at-lastSpeechEnd<=PREMATURE_GAP_MS;},
+  speechStopped(at=now()){lastSpeechEnd=at;},
+  interrupted(){if(candidate)counts.premature_replies++;candidate=false;},
+  wait(event:string){const key=({start:'spelling_waits',joined:'spelling_joined',timeout:'spelling_timeouts',split:'spelling_splits'} as Record<string,keyof typeof counts>)[event];if(key)counts[key]++;},
+  summary(){return {...counts};},
  };
 }

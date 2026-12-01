@@ -145,7 +145,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    peer.addEventListener('icegatheringstatechange',ready);ready();
   });
   if(closed)return api;
-  const described=realtime?await (dependencies.describeDevice||describeDevice)(dependencies).catch(()=>null):null;
+  const described=realtime?await (dependencies.describeDevice||describeDevice)({...dependencies,stream}).catch(()=>null):null;
   const device={...(described||{}),support:Object.fromEntries(OPTIONAL.map(key=>[key,support[key]===true]))};
   const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,device})).data;
   if(result.error)throw Error(result.error);
