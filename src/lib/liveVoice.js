@@ -6,7 +6,18 @@ import {transcribeRecording} from './voiceUpload.js';
 import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
 // CH05: status requests wait server-side for new audio; this is only the pause after an empty answer.
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const STATUS_WAIT_MS=4000,STATUS_IDLE_MS=250;
+const STATUS_WAIT_MS=4000,STATUS_IDLE_MS=250,HANDOVER_SETTLE_MS=4000;
+// CH06: hand the conversation back to text. Audio stops first; spoken input already submitted is allowed to
+// finish (bounded); unreported receipts are sent; then the server settles and acknowledges the switch.
+async function handOver({invoke,session,lease,stopAudio,busy=()=>false,flushReceipts=async()=>{},close}){
+ stopAudio();
+ const started=Date.now();while(busy()&&Date.now()-started<HANDOVER_SETTLE_MS)await sleep(50);
+ await flushReceipts().catch(()=>{});
+ let data=null;
+ try{data=(await invoke('switchConversationMode',{to:'text',...session(),...(lease?{lease}:{})})).data||null;}catch{data=null;}
+ close();
+ return data;
+}
 export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,signal,voiceProvider='openai'},dependencies={}){
  if(voiceProvider==='elevenlabs-speech-engine'){
   const {connectSpeechEngine}=await import('./speechEngineVoice.js');
@@ -31,7 +42,10 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   let waited=false;
   const poll=async()=>{waited=false;if(closed||polling||!lease)return false;polling=true;try{const sent=receipts.splice(0);const {data}=await invoke('manageLiveVoice',{action:'status',...session(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});if(closed)return;statusFailures=0;waited=data?.waited===true;await receive(data);if(data.error)throw Error(data.error);if(data.audioError&&data.audioError!==audioError)onError(data.audioError);audioError=data.audioError||'';if(data.closed)throw Error('Voice paused. Your conversation is saved; start voice again to continue.');if(!submitting)onState('listening');}catch(error){const status=Number(error?.response?.status||error?.status);if([400,401,403,404,410].includes(status)||++statusFailures>=3)fail(error?.response?.data?.error||error.message||'Voice status could not reconnect. Start voice again to continue.');}finally{polling=false;}return waited;};
   const loop=async()=>{while(!closed){const longPolled=await poll();if(!closed&&!longPolled)await sleep(STATUS_IDLE_MS);}};
-  const api={close,async edit(fieldEdits,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...session(),...lease,fieldEdits,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},async answer(message,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'answer',...session(),...lease,message,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},get closed(){return closed;}};
+  const api={close,
+   handover:()=>closed?Promise.resolve(null):handOver({invoke,session,lease,stopAudio:()=>{if(speakingClip&&!cut){cut=true;capture?.interrupt();}capture?.pause();},busy:()=>submitting,
+    flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',...session(),...lease,after,audioAfter,receipts:sent});},close}),
+   async edit(fieldEdits,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...session(),...lease,fieldEdits,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},async answer(message,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'answer',...session(),...lease,message,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},get closed(){return closed;}};
   signal?.addEventListener('abort',close,{once:true});
   try{
    if(signal?.aborted)throw Error('Voice start was cancelled.');onState('starting');
@@ -66,7 +80,10 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   onState('idle');
  };
  const fail=message=>{close();onError(message);};
- const api={close,async edit(fieldEdits,formVersion){if(closed||!lease)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...voiceSession(),...lease,fieldEdits,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},async answer(message,formVersion){if(closed||!lease)throw Error('Start voice again to continue your request.');const {data}=await invoke('manageLiveVoice',{action:'answer',...voiceSession(),...lease,message,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},get closed(){return closed;}};
+ const api={close,
+  handover:()=>closed?Promise.resolve(null):handOver({invoke,session:voiceSession,lease,stopAudio:()=>{clips?.interrupt();playing=false;stream?.getTracks().forEach(track=>track.enabled=false);},
+   flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',...voiceSession(),...lease,after,audioAfter,receipts:sent});},close}),
+  async edit(fieldEdits,formVersion){if(closed||!lease)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...voiceSession(),...lease,fieldEdits,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},async answer(message,formVersion){if(closed||!lease)throw Error('Start voice again to continue your request.');const {data}=await invoke('manageLiveVoice',{action:'answer',...voiceSession(),...lease,message,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},get closed(){return closed;}};
  signal?.addEventListener('abort',close,{once:true});
  try{
   if(signal?.aborted)throw Error('Voice start was cancelled.');

@@ -132,7 +132,16 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   };
   const {voiceProvider,voiceReady}=config;
   const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:setError});
-  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:setError,
+  // CH06: after a handover the transcript and request state come from the server, including any reply to the
+  // last spoken turn that finished while switching.
+  const applyHandover=data=>{
+    if(!data?.messages)return;
+    setMessages([...opening(),...data.messages,...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
+    setBd(previous=>previous?.state==='requested'?previous:data.bd||null);
+    if(data.handover?.recoverable)setError('Your last spoken request is still being finished. It will appear here shortly.');
+    if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
+  };
+  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:setError,onHandover:applyHandover,
     session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness}),
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
@@ -178,7 +187,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     return ()=>window.removeEventListener('message',pause);
   },[framed,hostOrigin,testHarness,workspaceKey]);
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
-  const voiceLabels={starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'I’m looking into that now for you…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
+  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'I’m looking into that now for you…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive)return;
     setInput('');try {await ask(text);} catch {setInput(text);}
@@ -275,11 +284,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
       {config.voiceEnabled && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
-        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={()=>{cancelAppointmentClose();setError('');voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
+        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
           {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
-          <button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.stop}><Square className="h-3 w-3"/>End voice</button>
+          <button type="button" className="flex items-center gap-1 text-xs underline" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-3 w-3"/>End voice</button>
         </div></div>}
         <details className="mt-2 text-[10px] text-muted-foreground"><summary className="cursor-pointer">Voice privacy</summary><p className="mt-1">{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</p></details>
         {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}

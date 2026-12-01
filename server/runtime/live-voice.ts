@@ -16,6 +16,8 @@ import {tenantAI,validateAI} from '../shared/ai.ts';
 import {openAIRequest} from '../shared/voice.ts';
 import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter} from '../shared/voice-delivery.ts';
+import {voiceOpening} from '../shared/mode-switch.ts';
+import {knownAnswers} from '../shared/bd.ts';
 import {atomic} from './store.ts';
 
 const sessions=new Map();
@@ -38,7 +40,9 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
  const upstream=dependencies.fetch||fetch,Socket=dependencies.Socket||WebSocket;
  const behaviour=await readAssistantBehaviour({entities:{BDConfigVersion:entity('BDConfigVersion')}},auth.workspace);
  const requestOpening=conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)?formQuestion(conversation.voice_form):'';
- const openingQuestion=requestOpening||assistantOpening(behaviour);
+ // CH06: voice started part-way through a conversation continues it instead of greeting again.
+ const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},auth.workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
+ const openingQuestion=voiceOpening(conversation,{formQuestion:requestOpening,greeting:assistantOpening(behaviour),known});
  const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,auth.workspace.realtime_voice_name):null;
  let data=null,providerId=null;
  if(!eleven&&!realtime){

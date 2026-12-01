@@ -6,6 +6,10 @@ export default function useLiveVoiceConversation(options){
  const [phase,setPhase]=useState('idle'),[caption,setCaption]=useState('');
  const connection=useRef(null),epoch=useRef(0),starting=useRef(false),lines=useRef([]),abort=useRef(null);
  const stop=()=>{epoch.current++;starting.current=false;abort.current?.abort();connection.current?.close();connection.current=null;setPhase('idle');setCaption('');};
+ // CH06: ending voice hands the same conversation back to text with the server's acknowledged state.
+ const handover=async()=>{const connection_=connection.current;if(!connection_?.handover){stop();return null;}setPhase('switching');epoch.current++;connection.current=null;starting.current=false;
+  let data=null;try{data=await connection_.handover();}finally{setPhase('idle');setCaption('');}
+  latest.current.onHandover?.(data);return data;};
  const start=async()=>{
   if(starting.current||connection.current)return;starting.current=true;setCaption('');lines.current=[];const version=++epoch.current;abort.current=new AbortController();
   try{
@@ -33,5 +37,5 @@ export default function useLiveVoiceConversation(options){
   document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',stop);window.addEventListener('message',pause);
   return ()=>{epoch.current++;abort.current?.abort();connection.current?.close();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',stop);window.removeEventListener('message',pause);};
  },[options.workspaceKey]);
- return {phase,caption:caption.slice(-500),start,stop,async edit(fields,formVersion){if(!connection.current)throw Error('Start voice again to continue.');await connection.current.edit(fields,formVersion);},async answer(text,formVersion){if(!connection.current)throw Error('Start voice again to continue your request.');await connection.current.answer(text,formVersion);},sendNow(){},interrupt(){}};
+ return {phase,caption:caption.slice(-500),start,stop,handover,async edit(fields,formVersion){if(!connection.current)throw Error('Start voice again to continue.');await connection.current.edit(fields,formVersion);},async answer(text,formVersion){if(!connection.current)throw Error('Start voice again to continue your request.');await connection.current.answer(text,formVersion);},sendNow(){},interrupt(){}};
 }
