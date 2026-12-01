@@ -10,6 +10,11 @@ import {findWorkspaceByKey} from '../../server/shared/access.ts';
 import {validVoiceSession} from '../../server/shared/voice.ts';
 import {digestToken} from '../../server/shared/guardrails.ts';
 import {handoffQualification} from '../../server/shared/handoff.ts';
+// AT49 wiring: booking actions are replaced per test; the real service is covered in booking-actions.test.ts.
+import {CANCEL_BOOKING_REQUEST,RESEND_CONFIRMATION_REQUEST} from '../../server/shared/callback-service.ts';
+// The fixture binds these when it loads, so they forward to bookingImpl, which each test sets.
+const bookingImpl:any={};
+const callbackActions:any={CANCEL_BOOKING_REQUEST,RESEND_CONFIRMATION_REQUEST,visitorBooking:(...args:any[])=>bookingImpl.visitorBooking(...args),cancelVisitorBooking:(...args:any[])=>bookingImpl.cancelVisitorBooking(...args),resendVisitorConfirmation:(...args:any[])=>bookingImpl.resendVisitorConfirmation(...args)};
 async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
  let serial=0,current=true,interruptFinal=false,loseResponse=false,dropBefore=false,writes=0,parsePause:any=null,resolveParse:any=null;
  const workspace={id:'A',embed_key:'public-synthetic-key',status:'active',owner_email:'owner@example.invalid',access_version:'one'},config={...DEFAULT_CALLBACK,provider:slots.length?'internal':'manual',fields:[]};
@@ -27,7 +32,7 @@ async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
  '../../shared/bd.ts':{knownAnswers:async()=>({map:known})},'../../shared/handoff.ts':{handoffConfig:async()=>({meta:{},behaviour:{goal},questions:[{key:needKey,topic:'Intent',required_mode:'required_qualification'}]}),handoffQualification},
  '../../shared/ai.ts':{generateEvidence:async(_s,_w,request)=>{if(parsePause)await parsePause;if(request.prompt.includes('\nOFFERED '))return {starts:slots.map(slot=>slot.start)};const data=JSON.parse(request.prompt.split('\nDATA ')[1]),text=data.utterance;return {intent:text.startsWith('business:')?'business_question':text==='skip'?'skip':'value',field:data.field?.key||'',value:text,values:[],raw:text};}},
  '../../shared/knowledge-review.ts':{knowledgeReviewTurn:async(_req,body)=>body.testHarness&&body.message.toLowerCase()==='review knowledge'?Response.json({answer:'Opening Knowledge review.',knowledgeReview:true}):null},
- '../../shared/voice-form.ts':form,'../../shared/callback-service.ts':{offerSlots:async()=>({slots})},'../../shared/callback-config.ts':{callbackSnapshot:async()=>config},
+ '../../shared/voice-form.ts':form,'../../shared/callback-service.ts':{...callbackActions,offerSlots:async()=>({slots})},'../../shared/callback-config.ts':{callbackSnapshot:async()=>config},
  '../chatWithAgent/entry.ts':{default:async req=>{const text=(await req.json()).message;return Response.json({answer:text==='business:unclear'?'Which service do you mean?':'Ordinary answer',answerStatus:text==='business:unclear'?'clarification':'answered',conversationId:conversation.id,sessionToken:'synthetic-secret',bd:null});}},'../manageCallbacks/entry.ts':{default:callback},'../manageLeadRequest/entry.ts':{default:async req=>{submissions.push(await req.json());writes++;return Response.json({id:'appointment-request',message:'Your appointment request has been saved. The team will confirm a time.'});}},
  };
  const {conversationTurn:handler,eligibleForm}=await loadSource('server/functions/converseWithAgent/entry.ts',deps);
@@ -311,3 +316,22 @@ for(const [when,lose] of [['before',f=>f.dropBeforeCommit()],['after',f=>f.loseR
   const settled=f.conversation.action_attempts;assert.equal(settled.at(-1).status,'succeeded');assert.equal(settled.at(-1).reconciles,settled.at(-2).id);
   assert.doesNotMatch(retried.data.answer,/name|email|phone number/i,'No detail is asked for again');
  }));
+
+test('AT49 a visitor cancellation is confirmed first, recorded as an action and reported with its actual outcome',()=>devOrigin(async()=>{
+ const f=await fixture();await f.collect();await f.call('Yes, please send it.');assert.equal(f.writes,1);
+ let cancels=0,outcome='cancelled';
+ Object.assign(bookingImpl,{visitorBooking:async()=>({id:'request-1',appointment_kind:'appointment',status:'Scheduled',start:'2026-12-04T10:00:00Z',timezone:'Europe/London'}),
+  cancelVisitorBooking:async()=>{cancels++;return outcome==='cancelled'?{outcome,message:'Your appointment on Friday 4 December at 10am has been cancelled.'}:{outcome,message:'I couldn’t confirm the cancellation with the calendar, so your appointment may still be booked.'};}});
+ try{
+  let result=await f.call('Can I cancel my appointment?');
+  assert.match(result.data.answer,/^Do you want me to cancel your appointment on .+\? Say yes to cancel it/);assert.equal(cancels,0,'Nothing is cancelled before the visitor confirms');
+  result=await f.call('No, keep it.');assert.equal(cancels,0);assert.equal(f.conversation.pending_cancellation,null,'Any other reply keeps the booking');
+  await f.call('I need to cancel the booking');
+  result=await f.call('Yes please');
+  assert.equal(cancels,1);assert.match(result.data.answer,/has been cancelled/);assert.deepEqual(result.data.actionResult,{action:'cancel_booking',status:'cancelled'});
+  assert.equal(f.conversation.action_attempts.at(-1).action,'cancel_booking');assert.equal(f.conversation.action_attempts.at(-1).status,'succeeded');
+  outcome='unverified';await f.call('Please cancel my appointment');result=await f.call('Yes');
+  assert.match(result.data.answer,/may still be booked/);assert.equal(f.conversation.action_attempts.at(-1).status,'unknown','An unconfirmed cancellation stays uncertain');
+  assert.equal(f.writes,1,'No booking is created or repeated by any of this');
+ }finally{delete bookingImpl.visitorBooking;delete bookingImpl.cancelVisitorBooking;}
+}));

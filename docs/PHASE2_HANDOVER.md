@@ -37,7 +37,7 @@ Not yet produced. [docs/BENCHMARK_REPORT.md](BENCHMARK_REPORT.md) is generated f
 | P2-06 | Conversation Web memory updates not editable in the console; real spoken multi-intent turns untested | Console work; Dev sessions |
 | P2-07 | Every cell of the device matrix untested | Recorded device runs |
 | P2-08 | No ratings, transcripts or recordings; reviewers not appointed | Run the protocol |
-| Phase 1 | AT27, AT47, AT49, AT50 not covered; 16 scenarios partial; 4 need devices | See [acceptance status](ACCEPTANCE_STATUS.md) |
+| Phase 1 | AT27 and AT50 not covered (AT47 and AT49 closed in 2026.12.01v0.24); 16 scenarios partial; 4 need devices | See [acceptance status](ACCEPTANCE_STATUS.md) |
 
 ## Rollback
 

@@ -102,3 +102,59 @@ export async function recoverCallback(id:string){
   return entity('CallbackRequest').update(r.id,{attempts:(r.attempts||0)+1,reservation_state:'processing',processing_until:new Date(Date.now()+600000).toISOString(),next_attempt_at:new Date(Date.now()+Math.min(3600000,180000*2**(r.attempts||0))).toISOString()});
  });return row?reserveCallback(row):entity('CallbackRequest').get(id);
 }
+
+// AT47 and AT49: actions a visitor can take on their own booking from the same conversation. Identity is the verified
+// conversation session (checked by the caller) plus the request's own workspace and conversation; the current state is
+// read under the booking lock; only the actual outcome is reported.
+export const CANCEL_BOOKING_REQUEST=/\b(?:cancel|call off)\b.{0,40}\b(?:booking|appointment|callback|call ?back|consultation|request|it)\b|^(?:i (?:need|want|would like) to cancel|please cancel|can (?:i|you) cancel)\b/i;
+export const RESEND_CONFIRMATION_REQUEST=/\b(?:resend|re-send)\b.{0,40}\b(?:confirmation|email)\b|\bsend\b.{0,30}\b(?:confirmation|email)\b.{0,20}\bagain\b|\b(?:didn['’]?t|did not|never) (?:get|receive)\b.{0,30}\b(?:confirmation|email)\b/i;
+
+export async function visitorBooking(workspace:any,conversation:any){
+ const ids=Array.isArray(conversation?.callback_request_ids)?conversation.callback_request_ids:[];
+ for(const id of [...ids].reverse()){
+  const row=await entity('CallbackRequest').get(String(id)).catch(()=>null);
+  if(row&&row.workspace_id===workspace.id&&row.conversation_id===conversation.id)return row;
+ }
+ return null;
+}
+
+const bookingLabel=(row:any)=>row.appointment_kind==='appointment'?'appointment':'callback';
+const activity=(row:any,action:string)=>entity('CallbackActivity').create({workspace_id:row.workspace_id,request_id:row.id,action,actor_id:'visitor'});
+
+// Cancels the visitor's own booking. A calendar reservation is released through the calendar first; only a verified
+// release is reported as cancelled. Returns {outcome, message} where outcome is cancelled, already_cancelled,
+// not_cancellable_yet, unverified or none.
+export async function cancelVisitorBooking(workspace:any,conversation:any){
+ const row=await visitorBooking(workspace,conversation);
+ if(!row&&conversation?.lead_id)return {outcome:'not_supported',message:'Your request went to the team as an enquiry rather than a calendar booking, so I can’t cancel it here. The team will contact you, and you can let them know then.'};
+ if(!row)return {outcome:'none',message:'I can’t find a booking from this conversation to cancel. The team can help if you booked another way.'};
+ const label=bookingLabel(row),when=row.start?' on '+slotLabel(row.start,row.timezone,row.config?.time_format):'';
+ if(row.status==='Cancelled')return {outcome:'already_cancelled',message:'That '+label+' is already cancelled.',row};
+ const claimed:any=await atomic('callback-create',async()=>{
+  const fresh=await entity('CallbackRequest').get(row.id);
+  if(fresh.status==='Cancelled')return {done:'already_cancelled'};
+  if(['processing','unknown'].includes(fresh.reservation_state)||(fresh.reservation_state==='cancelling'&&Date.parse(fresh.processing_until||'')>Date.now()))return {done:'not_cancellable_yet'};
+  const reserved=['reserved','cancelling'].includes(fresh.reservation_state)&&(fresh.event_id||fresh.internal_reserved);
+  if(!reserved){const saved=await entity('CallbackRequest').update(fresh.id,{status:'Cancelled',reservation_state:'none'});await activity(saved,'Cancelled by visitor');return {done:'cancelled',row:saved};}
+  return {row:await entity('CallbackRequest').update(fresh.id,{reservation_state:'cancelling',processing_until:new Date(Date.now()+600000).toISOString()})};
+ });
+ if(claimed.done==='already_cancelled')return {outcome:'already_cancelled',message:'That '+label+' is already cancelled.',row};
+ if(claimed.done==='not_cancellable_yet')return {outcome:'not_cancellable_yet',message:'Your '+label+' is still being confirmed, so I can’t cancel it yet. The team will check it; please ask me again shortly.',row};
+ if(claimed.done==='cancelled')return {outcome:'cancelled',message:'Your '+label+' request has been cancelled.',row:claimed.row};
+ try{await (await calendarClient(claimed.row.config)).cancel(claimed.row);}
+ catch{
+  await entity('CallbackRequest').update(row.id,{processing_until:''});await activity(row,'Visitor cancellation requires host review');
+  return {outcome:'unverified',message:'I couldn’t confirm the cancellation with the calendar, so your '+label+when+' may still be booked. I’ve asked the team to check and confirm with you.',row};
+ }
+ const saved=await atomic('callback-create',async()=>{const updated=await entity('CallbackRequest').update(row.id,{status:'Cancelled',reservation_state:'none',processing_until:''});await activity(updated,'Cancelled by visitor');return updated;});
+ return {outcome:'cancelled',message:'Your '+label+when+' has been cancelled.',row:saved};
+}
+
+// Resends only the confirmation email for the visitor's own booked appointment. It never creates or changes a booking.
+export async function resendVisitorConfirmation(workspace:any,conversation:any){
+ const row=await visitorBooking(workspace,conversation);
+ if(!row||row.appointment_kind!=='appointment'||row.status!=='Scheduled'||row.reservation_state!=='reserved')return {outcome:'none',message:'There is no booked appointment from this conversation to send a confirmation for.'};
+ if(row.confirmation_email_state==='sent')return {outcome:'already_sent',message:'Your confirmation email has already been sent to the email address you provided. Please check your junk folder.',row};
+ const after=await sendAppointmentConfirmation(row.id).catch(()=>row);
+ return after?.confirmation_email_state==='sent'?{outcome:'sent',message:'I’ve sent your confirmation email again. Your appointment is unchanged.',row:after}:{outcome:'failed',message:'I still couldn’t send the confirmation email. Your appointment is still booked; the team can confirm it with you.',row:after};
+}

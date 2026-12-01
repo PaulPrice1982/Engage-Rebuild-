@@ -6,10 +6,10 @@ Source: Detent Engage Reengineering Changes 01/12/2026, section 13. Each row nam
 
 | Status | Scenarios |
 |---|---|
-| Automated | 46 |
+| Automated | 48 |
 | Partial | 16 |
 | Needs devices | 4 |
-| Not yet covered | 4 |
+| Not yet covered | 2 |
 
 | ID | Scenario | Status | Evidence | Remaining |
 |---|---|---|---|---|
@@ -59,9 +59,9 @@ Source: Detent Engage Reengineering Changes 01/12/2026, section 13. Each row nam
 | AT44 | Browser retry after a lost response | Automated | `server/conversation-turns.test.ts`: AT44 and AT59 a retried turn returns its recorded reply without a second answer<br>`server/voice-form-workflow.test.ts`: lost submission responses retry the same callback without creating duplicates<br>`server/voice-form-workflow.test.ts`: CH03 AT44 AT45 the action ledger records a lost submission as unknown and its retry as one reconciled success |  |
 | AT45 | Provider timeout after possible acceptance | Automated | `server/conversation-turns.test.ts`: AT41, AT44 and AT45 the action ledger records one attempt per reviewed summary and treats lost responses as unknown<br>`server/voice-form-workflow.test.ts`: CH03 AT44 AT45 the action ledger records a lost submission as unknown and its retry as one reconciled success |  |
 | AT46 | Time becomes unavailable before commit | Automated | `server/callback-workflow.test.ts`: changed slots, expired offers, invalid input and missing consent never create reservations<br>`server/spoken-preference.test.ts`: the live tomorrow preference resolves one exact available time and never substitutes an occupied one |  |
-| AT47 | Booking succeeds, confirmation email fails | Not yet covered | None | Add a test that reports booking success and email failure separately and retries email only. |
+| AT47 | Booking succeeds, confirmation email fails | Automated | `server/booking-actions.test.ts`: AT47 booking success and email failure are reported separately, and resending the email never books again<br>`server/internal-calendar.test.ts`: internal bookings isolate tenants, serialize conflicts, share callback capacity and send confirmation once |  |
 | AT48 | Human requested without an appointment | Partial | `server/engagement-bank.test.ts`: clear and indirect human requests bypass qualification without turning questions or refusals into requests | Check that no transfer or meeting is claimed in the reply wording. |
-| AT49 | Cancel a confirmed action | Not yet covered | None | Add a test for verified cancellation through the booking endpoint. |
+| AT49 | Cancel a confirmed action | Automated | `server/booking-actions.test.ts`: AT49 a confirmed appointment is cancelled through the calendar and reported only once that is verified<br>`server/booking-actions.test.ts`: AT49 a cancellation the calendar does not confirm is reported as unconfirmed, never as cancelled<br>`server/booking-actions.test.ts`: AT49 a booking still being confirmed cannot be cancelled yet, and an enquiry is not mistaken for a booking<br>`server/voice-form-workflow.test.ts`: AT49 a visitor cancellation is confirmed first, recorded as an action and reported with its actual outcome |  |
 | AT50 | Checkout unavailable or unconfigured | Not yet covered | None | No checkout integration is commissioned and the assistant has no payment action; add a test once one is. |
 | AT51 | Answer only in another tenant | Automated | `server/conversation-web.test.ts`: AT30 AT35 AT40 AT51 variants keep approved facts and conditions; unsupported, withdrawn or foreign evidence is never used<br>`server/transcript-import.test.ts`: AT51 another customer cannot read or import into this workspace; unsupported files are refused<br>`guardrails.mjs`: Cross-tenant chunks excluded<br>`users.mjs`: Cross-tenant conversation denied |  |
 | AT52 | Forged workspace, lease or conversation | Automated | `server/mode-switch.test.ts`: AT52 and AT25 a forged session changes nothing; a forged lease touches no voice session; a pending booking is reported<br>`voice.mjs`: Cross-tenant replies cannot be spoken |  |

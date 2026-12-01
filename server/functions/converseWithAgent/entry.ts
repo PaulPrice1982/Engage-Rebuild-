@@ -1,3 +1,4 @@
+import {slotLabel} from '../../shared/calendar.ts';
 import {handoverFields,teamHandover} from '../../shared/team-handover.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {entity,atomic} from '../../runtime/store.ts';
@@ -9,8 +10,8 @@ import {validVoiceSession} from '../../shared/voice.ts';
 import {knownAnswers} from '../../shared/bd.ts';
 import {handoffConfig} from '../../shared/handoff.ts';
 import {generateEvidence} from '../../shared/ai.ts';
-import {calendarForm,voiceFormsEnabled,newVoiceForm,beginRequestedForm,editVoiceForm,prepareVoiceForm,preferredVoiceSlots,advanceVoiceForm,extractFormAnswer,formPayload,formQuestion,setAvailability,formDigest,formFields,holdsRequest} from '../../shared/voice-form.ts';
-import {offerSlots} from '../../shared/callback-service.ts';
+import {calendarForm,voiceFormsEnabled,newVoiceForm,beginRequestedForm,editVoiceForm,prepareVoiceForm,preferredVoiceSlots,advanceVoiceForm,extractFormAnswer,formPayload,formQuestion,setAvailability,formDigest,formFields,holdsRequest,agrees} from '../../shared/voice-form.ts';
+import {offerSlots,cancelVisitorBooking,resendVisitorConfirmation,visitorBooking,CANCEL_BOOKING_REQUEST,RESEND_CONFIRMATION_REQUEST} from '../../shared/callback-service.ts';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 import {knowledgeReviewTurn} from '../../shared/knowledge-review.ts';
 import {readState,currentContacts,formFactEntries,recordFacts,currentBookingPreferences} from '../../shared/conversation-state.ts';
@@ -63,6 +64,37 @@ export async function conversationTurn(req:Request,control:any={}){
   const isCurrent=()=>!control.isCurrent||control.isCurrent();
   const assertAccess=async()=>{if(!isCurrent())fail(409,'Please repeat your latest answer.');const current=await findWorkspaceByKey(client,body.key);if(!current||current.status!=='active'||!await widgetAccess(client,current,req,body.hostOrigin,body._pilotSession)||!await validVoiceSession(client,current,conversation.id,body.sessionToken))fail(403,'This chat session has expired.');};
   const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),lock:(key,work)=>atomic(key,work),signal:control.signal}));
+  // AT49 and AT47: the visitor's own booking can be cancelled, after an explicit yes, or its confirmation email resent.
+  // Only the verified session's own request is touched, and only the actual outcome is reported.
+  const bookingTurn=await (async()=>{
+   const activeForm=conversation?.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase);
+   if(!conversation||activeForm||!(conversation.callback_request_ids?.length||conversation.lead_id))return null;
+   const pending=conversation.pending_cancellation&&Date.parse(conversation.pending_cancellation.until)>Date.now()?conversation.pending_cancellation:null;
+   const reply=async(answer:string,extra:any={})=>{
+    await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'visitor',content:text,sources:[],grounded:false});
+    const message=await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer,sources:[],grounded:false});
+    return Response.json({answer,messageId:message.id,conversationId:conversation.id,sessionToken:body.sessionToken,sources:[],grounded:false,answerStatus:'booking_action',bd:null,...extra});
+   };
+   if(pending&&agrees(text)){
+    await assertAccess();let attemptId='';
+    await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);const begun=beginAttempt(fresh.action_attempts,{action:'cancel_booking',reviewDigest:String(pending.request_id),idempotencyKey:'cancel:'+pending.request_id});attemptId=begun.attempt.id;await entity('Conversation').update(conversation.id,{pending_cancellation:null,action_attempts:begun.attempts});});
+    let result:any;try{result=await cancelVisitorBooking(workspace,conversation);}catch{result={outcome:'unverified',message:'I couldn’t confirm whether the cancellation went through. The team will check and confirm with you.'};}
+    const status=result.outcome==='cancelled'?'succeeded':result.outcome==='unverified'?'unknown':'failed';
+    await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,{action_attempts:settleAttempt(fresh.action_attempts,attemptId,{status,receipt:{outcome:result.outcome}})});});
+    return reply(result.message,{actionResult:{action:'cancel_booking',status:result.outcome}});
+   }
+   if(pending)await entity('Conversation').update(conversation.id,{pending_cancellation:null});
+   if(CANCEL_BOOKING_REQUEST.test(text)){
+    const row=await visitorBooking(workspace,conversation);
+    if(!row||row.status==='Cancelled'){const result=await cancelVisitorBooking(workspace,conversation);return reply(result.message,{actionResult:{action:'cancel_booking',status:result.outcome}});}
+    await entity('Conversation').update(conversation.id,{pending_cancellation:{request_id:row.id,until:new Date(Date.now()+300000).toISOString()}});
+    const label=row.appointment_kind==='appointment'?'appointment':'callback',when=row.start?' on '+slotLabel(row.start,row.timezone,row.config?.time_format):'';
+    return reply('Do you want me to cancel your '+label+when+'? Say yes to cancel it, or anything else to keep it.');
+   }
+   if(RESEND_CONFIRMATION_REQUEST.test(text)){await assertAccess();const result=await resendVisitorConfirmation(workspace,conversation);return reply(result.message,{actionResult:{action:'confirmation_email',status:result.outcome}});}
+   return null;
+  })();
+  if(bookingTurn)return bookingTurn;
   const businessReply=async(form:any)=>{
    await assertAccess();const response=await answerConversation();if(!response.ok)return response;const data=await response.json(),paused=data.answerStatus==='clarification';
    await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form?.version!==form.version)fail(409,'The request changed. Please repeat your latest answer.');form=fresh.approved_handoff_scope_key===form.scopeKey?{...fresh.voice_form,pausedBusiness:paused,version:fresh.voice_form.version+1}:null;await entity('Conversation').update(conversation.id,{voice_form:form});});

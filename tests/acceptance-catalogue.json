@@ -677,9 +677,18 @@
   {
    "id": "AT47",
    "scenario": "Booking succeeds, confirmation email fails",
-   "status": "not_covered",
-   "evidence": [],
-   "remaining": "Add a test that reports booking success and email failure separately and retries email only."
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/booking-actions.test.ts",
+     "test": "AT47 booking success and email failure are reported separately, and resending the email never books again"
+    },
+    {
+     "file": "tests/server/internal-calendar.test.ts",
+     "test": "internal bookings isolate tenants, serialize conflicts, share callback capacity and send confirmation once"
+    }
+   ],
+   "remaining": ""
   },
   {
    "id": "AT48",
@@ -696,9 +705,26 @@
   {
    "id": "AT49",
    "scenario": "Cancel a confirmed action",
-   "status": "not_covered",
-   "evidence": [],
-   "remaining": "Add a test for verified cancellation through the booking endpoint."
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/booking-actions.test.ts",
+     "test": "AT49 a confirmed appointment is cancelled through the calendar and reported only once that is verified"
+    },
+    {
+     "file": "tests/server/booking-actions.test.ts",
+     "test": "AT49 a cancellation the calendar does not confirm is reported as unconfirmed, never as cancelled"
+    },
+    {
+     "file": "tests/server/booking-actions.test.ts",
+     "test": "AT49 a booking still being confirmed cannot be cancelled yet, and an enquiry is not mistaken for a booking"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "AT49 a visitor cancellation is confirmed first, recorded as an action and reported with its actual outcome"
+    }
+   ],
+   "remaining": ""
   },
   {
    "id": "AT50",
