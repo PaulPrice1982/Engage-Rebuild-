@@ -15,7 +15,7 @@ import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {tenantAI,validateAI} from '../shared/ai.ts';
 import {openAIRequest} from '../shared/voice.ts';
 import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
-import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter} from '../shared/voice-delivery.ts';
+import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledResponses,deliveryPatch,confirmationPending,reviewDeliveryFrom} from '../shared/voice-delivery.ts';
 import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
@@ -80,8 +80,15 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const partials=new Map<string,string>();let liveTurn=0;
  const partial=(key:string,delta:string)=>{const text=((partials.get(key)||'')+delta).slice(-400);partials.set(key,text);if(partials.size>20)partials.delete(partials.keys().next().value);entry.prefetch.partial(key,text);};
  // A question that was cut off or never played is not treated as asked.
+ const recordDelivery=dependencies.delivery||((records:any[])=>atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,deliveryPatch(fresh,records));}));
+ // P2-04: before acting on a turn, wait briefly for the playback report of a read-back that was just played.
+ entry.awaitReview=async(ms=1500)=>{const deadline=Date.now()+ms;while((confirmationPending(entry.issued)||entry.deliveryWrites>0)&&Date.now()<deadline)await entry.wait?.(Math.max(1,deadline-Date.now()));return reviewDeliveryFrom(entry.issued);};
  const recordUnheard=dependencies.unheard||((key:string)=>atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,unheardQuestionPatch(fresh,key));}));
- entry.receive=async(receipts:any,offsetMs?:number)=>{if(Number.isFinite(offsetMs))for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50))if(['played','interrupted'].includes(receipt?.status)&&entry.issued.get(Number(receipt.seq))?.status==='issued')entry.timing.receipt(Number(receipt.seq),Number(receipt.startedAt),offsetMs as number);const {unheard}=applyReceipts(entry.issued,receipts);for(const key of unheard)await Promise.resolve(recordUnheard(key)).catch(()=>console.error('Voice delivery receipt could not be recorded.'));};
+ entry.receive=async(receipts:any,offsetMs?:number)=>{if(Number.isFinite(offsetMs))for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50))if(['played','interrupted'].includes(receipt?.status)&&entry.issued.get(Number(receipt.seq))?.status==='issued')entry.timing.receipt(Number(receipt.seq),Number(receipt.startedAt),offsetMs as number);const {unheard}=applyReceipts(entry.issued,receipts);
+  // P2-04: settled responses are written to the conversation: which segments were heard, and whether a read-back was.
+  const settled=settledResponses(entry.issued,entry.speech?.generation??0);
+  if(settled.length){entry.deliveryWrites=(entry.deliveryWrites||0)+1;try{await Promise.resolve(recordDelivery(settled));}catch{console.error('Voice delivery could not be recorded.');}finally{entry.deliveryWrites--;}}
+  entry.notify?.();for(const key of unheard)await Promise.resolve(recordUnheard(key)).catch(()=>console.error('Voice delivery receipt could not be recorded.'));};
  sessions.set(id,entry);
  // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
  return dbContext.run(undefined,async()=>{
@@ -114,9 +121,10 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    const response=await openAIRequest('speech',auth.apiKey,{model,voice,input:text,response_format:'mp3',...(model==='gpt-4o-mini-tts'?{instructions}:{})},true,AbortSignal.any([signal,AbortSignal.timeout(12_000)]));
    const bytes=new Uint8Array(await response.arrayBuffer());await recordSpeechUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,'openai',model,'speech',{characters_submitted:Array.from(text).length});if(bytes.length>4*1024*1024)throw new Error('Spoken reply too large.');let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));return {audio:btoa(binary),mimeType:'audio/mpeg'};
   })),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);issueClip(entry.issued,clip);entry.timing.issued(clip.seq,clip.progress?'holding':'useful','exact');entry.notify();while(entry.audio.length>24||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;entry.notify();}});
+  const withReview=(ask:any)=>async(question:any,control:any)=>{const reviewDelivery=await entry.awaitReview();return ask(question,{...control,...(reviewDelivery?{reviewDelivery}:{})});};
   entry.controller=createLiveVoiceController({send,externalSpeech:true,elapsedSinceInput:()=>entry.timing.sinceSpeechEnd(),openingQuestion,initialRequestForm:!!requestOpening,
    onQuestion:()=>{liveTurn++;entry.timing.mark('transcript');if(coordinator)coordinator.interrupt();else entry.speech?.interrupt();entry.audio=[];entry.audioError='';entry.voiceState='thinking';},
-   ask:dependencies.ask||(async (question,control)=>{
+   ask:withReview(dependencies.ask||(async (question,control)=>{
     const request=new Request(req.url,{method:'POST',headers,body:JSON.stringify({key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,message:question,turnId:control?.turnId,formVersion:control?.formVersion??entry.formVersion,fieldEdits:control?.fieldEdits,inputMode:'voice',testHarness:body.testHarness===true})});
     const client=createClientFromRequest(request),access=await voiceAccess(client,request,body);
     if(access.error||!await validVoiceSession(client,access.workspace,conversation.id,body.sessionToken))throw Error('Voice access ended.');
@@ -124,8 +132,11 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
     if(control?.fieldEdits&&result.status===400){const error=await result.json();return {formEditErrors:error.fields||{details:error.error},answer:'Check the edited details.'};}
     if(result.status===409){const refreshed=await voiceAccess(client,request,body);const fresh=!refreshed.error&&await validVoiceSession(client,refreshed.workspace,conversation.id,body.sessionToken);if(fresh?.voice_form){const form=formPayload(fresh.voice_form);entry.formVersion=form.version;return {...(control?.fieldEdits?{formEditErrors:{details:'The request changed. Check the latest details before editing.'}}:{}),answer:'The request changed. '+form.question,conversationId:conversation.id,sessionToken:body.sessionToken,bd:{state:form.active?'details_required':'requested',detailsRequired:form.active,qualifiedForHandoff:true,requestType:form.kind,voiceForm:form}};}}
     if(!result.ok)throw Error('Answer unavailable');const reply=await result.json();if(!reply.knowledgeReview)entry.formVersion=reply.bd?.voiceForm?.version;return reply;
-   }),
+   })),
    onTurn:turn=>{
+    // P2-04: an action outcome whose reply was cut off is not lost: it is spoken with the next reply.
+    if(turn.interrupted&&turn.reply?.actionResult)entry.actionNotice=String(turn.reply.answer||'').trim();
+    if(!turn.interrupted&&entry.actionNotice){if(!turn.reply?.actionResult){turn.reply.answer=(entry.actionNotice+' '+String(turn.reply.answer||'')).trim();turn.reply.answerStatus='action_notice';}entry.actionNotice='';}
     if(realtime&&turn.interrupted&&turn.reply.bd?.voiceForm?.phase!=='complete')return;
     entry.applyFormField?.(turn.reply?.bd?.voiceForm?.active?turn.reply.bd.voiceForm.currentField:'');
     if(!turn.interrupted){entry.timing.mark('reply');entry.voiceState='preparing';if(coordinator)coordinator.reply(turn.reply,turn.question);else entry.speech?.reply(turn.reply);}

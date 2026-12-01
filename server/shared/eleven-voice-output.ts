@@ -1,3 +1,4 @@
+export const reviewVersion=(reply:any)=>{const form=reply?.bd?.voiceForm;return form&&['review','confirm'].includes(form.phase)&&Number.isInteger(form.version)?form.version:undefined;};
 export function elevenReviewText(reply:any){
  const form=reply.bd?.voiceForm;if(form?.phase!=='review'||!form.timeLabel)return '';
  const fields=form.fields||[],value=key=>String(fields.find(field=>field.key===key)?.value||'');
@@ -16,7 +17,7 @@ import {speechSegments} from './speech-segments.ts';
 // clip carries its response, segment number and whether it contains the follow-up question, so the
 // browser can report what was actually heard. An interruption invalidates all queued and in-flight work.
 export function createApplicationVoiceOutput({speak,onAudio,onError}){
- let lastAnswer=0,spokenProgress=new Set<string>(),generation=0,seq=0,responses=0,closed=false,expected=0,parts=[],followUp='',questionKey='',replacement='',queue=Promise.resolve(),abort:any=null,characters=0;
+ let lastAnswer=0,confirmation:any=undefined,spokenProgress=new Set<string>(),generation=0,seq=0,responses=0,closed=false,expected=0,parts=[],followUp='',questionKey='',replacement='',queue=Promise.resolve(),abort:any=null,characters=0;
  const enqueue=(text:string,meta:any={})=>{
   if(!text.trim()||closed)return;
   const revision=generation,response=++responses,segments=speechSegments(text);
@@ -30,7 +31,7 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
     const audio=await speak(segment,abort.signal);
     if(!closed&&revision===generation){
      const asks=!!meta.followUp&&index===segments.length-1&&segment.replace(/\s+/g,' ').trim().endsWith(meta.followUp.replace(/\s+/g,' ').trim());
-     onAudio({...audio,text:segment,generation,seq:++seq,response,segment:index,segments:segments.length,...(asks?{question:meta.questionKey||'follow_up'}:{}),...(meta.progress?{progress:meta.progress}:{})});
+     onAudio({...audio,text:segment,generation,seq:++seq,response,segment:index,segments:segments.length,...(Number.isInteger(meta.confirmation)?{confirmation:meta.confirmation}:{}),...(asks?{question:meta.questionKey||'follow_up'}:{}),...(meta.progress?{progress:meta.progress}:{})});
     }
    }catch(error){if(!closed&&revision===generation&&error.name!=='AbortError')onError('The assistant could not speak this reply. Your conversation is saved; retry voice or use text.');}
    finally{abort=null;}
@@ -45,13 +46,14 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
    else if(typeof data.approvedAnswer==='string'){parts.push(data.approvedAnswer);if(expected&&parts.length===expected){const answer=parts.join('').trim();
      const distinctFollowUp=followUp&&!answer.toLowerCase().endsWith(followUp.toLowerCase())?followUp:'';
      const spokenFollowUp=distinctFollowUp||(followUp&&answer.toLowerCase().endsWith(followUp.toLowerCase())?followUp:'');
-     enqueue(replacement||[answer,distinctFollowUp].filter(Boolean).join(' '),replacement?{}:{followUp:spokenFollowUp,questionKey});
+     enqueue(replacement||[answer,distinctFollowUp].filter(Boolean).join(' '),replacement?{confirmation}:{followUp:spokenFollowUp,questionKey,confirmation});
      parts=[];expected=0;followUp='';replacement='';questionKey='';}}
   },
-  reply(reply){replacement=elevenReviewText(reply);questionKey=String(reply?.bd?.question?.key||'');},
+  // P2-04: a booking read-back is tagged with the form version it describes, so the form can tell whether it was heard.
+ reply(reply){replacement=elevenReviewText(reply);questionKey=String(reply?.bd?.question?.key||'');confirmation=reviewVersion(reply);},
  // P2-01: the native voice coordinator hands a whole reply to this adapter when the reply must be exact.
- speakText(text,{followUp='',questionKey:key=''}={}){enqueue(String(text||''),{followUp,questionKey:key});},
-  interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';},
+ speakText(text,{followUp='',questionKey:key='',confirmation:version=undefined}={}){enqueue(String(text||''),{followUp,questionKey:key,confirmation:version});},
+  interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';confirmation=undefined;},
   close(){closed=true;generation++;abort?.abort();},
   get generation(){return generation;},drain:()=>queue,
  };

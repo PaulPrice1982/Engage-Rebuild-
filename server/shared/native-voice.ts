@@ -6,7 +6,7 @@
 // exact-wording adapter (CH05) instead. The decision is made per reply, so exactly one renderer owns each reply,
 // and the coordinator silences the other before the owner starts. Actions never pass through the native layer:
 // its session has no tools and any tool call it emits is dropped and counted.
-import {elevenReviewText} from './eleven-voice-output.ts';
+import {elevenReviewText,reviewVersion} from './eleven-voice-output.ts';
 import {holdsRequest} from './voice-form.ts';
 import {issueClip} from './voice-delivery.ts';
 
@@ -65,7 +65,7 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
    const decision=rendererFor(reply,{matrix,transcript});decisions.push({renderer:decision.renderer,reason:decision.reason});if(decisions.length>50)decisions.shift();
    const questionKey=String(reply?.bd?.question?.key||'');
    if(decision.renderer==='none')return decision;
-   if(decision.renderer==='strict'){useStrict(decision.text,{followUp:String(reply?.bd?.question?.wording||''),questionKey});return decision;}
+   if(decision.renderer==='strict'){useStrict(decision.text,{followUp:String(reply?.bd?.question?.wording||''),questionKey,confirmation:reviewVersion(reply)});return decision;}
    strict.interrupt();settle('interrupted');owner='native';
    const seq=-(++serial);
    current={seq,generation,reply,transcript};

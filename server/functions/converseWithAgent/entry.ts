@@ -56,6 +56,7 @@ export async function conversationTurn(req:Request,control:any={}){
   const generateTurn=(service,workspace,request)=>generateEvidence(service,workspace,request,channel,control.signal);
   const text=String(body.message||'').trim();if(text.length<1||text.length>1200)fail(400,'Use a message between 1 and 1,200 characters.');
   let conversation=body.conversationId?await validVoiceSession(client,workspace,body.conversationId,body.sessionToken):null;
+  const startRevision=Number(conversation?.input_revision)||0;
   if(body.conversationId&&!conversation)fail(403,'This chat session has expired. Start a new conversation.');
   const review=await knowledgeReviewTurn(req,body,client,workspace.id);
   if(review)return review;
@@ -110,6 +111,10 @@ export async function conversationTurn(req:Request,control:any={}){
    const today=new Date().toISOString().slice(0,10),recent=await entity('Message').filter({workspace_id:workspace.id,role:'visitor',created_date:{$gte:today}},'-created_date',1000);
    if(recent.length>=Math.min(Number(workspace.daily_message_limit)||500,1000)||recent.filter(row=>Date.parse(row.created_date)>Date.now()-60000).length>=40)fail(429,'This assistant has reached its usage limit. Please try later.');
    try{if(body.fieldEdits!==undefined){operation=editVoiceForm(form,body.fieldEdits);if(operation.errors)throw Object.assign(new HttpError(400,'Check the edited details.'),{fields:operation.errors});}else operation=await advanceVoiceForm(form,text,context=>extractFormAnswer(service,workspace,context,generateTurn));}catch(error){if(error instanceof HttpError)throw error;operation={form:{...form,version:form.version+1,turns:form.turns+1},answer:'I could not catch that answer. '+formQuestion(form),effect:''};}await assertAccess();
+   // P2-04: in voice, a "yes" only sends the request if the read-back for this exact version was heard in full.
+   const delivery=control.reviewDelivery||fresh.review_delivery;
+   if(operation.effect==='submit'&&channel==='voice'&&form.phase!=='submitting'&&delivery&&delivery.version===form.version&&delivery.status!=='played')
+    operation={form:{...form,version:form.version+1,turns:(form.turns||0)+1},answer:'Before I send anything, here are the details again. '+formQuestion(form),effect:''};
    operation.form.seen=[...(form.seen||[]),...(body.turnId?[String(body.turnId).slice(0,160)]:[])].slice(-120);
    const visitor=operation.effect==='business'?null:await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'visitor',content:text,sources:[],grounded:false});operation.visitorId=visitor?.id;
    // Values the visitor supplied or corrected in the form become the conversation's current facts, so a
@@ -143,7 +148,7 @@ export async function conversationTurn(req:Request,control:any={}){
    await checkConfirmation();
    try{await assertAccess();}catch(error){await checkConfirmation();throw error;}
    const current=await entity('Conversation').get(conversation.id);
-   if(current.voice_form.phase==='complete')return Response.json(responseFor(current.voice_form,formQuestion(current.voice_form),conversation,body.sessionToken));
+   if(current.voice_form.phase==='complete')return Response.json({...responseFor(current.voice_form,formQuestion(current.voice_form),conversation,body.sessionToken),actionResult:{status:'succeeded'}});
    if(current.voice_form.phase!=='submitting'||form.reviewHash!==formDigest(form)||!form.consent)fail(409,'Please review and confirm your details again.');
    const qualified=await eligibleForm(service,workspace,current,true);
    if(!qualified||qualified.scopeKey!==form.scopeKey){
@@ -159,7 +164,17 @@ export async function conversationTurn(req:Request,control:any={}){
    // Record the attempt before it runs; settle it with the actual outcome. The provider's own idempotency
    // (callback key, one lead per conversation) still prevents a duplicate when an unknown result is retried.
    const action=calendarForm(form)?'callback_booking':'lead_request';let attemptId='';
-   await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);const begun=beginAttempt(fresh.action_attempts,{action,reviewDigest:form.reviewHash,idempotencyKey:calendarForm(form)?form.idempotencyKey:'conversation:'+conversation.id});attemptId=begun.attempt.id;if(!begun.alreadySucceeded)await entity('Conversation').update(conversation.id,{action_attempts:begun.attempts});});
+   // P2-04: the commit re-checks, under the same lock that records the attempt, that the accepted details, their
+   // confirmation version and the conversation's input revision are exactly what the visitor confirmed.
+   let changed=false;
+   await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
+    const stored=fresh.voice_form;if(!isCurrent()||stored?.phase!=='submitting'||stored.version!==form.version||!stored.consent||formDigest(stored)!==form.reviewHash||(Number(fresh.input_revision)||0)!==startRevision){
+     changed=true;
+     // Nothing is sent. A form still waiting to send goes back to its read-back, so the visitor confirms afresh.
+     if(stored?.phase==='submitting'&&stored.version===form.version){const reset={...stored,phase:stored.singleReview?'review':'confirm',consent:stored.singleReview?false:stored.consent,version:stored.version+1};reset.reviewHash=formDigest(reset);await entity('Conversation').update(conversation.id,{voice_form:reset});}
+     return;}
+    const begun=beginAttempt(fresh.action_attempts,{action,reviewDigest:form.reviewHash,idempotencyKey:calendarForm(form)?form.idempotencyKey:'conversation:'+conversation.id});attemptId=begun.attempt.id;if(!begun.alreadySucceeded)await entity('Conversation').update(conversation.id,{action_attempts:begun.attempts});});
+   if(changed){await checkConfirmation();fail(409,'Please review and confirm your details again.');}
    const settle=async(status:string,httpStatus:number|null,receipt:any=null)=>atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,{action_attempts:settleAttempt(fresh.action_attempts,attemptId,{status,httpStatus,receipt})});});
    let response:Response;
    try{response=calendarForm(form)?await manageCallbacks(requestFor(req,{...payload,answers:Object.fromEntries(form.config.fields.filter(f=>formFields(form).some(field=>field.key===f.key)).map(f=>[f.key,values[f.key]])),start:form.start,idempotencyKey:form.idempotencyKey})):await atomic('team-handover:'+workspace.id,()=>manageLeadRequest(requestFor(req,{...payload,source:'bd',requestType:'booking',extra:Object.fromEntries(form.config.fields.filter(f=>f.key.startsWith('handover_')).map(f=>[f.key,values[f.key]])),preferredTime:values.preferred||'',timezone:form.config.timezone})));}catch(error){await settle('unknown',null).catch(()=>{});throw error;}
@@ -175,7 +190,9 @@ export async function conversationTurn(req:Request,control:any={}){
    });
   }
   const prior=effect==='submit'&&calendarForm(form)&&form.phase==='complete'?(await entity('Message').filter({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer},'-created_date',1))[0]:null;
-  const message=prior||await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer||formQuestion(form),sources:[],grounded:false});return Response.json(responseFor(form,answer||formQuestion(form),conversation,body.sessionToken,message.id));
+  const message=prior||await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer||formQuestion(form),sources:[],grounded:false});
+  // P2-04: a submission reply says so, so a voice session that cut it off can still tell the visitor the outcome.
+  return Response.json({...responseFor(form,answer||formQuestion(form),conversation,body.sessionToken,message.id),...(effect==='submit'?{actionResult:{status:form.phase==='complete'?'succeeded':'unresolved'}}:{})});
  }catch(error){const status=error instanceof HttpError?error.status:502;return Response.json({error:status<500?error.message:'The assistant could not complete this request turn. Please repeat or type your answer.',...(status===400&&error.fields?{fields:error.fields}:{})},{status});}
 }
 export default conversationTurn;

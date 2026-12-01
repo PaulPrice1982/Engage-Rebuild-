@@ -7,7 +7,7 @@ export const RECEIPT_STATUSES=['played','interrupted','unplayed'];
 export const ISSUED_LIMIT=120;
 
 export function issueClip(issued:Map<number,any>,clip:any){
- issued.set(clip.seq,{generation:clip.generation,response:clip.response,segment:clip.segment,segments:clip.segments,question:clip.question||'',status:'issued'});
+ issued.set(clip.seq,{generation:clip.generation,response:clip.response,segment:clip.segment,segments:clip.segments,question:clip.question||'',status:'issued',issued_at:Date.now(),...(Number.isInteger(clip.confirmation)?{confirmation:clip.confirmation}:{}),...(clip.progress?{progress:true}:{})});
  while(issued.size>ISSUED_LIMIT)issued.delete(issued.keys().next().value);
 }
 
@@ -42,4 +42,51 @@ export function createWaiter(){
   close(){closed=true;this.notify();},
   get size(){return waiters.length;},
  };
+}
+
+// P2-04 semantic delivery. A response is settled once every one of its segments has a final receipt. Its record says
+// how many segments were heard in full, so a claim cut off before its qualification is visible, and whether a
+// booking read-back (confirmation, tagged with the form version it described) was heard in full. Queued or merely
+// generated segments never count: only a played receipt does.
+export const DELIVERY_LIMIT=40;
+// currentGeneration: segments of an older generation were cut off or never sent, so they count as not heard.
+// A receipt can still be in flight just after an interruption, so an old segment without one waits STALE_GRACE_MS.
+export const STALE_GRACE_MS=4000;
+export function settledResponses(issued:Map<number,any>,currentGeneration=Number.MAX_SAFE_INTEGER,now=Date.now()){
+ const groups=new Map<string,any[]>();
+ for(const clip of issued.values()){if(clip.progress||clip.recorded)continue;const key=clip.generation+':'+clip.response;(groups.get(key)||groups.set(key,[]).get(key)!).push(clip);}
+ const records:any[]=[];
+ for(const clips of groups.values()){
+  const total=Number(clips[0].segments)||clips.length,stale=clips[0].generation<currentGeneration&&clips.every(clip=>clip.status!=='issued'||now-(clip.issued_at||0)>STALE_GRACE_MS);
+  if(!stale&&(clips.length<total||clips.some(clip=>clip.status==='issued')))continue;
+  const ordered=[...clips].sort((a,b)=>a.segment-b.segment);let played=ordered.findIndex((clip,index)=>clip.segment!==index||clip.status!=='played');
+  if(played===-1&&ordered.length<total)played=ordered.length;
+  const heard=played===-1?total:played;
+  for(const clip of clips)clip.recorded=true;
+  records.push({response:clips[0].response,segments:total,heard_segments:heard,status:heard===total?'played':heard?'partial':'unplayed',
+   ...(clips.some(clip=>clip.question)?{question:clips.find(clip=>clip.question).question}:{}),
+   ...(Number.isInteger(clips[0].confirmation)?{confirmation:clips[0].confirmation}:{}),at:new Date().toISOString()});
+ }
+ return records;
+}
+// Pending read-back segments: a confirmation still waiting for its receipts.
+export const confirmationPending=(issued:Map<number,any>,now=Date.now())=>[...issued.values()].some(clip=>Number.isInteger(clip.confirmation)&&clip.status==='issued'&&now-(clip.issued_at||0)<=STALE_GRACE_MS);
+
+// The latest read-back this session issued and whether every one of its segments was heard. Evidence from this
+// process is authoritative for the live session; a segment without a played receipt is not heard.
+export function reviewDeliveryFrom(issued:Map<number,any>){
+ const reviews=[...issued.values()].filter(clip=>Number.isInteger(clip.confirmation));
+ if(!reviews.length)return null;
+ const last=reviews.reduce((a,b)=>b.generation>a.generation||(b.generation===a.generation&&b.response>a.response)?b:a);
+ const clips=reviews.filter(clip=>clip.generation===last.generation&&clip.response===last.response);
+ const heard=clips.length>=(Number(last.segments)||1)&&clips.every(clip=>clip.status==='played');
+ return {version:last.confirmation,status:heard?'played':'interrupted'};
+}
+
+// Conversation fields for settled responses. review_delivery is what the voice form checks before it sends anything.
+export function deliveryPatch(conversation:any,records:any[]){
+ if(!records.length)return {};
+ const review=[...records].reverse().find(record=>Number.isInteger(record.confirmation));
+ return {voice_delivery:[...(Array.isArray(conversation?.voice_delivery)?conversation.voice_delivery:[]),...records].slice(-DELIVERY_LIMIT),
+  ...(review?{review_delivery:{version:review.confirmation,status:review.status==='played'?'played':'interrupted',at:review.at}}:{})};
 }

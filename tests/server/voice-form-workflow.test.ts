@@ -216,3 +216,50 @@ test('CH04 AT40 withdrawn service evidence holds the submission and keeps the dr
   assert.equal(result.data.bd.voiceForm.phase,'complete');
  }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
 });
+
+const devOrigin=async(work)=>{const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{return await work();}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}};
+test('P2-04 a spoken yes does not send a request whose read-back was cut off; it reads the details again',()=>devOrigin(async()=>{
+ const f=await fixture();await f.collect();
+ const version=f.conversation.voice_form.version;
+ let result=await f.call('Yes, please send it.',{inputMode:'voice'},{reviewDelivery:{version,status:'interrupted'}});
+ assert.equal(result.status,200);assert.equal(f.writes,0,'Nothing is sent');
+ assert.equal(f.conversation.voice_form.phase,'review');assert.match(result.data.answer,/^Before I send anything, here are the details again\./);
+ assert.equal((f.conversation.action_attempts||[]).length,0,'No action attempt is started');
+ const reread=f.conversation.voice_form.version;
+ result=await f.call('Yes, please send it.',{inputMode:'voice'},{reviewDelivery:{version:reread,status:'played'}});
+ assert.equal(f.writes,1,'Once the read-back is heard in full, yes sends it');
+}));
+test('P2-04 the heard check applies only to the version it describes and only to voice',()=>devOrigin(async()=>{
+ const f=await fixture();await f.collect();
+ await f.call('Yes, please send it.',{inputMode:'voice'},{reviewDelivery:{version:f.conversation.voice_form.version-1,status:'interrupted'}});
+ assert.equal(f.writes,1,'An older read-back does not block the current one');
+ const g=await fixture();await g.collect();
+ g.conversation.review_delivery={version:g.conversation.voice_form.version,status:'interrupted'};
+ await g.call('Yes, please send it.');
+ assert.equal(g.writes,1,'A typed confirmation is not held by audio delivery');
+ const h=await fixture();await h.collect();
+ h.conversation.review_delivery={version:h.conversation.voice_form.version,status:'interrupted'};
+ await h.call('Yes, please send it.',{inputMode:'voice'});
+ assert.equal(h.writes,0,'Another process recorded the cut-off read-back; it is honoured');
+}));
+test('P2-04 the commit re-checks under its lock: a change that lands just before sending sends nothing and returns to the read-back',()=>devOrigin(async()=>{
+ const f=await fixture();await f.collect();
+ const sources=f.tables.KnowledgeSource;
+ // The final evidence check runs after the first confirmation check; a typed message lands at that moment.
+ Object.defineProperty(f.tables,'KnowledgeSource',{configurable:true,get(){f.conversation.input_revision=(f.conversation.input_revision||0)+1;return sources;}});
+ const result=await f.call('Yes, please send it.',{inputMode:'voice'});
+ assert.equal(result.status,409);assert.equal(f.writes,0);
+ assert.equal((f.conversation.action_attempts||[]).length,0,'No attempt was started');
+ assert.equal(f.conversation.voice_form.phase,'review','The visitor confirms afresh');assert.equal(f.conversation.voice_form.consent,false);
+}));
+test('P2-04 stopping speech after the request has started sending does not cancel it; the outcome is recorded',()=>devOrigin(async()=>{
+ const f=await fixture();await f.collect();
+ let stopNow=false,stored;
+ // Speech stops (the session is no longer current) the moment the attempt is recorded as running.
+ Object.defineProperty(f.conversation,'action_attempts',{configurable:true,enumerable:true,get(){return stored;},set(value){stored=value;if(value?.some(item=>item.status==='running'))stopNow=true;}});
+ const result=await f.call('Yes, please send it.',{inputMode:'voice'},{isCurrent:()=>!stopNow});
+ assert.equal(f.writes,1);
+ assert.equal(f.conversation.action_attempts.at(-1).status,'succeeded');
+ assert.equal(stopNow,true,'Speech had stopped while the request was being sent');
+ assert.equal(result.data.actionResult.status,'succeeded','The reply is marked as an action outcome');
+}));
