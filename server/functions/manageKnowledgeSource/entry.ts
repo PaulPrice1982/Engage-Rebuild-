@@ -6,6 +6,8 @@ import {createHash} from 'node:crypto';
 import {allRows} from '../../shared/daily-maintenance.ts';
 import {approveSource,sourceContent} from '../../shared/website-workflow.ts';
 import {speakabilityIssues} from '../../shared/speakability.ts';
+// Recommendation 1: the speech cache (and its database and provider clients) loads only when knowledge changes.
+const refreshSpeech=(service:any,workspace:any)=>{void import('../../shared/speech-prewarm.ts').then(module=>module.schedulePrewarm(service,workspace)).catch(()=>console.error('Speech prewarm failed.'));};
 const bulkActions={
   approveMany:source=>source.status==='ready'&&!source.archived&&source.approved!==true,
   archiveMany:source=>!source.archived,
@@ -55,6 +57,8 @@ export default async function(req) {
       if(body.action==='approveMany'){
         const results=await Promise.allSettled(eligible.map(source=>approveSource(service,source,user.email)));
         const failed=results.filter(result=>result.status==='rejected').length;
+        // Recommendation 1: pre-recorded approved wording follows what is approved now.
+        if(failed<eligible.length)refreshSpeech(service,auth.workspace);
         return Response.json({ok:failed===0,approved:eligible.length-failed,failed,skipped:ids.length-eligible.length});
       }
       if(body.action==='deleteMany')await deleteSources(service,workspaceId,eligible);
@@ -62,6 +66,7 @@ export default async function(req) {
         const archived=body.action==='archiveMany';
         await service.entities.KnowledgeSource.updateMany({workspace_id:workspaceId,id:{$in:eligible.map(source=>source.id)}},{archived,approved:false});
       }
+      refreshSpeech(service,auth.workspace);
       return Response.json({ok:true,updated:eligible.length,skipped:ids.length-eligible.length});
     }
 
@@ -85,6 +90,9 @@ export default async function(req) {
       body.action === 'restore' ? {approved:false,archived:false} : {approved:false};
     if(body.action==='approve')await approveSource(service,source,user.email);
     else await service.entities.KnowledgeSource.update(source.id,changes);
+    // Recommendation 1: approving, withdrawing, archiving or restoring knowledge refreshes the pre-recorded wording;
+    // withdrawn wording is removed from the speech cache.
+    refreshSpeech(service,auth.workspace);
     return Response.json({ok:true,source:{...source,...changes}});
   } catch { return Response.json({error:'Knowledge could not be updated. Please try again.'},{status:500}); }
 }

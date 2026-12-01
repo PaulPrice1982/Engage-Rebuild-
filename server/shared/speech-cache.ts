@@ -1,0 +1,194 @@
+// Recommendation 1: pre-recorded audio for approved wording. Common replies (the greeting, request-form questions,
+// clarification and handoff phrases, progress updates, Conversation Web responses and approved price wording) are
+// synthesised once in the workspace's voice and replayed instantly, so they sound the same every time.
+//
+// Privacy by construction: audio is stored only for text in the approved set, which is built from business-approved
+// or platform-fixed wording with no visitor data. Anything else (a booking read-back, an email address, a generated
+// answer) is synthesised as before and never stored. Files are named by a one-way hash; no text is written to disk.
+// The cache lives under STORAGE_PATH/speech-cache/<workspaceId>/ and is removed when the tenant is purged.
+import {createHash} from 'node:crypto';
+import {mkdir,readFile,readdir,rename,rm,unlink,writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import {speechSegments} from './speech-segments.ts';
+import {OPERATIONS,LATE_OPERATIONS} from './progress.ts';
+import {priceFacts} from './commercial-facts.ts';
+import {formFields,formQuestion,newVoiceForm} from './voice-form.ts';
+import {clarificationReply} from './conversation.ts';
+import {HANDOFF_SUBJECT_QUESTION,MISSING_KNOWLEDGE,SCOPE_BOUNDARY} from './approved-scope.ts';
+import {handoffOffer} from './request-type.mjs';
+import {CONTINUATION_OPENING} from './mode-switch.ts';
+import {validateVariant} from './conversation-web.ts';
+import {tenantAI,validateAI} from './ai.ts';
+
+// Bumped when the way audio is produced changes (for example the speaking instructions), so old audio is not reused.
+export const SPEECH_CACHE_VERSION='1';
+export const SPEECH_CACHE_CAP=300;
+export const SPEECH_PREWARM_CONCURRENCY=3;
+const MANIFEST='approved.json';
+const AUDIO=/^([a-f0-9]{64})\.mp3$/;
+const NAME=/^(?:[a-f0-9]{64}\.mp3|approved\.json)$/;
+const WORKSPACE=/^[A-Za-z0-9_-]{1,100}$/;
+const EMAIL=/[^\s@]+@[^\s@]+\.[^\s@]+/;
+const MAX_BYTES=4*1024*1024;
+
+export type SpeechStore={read(workspaceId:string,name:string):Promise<Buffer|null>,write(workspaceId:string,name:string,bytes:Buffer):Promise<void>,remove(workspaceId:string,name?:string):Promise<void>,list(workspaceId:string):Promise<string[]>};
+export type SpeechVoice={provider:string,model:string,voice:string};
+
+export function speechCacheKey(workspaceId:string,{provider,model,voice}:SpeechVoice,text:string){
+ return createHash('sha256').update(JSON.stringify([SPEECH_CACHE_VERSION,String(workspaceId),String(provider),String(model),String(voice),String(text)])).digest('hex');
+}
+
+const workspaceIdOf=(workspace:any)=>String(typeof workspace==='string'?workspace:workspace?.id||'');
+const checkWorkspace=(workspaceId:string)=>{if(!WORKSPACE.test(workspaceId))throw Error('Invalid speech cache workspace.');return workspaceId;};
+const checkName=(name:string)=>{if(!NAME.test(name))throw Error('Invalid speech cache file.');return name;};
+
+export function speechCacheRoot(){return path.resolve(process.env.STORAGE_PATH||'var/uploads','speech-cache');}
+
+// Files under STORAGE_PATH/speech-cache/<workspaceId>/<key>.mp3. Writes go to a temporary file first so a reader
+// never sees half an audio file.
+export function fileSpeechStore(root:()=>string=speechCacheRoot):SpeechStore{
+ const dir=(workspaceId:string)=>path.join(root(),checkWorkspace(workspaceId));
+ return {
+  async read(workspaceId,name){try{return await readFile(path.join(dir(workspaceId),checkName(name)));}catch(error:any){if(error?.code==='ENOENT')return null;throw error;}},
+  async write(workspaceId,name,bytes){const folder=dir(workspaceId),target=path.join(folder,checkName(name)),temporary=target+'.'+process.pid+'.'+Date.now()+'.tmp';await mkdir(folder,{recursive:true});await writeFile(temporary,bytes);await rename(temporary,target);},
+  async remove(workspaceId,name){if(name===undefined){await rm(dir(workspaceId),{recursive:true,force:true});return;}await unlink(path.join(dir(workspaceId),checkName(name))).catch((error:any)=>{if(error?.code!=='ENOENT')throw error;});},
+  async list(workspaceId){try{return (await readdir(dir(workspaceId))).filter(name=>NAME.test(name));}catch(error:any){if(error?.code==='ENOENT')return [];throw error;}},
+ };
+}
+
+// In-memory store with the same contract, for tests and tools.
+export function memorySpeechStore():SpeechStore&{folders:Map<string,Map<string,Buffer>>}{
+ const folders=new Map<string,Map<string,Buffer>>();
+ const folder=(workspaceId:string)=>{checkWorkspace(workspaceId);if(!folders.has(workspaceId))folders.set(workspaceId,new Map());return folders.get(workspaceId)!;};
+ return {folders,
+  async read(workspaceId,name){return folders.get(checkWorkspace(workspaceId))?.get(checkName(name))||null;},
+  async write(workspaceId,name,bytes){folder(workspaceId).set(checkName(name),Buffer.from(bytes));},
+  async remove(workspaceId,name){if(name===undefined)folders.delete(checkWorkspace(workspaceId));else folders.get(checkWorkspace(workspaceId))?.delete(checkName(name));},
+  async list(workspaceId){return [...(folders.get(checkWorkspace(workspaceId))?.keys()||[])];},
+ };
+}
+
+let defaultStore:SpeechStore|null=null;
+export const defaultSpeechStore=()=>defaultStore||=fileSpeechStore();
+
+// Wrap a speak(text, signal) function. A hit returns the stored audio without calling the provider. A miss calls the
+// provider and stores the audio only when the text is approved wording. allowed is a set of approved texts or a
+// predicate (text, key) that may be asynchronous. The wrapped function also reports whether a whole reply is cached
+// (has) and its hit and miss counts (stats); it never records text.
+export function withSpeechCache(speak:(text:string,signal?:AbortSignal)=>Promise<any>,{store,workspace,provider,model,voice,allowed}:{store:SpeechStore,workspace:any,provider:string,model:string,voice:string,allowed:Set<string>|((text:string,key:string)=>boolean|Promise<boolean>)}){
+ const workspaceId=workspaceIdOf(workspace),usable=WORKSPACE.test(workspaceId)&&!!provider&&!!model&&!!voice;
+ const stats={hits:0,misses:0,stored:0},known=new Set<string>();
+ const keyFor=(text:string)=>speechCacheKey(workspaceId,{provider,model,voice},text);
+ const ready=usable?store.list(workspaceId).then(names=>{for(const name of names){const match=AUDIO.exec(name);if(match)known.add(match[1]);}}).catch(()=>{console.error('Speech cache could not be listed.');}):Promise.resolve();
+ const approved=async(text:string,key:string)=>typeof allowed==='function'?!!(await allowed(text,key)):allowed instanceof Set?allowed.has(text):false;
+ const cached:any=async(text:string,signal?:AbortSignal)=>{
+  if(!usable)return speak(text,signal);
+  const key=keyFor(text);await ready;
+  let bytes:Buffer|null=null;try{bytes=await store.read(workspaceId,key+'.mp3');}catch{console.error('Speech cache could not be read.');}
+  if(bytes?.length){stats.hits++;known.add(key);return {audio:bytes.toString('base64'),mimeType:'audio/mpeg'};}
+  stats.misses++;
+  const result=await speak(text,signal);
+  if(typeof result?.audio==='string'&&/^audio\/mpeg$/i.test(String(result.mimeType||''))&&!EMAIL.test(text)&&await approved(text,key)){
+   const audio=Buffer.from(result.audio,'base64');
+   if(audio.length&&audio.length<=MAX_BYTES)try{await store.write(workspaceId,key+'.mp3',audio);known.add(key);stats.stored++;}catch{console.error('Speech cache could not be written.');}
+  }
+  return result;
+ };
+ cached.stats=stats;cached.ready=ready;
+ // True when every segment of this reply is already recorded in this voice.
+ cached.has=(text:string)=>{if(!usable)return false;const segments=speechSegments(text);return segments.length>0&&segments.every(segment=>known.has(keyFor(segment)));};
+ return cached as ((text:string,signal?:AbortSignal)=>Promise<any>)&{stats:typeof stats,ready:Promise<void>,has:(text:string)=>boolean};
+}
+
+// The voice live voice uses for exact wording. Mirrors server/runtime/live-voice.ts: native sessions speak in the
+// workspace realtime voice through gpt-4o-mini-tts, ElevenLabs workspaces in their ElevenLabs voice, and others in
+// the settings voice. Returns null when the voice cannot be determined, which turns caching off for the session.
+export function speechVoice(workspace:any,{realtime=false,eleven=false}:{realtime?:boolean,eleven?:boolean}={}):SpeechVoice|null{
+ if(realtime)return {provider:'openai',model:'gpt-4o-mini-tts',voice:String(workspace?.realtime_voice_name||'marin')};
+ if(eleven)return workspace?.elevenlabs_model&&workspace?.elevenlabs_voice_id?{provider:'elevenlabs',model:String(workspace.elevenlabs_model),voice:String(workspace.elevenlabs_voice_id)}:null;
+ try{const settings:any=validateAI(tenantAI(workspace||{}));return settings?.speech_model&&settings?.voice_name?{provider:'openai',model:String(settings.speech_model),voice:String(settings.voice_name)}:null;}catch{return null;}
+}
+
+async function readManifest(store:SpeechStore,workspaceId:string){
+ try{const bytes=await store.read(workspaceId,MANIFEST);const keys=bytes?JSON.parse(bytes.toString('utf8'))?.keys:[];return new Set<string>((Array.isArray(keys)?keys:[]).filter((key:any)=>/^[a-f0-9]{64}$/.test(String(key))));}
+ catch{return new Set<string>();}
+}
+
+// One live voice session. The approved set is the manifest the last prewarm wrote (hashes only), so a session can
+// complete the cache for approved wording the prewarm did not reach, and nothing else.
+export function liveSpeechCache(workspace:any,{realtime=false,eleven=false,store=defaultSpeechStore()}:{realtime?:boolean,eleven?:boolean,store?:SpeechStore}={}){
+ const voice=speechVoice(workspace,{realtime,eleven}),workspaceId=workspaceIdOf(workspace);
+ let manifest:Promise<Set<string>>|null=null;
+ return (speak:(text:string,signal?:AbortSignal)=>Promise<any>)=>voice?withSpeechCache(speak,{store,workspace:workspaceId,...voice,allowed:async(_text,key)=>(await (manifest||=readManifest(store,workspaceId))).has(key)}):Object.assign((text:string,signal?:AbortSignal)=>speak(text,signal),{stats:{hits:0,misses:0,stored:0},ready:Promise.resolve(),has:()=>false});
+}
+
+const add=(out:string[],seen:Set<string>,text:any)=>{for(const segment of speechSegments(String(text||'')))if(segment&&!seen.has(segment)&&!EMAIL.test(segment)){seen.add(segment);out.push(segment);}};
+
+// Request-form questions for the configured fields, limited to phases whose wording holds no visitor data: consent,
+// each field question, corrections, preferences, availability, confirm, submitting and cancelled. Review, time slots
+// and receipts carry visitor details or live times and are never included.
+function formWordings(config:any){
+ if(!config||!Array.isArray(config.fields))return [];
+ const out:string[]=[];
+ for(const kind of ['callback','appointment']){
+  let form:any;try{form=newVoiceForm(kind,config);}catch{continue;}
+  const ask=(patch:any)=>{try{out.push(formQuestion({...form,...patch}));}catch{}};
+  ask({phase:'consent'});
+  const fields=formFields(form);
+  fields.forEach((field:any,index:number)=>{ask({phase:'field',answered:fields.slice(0,index).map((f:any)=>f.key),optionPage:0});ask({phase:'correction',correctionKey:field.key});});
+  ask({phase:'field',requestedDetails:true,answered:[]});
+  ask({phase:'preference'});ask({phase:'preference',preferenceNarrow:true});ask({phase:'availability'});
+  ask({phase:'confirm'});ask({phase:'submitting'});ask({phase:'cancelled'});
+ }
+ return out;
+}
+
+// Only business-approved or platform-fixed wording, in priority order so the per-workspace cap keeps the most used.
+// inputs: opening (the configured greeting), callback (request-form configuration), questions (published enquiry
+// questions), web (the published Conversation Web graph), sources and chunks (approved knowledge).
+export function approvedSpeech(_workspace:any,{opening='',callback=null,questions=[],web=null,sources=[],chunks=[]}:{opening?:string,callback?:any,questions?:any[],web?:any,sources?:any[],chunks?:any[]}={}){
+ const out:string[]=[],seen=new Set<string>(),push=(text:any)=>add(out,seen,text);
+ push(opening);push(CONTINUATION_OPENING);
+ for(const kind of ['request','reference','service'])push(clarificationReply(kind));
+ push(HANDOFF_SUBJECT_QUESTION);push('Which service would you like to book an appointment for?');
+ push(handoffOffer('appointment','internal'));push(handoffOffer('appointment','manual'));push(handoffOffer('callback',''));
+ push(SCOPE_BOUNDARY);push(MISSING_KNOWLEDGE);
+ for(const options of [OPERATIONS,LATE_OPERATIONS])for(const list of Object.values(options))for(const text of list)push(text);
+ for(const text of formWordings(callback))push(text);
+ for(const question of questions||[])if(question?.enabled!==false&&typeof question?.wording==='string')push(question.wording);
+ for(const node of Array.isArray(web?.nodes)?web.nodes:[])for(const variant of Array.isArray(node?.variants)?node.variants:[])if(validateVariant(variant,{sources,chunks}).valid)push(variant.text);
+ for(const fact of priceFacts((chunks||[]).map((chunk:any)=>({quote:String(chunk?.content||''),sourceId:chunk?.source_id||''}))))push(fact.wording);
+ return out;
+}
+
+async function pool<T>(items:T[],limit:number,work:(item:T)=>Promise<void>){
+ let next=0;await Promise.all(Array.from({length:Math.min(Math.max(1,limit),items.length)},async()=>{while(next<items.length){const item=items[next++];await work(item);}}));
+}
+
+// Synthesise approved wording that is not yet recorded, at bounded concurrency and up to the cap, and delete recorded
+// audio that is no longer approved (changed or withdrawn knowledge). voices: [{provider, model, voice, synthesise}].
+// The manifest is written before synthesis so live sessions store only currently approved wording.
+export async function prewarmSpeech({store,workspace,texts,voices,cap=SPEECH_CACHE_CAP,concurrency=SPEECH_PREWARM_CONCURRENCY}:{store:SpeechStore,workspace:any,texts:string[],voices:(SpeechVoice&{synthesise:(text:string)=>Promise<any>})[],cap?:number,concurrency?:number}){
+ const workspaceId=checkWorkspace(workspaceIdOf(workspace));
+ const entries:{key:string,text:string,voice:any}[]=[],keys=new Set<string>();
+ for(const text of texts)for(const voice of voices){if(entries.length>=cap)break;const key=speechCacheKey(workspaceId,voice,text);if(!keys.has(key)){keys.add(key);entries.push({key,text,voice});}}
+ const report={approved:entries.length,synthesised:0,reused:0,removed:0,failed:0};
+ if(!entries.length){const existing=await store.list(workspaceId);report.removed=existing.filter(name=>AUDIO.test(name)).length;if(existing.length)await store.remove(workspaceId);return report;}
+ await store.write(workspaceId,MANIFEST,Buffer.from(JSON.stringify({version:SPEECH_CACHE_VERSION,keys:[...keys]})));
+ const present=new Set<string>();
+ for(const name of await store.list(workspaceId)){const match=AUDIO.exec(name);if(!match)continue;if(keys.has(match[1]))present.add(match[1]);else{await store.remove(workspaceId,name);report.removed++;}}
+ const missing=entries.filter(entry=>!present.has(entry.key));report.reused=entries.length-missing.length;
+ await pool(missing,concurrency,async entry=>{
+  try{
+   const result=await entry.voice.synthesise(entry.text);
+   const audio=typeof result?.audio==='string'?Buffer.from(result.audio,'base64'):null;
+   if(!audio?.length||audio.length>MAX_BYTES)throw Error('No usable audio.');
+   await store.write(workspaceId,entry.key+'.mp3',audio);report.synthesised++;
+  }catch{report.failed++;}
+ });
+ if(report.failed)console.error('Speech prewarm: '+report.failed+' segment(s) could not be recorded.');
+ return report;
+}
+
+// Erasure: remove every recorded clip for a purged tenant.
+export async function purgeSpeechCache(workspaceId:string,store:SpeechStore=defaultSpeechStore()){await store.remove(checkWorkspace(String(workspaceId)));}

@@ -33,7 +33,8 @@ export function replyText(reply:any,transcript=''){
 }
 
 // Decide who voices a reply. Returns the renderer and the reason, which is recorded with the delivery.
-export function rendererFor(reply:any,{matrix=NATIVE_PROVIDER_MATRIX['gpt-realtime-2'],transcript=''}:any={}){
+// cached(text) reports whether the whole reply is already recorded in the exact adapter's voice (recommendation 1).
+export function rendererFor(reply:any,{matrix=NATIVE_PROVIDER_MATRIX['gpt-realtime-2'],transcript='',cached=undefined}:any={}){
  const text=replyText(reply,transcript);
  if(!text)return {renderer:'none',reason:'empty',text};
  const form=reply?.bd?.voiceForm;
@@ -41,6 +42,8 @@ export function rendererFor(reply:any,{matrix=NATIVE_PROVIDER_MATRIX['gpt-realti
  if(DETAIL.test(text))return {renderer:'strict',reason:'detail',text};
  if(reply?.grounded===true||(Array.isArray(reply?.sources)&&reply.sources.length))return {renderer:'strict',reason:'approved_claim',text};
  if(!CONVERSATIONAL_STATUSES.includes(reply?.answerStatus))return {renderer:'strict',reason:'status_'+String(reply?.answerStatus||'unknown'),text};
+ // A conversational reply that is already recorded plays instantly in the same voice through the exact adapter.
+ if(typeof cached==='function'&&cached(text))return {renderer:'strict',reason:'cached',text};
  return {renderer:'native',reason:'conversational',text};
 }
 
@@ -67,7 +70,7 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
   reply(reply:any,transcript=''){
    if(closed)return null;
    generation++;
-   const decision=rendererFor(reply,{matrix,transcript});decisions.push({renderer:decision.renderer,reason:decision.reason});if(decisions.length>50)decisions.shift();
+   const decision=rendererFor(reply,{matrix,transcript,cached:strict.cached});decisions.push({renderer:decision.renderer,reason:decision.reason});if(decisions.length>50)decisions.shift();
    const questionKey=String(reply?.bd?.question?.key||'');
    if(decision.renderer==='none')return decision;
    if(released){const prior=released;released='';

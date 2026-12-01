@@ -63,6 +63,9 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
   interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';confirmation=undefined;released='';},
   close(){closed=true;generation++;abort?.abort();},
   get generation(){return generation;},drain:()=>queue,
+  // Recommendation 1: whether a whole reply is already recorded in this voice, and the session's cache counts.
+  cached:(text:string)=>typeof speak?.has==='function'&&!!speak.has(String(text||'')),
+  get cacheStats(){return speak?.stats?{hits:speak.stats.hits,misses:speak.stats.misses}:undefined;},
  };
 }
 export const createElevenVoiceOutput=createApplicationVoiceOutput;

@@ -13,6 +13,7 @@ import {
 import { generateEvidence } from '../../shared/ai.ts';
 import { calendarReadiness } from '../../shared/calendar.ts';
 import {liveWebFields} from '../../shared/conversation-web-authoring.ts';
+import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 
@@ -83,6 +84,8 @@ async function activate(service, workspace, email, { questions, meta, sourceVers
     ...metaFields(meta, calendarReady), published_at: new Date().toISOString(), published_by: email, rolled_back_from: sourceVersion || 0,
     warnings: validation.warnings, ...liveWeb,
   });
+  // Recommendation 1: refresh pre-recorded approved wording in the background once this publication commits.
+  schedulePrewarm(service, workspace);
   if(!syncDraft)return {version,warnings:validation.warnings};
   // The working draft continues from what is now live.
   await service.entities.BDQuestion.deleteMany({ workspace_id: workspace.id, config_version: 0, status: 'draft' });

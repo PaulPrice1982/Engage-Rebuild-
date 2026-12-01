@@ -19,6 +19,21 @@ Phase 2 addendum P2-01 makes native continuous voice the lead candidate, with th
 
 `server/shared/native-voice.ts` decides per reply. A reply goes to the native model only when its status is clarification, handoff, handoff declined or request form, it is not grounded in approved Knowledge, it carries no figure or contact detail and it is not a booking review or result. Everything else uses the exact adapter. One renderer owns each reply: the coordinator silences the other before the owner starts, and the browser mutes the native track while an exact clip plays. If the native reply fails, the same words go to the exact adapter and the conversation state is untouched.
 
+A conversational reply whose every segment is already pre-recorded in the exact adapter's voice also goes to the exact adapter (decision reason `cached`): it plays at once, in the same voice, with no provider call. This only ever moves a reply from native to exact. The checks above run first, so a claim never goes native whatever the cache holds.
+
+## Pre-recorded approved wording (recommendation 1)
+
+`server/shared/speech-cache.ts` wraps the exact adapter's speech function. Each segment (as split by `speech-segments.ts`) is keyed by a SHA-256 of the workspace id, provider, model, voice and exact words, and stored as `STORAGE_PATH/speech-cache/<workspaceId>/<key>.mp3`.
+
+- **Hit:** the recorded audio is returned and the provider is not called, so no speech usage is recorded for it.
+- **Miss:** the provider is called as before. The audio is stored only if the segment is in the workspace's approved set; anything else, including booking read-backs, contact details and generated answers, is never stored. A segment containing an email address is never stored even if it is approved.
+- **Approved set:** the assistant greeting and continuation prompt, request-form questions for the configured fields (consent, field, correction, preference, availability, confirm, submitting and cancelled wording only; never review, time slots or receipts), clarification and handoff phrases, CH07 progress phrases, valid Conversation Web response variants from the published version, published enquiry questions, and price-fact wording from approved knowledge. Collected by `approvedSpeech`.
+- **Prewarm:** `server/shared/speech-prewarm.ts` records missing entries at a concurrency of 3, up to 300 segments per workspace, and deletes recordings no longer in the approved set, so changed or withdrawn wording is removed. It writes a manifest of approved hashes (no text) that live sessions use to decide what they may store. It runs in the background after an enquiry setup publication (publish, rollback or settings save) and after a Conversation Web publish, withdraw or restore. It waits for the publishing request to commit, never blocks it, and logs failures without content. `scripts/prewarm-speech.ts [workspaceId]` runs it on Dev. Prewarm synthesis is recorded as ordinary measured `speech` usage.
+- **Voices:** the same voice live voice uses: the workspace realtime voice through `gpt-4o-mini-tts` with the same instructions for native sessions, the ElevenLabs voice for ElevenLabs workspaces, and the settings voice otherwise. A voice, model or instruction change gives new keys; the next prewarm removes the old audio.
+- **Telemetry:** the voice session's usage record gains `speech_cache_hits` and `speech_cache_misses` on close. Counts only; no text.
+- **Privacy and erasure:** the cache holds no personal data by construction (approved business or platform wording only, filenames are one-way hashes, the manifest holds hashes). A tenant purge removes `speech-cache/<workspaceId>` before the tenant's records are deleted.
+- **Refresh triggers:** publishing the enquiry setup or Conversation Web, and approving, withdrawing, archiving, restoring or deleting knowledge (singly or in bulk), each schedule a background prewarm; the Dev script does the same on demand. A stale recording can only play for identical words that the live checks have just approved, because keys are exact-text hashes.
+
 ## Enabling the pilot
 
 Off everywhere by default. It needs `native_voice_v1` in `ENGAGE_CAPABILITIES` and in the workspace's `capabilities`. The Bridal demo keeps its existing provider switch. The test harness never uses native voice.
@@ -30,3 +45,4 @@ Off everywhere by default. It needs `native_voice_v1` in `ENGAGE_CAPABILITIES` a
 - Barge-in stops exact clips within the Phase 1 p95 250 ms gate on real devices, using the provider's speech detection rather than the browser onset detector.
 - The gap between a native question and an exact answer is acceptable to listeners.
 - Behaviour with headsets, speakerphone and Bluetooth (P2-07).
+- Pre-recorded audio for approved wording sounds identical to live synthesis in each provider (a listening check), and the measured onset saving on Dev.

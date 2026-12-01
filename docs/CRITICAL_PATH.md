@@ -23,6 +23,10 @@ Once a partial transcript has three words, the tenant's approved-knowledge index
 
 Still one update per operation, only after 1.5 seconds of pending work (CH07). If the visitor had already waited three seconds or more by the time it would play, it acknowledges the wait ("Thanks for waiting, I'm still checking that.") rather than sounding newly started.
 
+## Pre-recorded approved wording
+
+Exact-wording speech is the slowest step before a visitor hears anything. Approved wording that recurs (the greeting, request-form questions, clarification and handoff phrases, progress updates, Conversation Web responses and approved price wording) is synthesised ahead of time in the workspace's voice, so those segments skip the speech provider call entirely and start as soon as the reply is ready. In native sessions a recorded conversational reply goes to the exact adapter for the same reason. Only approved wording is recorded; see `docs/VOICE_ADAPTER_CAPABILITIES.md`. The usage record counts `speech_cache_hits` and `speech_cache_misses` per voice session; no onset saving has been measured yet.
+
 ## Model comparison
 
 `server/shared/model-comparison.ts` compares answer models on the same cases: required approved facts, forbidden claims and grounding, with median and (from 100 cases) p95 reasoning time. Ranking puts unsupported claims first, then accuracy, then speed, so speed never offsets a wrong answer. Speech models are compared separately through the voice timing above.
