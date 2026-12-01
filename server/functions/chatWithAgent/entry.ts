@@ -30,6 +30,7 @@ import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack} from '../../shared/visitor-memory.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
+import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -52,7 +53,9 @@ const abandonsPendingHandoff=message=>/^(?:no[.! ]*$|(?:no thanks|no thank you|n
 
 // admit(work,key) serialises admission per workspace; lock(key,work) serialises a conversation's commits.
 // Both default to direct execution for single-process tests; the API and voice paths pass the SQL lock.
-export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false}:any={}) {
+// answerCache is the answer cache store (server/shared/answer-cache.ts); without one no answer is cached or served
+// from the cache. onAnswerCached(workspace, service) is told when a voice answer has been cached, so its audio can be recorded.
+export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined}:any={}) {
  try {
   const requestStarted=performance.now();let knowledgeFetchMs=0,knowledgeMatchMs=0,answerGenerationMs=0,answerVerificationMs=0,qualificationMs=0,knowledgeMatches=0;
   // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
@@ -173,7 +176,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   if(unanswerable)applyState(s=>setQuestionStatus(recordFacts(s,[{concept:unansweredConcept,status:unanswerable,inputSeq,reason:'visitor_'+unanswerable}],factOptions).state,unansweredConcept,unanswerable==='declined'?'declined':'deferred',{messageId:visitorMessage.id}));
   const clarification=outstanding||humanRequest||suspicious||declinedOffer||holdTurn?'':requestClarification(message,history);let needsClarification=!!clarification;
   let commercialCheck='';
-  let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='';
+  let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='',renderedNextQuestion='';
   let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':holdTurn?'hold':smallTalk?'conversation':'no_approved_knowledge';
   const inheritedScope=guided&&contactOnly&&!suspicious&&!declineHandoff&&
    await hasActiveHandoffScope(service,workspace,conversation).catch(()=>false);
@@ -193,8 +196,42 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    const proposal=await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
    return {config,before,proposal,ms:Math.round(performance.now()-started)};
   })().catch(()=>null):null;
+  // Fast first words: a repeat of a common, self-contained question is answered from the answer cache, skipping
+  // retrieval, generation and checking. Only a turn that depends on nothing the conversation has built up can use it
+  // (no open request form, pending question, Conversation Web route, recorded fact, earlier topic or reference to
+  // earlier messages), and a hit is otherwise handled exactly like a generated answer. See server/shared/answer-cache.ts.
+  const cacheQuestion=answerCache?normaliseQuestion(message):'';
+  const formInProgress=!!conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase);
+  const cacheEligible=!!answerCache&&!rehearsal&&answerCacheEnabled()&&needsLookup&&!!cacheQuestion&&!message.includes('@')&&
+   !requestsHandoff&&!startBooking&&!humanRequest&&!contactOnly&&!declineHandoff&&!acceptedOffer&&!declinedOffer&&!formInProgress&&
+   !conversation.bd_pending_question&&!webPosition(conversation).route&&!Object.keys(visitorState?.facts||{}).length&&
+   !conversation.approved_handoff_source_id&&!conversation.approved_handoff_scope_key&&conversation.bd_handoff!=='accepted'&&conversation.bd_booking_requested!==true&&
+   !conversation.lead_id&&!conversation.callback_request_ids?.length&&!(conversation.memory_recall?.need&&!conversation.memory_recall.delivered)&&
+   contextualQuery(message,history)===message;
+  // Only an answer worked out with no earlier conversation is stored, so a stored answer never carries another visitor's context.
+  const cacheStorable=cacheEligible&&history.length===0;
+  let cacheCheck=null,cacheHit=null,cacheAnswer=null,answerCacheMs=0;
+  if(cacheEligible){
+   const started=performance.now();
+   try{
+    // The evidence is read before retrieval, so a stored answer can never come from newer evidence than its fingerprint.
+    const [evidence,guidance]=await Promise.all([readEvidence(service,workspace.id),adoptedGuidance(service,workspace.id).catch(()=>[])]);
+    assistantProfile=profileGuidance(styledWorkspace,guidance);
+    const context=contextDigest({channel,guided,lead:leadConversation,bridal,provider:workspace.answer_provider||'',model:workspace.answer_model||'',time:workspace.time_format||'',business:String(workspace.business_name||''),profile:assistantProfile,guardrails,behaviour});
+    const key=answerCacheKey(workspace.id,channel,cacheQuestion,context,evidence.fingerprint);
+    cacheCheck={key,evidence:evidence.fingerprint};
+    cacheHit=await readAnswer(answerCache,workspace.id,key,{evidence:evidence.fingerprint});
+   }catch{cacheCheck=null;cacheHit=null;}
+   answerCacheMs=Math.round(performance.now()-started);
+  }
+  if(cacheHit){
+   answer=cacheHit.answer;grounded=true;answerStatus='answered';domain=['related','uncertain'].includes(cacheHit.domain)?cacheHit.domain:'related';
+   replyMode=cacheHit.reply_mode;sources=[...cacheHit.sources];knowledgeUsed=cacheHit.knowledge_used.map(item=>({sourceId:item.sourceId,title:item.title,excerpt:item.excerpt}));
+   handoffSourceId=cacheHit.handoff_source_id||'';handoffScopeKey=handoffSourceId?cacheHit.handoff_scope_key||'':'';
+   suggestedFollowUpText=cacheHit.next_question||(replyMode!=='quotation'&&answer?explorationQuestion:'');
+  }
   const knowledgeFetchStarted=performance.now();
-  const lookup=needsLookup?await workspaceKnowledgeSearch(service,workspace.id):null;
+  const lookup=needsLookup&&!cacheHit?await workspaceKnowledgeSearch(service,workspace.id):null;
   knowledgeFetchMs=Math.round(performance.now()-knowledgeFetchStarted);
   if(lookup?.hasSources) {
     answerStatus='no_retrieved_evidence';
@@ -214,7 +251,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
        const previous_service_passage=!!previousScope&&sourceId===conversation.approved_handoff_source_id&&await digestToken(sourceId+'\n'+item.quote)===previousScope;
        return {excerpt_id:item.excerpt_id,text:item.quote,source_type:'approved_customer_knowledge',question:item.question||undefined,previous_service_passage};
       }));
-      assistantProfile=profileGuidance(styledWorkspace,await adoptedGuidance(service,workspace.id).catch(()=>[]));
+      assistantProfile??=profileGuidance(styledWorkspace,await adoptedGuidance(service,workspace.id).catch(()=>[]));
       const answerGenerationStarted=performance.now();
       const result=await generateTurn(service,workspace,{
         add_context_from_internet:false,
@@ -245,6 +282,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
        const rendered=await renderApprovedReply({message,draft:parsed.draft_answer,alternative:parsed.brief_answer,evidence,recoveryEvidence,leadConversation,nextQuestion:leadConversation?parsed.next_question:'',history,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})});
        answerVerificationMs=Math.round(performance.now()-started);
        replyMode=rendered.method;
+       renderedNextQuestion=rendered.nextQuestion||'';
        suggestedFollowUpText=rendered.nextQuestion||(rendered.method!=='quotation'&&rendered.answer?explorationQuestion:'');
        answerStatus=rendered.answer?'answered':'answer_unverified';
        if(rendered.answer){
@@ -279,6 +317,25 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       }
     }
   }
+  // What may be stored in the answer cache, captured as soon as the answer is decided. Whether it is stored is
+  // decided once the whole turn has committed.
+  if(cacheStorable&&cacheCheck&&!cacheHit&&grounded&&answerStatus==='answered'&&answer&&!hasContactDetails(answer)&&!hasContactDetails(renderedNextQuestion)&&
+   !(amountsIn(answer).length&&Number(workspace.price_max_age_days)>0))
+   cacheAnswer={answer,replyMode,domain,sources:[...sources],knowledgeUsed:knowledgeUsed.map(item=>({sourceId:String(item.sourceId||''),title:String(item.title||''),excerpt:String(item.excerpt||'')})),handoffSourceId,handoffScopeKey,nextQuestion:renderedNextQuestion};
+  // Recommendation 2: a checked, grounded factual answer is released to the voice layer as soon as it is decided.
+  // Only answers the later steps can add to, never replace, are released; a newer input in the voice session is
+  // ignored by the voice layer itself.
+  let released=false,answerReadyMs=0;
+  const releaseAnswer=()=>{
+   if(released||rehearsal||typeof onAnswerReady!=='function'||signal?.aborted)return;
+   if(!(grounded&&answerStatus==='answered'&&!requestsHandoff&&!startBooking&&!humanRequest&&!declineHandoff&&!suspicious&&!superseded))return;
+   const early=replyMode==='quotation'?answer:plainConversationText(answer);
+   if(early){released=true;try{onAnswerReady({text:early,turn:turnKey});}catch{}}
+  };
+  // Fast first words: a grounded answer is final here. The scope update, the Conversation Web step, qualification
+  // and storage below act only when there is no grounded answer, or add a separate question, so they are not needed
+  // to validate it and no longer delay it. Every grounding and price check above has already run.
+  if(grounded&&answerStatus==='answered'){answerReadyMs=Math.round(performance.now()-requestStarted);releaseAnswer();}
   const priceBoundary=priceAuthorityReply(message);
   if(priceBoundary&&domain==='related'&&!grounded&&!smallTalk&&!humanRequest){answer=priceBoundary;answerStatus='authority_boundary';needsClarification=false;contactRoute='';knowledgeUsed=[];}
   const needsTeamAnswer=!!handoffSourceId&&!grounded&&!needsClarification&&!requestsHandoff&&informationQuestion&&!['authority_boundary','price_unconfirmed'].includes(answerStatus);
@@ -339,15 +396,11 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     }else webTrace={invalid:check.errors.slice(0,3)};
    }catch{webTrace={unavailable:true};}
   }
-  // P2-02: the point at which the visitor's answer is decided; later work is persistence and qualification.
-  const answerReadyMs=Math.round(performance.now()-requestStarted);
+  // P2-02: the point at which the visitor's answer is decided; later work is persistence and qualification. A reply
+  // decided by the Conversation Web step (an approved response variant) is timed and released here.
+  if(!answerReadyMs)answerReadyMs=Math.round(performance.now()-requestStarted);
   if(rehearsal)return Response.json({rehearsal:true,answerStatus,grounded,answerReadyMs});
-  // Recommendation 2: a checked, grounded factual answer is released to the voice layer now, before qualification,
-  // the next question and storage finish. Only answers the later steps can add to, never replace, are released.
-  if(typeof onAnswerReady==='function'&&grounded&&answerStatus==='answered'&&!requestsHandoff&&!startBooking&&!humanRequest&&!declineHandoff&&!suspicious&&!superseded){
-   const early=replyMode==='quotation'?answer:plainConversationText(answer);
-   if(early)try{onAnswerReady({text:early,turn:turnKey});}catch{}
-  }
+  releaseAnswer();
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message));
   if(!needsClarification&&!smallTalk&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff)){
@@ -493,7 +546,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    version:2,...(webTrace?{conversationWeb:webTrace}:{}),provider:workspace.answer_provider||'openai',model:workspace.answer_model||'gpt-4.1-mini',
    scope:outsideApprovedScope?'outside_approved_knowledge':grounded?'answered_from_approved_knowledge':handoffSourceId?'approved_service_verified':'no_business_knowledge_used',
    domain:outsideApprovedScope?'outside':domain,
-   timings:{knowledgeFetchMs,knowledgeMatchMs,answerGenerationMs,answerVerificationMs,qualificationMs,totalMs:Math.round(performance.now()-requestStarted)},knowledgeIndex:lookup?.indexStatus||'skipped',knowledgeMatches,knowledgeUsed,replyMode,
+   timings:{knowledgeFetchMs,knowledgeMatchMs,answerGenerationMs,answerVerificationMs,qualificationMs,answerCacheMs,totalMs:Math.round(performance.now()-requestStarted)},answerCache:cacheHit?'hit':cacheCheck?'miss':'skipped',knowledgeIndex:lookup?.indexStatus||'skipped',knowledgeMatches,knowledgeUsed,replyMode,
    bd:{version:engagement?.version??null,
     action:outsideApprovedScope?'scope_declined':bdRoutingFailed?'unavailable':bd?.detailsRequired?'request_details':bd?.question?.key==='handoff_interest'?'handoff_offer':bd?.question?'follow_up':needsClarification?'clarification':'answer_only',
     question:qualificationQuestion,objective:bd?.question?.key==='handoff_interest'?'Team handover':bd?.question?.label||'',requestType:bd?.requestType||''},
@@ -516,8 +569,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const turnTrace=buildTurnTrace({turn:turnKey,inputRevision,channel,adapter:channel==='voice'?'voice_delegation':'text',models:{answer:workspace.answer_model||'gpt-4.1-mini'},graphVersion:engagement?.version||0,
    intent:webTrace?.intent,route:webTrace?.route,node:webTrace?.node,answerStatus,replyMode,factChanges:changedConcepts(initialState,visitorState),
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
-   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:'generated',qualification:speculation,commercial:commercialCheck,
-   timings:{answer_ready_ms:answerReadyMs,knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
+   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:cacheHit?'answer_cache':'generated',qualification:speculation,commercial:commercialCheck,
+   timings:{answer_ready_ms:answerReadyMs,...(cacheCheck?{answer_cache_ms:answerCacheMs}:{}),knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
   const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
@@ -542,6 +595,21 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    await service.entities.Message.delete(reply.id).catch(()=>{});
    if(questionMessage)await service.entities.Message.delete(questionMessage.id).catch(()=>{});
    return supersede();
+  }
+  // The answer is stored only now the whole turn has committed as a plain factual answer: still grounded and
+  // answered, unchanged, with no handoff, booking or request form. The evidence is read again in the background and
+  // the answer is stored only if it has not changed since the turn began. Never blocks the reply.
+  const finalState=String(bd?.state||'');
+  if(cacheAnswer&&cacheCheck&&grounded&&answerStatus==='answered'&&replyMode===cacheAnswer.replyMode&&plainConversationText(answer).startsWith(plainConversationText(cacheAnswer.answer))&&
+   !bd?.detailsRequired&&!bd?.booking&&!bd?.requestSaved&&!['requested','details_required','finding_time'].includes(finalState)&&bd?.handoff!=='accepted'){
+   const entry=cacheAnswer,check=cacheCheck,question=questionDigest(workspace.id,cacheQuestion);
+   track((async()=>{
+    const current=await readEvidence(service,workspace.id);
+    if(current.fingerprint!==check.evidence)return;
+    const stored=await writeAnswer(answerCache,workspace.id,check.key,{question,channel,evidence:check.evidence,answer:entry.answer,reply_mode:entry.replyMode,domain:entry.domain,sources:entry.sources,
+     knowledge_used:entry.knowledgeUsed,handoff_source_id:entry.handoffSourceId,handoff_scope_key:entry.handoffScopeKey,next_question:entry.nextQuestion});
+    if(stored&&channel==='voice'&&typeof onAnswerCached==='function')onAnswerCached(workspace,service);
+   })().catch(()=>{console.error('Answer cache could not be written.');}));
   }
   return Response.json(result);
  } catch {return Response.json({error:'The assistant could not check that right now. Please try again.'},{status:500});}

@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
 import {allRows,DAY_MS} from './daily-maintenance.ts';
 import {archiveExpiry,encryptConversation} from './conversation-archive.mjs';
-// eraseSpeech removes the tenant's pre-recorded approved wording (recommendation 1) before its records are deleted.
-export async function applyRetention({service,lock,now=new Date(),tenantEntities,eraseFiles,beforePurge=async()=>{},eraseSpeech=async(_workspaceId:string)=>{},processTranscripts=true}){
+// eraseSpeech removes the tenant's pre-recorded approved wording (recommendation 1) and eraseAnswers its cached
+// answers (fast first words) before its records are deleted.
+export async function applyRetention({service,lock,now=new Date(),tenantEntities,eraseFiles,beforePurge=async()=>{},eraseSpeech=async(_workspaceId:string)=>{},eraseAnswers=async(_workspaceId:string)=>{},processTranscripts=true}){
  const workspaces=await allRows(service.entities.Workspace,{}),report={anonymised:0,purged:0,filesPending:0,failed:0};
  for(const ws of workspaces){try{
   if(ws.customer_state==='archived'&&ws.legal_hold!==true&&Date.parse(ws.purge_after||'')<=now.getTime()){
@@ -15,6 +16,7 @@ export async function applyRetention({service,lock,now=new Date(),tenantEntities
     await beforePurge(tenantKey);
     await service.entities.CustomerErasure.create({tenant_key:tenantKey,status:'pending_files',scheduled_at:current.purge_after,file_keys:fileKeys});
     await eraseSpeech(ws.id);
+    await eraseAnswers(ws.id);
     for(const name of tenantEntities)await service.entities[name].deleteMany({workspace_id:ws.id});
     await service.entities.Workspace.delete(ws.id);report.purged++;
    });

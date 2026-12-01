@@ -51,3 +51,42 @@ No live latency figures exist yet. The Phase 1 targets (p95 simple-answer onset 
 ## Experience recommendation 7: speculative answering (2026.12.01v0.27)
 
 In native voice pilot sessions, when the provider hears the end of speech, the turn is rehearsed on the words transcribed so far (four words or more, no request form open, once per utterance). A rehearsal reads normally, writes nothing (`server/shared/rehearsal.ts` answers every write in memory; model usage records still pass through because the cost is real) and stops once the answer is decided. Its model calls are remembered for 20 seconds, scoped to the conversation and session. When the confirmed transcript arrives with the same words, the real turn's identical model calls reuse those results; different words simply generate afresh. Failures and empty results are never reused. Each session records `rehearsals` and `rehearsal_reuse`, so the extra cost of discarded rehearsals can be weighed against the time saved on Dev.
+
+## Fast first words (next increment after 2026.12.01v0.29)
+
+Goal: the first useful words of an answer arrive sooner, without weakening any approved-knowledge check. Target: median first useful audio of 1 second or less for repeat questions.
+
+### Answer cache
+
+`server/shared/answer-cache.ts` keeps checked answers to each workspace's common questions. The key is the workspace, the channel (voice answers are shorter and styled for speaking), the normalised question (lower case, punctuation and whitespace collapsed), a digest of the answer context (assistant profile and adopted guidance, platform guardrails, behaviour, answer model, time format) and an evidence fingerprint: the approved, active knowledge sources with their approval and update times, and the latest published BD configuration version (which carries the Conversation Web).
+
+- **Stored only** when the turn committed as a plain factual answer: grounded, `answered`, no handoff, booking, request form or human request, no email address, telephone number or web address, worked out with no earlier conversation (first turn), and with no conversation state (open request form, pending question, Conversation Web route part-way through, recorded visitor facts, earlier service topic, a reference to earlier messages, or a pending welcome-back). A price answer is not stored when the workspace sets a price age limit, because that check depends on the date. The evidence is read before retrieval and read again before storing; if it changed during the turn nothing is stored.
+- **Served only** under the same conditions (any turn in a conversation, as long as nothing has been built up). A hit skips retrieval, answer generation and answer checking, and is otherwise handled exactly like a generated answer: the reply Message, `turn_trace` (`delivery: answer_cache`, `timings.answer_cache_ms`), the turn record, the approved service scope, the Conversation Web step, qualification and the next question all run as before. The Test trace shows `answerCache: hit|miss|skipped`. No model usage row is written for a hit because no model was called; qualification calls still record their usage as normal.
+- **Never across workspaces:** the workspace id is in the key, the folder and the entry, and an entry is refused unless all three match.
+- **Invalidation:** `manageKnowledgeSource` clears the workspace's entries on approve, withdraw, archive, restore and delete (single and bulk), and `schedulePrewarm` clears them on BD setup and Conversation Web publication. The fingerprint guards staleness on its own as well, and entries expire after 7 days.
+- **Turned on** by the API process at start-up (`server/index.ts`); `ANSWER_CACHE=off` turns it off. Tests and tools run without it unless they pass a store.
+- **Storage:** file store per tenant under `STORAGE_PATH/answer-cache/<workspaceId>/`, memory store in tests, purged with the tenant by retention. No schema change.
+
+### Pre-recorded cached answers
+
+`approvedSpeechInputs` now adds the spoken wording of the workspace's top 20 cached voice answers, ranked by question frequency over visitor messages still within retention. Counts are held in memory only, keyed by the hashed normalised question; questions with digits or an @ are never counted. A newly cached voice answer schedules a prewarm at most once every 10 minutes per workspace (voice workspaces only). With the answer cached and its audio recorded, a repeat question in voice is released and played without an answer-model or speech-provider call.
+
+### Critical path change: early release moved forward
+
+Inspecting the answer path showed that a grounded answer, once it had passed evidence validation, answer checking and the price checks, still waited for the approved-scope update (a conversation lock, a re-read and a write) and, where a Conversation Web is published, the web step (a knowledge-source read and graph validation) before it was released to the voice layer. Neither can change a grounded `answered` reply: each acts only when there is no grounded answer, or adds a separate question. The release now happens straight after the price check. Every grounding and price check still runs first, the release conditions are unchanged, and a reply decided by the web step (an approved response variant) is still released at the old point. The superseded check that used to happen inside the scope update no longer gates the release; the voice layer already ignores an early answer for a turn it is no longer asking (`entry.asking` in `server/runtime/live-voice.ts`), and an aborted request is not released. `tests/server/answer-cache.test.ts` checks the release now comes before any conversation write after admission.
+
+### What was measured
+
+`scripts/measure-first-words.ts` runs the real `chatWithAgent` handler on the in-memory test service with fixed simulated delays: 10 ms per database call, 1,200 ms answer generation, 300 ms answer checking, 900 ms qualification extraction and 600 ms follow-up wording. It times when a grounded voice answer is released (first useful words available to speak) and when the reply returns, as a median of 20 runs each. `--entry` times an earlier handler the same way. These are synthetic code-path timings, not live figures: they include no provider, network, speech synthesis or SQL Server time.
+
+| Handler | First words, generated | First words, cache hit | Full reply, generated | Full reply, cache hit |
+| --- | --- | --- | --- | --- |
+| 2026.12.01v0.29 (before) | 1,627 ms | no cache | 2,332 ms | no cache |
+| This change, cache off | 1,606 ms | n/a | 2,332 ms | n/a |
+| This change, cache on | 1,606 ms (miss) | 95 ms | 2,332 ms (miss) | 1,710 ms |
+
+Moving the early release saves about two database round trips on every grounded answer (21 ms at 10 ms each here, 1,627 ms to 1,606 ms; more with a published Conversation Web, which this harness does not enable). A cache miss costs no extra time in the harness: the evidence read replaces the adopted-guidance read the miss path needed anyway. A cache hit releases its answer after the admission writes and the evidence reads only (95 ms at 10 ms per call), instead of after generation and checking. The full reply on a hit still waits for qualification and the follow-up question, which is why it only falls to 1,710 ms. With the answer pre-recorded, first useful audio on a hit is that release time plus the browser's clip start, so the 1 second target looks reachable for repeat voice questions, but it has not been measured on Dev.
+
+### Not verified on Dev
+
+No live latency has been measured. Hit rate, the real cost of the evidence reads on SQL Server, onset of pre-recorded cached answers in each voice provider, and the effect of the 10-minute prewarm on speech usage all need real sessions on Dev (at least 100 voice turns per device profile for a p95).

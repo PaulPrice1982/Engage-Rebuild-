@@ -11,6 +11,7 @@ import {elevenLabsEnabled,elevenSpeech,recordElevenUsage} from './elevenlabs.ts'
 import {openAIRequest} from './voice.ts';
 import {recordSpeechUsage} from './usage.ts';
 import {approvedSpeech,prewarmSpeech,speechVoice,defaultSpeechStore,SPEECH_CACHE_CAP,type SpeechStore} from './speech-cache.ts';
+import {defaultAnswerStore,evidenceFingerprint,invalidateAnswerCache,listAnswers,recentQuestionCounts,spokenAnswers} from './answer-cache.ts';
 
 // Must match the instructions server/runtime/live-voice.ts sends with gpt-4o-mini-tts, or cached audio would differ
 // from live audio. tests/server/speech-cache.test.ts checks they stay the same.
@@ -34,8 +35,17 @@ export function prewarmVoices(service:any,workspace:any,{env=process.env}:{env?:
  return voices;
 }
 
+// Fast first words: the spoken wording of the workspace's top 20 cached voice answers, ranked by how often visitors
+// asked them over recent conversations still within retention. Only counts are used, keyed by the hashed normalised
+// question; questions with digits or an @ are never counted. Answers whose evidence has changed are left out.
+export async function cachedAnswerSpeech(service:any,workspace:any,{sources,published,store=defaultAnswerStore(),now=Date.now()}:{sources:any[],published:any,store?:any,now?:number}){
+ const entries=await listAnswers(store,workspace.id,{now});
+ if(!entries.some(entry=>entry.channel==='voice'))return [];
+ return spokenAnswers(entries,await recentQuestionCounts(service,workspace,{now}),{evidence:evidenceFingerprint(sources,published)});
+}
+
 // Everything approvedSpeech needs, read from the published configuration and approved knowledge.
-export async function approvedSpeechInputs(service:any,workspace:any,{callback=callbackSnapshot}:{callback?:(id:string)=>Promise<any>}={}){
+export async function approvedSpeechInputs(service:any,workspace:any,{callback=callbackSnapshot,answerStore=defaultAnswerStore()}:{callback?:(id:string)=>Promise<any>,answerStore?:any}={}){
  const behaviour=await readAssistantBehaviour(service,workspace).catch(()=>null);
  const config=await activeConfig(service,workspace.id).catch(()=>null);
  const published=list(await service.entities.BDConfigVersion.filter({workspace_id:workspace.id,status:'published'},'-version',1))[0]||null;
@@ -43,7 +53,8 @@ export async function approvedSpeechInputs(service:any,workspace:any,{callback=c
  const chunks=await workspaceKnowledgeChunks(service,workspace.id,sources);
  let form:any=await callback(workspace.id).catch(()=>null);
  if(form&&config){const team=teamHandover(config.meta?.team_handover);form={...form,team_handover:team,fields:[...(form.fields||[]),...handoverFields(team).filter((field:any)=>!(form.fields||[]).some((existing:any)=>existing.key===field.key))]};}
- return {opening:behaviour?assistantOpening(behaviour):'',callback:form,questions:config?.questions||[],web:published?.conversation_web||null,sources,chunks};
+ const answers=await cachedAnswerSpeech(service,workspace,{sources,published,store:answerStore}).catch(()=>[]);
+ return {opening:behaviour?assistantOpening(behaviour):'',callback:form,questions:config?.questions||[],web:published?.conversation_web||null,sources,chunks,answers};
 }
 
 export async function prewarmWorkspaceSpeech(service:any,workspace:any,{store=defaultSpeechStore(),voices=prewarmVoices(service,workspace),load=(()=>approvedSpeechInputs(service,workspace)) as ()=>Promise<any>,cap=SPEECH_CACHE_CAP}:{store?:SpeechStore,voices?:any[],load?:()=>Promise<any>,cap?:number}={}){
@@ -53,8 +64,11 @@ export async function prewarmWorkspaceSpeech(service:any,workspace:any,{store=de
 }
 
 // Fire and forget after a publish. Outside the request's transaction; the read waits for the request's workspace
-// lock, so it sees the committed publication, and synthesis happens after the lock is released.
-export function schedulePrewarm(service:any,workspace:any){
+// lock, so it sees the committed publication, and synthesis happens after the lock is released. A publish (knowledge,
+// BD setup or Conversation Web) also clears the workspace's cached answers; a refresh after a newly cached answer
+// (invalidate false) does not.
+export function schedulePrewarm(service:any,workspace:any,{invalidate=true}:{invalidate?:boolean}={}){
+ if(invalidate&&workspace?.id)invalidateAnswerCache(workspace);
  if(process.env.SPEECH_CACHE==='off'||!workspace?.id)return;
  const voices=prewarmVoices(service,workspace);
  const run=async()=>{
@@ -66,4 +80,19 @@ export function schedulePrewarm(service:any,workspace:any){
  // Without a voice only earlier recordings are cleared, which needs no database access.
  const timer=setTimeout(()=>{try{if(voices.length)void dbContext.run(undefined,run);else void run();}catch{console.error('Speech prewarm failed.');}},0);
  timer.unref?.();
+}
+
+// Fast first words: after a voice answer is cached, refresh the workspace's recordings so its most-asked answers are
+// pre-recorded. At most once per ANSWER_PREWARM_INTERVAL_MS per workspace; later requests within the interval are
+// folded into one run at its end. Only workspaces with voice switched on are refreshed.
+export const ANSWER_PREWARM_INTERVAL_MS=10*60*1000;
+const answerPrewarms=new Map<string,{next:number,timer:ReturnType<typeof setTimeout>|null}>();
+export function scheduleAnswerPrewarm(service:any,workspace:any,{now=Date.now(),run=(()=>schedulePrewarm(service,workspace,{invalidate:false})) as ()=>void}:{now?:number,run?:()=>void}={}){
+ if(workspace?.voice_enabled!==true||!workspace?.id||process.env.SPEECH_CACHE==='off')return 'skipped';
+ const state=answerPrewarms.get(workspace.id);
+ if(!state||now>=state.next){if(state?.timer)clearTimeout(state.timer);answerPrewarms.set(workspace.id,{next:now+ANSWER_PREWARM_INTERVAL_MS,timer:null});run();return 'now';}
+ if(state.timer)return 'pending';
+ state.timer=setTimeout(()=>{answerPrewarms.set(workspace.id,{next:Date.now()+ANSWER_PREWARM_INTERVAL_MS,timer:null});run();},Math.max(0,state.next-now));
+ state.timer.unref?.();
+ return 'later';
 }
