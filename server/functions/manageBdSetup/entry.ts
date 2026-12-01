@@ -12,6 +12,7 @@ import {
 } from '../../shared/bd.ts';
 import { generateEvidence } from '../../shared/ai.ts';
 import { calendarReadiness } from '../../shared/calendar.ts';
+import {liveWebFields} from '../../shared/conversation-web-authoring.ts';
 
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 
@@ -72,13 +73,15 @@ async function activate(service, workspace, email, { questions, meta, sourceVers
   const versions = list(await service.entities.BDConfigVersion.filter({ workspace_id: workspace.id }, '-version', 200));
   const version = versions.reduce((max, item) => Math.max(max, Number(item.version) || 0), 0) + 1;
   const validation = validateBank(questions, meta);
+  // CH10: republishing or rolling back questions keeps the live Conversation Web; only its own publish changes it.
+  const liveWeb = await liveWebFields(service, workspace.id);
   await service.entities.BDQuestion.updateMany({ workspace_id: workspace.id, status: 'published' }, { $set: { status: 'retired' } });
   await service.entities.BDConfigVersion.updateMany({ workspace_id: workspace.id, status: 'published' }, { $set: { status: 'retired' } });
   await service.entities.BDQuestion.bulkCreate(questions.map((question) => rowFor(workspace, question, version, 'published', email)));
   await service.entities.BDConfigVersion.create({
     workspace_id: workspace.id, owner_email: workspace.owner_email, version, status: 'published',
     ...metaFields(meta, calendarReady), published_at: new Date().toISOString(), published_by: email, rolled_back_from: sourceVersion || 0,
-    warnings: validation.warnings,
+    warnings: validation.warnings, ...liveWeb,
   });
   if(!syncDraft)return {version,warnings:validation.warnings};
   // The working draft continues from what is now live.

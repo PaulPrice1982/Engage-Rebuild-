@@ -5,6 +5,7 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
+import ConversationWebPanel from './ConversationWebPanel';
 
 export default function BdSetupPanel({workspace}){
  const {toast}=useToast();
@@ -40,5 +41,6 @@ export default function BdSetupPanel({workspace}){
    {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
    {meta?<fieldset disabled={busy}><BdHandoffSettings meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
   </form>
+  {Array.isArray(workspace.capabilities)&&workspace.capabilities.includes('conversation_web_v1')&&<ConversationWebPanel workspace={workspace}/>}
  </div>;
 }

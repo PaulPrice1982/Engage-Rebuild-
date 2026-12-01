@@ -1,0 +1,85 @@
+import {useEffect,useState} from 'react';
+import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw} from 'lucide-react';
+import {base44} from '@/api/base44Client';
+import {Button} from '@/components/ui/button';
+import {useToast} from '@/components/ui/use-toast';
+import {routeTree,describeChange,linesToList,listToLines,withNode,fileToBase64} from '@/lib/conversationWebView';
+
+// CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
+// version, simulate without side effects, approve, publish and restore. Shown only when the workspace has the
+// conversation_web_v1 capability.
+export default function ConversationWebPanel({workspace}){
+ const {toast}=useToast();
+ const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
+ const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
+ const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');}};
+ useEffect(()=>{setView(null);void load();},[workspace.id]);
+ const run=async(work,success)=>{setBusy(true);setError('');try{const result=await work();if(success)toast({title:success});await load();return result;}
+  catch(err){const data=err?.response?.data;setError([data?.error,...(data?.blockers||data?.errors||[])].filter(Boolean).join(' ')||'That did not work. Please try again.');}finally{setBusy(false);}};
+ if(!view)return error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin"/>Loading Conversation Web…</p>;
+ const node=draft?.nodes?.find(item=>item.id===selected);
+ const live=view.history.find(item=>item.status==='published');
+ const liveGraph=view.live||null;
+ const update=patch=>setDraft(withNode(draft,selected,patch));
+ const upload=async file=>{if(!file)return;await run(async()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',fileName:file.name,contentBase64:await fileToBase64(file)}),'Transcript checked and redacted');};
+ return <section aria-label="Conversation Web" className="space-y-6 border-t border-border pt-6">
+  <div className="flex flex-wrap items-start justify-between gap-4">
+   <div><h2 className="text-xl font-semibold">Conversation Web</h2><p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
+   <div className="flex flex-wrap gap-2">
+    <Button type="button" variant="outline" disabled={busy} onClick={()=>run(()=>call('save',{graph:draft,expectedRevision:view.revision}),'Draft saved')}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
+    {view.separation&&<Button type="button" variant="outline" disabled={busy} onClick={()=>run(()=>call('approve',{expectedRevision:view.revision}),'Draft approved')}><CheckCircle2 className="mr-1.5 h-4 w-4"/>Approve</Button>}
+    <Button type="button" disabled={busy||view.blockers.length>0} onClick={()=>run(()=>call('publish',{expectedRevision:view.revision}),'Conversation Web published')}><Rocket className="mr-1.5 h-4 w-4"/>Publish</Button>
+   </div>
+  </div>
+  {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
+  {view.blockers.length>0&&<div role="status" className="rounded-md border border-amber-500 p-3 text-sm"><p className="font-medium">Before you can publish</p><ul className="mt-1 list-disc pl-5">{view.blockers.map(item=><li key={item}>{item}</li>)}</ul></div>}
+  <div role="tablist" className="flex gap-2 text-sm">{['map','list','imports','simulate','history'].map(id=><button key={id} role="tab" aria-selected={mode===id} type="button" className={'rounded px-2 py-1 '+(mode===id?'bg-primary text-primary-foreground':'border')} onClick={()=>setMode(id)}>{({map:'Map',list:'List',imports:'Transcripts',simulate:'Test',history:'History'})[id]}</button>)}</div>
+  {(mode==='map'||mode==='list')&&<div className="grid gap-4 md:grid-cols-2">
+   <div aria-label="Routes" className="space-y-3 text-sm">
+    {mode==='map'?routeTree(draft).map(({route,rows})=><div key={route.id} className="rounded border p-2"><p className="font-medium">{route.label}</p>{rows.map((row,i)=><button type="button" key={route.id+i} onClick={()=>setSelected(row.id)} className="block text-left" style={{paddingLeft:row.depth*16}}>{row.via?'↳ ':''}{row.id}{row.shared?' · shared':''}{row.repeat?' · returns':''}<span className="text-muted-foreground"> — {row.purpose}</span></button>)}</div>)
+     :(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span> — {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
+    <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
+   </div>
+   {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
+    <label className="block">Purpose<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
+    <label className="block">What visitors say (one per line)<textarea className="mt-1 w-full rounded border p-2" rows={4} value={listToLines(node.phrases)} onChange={e=>update({phrases:linesToList(e.target.value)})}/></label>
+    <label className="block">Details this step may ask for (one per line, for example purchase.timeframe)<textarea className="mt-1 w-full rounded border p-2" rows={2} value={listToLines(node.follow_up_concepts)} onChange={e=>update({follow_up_concepts:linesToList(e.target.value)})}/></label>
+    <div><p className="font-medium">Approved responses</p><p className="text-xs text-muted-foreground">Each response must quote your approved knowledge exactly. Any price or figure must appear in the quote.</p>
+     {(node.variants||[]).map((variant,index)=><div key={index} className="mt-2 rounded border p-2">
+      <textarea aria-label="Response wording" className="w-full rounded border p-2" value={variant.text} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,text:e.target.value}:v)})}/>
+      <select aria-label="Evidence source" className="mt-1 w-full rounded border p-1" value={variant.evidence?.[0]?.source_id||''} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,evidence:[{source_id:e.target.value,quote:v.evidence?.[0]?.quote||''}]}:v)})}><option value="">Choose approved knowledge</option>{view.sources.map(source=><option key={source.id} value={source.id}>{source.title}</option>)}</select>
+      <textarea aria-label="Exact quote" className="mt-1 w-full rounded border p-2" placeholder="Paste the exact sentence from that knowledge" value={variant.evidence?.[0]?.quote||''} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,evidence:[{source_id:v.evidence?.[0]?.source_id||'',quote:e.target.value}]}:v)})}/>
+     </div>)}
+     <Button type="button" variant="outline" className="mt-2" onClick={()=>update({variants:[...(node.variants||[]),{id:'v'+((node.variants||[]).length+1),text:'',evidence:[]}]})}>Add response</Button>
+    </div>
+    {(node.examples||[]).length>0&&<div><p className="font-medium">Example wording from transcripts</p><p className="text-xs text-muted-foreground">Examples show tone only. They are never sent to visitors.</p><ul className="list-disc pl-5">{node.examples.map((example,i)=><li key={i}>{example.text}</li>)}</ul></div>}
+   </fieldset>:<p className="text-sm text-muted-foreground">Choose a step to review or edit it.</p>}
+  </div>}
+  {mode==='imports'&&<div className="space-y-4 text-sm">
+   <label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2"><Upload className="h-4 w-4"/>Upload a transcript (.txt, .srt, .vtt or .docx)<input type="file" className="sr-only" accept=".txt,.srt,.vtt,.docx" onChange={e=>upload(e.target.files?.[0])}/></label>
+   <p className="text-xs text-muted-foreground">Personal details are removed before anything is saved, and the original file is not kept. Transcripts never become approved knowledge and nothing is published automatically.</p>
+   {view.imports.map(job=><div key={job.id} className="rounded border p-3">
+    <p className="font-medium">{job.file_name} · {job.status}</p>
+    <p className="text-xs text-muted-foreground">Removed: {Object.entries(job.redaction?.counts||{}).map(([kind,count])=>count+' '+kind).join(', ')||'nothing'} · Flags: {(job.flags||[]).map(f=>f.kind.replaceAll('_',' ')).join(', ')||'none'}</p>
+    <ul className="mt-2 space-y-1">{(job.proposal?.items||[]).map(item=><li key={item.id} className="flex items-start gap-2">
+     {['add_route','extend_node'].includes(item.kind)&&<input type="checkbox" aria-label={'Include '+item.label} disabled={job.merged_items.includes(item.id)} checked={!!chosen[job.id+item.id]||job.merged_items.includes(item.id)} onChange={e=>setChosen({...chosen,[job.id+item.id]:e.target.checked})}/>}
+     <span>{item.kind==='conflict'?'Conflict: the transcript states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain.':item.kind==='evidence_gap'?'Unanswered question: '+item.text:(item.kind==='extend_node'?'Extend ':'Add ')+item.label+' with '+item.phrases.length+' example phrases'}
+      {item.kind==='conflict'&&!job.resolved_items.includes(item.id)&&<Button type="button" variant="outline" className="ml-2 h-7" disabled={busy} onClick={()=>run(()=>call('resolveConflict',{importId:job.id,itemId:item.id}),'Conflict marked resolved')}>Mark resolved</Button>}</span>
+    </li>)}</ul>
+    <Button type="button" className="mt-2" disabled={busy} onClick={()=>run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'merge',importId:job.id,expectedRevision:view.revision,itemIds:(job.proposal?.items||[]).filter(item=>chosen[job.id+item.id]).map(item=>item.id)}),'Changes added to the draft')}>Add selected to draft</Button>
+   </div>)}
+  </div>}
+  {mode==='simulate'&&<div className="space-y-3 text-sm">
+   <label className="block">Visitor messages to test (one per line)<textarea className="mt-1 w-full rounded border p-2" rows={4} value={script} onChange={e=>setScript(e.target.value)}/></label>
+   <Button type="button" variant="outline" disabled={busy||!script.trim()} onClick={async()=>setSimulation(await run(()=>call('simulate',{messages:linesToList(script)})))}><PlayCircle className="mr-1.5 h-4 w-4"/>Run test</Button>
+   <p className="text-xs text-muted-foreground">Tests never book, email or create leads. Actions are shown as simulated.</p>
+   {simulation?.steps?.map((step,i)=><div key={i} className="rounded border p-2"><p><span className="font-medium">Visitor:</span> {step.message}</p><p className="text-muted-foreground">Route {step.route||'none'} · step {step.node||'none'} · {step.response_status.replaceAll('_',' ')}</p>{step.response&&<p><span className="font-medium">Response:</span> {step.response.text}</p>}{step.tools.map(tool=><p key={tool.tool} className="text-xs">Simulated action: {tool.tool.replaceAll('_',' ')} (nothing sent)</p>)}</div>)}
+  </div>}
+  {mode==='history'&&<ul className="space-y-2 text-sm">{view.history.map(item=><li key={item.version} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2">
+   <span>Version {item.version} · {item.status==='published'?'live':'earlier'} · {item.hasWeb?'Conversation Web '+(item.publication?.digest||'').slice(0,8):'no Conversation Web'}{item.publication?.approved_by?' · approved by '+item.publication.approved_by:''}</span>
+   {item.hasWeb&&item.status!=='published'&&<Button type="button" variant="outline" className="h-7" disabled={busy} onClick={()=>run(()=>call('rollback',{version:item.version}),'Earlier Conversation Web restored')}><RotateCcw className="mr-1 h-3 w-3"/>Restore</Button>}
+   {item.hasWeb&&item.status==='published'&&<Button type="button" variant="outline" className="h-7" disabled={busy} onClick={()=>run(()=>call('withdraw'),'Conversation Web withdrawn')}>Withdraw</Button>}
+  </li>)}</ul>}
+ </section>;
+}

@@ -1,0 +1,111 @@
+// CH10: customer authoring and publication of the Conversation Web. Every change is checked against the draft
+// revision the editor saw. Publication creates an immutable version with the exact graph, its digest, the
+// approver and the evidence it relies on. Simulation never writes anything. Where a workspace turns on role
+// separation, the person who last edited a draft cannot approve it.
+import {createClientFromRequest} from '../../runtime/client.ts';
+import {atomic} from '../../runtime/store.ts';
+import {requestUser} from '../../shared/pilot.ts';
+import {authorizeWorkspace} from '../../shared/access.ts';
+import {activeSources} from '../../shared/website-workflow.ts';
+import {list} from '../../shared/bd.ts';
+import {validateGraph,LIMITS} from '../../shared/conversation-web.ts';
+import {publicationBlockers,publishVersion,simulate,digest} from '../../shared/conversation-web-authoring.ts';
+import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/transcript-store.ts';
+
+const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
+
+// Optional action-level roles: {editors:[], reviewers:[], publishers:[]} lists of email addresses.
+function allowed(workspace:any,user:any,role:'editors'|'reviewers'|'publishers'){
+ const roles=workspace.conversation_web_roles;
+ if(user?.role==='admin'||!roles||!Array.isArray(roles[role]))return true;
+ return roles[role].map((e:any)=>String(e).toLowerCase()).includes(String(user?.email||'').toLowerCase());
+}
+
+async function evidence(service:any,workspaceId:string){
+ const sources=activeSources(await service.entities.KnowledgeSource.filter({workspace_id:workspaceId},'-created_date',500));
+ const ids=sources.map((s:any)=>s.id);
+ const chunks=ids.length?await service.entities.KnowledgeChunk.filter({workspace_id:workspaceId,source_id:{$in:ids}},'position',5000):[];
+ return {sources,chunks,sourceIds:new Set<string>(ids)};
+}
+
+export default async function(req:Request){
+ try{
+  const client=createClientFromRequest(req),service=client.asServiceRole,body=await req.json().catch(()=>({}));
+  const user=await requestUser(client,req),auth=await authorizeWorkspace(client,user,body.workspaceId);
+  if(auth.error)return fail(auth.error,auth.status);
+  const workspace=auth.workspace,email=String(user?.email||''),separation=workspace.conversation_web_separation===true;
+  return await atomic('conversation-web-draft:'+workspace.id,async()=>{
+   const {record,imports}=await listImports(service,workspace,email);
+   const {graph,revision}=draftGraph(record);
+   const versions=list(await service.entities.BDConfigVersion.filter({workspace_id:workspace.id,status:{$in:['published','retired']}},'-version',50));
+   const published=versions.find((v:any)=>v.status==='published')||null;
+   const ev=await evidence(service,workspace.id);
+   const state=()=>({graph,revision,live:published?.conversation_web||null,validation:graph?validateGraph(graph,{sourceIds:ev.sourceIds}):{valid:false,errors:[]},approval:record.conversation_web_approval||null,editedBy:record.conversation_web_edited_by||'',separation,
+    blockers:publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email}),
+    history:versions.map((v:any)=>({version:v.version,status:v.status,published_at:v.published_at||'',published_by:v.published_by||'',hasWeb:!!v.conversation_web,publication:v.conversation_web_publication||null})),
+    imports:imports.map((job:any)=>({id:job.id,file_name:job.file_name,status:job.status,flags:job.flags,redaction:job.redaction,proposal:job.proposal,merged_items:job.merged_items||[],resolved_items:job.resolved_items||[]})),
+    sources:ev.sources.map((s:any)=>({id:s.id,title:s.title||'Approved knowledge'}))});
+   const expect=()=>Number.isInteger(body.expectedRevision)&&body.expectedRevision===revision;
+   const stale=()=>fail('Someone else changed this draft. Reload it and try again.',409,{revision});
+   if(body.action==='get')return Response.json(state());
+   if(body.action==='simulate'){
+    const target=body.useDraft===false?published?.conversation_web:graph;
+    if(!target)return fail('There is nothing to simulate yet.',400);
+    return Response.json(simulate(target,body.messages,{sources:ev.sources,chunks:ev.chunks}));
+   }
+   if(body.action==='save'){
+    if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
+    if(!expect())return stale();
+    const next=body.graph;
+    if(!next||typeof next!=='object'||JSON.stringify(next).length>500_000||(next.nodes||[]).length>LIMITS.nodes)return fail('The Conversation Web is too large or not readable.',400);
+    await saveDraftGraph(service,record,next,revision+1);
+    // Any edit invalidates an earlier approval.
+    await service.entities.BDConfigVersion.update(record.id,{conversation_web_edited_by:email,conversation_web_approval:null});
+    return Response.json({saved:true,revision:revision+1,validation:validateGraph(next,{sourceIds:ev.sourceIds})});
+   }
+   if(body.action==='approve'){
+    if(!allowed(workspace,user,'reviewers'))return fail('You do not have permission to approve the Conversation Web.',403);
+    if(!expect())return stale();
+    if(!graph)return fail('There is no draft to approve.',400);
+    if(separation&&email===record.conversation_web_edited_by)return fail('Ask someone other than the last editor to approve this draft.',403);
+    const approval={revision,digest:digest(graph),by:email,at:new Date().toISOString()};
+    await service.entities.BDConfigVersion.update(record.id,{conversation_web_approval:approval});
+    return Response.json({approved:true,approval});
+   }
+   if(body.action==='resolveConflict'){
+    if(!allowed(workspace,user,'reviewers'))return fail('You do not have permission to resolve conflicts.',403);
+    const job=imports.find((item:any)=>item.id===body.importId);if(!job)return fail('That import has expired or does not exist.',404);
+    if(!job.proposal.items.some((item:any)=>item.id===body.itemId&&item.kind==='conflict'))return fail('That is not a conflict in this import.',400);
+    await saveImport(service,record,{...job,resolved_items:[...new Set([...(job.resolved_items||[]),String(body.itemId)])],resolved_by:email});
+    return Response.json({resolved:true});
+   }
+   if(body.action==='publish'){
+    if(!allowed(workspace,user,'publishers'))return fail('You do not have permission to publish the Conversation Web.',403);
+    if(!expect())return stale();
+    const blockers=publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email});
+    if(blockers.length)return fail('Resolve these before publishing.',400,{blockers});
+    const approval=separation?record.conversation_web_approval:{revision,digest:digest(graph),by:email,at:new Date().toISOString()};
+    const publication={draft_revision:revision,digest:digest(graph),published_by:email,approved_by:approval.by,approved_at:approval.at,
+     evidence:[...new Set((graph.nodes||[]).flatMap((n:any)=>(n.variants||[]).flatMap((v:any)=>(v.evidence||[]).map((e:any)=>e.source_id))))]};
+    const version=await publishVersion(service,workspace,email,{graph,publication});
+    return Response.json({published:true,version,publication});
+   }
+   if(body.action==='withdraw'){
+    if(!allowed(workspace,user,'publishers'))return fail('You do not have permission to withdraw the Conversation Web.',403);
+    if(!published?.conversation_web)return fail('No Conversation Web is live.',400);
+    const version=await publishVersion(service,workspace,email,{graph:null,publication:{withdrawn:true,published_by:email,at:new Date().toISOString()}});
+    return Response.json({withdrawn:true,version});
+   }
+   if(body.action==='rollback'){
+    if(!allowed(workspace,user,'publishers'))return fail('You do not have permission to restore a version.',403);
+    const target=versions.find((v:any)=>v.version===Number(body.version));
+    if(!target?.conversation_web)return fail('That version has no Conversation Web to restore.',404);
+    const check=validateGraph(target.conversation_web,{sourceIds:ev.sourceIds});
+    if(!check.valid)return fail('That version no longer passes publication checks, for example because approved knowledge it used was withdrawn.',400,{blockers:check.errors});
+    const version=await publishVersion(service,workspace,email,{graph:target.conversation_web,publication:{...(target.conversation_web_publication||{}),restored_from:target.version,published_by:email,at:new Date().toISOString()}});
+    return Response.json({restored:true,version});
+   }
+   return fail('Unknown Conversation Web action.',400);
+  });
+ }catch(error:any){return fail(error?.status?error.message:'The Conversation Web could not be updated. Nothing was published.',error?.status||500);}
+}
