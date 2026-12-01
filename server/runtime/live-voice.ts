@@ -15,6 +15,8 @@ import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {tenantAI,validateAI} from '../shared/ai.ts';
 import {openAIRequest} from '../shared/voice.ts';
 import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
+import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter} from '../shared/voice-delivery.ts';
+import {atomic} from './store.ts';
 
 const sessions=new Map();
 export async function closeLiveVoiceSessions(){
@@ -47,7 +49,12 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   if(typeof providerId!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(providerId)||typeof data.transport?.sdp!=='string')throw Error('The voice service returned an invalid connection.');
  }
  const id=leaseToken(),secret=leaseToken();
- const entry={id,secret,realtime,workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
+ const entry:any={id,secret,realtime,issued:new Map(),workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
+ // CH05: status requests can wait for the next clip or turn instead of polling every 500 ms.
+ const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
+ // A question that was cut off or never played is not treated as asked.
+ const recordUnheard=dependencies.unheard||((key:string)=>atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,unheardQuestionPatch(fresh,key));}));
+ entry.receive=async(receipts:any)=>{const {unheard}=applyReceipts(entry.issued,receipts);for(const key of unheard)await Promise.resolve(recordUnheard(key)).catch(()=>console.error('Voice delivery receipt could not be recorded.'));};
  sessions.set(id,entry);
  // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
  return dbContext.run(undefined,async()=>{
@@ -64,7 +71,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
    entry.speech?.handle(event);sendProvider(event);
   };
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];
+   if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];waiter.close();
    if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){transcriptRouter?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
@@ -75,7 +82,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
    const instructions='Speak English with a natural, neutral British (UK) accent, not an American accent. Keep the UK accent consistent. Speak warmly and conversationally. Use full weekday and month names; preserve names, email addresses, web addresses, reference codes and exact values. Read only the supplied words and preserve all conditions and facts. This is an AI assistant.';
    const response=await openAIRequest('speech',auth.apiKey,{model:settings.speech_model,voice:settings.voice_name,input:text,response_format:'mp3',...(settings.speech_model==='gpt-4o-mini-tts'?{instructions}:{})},true,AbortSignal.any([signal,AbortSignal.timeout(12_000)]));
    const bytes=new Uint8Array(await response.arrayBuffer());await recordSpeechUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,'openai',settings.speech_model,'speech',{characters_submitted:Array.from(text).length});if(bytes.length>4*1024*1024)throw new Error('Spoken reply too large.');let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));return {audio:btoa(binary),mimeType:'audio/mpeg'};
-  }),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);while(entry.audio.length>8||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;}});
+  }),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);issueClip(entry.issued,clip);entry.notify();while(entry.audio.length>24||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;entry.notify();}});
   entry.controller=createLiveVoiceController({send,externalSpeech:true,openingQuestion,initialRequestForm:!!requestOpening,
    onQuestion:()=>{entry.speech?.interrupt();if(realtimeSpeech&&(entry.voiceState==='speaking'||entry.voiceState==='preparing'))realtimeSpeech.interrupt();entry.audio=[];entry.audioError='';entry.voiceState='thinking';},
    ask:dependencies.ask||(async (question,control)=>{
@@ -90,9 +97,9 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
    onTurn:turn=>{
     if(realtime&&turn.interrupted&&turn.reply.bd?.voiceForm?.phase!=='complete')return;
     if(!turn.interrupted){entry.voiceState='preparing';entry.speech?.reply(turn.reply);realtimeSpeech?.reply(turn.reply,turn.question);}
-    entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();
+    entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();
    },
-   onError:error=>{entry.error=error;},
+   onError:error=>{entry.error=error;entry.notify();},
   });
   if(realtimeSpeech)transcriptRouter=createRealtimeTranscriptRouter({
    controller:entry.controller,

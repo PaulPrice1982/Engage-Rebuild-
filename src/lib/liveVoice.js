@@ -3,6 +3,10 @@
 import {createVoiceClipPlayer} from './voiceClipPlayer.js';
 import {createVoiceCapture} from './voiceCapture.js';
 import {transcribeRecording} from './voiceUpload.js';
+import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
+// CH05: status requests wait server-side for new audio; this is only the pause after an empty answer.
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const STATUS_WAIT_MS=4000,STATUS_IDLE_MS=250;
 export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,signal,voiceProvider='openai'},dependencies={}){
  if(voiceProvider==='elevenlabs-speech-engine'){
   const {connectSpeechEngine}=await import('./speechEngineVoice.js');
@@ -10,41 +14,51 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  }
  const media=dependencies.media||globalThis.navigator?.mediaDevices,Peer=dependencies.Peer||globalThis.RTCPeerConnection,AudioPlayer=dependencies.AudioPlayer||globalThis.Audio;
  if(voiceProvider==='elevenlabs'){
-  let capture,lease,pollTimer,limitTimer,closed=false,polling=false,after=0,audioAfter=0,audioGeneration=0,audioError='',statusFailures=0,submitting=false;
+  let capture,lease,pollTimer,limitTimer,closed=false,polling=false,after=0,audioAfter=0,audioGeneration=0,audioError='',statusFailures=0,submitting=false,speakingClip=null,cut=false,skipGeneration=null,receipts=[],spoken=[];
+  const pushReceipt=receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();};
   const close=()=>{if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);signal?.removeEventListener('abort',close);capture?.dispose();if(lease)invoke('manageLiveVoice',{action:'stop',...session(),...lease}).catch(()=>{});onState('idle');};
   const fail=message=>{if(closed)return;close();onError(message);};
   const receive=async data=>{
    for(const turn of data.turns||[]){if(turn.seq<=after)continue;after=turn.seq;onTurn(turn);}
    if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;capture?.interrupt();}
-   for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;try{const binary=atob(clip.audio),bytes=Uint8Array.from(binary,char=>char.charCodeAt(0));capture?.pause();onState('speaking');onCaption('Assistant',clip.text);await capture?.play(bytes.buffer);if(!closed)capture?.listen();}catch{throw Error('ElevenLabs audio could not play. Allow sound for this site or type your question.');}}
+   for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;
+    // The visitor cut this answer off: its remaining segments are never played.
+    if(skipGeneration===clip.generation){pushReceipt({seq:clip.seq,generation:clip.generation,status:'unplayed',playedMs:0});continue;}
+    try{const binary=atob(clip.audio),bytes=Uint8Array.from(binary,char=>char.charCodeAt(0));speakingClip=clip;cut=false;const started=Date.now();onState('speaking');onCaption('Assistant',clip.text);spoken=[...spoken,clip.text].slice(-4);await capture?.play(bytes.buffer);speakingClip=null;
+     pushReceipt({seq:clip.seq,generation:clip.generation,status:cut?'interrupted':'played',playedMs:Date.now()-started});if(cut){skipGeneration=clip.generation;if(!closed)onState('listening');}}
+    catch{speakingClip=null;pushReceipt({seq:clip.seq,generation:clip.generation,status:'unplayed',playedMs:0});throw Error('ElevenLabs audio could not play. Allow sound for this site or type your question.');}}
   };
-  const poll=async()=>{if(closed||polling||!lease)return;polling=true;try{const {data}=await invoke('manageLiveVoice',{action:'status',...session(),...lease,after,audioAfter});if(closed)return;statusFailures=0;await receive(data);if(data.error)throw Error(data.error);if(data.audioError&&data.audioError!==audioError)onError(data.audioError);audioError=data.audioError||'';if(data.closed)throw Error('Voice paused. Your conversation is saved; start voice again to continue.');if(!submitting)onState('listening');}catch(error){const status=Number(error?.response?.status||error?.status);if([400,401,403,404,410].includes(status)||++statusFailures>=3)fail(error?.response?.data?.error||error.message||'Voice status could not reconnect. Start voice again to continue.');}finally{polling=false;}};
+  let waited=false;
+  const poll=async()=>{waited=false;if(closed||polling||!lease)return false;polling=true;try{const sent=receipts.splice(0);const {data}=await invoke('manageLiveVoice',{action:'status',...session(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});if(closed)return;statusFailures=0;waited=data?.waited===true;await receive(data);if(data.error)throw Error(data.error);if(data.audioError&&data.audioError!==audioError)onError(data.audioError);audioError=data.audioError||'';if(data.closed)throw Error('Voice paused. Your conversation is saved; start voice again to continue.');if(!submitting)onState('listening');}catch(error){const status=Number(error?.response?.status||error?.status);if([400,401,403,404,410].includes(status)||++statusFailures>=3)fail(error?.response?.data?.error||error.message||'Voice status could not reconnect. Start voice again to continue.');}finally{polling=false;}return waited;};
+  const loop=async()=>{while(!closed){const longPolled=await poll();if(!closed&&!longPolled)await sleep(STATUS_IDLE_MS);}};
   const api={close,async edit(fieldEdits,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...session(),...lease,fieldEdits,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},async answer(message,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'answer',...session(),...lease,message,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},get closed(){return closed;}};
   signal?.addEventListener('abort',close,{once:true});
   try{
    if(signal?.aborted)throw Error('Voice start was cancelled.');onState('starting');
    capture=await (dependencies.createVoiceCapture||createVoiceCapture)(async blob=>{
     if(closed||submitting)return;submitting=true;capture.pause();onState('transcribing');
-    try{const {data:transcript}=await transcribeRecording(invoke,{workspaceKey:session().key,hostOrigin:session().hostOrigin,blob});if(closed)return;const text=String(transcript.text||'').trim();if(text){onCaption('You',text);onState('thinking');const {data}=await invoke('manageLiveVoice',{action:'transcript',...session(),...lease,message:text,after});if(data.error)throw Error(data.error);await poll();} }
+    try{const {data:transcript}=await transcribeRecording(invoke,{workspaceKey:session().key,hostOrigin:session().hostOrigin,blob});if(closed)return;const text=String(transcript.text||'').trim();if(text&&isLikelyEcho(text,spoken)){/* The microphone heard the assistant, not the visitor. */}else if(text){onCaption('You',text);onState('thinking');const {data}=await invoke('manageLiveVoice',{action:'transcript',...session(),...lease,message:text,after});if(data.error)throw Error(data.error);await poll();} }
     catch(error){if(!closed)onError(error?.response?.data?.error||error.message||'I did not catch that. Please try again or type your question.');}
     finally{if(!closed){submitting=false;capture.listen();onState('listening');}}
-   },error=>{if(!closed)onError(error?.message||'Voice could not be captured.');},onVisitorSpeech);
+   },error=>{if(!closed)onError(error?.message||'Voice could not be captured.');},()=>{if(speakingClip&&!cut){cut=true;capture?.interrupt();}onVisitorSpeech?.();});
    if(closed)return api;
    const {data}=await invoke('manageLiveVoice',{action:'start',...session()});if(data.error)throw Error(data.error);lease={id:data.id,secret:data.secret};onSession(data);
    await invoke('manageLiveVoice',{action:'ready',...session(),...lease});
-   await new Promise(resolve=>setTimeout(resolve,250));await poll();pollTimer=setInterval(poll,500);limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue.');},data.maxDurationMs||900000);capture.listen();onState('listening');return api;
+   await new Promise(resolve=>setTimeout(resolve,250));void loop();limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue.');},data.maxDurationMs||900000);capture.listen();onState('listening');return api;
   }catch(error){close();throw error;}
  }
  const realtime=voiceProvider==='openai-realtime';
  const voiceSession=()=>({...session(),...(realtime?{voiceProvider:'openai-realtime'}:{})});
- let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0;
+ let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
+ // CH05: stop application speech locally the moment the visitor speaks; the server reconciles the turn.
+ const stopForVisitor=()=>{if(clips?.interrupt()){playing=false;onset?.stop();onState('listening');}};
  const greet=async()=>{if(closed||!lease||!providerStarted||greetingRequested||channel?.readyState!=='open')return;greetingRequested=true;try{const {data}=await invoke('manageLiveVoice',{action:'ready',...voiceSession(),...lease});if(data.error)throw Error(data.error);}catch{greetingRequested=false;}};
  const receive=data=>{for(const turn of data.turns||[]){if(turn.seq<=after)continue;after=turn.seq;onTurn(turn);}};
  const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;clips?.interrupt();}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;clips?.enqueue(clip);}};
  const close=()=>{
   if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);
   signal?.removeEventListener('abort',close);
-  stream?.getTracks().forEach(track=>track.stop());clips?.close();player?.pause();if(player)player.srcObject=null;
+  stream?.getTracks().forEach(track=>track.stop());onset?.dispose();clips?.close();player?.pause();if(player)player.srcObject=null;
   if(!realtime&&channel?.readyState==='open')channel.send(JSON.stringify({type:'session.close'}));
   if(lease)invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease}).catch(()=>{});
   // Allow the terminal event to arrive after microphone and playback stop.
@@ -92,7 +106,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    }
    if(event.type==='session.started'){providerStarted=true;onState('listening');greet();}
    if(event.type==='error'){fail('Live voice is unavailable. Please try again or type your question.');return;}
-   if(event.type==='session.input_transcript.delta')onCaption('You',event.delta||'',true);
+   if(event.type==='session.input_transcript.delta'){if(String(event.delta||'').trim())stopForVisitor();onCaption('You',event.delta||'',true);}
    // Never expose the live model's unverified speech or transcript. Spoken
    // answers and captions come only from the trusted application commentary.
   };
@@ -108,14 +122,19 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
   if(realtime&&result.voiceProvider!=='openai-realtime'){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('Refresh the Bridal demo to use GPT-Realtime-2.');}
-  if(!realtime)clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){playing=true;onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{playing=false;if(!closed)onState('listening');},onError:message=>{playing=false;if(!closed){onState('listening');onError(message);}}},dependencies);
+  if(!realtime){
+   onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
+   clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{playing=false;onset?.stop();if(!closed)onState('listening');},onError:message=>{playing=false;onset?.stop();if(!closed){onState('listening');onError(message);}},onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();}},dependencies);
+  }
   if(closed){invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});return api;}
   onSession(result);
   await peer.setRemoteDescription({type:'answer',sdp:result.sdp});await greet();
   const poll=async()=>{
-   if(closed||polling)return;polling=true;await greet();
+   if(closed||polling)return false;polling=true;await greet();let waited=false;
    try{
-    const {data}=await invoke('manageLiveVoice',{action:'status',...voiceSession(),...lease,after,audioAfter});
+    const sent=receipts.splice(0);
+    const {data}=await invoke('manageLiveVoice',{action:'status',...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:realtime?0:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});
+    waited=data?.waited===true;
     if(closed)return;
     receive(data);
     if(data.error){fail(data.error);return;}
@@ -132,9 +151,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     if(!closed&&([400,401,403,404,410].includes(status)||++statusFailures>=3))fail(error?.response?.data?.error||'Voice status could not reconnect. Your conversation is saved; start voice again to continue.');
    }
    finally{polling=false;}
+   return waited;
   };
+  const loop=async()=>{while(!closed){const longPolled=await poll();if(!closed&&!longPolled)await sleep(STATUS_IDLE_MS);}};
   const duration=Number.isInteger(result.maxDurationMs)&&result.maxDurationMs>=60000&&result.maxDurationMs<=900000?result.maxDurationMs:300000;
-  pollTimer=setInterval(poll,500);limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue from the current question.');},duration);
+  // The first status request follows connection setup, as before; later ones wait server-side for new audio.
+  setTimeout(()=>{if(!closed)void loop();},STATUS_IDLE_MS);limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue from the current question.');},duration);
   return api;
  }catch(error){close();throw error;}
 }

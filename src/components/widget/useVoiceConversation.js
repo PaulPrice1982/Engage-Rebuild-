@@ -2,11 +2,12 @@ import {useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {createVoiceCapture} from '@/lib/voiceCapture';
 import {transcribeRecording} from '@/lib/voiceUpload';
+import {isLikelyEcho} from '@/lib/speechOnset';
 const read=response=>response?.data??response;
 const errorText=error=>error?.name==='NotAllowedError'?'Microphone access was blocked. Allow it in your browser settings, or type your question.':error?.name==='NotFoundError'?'No microphone was found. Connect one or type your question.':error?.response?.data?.error||error?.message||'Voice could not complete this turn. Please type or try again.';
 export default function useVoiceConversation(options) {
  const latest=useRef(options);latest.current=options;
- const [phase,setPhase]=useState('idle'),active=useRef(false),epoch=useRef(0),device=useRef(null),timer=useRef(null);
+ const [phase,setPhase]=useState('idle'),active=useRef(false),epoch=useRef(0),device=useRef(null),timer=useRef(null),speaking=useRef(false),cut=useRef(false),spoken=useRef([]);
  const stop=()=>{active.current=false;epoch.current++;if(timer.current)clearTimeout(timer.current);timer.current=null;device.current?.dispose();device.current=null;setPhase('idle');};
  const fail=error=>{stop();latest.current.onError(errorText(error));};
  const listen=()=>{if(active.current&&device.current){device.current.listen();setPhase('listening');}};
@@ -22,6 +23,8 @@ export default function useVoiceConversation(options) {
      const response=read(await transcribeRecording(base44.functions.invoke,{workspaceKey:current.workspaceKey,hostOrigin:current.hostOrigin,blob}));
      if(!active.current||version!==epoch.current)return;
      if(response?.error)throw Error(response.error);
+     // The microphone heard the assistant's own reply, not the visitor.
+     if(isLikelyEcho(response.text,spoken.current)){listen();return;}
      setPhase('thinking');
      const answer=await current.onTranscript(response.text);
      if(answer?.knowledgeReview){listen();return;}
@@ -33,10 +36,13 @@ export default function useVoiceConversation(options) {
      if(speech?.error)throw Error(speech.error);
      if(typeof speech.audio!=='string'||speech.audio.length>6000000)throw Error('The spoken reply is unavailable. Please read the text answer.');
      const binary=atob(speech.audio),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-     setPhase('speaking');await capture.play(bytes.buffer);
-     if(active.current&&version===epoch.current)listen();
+     // CH05: keep listening while the reply plays; visitor speech stops playback and is captured as the next turn.
+     spoken.current=[...spoken.current,String(answer.answer||'')].slice(-3);
+     speaking.current=true;cut.current=false;capture.listen();setPhase('speaking');
+     try{await capture.play(bytes.buffer);}finally{speaking.current=false;}
+     if(active.current&&version===epoch.current){if(cut.current)setPhase('listening');else listen();}
     }catch(error){if(active.current&&version===epoch.current)fail(error);}
-   },fail,()=>latest.current.onVisitorSpeech?.());
+   },fail,()=>{if(speaking.current&&!cut.current){cut.current=true;device.current?.interrupt();}latest.current.onVisitorSpeech?.();});
    if(!active.current||version!==epoch.current){capture.dispose();return;}
    device.current=capture;listen();
    timer.current=setTimeout(()=>{stop();latest.current.onError('Voice session ended after five minutes. Start voice again to continue.');},300000);

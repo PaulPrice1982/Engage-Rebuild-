@@ -28,7 +28,8 @@ export async function createVoiceCapture(onTurn,onError,onSpeech) {
   if(closed||!listening)return;
   const block=new Float32Array(event.inputBuffer.getChannelData(0));
   let energy=0;for(const sample of block)energy+=sample*sample;
-  const loud=Math.sqrt(energy/block.length)>0.018,now=performance.now();
+  // CH05: listening continues during playback; a stricter level then resists speaker echo.
+  const loud=Math.sqrt(energy/block.length)>(playback?0.05:0.018),now=performance.now();
   if(loud&&!speaking){speaking=true;blocks=prefix.slice();count=blocks.reduce((sum,item)=>sum+item.length,0);prefix=[];}
   if(!speaking){prefix.push(block);if(prefix.length>Math.ceil(context.sampleRate*.2/block.length))prefix.shift();return;}
   blocks.push(block);count+=block.length;if(loud){
