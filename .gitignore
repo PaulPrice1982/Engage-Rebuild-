@@ -8,3 +8,6 @@ logs/
 var/
 *.log
 .vite/
+# P2-08: reviewer packets and their answer keys stay out of git (keys must never reach reviewers).
+evaluation/packets/
+evaluation/keys/
