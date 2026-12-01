@@ -15,7 +15,8 @@ export const CONCEPT_BY_FIELD:Record<string,string>={
  buying_stage:'purchase.stage',timeframe:'purchase.timeframe',budget_range:'purchase.budget',
  handoff_interest:'contact.handoff_interest',handoff_notes:'handoff.notes',
  name:'contact.name',email:'contact.email',phone:'contact.phone',timezone:'contact.timezone',company:'contact.company',
- booking_confirmation:'booking.confirmation',confirmation:'booking.confirmation',preferred:'booking.preferred_time',
+ booking_confirmation:'booking.confirmation',confirmation:'booking.confirmation',preferred:'booking.preferred_time',preferred_time:'booking.preferred_time',
+ meeting_format:'booking.meeting_format',format:'booking.meeting_format',meeting_type:'booking.meeting_format',appointment_type:'booking.meeting_format',
 };
 const CONCEPT_PATTERN=/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
 
@@ -184,6 +185,10 @@ export function contactStatements(text:string){
  return result;
 }
 
+// P2-06: booking preferences the visitor has already given, for a request form started later.
+export function currentBookingPreferences(state:any){
+ return Object.fromEntries([['preferred','booking.preferred_time'],['meeting_format','booking.meeting_format']].map(([key,concept])=>[key,currentFact(state,concept)]).filter(([,value])=>value));
+}
 export function currentContacts(state:any){
  return Object.fromEntries([['name','contact.name'],['email','contact.email'],['phone','contact.phone']].map(([key,concept])=>[key,currentFact(state,concept)]).filter(([,value])=>value));
 }

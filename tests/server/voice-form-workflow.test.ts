@@ -263,3 +263,36 @@ test('P2-04 stopping speech after the request has started sending does not cance
  assert.equal(stopNow,true,'Speech had stopped while the request was being sent');
  assert.equal(result.data.actionResult.status,'succeeded','The reply is marked as an action outcome');
 }));
+
+const formatQuestion={key:'meeting_format',label:'How would you like to meet?',type:'single_select',required:true,options:[{value:'video',label:'Video call'},{value:'phone',label:'Phone call'},{value:'in_person',label:'In person'}]};
+const toField=async(f,key)=>{for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three']){await f.call(text);if(f.conversation.voice_form.phase!=='field'||f.conversation.voice_form.answered.includes(key)===false&&['meeting_format'].includes(key)&&f.conversation.voice_form.phase==='field'&&!['name','email','phone'].some(k=>!f.conversation.voice_form.answered.includes(k)))break;}};
+test('P2-06 acceptance: next week, what the meeting involves and video in one turn: answered, both kept, booking resumes without repeating either',()=>devOrigin(async()=>{
+ const slots=[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T10:30:00.000Z'},{start:'2026-12-09T14:00:00.000Z',end:'2026-12-09T14:30:00.000Z'}];
+ const f=await fixture('qualify_and_book',slots);f.conversation.callback_config.fields=[formatQuestion];
+ await toField(f,'meeting_format');
+ const before=f.conversation.voice_form;
+ assert.equal(before.phase,'field');assert.match(before.answered.join(','),/name/);
+ const result=await f.call('Next week would be good — what does the consultation involve? Video would suit me.',{inputMode:'voice'});
+ assert.equal(result.status,200);
+ const form=f.conversation.voice_form;
+ assert.equal(form.values.meeting_format,'video','The video preference is kept');
+ assert.equal(form.preferenceHint,'next week','The time preference is kept');
+ assert.match(result.data.answer,/^Ordinary answer /,'The question is answered first');
+ assert.doesNotMatch(result.data.answer,/How would you like to meet|What day and time would work/,'Neither preference is asked for again');
+ assert.match(result.data.answer,/Anything else the team should know/,'The booking resumes at the next detail it actually needs');
+ const next=await f.call('skip');
+ // Two slots fit "next week", so the visitor is asked which, building on what they said; the original questions are not repeated.
+ assert.match(next.data.answer,/^I have several times for next week\. Which day and time would suit you best\?$/);
+ assert.doesNotMatch(next.data.answer,/What day and time would work|How would you like to meet/);
+ assert.equal(f.writes,0,'Nothing is booked without confirmation');
+}));
+test('P2-06 at the time step, a question with a corrected day keeps only the correction and answers the question',()=>devOrigin(async()=>{
+ const slots=[{start:'2026-12-11T10:00:00.000Z',end:'2026-12-11T10:30:00.000Z'}];
+ const f=await fixture('qualify_and_book',slots);
+ for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three','skip'])await f.call(text);
+ assert.equal(f.conversation.voice_form.phase,'preference');
+ const result=await f.call('Thursday, actually Friday. Do I need to prepare anything?');
+ assert.equal(f.conversation.voice_form.preferenceHint,'friday');
+ assert.match(result.data.answer,/^Ordinary answer /);
+ assert.ok(f.conversation.voice_form.answered.includes('preferred'),'The corrected day was used for the availability check');
+}));

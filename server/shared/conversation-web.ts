@@ -44,6 +44,10 @@ export function validateGraph(graph:any,{sourceIds=new Set<string>()}:{sourceIds
   if(node.intents!==undefined&&(!Array.isArray(node.intents)||node.intents.some((i:any)=>!INTENTS.includes(i))))errors.push(name+' has an unknown intent.');
   if(node.phrases!==undefined&&!strings(node.phrases,LIMITS.phrases))errors.push(name+' has too many or invalid example phrases.');
   for(const key of ['required_concepts','follow_up_concepts'])if(node[key]!==undefined&&(!Array.isArray(node[key])||node[key].some((c:any)=>!CONCEPT.test(String(c)))))errors.push(name+' has an invalid '+key.replace('_',' ')+'.');
+  // P2-06: exit conditions say when a step's purpose is already met, so it is passed through rather than run as a
+  // script; memory updates record workflow progress separately from anything the visitor said.
+  if(node.exit!==undefined){if(!Array.isArray(node.exit)||node.exit.length>LIMITS.conditions)errors.push(name+' exit conditions must be a list of up to '+LIMITS.conditions+'.');else node.exit.forEach((c:any,i:number)=>validCondition(c,name+' exit condition '+(i+1),errors));}
+  if(node.memory!==undefined&&(!Array.isArray(node.memory)||node.memory.length>LIMITS.conditions||node.memory.some((m:any)=>!isObject(m)||!/^[a-z][a-z0-9_]{0,40}$/.test(String(m.key||''))||typeof m.value!=='string'||!m.value.trim()||m.value.length>80)))errors.push(name+' has invalid memory updates.');
   if(node.entry!==undefined){if(!Array.isArray(node.entry)||node.entry.length>LIMITS.conditions)errors.push(name+' entry conditions must be a list of up to '+LIMITS.conditions+'.');else node.entry.forEach((c:any,i:number)=>validCondition(c,name+' entry condition '+(i+1),errors));}
   const variants=node.variants===undefined?[]:node.variants;
   if(!Array.isArray(variants)||variants.length>LIMITS.variants){errors.push(name+' can have at most '+LIMITS.variants+' response variants.');continue;}
@@ -93,7 +97,8 @@ export function validateGraph(graph:any,{sourceIds=new Set<string>()}:{sourceIds
  return {valid:errors.length===0,errors:[...new Set(errors)].slice(0,100)};
 }
 
-const factValue=(state:any,concept:string)=>{const fact=state?.facts?.[concept];return fact?{value:String(fact.value??''),status:fact.status}:null;};
+// memory.<key> reads workflow memory written by memory updates; every other name reads a visitor fact.
+const factValue=(state:any,concept:string)=>{if(concept.startsWith('memory.')){const value=state?.web_memory?.[concept.slice(7)];return value===undefined?null:{value:String(value),status:'confirmed'};}const fact=state?.facts?.[concept];return fact?{value:String(fact.value??''),status:fact.status}:null;};
 export function conditionHolds(condition:any,state:any){
  const fact=factValue(state,condition.fact),value=fact?.status==='confirmed'?fact.value:'';
  switch(condition.op){
@@ -113,12 +118,15 @@ export const allHold=(conditions:any[]|undefined,state:any)=>(conditions||[]).ev
 const tokens=(text:string)=>new Set(String(text||'').toLowerCase().replace(/[’']/g,'').match(/[a-z0-9£]+/g)||[]);
 // Which route a visitor message enters. Intent (validated against the fixed list) decides first; example
 // phrases break ties by shared words. The choice is deterministic for the same input.
-export function selectRoute(graph:any,{message='',intent='',state=null}:any={}){
+export function selectRoute(graph:any,{message='',intent='',intents=[] as string[],state=null}:any={}){
+ const wanted=[intent,...intents].filter(item=>item&&INTENTS.includes(item));
  const nodes=new Map(graph.nodes.map((node:any)=>[node.id,node]));const words=tokens(message);
  let best:any=null;
  for(const route of graph.routes){
   const entry:any=nodes.get(route.entry);if(!entry||!allHold(entry.entry,state))continue;
-  const intentMatch=intent&&INTENTS.includes(intent)&&(entry.intents||[]).includes(intent)?1:0;
+  // The first intent in the message counts fully; a later one in the same message still counts, slightly less.
+  const position=wanted.findIndex(item=>(entry.intents||[]).includes(item));
+  const intentMatch=position<0?0:position===0?1:0.75;
   const overlap=Math.max(0,...(entry.phrases||[]).map((phrase:string)=>{const p=tokens(phrase);let shared=0;for(const w of p)if(words.has(w))shared++;return p.size?shared/p.size:0;}));
   const score=intentMatch*2+overlap;
   if(score>0&&(!best||score>best.score))best={route,score};
@@ -131,11 +139,12 @@ export function selectRoute(graph:any,{message='',intent='',state=null}:any={}){
 export function advance(graph:any,nodeId:string,state:any,{visitorInput=false}={}){
  const nodes=new Map(graph.nodes.map((node:any)=>[node.id,node]));let current=nodeId,hops=0,input=visitorInput;const path=[current];
  while(hops<LIMITS.hops){
-  const options=graph.edges.filter((edge:any)=>edge.from===current&&(input||edge.on!=='visitor_input')).sort((a:any,b:any)=>b.priority-a.priority);
+  const here:any=nodes.get(current),satisfied=Array.isArray(here?.exit)&&here.exit.length>0&&allHold(here.exit,state);
+  const options=graph.edges.filter((edge:any)=>edge.from===current&&(input||satisfied||edge.on!=='visitor_input')).sort((a:any,b:any)=>b.priority-a.priority);
   const edge=options.find((option:any)=>allHold(option.when,state)&&allHold((nodes.get(option.to) as any)?.entry,state));
   if(!edge)break;
   current=edge.to;path.push(current);hops++;
-  if(edge.on==='visitor_input')input=false;
+  if(edge.on==='visitor_input'&&!satisfied)input=false;
  }
  return {node:nodes.get(current),path,bounded:hops>=LIMITS.hops};
 }
@@ -212,3 +221,18 @@ export function classifyIntent(message:string){
  if(/\b(?:do you|can you|help with|offer|provide)\b/.test(text))return 'service';
  return 'other';
 }
+
+// P2-06 every intent in one message, in the order the rules find them, without duplicates.
+export function classifyIntents(message:string){
+ const parts=String(message||'').split(/(?<=[.!?])\s+|\s+(?:and also|also|and then|but)\s+/i).filter(part=>part.trim());
+ // In the order the visitor said them; the whole message is a fallback when no part has a recognisable intent.
+ const found:string[]=[];for(const part of [...parts,message]){const intent=classifyIntent(part);if(intent!=='other'&&!found.includes(intent))found.push(intent);}
+ return found.length?found:['other'];
+}
+// Record a node's memory updates in workflow memory (never as visitor facts).
+export function applyMemory(state:any,node:any){
+ const updates=Array.isArray(node?.memory)?node.memory:[];if(!updates.length)return state;
+ return {...state,web_memory:{...(state?.web_memory||{}),...Object.fromEntries(updates.map((m:any)=>[m.key,m.value]))},state_version:(Number(state?.state_version)||0)+1};
+}
+// A finished side route hands back to the most recent suspended route.
+export const finished=(graph:any,nodeId:string)=>!graph.edges.some((edge:any)=>edge.from===nodeId);

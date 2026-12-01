@@ -1,3 +1,4 @@
+import {bookingPreferences,answerOnly} from '../../shared/turn-intents.ts';
 import {amountsIn,priceFacts,resolveProduct,checkPriceClaims,commercialFallback} from '../../shared/commercial-facts.ts';
 import {waitRequest} from '../../shared/turn-taking.ts';
 import {bookingRedirect,declinesPhoneContact,handoffRequestType,handoffOffer,schedulingIntent} from '../../shared/request-type.mjs';
@@ -24,8 +25,8 @@ import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
-import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
-import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext} from '../../shared/conversation-state.ts';
+import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
+import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -112,7 +113,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   // Facts from an accepted input are kept even if the turn is superseded; question records are not.
   const applyState=(op,kind='fact')=>{visitorState=op(visitorState);stateOps.push({op,kind});};
   const inputSeq=Date.parse(visitorMessage.created_date)||Date.now(),factOptions={messageId:visitorMessage.id,channel};
-  const volunteered=[...contactStatements(visitorText).filter(item=>item.value).map(item=>({concept:item.concept,value:item.value,raw:visitorText,inputSeq,reason:item.rejected.length?'visitor_correction':''})),
+  // P2-06: booking preferences given early ("next week", "video suits me") are kept like contact details.
+  const volunteered=[...bookingPreferences(visitorText).map(item=>({...item,raw:visitorText,inputSeq})),...contactStatements(visitorText).filter(item=>item.value).map(item=>({concept:item.concept,value:item.value,raw:visitorText,inputSeq,reason:item.rejected.length?'visitor_correction':''})),
    ...declinedContacts(visitorText).map(concept=>({concept,status:'declined',inputSeq,reason:'visitor_declined'}))];
   if(volunteered.length)applyState(s=>recordFacts(s,volunteered,factOptions).state);
   const [guardrails,behaviour]=await Promise.all([platformGuardrails.active(),readAssistantBehaviour(service,workspace)]);
@@ -136,6 +138,10 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const contactOnly=humanRequest&&isUnspecifiedContactRequest(message);
   const declineHandoff=!!conversation.bd_handoff&&/^(?:no(?: thanks| thank you)?|not now|not yet|maybe later)(?:[.! ]|$)/i.test(message);
   const suspicious=suspiciousQuestion(message);
+  // P2-06: a visitor who only wants an answer is not qualified or offered a booking until they ask for one.
+  if(answerOnly(message)&&!requestsHandoff&&!startBooking)applyState(s=>recordFacts(s,[{concept:'engagement.mode',value:'answer_only',inputSeq,reason:'visitor_answer_only'}],factOptions).state);
+  else if((requestsHandoff||startBooking)&&currentFact(visitorState,'engagement.mode')==='answer_only')applyState(s=>recordFacts(s,[{concept:'engagement.mode',value:'open',inputSeq,reason:'visitor_ready'}],factOptions).state);
+  const holdQualification=currentFact(visitorState,'engagement.mode')==='answer_only';
   const engagementPromise=handoffConfig(service,workspace,conversation,behaviour).catch(()=>null);
   const styledWorkspace={...workspace,sector:workspace.sector||workspace.business_sector,assistant_behaviour:behaviour};
   let assistantProfile;
@@ -170,7 +176,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   // so it starts now and runs alongside retrieval and answer generation instead of after them. Its result is used
   // only if this turn reaches qualification; otherwise it is discarded and recorded as such in the turn trace.
   let speculation='';
-  const speculativeExtraction=(needsLookup||inheritedScope)&&!requestsHandoff&&!declineHandoff?(async()=>{
+  const speculativeExtraction=(needsLookup||inheritedScope)&&!requestsHandoff&&!declineHandoff&&!holdQualification?(async()=>{
    const config=await engagementPromise;if(!config)return null;
    const before=(await knownAnswers(service,workspace.id,conversation.id)).map,started=performance.now();
    const proposal=await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
@@ -296,13 +302,16 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     const knowledgeSources=asList(await service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-created_date',500));
     const check=validateGraph(graph,{sourceIds:new Set(knowledgeSources.filter(s=>s.approved===true&&!s.archived&&s.status==='ready').map(s=>s.id))});
     if(check.valid){
-     const position=webPosition(conversation),intent=classifyIntent(message);
-     const entered=selectRoute(graph,{message,intent,state:visitorState});
-     let route=position.route,node=position.node,stack=position.stack;
+     const position=webPosition(conversation),intent=classifyIntent(message),intents=classifyIntents(message);
+     const entered=selectRoute(graph,{message,intent,intents,state:visitorState});
+     let route=position.route,node=position.node,stack=position.stack,resumed='';
+     // P2-06: once a side route has finished, the conversation returns to the goal it suspended.
+     if(!entered&&route&&node&&stack.length&&finished(graph,node)){const back=resumeRoute(stack);if(back.resume){route=back.resume.route;node=back.resume.node;stack=back.stack;resumed=route;}}
      if(entered&&entered.id!==route){if(route&&node)stack=suspendRoute(stack,{route,node});route=entered.id;node=entered.entry;}
      if(route&&node){
       const step=advance(graph,node,visitorState,{visitorInput:!entered||entered.id===position.route});
       webNode=step.node;node=step.node?.id||node;
+      if(webNode?.memory?.length)applyState(s=>applyMemory(s,webNode),'question');
       const next={version:engagement.version,route,node,stack};
       applyState(s=>setWebPosition(s,next),'question');
       let variantUsed='';
@@ -314,7 +323,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
         knowledgeUsed=(variant.evidence||[]).map(e=>({sourceId:e.source_id,title:knowledgeSources.find(s=>s.id===e.source_id)?.title||'Approved knowledge',excerpt:e.quote}));
         sources=[...new Set(knowledgeUsed.map(item=>item.title))];}
       }
-      webTrace={route,node,intent,variant:variantUsed,suspended:stack.map(item=>item.route)};
+      webTrace={route,node,intent,intents,resumed,variant:variantUsed,suspended:stack.map(item=>item.route)};
      }
     }else webTrace={invalid:check.errors.slice(0,3)};
    }catch{webTrace={unavailable:true};}
@@ -323,7 +332,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const answerReadyMs=Math.round(performance.now()-requestStarted);
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message));
-  if(!needsClarification&&!smallTalk&&!outsideApprovedScope&&(handoffSourceId||declineHandoff)){
+  if(!needsClarification&&!smallTalk&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff)){
    try{
     const config=engagement;
     if(config){

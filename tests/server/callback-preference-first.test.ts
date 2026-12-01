@@ -15,7 +15,9 @@ test('new callbacks ask for a preferred day and time before requesting availabil
 test('an unavailable or broad preference never silently becomes a manual booking request',async()=>{
  let f=await collected();f=(await advanceVoiceForm(f,'Tuesday morning',parse)).form;
  const unavailable=setAvailability(structuredClone(f),[]);assert.equal(unavailable.phase,'preference');assert.equal(unavailable.start,'');assert.match(formQuestion(unavailable),/could not confirm/);
- const broad=setAvailability(structuredClone(f),[slot,{start:'2026-12-01T10:15:00Z'}]);assert.equal(broad.phase,'preference');assert.match(formQuestion(broad),/specific time/);assert.deepEqual(formPayload(broad).choices,[]);
+ // P2-06: the broad-preference question now builds on what the visitor said instead of repeating the opening question;
+ // the behaviour checked here (stay at the preference step, offer no automatic choice) is unchanged.
+ const broad=setAvailability(structuredClone(f),[slot,{start:'2026-12-01T10:15:00Z'}]);assert.equal(broad.phase,'preference');assert.match(formQuestion(broad),/^I have several times for tuesday morning\. Which day and time would suit you best\?$/i);assert.deepEqual(formPayload(broad).choices,[]);
  const no=await advanceVoiceForm(setAvailability(structuredClone(f),[slot]),'No thanks',parse);assert.equal(no.form.phase,'preference');assert.equal(no.effect,'');
 });
 test('a naturally supplied alternative is checked again rather than saved without a reservation',async()=>{

@@ -13,7 +13,7 @@ import {calendarForm,voiceFormsEnabled,newVoiceForm,beginRequestedForm,editVoice
 import {offerSlots} from '../../shared/callback-service.ts';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 import {knowledgeReviewTurn} from '../../shared/knowledge-review.ts';
-import {readState,currentContacts,formFactEntries,recordFacts} from '../../shared/conversation-state.ts';
+import {readState,currentContacts,formFactEntries,recordFacts,currentBookingPreferences} from '../../shared/conversation-state.ts';
 import {beginAttempt,settleAttempt,outcomeFor} from '../../shared/action-attempts.ts';
 import chatWithAgent from '../chatWithAgent/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
@@ -45,7 +45,7 @@ export async function eligibleForm(service:any,workspace:any,conversation:any,re
  const reusableSubject=subject.length<=180&&!/[@\d]|\b(?:my name|my e.mail|my phone|not|never|don.t|cancel)\b/i.test(subject)?subject:'';
  const need=String(knownNeed||reusableSubject);
  const form={...newVoiceForm(conversation.guided_request_type==='appointment'?'appointment':'callback',callback,need),scopeKey:conversation.approved_handoff_scope_key};
- return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need,currentContacts(readState(conversation))));
+ return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need,{...currentContacts(readState(conversation)),...currentBookingPreferences(readState(conversation))}));
 }
 export async function conversationTurn(req:Request,control:any={}){
  if(!voiceFormsEnabled())return chatWithAgent(req);
@@ -69,6 +69,13 @@ export async function conversationTurn(req:Request,control:any={}){
    if(!form)return Response.json(data);
    const bd=responseFor(form,data.answer,conversation,body.sessionToken).bd;if(paused)bd.voiceForm={...bd.voiceForm,question:data.answer,choices:[]};return Response.json({...data,bd});
   };
+  // P2-06: availability is a reusable step, so a form that starts with a known preference checks times at once.
+  const checkAvailability=async(start:any)=>{let form=start,answer='';
+   await assertAccess();let available;
+   try{available=await offerSlots(form.config,form.preferenceHint?{from:new Date().toISOString(),to:new Date(Date.now()+form.config.horizon_days*86400000).toISOString()}:null);if(form.preferenceHint)available.slots=await preferredVoiceSlots(available.slots||[],form.preferenceHint,request=>generateTurn(service,workspace,request),form.config.timezone);}catch{available={slots:[],reason:'The team will arrange a callback time with you.'};}
+   await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form.version!==form.version||fresh.voice_form.phase!=='availability')fail(409,'The request changed. Please repeat your latest answer.');form=setAvailability(form,available.slots||[]);if(!form.preferenceFirst&&!form.slots.length&&form.preferenceHint){form.values.preferred=form.preferenceHint;form.answered=[...new Set([...form.answered,'preferred'])];form.phase='review';form.reviewIndex=0;form.reviewHash=formDigest(form);}await entity('Conversation').update(conversation.id,{voice_form:form,callback_offers:form.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});});answer=formQuestion(form);
+   return {form,answer};
+  };
   if(conversation?.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)){
    const activeForm=conversation.voice_form;
    // CH04: only a new request identity replaces the draft. Lapsed or changed evidence keeps the draft; the
@@ -88,8 +95,10 @@ export async function conversationTurn(req:Request,control:any={}){
     body.sessionToken=data.sessionToken||body.sessionToken;conversation=await validVoiceSession(client,workspace,data.conversationId,body.sessionToken);
     const initial=conversation&&await eligibleForm(service,workspace,conversation,false,channel);
     if(initial){await assertAccess();await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form||['cancelled','complete'].includes(fresh.voice_form.phase))await entity('Conversation').update(conversation.id,{voice_form:initial});});
-     const form=(await entity('Conversation').get(conversation.id)).voice_form;
-     const question=formQuestion(form);
+     let form=(await entity('Conversation').get(conversation.id)).voice_form;
+     let question=formQuestion(form);
+     // P2-06: a preference given before the form existed goes straight to checking times.
+     if(form.phase==='availability')({form,answer:question}=await checkAvailability(form));
      // A visitor can ask for information and a person in the same turn.
      const opening=form.kind==='callback'?'I can help you arrange a callback here.':calendarForm(form)?'I can help you book an appointment here.':'I can help you request an appointment here.';
      const answer=(data.grounded?data.answer:opening)+'\n\n'+question;
@@ -123,14 +132,18 @@ export async function conversationTurn(req:Request,control:any={}){
    await entity('Conversation').update(conversation.id,{voice_form:operation.form,...(facts.changed.length?{conversation_state:facts.state}:{}),message_count:(fresh.message_count||0)+(operation.effect==='business'?0:1),...(operation.form.phase==='cancelled'?{bd_state:'answering',bd_handoff:'declined',bd_booking_requested:false}: {})});
   });
   let {form,answer,effect}=operation;
+  if(effect==='business'&&operation.continueForm){
+   // P2-06: answer the question, then continue the request from its next step with the preferences already kept.
+   await assertAccess();const response=await answerConversation();if(!response.ok)return response;const data=await response.json();
+   let next=form,followUp=formQuestion(form);
+   if(form.phase==='availability')({form:next,answer:followUp}=await checkAvailability(form));
+   const message=await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:followUp,sources:[],grounded:false});
+   return Response.json({...data,answer:[data.answer,followUp].filter(Boolean).join(' '),followUpMessageId:message.id,bd:responseFor(next,followUp,conversation,body.sessionToken,message.id).bd});
+  }
   if(effect==='business'){
    return await businessReply(form);
   }
-  if(effect==='availability'){
-   await assertAccess();let available;
-   try{available=await offerSlots(form.config,form.preferenceHint?{from:new Date().toISOString(),to:new Date(Date.now()+form.config.horizon_days*86400000).toISOString()}:null);if(form.preferenceHint)available.slots=await preferredVoiceSlots(available.slots||[],form.preferenceHint,request=>generateTurn(service,workspace,request),form.config.timezone);}catch{available={slots:[],reason:'The team will arrange a callback time with you.'};}
-   await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form.version!==form.version||fresh.voice_form.phase!=='availability')fail(409,'The request changed. Please repeat your latest answer.');form=setAvailability(form,available.slots||[]);if(!form.preferenceFirst&&!form.slots.length&&form.preferenceHint){form.values.preferred=form.preferenceHint;form.answered=[...new Set([...form.answered,'preferred'])];form.phase='review';form.reviewIndex=0;form.reviewHash=formDigest(form);}await entity('Conversation').update(conversation.id,{voice_form:form,callback_offers:form.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});});answer=formQuestion(form);
-  }
+  if(effect==='availability'){({form,answer}=await checkAvailability(form));}
   if(effect==='submit'){
    const checkConfirmation=async()=>{
     if(!isCurrent()){
