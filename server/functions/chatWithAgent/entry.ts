@@ -21,6 +21,7 @@ import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
+import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -248,6 +249,39 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   // A published BD configuration owns qualification: answers are captured with message evidence, then the
   // server selects the next question. The model never chooses a question, a field or a tenant.
   const engagement=await engagementPromise;
+  // CH08: a published Conversation Web (tenant capability conversation_web_v1, pinned with the question version)
+  // tracks the active route and node, limits the next follow-up to what that node allows, and can answer with an
+  // approved response variant when retrieval produced no answer. An invalid graph is never run.
+  let webNode=null,webTrace=null;
+  if(webEnabled(workspace,engagement)&&!suspicious){
+   try{
+    const graph=engagement.meta.conversation_web;
+    const knowledgeSources=asList(await service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-created_date',500));
+    const check=validateGraph(graph,{sourceIds:new Set(knowledgeSources.filter(s=>s.approved===true&&!s.archived&&s.status==='ready').map(s=>s.id))});
+    if(check.valid){
+     const position=webPosition(conversation),intent=classifyIntent(message);
+     const entered=selectRoute(graph,{message,intent,state:visitorState});
+     let route=position.route,node=position.node,stack=position.stack;
+     if(entered&&entered.id!==route){if(route&&node)stack=suspendRoute(stack,{route,node});route=entered.id;node=entered.entry;}
+     if(route&&node){
+      const step=advance(graph,node,visitorState,{visitorInput:!entered||entered.id===position.route});
+      webNode=step.node;node=step.node?.id||node;
+      const next={version:engagement.version,route,node,stack};
+      applyState(s=>setWebPosition(s,next),'question');
+      let variantUsed='';
+      if(!grounded&&!needsClarification&&!smallTalk&&!outstanding&&webNode?.variants?.length){
+       const cited=[...new Set(webNode.variants.flatMap(v=>(v.evidence||[]).map(e=>e.source_id)))];
+       const chunks=cited.length?asList(await service.entities.KnowledgeChunk.filter({workspace_id:workspace.id,source_id:{$in:cited}},'position',2000)):[];
+       const variant=selectVariant(webNode,{sources:knowledgeSources,chunks,turn:conversation.message_count||0});
+       if(variant){answer=variant.text;grounded=true;answerStatus='answered';replyMode='approved_variant';variantUsed=variant.id||'';
+        knowledgeUsed=(variant.evidence||[]).map(e=>({sourceId:e.source_id,title:knowledgeSources.find(s=>s.id===e.source_id)?.title||'Approved knowledge',excerpt:e.quote}));
+        sources=[...new Set(knowledgeUsed.map(item=>item.title))];}
+      }
+      webTrace={route,node,intent,variant:variantUsed,suspended:stack.map(item=>item.route)};
+     }
+    }else webTrace={invalid:check.errors.slice(0,3)};
+   }catch{webTrace={unavailable:true};}
+  }
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message));
   if(!needsClarification&&!smallTalk&&!outsideApprovedScope&&(handoffSourceId||declineHandoff)){
@@ -285,6 +319,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      const calendar=await calendarReadiness(service,workspace.id);
      const calendarLive=calendar.live===true&&config.meta.booking_mode==='calendar'&&behaviour.goal==='qualify_and_book';
      let question=null,state='answering',detailsRequired=false;
+     const webAllowed=webNode&&Array.isArray(webNode.follow_up_concepts)?new Set(allowedFollowUps(webNode,visitorState)):null;
      const savedRequest=(conversation.lead_id||conversation.callback_request_ids?.length) && conversation.bd_state==='requested';
      if(offTopic){
       state='answering';flags.handoff='';flags.bookingRequested=false;
@@ -311,6 +346,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      }
      if(guided&&requesting&&question?.key==='timeframe')question={...question,wording:requestType==='appointment'?'When would you like to arrange the appointment?':'When would you like the callback?'};
      if(guided&&question?.key==='handoff_interest')question={...question,wording:handoffOffer(requestType,conversation.callback_config?.provider,behaviour.offer)};
+     // The active Conversation Web node decides which follow-up concepts may be asked here.
+     if(question&&webAllowed&&question.key!=='handoff_interest'&&!webAllowed.has(conceptFor(question))){question=null;if(state==='qualifying')state='answering';}
      if(question&&question.key!=='handoff_interest'&&!(guided&&requesting&&question.key==='timeframe')){
       const sectorProfile=assistantProfile??profileGuidance(styledWorkspace,await adoptedGuidance(service,workspace.id));
       const wording=await formulateFollowUp(service,workspace,question,known,[...history,{role:'visitor',content:message}],sectorProfile,generateTurn,guided);
@@ -384,7 +421,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   }
   const qualificationQuestion=bd?.question?.wording || '';
   const testTrace=testHarness?{
-   version:2,provider:workspace.answer_provider||'openai',model:workspace.answer_model||'gpt-4.1-mini',
+   version:2,...(webTrace?{conversationWeb:webTrace}:{}),provider:workspace.answer_provider||'openai',model:workspace.answer_model||'gpt-4.1-mini',
    scope:outsideApprovedScope?'outside_approved_knowledge':grounded?'answered_from_approved_knowledge':handoffSourceId?'approved_service_verified':'no_business_knowledge_used',
    domain:outsideApprovedScope?'outside':domain,
    timings:{knowledgeFetchMs,knowledgeMatchMs,answerGenerationMs,answerVerificationMs,qualificationMs,totalMs:Math.round(performance.now()-requestStarted)},knowledgeIndex:lookup?.indexStatus||'skipped',knowledgeMatches,knowledgeUsed,replyMode,

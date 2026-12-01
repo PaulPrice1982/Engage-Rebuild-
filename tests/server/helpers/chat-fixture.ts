@@ -24,11 +24,11 @@ import * as conversationTurns from '../../../server/shared/conversation-turns.ts
 export const PASSAGE='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey.';
 export const FOLLOW_UP='What would you mainly like the garden room for?';
 
-export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{}}:any={}){
+export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={}}:any={}){
  let passage=PASSAGE,answerUnavailable=false;
- const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',business_name:'Synthetic Garden Rooms',embed_key:'synthetic-key',access_mode:'public',allowed_origins:['https://synthetic.example.invalid'],access_version:'1'};
+ const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',business_name:'Synthetic Garden Rooms',embed_key:'synthetic-key',access_mode:'public',allowed_origins:['https://synthetic.example.invalid'],access_version:'1',...workspaceExtra};
  const questions=adjust(bd.defaultBank().map(q=>bd.rowFor(workspace,q,1,'published','owner@example.invalid')));
- const {service,tables}=memoryService({Workspace:[workspace],BDConfigVersion:[{id:'cfg-1',workspace_id:workspace.id,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request'}],BDQuestion:questions.map((q,i)=>({id:'q-'+i,...q})),KnowledgeSource:[{id:'source-1',workspace_id:workspace.id,title:'Services',approved:true,status:'ready'}]});
+ const {service,tables}=memoryService({Workspace:[workspace],BDConfigVersion:[{id:'cfg-1',workspace_id:workspace.id,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request',...configExtra}],BDQuestion:questions.map((q,i)=>({id:'q-'+i,...q})),KnowledgeSource:[{id:'source-1',workspace_id:workspace.id,title:'Services',approved:true,status:'ready'}],...seed});
  const prompts:string[]=[],answerPrompts:string[]=[];
  const generateEvidence=async(_service,_workspace,request)=>{
   const properties=request.response_json_schema?.properties||{};
