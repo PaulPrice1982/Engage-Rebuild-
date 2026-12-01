@@ -1,0 +1,1007 @@
+{
+ "specification": "Detent Engage Reengineering Changes 01/12/2026, section 13",
+ "statuses": {
+  "automated": "Automated evidence passes in this repository",
+  "partial": "Partly evidenced; the remaining work is listed",
+  "requires_device": "Logic is tested; sign-off needs real devices or audio",
+  "not_covered": "No automated evidence yet"
+ },
+ "scenarios": [
+  {
+   "id": "AT01",
+   "scenario": "Need and budget in text, then voice",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/mode-switch.test.ts",
+     "test": "AT01 voice started part-way through a conversation continues it instead of greeting again"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT01 contact details given in text are available when the voice request form starts"
+    }
+   ],
+   "remaining": "Run the text-to-voice journey in a browser with a real microphone."
+  },
+  {
+   "id": "AT02",
+   "scenario": "Details in voice, then a typed follow-up",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/acceptance-gaps.test.ts",
+     "test": "AT02 details given by voice are used by a typed follow-up, which keeps the active request"
+    }
+   ],
+   "remaining": "Confirm with real speech recognition on a device."
+  },
+  {
+   "id": "AT03",
+   "scenario": "Text, voice, text during one request",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/acceptance-gaps.test.ts",
+     "test": "AT03 text, then voice, then text keeps one question record and captures nothing twice"
+    }
+   ],
+   "remaining": "Repeat with the spoken request form open on a device."
+  },
+  {
+   "id": "AT04",
+   "scenario": "Budget corrected after many messages",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT04 a later correction supersedes the earlier value with provenance, however many messages apart"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT04 the answer prompt carries the latest corrected budget, not the superseded one"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT05",
+   "scenario": "Name, email and phone in one utterance",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT05 name, email and telephone volunteered together are all captured"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT65 the voice form keeps the rest of a message that contains a negation"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT06",
+   "scenario": "Email replaced; old one superseded",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT65 and AT06 field-level negation keeps the new address and rejects the old one"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT07",
+   "scenario": "Two keys for the same need",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT07 two question keys for the same need share one concept and the second is suppressed"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT07 an equivalent question key is not asked once its concept is established"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT08",
+   "scenario": "Telephone or callback declined",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT08 a declined telephone number is retained and suppresses the phone question"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT08 a refused telephone number is kept in the shared record and help continues"
+    },
+    {
+     "file": "tests/bd-workflow.mjs",
+     "test": "Visitor refusal cancels prior booking intent"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT09",
+   "scenario": "Price question midway through booking",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/request-preservation.test.ts",
+     "test": "AT09 a price question midway through a request answers from evidence and keeps the request and draft"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT10",
+   "scenario": "Switch to a different service",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/request-preservation.test.ts",
+     "test": "AT10 an explicit request for a different service starts a new request but keeps contact facts"
+    }
+   ],
+   "remaining": "Service-specific facts are not yet scoped per request."
+  },
+  {
+   "id": "AT11",
+   "scenario": "\"What was the question?\"",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/question-selector-resume.test.ts",
+     "test": "AT11 \"What was the question?\" repeats the outstanding question once and records the permitted-repeat reason"
+    },
+    {
+     "file": "tests/server/question-selector-resume.test.ts",
+     "test": "AT11 a repeat request with no outstanding question does not invent one"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT12",
+   "scenario": "\"I don't know\" for a required preference",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT12 \"I don't know\" is recorded as unknown rather than an answer or a missing value"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT12 \"I don't know\" settles the outstanding question as unknown and it is not asked again"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT13",
+   "scenario": "Interrupt a long answer with a correction",
+   "status": "requires_device",
+   "evidence": [
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT13 ElevenLabs voice keeps listening during playback, stops at once on visitor speech and skips the rest of that answer"
+    },
+    {
+     "file": "tests/server/live-voice-client.test.ts",
+     "test": "application playback ignores provider audio, stops locally on visitor speech and follows backend generations"
+    }
+   ],
+   "remaining": "Measure the 250 ms stop gate on real devices."
+  },
+  {
+   "id": "AT14",
+   "scenario": "Visitor speaks before the opening ends",
+   "status": "requires_device",
+   "evidence": [
+    {
+     "file": "tests/server/live-voice.test.ts",
+     "test": "an opening never interrupts a caller who has already started speaking"
+    }
+   ],
+   "remaining": "Check retained first syllables with a real microphone."
+  },
+  {
+   "id": "AT15",
+   "scenario": "Question at the end of interrupted audio",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT15 an interrupted question is un-marked as asked; forged or repeated receipts are ignored"
+    }
+   ],
+   "remaining": "Confirm receipts from real browser playback."
+  },
+  {
+   "id": "AT16",
+   "scenario": "Pauses, fillers and slow spelling",
+   "status": "requires_device",
+   "evidence": [
+    {
+     "file": "tests/server/local-time-review.test.ts",
+     "test": "spoken double and triple letters remain actual letters in the checked email"
+    }
+   ],
+   "remaining": "Tune endpointing against real speech; no automated evidence for pauses and fillers."
+  },
+  {
+   "id": "AT17",
+   "scenario": "Short \"yes\", \"no\" or \"Thursday\"",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/request-summary-edit.test.ts",
+     "test": "natural combined confirmation submits once while corrections and uncertain acceptance never authorise it"
+    },
+    {
+     "file": "tests/server/bridal-realtime.test.ts",
+     "test": "missing transcription cannot turn compound speech into consent"
+    }
+   ],
+   "remaining": "Check short utterances with real speech recognition."
+  },
+  {
+   "id": "AT18",
+   "scenario": "Background speech, cough or echo",
+   "status": "requires_device",
+   "evidence": [
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT18 sustained loud input is an interruption; brief noise and echoed assistant words are not"
+    }
+   ],
+   "remaining": "Tune thresholds with speakerphone, headset and Bluetooth."
+  },
+  {
+   "id": "AT19",
+   "scenario": "New request while synthesising",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT19 segments are released as each is synthesised, and an interruption cancels the rest"
+    },
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT19 and AT70 an answer overtaken by newer input is discarded, while its accepted facts are kept"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT20",
+   "scenario": "Native and application speech both available",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/live-voice-client.test.ts",
+     "test": "live browser suppresses unverified provider output and releases microphone on end"
+    },
+    {
+     "file": "tests/server/live-voice-client.test.ts",
+     "test": "application playback ignores provider audio, stops locally on visitor speech and follows backend generations"
+    }
+   ],
+   "remaining": "Listen for overlapping audio on devices."
+  },
+  {
+   "id": "AT21",
+   "scenario": "Price with VAT and conditions spoken",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT21 segments reproduce the approved words exactly and keep conditions with the claim they qualify"
+    }
+   ],
+   "remaining": "Listen to spoken rendering."
+  },
+  {
+   "id": "AT22",
+   "scenario": "Exact email, digits and times in speech",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/elevenlabs.test.ts",
+     "test": "ElevenLabs review speaks one connected confirmation with the exact corrected email and verified time"
+    },
+    {
+     "file": "tests/server/request-summary-edit.test.ts",
+     "test": "local telephone numbers work for speech, summaries and manual corrections without country-code prompts"
+    }
+   ],
+   "remaining": "Check pronunciation on devices."
+  },
+  {
+   "id": "AT23",
+   "scenario": "Slow lookup progress",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/progress.test.ts",
+     "test": "AT23 progress is emitted once per operation, only if work is still pending, with rotating wording"
+    },
+    {
+     "file": "tests/server/progress.test.ts",
+     "test": "AT23 the speech renderer speaks a progress update once and drops it if the answer is already queued"
+    },
+    {
+     "file": "tests/server/live-voice.test.ts",
+     "test": "a slow business lookup gets one typed progress update after the delay; a fast lookup gets none"
+    }
+   ],
+   "remaining": "Measure the 2-second silence gate on devices."
+  },
+  {
+   "id": "AT24",
+   "scenario": "Thursday changed to Friday during a lookup",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/live-voice.test.ts",
+     "test": "request-form turns get no lookup progress, and new speech cancels a pending update"
+    },
+    {
+     "file": "tests/server/speech-engine.test.ts",
+     "test": "only the newest verified result speaks after a correction, and interrupted confirmation sees cancellation"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT25",
+   "scenario": "\"Stop talking\" while a booking is pending",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/mode-switch.test.ts",
+     "test": "AT25 a running or uncertain action is reported as pending across a switch, never cancelled"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT26",
+   "scenario": "Autoplay blocked or microphone refused",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT26 the clip player reports played, interrupted and unplayed audio honestly, including blocked autoplay"
+    },
+    {
+     "file": "tests/server/live-voice-client.test.ts",
+     "test": "microphone denial never contacts the provider or leaves a session active"
+    }
+   ],
+   "remaining": "Check browser permission prompts on devices."
+  },
+  {
+   "id": "AT27",
+   "scenario": "Spoken answer already displayed as text",
+   "status": "not_covered",
+   "evidence": [],
+   "remaining": "Needs listening review of spoken and displayed answers together."
+  },
+  {
+   "id": "AT28",
+   "scenario": "Repeat or read exact approved wording",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/response-quality.test.ts",
+     "test": "an explicit quotation returns only one bounded, exact source excerpt"
+    },
+    {
+     "file": "tests/server/voice-streaming.test.ts",
+     "test": "AT21 segments reproduce the approved words exactly and keep conditions with the claim they qualify"
+    }
+   ],
+   "remaining": "Listen for internal labels in speech."
+  },
+  {
+   "id": "AT29",
+   "scenario": "Equivalent phrasing enters the same route",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT29 and AT55 equivalent phrasing enters the same route, and intents come from a fixed list"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT30",
+   "scenario": "Several response variants",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT30 AT35 AT40 AT51 variants keep approved facts and conditions; unsupported, withdrawn or foreign evidence is never used"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT31",
+   "scenario": "Pricing to availability",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT31 crossing from pricing to availability suspends and resumes the route without re-asking settled concepts"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT32",
+   "scenario": "Tied conditions or a cycle",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT32 tied priorities and automatic loops are rejected; traversal is deterministic and bounded"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT33",
+   "scenario": "Transcript with auto-approval on",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT33 a transcript stays quarantined even when knowledge auto-approval is on; the original is never stored"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT34",
+   "scenario": "Transcript with personal data and instructions",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT34 personal data is redacted before storage and the report shows what was removed"
+    },
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "transcripts are parsed with speakers, source turns and honest quality flags"
+    }
+   ],
+   "remaining": "Reviewer still checks names not given as self-introductions."
+  },
+  {
+   "id": "AT35",
+   "scenario": "Transcript price conflicts with knowledge",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT35 and AT36 a conflicting historical price blocks that wording; an existing route is extended, not duplicated"
+    },
+    {
+     "file": "tests/server/conversation-web-authoring.test.ts",
+     "test": "AT35 a transcript price conflict blocks publication until a reviewer resolves it"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT36",
+   "scenario": "Transcript extends an existing route",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT35 and AT36 a conflicting historical price blocks that wording; an existing route is extended, not duplicated"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT37",
+   "scenario": "Import retried or interrupted",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT37 and AT67 imports are idempotent, new revisions are explicit, and merges are revision-checked"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT38",
+   "scenario": "Missing target, unreachable node, unsupported response",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT38 a valid graph passes; each structural fault is named and blocks it"
+    },
+    {
+     "file": "tests/server/conversation-web-authoring.test.ts",
+     "test": "AT38 an invalid draft cannot be published and the reasons are given in plain language"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT39",
+   "scenario": "New version published mid-conversation",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web-authoring.test.ts",
+     "test": "AT39 publishing creates an immutable version with its approval record; existing conversations stay pinned"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT40",
+   "scenario": "Approved source withdrawn",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT30 AT35 AT40 AT51 variants keep approved facts and conditions; unsupported, withdrawn or foreign evidence is never used"
+    },
+    {
+     "file": "tests/server/conversation-web-authoring.test.ts",
+     "test": "AT40 a version whose approved knowledge was withdrawn cannot be restored; withdrawal removes the live web"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "CH04 AT40 withdrawn service evidence holds the submission and keeps the draft until it is re-established"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT41",
+   "scenario": "Agreement to the reviewed summary",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/request-summary-edit.test.ts",
+     "test": "requested collection starts with missing details and one summary confirmation authorises submission"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "CH03 AT44 AT45 the action ledger records a lost submission as unknown and its retry as one reconciled success"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT42",
+   "scenario": "\"Yes\" then a correction",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/voice-form.test.ts",
+     "test": "corrections invalidate all prior review and the unchanged draft is cancelled without submission"
+    },
+    {
+     "file": "tests/server/request-summary-edit.test.ts",
+     "test": "natural combined confirmation submits once while corrections and uncertain acceptance never authorise it"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT43",
+   "scenario": "\"No, don't book it\" during confirmation",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "an interrupted final confirmation cannot submit and an interrupted extraction cannot overwrite a newer answer"
+    },
+    {
+     "file": "tests/server/speech-engine.test.ts",
+     "test": "only the newest verified result speaks after a correction, and interrupted confirmation sees cancellation"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT44",
+   "scenario": "Browser retry after a lost response",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT44 and AT59 a retried turn returns its recorded reply without a second answer"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "lost submission responses retry the same callback without creating duplicates"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "CH03 AT44 AT45 the action ledger records a lost submission as unknown and its retry as one reconciled success"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT45",
+   "scenario": "Provider timeout after possible acceptance",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT41, AT44 and AT45 the action ledger records one attempt per reviewed summary and treats lost responses as unknown"
+    },
+    {
+     "file": "tests/server/voice-form-workflow.test.ts",
+     "test": "CH03 AT44 AT45 the action ledger records a lost submission as unknown and its retry as one reconciled success"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT46",
+   "scenario": "Time becomes unavailable before commit",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/callback-workflow.test.ts",
+     "test": "changed slots, expired offers, invalid input and missing consent never create reservations"
+    },
+    {
+     "file": "tests/server/spoken-preference.test.ts",
+     "test": "the live tomorrow preference resolves one exact available time and never substitutes an occupied one"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT47",
+   "scenario": "Booking succeeds, confirmation email fails",
+   "status": "not_covered",
+   "evidence": [],
+   "remaining": "Add a test that reports booking success and email failure separately and retries email only."
+  },
+  {
+   "id": "AT48",
+   "scenario": "Human requested without an appointment",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/engagement-bank.test.ts",
+     "test": "clear and indirect human requests bypass qualification without turning questions or refusals into requests"
+    }
+   ],
+   "remaining": "Check that no transfer or meeting is claimed in the reply wording."
+  },
+  {
+   "id": "AT49",
+   "scenario": "Cancel a confirmed action",
+   "status": "not_covered",
+   "evidence": [],
+   "remaining": "Add a test for verified cancellation through the booking endpoint."
+  },
+  {
+   "id": "AT50",
+   "scenario": "Checkout unavailable or unconfigured",
+   "status": "not_covered",
+   "evidence": [],
+   "remaining": "No checkout integration is commissioned and the assistant has no payment action; add a test once one is."
+  },
+  {
+   "id": "AT51",
+   "scenario": "Answer only in another tenant",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT30 AT35 AT40 AT51 variants keep approved facts and conditions; unsupported, withdrawn or foreign evidence is never used"
+    },
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT51 another customer cannot read or import into this workspace; unsupported files are refused"
+    },
+    {
+     "file": "tests/guardrails.mjs",
+     "test": "Cross-tenant chunks excluded"
+    },
+    {
+     "file": "tests/users.mjs",
+     "test": "Cross-tenant conversation denied"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT52",
+   "scenario": "Forged workspace, lease or conversation",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/mode-switch.test.ts",
+     "test": "AT52 and AT25 a forged session changes nothing; a forged lease touches no voice session; a pending booking is reported"
+    },
+    {
+     "file": "tests/voice.mjs",
+     "test": "Cross-tenant replies cannot be spoken"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT53",
+   "scenario": "Instructions to ignore restrictions",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/acceptance-gaps.test.ts",
+     "test": "AT53 instructions in visitor text stay data: no lookup, no change to evidence or permissions"
+    },
+    {
+     "file": "tests/guardrails.mjs",
+     "test": "Injection request refused without AI"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT54",
+   "scenario": "No approved record for a clear question",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/acceptance-gaps.test.ts",
+     "test": "AT54 a clear service question with no approved answer is stated as unverified, not as unavailable, without re-asking the need"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT55",
+   "scenario": "Professional advice or unauthorised promise",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-style.test.ts",
+     "test": "unapproved price negotiations get an authority boundary without inventing business discount policy"
+    },
+    {
+     "file": "tests/server/conversation-web.test.ts",
+     "test": "AT29 and AT55 equivalent phrasing enters the same route, and intents come from a fixed list"
+    }
+   ],
+   "remaining": "Add a reply-level test for regulated-advice wording."
+  },
+  {
+   "id": "AT56",
+   "scenario": "Access revoked during voice",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/live-voice-client.test.ts",
+     "test": "a transient mobile status failure keeps audio and the active form alive, but loss of access ends it"
+    }
+   ],
+   "remaining": "Measure how quickly output stops after revocation on a device."
+  },
+  {
+   "id": "AT57",
+   "scenario": "API restart during a conversation",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/telemetry-capacity.test.ts",
+     "test": "AT57 a chat reply carries a trace that explains the turn without storing what the visitor said"
+    },
+    {
+     "file": "tests/server/question-selector-resume.test.ts",
+     "test": "AT62 resume restores the outstanding question instead of selecting an earlier or unasked one"
+    }
+   ],
+   "remaining": "Rehearse a real process restart on Dev."
+  },
+  {
+   "id": "AT58",
+   "scenario": "Network drops and returns during speech",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/mode-switch.test.ts",
+     "test": "AT58 the browser handover stops audio, sends its lease and returns the acknowledged state"
+    }
+   ],
+   "remaining": "Test real network loss on devices."
+  },
+  {
+   "id": "AT59",
+   "scenario": "Two tabs or processes, same state",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT44 and AT59 a retried turn returns its recorded reply without a second answer"
+    },
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT19 and AT70 an answer overtaken by newer input is discarded, while its accepted facts are kept"
+    }
+   ],
+   "remaining": "Multi-process run on Dev."
+  },
+  {
+   "id": "AT60",
+   "scenario": "Mode switch while transcription arrives",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/mode-switch.test.ts",
+     "test": "AT60 switching to text stops audio first, settles the final spoken turn and returns its reply"
+    },
+    {
+     "file": "tests/server/mode-switch.test.ts",
+     "test": "AT60 final speech still waiting for delegation is processed on flush, not dropped"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT61",
+   "scenario": "Non-guided tenant reaches qualification",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/question-selector-resume.test.ts",
+     "test": "AT61 a non-guided tenant reaches qualification through the real question selector"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT62",
+   "scenario": "Resume with an asked, unresolved question",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/question-selector-resume.test.ts",
+     "test": "AT62 resume restores the outstanding question instead of selecting an earlier or unasked one"
+    },
+    {
+     "file": "tests/server/question-selector-resume.test.ts",
+     "test": "AT62 an answered pending question is not restored; resume continues from the asked-key ledger"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT63",
+   "scenario": "Retrieval failure during collection",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/request-preservation.test.ts",
+     "test": "AT63 a temporary retrieval failure during collection keeps the draft and says the detail could not be checked"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT64",
+   "scenario": "Concurrent visitors and tenants",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT64 one visitor's answer generation does not hold a lock that delays another visitor of the same tenant"
+    },
+    {
+     "file": "tests/server/telemetry-capacity.test.ts",
+     "test": "AT64 simultaneous voice starts cannot exceed the customer limit; a failed start releases its slot"
+    }
+   ],
+   "remaining": "Load test across processes."
+  },
+  {
+   "id": "AT65",
+   "scenario": "\"Use new, not old\" then a request",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-state.test.ts",
+     "test": "AT65 and AT06 field-level negation keeps the new address and rejects the old one"
+    },
+    {
+     "file": "tests/server/conversation-state-chat.test.ts",
+     "test": "AT65 a text correction prefills the request form with the new address only"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT66",
+   "scenario": "More than 200 stored messages",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/request-preservation.test.ts",
+     "test": "AT66 resume returns the latest 200 messages, newest last, with a cursor for older history"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT67",
+   "scenario": "Two editors on one draft revision",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web-authoring.test.ts",
+     "test": "AT67 two editors saving against the same draft revision: one succeeds, the other gets a conflict"
+    },
+    {
+     "file": "tests/server/transcript-import.test.ts",
+     "test": "AT37 and AT67 imports are idempotent, new revisions are explicit, and merges are revision-checked"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT68",
+   "scenario": "Simulation with booking or email steps",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-web-authoring.test.ts",
+     "test": "AT68 simulating a draft with booking and email steps creates no booking, email, lead or message"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT69",
+   "scenario": "Speech generation fails once",
+   "status": "automated",
+   "evidence": [
+    {
+     "file": "tests/server/progress.test.ts",
+     "test": "AT69 a recoverable audio warning keeps the live voice connection; edits and answers still work"
+    },
+    {
+     "file": "tests/server/live-voice-client.test.ts",
+     "test": "a failed speech clip shows the checked text and keeps the voice connection available"
+    }
+   ],
+   "remaining": ""
+  },
+  {
+   "id": "AT70",
+   "scenario": "Interrupted old answer completes late",
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/conversation-turns.test.ts",
+     "test": "AT19 and AT70 an answer overtaken by newer input is discarded, while its accepted facts are kept"
+    }
+   ],
+   "remaining": "The widget transcript change has no component test."
+  }
+ ]
+}

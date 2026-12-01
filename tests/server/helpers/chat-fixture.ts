@@ -24,7 +24,7 @@ import * as conversationTurns from '../../../server/shared/conversation-turns.ts
 export const PASSAGE='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey.';
 export const FOLLOW_UP='What would you mainly like the garden room for?';
 
-export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={}}:any={}){
+export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={},answerResult=null,render=null}:any={}){
  let passage=PASSAGE,answerUnavailable=false;
  const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',business_name:'Synthetic Garden Rooms',embed_key:'synthetic-key',access_mode:'public',allowed_origins:['https://synthetic.example.invalid'],access_version:'1',...workspaceExtra};
  const questions=adjust(bd.defaultBank().map(q=>bd.rowFor(workspace,q,1,'published','owner@example.invalid')));
@@ -33,7 +33,7 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
  const generateEvidence=async(_service,_workspace,request)=>{
   const properties=request.response_json_schema?.properties||{};
   prompts.push(Object.keys(properties).join(','));
-  if(properties.domain){answerPrompts.push(request.prompt);await beforeAnswer(request.prompt);if(answerUnavailable)return null;return {domain:'related',service_excerpt_id:'E1',supported:true,evidence:[{excerpt_id:'E1'}],draft_answer:'We design and install insulated garden offices.',brief_answer:'Yes, we install garden offices.',request_understood:true,needs_clarification:false};}
+  if(properties.domain){answerPrompts.push(request.prompt);await beforeAnswer(request.prompt);if(answerUnavailable)return null;if(answerResult)return answerResult;return {domain:'related',service_excerpt_id:'E1',supported:true,evidence:[{excerpt_id:'E1'}],draft_answer:'We design and install insulated garden offices.',brief_answer:'Yes, we install garden offices.',request_understood:true,needs_clarification:false};}
   if(properties.intent)return extract(request.prompt);
   if(properties.question)return {question:FOLLOW_UP};
   return null;
@@ -47,7 +47,7 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
   '../../shared/conversation.ts':conversationText,'../../shared/persona.ts':persona,
   '../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Services',content:passage}]})},
   '../../shared/ai.ts':{generateEvidence},
-  '../../shared/response-quality.ts':{...responseQuality,renderApprovedReply:async()=>({method:'paraphrase',answer:'Yes, we design and install insulated garden offices.'})},
+  '../../shared/response-quality.ts':{...responseQuality,renderApprovedReply:async(input)=>render?render(input):({method:'paraphrase',answer:'Yes, we design and install insulated garden offices.'})},
   '../../shared/platform-guardrails.mjs':{platformGuardrails:{active:async()=>platformGuardrails.DEFAULT_GUARDRAILS}},
   '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal});
  const {default:resume}=await loadSource('server/functions/resumeConversation/entry.ts',{...shared,'../../shared/voice-form.ts':voiceForm});
