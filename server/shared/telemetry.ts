@@ -1,6 +1,7 @@
 import {leadType,leadStatus} from './unified-leads.ts';
 import {clientTopics} from './learning.ts';
 import {usageChannel,usageCostUsd} from './usage-cost.ts';
+import {qualityMeasures} from './turn-trace.ts';
 export function telemetryWindow(days=30,now=new Date()){
  const count=Number(days);if(![7,30,90].includes(count))throw Error('Choose 7, 30 or 90 days.');
  return {from:new Date(now.getTime()-count*86400000),to:now,previousFrom:new Date(now.getTime()-count*2*86400000),days:count};
@@ -47,7 +48,7 @@ export function summariseTelemetry(data,from,to,timeZone='Europe/London'){
  const topics=new Map();for(const row of visitor)for(const topic of clientTopics({visitorTexts:[row.content||'']}))topics.set(topic,(topics.get(topic)||0)+1);
  const stages=new Map();for(const row of leads){const key=leadStatus(row);stages.set(key,(stages.get(key)||0)+1);}
  for(const row of standaloneCallbacks){const key=row.status||'New';stages.set(key,(stages.get(key)||0)+1);}
- return {summary,usageByChannel,byDay,byWeek:[...weeks.values()],models:[...models.values()].sort((a,b)=>b.tokens-a.tokens),topics:[...topics].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),stages:[...stages].map(([name,count])=>({name,count}))};
+ return {quality:qualityMeasures(convos),summary,usageByChannel,byDay,byWeek:[...weeks.values()],models:[...models.values()].sort((a,b)=>b.tokens-a.tokens),topics:[...topics].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),stages:[...stages].map(([name,count])=>({name,count}))};
 }
 export function periodChanges(current,previous){return Object.fromEntries(['conversations','interactions','leads','bookings','totalTokens','engagementRate'].map(key=>[key,{difference:current[key]-previous[key],percent:previous[key]?Math.round((current[key]-previous[key])/previous[key]*10000)/100:null}]));}
 export async function readTelemetryRows(entity,filter,cap=50000){const rows=[];for(let skip=0;skip<cap;skip+=1000){const batch=await entity.filter(filter,'id',1000,skip);const items=Array.isArray(batch)?batch:batch.items||[];rows.push(...items);if(items.length<1000)return {rows,truncated:false};}return {rows,truncated:true};}

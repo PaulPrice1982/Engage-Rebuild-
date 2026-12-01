@@ -1,0 +1,24 @@
+// CH12 voice admission. Limits are explicit: a platform limit (LIVE_VOICE_MAX_SESSIONS, default 30) and a
+// per-customer limit (workspace.live_voice_session_limit, default 2, at most 10). The caller reserves a slot
+// synchronously after a successful check, before any provider setup, so simultaneous starts cannot both pass.
+export const DEFAULT_PLATFORM_SESSIONS=30;
+export const DEFAULT_TENANT_SESSIONS=2;
+const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
+
+export function voiceLimits(workspace:any,env:any=process.env){
+ return {platform:clamp(Number(env.LIVE_VOICE_MAX_SESSIONS)||DEFAULT_PLATFORM_SESSIONS,1,200),tenant:clamp(Number(workspace?.live_voice_session_limit)||DEFAULT_TENANT_SESSIONS,1,10)};
+}
+
+export function voiceAdmission(entries:any[],workspace:any,env:any=process.env){
+ const limits=voiceLimits(workspace,env),open=entries.filter(entry=>!entry.closed),tenantOpen=open.filter(entry=>entry.workspaceId===workspace?.id).length;
+ const reason=open.length>=limits.platform?'platform_limit':tenantOpen>=limits.tenant?'customer_limit':'';
+ return {ok:!reason,reason,open:open.length,tenantOpen,...limits};
+}
+
+// Playback evidence for a closed session, from the clips it issued and the receipts the browser returned.
+export function deliverySummary(issued:Map<number,any>|undefined){
+ const clips=[...(issued?.values()||[])];
+ const count=(status:string)=>clips.filter(clip=>clip.status===status).length;
+ return {segments_issued:clips.length,segments_played:count('played'),segments_interrupted:count('interrupted'),segments_unplayed:count('unplayed'),segments_unreported:count('issued'),
+  played_ms:clips.reduce((sum,clip)=>sum+(Number(clip.played_ms)||0),0)};
+}

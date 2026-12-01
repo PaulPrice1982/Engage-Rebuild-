@@ -21,6 +21,7 @@ import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
+import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
@@ -105,7 +106,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   let superseded=false;
   // CH02: one record of what the visitor has said, shared with voice and the request form. Each change is
   // kept as an operation and replayed onto the freshly read record when the turn commits.
-  let visitorState=readState(conversation);const stateOps=[];
+  let visitorState=readState(conversation);const stateOps=[];const initialState=visitorState;
   // Facts from an accepted input are kept even if the turn is superseded; question records are not.
   const applyState=(op,kind='fact')=>{visitorState=op(visitorState);stateOps.push({op,kind});};
   const inputSeq=Date.parse(visitorMessage.created_date)||Date.now(),factOptions={messageId:visitorMessage.id,channel};
@@ -441,7 +442,13 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
   };
   if(superseded||!await stillCurrent())return supersede();
-  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,...(testTrace?{test_trace:testTrace}:{})});
+  // CH12: a content-free trace of this turn's decisions and stage timings, kept with the reply.
+  const turnTrace=buildTurnTrace({turn:turnKey,inputRevision,channel,adapter:channel==='voice'?'voice_delegation':'text',models:{answer:workspace.answer_model||'gpt-4.1-mini'},graphVersion:engagement?.version||0,
+   intent:webTrace?.intent,route:webTrace?.route,node:webTrace?.node,answerStatus,replyMode,factChanges:changedConcepts(initialState,visitorState),
+   questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
+   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:'generated',
+   timings:{knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
+  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
   if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});

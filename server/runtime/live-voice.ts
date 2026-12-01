@@ -17,6 +17,7 @@ import {openAIRequest} from '../shared/voice.ts';
 import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter} from '../shared/voice-delivery.ts';
 import {voiceOpening} from '../shared/mode-switch.ts';
+import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic} from './store.ts';
 
@@ -34,7 +35,15 @@ export function findLiveVoice(id,secret,workspaceId,conversationId){
  return entry&&entry.secret===secret&&entry.workspaceId===workspaceId&&entry.conversationId===conversationId?entry:null;
 }
 export async function startLiveVoice(req,body,auth,conversation,dependencies={}){
- if(sessions.size>=30||[...sessions.values()].filter(s=>s.workspaceId===auth.workspace.id&&!s.closed).length>=2)throw Error('Voice is busy for this customer. Try again shortly.');
+ // CH12: explicit limits, and the slot is reserved before any provider setup so simultaneous starts cannot both pass.
+ const admission=voiceAdmission([...sessions.values()],auth.workspace);
+ if(!admission.ok)throw Error('Voice is busy for this customer. Try again shortly.');
+ const reservation:any={id:leaseToken(),secret:leaseToken(),reserved:true,closed:false,workspaceId:auth.workspace.id,conversationId:conversation.id};
+ sessions.set(reservation.id,reservation);
+ try{return await openLiveVoice(req,body,auth,conversation,dependencies,reservation);}
+ catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);throw error;}
+}
+async function openLiveVoice(req,body,auth,conversation,dependencies:any,reservation:any){
  const realtime=body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
  const eleven=!realtime&&auth.workspace.voice_provider==='elevenlabs';if(eleven)await (dependencies.validateElevenVoice||validateElevenVoice)(auth.workspace);
  const upstream=dependencies.fetch||fetch,Socket=dependencies.Socket||WebSocket;
@@ -52,7 +61,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   data=await response.json();providerId=data.session?.id;
   if(typeof providerId!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(providerId)||typeof data.transport?.sdp!=='string')throw Error('The voice service returned an invalid connection.');
  }
- const id=leaseToken(),secret=leaseToken();
+ const {id,secret}=reservation;
  const entry:any={id,secret,realtime,issued:new Map(),workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
  // CH05: status requests can wait for the next clip or turn instead of polling every 500 ms.
  const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
@@ -76,7 +85,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   };
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];waiter.close();
-   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){transcriptRouter?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
    entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref();
