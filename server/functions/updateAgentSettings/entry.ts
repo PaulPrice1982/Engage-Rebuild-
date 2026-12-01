@@ -4,6 +4,7 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import { normaliseOrigin } from '../../shared/guardrails.ts';
 import { SECTOR_KEYS, sectorTemplate, adoptedGuidance, effectiveProfile } from '../../shared/persona.ts';
 import {normaliseAssistantBehaviour,readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
+import {tenantCapability} from '../../shared/capabilities.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
@@ -11,7 +12,9 @@ export default async function(req) {
   const body=await req.json(), auth=await authorizeWorkspace(base44,user,body.workspaceId);
   if(auth.error)return Response.json({error:auth.error},{status:auth.status});
   const values=body.settings || {}, changes={};
-  if(body.action==='get')return Response.json({behaviour:await readAssistantBehaviour(base44.asServiceRole,auth.workspace)});
+  // Next 4: small talk is offered only where the workspace has small_talk_v1; the owner's setting defaults to off.
+  const smallTalk={available:tenantCapability(auth.workspace,'small_talk_v1'),enabled:auth.workspace.small_talk===true};
+  if(body.action==='get')return Response.json({behaviour:await readAssistantBehaviour(base44.asServiceRole,auth.workspace),smallTalk});
   for(const [key,max] of Object.entries({agent_name:80,placeholder:120,business_context:1500,logo_url:500,agent_instructions:4000,sector_script:4000})) {
    if(typeof values[key] === 'string') changes[key]=values[key].trim().slice(0,Number(max));
   }
@@ -52,11 +55,12 @@ export default async function(req) {
    }
   }
   if(typeof values.auto_approve_sources==='boolean')changes.auto_approve_sources=values.auto_approve_sources;
+  if('small_talk' in values){if(typeof values.small_talk!=='boolean')return Response.json({error:'Choose On or Off for small talk.'},{status:400});changes.small_talk=values.small_talk;}
   if('sector_learning_opt_in' in values){if(user.role!=='admin')return Response.json({error:'Pattern sharing is managed by Detent.'},{status:403});if(typeof values.sector_learning_opt_in!=='boolean')return Response.json({error:'Choose On or Off.'},{status:400});changes.sector_learning_opt_in=values.sector_learning_opt_in;}
   if(changes.member_emails)await revokePilotEmails(base44,auth.workspace.id,(auth.workspace.member_emails||[]).filter(email=>!changes.member_emails.includes(email)));
   await base44.asServiceRole.entities.Workspace.update(auth.workspace.id,changes);
   const workspace={...auth.workspace,...changes};
   const guidance=await adoptedGuidance(base44.asServiceRole,workspace.id);
-  return Response.json({workspace,profile:effectiveProfile(workspace,guidance)});
+  return Response.json({workspace,profile:effectiveProfile(workspace,guidance),smallTalk:{...smallTalk,enabled:workspace.small_talk===true}});
  } catch {return Response.json({error:'Settings could not be saved.'},{status:500});}
 }
