@@ -151,8 +151,9 @@ function formWordings(config:any){
 
 // Only business-approved or platform-fixed wording, in priority order so the per-workspace cap keeps the most used.
 // inputs: opening (the configured greeting), callback (request-form configuration), questions (published enquiry
-// questions), web (the published Conversation Web graph), sources and chunks (approved knowledge).
-export function approvedSpeech(_workspace:any,{opening='',callback=null,questions=[],web=null,sources=[],chunks=[]}:{opening?:string,callback?:any,questions?:any[],web?:any,sources?:any[],chunks?:any[]}={}){
+// questions), web (the published Conversation Web graph), sources and chunks (approved knowledge), and answers (the
+// most-asked cached voice answers, already checked against approved knowledge; see server/shared/answer-cache.ts).
+export function approvedSpeech(_workspace:any,{opening='',callback=null,questions=[],web=null,sources=[],chunks=[],answers=[]}:{opening?:string,callback?:any,questions?:any[],web?:any,sources?:any[],chunks?:any[],answers?:string[]}={}){
  const out:string[]=[],seen=new Set<string>(),push=(text:any)=>add(out,seen,text);
  push(opening);push(CONTINUATION_OPENING);
  for(const kind of ['request','reference','service'])push(clarificationReply(kind));
@@ -160,6 +161,8 @@ export function approvedSpeech(_workspace:any,{opening='',callback=null,question
  push(handoffOffer('appointment','internal'));push(handoffOffer('appointment','manual'));push(handoffOffer('callback',''));
  push(SCOPE_BOUNDARY);push(MISSING_KNOWLEDGE);
  for(const options of [OPERATIONS,LATE_OPERATIONS])for(const list of Object.values(options))for(const text of list)push(text);
+ // Fast first words: the most-asked cached answers, so a repeat question is heard as soon as it is answered.
+ for(const text of answers||[])push(text);
  for(const text of formWordings(callback))push(text);
  for(const question of questions||[])if(question?.enabled!==false&&typeof question?.wording==='string')push(question.wording);
  for(const node of Array.isArray(web?.nodes)?web.nodes:[])for(const variant of Array.isArray(node?.variants)?node.variants:[])if(validateVariant(variant,{sources,chunks}).valid)push(variant.text);

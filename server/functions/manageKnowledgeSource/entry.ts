@@ -6,8 +6,10 @@ import {createHash} from 'node:crypto';
 import {allRows} from '../../shared/daily-maintenance.ts';
 import {approveSource,sourceContent} from '../../shared/website-workflow.ts';
 import {speakabilityIssues} from '../../shared/speakability.ts';
+import {invalidateAnswerCache} from '../../shared/answer-cache.ts';
 // Recommendation 1: the speech cache (and its database and provider clients) loads only when knowledge changes.
-const refreshSpeech=(service:any,workspace:any)=>{void import('../../shared/speech-prewarm.ts').then(module=>module.schedulePrewarm(service,workspace)).catch(()=>console.error('Speech prewarm failed.'));};
+// Fast first words: any knowledge change also clears the workspace's cached answers straight away.
+const refreshSpeech=(service:any,workspace:any)=>{invalidateAnswerCache(workspace);void import('../../shared/speech-prewarm.ts').then(module=>module.schedulePrewarm(service,workspace)).catch(()=>console.error('Speech prewarm failed.'));};
 const bulkActions={
   approveMany:source=>source.status==='ready'&&!source.archived&&source.approved!==true,
   archiveMany:source=>!source.archived,
