@@ -14,7 +14,7 @@ export function buildTurnTrace(input:any={}){
   models:{answer:safe(input.models?.answer),speech:safe(input.models?.speech)},graph_version:Number(input.graphVersion)||0,
   intent:safe(input.intent),route:safe(input.route),node:safe(input.node),answer_status:safe(input.answerStatus),reply_mode:safe(input.replyMode),
   fact_changes:safeList(input.factChanges),question_concept:safe(input.questionConcept),evidence:safeList(input.evidence,10),
-  action:safe(input.actionState),delivery:safe(input.delivery),timings};
+  action:safe(input.actionState),delivery:safe(input.delivery),qualification:safe(input.qualification),timings};
 }
 
 // Concepts whose fact changed between two snapshots of the shared record.

@@ -40,11 +40,11 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     catch{speakingClip=null;pushReceipt({seq:clip.seq,generation:clip.generation,status:'unplayed',playedMs:0});throw Error('ElevenLabs audio could not play. Allow sound for this site or type your question.');}}
   };
   let waited=false;
-  const poll=async()=>{waited=false;if(closed||polling||!lease)return false;polling=true;try{const sent=receipts.splice(0);const {data}=await invoke('manageLiveVoice',{action:'status',...session(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});if(closed)return;statusFailures=0;waited=data?.waited===true;await receive(data);if(data.error)throw Error(data.error);if(data.audioError&&data.audioError!==audioError)onError(data.audioError);audioError=data.audioError||'';if(data.closed)throw Error('Voice paused. Your conversation is saved; start voice again to continue.');if(!submitting)onState('listening');}catch(error){const status=Number(error?.response?.status||error?.status);if([400,401,403,404,410].includes(status)||++statusFailures>=3)fail(error?.response?.data?.error||error.message||'Voice status could not reconnect. Start voice again to continue.');}finally{polling=false;}return waited;};
+  const poll=async()=>{waited=false;if(closed||polling||!lease)return false;polling=true;try{const sent=receipts.splice(0);const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...session(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});if(closed)return;statusFailures=0;waited=data?.waited===true;await receive(data);if(data.error)throw Error(data.error);if(data.audioError&&data.audioError!==audioError)onError(data.audioError);audioError=data.audioError||'';if(data.closed)throw Error('Voice paused. Your conversation is saved; start voice again to continue.');if(!submitting)onState('listening');}catch(error){const status=Number(error?.response?.status||error?.status);if([400,401,403,404,410].includes(status)||++statusFailures>=3)fail(error?.response?.data?.error||error.message||'Voice status could not reconnect. Start voice again to continue.');}finally{polling=false;}return waited;};
   const loop=async()=>{while(!closed){const longPolled=await poll();if(!closed&&!longPolled)await sleep(STATUS_IDLE_MS);}};
   const api={close,
    handover:()=>closed?Promise.resolve(null):handOver({invoke,session,lease,stopAudio:()=>{if(speakingClip&&!cut){cut=true;capture?.interrupt();}capture?.pause();},busy:()=>submitting,
-    flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',...session(),...lease,after,audioAfter,receipts:sent});},close}),
+    flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...session(),...lease,after,audioAfter,receipts:sent});},close}),
    async edit(fieldEdits,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...session(),...lease,fieldEdits,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},async answer(message,formVersion){if(!lease||closed)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'answer',...session(),...lease,message,formVersion,after});if(data.error)throw Error(data.error);await receive(data);},get closed(){return closed;}};
   signal?.addEventListener('abort',close,{once:true});
   try{
@@ -82,7 +82,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  const fail=message=>{close();onError(message);};
  const api={close,
   handover:()=>closed?Promise.resolve(null):handOver({invoke,session:voiceSession,lease,stopAudio:()=>{clips?.interrupt();playing=false;stream?.getTracks().forEach(track=>track.enabled=false);},
-   flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',...voiceSession(),...lease,after,audioAfter,receipts:sent});},close}),
+   flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,receipts:sent});},close}),
   async edit(fieldEdits,formVersion){if(closed||!lease)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...voiceSession(),...lease,fieldEdits,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},async answer(message,formVersion){if(closed||!lease)throw Error('Start voice again to continue your request.');const {data}=await invoke('manageLiveVoice',{action:'answer',...voiceSession(),...lease,message,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},get closed(){return closed;}};
  signal?.addEventListener('abort',close,{once:true});
  try{
@@ -152,7 +152,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed||polling)return false;polling=true;await greet();let waited=false;
    try{
     const sent=receipts.splice(0);
-    const {data}=await invoke('manageLiveVoice',{action:'status',...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:realtime?0:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});
+    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:realtime?0:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});
     waited=data?.waited===true;
     if(closed)return;
     receive(data);

@@ -109,16 +109,16 @@ test('P2-01 end to end: a native session voices a priced answer exactly and lets
  const sent:any[]=[];let socket:any;
  class FakeSocket extends EventEmitter{readyState=1;constructor(){super();socket=this;queueMicrotask(()=>this.emit('open'));}send(raw:string){sent.push(JSON.parse(raw));}close(){this.readyState=3;this.emit('close');}terminate(){this.close();}}
  const replies:any={'How much is a studio?':{answer:'Studios start from £18,000 excluding VAT.',grounded:true,answerStatus:'answered',sources:[{id:'source-1'}]},'Can you fit one?':{answer:'Which size of room do you mean?',answerStatus:'clarification'}};
- const spoken:string[]=[];
+ const spoken:string[]=[];let prefetches=0;
  const entry:any=await startLiveVoice(new Request('https://engage-dev.mialab.co.uk/api/functions/manageLiveVoice'),{sdp:'v=0 synthetic-offer',key:'public-key',sessionToken:'chat-secret',voiceProvider:'openai-realtime'},
   {apiKey:'server-test-key',workspace:{id:'native-tenant',realtime_voice_name:'marin',assistant_behaviour:{}}},{id:'conversation-native',message_count:1},{
-  Socket:FakeSocket,unheard:async()=>{},ask:async(question:string)=>replies[question.split('\n').at(-1)]||{answer:'Sorry?',answerStatus:'clarification'},
+  Socket:FakeSocket,unheard:async()=>{},prefetch:async()=>{prefetches++;},ask:async(question:string)=>replies[question.split('\n').at(-1)]||{answer:'Sorry?',answerStatus:'clarification'},
   applicationSpeech:async(text:string)=>{spoken.push(text);return {audio:'AAAA',mimeType:'audio/mpeg'};},
   fetch:async()=>new Response('v=0 synthetic-answer',{status:201,headers:{location:'/v1/realtime/calls/rtc_synthetic'}})});
  const {findLiveVoice}=await import('../../server/runtime/live-voice.ts');
  const live=findLiveVoice(entry.id,entry.secret,'native-tenant','conversation-native');
  try{
-  const say=(id:string,transcript:string)=>{for(const event of [{type:'input_audio_buffer.speech_started',item_id:id},{type:'input_audio_buffer.speech_stopped',item_id:id},{type:'conversation.item.input_audio_transcription.completed',item_id:id,transcript}])socket.emit('message',Buffer.from(JSON.stringify(event)));};
+  const say=(id:string,transcript:string)=>{for(const event of [{type:'input_audio_buffer.speech_started',item_id:id},{type:'conversation.item.input_audio_transcription.delta',item_id:id,delta:transcript},{type:'input_audio_buffer.speech_stopped',item_id:id},{type:'conversation.item.input_audio_transcription.completed',item_id:id,transcript}])socket.emit('message',Buffer.from(JSON.stringify(event)));};
   const settle=()=>new Promise(resolve=>setTimeout(resolve,30));
   say('item-1','How much is a studio?');await settle();await live.speech.drain();
   const nativeText=()=>sent.filter(e=>e.type==='response.create').map(e=>e.response.input[0].content[0].text);
@@ -130,5 +130,9 @@ test('P2-01 end to end: a native session voices a priced answer exactly and lets
   assert.equal(spoken.length,1,'No exact clip is made for a native reply');
   assert.ok(sent.every(e=>!e.response||(Array.isArray(e.response.tools)&&e.response.tools.length===0&&e.response.tool_choice==='none')),'Native responses carry no tools');
   assert.deepEqual(live.coordinator.decisions.map((d:any)=>d.renderer),['strict','native']);
+  // P2-02: partial speech warmed retrieval once per turn, and both turns were timed from the provider's speech end.
+  assert.equal(prefetches,2);
+  assert.deepEqual(live.timing.turns.map((t:any)=>t.speech_end_source),['provider_vad','provider_vad']);
+  assert.ok(live.timing.turns.every((t:any)=>Number.isInteger(t.transcript_to_reply_ms)));
  }finally{live.close();}
 });

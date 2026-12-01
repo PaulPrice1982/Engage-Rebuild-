@@ -47,7 +47,7 @@ export function liveCommentary(answer:string){
 
 // Provider events are handled once on the trusted server. The browser cannot inject
 // tool output or change instructions. Late results never answer a newer question.
-export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()=>{},initialRequestForm=false,externalSpeech=false,progressOptions={},openingQuestion="Hello, I’m your AI assistant. How can I help you today?"}){
+export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()=>{},initialRequestForm=false,externalSpeech=false,progressOptions={},elapsedSinceInput=()=>0,openingQuestion="Hello, I’m your AI assistant. How can I help you today?"}){
  const seen=new Set(),delegations=new Set();let pending='',previous='',revision=0,closed=false,queue=Promise.resolve(),requestForm=initialRequestForm,opened=false,inputSeen=false,openingOutputSeen=false,fallbackTimer,lastFallbackCommentary=[];
  const clearFallback=()=>{clearTimeout(fallbackTimer);fallbackTimer=undefined;};
  // CH07: progress is spoken only while a lookup is actually pending past the delay, once per operation.
@@ -69,7 +69,7 @@ export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()
    previous=question;
    onQuestion();
    const operationId=(id||'transcript')+':'+version;
-   if(!requestForm)progress.start(operationId,'answer_lookup');
+   if(!requestForm)progress.start(operationId,'answer_lookup',{elapsedMs:elapsedSinceInput()});
    try{
     const reply=await ask(question,{isCurrent:()=>!closed&&version===revision,turnId:id||'live_transcript_'+crypto.randomUUID(),formVersion,fieldEdits});
     progress.finish(operationId);

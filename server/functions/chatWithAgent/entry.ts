@@ -159,6 +159,16 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    handoffScopeKey=conversation.approved_handoff_scope_key;
   }
   const needsLookup=!outstanding&&!inheritedScope&&!needsClarification&&!smallTalk&&!suspicious&&!declineHandoff&&(!contactOnly||conversation.approved_handoff_scope_key);
+  // P2-02: qualification extraction reads only the visitor's message, history and known answers, never the answer,
+  // so it starts now and runs alongside retrieval and answer generation instead of after them. Its result is used
+  // only if this turn reaches qualification; otherwise it is discarded and recorded as such in the turn trace.
+  let speculation='';
+  const speculativeExtraction=(needsLookup||inheritedScope)&&!requestsHandoff&&!declineHandoff?(async()=>{
+   const config=await engagementPromise;if(!config)return null;
+   const before=(await knownAnswers(service,workspace.id,conversation.id)).map,started=performance.now();
+   const proposal=await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
+   return {config,before,proposal,ms:Math.round(performance.now()-started)};
+  })().catch(()=>null):null;
   const knowledgeFetchStarted=performance.now();
   const lookup=needsLookup?await workspaceKnowledgeSearch(service,workspace.id):null;
   knowledgeFetchMs=Math.round(performance.now()-knowledgeFetchStarted);
@@ -283,15 +293,20 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     }else webTrace={invalid:check.errors.slice(0,3)};
    }catch{webTrace={unavailable:true};}
   }
+  // P2-02: the point at which the visitor's answer is decided; later work is persistence and qualification.
+  const answerReadyMs=Math.round(performance.now()-requestStarted);
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message));
   if(!needsClarification&&!smallTalk&&!outsideApprovedScope&&(handoffSourceId||declineHandoff)){
    try{
     const config=engagement;
     if(config){
-     const before=(await knownAnswers(service,workspace.id,conversation.id)).map;
      const qualificationStarted=performance.now();
-     let proposal=declineHandoff?{intent:'handoff_no',answers:[],discussionUseful:false,nextQuestionKey:''}:requestsHandoff?{intent:'booking_request',answers:[],discussionUseful:false,nextQuestionKey:''}:await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
+     const early=speculativeExtraction?await speculativeExtraction:null;
+     const usable=early&&early.config===config?early:null;
+     speculation=usable?'used':speculativeExtraction?'retried':'';
+     const before=usable?usable.before:(await knownAnswers(service,workspace.id,conversation.id)).map;
+     let proposal=declineHandoff?{intent:'handoff_no',answers:[],discussionUseful:false,nextQuestionKey:''}:requestsHandoff?{intent:'booking_request',answers:[],discussionUseful:false,nextQuestionKey:''}:usable?usable.proposal:await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
      if(proposal.intent==='booking_request'&&!requestsHandoff)proposal={...proposal,intent:'need_stated'};
      if(proposal.intent==='handoff_yes'&&priorHandoff.bd_handoff!=='offered')proposal={...proposal,intent:'other'};
      qualificationMs=Math.round(performance.now()-qualificationStarted);
@@ -442,12 +457,13 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
   };
   if(superseded||!await stillCurrent())return supersede();
+  if(speculativeExtraction&&!speculation)speculation='discarded';
   // CH12: a content-free trace of this turn's decisions and stage timings, kept with the reply.
   const turnTrace=buildTurnTrace({turn:turnKey,inputRevision,channel,adapter:channel==='voice'?'voice_delegation':'text',models:{answer:workspace.answer_model||'gpt-4.1-mini'},graphVersion:engagement?.version||0,
    intent:webTrace?.intent,route:webTrace?.route,node:webTrace?.node,answerStatus,replyMode,factChanges:changedConcepts(initialState,visitorState),
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
-   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:'generated',
-   timings:{knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
+   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:'generated',qualification:speculation,
+   timings:{answer_ready_ms:answerReadyMs,knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
   const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;

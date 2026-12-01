@@ -5,12 +5,13 @@ export const CLIP_QUEUE_LIMIT=24;
 export function createVoiceClipPlayer({onStart,onEnd,onError,onReceipt=(/** @type {any} */ _receipt)=>{}},dependencies={}){
  const AudioPlayer=dependencies.AudioPlayer||Audio,urls=dependencies.urls||URL,now=dependencies.now||(()=>Date.now());
  let queue=[],current=null,closed=false,generation=0;
- const receipt=(clip,status,playedMs=0)=>{if(Number.isInteger(clip?.seq))onReceipt({seq:clip.seq,generation:clip.generation,status,playedMs:Math.max(0,Math.round(playedMs))});};
+ // P2-02: startedAt (browser clock) lets the server measure when the visitor first heard the answer.
+ const receipt=(clip,status,playedMs=0,startedAt=undefined)=>{if(Number.isInteger(clip?.seq))onReceipt({seq:clip.seq,generation:clip.generation,status,playedMs:Math.max(0,Math.round(playedMs)),...(Number.isFinite(startedAt)?{startedAt}:{})});};
  const finish=()=>{if(!current)return;current.audio.onended=null;current.audio.onerror=null;current.audio.pause();urls.revokeObjectURL(current.url);current=null;};
  const drop=status=>{for(const clip of queue)receipt(clip,status);queue=[];};
  const play=()=>{if(closed||current||!queue.length)return;const clip=queue.shift(),version=generation;
   try{const binary=atob(clip.audio),bytes=Uint8Array.from(binary,char=>char.charCodeAt(0));const url=urls.createObjectURL(new Blob([bytes],{type:clip.mimeType||'audio/mpeg'})),audio=new AudioPlayer(url);current={audio,url,clip,started:now()};onStart(clip.text,clip);
-   audio.onended=()=>{if(version!==generation)return;const played=current;finish();receipt(clip,'played',now()-played.started);if(queue.length)play();else onEnd();};
+   audio.onended=()=>{if(version!==generation)return;const played=current;finish();receipt(clip,'played',now()-played.started,played.started);if(queue.length)play();else onEnd();};
    audio.onerror=()=>{if(version!==generation)return;finish();receipt(clip,'unplayed');drop('unplayed');onError('The assistant voice could not play. Your conversation is saved.');};
    Promise.resolve(audio.play()).catch(()=>{if(version!==generation)return;finish();receipt(clip,'unplayed');drop('unplayed');onError('Audio playback was blocked. Allow sound for this site or use text.');});
   }catch{receipt(clip,'unplayed');drop('unplayed');onError('The spoken audio was invalid. Your conversation is saved.');}
@@ -18,7 +19,7 @@ export function createVoiceClipPlayer({onStart,onEnd,onError,onReceipt=(/** @typ
  return {
   enqueue(clip){if(closed||typeof clip.audio!=='string'||clip.audio.length>6000000||typeof clip.text!=='string')return;queue.push(clip);if(queue.length>CLIP_QUEUE_LIMIT){drop('unplayed');onError('Voice playback fell behind. Start voice again to continue.');return;}play();},
   // Stops audible output immediately. Returns true when something was playing or queued.
-  interrupt(){const active=!!current||queue.length>0;generation++;if(current){receipt(current.clip,'interrupted',now()-current.started);}finish();drop('unplayed');return active;},
+  interrupt(){const active=!!current||queue.length>0;generation++;if(current){receipt(current.clip,'interrupted',now()-current.started,current.started);}finish();drop('unplayed');return active;},
   get playing(){return !!current;},
   close(){closed=true;generation++;if(current)receipt(current.clip,'interrupted',now()-current.started);finish();drop('unplayed');},
  };

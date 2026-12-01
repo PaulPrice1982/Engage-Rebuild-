@@ -21,6 +21,9 @@ import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic} from './store.ts';
 import {createVoiceCoordinator} from '../shared/native-voice.ts';
+import {createTurnTimer,timingSummary} from '../shared/voice-timing.ts';
+import {createEvidencePrefetch} from '../shared/evidence-prefetch.ts';
+import {workspaceKnowledgeSearch} from '../shared/knowledge-review.ts';
 
 const sessions=new Map();
 export async function closeLiveVoiceSessions(){
@@ -66,9 +69,15 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const entry:any={id,secret,realtime,issued:new Map(),workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
  // CH05: status requests can wait for the next clip or turn instead of polling every 500 ms.
  const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
+ // P2-02: speech end to first useful audible content, per turn, on the server clock.
+ entry.timing=createTurnTimer();
+ // P2-02: warm the tenant's approved-knowledge index from clear partial speech. Read-only; nothing is committed.
+ entry.prefetch=createEvidencePrefetch({workspaceId:auth.workspace.id,load:dependencies.prefetch||(()=>workspaceKnowledgeSearch(createClientFromRequest(req).asServiceRole,auth.workspace.id))});
+ const partials=new Map<string,string>();let liveTurn=0;
+ const partial=(key:string,delta:string)=>{const text=((partials.get(key)||'')+delta).slice(-400);partials.set(key,text);if(partials.size>20)partials.delete(partials.keys().next().value);entry.prefetch.partial(key,text);};
  // A question that was cut off or never played is not treated as asked.
  const recordUnheard=dependencies.unheard||((key:string)=>atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,unheardQuestionPatch(fresh,key));}));
- entry.receive=async(receipts:any)=>{const {unheard}=applyReceipts(entry.issued,receipts);for(const key of unheard)await Promise.resolve(recordUnheard(key)).catch(()=>console.error('Voice delivery receipt could not be recorded.'));};
+ entry.receive=async(receipts:any,offsetMs?:number)=>{if(Number.isFinite(offsetMs))for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50))if(['played','interrupted'].includes(receipt?.status)&&entry.issued.get(Number(receipt.seq))?.status==='issued')entry.timing.receipt(Number(receipt.seq),Number(receipt.startedAt),offsetMs as number);const {unheard}=applyReceipts(entry.issued,receipts);for(const key of unheard)await Promise.resolve(recordUnheard(key)).catch(()=>console.error('Voice delivery receipt could not be recorded.'));};
  sessions.set(id,entry);
  // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
  return dbContext.run(undefined,async()=>{
@@ -88,7 +97,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   };
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];waiter.close();
-   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued),voice_timing:timingSummary(entry.timing.turns),evidence_prefetches:entry.prefetch.records.length,...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){transcriptRouter?.close();coordinator?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
    entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref();
@@ -100,9 +109,9 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    const model=realtime?'gpt-4o-mini-tts':settings.speech_model,voice=realtime?(auth.workspace.realtime_voice_name||'marin'):settings.voice_name;
    const response=await openAIRequest('speech',auth.apiKey,{model,voice,input:text,response_format:'mp3',...(model==='gpt-4o-mini-tts'?{instructions}:{})},true,AbortSignal.any([signal,AbortSignal.timeout(12_000)]));
    const bytes=new Uint8Array(await response.arrayBuffer());await recordSpeechUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,'openai',model,'speech',{characters_submitted:Array.from(text).length});if(bytes.length>4*1024*1024)throw new Error('Spoken reply too large.');let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));return {audio:btoa(binary),mimeType:'audio/mpeg'};
-  })),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);issueClip(entry.issued,clip);entry.notify();while(entry.audio.length>24||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;entry.notify();}});
-  entry.controller=createLiveVoiceController({send,externalSpeech:true,openingQuestion,initialRequestForm:!!requestOpening,
-   onQuestion:()=>{if(coordinator)coordinator.interrupt();else entry.speech?.interrupt();entry.audio=[];entry.audioError='';entry.voiceState='thinking';},
+  })),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);issueClip(entry.issued,clip);entry.timing.issued(clip.seq,clip.progress?'holding':'useful','exact');entry.notify();while(entry.audio.length>24||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;entry.notify();}});
+  entry.controller=createLiveVoiceController({send,externalSpeech:true,elapsedSinceInput:()=>entry.timing.sinceSpeechEnd(),openingQuestion,initialRequestForm:!!requestOpening,
+   onQuestion:()=>{liveTurn++;entry.timing.mark('transcript');if(coordinator)coordinator.interrupt();else entry.speech?.interrupt();entry.audio=[];entry.audioError='';entry.voiceState='thinking';},
    ask:dependencies.ask||(async (question,control)=>{
     const request=new Request(req.url,{method:'POST',headers,body:JSON.stringify({key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,message:question,turnId:control?.turnId,formVersion:control?.formVersion??entry.formVersion,fieldEdits:control?.fieldEdits,inputMode:'voice',testHarness:body.testHarness===true})});
     const client=createClientFromRequest(request),access=await voiceAccess(client,request,body);
@@ -114,7 +123,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    }),
    onTurn:turn=>{
     if(realtime&&turn.interrupted&&turn.reply.bd?.voiceForm?.phase!=='complete')return;
-    if(!turn.interrupted){entry.voiceState='preparing';if(coordinator)coordinator.reply(turn.reply,turn.question);else entry.speech?.reply(turn.reply);}
+    if(!turn.interrupted){entry.timing.mark('reply');entry.voiceState='preparing';if(coordinator)coordinator.reply(turn.reply,turn.question);else entry.speech?.reply(turn.reply);}
     entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();
    },
    onError:error=>{entry.error=error;entry.notify();},
@@ -132,12 +141,15 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
      if(['response_cancel_not_active','output_audio_buffer_clear_not_active'].includes(event.error?.code))return;
      entry.audioError='OpenAI voice could not complete this turn. You can continue in chat.';entry.voiceState='listening';return;
     }
+    if(event.type==='input_audio_buffer.speech_stopped')entry.timing.speechEnded('provider_vad');
+    if(event.type==='conversation.item.input_audio_transcription.delta'&&typeof event.item_id==='string'&&typeof event.delta==='string')partial('rt:'+event.item_id,event.delta);
+    if(event.type==='output_audio_buffer.started'&&coordinator?.owner==='native')entry.timing.nativeStarted();
     realtimeSpeech.event(event);
     coordinator?.event(event);
     transcriptRouter?.handle(event);
     return;
    }
-   if(['session.usage.updated','session.closed'].includes(event.type)&&Number.isFinite(event.usage?.seconds)&&event.usage.seconds>=0){providerSeconds=event.usage.seconds;const {active_seconds,paused_seconds}=event.usage;providerBreakdown={active_seconds:Number.isFinite(active_seconds)&&active_seconds>=0?active_seconds:null,paused_seconds:Number.isFinite(paused_seconds)&&paused_seconds>=0?paused_seconds:null};if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{duration_seconds:providerSeconds,duration_reported:true,...providerBreakdown}).catch(()=>console.error('Live usage update failed.'));}if(event.type==='session.closed'){entry.close();socket.close();return;}if(event.type==='error'){entry.error='Live voice could not continue. Please retry or type your question.';entry.close();return;}entry.controller.handle(event);}catch{entry.error='The voice connection returned an invalid event.';entry.close();}});
+   if(['session.usage.updated','session.closed'].includes(event.type)&&Number.isFinite(event.usage?.seconds)&&event.usage.seconds>=0){providerSeconds=event.usage.seconds;const {active_seconds,paused_seconds}=event.usage;providerBreakdown={active_seconds:Number.isFinite(active_seconds)&&active_seconds>=0?active_seconds:null,paused_seconds:Number.isFinite(paused_seconds)&&paused_seconds>=0?paused_seconds:null};if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{duration_seconds:providerSeconds,duration_reported:true,...providerBreakdown}).catch(()=>console.error('Live usage update failed.'));}if(event.type==='session.closed'){entry.close();socket.close();return;}if(event.type==='error'){entry.error='Live voice could not continue. Please retry or type your question.';entry.close();return;}if(event.type==='session.input_transcript.delta'&&typeof event.delta==='string')partial('live:'+liveTurn,event.delta);entry.controller.handle(event);}catch{entry.error='The voice connection returned an invalid event.';entry.close();}});
    socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());}
   try{
    if(socket)await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});

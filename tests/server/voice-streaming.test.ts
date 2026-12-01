@@ -88,7 +88,8 @@ test('AT26 the clip player reports played, interrupted and unplayed audio honest
  output.enqueue({audio:'SUQz',text:'One',seq:1,generation:1});output.enqueue({audio:'SUQz',text:'Two',seq:2,generation:1});output.enqueue({audio:'SUQz',text:'Three',seq:3,generation:1});
  clock=900;players[0].onended();
  clock=1200;assert.equal(output.interrupt(),true);
- assert.deepEqual(receipts,[{seq:1,generation:1,status:'played',playedMs:900},{seq:2,generation:1,status:'interrupted',playedMs:300},{seq:3,generation:1,status:'unplayed',playedMs:0}]);
+ // P2-02: receipts for audio that started now carry its browser start time (startedAt) for onset timing; unplayed audio has none.
+ assert.deepEqual(receipts,[{seq:1,generation:1,status:'played',playedMs:900,startedAt:0},{seq:2,generation:1,status:'interrupted',playedMs:300,startedAt:900},{seq:3,generation:1,status:'unplayed',playedMs:0}]);
  assert.equal(output.interrupt(),false,'Nothing left to stop');
  const blocked:any[]=[];
  class Blocked{onended;onerror;play(){return Promise.reject(Error('NotAllowedError'));}pause(){}}

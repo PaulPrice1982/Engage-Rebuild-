@@ -30,7 +30,9 @@ export default async function(req){
    if(body.action==='answer'){if(entry.closed||typeof body.message!=='string'||!body.message.trim()||body.message.length>1200)return Response.json({error:'This request cannot accept that answer.'},{status:409});if(!Number.isInteger(body.formVersion)||body.formVersion!==entry.formVersion)return Response.json({error:'The request details changed. Please check the latest question and choose again.'},{status:409});await entry.controller.answer(body.message,body.formVersion);}
    // CH05: apply delivery receipts, then wait briefly for new audio or turns instead of returning empty.
    if(body.action==='status'&&!speech){
-    if(body.receipts!==undefined)await entry.receive?.(body.receipts);
+    // P2-02: browser playback times are converted with this request's clock offset (an estimate: it includes transit).
+    const clientNow=Number(body.clientNow),offset=Number.isFinite(clientNow)&&Math.abs(Date.now()-clientNow)<86_400_000?Date.now()-clientNow:undefined;
+    if(body.receipts!==undefined)await entry.receive?.(body.receipts,offset);
     const waitMs=Math.min(8000,Math.max(0,Number(body.waitMs)||0));
     const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==(entry.speech?.generation||0));
     if(waitMs&&entry.wait&&!fresh()){await entry.wait(waitMs);body.waited=true;}
