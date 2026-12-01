@@ -4,6 +4,7 @@ import {assistantBehaviour} from '../../../server/shared/assistant-behaviour.mjs
 import { useEffect, useState } from 'react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -25,6 +26,8 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
   const [error, setError] = useState('');
   const [loadingBehaviour,setLoadingBehaviour]=useState(false);
   const [editedBehaviour,setEditedBehaviour]=useState({});
+  // Next 4: small talk is shown only where Detent has enabled it for this workspace, and is off until the owner switches it on.
+  const [smallTalk,setSmallTalk]=useState({available:false,enabled:false,edited:false});
 
   useEffect(() => {
     setEditedBehaviour({});
@@ -51,6 +54,16 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     return ()=>{current=false;};
   },[workspace.id,workspace.assistant_behaviour]);
 
+  useEffect(()=>{
+    let current=true;
+    setSmallTalk({available:false,enabled:workspace.small_talk===true,edited:false});
+    base44.functions.invoke('updateAgentSettings',{action:'get',workspaceId:workspace.id}).then((response)=>{
+      const data=response?.data??response;
+      if(current&&data?.smallTalk)setSmallTalk(previous=>({...previous,available:data.smallTalk.available===true,...(previous.edited?{}:{enabled:data.smallTalk.enabled===true})}));
+    }).catch(()=>{});
+    return ()=>{current=false;};
+  },[workspace.id]);
+
   const setField = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
 
   const save = async (event) => {
@@ -60,11 +73,12 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     try {
       const {assistant_behaviour,...fields}=form;
       const behaviourChanges=Object.fromEntries(Object.keys(editedBehaviour).map(key=>[key,assistant_behaviour[key]]));
-      const settings={...fields,...(Object.keys(behaviourChanges).length?{assistant_behaviour:behaviourChanges}:{})};
+      const settings={...fields,...(Object.keys(behaviourChanges).length?{assistant_behaviour:behaviourChanges}:{}),...(smallTalk.edited?{small_talk:smallTalk.enabled}:{})};
       const response = await base44.functions.invoke('updateAgentSettings', { workspaceId: workspace.id, settings });
       const data = response?.data ?? response;
       onWorkspaceChange?.(data.workspace || {...workspace, ...fields,assistant_behaviour});
       setEditedBehaviour({});
+      setSmallTalk(previous=>({...previous,edited:false}));
       toast({ title: 'Agent settings saved' });
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'Could not save. Please try again.');
@@ -95,6 +109,14 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
           setForm(prev=>({...prev,assistant_behaviour}));
           setEditedBehaviour(prev=>({...prev,[key]:true}));
         }} workspaceId={workspace.id} busy={saving}/>}
+
+        {smallTalk.available&&<div className="flex items-start gap-3 rounded-md border p-3">
+          <Checkbox id="small_talk" checked={smallTalk.enabled} disabled={saving} onCheckedChange={(checked)=>setSmallTalk(previous=>({...previous,enabled:checked===true,edited:true}))}/>
+          <div className="space-y-1">
+            <Label htmlFor="small_talk">Friendly small talk</Label>
+            <p className="text-sm text-muted-foreground">Reply briefly and warmly to greetings, thanks, compliments and light chat, then steer back to how the assistant can help. It never gives facts, advice or prices in small talk. Off by default.</p>
+          </div>
+        </div>}
 
         <div className="space-y-2">
           <Label htmlFor="placeholder">Question box hint</Label>

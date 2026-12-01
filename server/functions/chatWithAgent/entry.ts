@@ -29,6 +29,7 @@ import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from 
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack} from '../../shared/visitor-memory.ts';
+import {smallTalkEnabled,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -172,7 +173,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const unansweredConcept=unanswerable?conceptFor(conversation.bd_pending_question):'';
   if(unanswerable)applyState(s=>setQuestionStatus(recordFacts(s,[{concept:unansweredConcept,status:unanswerable,inputSeq,reason:'visitor_'+unanswerable}],factOptions).state,unansweredConcept,unanswerable==='declined'?'declined':'deferred',{messageId:visitorMessage.id}));
   const clarification=outstanding||humanRequest||suspicious||declinedOffer||holdTurn?'':requestClarification(message,history);let needsClarification=!!clarification;
-  let commercialCheck='';
+  let commercialCheck='';let knowledgeTexts:string[]=[];
   let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='';
   let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':holdTurn?'hold':smallTalk?'conversation':'no_approved_knowledge';
   const inheritedScope=guided&&contactOnly&&!suspicious&&!declineHandoff&&
@@ -206,7 +207,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     const ranked=[...new Map([...primary,...(alternate?lookup.search(alternate,false,4):[])].map(chunk=>[chunk.id,chunk])).values()].slice(0,9);
     const referenceOnly=/^(?:so[ ,]+)?(?:do you (?:offer|sell|provide|have)|can you (?:do|help with)) (?:that|it|those|this)[?.! ]*$/i.test(message);
     const passages=customerEvidencePassages(ranked,referenceOnly?query:message,broad);
-    knowledgeMatches=passages.length;knowledgeMatchMs=Math.round(performance.now()-matchingStarted);
+    knowledgeMatches=passages.length;knowledgeTexts=passages.map(item=>String(item.quote||''));knowledgeMatchMs=Math.round(performance.now()-matchingStarted);
     if(passages.length) {
       const previousScope=conversation.approved_handoff_scope_key;
       const context=await Promise.all(passages.map(async item=>{
@@ -279,6 +280,17 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       }
     }
   }
+  // Next 4: light social conversation, only where the workspace has small_talk_v1 and has switched small talk on. Only
+  // a turn that produced no business answer and whose whole message is social qualifies. The generated reply is
+  // checked; on any failure the turn keeps the existing decline. Small talk records no facts and starts no actions.
+  const socialTurn=!smallTalk&&!outstanding&&!holdTurn&&!humanRequest&&!requestsHandoff&&!startBooking&&!declineHandoff&&!suspicious&&!grounded&&!handoffSourceId&&!inheritedScope&&domain!=='related'&&smallTalkEnabled(workspace)?socialKind(message):'';
+  let smallTalkAnswer='';
+  if(socialTurn){
+   const started=performance.now();
+   smallTalkAnswer=(await smallTalkReply({kind:socialTurn,message,businessName:String(workspace.business_name||''),knowledge:knowledgeTexts,generate:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})})).reply;
+   answerGenerationMs+=Math.round(performance.now()-started);
+   if(smallTalkAnswer){stateOps.splice(0);visitorState=initialState;}
+  }
   const priceBoundary=priceAuthorityReply(message);
   if(priceBoundary&&domain==='related'&&!grounded&&!smallTalk&&!humanRequest){answer=priceBoundary;answerStatus='authority_boundary';needsClarification=false;contactRoute='';knowledgeUsed=[];}
   const needsTeamAnswer=!!handoffSourceId&&!grounded&&!needsClarification&&!requestsHandoff&&informationQuestion&&!['authority_boundary','price_unconfirmed'].includes(answerStatus);
@@ -292,7 +304,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const openForm=!!conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase);
   const activeRequest=conversation.bd_handoff==='accepted'||conversation.bd_booking_requested===true||openForm;
   const sideTurn=activeRequest&&!!conversation.approved_handoff_scope_key&&!requestsHandoff&&!startBooking&&!declineHandoff;
-  const preserveScope=smallTalk||declineHandoff||!!outstanding||sideTurn;
+  const preserveScope=smallTalk||!!socialTurn||declineHandoff||!!outstanding||sideTurn;
   const sameScope=!!handoffScopeKey&&handoffScopeKey===conversation.approved_handoff_scope_key;
   const priorHandoff=preserveScope||sameScope?conversation:{...conversation,bd_handoff:'',bd_booking_requested:false};
   if(!preserveScope)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{
@@ -307,7 +319,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   // tracks the active route and node, limits the next follow-up to what that node allows, and can answer with an
   // approved response variant when retrieval produced no answer. An invalid graph is never run.
   let webNode=null,webTrace=null;
-  if(webEnabled(workspace,engagement)&&!suspicious){
+  if(webEnabled(workspace,engagement)&&!suspicious&&!smallTalkAnswer){
    try{
     const graph=engagement.meta.conversation_web;
     const knowledgeSources=asList(await service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-created_date',500));
@@ -349,8 +361,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    if(early)try{onAnswerReady({text:early,turn:turnKey});}catch{}
   }
   let bd=null,bdRoutingFailed=false;
-  const outsideApprovedScope=domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message));
-  if(!needsClarification&&!smallTalk&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff)){
+  const outsideApprovedScope=!smallTalkAnswer&&(domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message)));
+  if(!needsClarification&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff)){
    try{
     const config=engagement;
     if(config){
@@ -458,7 +470,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    answerStatus=handoffSourceId?'handoff_unavailable':'clarification';
    needsClarification=!handoffSourceId;
   }
-  if(outsideApprovedScope){answer=SCOPE_BOUNDARY;sources=[];knowledgeUsed=[];grounded=false;needsClarification=false;answerStatus='out_of_scope';}
+  if(smallTalkAnswer){answer=smallTalkAnswer;sources=[];knowledgeUsed=[];grounded=false;needsClarification=false;contactRoute='';replyMode='small_talk';answerStatus=SMALL_TALK_STATUS;}
+  else if(outsideApprovedScope){answer=SCOPE_BOUNDARY;sources=[];knowledgeUsed=[];grounded=false;needsClarification=false;answerStatus='out_of_scope';}
   else if(humanRequest&&!handoffSourceId&&!grounded&&(contactOnly||domain==='uncertain'&&!needsClarification)){answer=HANDOFF_SUBJECT_QUESTION;answerStatus='clarification';needsClarification=true;}
   else if(guided&&bd?.declined&&!grounded&&!smallTalk&&/^(?:no|not now|not yet|maybe later)\b/i.test(message)){answer='Understood.';sources=[];knowledgeUsed=[];grounded=false;answerStatus='handoff_declined';}
   if(guidedHandoffEnabled()&&bd&&!grounded&&!smallTalk){
@@ -523,7 +536,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   let questionMessage=null;
   if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});
   // Only a question actually stored in the transcript becomes the outstanding question; a repeat keeps the original record.
-  const questionState:any=outstanding?{bd_question_repeats:repeatRecords(conversation.bd_question_repeats,outstanding.key,reply.id)}:bd?.question?{bd_pending_question:pendingRecord(bd.question,questionMessage?.id||reply.id)}:unanswerable?{bd_pending_question:null}:{};
+  const questionState:any=smallTalkAnswer?{}:outstanding?{bd_question_repeats:repeatRecords(conversation.bd_question_repeats,outstanding.key,reply.id)}:bd?.question?{bd_pending_question:pendingRecord(bd.question,questionMessage?.id||reply.id)}:unanswerable?{bd_pending_question:null}:{};
   const deliveredQuestion=bd?.question&&!outstanding?(engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}:null;
   if(deliveredQuestion)applyState(s=>recordQuestion(s,{key:bd.question.key,concept:conceptFor(deliveredQuestion),wording:bd.question.wording,messageId:questionMessage?.id||reply.id,channel}).state,'question');
   if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state,'question');
