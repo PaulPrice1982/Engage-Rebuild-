@@ -1,0 +1,5 @@
+import 'dotenv/config';
+import recovery from '../server/functions/calendarRecovery/entry.ts';
+import {entity,atomic,closeDatabase} from '../server/runtime/store.ts';
+import {issueSession} from '../server/runtime/auth.ts';
+try{await atomic('calendar-recovery',async()=>{const admin=(await entity('AuthAccount').filter({role:'admin',verified:true,disabled:{$ne:true}},undefined,1))[0];if(!admin)throw new Error('Bootstrap an administrator first.');const token=await issueSession(admin);try{const response=await recovery(new Request((process.env.PUBLIC_ORIGIN||'http://localhost')+'/api/functions/calendarRecovery',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}'}));console.log(response.status,await response.text());if(!response.ok)throw new Error('Recovery failed.');}finally{await entity('AuthSession').deleteMany({account_id:admin.id,token_digest:(await import('../server/runtime/auth.ts')).digest(token)});}});}finally{await closeDatabase();}

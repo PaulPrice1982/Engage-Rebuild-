@@ -1,0 +1,93 @@
+{
+  "name": "SectorInsight",
+  "type": "object",
+  "properties": {
+    "sector": {
+      "type": "string",
+      "description": "Sector key this aggregated pattern belongs to"
+    },
+    "title": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string",
+      "description": "Anonymised description of the aggregated pattern"
+    },
+    "guidance": {
+      "type": "string",
+      "description": "Reusable improvement a participating client can adopt"
+    },
+    "topics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Aggregated topics only; never raw transcripts, names or client facts"
+    },
+    "contributing_clients": {
+      "type": "number",
+      "description": "Distinct participating clients that produced the pattern"
+    },
+    "supporting_signals": {
+      "type": "number"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "published",
+        "retired"
+      ],
+      "default": "draft"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "generated_by": {
+      "type": "string"
+    },
+    "published_at": {
+      "type": "string"
+    },
+    "published_by": {
+      "type": "string"
+    },
+    "retired_at": {
+      "type": "string"
+    },
+    "retired_by": {
+      "type": "string"
+    },
+    "signals_hash": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sector",
+    "title",
+    "guidance"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

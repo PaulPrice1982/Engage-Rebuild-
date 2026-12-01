@@ -1,0 +1,93 @@
+{
+  "name": "Message",
+  "type": "object",
+  "properties": {
+    "conversation_id": {
+      "type": "string"
+    },
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string",
+      "description": "Owner of the workspace this message belongs to"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "visitor",
+        "agent"
+      ]
+    },
+    "content": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "grounded": {
+      "type": "boolean"
+    },
+    "test_trace": {
+      "type": "object",
+      "properties": {
+        "version": { "type": "number" },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "scope": { "type": "string", "enum": ["outside_approved_knowledge", "answered_from_approved_knowledge", "no_business_knowledge_used"] },
+        "knowledgeMatches": { "type": "number" },
+        "timings": {
+          "type": "object",
+          "properties": {
+            "knowledgeFetchMs": { "type": "number" },
+            "knowledgeMatchMs": { "type": "number" },
+            "answerGenerationMs": { "type": "number" },
+            "qualificationMs": { "type": "number" },
+            "totalMs": { "type": "number" }
+          }
+        },
+        "knowledgeUsed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sourceId": { "type": "string" },
+              "title": { "type": "string" },
+              "excerpt": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "conversation_id",
+    "role",
+    "content"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -1,0 +1,164 @@
+import * as scope from '../../server/shared/approved-scope.ts';
+import * as team from '../../server/shared/team-handover.ts';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {loadSource} from './helpers/load-source.ts';
+import * as errors from '../../server/runtime/errors.ts';
+import * as form from '../../server/shared/voice-form.ts';
+import {DEFAULT_CALLBACK} from '../../server/shared/callback-schema.ts';
+import {findWorkspaceByKey} from '../../server/shared/access.ts';
+import {validVoiceSession} from '../../server/shared/voice.ts';
+import {digestToken} from '../../server/shared/guardrails.ts';
+import {handoffQualification} from '../../server/shared/handoff.ts';
+async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
+ let serial=0,current=true,interruptFinal=false,loseResponse=false,writes=0,parsePause:any=null,resolveParse:any=null;
+ const workspace={id:'A',embed_key:'public-synthetic-key',status:'active',owner_email:'owner@example.invalid',access_version:'one'},config={...DEFAULT_CALLBACK,provider:slots.length?'internal':'manual',fields:[]};
+ const conversation={id:'thread',workspace_id:'A',access_version:'one',expires_at:new Date(Date.now()+86400000).toISOString(),session_digest:await digestToken('synthetic-secret'),callback_config:config,bd_state:'details_required',bd_handoff:'accepted',approved_handoff_source_id:'service-source',approved_handoff_scope_key:'service-passage',approved_handoff_subject_message_id:'',guided_request_type:'callback',message_count:0};
+ const tables:any={Workspace:[workspace],Conversation:[conversation],KnowledgeSource:[{id:'service-source',workspace_id:'A',status:'ready',approved:true}],Message:[]};
+ const matches=(row,q)=>Object.entries(q).every(([key,value]:any)=>value&&typeof value==='object'?Object.entries(value).every(([op,v]:any)=>op==='$gte'?row[key]>=v:op==='$ne'?row[key]!==v:false):row[key]===value);
+ const entity=(name:string)=>({get:async id=>{const row=tables[name]?.find(row=>row.id===id);if(!row)throw Error('not found');return structuredClone(row);},filter:async(q:any)=>(tables[name]||[]).filter(row=>matches(row,q)).map(row=>structuredClone(row)),create:async values=>{const row={...structuredClone(values),id:'row'+ ++serial,created_date:new Date().toISOString()};(tables[name]??=[]).push(row);if(interruptFinal&&values.role==='visitor'&&values.content==='Yes, please send it.')current=false;return structuredClone(row);},update:async(id,values)=>{const row=tables[name].find(row=>row.id===id);Object.assign(row,structuredClone(values));return structuredClone(row);}});
+ const client={asServiceRole:{entities:new Proxy({},{get:(_,key:string)=>entity(key)})}};
+ const known={[needKey]:'A garden office',buying_stage:'ready',timeframe:'soon'};
+ const submissions:any[]=[],receipts=new Map();
+ const callback=async req=>{const body=await req.json();submissions.push(body);let result=receipts.get(body.idempotencyKey);if(!result){writes++;result={requestId:'request-'+writes,status:'New',message:'Your callback request has been saved. The team will contact you to arrange a time.'};receipts.set(body.idempotencyKey,result);conversation.callback_request_ids=[result.requestId];conversation.bd_state='requested';}if(loseResponse){loseResponse=false;return Response.json({error:'Synthetic lost response'},{status:502});}return Response.json(result);};
+ const deps:any={'../../shared/approved-scope.ts':scope,'../../shared/team-handover.ts':team,
+ '../../runtime/client.ts':{createClientFromRequest:()=>client},'../../runtime/store.ts':{entity,atomic:async(_key,fn)=>fn()},'../../runtime/errors.ts':errors,
+ '../../shared/access.ts':{findWorkspaceByKey},'../../shared/guardrails.ts':{widgetAccess:async(_client,_ws,_req,origin)=>origin==='https://demo.example.invalid'},'../../shared/voice.ts':{validVoiceSession},
+ '../../shared/bd.ts':{knownAnswers:async()=>({map:known})},'../../shared/handoff.ts':{handoffConfig:async()=>({meta:{},behaviour:{goal},questions:[{key:needKey,topic:'Intent',required_mode:'required_qualification'}]}),handoffQualification},
+ '../../shared/ai.ts':{generateEvidence:async(_s,_w,request)=>{if(parsePause)await parsePause;if(request.prompt.includes('\nOFFERED '))return {starts:slots.map(slot=>slot.start)};const data=JSON.parse(request.prompt.split('\nDATA ')[1]),text=data.utterance;return {intent:text.startsWith('business:')?'business_question':text==='skip'?'skip':'value',field:data.field?.key||'',value:text,values:[],raw:text};}},
+ '../../shared/knowledge-review.ts':{knowledgeReviewTurn:async(_req,body)=>body.testHarness&&body.message.toLowerCase()==='review knowledge'?Response.json({answer:'Opening Knowledge review.',knowledgeReview:true}):null},
+ '../../shared/voice-form.ts':form,'../../shared/callback-service.ts':{offerSlots:async()=>({slots})},'../../shared/callback-config.ts':{callbackSnapshot:async()=>config},
+ '../chatWithAgent/entry.ts':{default:async req=>{const text=(await req.json()).message;return Response.json({answer:text==='business:unclear'?'Which service do you mean?':'Ordinary answer',answerStatus:text==='business:unclear'?'clarification':'answered',conversationId:conversation.id,sessionToken:'synthetic-secret',bd:null});}},'../manageCallbacks/entry.ts':{default:callback},'../manageLeadRequest/entry.ts':{default:async req=>{submissions.push(await req.json());writes++;return Response.json({id:'appointment-request',message:'Your appointment request has been saved. The team will confirm a time.'});}},
+ };
+ const {conversationTurn:handler,eligibleForm}=await loadSource('server/functions/converseWithAgent/entry.ts',deps);
+ const call=async(message,extra={},control={})=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/functions/converseWithAgent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://demo.example.invalid',conversationId:conversation.id,sessionToken:'synthetic-secret',message,turnId:crypto.randomUUID(),...extra})}),control);return {status:response.status,data:await response.json()};};
+ const collect=async(kind='callback',checkAll=true)=>{conversation.guided_request_type=kind;for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three','skip']){const result=await call(text);assert.equal(result.status,200,JSON.stringify(result));}if(kind==='callback'&&conversation.voice_form.phase==='field')await call('skip');if(conversation.voice_form.phase==='preference')await call('Friday morning');assert.equal(conversation.voice_form.phase,'review');};
+ return {workspace,conversation,tables,submissions,call,collect,known,prepareCurrentForm:()=>eligibleForm(client.asServiceRole,workspace,conversation),get writes(){return writes;},isCurrent:()=>current,interruptFinal(){interruptFinal=true;},loseResponse(){loseResponse=true;},pause(){parsePause=new Promise(resolve=>resolveParse=resolve);},resume(){parsePause=null;resolveParse();},stop(){current=false;}};
+}
+test('spoken callback details are tenant/session-bound and no request is written before final review',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const f=await fixture();assert.equal((await f.call('Yes',{sessionToken:'wrong'})).status,403);assert.equal((await f.call('Yes',{key:'other-customer-key'})).status,403);
+  await f.collect();assert.equal((await f.call('Yes, please send it.',{formVersion:0})).status,409);assert.equal(f.writes,0);const result=await f.call('Yes, please send it.');assert.equal(result.status,200);assert.equal(f.writes,1);assert.equal(result.data.bd.voiceForm.phase,'complete');assert.equal(f.submissions[0].confirmed,true);assert.equal(f.submissions[0].consent,true);assert.equal(f.submissions[0].marketingOptIn,false);assert.equal(f.submissions[0].email,'alex@example.invalid');
+  await f.call('Yes');assert.equal(f.writes,1);
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+test('lost submission responses retry the same callback without creating duplicates',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture();await f.collect();f.loseResponse();let result=await f.call('Yes, please send it.');assert.equal(result.data.bd.voiceForm.phase,'confirm');assert.equal(f.writes,1);result=await f.call('Yes, please send it.');assert.equal(result.data.bd.voiceForm.phase,'complete');assert.equal(f.writes,1);assert.equal(f.submissions[0].idempotencyKey,f.submissions[1].idempotencyKey);}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+test('an interrupted final confirmation cannot submit and an interrupted extraction cannot overwrite a newer answer',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const f=await fixture();await f.collect();f.interruptFinal();const result=await f.call('Yes, please send it.',{},{isCurrent:f.isCurrent});assert.equal(result.status,409);assert.equal(f.writes,0);assert.equal(f.conversation.voice_form.phase,'confirm');
+  const g=await fixture();await g.call('Yes');g.pause();const request=g.call('Stale name',{},{isCurrent:g.isCurrent});await new Promise(resolve=>setTimeout(resolve,5));g.stop();g.resume();assert.equal((await request).status,409);assert.equal(g.conversation.voice_form.values.name,undefined);
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+test('spoken appointment details use the existing request workflow and do not claim a reserved appointment',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture();await f.collect('appointment');const result=await f.call('Yes, please send it.');assert.equal(f.writes,1);assert.equal(f.submissions[0].requestType,'booking');assert.equal(f.submissions[0].source,'bd');assert.equal(f.submissions[0].timezone,'Europe/London');assert.match(result.data.answer,/team will confirm a time/);}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+
+test('an active verified enquiry can start a booking later without re-asking its subject',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
+ try{
+  const f=await fixture('qualify_and_book',[],'different_need');
+  const stored=f.tables.Conversation[0];
+  const activeScope={...stored,bd_handoff:'',bd_booking_requested:false};
+  const service={entities:{KnowledgeSource:{get:async()=>f.tables.KnowledgeSource[0],filter:async()=>[]}}};
+  assert.equal(await scope.hasActiveHandoffScope(service,f.workspace,activeScope),true);
+  assert.equal(await scope.hasApprovedHandoff(service,f.workspace,activeScope),false);
+  f.tables.KnowledgeSource[0].archived=true;
+  assert.equal(await scope.hasActiveHandoffScope(service,f.workspace,activeScope),false);
+  f.tables.KnowledgeSource[0].archived=false;
+  const oldTurn={id:'subject',workspace_id:'A',conversation_id:'thread',role:'visitor',content:'I am looking for a wedding dress'};
+  f.tables.Message.push(oldTurn);
+  stored.approved_handoff_subject_message_id=oldTurn.id;
+  stored.guided_request_type='appointment';
+  f.known.different_need='';
+  const prepared=await f.prepareCurrentForm();
+  assert.equal(prepared.values.details,oldTurn.content);
+  assert.equal(prepared.consent,false);
+  assert.equal(f.writes,0);
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+
+test('an appointment reuses the stated enquiry and holds review until explicit confirmation',async()=>{
+ const originalOrigin=process.env.PUBLIC_ORIGIN;
+ process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
+ try{
+  const f=await fixture();
+  f.conversation.guided_request_type='appointment';
+  f.conversation.callback_config.fields=[
+   {key:'handover_enquiry',label:'What is your enruiry?',type:'long_text',required:true,max_length:300,condition:{key:'name',equals:'Alex Example'}},
+   {key:'handover_guest_count',label:'How many guests are you bringing?',type:'short_text',required:true,max_length:20},
+  ];
+  f.tables.Message.push({id:'need-1',workspace_id:'A',conversation_id:'thread',role:'visitor',content:'I’d like to book a first visit for A garden office.'});
+  await f.call('Yes');
+  assert.equal(f.conversation.voice_form.values.handover_enquiry,undefined);
+  for(const value of ['Alex Example','alex at example dot invalid','07700 900123'])await f.call(value);
+  assert.equal(f.conversation.voice_form.values.handover_enquiry,'A garden office');
+  assert.match((await f.call('Two')).data.answer,/day and time/);
+  await f.call('skip');
+  const before=structuredClone(f.conversation.voice_form);
+  assert.equal(before.phase,'review');
+  const hold=await f.call('Hold on, please don’t book it yet. I need to check.');
+  assert.match(hold.data.answer,/Take your time/);
+  assert.equal(hold.data.bd.voiceForm.phase,'review');
+  assert.deepEqual(f.conversation.voice_form.values,before.values);
+  assert.equal(f.conversation.voice_form.reviewHash,before.reviewHash);
+  assert.equal(f.writes,0);
+  await f.call('Okay.');
+  assert.equal(f.writes,0);
+  await f.call('Hold on, my email is alex.corrected@example.invalid.');
+  assert.equal(f.conversation.voice_form.values.email,'alex.corrected@example.invalid');
+  assert.equal(f.writes,0);
+  assert.equal((await f.call('Yes, please send it.')).status,200);
+  assert.equal(f.writes,1);
+ }finally{
+  if(originalOrigin===undefined)delete process.env.PUBLIC_ORIGIN;
+  else process.env.PUBLIC_ORIGIN=originalOrigin;
+ }
+});
+
+test('a request form pauses to understand a business question before asking its next field',async()=>{const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture();await f.call('Yes');let result=await f.call('business:unclear');assert.equal(result.data.answer,'Which service do you mean?');assert.equal(result.data.bd.voiceForm.question,'Which service do you mean?');assert.deepEqual(result.data.bd.voiceForm.choices,[]);assert.equal(f.conversation.voice_form.pausedBusiness,true);result=await f.call('Conveyancing');assert.equal(result.data.answer,'Ordinary answer');assert.equal(f.conversation.voice_form.values.name,undefined,'clarification answer must not be captured as a name');assert.equal(f.conversation.voice_form.pausedBusiness,false);assert.match(result.data.bd.voiceForm.question,/name, email address and phone number/);assert.equal(f.writes,0);}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}});
+
+test('a realistic correction replay reaches one final submission without losing corrected contact details',async()=>{const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture();await f.collect('callback',false);let result=await f.call("No, it’s Jordan Example");assert.equal(result.data.bd.voiceForm.fields.find(field=>field.key==='name').value,'Jordan Example');assert.match(result.data.answer,/callback details/);result=await f.call('Email address');assert.match(result.data.answer,/correct email/);result=await f.call('jordan dot example three six five at example dot invalid');assert.equal(result.data.bd.voiceForm.fields.find(field=>field.key==='email').value,'jordan.example365@example.invalid');assert.equal(f.conversation.voice_form.phase,'review');assert.equal(f.writes,0);result=await f.call('Yes, please send it.');assert.equal(f.writes,1);assert.equal(f.submissions[0].name,'Jordan Example');assert.equal(f.submissions[0].email,'jordan.example365@example.invalid');assert.equal(result.data.bd.voiceForm.phase,'complete');}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}});
+
+test('qualify and pass to the team cannot silently reserve an internal calendar slot',async()=>{const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture('qualify_only');f.conversation.callback_config.provider='internal';f.conversation.callback_config.host_account_id='internal:A';const result=await f.call('Yes');assert.equal(result.status,200);assert.equal(f.conversation.voice_form.config.provider,'manual');assert.equal(f.conversation.voice_form.config.host_account_id,'');assert.equal(f.writes,0);}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}});
+
+
+test('a callback asks for the visitor preference then submits the confirmed calendar slot once',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const slot={start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:15:00Z',reserved_end:'2026-12-01T10:25:00Z',label:'Tuesday 1 December at 10am'};const f=await fixture('qualify_and_book',[slot]);
+  for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three','skip'])assert.equal((await f.call(text)).status,200);
+  assert.equal(f.conversation.voice_form.phase,'preference');assert.equal(f.writes,0);
+  let result=await f.call('Tuesday 1 December at ten in the morning');assert.equal(result.data.bd.voiceForm.phase,'review');assert.match(result.data.answer,/callback time below is available/);assert.equal(f.writes,0);
+  assert.equal(f.conversation.voice_form.phase,'review');assert.equal(f.writes,0);
+  result=await f.call('Yes, please send it.');assert.equal(f.writes,1);assert.equal(f.submissions[0].start,slot.start);assert.equal(result.data.bd.voiceForm.phase,'complete');await f.call('Yes');assert.equal(f.writes,1);
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+
+test('screen edits keep one request, reject stale edits and require fresh confirmation',async()=>{const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture();await f.collect();const version=f.conversation.voice_form.version;let result=await f.call('Updated details using the on-screen editor.',{formVersion:version-1,fieldEdits:{email:'updated@example.invalid'}});assert.equal(result.status,409);assert.equal(f.conversation.voice_form.values.email,'alex@example.invalid');result=await f.call('Updated details using the on-screen editor.',{formVersion:version,fieldEdits:{email:'bad'}});assert.equal(result.status,400);assert.ok(result.data.fields.email);assert.equal(f.conversation.voice_form.values.email,'alex@example.invalid');result=await f.call('Updated details using the on-screen editor.',{formVersion:version,fieldEdits:{email:'updated@example.invalid'}});assert.equal(result.status,200);assert.equal(result.data.bd.voiceForm.phase,'review');assert.equal(f.conversation.voice_form.consent,false);assert.equal(f.writes,0);await f.call('Yes, please send it.');assert.equal(f.writes,1);assert.equal(f.submissions[0].email,'updated@example.invalid');}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}});
+
+
+test('an internal appointment uses the checked slot reservation path rather than saving an appointment request',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const slot={start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:15:00Z',reserved_end:'2026-12-01T10:25:00Z'};const f=await fixture('qualify_and_book',[slot]);f.conversation.guided_request_type='appointment';
+  for(const text of ['Alex Example','alex@example.invalid','07700900123'])assert.equal((await f.call(text)).status,200);
+  assert.equal(f.conversation.voice_form.phase,'preference');assert.equal(f.conversation.voice_form.bookInCalendar,true);assert.equal(f.writes,0);
+  let result=await f.call('Tuesday 1 December 2026 at ten');assert.equal(result.data.bd.voiceForm.phase,'review');assert.match(result.data.answer,/Appointment time/);assert.match(result.data.answer,/confirm this appointment/);assert.equal(f.writes,0);
+  result=await f.call('Yes');assert.equal(f.writes,1);assert.equal(f.submissions[0].start,slot.start);assert.equal(f.submissions[0].requestType,undefined,'must not use the request-only workflow');assert.equal(result.data.bd.voiceForm.phase,'complete');
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
+
+test('the imported Intent key carries the known need into an equivalent request question',async()=>{const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{const f=await fixture('qualify_and_book',[],'g001');f.conversation.callback_config.fields=[{key:'question_1',label:'What kind of service do you need?',type:'short_text',required:true,max_length:300}];f.tables.Message.push({id:'original',workspace_id:'A',conversation_id:'thread',role:'visitor',content:'I need a garden office'});const result=await f.call('Yes');assert.equal(result.status,200);assert.equal(f.conversation.voice_form.values.question_1,'a garden office');assert.equal(f.conversation.voice_form.consent,false);assert.match(result.data.answer,/name, email address and phone number/);assert.equal(f.writes,0);}finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}});
+
+test('reviewing knowledge during an appointment form does not collect an answer or reset the form',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
+ try{
+  const f=await fixture();
+  await f.call('Yes');
+  const form=structuredClone(f.conversation.voice_form);
+  assert.equal(form.phase,'field');
+  const review=await f.call('Review knowledge',{testHarness:true,formVersion:form.version});
+  assert.equal(review.status,200);assert.equal(review.data.knowledgeReview,true);
+  assert.deepEqual(f.conversation.voice_form,form);assert.equal(f.writes,0);
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});

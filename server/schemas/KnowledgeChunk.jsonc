@@ -1,0 +1,56 @@
+{
+  "name": "KnowledgeChunk",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "source_title": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "content": {
+      "type": "string",
+      "description": "Original text of the chunk, used as agent context"
+    },
+    "search_text": {
+      "type": "string",
+      "description": "Lowercased copy of the chunk used for keyword matching"
+    },
+    "position": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "source_id",
+    "content"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

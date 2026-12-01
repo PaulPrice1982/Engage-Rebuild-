@@ -1,0 +1,50 @@
+import {reconcileErasureLedger} from './runtime/retention.ts';
+import {ensureFeatureSchema} from './runtime/feature-schema.ts';
+import express from 'express';
+import {rateLimit} from 'express-rate-limit';
+import {readdir} from 'node:fs/promises';
+import {atomic,query,entity} from './runtime/store.ts';
+import {authAction,invite,nativePrincipal} from './runtime/auth.ts';
+import {oauthStart,oauthCallback} from './runtime/oauth.ts';
+import {createClientFromRequest} from './runtime/client.ts';
+import {requestUser} from './shared/pilot.ts';
+import {HttpError} from './runtime/errors.ts';
+import {openAiKeySettings} from './runtime/openai-key.ts';
+import {anthropicKeySettings} from './runtime/anthropic-key.ts';
+import {elevenLabsKeySettings} from './runtime/elevenlabs-key.ts';
+import {liveVoiceEnabled} from './shared/live-voice.ts';
+import {guardrailsEnabled} from './shared/platform-guardrails.mjs';
+import {guidedHandoffEnabled} from './shared/handoff.ts';
+import {initializeBridalSpeechEngine} from './runtime/speech-engine-settings.ts';
+export async function createApp(){
+ await ensureFeatureSchema();
+ await reconcileErasureLedger();
+ try{await elevenLabsKeySettings.initialize();}catch{console.error('Saved ElevenLabs key could not be loaded. Re-enter it in ElevenLabs integration.');}
+ try{await initializeBridalSpeechEngine();}catch{console.error('Saved Bridal Speech Engine settings could not be loaded.');}
+ try{await anthropicKeySettings.initialize();}catch{console.error('Saved Anthropic key could not be loaded. Re-enter it in Anthropic integration.');}
+ try{await openAiKeySettings.initialize();}catch{console.error('Saved OpenAI key could not be loaded. Re-enter it in OpenAI integration.');}
+ const app=express();app.disable('x-powered-by');app.set('trust proxy','loopback');
+ app.use((req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');if(req.path.startsWith('/api'))res.setHeader('Cache-Control','no-store');if(process.env.NODE_ENV==='production')res.setHeader('Strict-Transport-Security','max-age=31536000');next();});
+ app.get('/api/health/live',(_req,res)=>res.json({status:'ok'}));
+ app.get('/api/health/ready',async(_req,res)=>{try{await query('SELECT TOP 1 id FROM [engage].[Workspace]');for(const table of ['Contact','CallbackRequest','CallbackConfig','CallbackActivity'])await query('SELECT TOP 1 id FROM [engage].['+table+']');res.json({status:'ready',capabilities:['callbacks-v1',...(liveVoiceEnabled()?['conversational-voice-v1']:[]),...(guidedHandoffEnabled()?['conversation-handoff-v1','customer-console-v2','spoken-forms-v1','spoken-form-turns-v1','customer-lead-types-v1','calendar-availability-config-v1','ask-detent-v1','calendar-blocks-v1','conversation-recovery-v1','local-time-form-controls-v1','callback-preference-first-v1','engagement-bank-v1','agent-led-editable-summary-v1','local-phone-input-v1','team-routing-question-bank-v1','customer-onboarding-help-v1','daily-knowledge-telemetry-v1','conversational-journey-v2','conversational-journey-v3','conversational-journey-v4','elevenlabs-voice-v1','elevenlabs-speech-io-v2','bd-instructions-v1','test-harness-v1','answer-first-qualification-v1','assistant-behaviour-v1','approved-scope-v1','callback-subject-v1','checked-response-v1','voice-sample-v1']:[]),...(guardrailsEnabled()?['platform-guardrails-v1']:[]),...(process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'?['bridal-speech-engine-v1','bridal-realtime-comparison-v1','bridal-turn-order-v1']:[])]});}catch{res.status(503).json({status:'database-unavailable'});}});
+ app.use('/api',rateLimit({windowMs:60000,limit:300,standardHeaders:'draft-8',legacyHeaders:false}));
+ app.use('/api/auth',rateLimit({windowMs:900000,limit:40,standardHeaders:'draft-8',legacyHeaders:false}));
+ app.use('/api/functions/adminPasswordLogin',rateLimit({windowMs:900000,limit:30,standardHeaders:'draft-8',legacyHeaders:false}));
+ app.use('/api/functions/unifiedLogin',rateLimit({windowMs:900000,limit:30,standardHeaders:'draft-8',legacyHeaders:false}));
+ app.use('/api/functions/pilotLogin',rateLimit({windowMs:900000,limit:30,standardHeaders:'draft-8',legacyHeaders:false}));
+ app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});
+ // Raw bytes preserve multipart boundaries and uploaded audio/documents for Web Request handlers.
+ app.use('/api',express.raw({type:()=>true,limit:'24mb'}));
+ const handlers=new Map();for(const name of await readdir(new URL('./functions/',import.meta.url))){const module=await import('./functions/'+name+'/entry.ts');handlers.set(name,module.default);}
+ const webRequest=(req:any)=>{const headers=new Headers();for(const[k,v]of Object.entries<any>(req.headers))if(v!==undefined&&!['host','content-length','transfer-encoding'].includes(k))headers.set(k,Array.isArray(v)?v.join(','):v);return new Request((process.env.PUBLIC_ORIGIN||'http://localhost:3001')+req.originalUrl,{method:req.method,headers,...(!['GET','HEAD'].includes(req.method)&&req.body?.length?{body:req.body}: {})});};
+ const send=async(res:any,response:Response)=>{res.status(response.status);response.headers.forEach((v,k)=>res.setHeader(k,v));res.end(Buffer.from(await response.arrayBuffer()));};
+ const execute=async(req:any,res:any,work:(r:Request)=>Promise<Response>,transactional:boolean|((body:any)=>boolean)=true)=>{try{const request=webRequest(req);let body:any={};try{body=(request.headers.get('content-type')||'').includes('multipart/form-data')?Object.fromEntries(await request.clone().formData()):await request.clone().json();}catch{}let workspaceId=body.workspaceId;if(!workspaceId&&body.key){const workspace=(await entity('Workspace').filter({embed_key:String(body.key)},undefined,1))[0];workspaceId=workspace?.id;}const key=String(workspaceId||body.key||body.email||body.resetToken||req.path);const run=async()=>{try{const result=await work(request);if(result.status>=500)throw Object.assign(new Error('Workflow failed'),{response:result});return result;}catch(error){if(error instanceof HttpError&&error.status<500)return Response.json({error:error.message},{status:error.status});throw error;}};const shouldTransact=typeof transactional==='function'?transactional(body):transactional;const response=shouldTransact?await atomic(key,run):await run();await send(res,response);}catch(error){if((error as any)?.response instanceof Response)return send(res,(error as any).response);const status=error instanceof HttpError?error.status:500;console.error(JSON.stringify({event:'request_failed',path:req.path,status,message:error instanceof Error?error.message:'unknown'}));res.status(status).json({error:status<500?(error as Error).message:'The server could not complete this request.'});}};
+ app.get('/api/settings',(_req,res)=>res.json({id:'engage',public_settings:{name:'Detent Engage'},auth_config:{google:!!process.env.GOOGLE_CLIENT_ID,registration:process.env.ALLOW_REGISTRATION==='true'}}));
+ app.post('/api/functions/:name',(req,res)=>{const handler=handlers.get(req.params.name);if(!handler)return res.status(404).json({error:'Unknown function.'});const direct=['manageCallbacks','manageInternalCalendar','converseWithAgent','askDetent','manageCustomerOnboarding','manageBridalSpeechEngine'].includes(req.params.name);const transactional=req.params.name==='manageLiveVoice'?(body=>!['edit','answer','transcript'].includes(body.action)):!direct;return execute(req,res,handler,transactional);});
+ app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
+ app.get('/api/oauth/:provider/start',(req,res)=>execute(req,res,r=>oauthStart(String(req.params.provider),r)));
+ app.get('/api/oauth/:provider/callback',(req,res)=>execute(req,res,r=>oauthCallback(String(req.params.provider),r)));
+ app.use('/api',(_req,res)=>res.status(404).json({error:'Unknown API route.'}));
+ app.use((error:any,_req:any,res:any,_next:any)=>res.status(error.status===413?413:400).json({error:error.status===413?'Upload is too large.':'Invalid request.'}));
+ return app;
+}

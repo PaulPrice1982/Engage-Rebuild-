@@ -1,0 +1,67 @@
+{
+  "name": "CalendarException",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "host_email": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string",
+      "description": "Local date the exception applies to, as YYYY-MM-DD"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "unavailable",
+        "extra"
+      ],
+      "default": "unavailable",
+      "description": "Blocked time, or extra time opened beyond the weekly working hours"
+    },
+    "start": {
+      "type": "string",
+      "description": "Local start time as HH:MM; empty blocks or opens the whole day"
+    },
+    "end": {
+      "type": "string",
+      "description": "Local end time as HH:MM; empty blocks or opens the whole day"
+    },
+    "note": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "host_email",
+    "date",
+    "kind"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

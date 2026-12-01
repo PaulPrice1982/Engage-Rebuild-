@@ -1,0 +1,27 @@
+import {pathToFileURL,fileURLToPath} from 'node:url';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {buildSnippet} from '../src/components/embed/buildSnippet.js';
+const nodes=[],events={};let mounted=null;
+const document={body:{appendChild:e=>{mounted=e;}},createElement:tag=>{const e={tag,style:{},children:[],attrs:{},appendChild(c){this.children.push(c);},setAttribute(k,v){this.attrs[k]=v;}};nodes.push(e);return e;},getElementById:id=>mounted?.id===id?mounted:null,addEventListener:(n,f)=>{events[n]=f;}};
+const window={addEventListener:(n,f)=>{events[n]=f;}};
+const html=buildSnippet('https://app.example.com','public-demo-key','#0E1B2A','');
+assert.ok(html.endsWith('</script>'),'Produces valid closing script tag');
+const js=html.slice('<script>'.length,-'</script>'.length);
+vm.runInNewContext(js,{document,window,encodeURIComponent});
+const iframe=nodes.find(n=>n.tag==='iframe'),button=nodes.find(n=>n.tag==='button'),panel=nodes[1];
+assert.equal(iframe.allow,'microphone; autoplay');
+assert.equal(iframe.src,'https://app.example.com/widget?key=public-demo-key');
+assert.ok(nodes.some(n=>n.innerHTML?.includes('aria-label="Detent"')),'Uses supplied D launcher mark');
+panel.style.display='none'; // Browser CSSStyleDeclaration parses display from cssText.
+button.onclick();assert.equal(panel.style.display,'block');assert.equal(button.attrs['aria-expanded'],'true');
+events.message({origin:'https://evil.example',source:iframe.contentWindow,data:'detent:close'});assert.equal(panel.style.display,'block');
+events.message({origin:'https://app.example.com',source:iframe.contentWindow,data:'detent:close'});assert.equal(panel.style.display,'none');
+vm.runInNewContext(js,{document,window,encodeURIComponent});assert.equal(nodes.filter(n=>n.tag==='iframe').length,1);
+assert.ok(mounted.style.cssText.includes('position:fixed')&&mounted.style.cssText.includes('right:20px')&&mounted.style.cssText.includes('bottom:20px'),'Launcher is fixed bottom-right');
+assert.ok(panel.style.cssText.includes('bottom:72px')&&panel.style.cssText.includes('max-width:calc(100vw - 40px)'),'Chat floats above launcher and fits mobile width');
+button.onclick();events.keydown({key:'Escape'});assert.equal(panel.style.display,'none');
+assert.equal(button.attrs['aria-controls'],'detent-engage-chat-panel');
+const hostile=buildSnippet('https://app.example.com','public-key','#0E1B2A','https://example.com/</script><script>alert(1)</script>');
+assert.equal((hostile.match(/<\/script>/g)||[]).length,1,'Configuration cannot inject a closing script tag');
+console.log('13 embed-loader and floating-window checks passed.');

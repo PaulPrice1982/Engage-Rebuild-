@@ -1,0 +1,125 @@
+import WebSocket from 'ws';
+import {BRIDAL_REALTIME_MODEL,BRIDAL_REALTIME_PROVIDER} from '../shared/speech-engine.ts';
+import {createRealtimeSpeech,createRealtimeTranscriptRouter,openBridalRealtime} from './bridal-realtime.ts';
+import {randomBytes} from 'node:crypto';
+import {entity} from './store.ts';
+import {dbContext} from './store.ts';
+import {conversationTurn} from '../functions/converseWithAgent/entry.ts';
+import {formQuestion,formPayload} from '../shared/voice-form.ts';
+import {createClientFromRequest} from './client.ts';
+import {voiceAccess,validVoiceSession} from '../shared/voice.ts';
+import {createLiveVoiceController,liveVoiceConfiguration,LIVE_VOICE_MAX_MS} from '../shared/live-voice.ts';
+import {elevenSpeech,validateElevenVoice,recordElevenUsage} from '../shared/elevenlabs.ts';
+import {recordSpeechUsage} from '../shared/usage.ts';
+import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
+import {tenantAI,validateAI} from '../shared/ai.ts';
+import {openAIRequest} from '../shared/voice.ts';
+import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
+
+const sessions=new Map();
+export async function closeLiveVoiceSessions(){
+ await Promise.all([...sessions.values()].map(entry=>new Promise(resolve=>{
+  if(!entry.socket||entry.socket.readyState>=2){entry.close?.();resolve(undefined);return;}
+  const timeout=setTimeout(()=>resolve(undefined),2000);
+  entry.socket.once('close',()=>{clearTimeout(timeout);resolve(undefined);});entry.close?.();
+ })));
+}
+const leaseToken=()=>randomBytes(24).toString('hex');
+export function findLiveVoice(id,secret,workspaceId,conversationId){
+ const entry=sessions.get(id);
+ return entry&&entry.secret===secret&&entry.workspaceId===workspaceId&&entry.conversationId===conversationId?entry:null;
+}
+export async function startLiveVoice(req,body,auth,conversation,dependencies={}){
+ if(sessions.size>=30||[...sessions.values()].filter(s=>s.workspaceId===auth.workspace.id&&!s.closed).length>=2)throw Error('Voice is busy for this customer. Try again shortly.');
+ const realtime=body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
+ const eleven=!realtime&&auth.workspace.voice_provider==='elevenlabs';if(eleven)await (dependencies.validateElevenVoice||validateElevenVoice)(auth.workspace);
+ const upstream=dependencies.fetch||fetch,Socket=dependencies.Socket||WebSocket;
+ const behaviour=await readAssistantBehaviour({entities:{BDConfigVersion:entity('BDConfigVersion')}},auth.workspace);
+ const requestOpening=conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)?formQuestion(conversation.voice_form):'';
+ const openingQuestion=requestOpening||assistantOpening(behaviour);
+ const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,auth.workspace.realtime_voice_name):null;
+ let data=null,providerId=null;
+ if(!eleven&&!realtime){
+  const response=await upstream('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+auth.apiKey,'Content-Type':'application/json'},
+   body:JSON.stringify({session:liveVoiceConfiguration({voice:auth.workspace.live_voice_name,openingQuestion,openingPrompt:requestOpening}),transport:{type:'webrtc',sdp:body.sdp}}),signal:AbortSignal.timeout(20000)});
+  if(!response.ok)throw Error('Live voice is unavailable for the configured OpenAI account. Please try again later or type your question.');
+  data=await response.json();providerId=data.session?.id;
+  if(typeof providerId!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(providerId)||typeof data.transport?.sdp!=='string')throw Error('The voice service returned an invalid connection.');
+ }
+ const id=leaseToken(),secret=leaseToken();
+ const entry={id,secret,realtime,workspaceId:auth.workspace.id,conversationId:conversation.id,closed:false,formVersion:conversation.voice_form?.version,turns:[],seq:0,error:'',audioError:'',voiceState:null,controller:null,speech:null,audio:[],socket:null,timer:null,heartbeat:null,retention:null,close:null};
+ sessions.set(id,entry);
+ // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
+ return dbContext.run(undefined,async()=>{
+  const startedAt=Date.now();let usageRecord,providerSeconds=null,providerBreakdown={};
+  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open'});}catch{console.error('Live usage record failed.');}
+  const headers=new Headers(req.headers);headers.set('Content-Type','application/json');
+  const socket=eleven?null:new Socket(realtimeCall?.url||'wss://api.openai.com/v1/live/sessions/'+encodeURIComponent(providerId)+'/attach',{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});
+  entry.socket=socket;
+  const sendProvider=event=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
+  const realtimeSpeech=realtime?createRealtimeSpeech({send:sendProvider,onState:state=>{entry.voiceState=state;},onAudioError:error=>{entry.audioError=error;entry.voiceState='listening';}}):null;
+  let transcriptRouter:ReturnType<typeof createRealtimeTranscriptRouter>|undefined;
+  const send=event=>{
+   if(realtimeSpeech){realtimeSpeech.open(event);return;}
+   entry.speech?.handle(event);sendProvider(event);
+  };
+  entry.close=()=>{
+   if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];
+   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(realtimeCall){transcriptRouter?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
+   else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
+   entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref();
+  };
+  if(!realtime)entry.speech=createApplicationVoiceOutput({speak:eleven?((text,signal)=>dbContext.run(undefined,async()=>{const result=await (dependencies.elevenSpeech||elevenSpeech)(text,auth.workspace,{signal});if(dependencies.recordSpeechUsage)await dependencies.recordSpeechUsage(auth.workspace,auth.workspace.elevenlabs_model,text.length);else await recordElevenUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,auth.workspace.elevenlabs_model,text.length);return result;})):(async (text,signal)=>{
+   const settings=validateAI(tenantAI(auth.workspace));
+   const instructions='Speak English with a natural, neutral British (UK) accent, not an American accent. Keep the UK accent consistent. Speak warmly and conversationally. Use full weekday and month names; preserve names, email addresses, web addresses, reference codes and exact values. Read only the supplied words and preserve all conditions and facts. This is an AI assistant.';
+   const response=await openAIRequest('speech',auth.apiKey,{model:settings.speech_model,voice:settings.voice_name,input:text,response_format:'mp3',...(settings.speech_model==='gpt-4o-mini-tts'?{instructions}:{})},true,AbortSignal.any([signal,AbortSignal.timeout(12_000)]));
+   const bytes=new Uint8Array(await response.arrayBuffer());await recordSpeechUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,'openai',settings.speech_model,'speech',{characters_submitted:Array.from(text).length});if(bytes.length>4*1024*1024)throw new Error('Spoken reply too large.');let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));return {audio:btoa(binary),mimeType:'audio/mpeg'};
+  }),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);while(entry.audio.length>8||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;}});
+  entry.controller=createLiveVoiceController({send,externalSpeech:true,openingQuestion,initialRequestForm:!!requestOpening,
+   onQuestion:()=>{entry.speech?.interrupt();if(realtimeSpeech&&(entry.voiceState==='speaking'||entry.voiceState==='preparing'))realtimeSpeech.interrupt();entry.audio=[];entry.audioError='';entry.voiceState='thinking';},
+   ask:dependencies.ask||(async (question,control)=>{
+    const request=new Request(req.url,{method:'POST',headers,body:JSON.stringify({key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,message:question,turnId:control?.turnId,formVersion:control?.formVersion??entry.formVersion,fieldEdits:control?.fieldEdits,inputMode:'voice',testHarness:body.testHarness===true})});
+    const client=createClientFromRequest(request),access=await voiceAccess(client,request,body);
+    if(access.error||!await validVoiceSession(client,access.workspace,conversation.id,body.sessionToken))throw Error('Voice access ended.');
+    const result=await conversationTurn(request,realtime?{...control,settleConfirmation:control?.formVersion===undefined}:control);
+    if(control?.fieldEdits&&result.status===400){const error=await result.json();return {formEditErrors:error.fields||{details:error.error},answer:'Check the edited details.'};}
+    if(result.status===409){const refreshed=await voiceAccess(client,request,body);const fresh=!refreshed.error&&await validVoiceSession(client,refreshed.workspace,conversation.id,body.sessionToken);if(fresh?.voice_form){const form=formPayload(fresh.voice_form);entry.formVersion=form.version;return {...(control?.fieldEdits?{formEditErrors:{details:'The request changed. Check the latest details before editing.'}}:{}),answer:'The request changed. '+form.question,conversationId:conversation.id,sessionToken:body.sessionToken,bd:{state:form.active?'details_required':'requested',detailsRequired:form.active,qualifiedForHandoff:true,requestType:form.kind,voiceForm:form}};}}
+    if(!result.ok)throw Error('Answer unavailable');const reply=await result.json();if(!reply.knowledgeReview)entry.formVersion=reply.bd?.voiceForm?.version;return reply;
+   }),
+   onTurn:turn=>{
+    if(realtime&&turn.interrupted&&turn.reply.bd?.voiceForm?.phase!=='complete')return;
+    if(!turn.interrupted){entry.voiceState='preparing';entry.speech?.reply(turn.reply);realtimeSpeech?.reply(turn.reply,turn.question);}
+    entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();
+   },
+   onError:error=>{entry.error=error;},
+  });
+  if(realtimeSpeech)transcriptRouter=createRealtimeTranscriptRouter({
+   controller:entry.controller,
+   onSpeech:()=>{realtimeSpeech.interrupt(false);entry.audioError='';entry.voiceState='listening';},
+   onFailure:()=>{entry.audioError='I didn’t catch the full question. Please try again or type it here.';entry.voiceState='listening';},
+  });
+  if(socket){socket.on('message',bytes=>{try{const event=JSON.parse(bytes.toString());
+   if(realtimeSpeech){
+    if(event.type==='error'){
+     if(['response_cancel_not_active','output_audio_buffer_clear_not_active'].includes(event.error?.code))return;
+     entry.audioError='OpenAI voice could not complete this turn. You can continue in chat.';entry.voiceState='listening';return;
+    }
+    realtimeSpeech.event(event);
+    transcriptRouter?.handle(event);
+    return;
+   }
+   if(['session.usage.updated','session.closed'].includes(event.type)&&Number.isFinite(event.usage?.seconds)&&event.usage.seconds>=0){providerSeconds=event.usage.seconds;const {active_seconds,paused_seconds}=event.usage;providerBreakdown={active_seconds:Number.isFinite(active_seconds)&&active_seconds>=0?active_seconds:null,paused_seconds:Number.isFinite(paused_seconds)&&paused_seconds>=0?paused_seconds:null};if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{duration_seconds:providerSeconds,duration_reported:true,...providerBreakdown}).catch(()=>console.error('Live usage update failed.'));}if(event.type==='session.closed'){entry.close();socket.close();return;}if(event.type==='error'){entry.error='Live voice could not continue. Please retry or type your question.';entry.close();return;}entry.controller.handle(event);}catch{entry.error='The voice connection returned an invalid event.';entry.close();}});
+   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());}
+  try{
+   if(socket)await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
+   entry.timer=setTimeout(()=>entry.close(),LIVE_VOICE_MAX_MS);entry.timer.unref();
+   let checking=false;
+   entry.heartbeat=setInterval(async()=>{
+    if(checking||entry.closed)return;checking=true;
+    try{const client=createClientFromRequest(req),current=await voiceAccess(client,req,body);if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}
+   },15000);entry.heartbeat.unref();
+   return {id,secret,...(eleven?{}:{sdp:realtimeCall?.sdp||data.transport.sdp}),maxDurationMs:LIVE_VOICE_MAX_MS,voiceProvider:realtime?BRIDAL_REALTIME_PROVIDER:eleven?'elevenlabs':'openai'};
+  }catch(error){entry.close();throw error;}
+ });
+}

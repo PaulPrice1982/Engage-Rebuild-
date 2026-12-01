@@ -1,0 +1,23 @@
+export const REALTIME_VOICES=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
+export const ASSISTANT_LOCALE = 'en-GB';
+export const LIVE_VOICES=['vesper','marin','cedar','coral','sage','echo','alloy','ash','ballad','shimmer','verse','willow'];
+export function preferences(ws={}){return {voice_provider:ws.voice_provider==='elevenlabs'?'elevenlabs':'openai',elevenlabs_model:ws.elevenlabs_model||'eleven_flash_v2_5',elevenlabs_voice_id:ws.elevenlabs_voice_id||'',regional_locale:ws.regional_locale||'en-GB',display_timezone:ws.display_timezone||'Europe/London',date_format:ws.date_format||'day_month_year',time_format:ws.time_format||'12',live_voice_model:'gpt-live-1',live_voice_name:LIVE_VOICES.includes(ws.live_voice_name)?ws.live_voice_name:'vesper',speech_model:ws.speech_model||'gpt-4o-mini-tts',voice_name:ws.voice_name||'coral',transcription_model:ws.transcription_model||'whisper-1'};}
+export function validatePreferences(raw){
+ const out={};
+ for(const [key,value] of Object.entries(raw)){
+  if(key==='bridal_voice_provider'&&['openai-realtime','elevenlabs-speech-engine'].includes(value))out[key]=value;
+  else if(key==='realtime_voice_name'&&REALTIME_VOICES.includes(value))out[key]=value;
+  else if(key==='voice_provider'&&['openai','elevenlabs'].includes(value))out[key]=value;
+  else if(key==='elevenlabs_model'&&['eleven_flash_v2_5','eleven_turbo_v2_5','eleven_multilingual_v2','eleven_v3'].includes(value))out[key]=value;
+  else if(key==='elevenlabs_voice_id'&&/^[a-zA-Z0-9_-]{0,100}$/.test(String(value)))out[key]=String(value);
+  else if(key==='regional_locale'){try{out[key]=Intl.getCanonicalLocales(String(value))[0];new Intl.DateTimeFormat(out[key]).format();}catch{throw Error('Choose a valid regional locale.');}}
+  else if(key==='display_timezone'){try{new Intl.DateTimeFormat('en',{timeZone:String(value)}).format();out[key]=String(value);}catch{throw Error('Choose a recognised timezone.');}}
+  else if(key==='date_format'&&['day_month_year','month_day_year','year_month_day'].includes(value))out[key]=value;
+  else if(key==='time_format'&&['12','24'].includes(value))out[key]=value;
+  else if(key==='live_voice_model'&&value==='gpt-live-1')out[key]=value;
+  else if(key==='live_voice_name'&&LIVE_VOICES.includes(value))out[key]=value;
+  else if(['speech_model','voice_name','transcription_model'].includes(key))out[key]=String(value);
+  else throw Error('Unsupported customer preference.');
+ }
+ return out;
+}

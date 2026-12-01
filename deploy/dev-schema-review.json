@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "sourceSchemaSha256": "7c2f0ce3ac997e112ad8ca470f44ba494a6138b2799252b3278cd1d92a1503d1",
+  "compatibleInstalledSchemas": [
+    {
+      "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
+      "description": "Existing callback/CRM schema used by Dev before 2026.11.19v0.10"
+    },
+    {
+      "sha256": "a23a8c19b01cc70e7877c1dec55c3d5f4e214b9a28149fadba0f19d32c1b969f",
+      "description": "Historical baseline with unused lead scoring configuration"
+    },
+    {
+      "sha256": "7c2f0ce3ac997e112ad8ca470f44ba494a6138b2799252b3278cd1d92a1503d1",
+      "description": "Fresh-install baseline without the retired threshold field"
+    }
+  ],
+  "migrationFile": "database/002-dev-knowledge-telemetry.sql",
+  "migrationSha256": "2745f26fdc97c5f26ec25a6a97f28165ee048ef15339775c65551702049acaf5",
+  "tables": [
+    "AgentUsage",
+    "ArchiveAccessAudit",
+    "CommercialRequest",
+    "ConversationArchive",
+    "CustomerErasure",
+    "IntegrationCatalog",
+    "IntegrationSuggestion",
+    "UsageAlert"
+  ],
+  "existingTableChanges": [
+    {
+      "table": "BDConfigVersion",
+      "additionalComputedColumns": [
+        "[question_bank_instructions] AS JSON_VALUE([data], '$.question_bank_instructions')",
+        "[question_bank_source] AS JSON_VALUE([data], '$.question_bank_source')",
+        "[team_handover] AS JSON_QUERY([data], '$.team_handover')"
+      ]
+    },
+    {
+      "table": "BDQuestion",
+      "additionalComputedColumns": [
+        "[answer_hint] AS JSON_VALUE([data], '$.answer_hint')",
+        "[ask_when_text] AS JSON_VALUE([data], '$.ask_when_text')",
+        "[candidate] AS CASE JSON_VALUE([data], '$.candidate') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END",
+        "[conversation_purpose] AS JSON_VALUE([data], '$.conversation_purpose')",
+        "[guidance_text] AS JSON_VALUE([data], '$.guidance_text')",
+        "[qualification_percent] AS TRY_CONVERT(float,JSON_VALUE([data], '$.qualification_percent'))",
+        "[sector] AS JSON_VALUE([data], '$.sector')",
+        "[source_keys] AS JSON_VALUE([data], '$.source_keys')",
+        "[supporting_answer] AS JSON_VALUE([data], '$.supporting_answer')",
+        "[topic] AS JSON_VALUE([data], '$.topic')"
+      ]
+    },
+    {
+      "table": "CallbackRequest",
+      "additionalComputedColumns": [
+        "[owner_host] AS JSON_VALUE([data], '$.owner_host')",
+        "[owner_host_name] AS JSON_VALUE([data], '$.owner_host_name')",
+        "[team_handover] AS JSON_QUERY([data], '$.team_handover')"
+      ]
+    },
+    {
+      "table": "Conversation",
+      "additionalComputedColumns": [
+        "[agent_reply_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.agent_reply_count'))",
+        "[anonymised] AS CASE JSON_VALUE([data], '$.anonymised') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END",
+        "[engaged] AS CASE JSON_VALUE([data], '$.engaged') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END",
+        "[grounded_answer_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.grounded_answer_count'))",
+        "[last_activity_at] AS JSON_VALUE([data], '$.last_activity_at')",
+        "[visitor_message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.visitor_message_count'))"
+      ]
+    },
+    {
+      "table": "KnowledgeSource",
+      "additionalComputedColumns": [
+        "[help_history] AS JSON_QUERY([data], '$.help_history')",
+        "[help_supplied_hash] AS JSON_VALUE([data], '$.help_supplied_hash')",
+        "[last_refreshed_at] AS JSON_VALUE([data], '$.last_refreshed_at')"
+      ]
+    },
+    {
+      "table": "LeadRequest",
+      "additionalComputedColumns": [
+        "[team_handover] AS JSON_QUERY([data], '$.team_handover')"
+      ]
+    },
+    {
+      "table": "SectorInsight",
+      "additionalComputedColumns": [
+        "[signals_hash] AS JSON_VALUE([data], '$.signals_hash')"
+      ]
+    },
+    {
+      "table": "Workspace",
+      "additionalComputedColumns": [
+        "[archived_at] AS JSON_VALUE([data], '$.archived_at')",
+        "[business_address] AS JSON_VALUE([data], '$.business_address')",
+        "[contact_phone] AS JSON_VALUE([data], '$.contact_phone')",
+        "[conversation_retention_days] AS TRY_CONVERT(float,JSON_VALUE([data], '$.conversation_retention_days'))",
+        "[credit_tokens] AS TRY_CONVERT(float,JSON_VALUE([data], '$.credit_tokens'))",
+        "[credits_url] AS JSON_VALUE([data], '$.credits_url')",
+        "[date_format] AS JSON_VALUE([data], '$.date_format')",
+        "[display_timezone] AS JSON_VALUE([data], '$.display_timezone')",
+        "[learning_checked_at] AS JSON_VALUE([data], '$.learning_checked_at')",
+        "[learning_error] AS JSON_VALUE([data], '$.learning_error')",
+        "[learning_signal_hash] AS JSON_VALUE([data], '$.learning_signal_hash')",
+        "[legal_hold] AS CASE JSON_VALUE([data], '$.legal_hold') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END",
+        "[legal_hold_reason] AS JSON_VALUE([data], '$.legal_hold_reason')",
+        "[live_voice_model] AS JSON_VALUE([data], '$.live_voice_model')",
+        "[live_voice_name] AS JSON_VALUE([data], '$.live_voice_name')",
+        "[monthly_token_allowance] AS TRY_CONVERT(float,JSON_VALUE([data], '$.monthly_token_allowance'))",
+        "[onboarding] AS JSON_QUERY([data], '$.onboarding')",
+        "[onboarding_request_id] AS JSON_VALUE([data], '$.onboarding_request_id')",
+        "[pre_agent_baseline] AS JSON_QUERY([data], '$.pre_agent_baseline')",
+        "[primary_contact_name] AS JSON_VALUE([data], '$.primary_contact_name')",
+        "[purge_after] AS JSON_VALUE([data], '$.purge_after')",
+        "[regional_locale] AS JSON_VALUE([data], '$.regional_locale')",
+        "[retention_checked_at] AS JSON_VALUE([data], '$.retention_checked_at')",
+        "[retention_enabled] AS CASE JSON_VALUE([data], '$.retention_enabled') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END",
+        "[retention_error] AS JSON_VALUE([data], '$.retention_error')",
+        "[sector_checked_at] AS JSON_VALUE([data], '$.sector_checked_at')",
+        "[sector_learning_error] AS JSON_VALUE([data], '$.sector_learning_error')",
+        "[team_handover_cursors] AS JSON_QUERY([data], '$.team_handover_cursors')",
+        "[time_format] AS JSON_VALUE([data], '$.time_format')",
+        "[upgrade_url] AS JSON_VALUE([data], '$.upgrade_url')",
+        "[usage_alerts_enabled] AS CASE JSON_VALUE([data], '$.usage_alerts_enabled') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END"
+      ]
+    }
+  ]
+}

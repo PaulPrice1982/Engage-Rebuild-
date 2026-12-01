@@ -1,0 +1,24 @@
+import {appendFile,mkdir,readFile,unlink} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import path from 'node:path';
+import {entities,atomic} from './store.ts';
+import {schemas} from './schema.ts';
+import {allRows} from '../shared/daily-maintenance.ts';
+import {applyRetention} from '../shared/retention.ts';
+const dev=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev'&&Number(process.env.PORT)===3003;
+const ledger=()=>path.resolve(process.env.PRIVACY_ERASURE_LEDGER||'C:/DetentData/engage-dev/privacy-erasure-ledger.jsonl');
+export async function runRetentionMaintenance(processTranscripts=true){
+ if(!dev())return {};
+ const service={entities:entities('retention-maintenance')};
+ return applyRetention({service,lock:atomic,processTranscripts,tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseFiles:async keys=>{
+  const root=path.resolve(process.env.STORAGE_PATH||'var/uploads');for(const key of keys){if(!/^[a-f0-9]{48}\.(docx|pdf)$/i.test(key))throw Error('Invalid private-file key.');const target=path.resolve(root,key);if(path.dirname(target)!==root)throw Error('Invalid private-file path.');await unlink(target).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+ }});
+}
+export async function reconcileErasureLedger(){
+ if(!dev())return;
+ let lines;try{lines=(await readFile(ledger(),'utf8')).trim().split('\n').filter(Boolean);}catch(error){if(error.code==='ENOENT')return;throw error;}
+ const erased=new Set(lines.map(line=>{const item=JSON.parse(line);if(!/^[a-f0-9]{64}$/.test(item.tenantKey))throw Error('Invalid privacy erasure ledger.');return item.tenantKey;}));
+ for(const ws of await allRows(entities().Workspace,{}))if(erased.has(createHash('sha256').update(ws.id).digest('hex')))await entities().Workspace.update(ws.id,{customer_state:'archived',status:'paused',legal_hold:false,purge_after:new Date(0).toISOString()});
+ // Complete erasures before serving a database restored from an earlier backup.
+ await runRetentionMaintenance(false);
+}

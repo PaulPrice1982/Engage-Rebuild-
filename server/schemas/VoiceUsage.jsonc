@@ -1,0 +1,45 @@
+{
+  "name": "VoiceUsage",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string",
+      "enum": [
+        "transcribe",
+        "speak"
+      ]
+    }
+  },
+  "required": [
+    "workspace_id",
+    "operation"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

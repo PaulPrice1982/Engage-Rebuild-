@@ -1,0 +1,6 @@
+import {createCipheriv,createDecipheriv,randomBytes,hkdfSync} from 'node:crypto';
+function keyFor(secret){const raw=Buffer.from(secret||'','base64');if(raw.length!==32)throw Error('Conversation archive encryption is not configured.');return hkdfSync('sha256',raw,Buffer.from('detent-engage'),Buffer.from('conversation-archive-v1'),32);}
+const aad=row=>Buffer.from(JSON.stringify([row.workspace_id,row.conversation_id,row.expires_at]));
+export function archiveExpiry(lastActivity){return new Date(Date.parse(lastActivity)+90*86400000).toISOString();}
+export function encryptConversation(payload,metadata,secret=process.env.TOKEN_ENCRYPTION_KEY){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',keyFor(secret),iv);cipher.setAAD(aad(metadata));const ciphertext=Buffer.concat([cipher.update(JSON.stringify(payload),'utf8'),cipher.final()]);return [iv,cipher.getAuthTag(),ciphertext].map(part=>part.toString('base64')).join('.');}
+export function decryptConversation(row,secret=process.env.TOKEN_ENCRYPTION_KEY){const [iv,tag,data]=String(row.ciphertext||'').split('.').map(value=>Buffer.from(value,'base64'));const cipher=createDecipheriv('aes-256-gcm',keyFor(secret),iv);cipher.setAAD(aad(row));cipher.setAuthTag(tag);return JSON.parse(Buffer.concat([cipher.update(data),cipher.final()]).toString('utf8'));}

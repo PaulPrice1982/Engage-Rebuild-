@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {entity,query,closeDatabase,atomic} from '../../server/runtime/store.ts';
+import {applyReviewedMigration,featureSchemaState} from '../../server/runtime/apply-dev-schema.ts';
+import {reviewDevSchema} from '../../server/runtime/dev-schema-review.mjs';
+test('real SQL upgrades the previous Dev schema additively, rolls back DDL failures and preserves customer rows',{skip:process.env.SQL_TEST!=='true'},async()=>{
+ if(!/^EngageTest/.test(process.env.SQL_DATABASE||''))throw Error('Schema upgrade testing requires a disposable EngageTest database.');
+ const previous=process.env.SQL_DATABASE;
+ const read=file=>readFile(new URL('../../'+file,import.meta.url),'utf8');
+ const installedSchema=await read('tests/fixtures/engage-schema-before-features.sql'),migration=await read('database/002-dev-knowledge-telemetry.sql');
+ reviewDevSchema({installedSchema,migration,sourceSchema:await read('database/001-initial.sql'),manifest:JSON.parse(await read('deploy/dev-schema-review.json'))});
+ try{
+  process.env.SQL_DATABASE='master';await query("IF DB_ID(N'EngageTestSchemaUpgrade') IS NULL CREATE DATABASE [EngageTestSchemaUpgrade];");await closeDatabase();process.env.SQL_DATABASE='EngageTestSchemaUpgrade';
+  await atomic('upgrade-fixture',async()=>{for(const batch of installedSchema.split(/^GO\s*$/mi))if(batch.trim())await query(batch);});
+  const workspace=await entity('Workspace').create({business_name:'Retain this synthetic customer',owner_email:'owner@example.invalid'});
+  const message=await entity('Message').create({workspace_id:workspace.id,conversation_id:'synthetic',role:'visitor',content:'Preserve this synthetic conversation.'});
+  const before=(await query("SELECT t.name AS table_name,c.name AS column_name,ty.name AS type_name FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.columns c ON c.object_id=t.object_id JOIN sys.types ty ON ty.user_type_id=c.user_type_id WHERE s.name='engage' ORDER BY t.name,c.column_id")).recordset;
+  assert.equal((await featureSchemaState()).missing.length,8);
+  await assert.rejects(()=>applyReviewedMigration(migration+"\nTHROW 51000, 'Synthetic migration rollback', 1;"));
+  assert.equal((await featureSchemaState()).missing.length,8);assert.equal((await entity('Message').get(message.id)).content,'Preserve this synthetic conversation.');
+  await applyReviewedMigration(migration);await applyReviewedMigration(migration);assert.equal((await featureSchemaState()).missing.length,0);
+  assert.equal((await entity('Workspace').get(workspace.id)).business_name,'Retain this synthetic customer');assert.equal((await entity('Message').get(message.id)).content,'Preserve this synthetic conversation.');
+  const after=(await query("SELECT t.name AS table_name,c.name AS column_name,ty.name AS type_name FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.columns c ON c.object_id=t.object_id JOIN sys.types ty ON ty.user_type_id=c.user_type_id WHERE s.name='engage' ORDER BY t.name,c.column_id")).recordset;
+  for(const column of before)assert.ok(after.some(next=>JSON.stringify(next)===JSON.stringify(column)));
+  const usage=await entity('AgentUsage').create({workspace_id:workspace.id,operation:'model',total_tokens:42,tokens_reported:true});assert.equal((await entity('AgentUsage').get(usage.id)).total_tokens,42);
+ }finally{await closeDatabase();process.env.SQL_DATABASE=previous;}
+});

@@ -1,0 +1,89 @@
+{
+  "name": "AgentUsage",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "enum": ["text", "voice"]
+    },
+    "input_tokens": {
+      "type": "number"
+    },
+    "output_tokens": {
+      "type": "number"
+    },
+    "cached_tokens": {
+      "type": "number"
+    },
+    "cache_write_tokens": {
+      "type": "number"
+    },
+    "total_tokens": {
+      "type": "number"
+    },
+    "tokens_reported": {
+      "type": "boolean"
+    },
+    "duration_seconds": {
+      "type": "number"
+    },
+    "active_seconds": {
+      "type": "number"
+    },
+    "paused_seconds": {
+      "type": "number"
+    },
+    "characters_submitted": {
+      "type": "number"
+    },
+    "ended_at": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "duration_reported": {
+      "type": "boolean"
+    },
+    "connected_seconds": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

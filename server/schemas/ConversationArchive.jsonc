@@ -1,0 +1,49 @@
+{
+  "name": "ConversationArchive",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "archived_at": {
+      "type": "string"
+    },
+    "ciphertext": {
+      "type": "string"
+    },
+    "encryption_version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

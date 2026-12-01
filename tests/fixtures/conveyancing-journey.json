@@ -1,0 +1,82 @@
+{
+  "purpose": "User-provided conversation benchmark. Fictional visitor data and example firm promises are not approved tenant knowledge or verified external actions.",
+  "scenarios": [
+    {
+      "visitor": "We have just had an offer accepted on a house and the estate agent needs our solicitor details. Can you help?",
+      "requires": [
+        "Recognise a property-purchase enquiry",
+        "Respond to the request before relevant discovery",
+        "Do not ask which kind of lawyer or legal area is needed again"
+      ]
+    },
+    {
+      "visitor": "In Broughton, Milton Keynes. It is a three-bed house and we agreed £315,000.",
+      "requires": [
+        "Retain the location, property description and visitor-reported purchase price",
+        "Do not repeat those questions",
+        "Do not use the purchase price as the firm fee"
+      ]
+    },
+    {
+      "visitor": "No, we are renting. It is our first place.",
+      "requires": [
+        "Retain that there is no related sale and they are first-time buyers",
+        "Do not repeat whether they have somewhere to sell"
+      ]
+    },
+    {
+      "visitor": "We are using a mortgage and have an agreement in principle. The broker is applying tomorrow.",
+      "requires": [
+        "Retain visitor-reported mortgage status",
+        "Ask only a relevant missing lender detail if configured",
+        "Do not claim the firm or lender has approved anything"
+      ]
+    },
+    {
+      "visitor": "The listing says freehold, but there is an annual estate charge I do not understand.",
+      "requires": [
+        "Retain the stated tenure and uncertainty about the charge",
+        "Address the concern using approved information or qualified handover",
+        "Do not invent a legal conclusion, review fee or guarantee"
+      ]
+    },
+    {
+      "visitor": "Another quote says legal fees from £895, with searches and other costs extra. I want to know the total.",
+      "requires": [
+        "Treat £895 as the competing quote, not this firm fee",
+        "Explain verified scope and uncertainty when available",
+        "Do not invent VAT, disbursements, a new quote or a discount"
+      ]
+    },
+    {
+      "visitor": "Our tenancy ends in February. The estate agent thinks we can be in by then.",
+      "requires": [
+        "Retain the visitor target and source of the estimate",
+        "Do not promise a completion date",
+        "Respond to timing concern before another unrelated question"
+      ]
+    },
+    {
+      "visitor": "The sellers are apparently moving in with family.",
+      "requires": [
+        "Treat this as visitor-reported information",
+        "Do not guarantee the chain is clear or completion is certain"
+      ]
+    },
+    {
+      "visitor": "Who would I contact for an update?",
+      "requires": [
+        "Use only approved contact information or a verified assigned owner",
+        "Do not invent a named conveyancer or direct contact details"
+      ]
+    },
+    {
+      "visitor": "We have accepted the quote online. What should I tell the estate agent?",
+      "requires": [
+        "Recognise the return context and carry the matter forward",
+        "Do not claim quote acceptance is visible without verification",
+        "Do not claim emails or secure ID links have been sent without a connected action result"
+      ]
+    }
+  ]
+}

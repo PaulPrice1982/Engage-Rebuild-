@@ -1,0 +1,107 @@
+{
+  "name": "BDConfigVersion",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number",
+      "description": "0 while the record is the editable draft, otherwise the published version number"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "published",
+        "retired"
+      ],
+      "default": "draft"
+    },
+    "host_name": {
+      "type": "string",
+      "description": "Preferred specialist wording, for example the named callback owner"
+    },
+    "host_email": {
+      "type": "string"
+    },
+    "service_label": {
+      "type": "string",
+      "description": "Call type, for example specialist callback or discovery call"
+    },
+    "call_minutes": {
+      "type": "number",
+      "default": 20
+    },
+    "booking_mode": {
+      "type": "string",
+      "enum": [
+        "callback_request",
+        "calendar"
+      ],
+      "default": "callback_request"
+    },
+    "calendar_ready": {
+      "type": "boolean",
+      "default": false
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "published_at": {
+      "type": "string"
+    },
+    "published_by": {
+      "type": "string"
+    },
+    "rolled_back_from": {
+      "type": "number"
+    },
+    "team_handover": {
+      "type": "object"
+    },
+    "question_bank_instructions": {
+      "type": "string"
+    },
+    "bd_instructions": {
+      "type": "string",
+      "description": "Business Development Executive instructions for natural, scoped qualification and follow-up"
+    },
+    "question_bank_source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "version"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

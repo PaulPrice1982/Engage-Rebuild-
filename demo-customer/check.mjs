@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('./dist/',import.meta.url));
+const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
+for(const match of html.matchAll(/(?:src|href)="\.\/([^"#]+)"/g))assert.ok(fs.existsSync(path.join(root,match[1])),'Local asset exists: '+match[1]);
+for(const match of html.matchAll(/href="#([^"]+)"/g))assert.ok(html.includes('id="'+match[1]+'"'),'Anchor exists: '+match[1]);
+const embed=fs.readFileSync(path.join(root,'embed.js'),'utf8');
+new vm.Script(embed);new vm.Script(fs.readFileSync(path.join(root,'site.js'),'utf8'));
+assert.ok(embed.includes('https://engage-dev.mialab.co.uk')&&!embed.includes('https://engage.mialab.co.uk'),'Only Dev agent is embedded');
+assert.ok(embed.includes('kb_a1ed37639f65bacd73f91c6df0ab80a2'),'Correct demo tenant public key');
+assert.ok(html.includes('noindex,nofollow')&&html.includes('Fictional customer website')&&html.includes('synthetic'),'Demo disclosures present');
+const files=fs.readdirSync(root);assert.deepEqual(files.sort(),['demo-version.json','embed.js','garden-room.svg','index.html','mark.svg','site.css','site.js','web.config'].sort());
+for(const file of files)assert.ok(!fs.lstatSync(path.join(root,file)).isSymbolicLink(),'No links in deploy root');
+console.log('Demo package checks passed: assets, anchors, JavaScript, Dev origin, tenant, disclosures and public file allowlist.');

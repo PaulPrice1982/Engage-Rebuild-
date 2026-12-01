@@ -1,0 +1,137 @@
+name: Build and validate Engage
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+permissions:
+  contents: read
+env:
+  VITE_DEPLOYMENT_ENV: ${{ github.ref_name == 'develop' && 'Dev' || 'Live' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: EngageTest-Only-Password-2026!
+        ports:
+          - 1433:1433
+    env:
+      SQL_SERVER: 127.0.0.1
+      SQL_PORT: 1433
+      SQL_USER: sa
+      SQL_PASSWORD: EngageTest-Only-Password-2026!
+      SQL_ENCRYPT: 'false'
+      SQL_TRUST_CERTIFICATE: 'true'
+      PUBLIC_ORIGIN: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm test:workflows
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm build
+      - name: Wait for SQL Server and create disposable database
+        shell: bash
+        run: |
+          for i in {1..40}; do
+            if SQL_DATABASE=master node --import tsx scripts/create-test-db.ts; then exit 0; fi
+            sleep 3
+          done
+          exit 1
+      - name: Apply SQL schema twice to check repeatability
+        run: |
+          node --import tsx scripts/migrate.ts
+          node --import tsx scripts/migrate.ts
+        env:
+          SQL_DATABASE: EngageTest
+      - run: pnpm test:sql
+        env:
+          SQL_TEST: 'true'
+          SQL_DATABASE: EngageTest
+      - run: pnpm package
+      - name: Verify first-time backend setup and repeatability in disposable SQL
+        env:
+          DETENT_SETUP_APPLICATION: engage
+          DETENT_SETUP_SQL_SERVER: 127.0.0.1
+          DETENT_SETUP_SQL_USER: sa
+          DETENT_SETUP_SQL_PASSWORD: EngageTest-Only-Password-2026!
+          DETENT_SETUP_ADMIN_PASSWORD: Disposable-Test-Only-Password-2026!
+          DETENT_SETUP_TRUST_SQL_CERTIFICATE: 'true'
+        run: |
+          node --input-type=module -e "import sql from 'mssql'; const p=await new sql.ConnectionPool({server:'127.0.0.1',database:'master',user:'sa',password:process.env.SQL_PASSWORD,options:{encrypt:true,trustServerCertificate:true}}).connect(); await p.request().batch('CREATE DATABASE [Detent-Engage]'); await p.close();"
+          node scripts/initialize-backend.mjs
+          node scripts/initialize-backend.mjs
+      - run: node scripts/package-static.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engage-static-iis
+          path: release/static
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: detent-engage-iis
+          path: release/engage
+          include-hidden-files: true
+  deploy-static:
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
+    runs-on: [self-hosted, Windows, X64, detent-engage-static]
+    timeout-minutes: 15
+    env:
+      DEPLOY_ENVIRONMENT: ${{ github.ref_name == 'develop' && 'Dev' || 'Live' }}
+      STAGE_ROOT: C:/DetentDeploy/runners/engage/backend-staging${{ github.ref_name == 'develop' && '/dev' || '' }}
+    concurrency:
+      group: engage-${{ github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: engage-static-iis
+          path: ${{ env.STAGE_ROOT }}/${{ github.sha }}/static
+      - name: Stage tested backend package
+        uses: actions/download-artifact@v4
+        with:
+          name: detent-engage-iis
+          path: ${{ env.STAGE_ROOT }}/${{ github.sha }}
+      - name: Record staged backend version
+        shell: powershell
+        run: |
+          Set-Content -LiteralPath "$env:STAGE_ROOT/LATEST.txt" -Value $env:GITHUB_SHA
+          if ($env:DEPLOY_ENVIRONMENT -eq 'Live') {
+            foreach ($helper in @('Install-Application-Backends.ps1','Update-Application-Backends.ps1','Configure-Dev-Live.ps1')) {
+              Copy-Item -LiteralPath "$env:STAGE_ROOT/$env:GITHUB_SHA/deploy/$helper" -Destination "$env:STAGE_ROOT/$helper" -Force
+            }
+          }
+      - name: Publish frontend to matching IIS environment
+        shell: powershell
+        run: |
+          $deploymentName = if ($env:DEPLOY_ENVIRONMENT -eq 'Dev') { 'engage-dev' } else { 'engage' }
+          if (!(Test-Path -LiteralPath "C:/inetpub/detent/$deploymentName")) {
+            if ($env:DEPLOY_ENVIRONMENT -eq 'Dev') { Write-Host 'Dev release staged. Run Configure-Dev-Live.ps1 before the first deployment.'; exit 0 }
+            throw 'The Live website folder is missing.'
+          }
+          $apiPort = if ($env:DEPLOY_ENVIRONMENT -eq 'Dev') { 3003 } else { 3001 }
+          $callbacksReady = $false
+          try {
+            $readiness = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/api/health/ready" -TimeoutSec 10
+            $callbacksReady = @($readiness.capabilities) -contains 'callbacks-v1'
+          } catch {}
+          if (!$callbacksReady) {
+            Write-Host 'Release staged. Apply the SQL schema and backend update before publishing this frontend.'
+            exit 0
+          }
+          & "$env:STAGE_ROOT/$env:GITHUB_SHA/static/Deploy-Static.ps1" -Application engage -Environment $env:DEPLOY_ENVIRONMENT

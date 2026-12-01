@@ -1,0 +1,178 @@
+{
+  "name": "LeadRequest",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string",
+      "description": "Most recent conversation attached to this lead"
+    },
+    "conversation_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Every source session attached to this lead"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "bd",
+        "enquiry"
+      ],
+      "default": "enquiry"
+    },
+    "name": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string"
+    },
+    "email_normalized": {
+      "type": "string"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "company": {
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "details": {
+      "type": "string"
+    },
+    "need": {
+      "type": "string"
+    },
+    "product": {
+      "type": "string"
+    },
+    "timeframe": {
+      "type": "string"
+    },
+    "preferred_time": {
+      "type": "string"
+    },
+    "preferred_windows": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "request_type": {
+      "type": "string"
+    },
+    "service_label": {
+      "type": "string"
+    },
+    "owner_host": {
+      "type": "string",
+      "description": "Named callback owner"
+    },
+    "owner_host_name": {
+      "type": "string"
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "new",
+        "qualifying",
+        "qualified",
+        "follow_up",
+        "converted",
+        "closed"
+      ],
+      "default": "new"
+    },
+    "callback_state": {
+      "type": "string",
+      "enum": [
+        "none",
+        "requested",
+        "pending",
+        "confirmed",
+        "cancelled",
+        "completed",
+        "no_show"
+      ],
+      "default": "none"
+    },
+    "qualification_score": {
+      "type": "number",
+      "default": 0
+    },
+    "qualification_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "next_action": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "description": "Legacy follow-up status kept for existing enquiries"
+    },
+    "consent_at": {
+      "type": "string"
+    },
+    "confirmed_at": {
+      "type": "string"
+    },
+    "marketing_opt_in": {
+      "type": "boolean",
+      "default": false
+    },
+    "delivery_status": {
+      "type": "string"
+    },
+    "last_activity_at": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    },
+    "team_handover": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "conversation_id",
+    "name",
+    "details"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

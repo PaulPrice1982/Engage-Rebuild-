@@ -1,0 +1,42 @@
+import {createClientFromRequest} from '../../runtime/client.ts';
+import {findLiveVoice,startLiveVoice} from '../../runtime/live-voice.ts';
+import {findSpeechEngine,startSpeechEngine} from '../../runtime/speech-engine.ts';
+import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
+import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.ts';
+import {liveVoiceEnabled} from '../../shared/live-voice.ts';
+import {newToken,digestToken,normaliseOrigin} from '../../shared/guardrails.ts';
+import {activeConfig} from '../../shared/bd.ts';
+import {callbackSnapshot} from '../../shared/callback-config.ts';
+import {guidedHandoffEnabled} from '../../shared/handoff.ts';
+export default async function(req){
+ if(!liveVoiceEnabled())return Response.json({error:'Live voice is available in Engage Dev only.'},{status:404});
+ try{
+  const body=await req.json(),client=createClientFromRequest(req),auth=await voiceAccess(client,req,body);
+  const testHarness=body.testHarness===true&&guidedHandoffEnabled()&&normaliseOrigin(req.headers.get('origin'))===normaliseOrigin(process.env.PUBLIC_ORIGIN);
+  if(auth.error)return Response.json({error:auth.error},{status:auth.status});
+  const realtime=body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
+  const engine=!realtime&&!body.testHarness&&bridalSpeechEngine(body.key,body.hostOrigin);
+  if(!['start','status','stop','answer','ready','edit','transcript'].includes(body.action))return Response.json({error:'Unknown voice action.'},{status:400});
+  let conversation=body.conversationId?await validVoiceSession(client,auth.workspace,body.conversationId,body.sessionToken):null;
+  if(body.conversationId&&!conversation)return Response.json({error:'This chat has expired. Start a new conversation.'},{status:403});
+  if(body.action!=='start'){
+   const speech=engine&&conversation&&findSpeechEngine(body.id,body.secret,auth.workspace.id,conversation.id);
+   const entry=speech||(conversation&&findLiveVoice(body.id,body.secret,auth.workspace.id,conversation.id));
+   if(!entry)return Response.json({error:'This voice session has ended.'},{status:403});
+   if(body.action==='stop')entry.close();
+   if(body.action==='ready'&&!entry.closed&&!speech)entry.controller.ready();
+   if(body.action==='transcript'){if(entry.closed||typeof body.message!=='string'||!body.message.trim()||body.message.length>1200)return Response.json({error:'This voice turn could not be processed.'},{status:400});if(speech||entry.realtime||auth.workspace.voice_provider!=='elevenlabs')return Response.json({error:'This action is unavailable for the selected voice provider.'},{status:400});await entry.controller.transcript(body.message);}
+   if(body.action==='edit'){if(!body.fieldEdits||typeof body.fieldEdits!=='object'||Array.isArray(body.fieldEdits))return Response.json({error:'Enter the details to change.'},{status:400});if(entry.closed||!Number.isInteger(body.formVersion)||body.formVersion!==entry.formVersion)return Response.json({error:'The request changed. Check the latest details.'},{status:409});const reply=await entry.controller.edit(body.fieldEdits,body.formVersion);if(reply?.formEditErrors)return Response.json({error:'Check the edited details.',fields:reply.formEditErrors},{status:400});}
+   if(body.action==='answer'){if(entry.closed||typeof body.message!=='string'||!body.message.trim()||body.message.length>1200)return Response.json({error:'This request cannot accept that answer.'},{status:409});if(!Number.isInteger(body.formVersion)||body.formVersion!==entry.formVersion)return Response.json({error:'The request details changed. Please check the latest question and choose again.'},{status:409});await entry.controller.answer(body.message,body.formVersion);}
+   return Response.json({closed:entry.closed,error:entry.error,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:entry.speech?.generation||0,audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)});
+  }
+  if((realtime||(!engine&&auth.workspace.voice_provider!=='elevenlabs'))&&(typeof body.sdp!=='string'||body.sdp.length>64000||!body.sdp.startsWith('v=0')||!body.sdp.includes('m=audio')||!body.sdp.includes('m=application')))return Response.json({error:'A valid audio connection is required.'},{status:400});
+  if(!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Please type your question.'},{status:429});
+  if(!conversation){
+   body.sessionToken=newToken();const config=await activeConfig(client.asServiceRole,auth.workspace.id);
+   conversation=await client.asServiceRole.entities.Conversation.create({workspace_id:auth.workspace.id,owner_email:auth.workspace.owner_email,callback_config:await callbackSnapshot(auth.workspace.id),bd_version:config?.version||-1,access_version:auth.workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,session_digest:await digestToken(body.sessionToken),expires_at:new Date(Date.now()+86400000).toISOString(),message_count:0});
+  }
+  const connection=engine?await startSpeechEngine(req,body,auth,conversation,engine):await startLiveVoice(req,body,auth,conversation);
+  return Response.json({...connection,conversationId:conversation.id,sessionToken:body.sessionToken});
+ }catch(error){const safe=/^(Live voice is unavailable|Voice is busy for this customer|The live voice control connection could not open)/.test(error.message||'');return Response.json({error:safe?error.message:'Live voice could not start. Please try again or type your question.'},{status:502});}
+}

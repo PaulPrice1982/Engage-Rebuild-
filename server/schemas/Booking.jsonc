@@ -1,0 +1,147 @@
+{
+  "name": "Booking",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "lead_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "host_email": {
+      "type": "string",
+      "description": "Host whose calendar holds this appointment"
+    },
+    "provider": {
+      "type": "string",
+      "default": "outlook"
+    },
+    "event_id": {
+      "type": "string",
+      "description": "Calendar event created for this booking"
+    },
+    "event_link": {
+      "type": "string"
+    },
+    "marker": {
+      "type": "string",
+      "description": "Stable reference written into the event so a repeat run never books twice"
+    },
+    "slot_start": {
+      "type": "string"
+    },
+    "slot_end": {
+      "type": "string"
+    },
+    "previous_start": {
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "call_minutes": {
+      "type": "number"
+    },
+    "service_label": {
+      "type": "string"
+    },
+    "visitor_name": {
+      "type": "string"
+    },
+    "visitor_email": {
+      "type": "string"
+    },
+    "visitor_phone": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "booked",
+        "rescheduled",
+        "cancelled",
+        "failed"
+      ],
+      "default": "pending",
+      "description": "Pending until the host's calendar accepts it; then booked"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "attempts": {
+      "type": "number",
+      "default": 0
+    },
+    "needs_attention": {
+      "type": "boolean",
+      "default": false
+    },
+    "last_error": {
+      "type": "string"
+    },
+    "booked_at": {
+      "type": "string"
+    },
+    "cancelled_at": {
+      "type": "string"
+    },
+    "cancelled_by": {
+      "type": "string"
+    },
+    "cancel_reason": {
+      "type": "string"
+    },
+    "notification_state": {
+      "type": "string"
+    },
+    "host_notified_at": {
+      "type": "string"
+    },
+    "visitor_notified_at": {
+      "type": "string"
+    },
+    "recovered_at": {
+      "type": "string"
+    },
+    "recovered_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "host_email",
+    "slot_start"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

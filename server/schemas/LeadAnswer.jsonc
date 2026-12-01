@@ -1,0 +1,96 @@
+{
+  "name": "LeadAnswer",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "lead_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "question_key": {
+      "type": "string"
+    },
+    "question_version": {
+      "type": "number"
+    },
+    "answer_type": {
+      "type": "string"
+    },
+    "raw_value": {
+      "type": "string",
+      "description": "Exactly what the visitor said or typed"
+    },
+    "value": {
+      "type": "string",
+      "description": "Validated, normalised value"
+    },
+    "evidence_message_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "visitor",
+        "staff",
+        "imported",
+        "inferred"
+      ],
+      "default": "visitor"
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "confirmed": {
+      "type": "boolean",
+      "default": false
+    },
+    "superseded": {
+      "type": "boolean",
+      "default": false
+    },
+    "answered_at": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "question_key",
+    "value"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

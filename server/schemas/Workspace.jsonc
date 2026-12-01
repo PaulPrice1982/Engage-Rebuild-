@@ -1,0 +1,351 @@
+{
+  "name": "Workspace",
+  "type": "object",
+  "properties": {
+    "business_name": {
+      "type": "string",
+      "description": "Customer business name"
+    },
+    "website_url": {
+      "type": "string",
+      "description": "The customer's main website"
+    },
+    "contact_email": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string",
+      "description": "Email of the customer admin who owns this workspace"
+    },
+    "embed_key": {
+      "type": "string",
+      "description": "Public key used by the embed snippet"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "paused"
+      ]
+    },
+    "agent_name": {
+      "type": "string"
+    },
+    "assistant_behaviour": {
+      "type": "object",
+      "description": "Assistant-wide opening, disclosure, unavailable reply, goal, tone and handoff behaviour"
+    },
+    "greeting": {
+      "type": "string"
+    },
+    "placeholder": {
+      "type": "string"
+    },
+    "fallback_message": {
+      "type": "string"
+    },
+    "tone": {
+      "type": "string",
+      "enum": [
+        "concise",
+        "friendly",
+        "formal"
+      ]
+    },
+    "business_context": {
+      "type": "string",
+      "description": "Extra instructions for the agent"
+    },
+    "sector": {
+      "type": "string",
+      "description": "Business sector key used for persona and script templates"
+    },
+    "agent_instructions": {
+      "type": "string",
+      "description": "Customer instructions box: role, personality, persona, boundaries"
+    },
+    "agent_language": {
+      "type": "string",
+      "description": "Language the assistant should reply in"
+    },
+    "sector_script": {
+      "type": "string",
+      "description": "Sales or business script the assistant follows; customer editable"
+    },
+    "auto_approve_sources": {
+      "type": "boolean",
+      "default": false,
+      "description": "Automatically approve newly imported sources that were read successfully"
+    },
+    "sector_learning_opt_in": {
+      "type": "boolean",
+      "default": true,
+      "description": "Share anonymised, aggregated conversation patterns with other clients in the same sector"
+    },
+    "allowed_origins": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "accent_colour": {
+      "type": "string",
+      "default": "#0E1B2A"
+    },
+    "logo_url": {
+      "type": "string"
+    },
+    "daily_message_limit": {
+      "type": "number",
+      "default": 500
+    },
+    "access_mode": {
+      "type": "string",
+      "enum": [
+        "public",
+        "internal"
+      ],
+      "default": "public",
+      "description": "Public approved website knowledge or authenticated, explicitly listed staff"
+    },
+    "member_emails": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "voice_enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "voice_name": {
+      "type": "string",
+      "enum": [
+        "coral",
+        "marin",
+        "cedar",
+        "alloy",
+        "sage",
+        "echo",
+        "fable",
+        "onyx",
+        "nova",
+        "shimmer"
+      ],
+      "default": "coral"
+    },
+    "answer_provider": {
+      "type": "string",
+      "enum": [
+        "anthropic",
+        "openai"
+      ],
+      "default": "openai"
+    },
+    "answer_model": {
+      "type": "string",
+      "enum": [
+        "gpt-4.1-mini",
+        "gpt-4.1",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-opus-5-5"
+      ],
+      "default": "gpt-4.1-mini"
+    },
+    "transcription_model": {
+      "type": "string",
+      "enum": [
+        "whisper-1",
+        "gpt-transcribe"
+      ],
+      "default": "whisper-1"
+    },
+    "speech_model": {
+      "type": "string",
+      "enum": [
+        "gpt-4o-mini-tts",
+        "tts-1",
+        "tts-1-hd"
+      ],
+      "default": "gpt-4o-mini-tts"
+    },
+    "admin_emails": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Additional customer admins; maintained by platform admins"
+    },
+    "customer_state": {
+      "type": "string",
+      "enum": [
+        "active",
+        "suspended",
+        "deleted",
+        "archived"
+      ],
+      "default": "active"
+    },
+    "previous_agent_status": {
+      "type": "string"
+    },
+    "access_version": {
+      "type": "string"
+    },
+    "suspended_at": {
+      "type": "string"
+    },
+    "suspended_by": {
+      "type": "string"
+    },
+    "deleted_at": {
+      "type": "string"
+    },
+    "deleted_by": {
+      "type": "string"
+    },
+    "restored_at": {
+      "type": "string"
+    },
+    "restored_by": {
+      "type": "string"
+    },
+    "team_handover_cursors": {
+      "type": "object"
+    },
+    "onboarding": {
+      "type": "object"
+    },
+    "onboarding_request_id": {
+      "type": "string"
+    },
+    "primary_contact_name": {
+      "type": "string"
+    },
+    "contact_phone": {
+      "type": "string"
+    },
+    "business_address": {
+      "type": "string"
+    },
+    "learning_checked_at": {
+      "type": "string"
+    },
+    "learning_error": {
+      "type": "string"
+    },
+    "learning_signal_hash": {
+      "type": "string"
+    },
+    "sector_checked_at": {
+      "type": "string"
+    },
+    "sector_learning_error": {
+      "type": "string"
+    },
+    "regional_locale": {
+      "type": "string",
+      "default": "en-GB"
+    },
+    "display_timezone": {
+      "type": "string",
+      "default": "Europe/London"
+    },
+    "date_format": {
+      "type": "string",
+      "default": "day_month_year"
+    },
+    "time_format": {
+      "type": "string",
+      "default": "12"
+    },
+    "bridal_voice_provider": {"type":"string"},
+    "realtime_voice_name": {"type":"string","default":"marin"},
+    "live_voice_name": {
+      "type": "string",
+      "default": "vesper"
+    },
+    "live_voice_model": {
+      "type": "string",
+      "default": "gpt-live-1"
+    },
+    "conversation_retention_days": {
+      "type": "number",
+      "default": 30
+    },
+    "retention_enabled": {
+      "type": "boolean",
+      "default": true
+    },
+    "usage_alerts_enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "monthly_token_allowance": {
+      "type": "number",
+      "default": 0
+    },
+    "credit_tokens": {
+      "type": "number",
+      "default": 0
+    },
+    "archived_at": {
+      "type": "string"
+    },
+    "purge_after": {
+      "type": "string"
+    },
+    "retention_checked_at": {
+      "type": "string"
+    },
+    "retention_error": {
+      "type": "string"
+    },
+    "pre_agent_baseline": {
+      "type": "object"
+    },
+    "upgrade_url": {
+      "type": "string"
+    },
+    "credits_url": {
+      "type": "string"
+    },
+    "legal_hold": {
+      "type": "boolean"
+    },
+    "legal_hold_reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "business_name",
+    "owner_email",
+    "embed_key"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

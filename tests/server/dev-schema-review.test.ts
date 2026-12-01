@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {reviewDevSchema,readDevSchemaReview,schemaHash} from '../../server/runtime/dev-schema-review.mjs';
+const read=file=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
+const input=()=>({sourceSchema:read('database/001-initial.sql'),installedSchema:read('tests/fixtures/engage-schema-before-features.sql'),migration:read('database/002-dev-knowledge-telemetry.sql'),manifest:JSON.parse(read('deploy/dev-schema-review.json'))});
+test('reviewed Dev migration accepts the installed baseline and harmless Windows line endings',()=>{
+ const original=input(),result=reviewDevSchema(original);assert.equal(result.tables.length,8);
+ assert.equal(reviewDevSchema({...original,installedSchema:'\uFEFF'+original.installedSchema.replace(/\r?\n/g,'\r\n')}).installedHash,result.installedHash);
+ assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:original.sourceSchema}));
+});
+test('unknown schemas, changed migration files and destructive SQL remain blocked',()=>{
+ const original=input();assert.throws(()=>reviewDevSchema({...original,installedSchema:original.installedSchema+'\n-- unreviewed change'}),/baseline/);
+ assert.throws(()=>reviewDevSchema({...original,sourceSchema:original.sourceSchema+'\n-- changed'}),/staged SQL/);
+ assert.throws(()=>reviewDevSchema({...original,migration:original.migration+'\nDELETE FROM engage.Workspace;'}),/checksum/);
+ const migration=original.migration+'\nDROP TABLE engage.Workspace;';assert.throws(()=>reviewDevSchema({...original,migration,manifest:{...original.manifest,migrationSha256:schemaHash(migration)}}),/additive/);
+});
+test('staging may defer only permission-denied baseline reads; installation and package checks remain strict',async()=>{
+ const original=input();let deniedCode='EPERM',tamper=false;
+ const read=async file=>{if(file.includes('installed-app'))throw Object.assign(Error('restricted installed baseline'),{code:deniedCode});if(file.endsWith('dev-schema-review.json'))return JSON.stringify(original.manifest);if(file.endsWith('002-dev-knowledge-telemetry.sql'))return original.migration;return original.sourceSchema+(tamper?'\n-- changed':'');};
+ await assert.rejects(readDevSchemaReview('source-package','installed-app',{read}),/restricted/);
+ assert.equal((await readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true})).deferred,true);
+ tamper=true;await assert.rejects(readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true}),/staged SQL/);
+ tamper=false;deniedCode='ENOENT';await assert.rejects(readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true}),/restricted/);
+});
+test('Dev installer reviews and applies schema additions before stopping the service, without putting credentials on the command line',()=>{
+ const installer=read('deploy/Apply-Dev-Voice.ps1');assert.ok(installer.indexOf('dev-schema-review.mjs')<installer.indexOf('Stop-Service'));
+ assert.ok(installer.indexOf('--apply $source $appRoot')<installer.indexOf('Stop-Service'));
+ assert.match(installer,/Get-Credential/);assert.match(installer,/finally\s*\{\s*\$env:DETENT_MIGRATION_SQL_USER = \$savedMigrationUser/);
+ assert.doesNotMatch(installer,/--password|--sql-password/i);assert.doesNotMatch(installer,/Hash -ne.*Hash/);
+ assert.doesNotMatch(installer,/dev-schema-review\.mjs[^\n]*--stage/);
+});
+
+
+test('Dev startup checks installed tables and seeds catalogues using CRUD only',async()=>{
+ const {loadSource}=await import('./helpers/load-source.ts');
+ const previous={PUBLIC_ORIGIN:process.env.PUBLIC_ORIGIN,SQL_DATABASE:process.env.SQL_DATABASE,PORT:process.env.PORT};
+ let missing=['AgentUsage'];const created=[];
+ const module=await loadSource(new URL('../../server/runtime/feature-schema.ts',import.meta.url),{
+  './apply-dev-schema.ts':{featureSchemaState:async()=>({missing})},
+  './store.ts':{atomic:async(_key,fn)=>fn(),entity:()=>({filter:async()=>[],create:async row=>created.push(row)})}
+ });
+ try{
+  Object.assign(process.env,{PUBLIC_ORIGIN:'https://engage-dev.mialab.co.uk',SQL_DATABASE:'Detent-Engage-Dev',PORT:'3003'});
+  await assert.rejects(module.ensureFeatureSchema(),/reviewed Dev database migration/);assert.equal(created.length,0);
+  missing=[];await module.ensureFeatureSchema();assert.equal(created.length,4);assert.ok(created.filter(row=>row.connection_type==='calendar').every(row=>row.published));const voice=created.find(row=>row.key==='elevenlabs-voice');assert.equal(voice.published,false);assert.equal(voice.connection_type,'voice');
+ }finally{for(const [key,value] of Object.entries(previous))if(value===undefined)delete process.env[key];else process.env[key]=value;}
+});

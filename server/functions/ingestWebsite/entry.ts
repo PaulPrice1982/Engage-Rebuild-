@@ -1,0 +1,60 @@
+import {requestUser} from '../../shared/pilot.ts';
+// Public page importer: browser keyless extraction preview and authorized snapshot storage, revision 18.
+import { createClientFromRequest } from '../../runtime/client.ts';
+import { authorizeWorkspace } from '../../shared/access.ts';
+import {fetchWebsite} from '../../shared/website.ts';
+import { stripHtml, indexKnowledge, isPublicHttpUrl } from '../../shared/knowledge.ts';
+
+export default async function (req) {
+  try {
+    const base44 = createClientFromRequest(req);
+    const user = await requestUser(base44,req);
+    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const body = await req.json().catch(() => ({}));
+    let url = String(body.url || '').trim();
+    if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+    if (!isPublicHttpUrl(url)) return Response.json({error:'Use the HTTP or HTTPS source page address.'},{status:400});
+    const auth = await authorizeWorkspace(base44, user, body.workspaceId);
+    if (auth.error) return Response.json({error:auth.error},{status:auth.status});
+    const supplied = String(body.content || '').trim();
+    if(supplied.length > 400000)return Response.json({error:'Keep pasted content under 400,000 characters.'},{status:400});
+    let readable;
+    if(supplied){
+      readable=/<(html|body|p|div|h[1-6])\b/i.test(supplied)?stripHtml(supplied,url):{title:'',text:supplied};
+    }else{
+      try{const page=await fetchWebsite(url);url=page.url;readable=stripHtml(page.html,url);}
+      catch(error){
+        const reason=String(error.message||'');
+        const safe=/^(Website extraction|The public-page extraction service|This page|Private or reserved|Use a public|Enter a valid|The website returned no|The extraction service returned)/.test(reason)?reason:'Could not read this public page. Try again or use the optional pasted-text fallback.';
+        return Response.json({error:safe},{status:422});
+      }
+    }
+    const text=readable.text.trim();
+    if(text.length<40)return Response.json({error:'This page contains too little readable text. It may require JavaScript or sign-in. Paste its text using the optional fallback.'},{status:422});
+    if(text.length>400000)return Response.json({error:'This page has too much text. Add a more specific page or paste a shorter section.'},{status:422});
+    const title = String(body.title || readable.title || new URL(url).hostname).trim().slice(0,140);
+
+    if(body.previewOnly===true)return Response.json({preview:{title,text,url,char_count:text.length}});
+
+    const source = await indexKnowledge(base44, auth.workspace, {
+      title,
+      type: 'website',
+      text,
+      sourceUrl: url,
+      pageUrls: [url],
+    });
+
+    return Response.json({
+      source: {
+        id: source.id,
+        title: source.title,
+        chunk_count: source.chunk_count,
+        char_count: source.char_count,
+        pages: 1,
+      },
+    });
+  } catch (error) {
+    return Response.json({ error: error.message }, { status: 500 });
+  }
+}

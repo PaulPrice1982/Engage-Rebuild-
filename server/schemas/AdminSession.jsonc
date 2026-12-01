@@ -1,0 +1,40 @@
+{
+  "name": "AdminSession",
+  "type": "object",
+  "properties": {
+    "credential_id": {
+      "type": "string"
+    },
+    "token_digest": {
+      "type": "string"
+    },
+    "session_version": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    }
+  },
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    }
+  }
+}

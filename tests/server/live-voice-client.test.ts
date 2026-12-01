@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {connectLiveVoice} from '../../src/lib/liveVoice.js';
+function fixture(){
+ const state={stopped:0,paused:0,peer:null,calls:[],session:{key:'synthetic-key',hostOrigin:'https://example.invalid'},turns:[],errors:[],phases:[],captions:[]};
+ const stream={getTracks:()=>[{stop(){state.stopped++;}}],getAudioTracks:()=>[{}]};
+ class Peer{
+  iceGatheringState='complete';connectionState='connected';localDescription=null;channel={readyState:'open',send(event){state.calls.push(JSON.parse(event));},close(){}};
+  constructor(){state.peer=this;}addTrack(){}createDataChannel(){return this.channel;}async createOffer(){return {sdp:'synthetic-offer'};}async setLocalDescription(offer){this.localDescription=offer;}async setRemoteDescription(answer){assert.equal(answer.sdp,'synthetic-answer');}close(){}
+ }
+ class Player{autoplay=false;srcObject=null;async play(){}pause(){state.paused++;}}
+ const invoke=async(name,body)=>{state.calls.push({name,body});return {data:body.action==='start'?{id:'lease',secret:'lease-secret',conversationId:'conversation-a',sessionToken:'chat-secret',sdp:'synthetic-answer'}:body.action==='status'?{turns:[{seq:1,question:'Studio price?',reply:{answer:'Studios start at £18,500.'}}]}:{closed:true}};};
+ return {state,deps:{Peer,AudioPlayer:Player,media:{getUserMedia:async()=>stream}},options:{invoke,session:()=>state.session,onSession:data=>{state.session={...state.session,conversationId:data.conversationId,sessionToken:data.sessionToken};},onTurn:turn=>state.turns.push(turn),onState:phase=>state.phases.push(phase),onCaption:(...caption)=>state.captions.push(caption),onError:error=>state.errors.push(error)}};
+}
+
+test('application playback ignores provider audio and only cuts a clip for a backend-accepted turn',async()=>{
+ const {state,deps,options}=fixture(),clips=[];let interrupts=0,closed=0,generation=1;const original=options.invoke;
+ options.invoke=async(name,body)=>{if(body.action==='start'){const result=await original(name,body);result.data.voiceProvider='elevenlabs';return result;}if(body.action==='status')return {data:{turns:[],audioGeneration:generation,audioClips:generation===1?[{seq:1,generation:1,audio:'SUQz',text:'Trusted application answer'}]:[],voiceState:generation===2?'thinking':null}};return {data:{turns:[]}};};
+ deps.createClipPlayer=callbacks=>({enqueue:clip=>{clips.push(clip);callbacks.onStart(clip.text);},interrupt(){interrupts++;},close(){closed++;}});
+ const connection=await connectLiveVoice(options,deps);state.peer.ontrack({streams:[{}]});state.peer.channel.onmessage({data:JSON.stringify({type:'session.output_transcript.delta',delta:'Unheard provider filler'})});assert.equal(state.captions.length,0);
+ await new Promise(resolve=>setTimeout(resolve,550));assert.equal(clips.length,1);assert.deepEqual(state.captions,[['Assistant','Trusted application answer']]);
+ state.peer.channel.onmessage({data:JSON.stringify({type:'session.input_transcript.delta',delta:'Actually'})});assert.equal(interrupts,1);generation=2;await new Promise(resolve=>setTimeout(resolve,550));assert.equal(interrupts,2);assert.equal(state.phases.at(-1),'thinking');connection.close();assert.equal(closed,1);
+});
+test('ElevenLabs captures and transcribes the microphone locally, then plays Engage speech without WebRTC/OpenAI',async()=>{
+ const calls=[],phases=[],turns=[],captions=[];let onRecording,playing=0,listening=0,paused=0;const options={voiceProvider:'elevenlabs',invoke:async(name,body)=>{calls.push({name,body});if(name==='transcribeVoice')return {data:{text:'We have had an offer accepted on a house.'}};if(body.action==='start')return {data:{id:'eleven-lease',secret:'secret',conversationId:'c',sessionToken:'t',voiceProvider:'elevenlabs',maxDurationMs:900000}};if(body.action==='status')return {data:{turns:[{seq:1,question:'We have had an offer accepted on a house.',reply:{answer:'I can help with your house move.'}}],audioGeneration:0,audioClips:[{seq:1,generation:0,audio:'SUQz',text:'I can help with your house move.'}]}};return {data:{turns:[]}};},session:()=>({key:'workspace',hostOrigin:'https://example.invalid'}),onSession(){},onTurn:turn=>turns.push(turn),onState:state=>phases.push(state),onCaption:(...row)=>captions.push(row),onError:error=>assert.fail(error)};
+ const connection=await connectLiveVoice(options,{createVoiceCapture:async callback=>{onRecording=callback;return {listen(){listening++;},pause(){paused++;},interrupt(){},play:async()=>{playing++;},dispose(){}};}});assert.equal(calls.some(call=>call.body?.sdp),false);assert.equal(calls.some(call=>call.name==='manageLiveVoice'&&call.body.action==='ready'),true);
+ await onRecording(new Blob(['audio'],{type:'audio/wav'}));assert.equal(calls.some(call=>call.name==='transcribeVoice'),true);assert.equal(calls.find(call=>call.body?.action==='transcript').body.message,'We have had an offer accepted on a house.');await new Promise(resolve=>setTimeout(resolve,10));assert.equal(turns.length,1);assert.equal(playing,1);assert.equal(captions.some(row=>row[0]==='You'&&row[1]==='We have had an offer accepted on a house.'),true);assert.ok(paused>0&&listening>0);connection.close();
+});
+test('live browser suppresses unverified provider output and releases microphone on end',async()=>{
+ const {state,deps,options}=fixture(),connection=await connectLiveVoice(options,deps);
+ state.peer.channel.onmessage({data:JSON.stringify({type:'session.started'})});state.peer.channel.onmessage({data:JSON.stringify({type:'session.input_transcript.delta',delta:'Hello'})});state.peer.channel.onmessage({data:JSON.stringify({type:'session.output_transcript.delta',delta:'Hi there'})});
+ assert.deepEqual(state.phases,['starting','listening']);assert.deepEqual(state.captions,[['You','Hello',true]]);
+ assert.equal(state.calls[0].body.action,'start');assert.equal(state.calls[0].body.sdp,'synthetic-offer');
+ connection.close();connection.close();assert.equal(state.stopped,1);assert.equal(state.paused,1);assert.equal(connection.closed,true);
+ assert.equal(state.calls.filter(c=>c.type==='session.close').length,1);assert.equal(state.calls.find(c=>c.body?.action==='stop').body.sessionToken,'chat-secret');
+});
+test('ending while connection creation is pending immediately stops audio and later closes the lease',async()=>{
+ const {state,deps,options}=fixture(),abort=new AbortController();let finish;
+ options.invoke=async(name,body)=>{state.calls.push({name,body});return body.action==='start'?new Promise(resolve=>{finish=resolve;}):{data:{closed:true}};};
+ const pending=connectLiveVoice({...options,signal:abort.signal},deps);await new Promise(resolve=>setImmediate(resolve));abort.abort();assert.equal(state.stopped,1);
+ finish({data:{id:'lease',secret:'secret',conversationId:'c',sessionToken:'token',sdp:'synthetic-answer'}});const result=await pending;
+ assert.equal(result.closed,true);assert.equal(state.calls.at(-1).body.action,'stop');assert.equal(state.calls.at(-1).body.sessionToken,'token');
+});
+test('Realtime browser keeps its provider and chat lease for opening, interruption and review',async()=>{
+ const {state,deps,options}=fixture(),original=options.invoke;
+ let interruptions=0;
+ options.voiceProvider='openai-realtime';options.onVisitorSpeech=()=>interruptions++;
+ options.invoke=async(name,body)=>{
+  const result=await original(name,body);
+  if(body.action==='start')result.data.voiceProvider='openai-realtime';
+  return result;
+ };
+ const connection=await connectLiveVoice(options,deps);
+ const emit=type=>state.peer.channel.onmessage({data:JSON.stringify({type})});
+ emit('session.created');emit('output_audio_buffer.started');emit('input_audio_buffer.speech_started');
+ assert.equal(interruptions,1);
+ assert.deepEqual(state.phases.slice(-2),['speaking','listening']);
+ await connection.answer('Hold on',7);
+ connection.close();
+ const actions=state.calls.map(call=>call.body);
+ assert.deepEqual(actions.map(body=>body.action),['start','ready','answer','stop']);
+ assert.ok(actions.every(body=>body.voiceProvider==='openai-realtime'));
+ assert.ok(actions.slice(1).every(body=>body.sessionToken==='chat-secret'));
+ assert.equal(state.stopped,1);
+});
+
+test('microphone denial never contacts the provider or leaves a session active',async()=>{
+ const {state,deps,options}=fixture();deps.media.getUserMedia=async()=>{throw Object.assign(Error('Denied'),{name:'NotAllowedError'});};
+ await assert.rejects(connectLiveVoice(options,deps),{name:'NotAllowedError'});assert.equal(state.calls.length,0);assert.equal(state.phases.at(-1),'idle');
+});
+
+test('a tapped request answer uses the active voice connection without stopping audio',async()=>{
+ const {state,deps,options}=fixture();let replies=0;
+ options.invoke=async(name,body)=>{state.calls.push({name,body});if(body.action==='start')return {data:{id:'lease',secret:'lease-secret',conversationId:'conversation-a',sessionToken:'chat-secret',sdp:'synthetic-answer'}};if(body.action==='answer'){replies++;return {data:{turns:[{seq:replies,question:body.message,reply:{answer:'Please check your name.'}}]}};}return {data:{turns:[]}};};
+ const connection=await connectLiveVoice(options,deps);
+ await connection.answer('Option 1',7);
+ assert.equal(connection.closed,false);assert.equal(state.stopped,0);assert.equal(state.paused,0);
+ assert.equal(state.calls.filter(c=>c.body?.action==='stop'||c.type==='session.close').length,0);
+ assert.equal(state.turns.length,1);assert.equal(state.turns[0].question,'Option 1');assert.equal(state.calls.find(c=>c.body?.action==='answer').body.formVersion,7);
+ assert.equal(state.calls.find(c=>c.body?.action==='answer').body.sessionToken,'chat-secret');
+ await connection.answer('Yes');assert.equal(state.turns.length,2);
+ connection.close();
+});
+
+test('the browser initiates the agent opening when audio is connected and sends it only once',async()=>{const {state,deps,options}=fixture();const connection=await connectLiveVoice(options,deps);assert.equal(state.calls.filter(call=>call.body?.action==='ready').length,0,'audio opening must wait for provider startup');state.peer.channel.onmessage({data:JSON.stringify({type:'session.started'})});assert.equal(state.calls.filter(call=>call.body?.action==='ready').length,1);assert.equal(state.calls.find(call=>call.body?.action==='ready').body.sessionToken,'chat-secret');state.peer.channel.onopen();assert.equal(state.calls.filter(call=>call.body?.action==='ready').length,1);connection.close();});
+test('manual screen editing preserves the voice connection and sends the displayed form version',async()=>{const {state,deps,options}=fixture();options.invoke=async(name,body)=>{state.calls.push({name,body});return {data:body.action==='start'?{id:'lease',secret:'secret',conversationId:'c',sessionToken:'token',sdp:'synthetic-answer'}:body.action==='edit'?{turns:[{seq:1,question:'Updated details',reply:{answer:'Updated summary'}}]}:{turns:[]}};};const connection=await connectLiveVoice(options,deps);await connection.edit({email:'updated@example.invalid'},9);assert.equal(state.stopped,0);assert.equal(connection.closed,false);assert.equal(state.calls.find(call=>call.body?.action==='edit').body.formVersion,9);assert.equal(state.turns.length,1);connection.close();});
+
+test('a provider connection ending explains how to resume instead of silently ending the conversation',async()=>{const {state,deps,options}=fixture();const connection=await connectLiveVoice(options,deps);state.peer.channel.onmessage({data:JSON.stringify({type:'session.closed'})});assert.equal(connection.closed,true);assert.match(state.errors.at(-1),/conversation is still open/);assert.equal(state.session.conversationId,'conversation-a');assert.equal(state.session.sessionToken,'chat-secret');});
+
+
+test('a transient mobile status failure keeps audio and the active form alive, but loss of access ends it',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const {state,deps,options}=fixture();const original=options.invoke;let statusCalls=0,forbidden=false;
+ options.invoke=async(name,body)=>{if(body.action!=='status')return original(name,body);statusCalls++;if(forbidden)throw {response:{status:403,data:{error:'Access ended.'}}};if(statusCalls===1)throw Error('Temporary mobile network error');return {data:{turns:[]}};};
+ const connection=await connectLiveVoice(options,deps);
+ t.mock.timers.tick(1000);await new Promise(resolve=>setImmediate(resolve));assert.equal(connection.closed,false);assert.equal(state.stopped,0);assert.equal(state.errors.length,0);
+ t.mock.timers.tick(1000);await new Promise(resolve=>setImmediate(resolve));assert.equal(statusCalls,2);assert.equal(connection.closed,false);
+ forbidden=true;t.mock.timers.tick(1000);await new Promise(resolve=>setImmediate(resolve));assert.equal(connection.closed,true);assert.equal(state.errors.at(-1),'Access ended.');
+});
+
+test('repeated status failures are bounded and explain that the saved conversation can resume',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});const {state,deps,options}=fixture();const original=options.invoke;
+ options.invoke=(name,body)=>body.action==='status'?Promise.reject(Error('Network unavailable')):original(name,body);
+ const connection=await connectLiveVoice(options,deps);
+ for(let i=0;i<2;i++){t.mock.timers.tick(1000);await new Promise(resolve=>setImmediate(resolve));assert.equal(connection.closed,false);}
+ t.mock.timers.tick(1000);await new Promise(resolve=>setImmediate(resolve));assert.equal(connection.closed,true);assert.match(state.errors.at(-1),/conversation is saved/);
+});
+
+test('a failed speech clip shows the checked text and keeps the voice connection available',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const {state,deps,options}=fixture(),original=options.invoke;let calls=0;
+ options.invoke=(name,body)=>body.action!=='status'?original(name,body):Promise.resolve({data:{
+  audioGeneration:1,audioClips:[],audioError:++calls<=2?'Audio could not play.':'',
+  turns:[{seq:1,question:'How much is it?',reply:{answer:'The price is £2,900.'}}],
+ }});
+ const connection=await connectLiveVoice(options,deps);
+ for(let i=0;i<3;i++){t.mock.timers.tick(500);await new Promise(resolve=>setImmediate(resolve));}
+ assert.equal(connection.closed,false);
+ assert.deepEqual(state.errors,['Audio could not play.']);
+ assert.equal(state.turns.length,1);
+ assert.equal(state.turns[0].reply.answer,'The price is £2,900.');
+ connection.close();
+});

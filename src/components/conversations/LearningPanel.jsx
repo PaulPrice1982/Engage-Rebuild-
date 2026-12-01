@@ -1,0 +1,159 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Lightbulb, Loader2, Sparkles, Undo2, X } from 'lucide-react';
+import { base44 } from '@/api/base44Client';
+import { Button } from '@/components/ui/button';
+import {useRegionalFormat} from '@/lib/RegionalContext';
+import SectorInsights from '@/components/conversations/SectorInsights';
+
+const ORIGIN = { client_learning: 'From your conversations', sector_learning: 'Shared sector guidance' };
+
+export default function LearningPanel({ workspace }) {
+ const {formatDateTime}=useRegionalFormat();
+  const [state, setState] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    const response = await base44.functions.invoke('manageLearning', { workspaceId: workspace.id, action: 'list' });
+    const data = response?.data ?? response;
+    if (data.error) throw new Error(data.error);
+    setState(data);
+  }, [workspace.id]);
+
+  useEffect(() => {
+    setState(null);
+    setError('');
+    setNotice('');
+    load().catch(() => setError('Improvements could not be loaded. Refresh to retry.'));
+  }, [load]);
+
+  const run = async (action, payload, message) => {
+    setBusy(action);
+    setError('');
+    setNotice('');
+    try {
+      const response = await base44.functions.invoke('manageLearning', { workspaceId: workspace.id, action, ...payload });
+      const data = response?.data ?? response;
+      if (data.error) throw new Error(data.error);
+      await load();
+      setNotice(typeof message === 'function' ? message(data) : message);
+    } catch (err) {
+      setError(err?.response?.data?.error || err?.message || 'That could not be completed. Please try again.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (error && !state) return <p role="alert" className="py-10 text-sm text-destructive">{error}</p>;
+  if (!state) {
+    return (
+      <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading improvements…
+      </div>
+    );
+  }
+
+  const suggested = state.insights.filter((item) => item.status === 'suggested');
+  const dismissed = state.insights.filter((item) => item.status === 'dismissed');
+  const adopted = state.guidance.filter((item) => item.status === 'adopted');
+  const retired = state.guidance.filter((item) => item.status !== 'adopted');
+
+  return (
+    <section className="mt-10 border-t border-border pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="font-heading text-lg font-semibold tracking-tight">Suggested improvements</h2>
+          <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+            Review suggestions from recent conversations. They only take effect when you adopt them.
+          </p>
+        </div>
+        <Button disabled={!!busy} onClick={() => run('analyse', {}, (data) => `Reviewed ${data.scanned?.conversations ?? 0} conversations with ${data.scanned?.unanswered ?? 0} unanswered questions.`)}>
+          {busy === 'analyse' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
+          Find suggestions
+        </Button>
+      </div>
+
+      {notice && <p role="status" className="mt-4 rounded-sm border border-border bg-muted/50 p-3 text-sm">{notice}</p>}
+      {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
+
+      <h3 className="mt-8 font-heading text-sm font-medium">To review</h3>
+      {!suggested.length ? (
+        <p className="mt-3 rounded-sm border border-dashed border-border p-4 text-sm text-muted-foreground">
+          Nothing to review yet. Run an analysis after your visitors have had a few conversations.
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-4">
+          {suggested.map((item) => (
+            <li key={item.id} className="rounded-sm border border-border p-5">
+              <div className="flex flex-wrap items-start gap-4">
+                <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.6} />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{item.title}</p>
+                  <p className="mt-2 text-sm leading-relaxed">{item.guidance}</p>
+                  {item.rationale && <p className="mt-2 text-xs text-muted-foreground">{item.rationale}</p>}
+                  {!!item.evidence?.length && (
+                    <div className="mt-3 rounded-sm bg-muted/60 p-3">
+                      <p className="font-heading text-[11px] uppercase tracking-[0.18em] text-muted-foreground">Private evidence · only you can see this</p>
+                      <ul className="mt-1.5 space-y-1 text-xs italic text-muted-foreground">
+                        {item.evidence.map((quote, index) => <li key={index}>“{quote}”</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Analysed {item.conversations_scanned || 0} conversations · {item.unanswered_count || 0} unanswered questions
+                    {item.generated_at ? ` · ${formatDateTime(item.generated_at)}` : ''}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" disabled={!!busy} onClick={() => run('adopt', { insightId: item.id }, 'Improvement adopted — it now guides your assistant.')}>Adopt</Button>
+                  <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => run('dismiss', { insightId: item.id }, 'Suggestion dismissed.')}><X className="mr-1.5 h-4 w-4" />Dismiss</Button>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!!dismissed.length && <p className="mt-3 text-xs text-muted-foreground">{dismissed.length} dismissed suggestion{dismissed.length === 1 ? '' : 's'} kept out of your agent.</p>}
+
+      <h3 className="mt-8 font-heading text-sm font-medium">Adopted guidance</h3>
+      {!adopted.length ? (
+        <p className="mt-3 text-sm text-muted-foreground">Nothing adopted yet. Adopted improvements shape how your assistant handles enquiries.</p>
+      ) : (
+        <ul className="mt-3 divide-y divide-border border-y border-border">
+          {adopted.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-start gap-4 py-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm">{item.guidance}</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {ORIGIN[item.origin] || 'Adopted'}{item.adopted_by ? ` · adopted by ${item.adopted_by}` : ''}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => run('retire', { guidanceId: item.id }, 'Guidance retired and no longer used.')}>Retire</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!!retired.length && (
+        <>
+          <h3 className="mt-8 font-heading text-sm font-medium">Retired</h3>
+          <ul className="mt-3 divide-y divide-border border-y border-border">
+            {retired.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-start gap-4 py-4">
+                <p className="min-w-0 flex-1 text-sm text-muted-foreground">{item.guidance}</p>
+                <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => run('restore', { guidanceId: item.id }, 'Guidance restored.')}><Undo2 className="mr-1.5 h-4 w-4" />Restore</Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+
+      <SectorInsights
+        state={state}
+        busy={busy}
+        onAdopt={(id) => run('adopt_sector', { insightId: id }, 'Shared sector improvement adopted.')}
+      />
+    </section>
+  );
+}

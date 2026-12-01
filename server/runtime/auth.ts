@@ -1,0 +1,46 @@
+import {randomBytes,randomInt,scrypt as scryptCallback,timingSafeEqual,createHash} from 'node:crypto';
+import {promisify} from 'node:util';
+import {entity,atomic} from './store.ts';
+import {fail} from './errors.ts';
+import {sendEmail} from './integrations.ts';
+const scrypt=promisify(scryptCallback);
+export const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
+export const secret=()=>randomBytes(32).toString('hex');
+export function emailAddress(v:any){const email=String(v||'').trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)fail(400,'Enter a valid email address.');return email;}
+export async function passwordHash(password:string){if(typeof password!=='string'||password.length<12||password.length>128)fail(400,'Use a password of 12 to 128 characters.');const salt=randomBytes(16).toString('hex');return salt+':'+Buffer.from(await scrypt(password,salt,64) as any).toString('hex');}
+export async function passwordMatches(password:string,stored:string){if(typeof password!=='string'||password.length>128)return false;const [salt,hash]=String(stored||'').split(':');const actual=Buffer.from(await scrypt(password,salt||'invalid-account',64) as any),expected=Buffer.from(hash||'','hex');return actual.length===expected.length&&timingSafeEqual(actual,expected);}
+export const publicAccount=(a:any)=>({id:a.id,email:a.email,full_name:a.full_name||a.email,role:a.role==='admin'?'admin':'user'});
+export function requestToken(req:Request){const bearer=req.headers.get('authorization');if(bearer?.startsWith('Bearer '))return bearer.slice(7);return (req.headers.get('cookie')||'').split(';').map(s=>s.trim()).find(s=>s.startsWith('engage_session='))?.slice(15)||'';}
+export async function nativePrincipal(req:Request){const token=requestToken(req);if(!/^[a-f0-9]{64}$/.test(token))fail(401,'Sign in to continue.');const session=(await entity('AuthSession').filter({token_digest:digest(token)},undefined,1))[0];if(!session||Date.parse(session.expires_at)<=Date.now())fail(401,'Session expired.');const account=await entity('AuthAccount').get(session.account_id).catch(()=>null);if(!account||account.disabled||!account.verified||session.version!==account.session_version)fail(401,'Session revoked.');return publicAccount(account);}
+export function cookie(token:string,maxAge=28800){return 'engage_session='+token+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');}
+export async function issueSession(account:any){const token=secret();await entity('AuthSession').create({token_digest:digest(token),account_id:account.id,version:account.session_version,expires_at:new Date(Date.now()+28800000).toISOString()});return token;}
+async function challenge(account:any,purpose:string,otp=false){const raw=otp?String(randomInt(100000,1000000)):secret();await entity('AuthChallenge').deleteMany({email:account.email,purpose});await entity('AuthChallenge').create({email:account.email,account_id:account.id,purpose,token_digest:digest(raw),attempts:0,expires_at:new Date(Date.now()+900000).toISOString()});return raw;}
+async function takeChallenge(email:string,purpose:string,raw:string){const row=(await entity('AuthChallenge').filter({email,purpose},'-created_date',1))[0];if(!row||row.attempts>=5||Date.parse(row.expires_at)<=Date.now())fail(400,'The code is invalid or expired.');if(row.token_digest!==digest(String(raw||''))){await entity('AuthChallenge').update(row.id,{attempts:row.attempts+1});return null;}await entity('AuthChallenge').delete(row.id);return entity('AuthAccount').get(row.account_id);}
+export async function invite(emailInput:string){const email=emailAddress(emailInput);let account=(await entity('AuthAccount').filter({email},undefined,1))[0];if(!account)account=await entity('AuthAccount').create({email,role:'user',invited:true,verified:false,session_version:secret()});const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Your Detent Engage invitation',body:'Set your password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token});return {ok:true};}
+export async function authAction(action:string,req:Request){
+ const body:any=req.method==='GET'?{}:await req.json().catch(()=>({}));
+ if(action==='me')return Response.json(await nativePrincipal(req));
+ if(action==='logout'){const token=requestToken(req);if(token)await entity('AuthSession').deleteMany({token_digest:digest(token)});return Response.json({ok:true},{headers:{'Set-Cookie':cookie('',0)}});}
+ if(action==='login'){
+  const email=emailAddress(body.email),account=(await entity('AuthAccount').filter({email},undefined,1))[0];
+  if(account&&Date.parse(account.locked_until)>Date.now())fail(429,'Too many attempts. Try again in 15 minutes.');
+  const good=await passwordMatches(body.password,account?.password_hash);
+  if(!account||!good||account.disabled||!account.verified){if(account){const failures=(account.failures||0)+1;await entity('AuthAccount').update(account.id,{failures,locked_until:failures>=5?new Date(Date.now()+900000).toISOString():''});}return Response.json({error:'Invalid email or password.'},{status:401});}
+  await entity('AuthAccount').update(account.id,{failures:0,locked_until:''});const token=await issueSession(account);return Response.json({access_token:token,user:publicAccount(account)},{headers:{'Set-Cookie':cookie(token)}});
+ }
+ if(action==='register'){
+  const email=emailAddress(body.email),existing=(await entity('AuthAccount').filter({email},undefined,1))[0];
+  if(process.env.ALLOW_REGISTRATION!=='true'&&!existing?.invited)fail(403,'Ask your Detent administrator for an invitation.');
+  if(existing?.verified)fail(409,'Account already registered. Please log in.');
+  const password_hash=await passwordHash(body.password),values={email,password_hash,role:'user',verified:false,session_version:secret()};
+  const account=existing?await entity('AuthAccount').update(existing.id,values):await entity('AuthAccount').create(values);const code=await challenge(account,'verify',true);await sendEmail({to:email,subject:'Verify your Detent Engage email',body:'Your verification code is '+code+'. It expires in 15 minutes.'});return Response.json({ok:true});
+ }
+ if(action==='verify-otp'){const email=emailAddress(body.email),account=await takeChallenge(email,'verify',body.otpCode);if(!account)return Response.json({error:'Invalid verification code.'},{status:400});const updated=await entity('AuthAccount').update(account.id,{verified:true});const token=await issueSession(updated);return Response.json({access_token:token},{headers:{'Set-Cookie':cookie(token)}});}
+ if(action==='resend-otp'||action==='reset-password-request'){
+  const email=emailAddress(body.email),account=(await entity('AuthAccount').filter({email},undefined,1))[0];if(account&&!account.disabled){if(action==='resend-otp'&&!account.verified){const code=await challenge(account,'verify',true);await sendEmail({to:email,subject:'Verify your email',body:'Your verification code is '+code});}if(action==='reset-password-request'){const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Reset your Detent Engage password',body:'Reset password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token});}}return Response.json({ok:true});
+ }
+ if(action==='reset-password'){
+  const raw=String(body.resetToken||''),row=(await entity('AuthChallenge').filter({token_digest:digest(raw),purpose:'reset'},undefined,1))[0];if(!row||Date.parse(row.expires_at)<=Date.now())fail(400,'Reset link is invalid or expired.');const hash=await passwordHash(body.newPassword);await entity('AuthAccount').update(row.account_id,{password_hash:hash,verified:true,session_version:secret(),failures:0,locked_until:''});await entity('AuthChallenge').delete(row.id);await entity('AuthSession').deleteMany({account_id:row.account_id});return Response.json({ok:true});
+ }
+ fail(404,'Unknown authentication action.');
+}

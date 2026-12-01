@@ -1,0 +1,139 @@
+name: Verify and publish Engage Dev voice
+on:
+  push:
+    branches: [demo/customer-website-20261117]
+    paths: ['database/**', 'deploy/dev-schema-review.json', 'public/**', 'src/**', 'server/**', 'tests/**', 'package.json', 'pnpm-lock.yaml', 'deploy/Apply-Dev-Voice.ps1', 'deploy/Deploy-Static.ps1', 'deploy/Publish-TaylorRose-Dev.ps1', 'scripts/commit-version.mjs', 'scripts/package-static.mjs', 'scripts/release-version.mjs', 'scripts/check-taylor-demo.mjs', 'scripts/test-workflows.mjs', '.github/workflows/voice-dev.yml']
+permissions:
+  contents: read
+concurrency:
+  group: engage-dev-frontend
+  cancel-in-progress: false
+env:
+  VITE_DEPLOYMENT_ENV: Dev
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/commit-version.mjs
+      - run: pnpm test
+      - run: pnpm test:workflows
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm package
+      - run: node scripts/package-static.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engage-dev-frontend
+          path: release/static
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engage-dev-voice-backend
+          path: release/engage
+          include-hidden-files: true
+          if-no-files-found: error
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: EngageTest-Only-Password-2026!
+        ports: ['1433:1433']
+    env:
+      SQL_SERVER: 127.0.0.1
+      SQL_PORT: 1433
+      SQL_USER: sa
+      SQL_PASSWORD: EngageTest-Only-Password-2026!
+      SQL_ENCRYPT: 'false'
+      SQL_TRUST_CERTIFICATE: 'true'
+      PUBLIC_ORIGIN: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Create disposable SQL test database
+        shell: bash
+        run: |
+          for i in {1..40}; do
+            if SQL_DATABASE=master node --import tsx scripts/create-test-db.ts; then exit 0; fi
+            sleep 3
+          done
+          exit 1
+      - name: Validate repeatable schema and real SQL workflows
+        run: |
+          node --import tsx scripts/migrate.ts
+          node --import tsx scripts/migrate.ts
+          pnpm test:sql
+        env:
+          SQL_DATABASE: EngageTest
+          SQL_TEST: 'true'
+  deploy:
+    needs: [verify, sql]
+    if: github.ref == 'refs/heads/demo/customer-website-20261117'
+    runs-on: [self-hosted, Windows, X64, detent-engage-static]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: engage-dev-frontend
+          path: 'C:/DetentDeploy/runners/engage/voice-staging/${{ github.sha }}/static'
+      - uses: actions/download-artifact@v4
+        with:
+          name: engage-dev-voice-backend
+          path: 'C:/DetentDeploy/runners/engage/voice-staging/${{ github.sha }}'
+      - name: Review staged schema and installed baseline when accessible
+        shell: powershell
+        run: |
+          $root = 'C:/DetentDeploy/runners/engage/voice-staging/${{ github.sha }}'
+          & 'C:/DetentRuntime/node-v24.22.2-win-x64/node.exe' "$root/server/runtime/dev-schema-review.mjs" $root 'C:/Apps/Detent/engage-dev' --stage
+          if ($LASTEXITCODE -ne 0) { throw 'The installed Dev schema needs a separate compatibility review.' }
+      - name: Publish isolated Taylor Rose demo website to Dev
+        shell: powershell
+        run: |
+          $root = 'C:/DetentDeploy/runners/engage/voice-staging/${{ github.sha }}'
+          & "$root/deploy/Publish-TaylorRose-Dev.ps1" -PackageRoot $root
+      - name: Apply tested voice backend to Dev when runner has service permission
+        shell: powershell
+        run: |
+          $root = 'C:/DetentDeploy/runners/engage/voice-staging/${{ github.sha }}'
+          Set-Content -LiteralPath 'C:/DetentDeploy/runners/engage/voice-staging/LATEST.txt' -Value '${{ github.sha }}'
+          $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+          if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            & "$root/deploy/Apply-Dev-Voice.ps1" -PackageRoot $root
+          } else {
+            Write-Host 'Backend staged. Windows service update requires a server administrator.'
+            Write-Host "Run as Administrator: & '$root/deploy/Apply-Dev-Voice.ps1' -PackageRoot '$root'"
+          }
+      - name: Publish frontend to Dev only after voice backend is ready
+        shell: powershell
+        run: |
+          $ready = Invoke-RestMethod 'http://127.0.0.1:3003/api/health/ready' -TimeoutSec 10
+          if (!(@($ready.capabilities) -contains 'conversational-voice-v1') -or !(@($ready.capabilities) -contains 'conversation-handoff-v1') -or !(@($ready.capabilities) -contains 'customer-console-v2') -or !(@($ready.capabilities) -contains 'spoken-forms-v1') -or !(@($ready.capabilities) -contains 'spoken-form-turns-v1') -or !(@($ready.capabilities) -contains 'customer-lead-types-v1') -or !(@($ready.capabilities) -contains 'calendar-availability-config-v1') -or !(@($ready.capabilities) -contains 'ask-detent-v1') -or !(@($ready.capabilities) -contains 'calendar-blocks-v1') -or !(@($ready.capabilities) -contains 'conversation-recovery-v1') -or !(@($ready.capabilities) -contains 'local-time-form-controls-v1') -or !(@($ready.capabilities) -contains 'callback-preference-first-v1') -or !(@($ready.capabilities) -contains 'engagement-bank-v1') -or !(@($ready.capabilities) -contains 'agent-led-editable-summary-v1') -or !(@($ready.capabilities) -contains 'local-phone-input-v1') -or !(@($ready.capabilities) -contains 'team-routing-question-bank-v1') -or !(@($ready.capabilities) -contains 'customer-onboarding-help-v1') -or !(@($ready.capabilities) -contains 'daily-knowledge-telemetry-v1') -or !(@($ready.capabilities) -contains 'conversational-journey-v2') -or !(@($ready.capabilities) -contains 'elevenlabs-voice-v1') -or !(@($ready.capabilities) -contains 'elevenlabs-speech-io-v2') -or !(@($ready.capabilities) -contains 'bd-instructions-v1') -or !(@($ready.capabilities) -contains 'test-harness-v1') -or !(@($ready.capabilities) -contains 'answer-first-qualification-v1') -or !(@($ready.capabilities) -contains 'assistant-behaviour-v1') -or !(@($ready.capabilities) -contains 'approved-scope-v1') -or !(@($ready.capabilities) -contains 'callback-subject-v1') -or !(@($ready.capabilities) -contains 'checked-response-v1') -or !(@($ready.capabilities) -contains 'voice-sample-v1') -or !(@($ready.capabilities) -contains 'platform-guardrails-v1') -or !(@($ready.capabilities) -contains 'bridal-speech-engine-v1')) {
+            Write-Host 'Voice frontend staged with the backend; awaiting the administrator service update.'
+            exit 0
+          }
+          & 'C:/DetentDeploy/runners/engage/voice-staging/${{ github.sha }}/static/Deploy-Static.ps1' -Application engage -Environment Dev

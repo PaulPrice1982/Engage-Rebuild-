@@ -1,0 +1,20 @@
+{
+  "name": "CallbackActivity",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "actor_id": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    }
+  }
+}

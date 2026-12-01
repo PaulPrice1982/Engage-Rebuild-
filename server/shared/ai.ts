@@ -1,0 +1,55 @@
+import {recordModelUsage} from './usage.ts';
+export const AI_CATALOG={
+ answer_provider:['openai','anthropic'],answer_model:['gpt-4.1-mini','gpt-4.1','claude-sonnet-5-5','claude-haiku-5-5','claude-opus-5-5'],
+ answer_models:{openai:['gpt-4.1-mini','gpt-4.1'],anthropic:['claude-sonnet-5-5','claude-haiku-5-5','claude-opus-5-5']},
+ transcription_model:['whisper-1','gpt-transcribe'],speech_model:['gpt-4o-mini-tts','tts-1','tts-1-hd'],
+ voices:{'gpt-4o-mini-tts':['coral','marin','cedar','alloy','sage','echo','fable','onyx','nova','shimmer'],'tts-1':['alloy','echo','fable','onyx','nova','shimmer'],'tts-1-hd':['alloy','echo','fable','onyx','nova','shimmer']}
+};
+export const AI_DEFAULTS={answer_provider:'openai',answer_model:'gpt-4.1-mini',transcription_model:'whisper-1',speech_model:'gpt-4o-mini-tts',voice_name:'coral',voice_enabled:false};
+export function tenantAI(workspace){return Object.fromEntries(Object.entries(AI_DEFAULTS).map(([key,value])=>[key,(key==='answer_provider'&&workspace[key]==='base44')?value:(workspace[key]??value)]));}
+export function validateAI(settings){
+ const values=tenantAI(settings);
+ for(const key of ['answer_provider','answer_model','transcription_model','speech_model'])if(!AI_CATALOG[key].includes(values[key]))throw new Error('Choose a supported '+key.replaceAll('_',' ')+'.');
+ if(!AI_CATALOG.answer_models[values.answer_provider].includes(values.answer_model))throw new Error('Choose an answer model supported by the selected provider.');
+ if(typeof values.voice_enabled!=='boolean'||!AI_CATALOG.voices[values.speech_model].includes(values.voice_name))throw new Error('Choose a voice supported by the speech model.');
+ return values;
+}
+export async function openAI(path,options={}){
+ const key=process.env.OPENAI_API_KEY;
+ if(!key)throw new Error('OpenAI is awaiting configuration in the Command Centre.');
+ const response=await fetch('https://api.openai.com/v1/'+path,{...options,headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:options.signal||AbortSignal.timeout(45000)});
+ if(!response.ok)throw new Error(response.status===401?'OpenAI rejected the configured key.':response.status===429?'OpenAI quota or rate limit reached.':'OpenAI request failed. Check model access and connection settings.');
+ return response;
+}
+function strictSchema(schema){const result={...schema};if(result.type==='object'){result.additionalProperties=false;result.properties=Object.fromEntries(Object.entries(result.properties).map(([k,v])=>[k,strictSchema(v)]));}if(result.items)result.items=strictSchema(result.items);return result;}
+export async function generateEvidence(service,workspace,request,channel?:'text'|'voice',cancel?:AbortSignal){
+ cancel?.throwIfAborted();
+ const timeout=cancel||request.timeoutMs?AbortSignal.timeout(request.timeoutMs||45000):undefined;
+ const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
+ if(tenantAI(workspace).answer_provider==='anthropic'){
+  const settings=validateAI(tenantAI(workspace));
+  const response=await anthropic('messages',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,max_tokens:4096,messages:[{role:'user',content:request.prompt}],output_config:{format:{type:'json_schema',schema:strictSchema(request.response_json_schema)}}})});
+  const data=await response.json();
+  await recordModelUsage(service,workspace,'anthropic',settings.answer_model,data,channel);
+  if(data.stop_reason!=='end_turn')throw new Error('Anthropic could not complete the answer.');
+  const output=(data.content||[]).filter(item=>item.type==='text').map(item=>item.text).join('');
+  try{return JSON.parse(output);}catch{throw new Error('Anthropic returned an invalid answer.');}
+ }
+ if(tenantAI(workspace).answer_provider!=='openai')return service.integrations.Core.InvokeLLM(request);
+ const settings=validateAI(tenantAI(workspace));
+ const response=await openAI('responses',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,input:request.prompt,store:false,tools:[],max_output_tokens:1600,text:{format:{type:'json_schema',name:'knowledge_evidence',strict:false,schema:strictSchema(request.response_json_schema)}}})});
+ const data=await response.json();
+ await recordModelUsage(service,workspace,'openai',settings.answer_model,data,channel);
+ if(data.status!=='completed')throw new Error('OpenAI could not complete the answer.');
+ const output=(data.output||[]).flatMap(item=>item.content||[]).filter(item=>item.type==='output_text').map(item=>item.text).join('');
+ try{return JSON.parse(output);}catch{throw new Error('OpenAI returned an invalid answer.');}
+}
+
+export async function anthropic(path,options={}){
+ if(!process.env.ANTHROPIC_API_KEY)throw new Error('Anthropic is awaiting configuration in the Command Centre.');
+ let response;
+ try{response=await fetch('https://api.anthropic.com/v1/'+path,{...options,headers:{'x-api-key':process.env.ANTHROPIC_API_KEY,'anthropic-version':'2023-06-01','Content-Type':'application/json'},signal:options.signal||AbortSignal.timeout(45000)});}
+ catch(error){throw new Error(error.name==='TimeoutError'?'Anthropic connection timed out.':'Anthropic connection failed. Try again.');}
+ if(!response.ok)throw new Error(response.status===401||response.status===403?'Anthropic rejected the configured key or access permissions.':response.status===429?'Anthropic quota or rate limit reached.':'Anthropic request failed. Check model access and connection settings.');
+ return response;
+}

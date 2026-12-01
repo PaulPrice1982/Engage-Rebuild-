@@ -1,0 +1,192 @@
+import {formatDate,formatDateTime} from '../src/lib/format.js';
+import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
+const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'?tree:'';
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+function mount(file,name,globals){
+ const slots=[];let cursor=0,effects=[];
+ const changed=(old,deps)=>!old||deps.some((value,i)=>value!==old[i]);
+ const hooks={
+  useState(initial){const i=cursor++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];},
+  useRef(initial){const i=cursor++;return slots[i]||=( {current:initial});},
+  useCallback(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,fn};return slots[i].fn;},
+  useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
+ };
+ const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
+ const context=vm.createContext({...hooks,useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
+ return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
+}
+const componentNames=['Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm'];
+const components=Object.fromEntries(componentNames.map(name=>[name,name]));
+let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
+let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];
+const invoke=async(name,body)=>{calls.push({name,body});if(name==='getWorkspaceData')return {data:{items:[]}};if(failure)throw Error('Save failed');return {data:{workspace:{...workspace,...body.settings}}};};
+const knowledge=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke}}});
+const props=()=>({workspace,onWorkspaceChange:next=>{updated=next;}});
+let tree=knowledge.render(props());await flush();tree=knowledge.render(props());
+const bulkCalls=[];
+const bulkPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{
+ ...components,base44:{functions:{invoke:async(name,body)=>{
+  bulkCalls.push({name,body});
+  return name==='getWorkspaceData'?{data:{items:[
+   {id:'current',title:'Current',approved:true,status:'ready'},
+   {id:'archived',title:'Archived',archived:true,status:'ready'},
+  ]}}:{data:{updated:1,skipped:1}};
+ }}},
+});
+bulkPanel.render(props());await flush();
+let bulkTree=bulkPanel.render(props());
+check(nodes(bulkTree).filter(node=>node.props['aria-label']?.startsWith('Select ')).length===3,'bulk selection is available on approved and archived rows');
+nodes(bulkTree).find(node=>node.props['aria-label']==='Select all knowledge').props.onCheckedChange(true);
+bulkTree=bulkPanel.render(props());
+check(nodes(bulkTree).find(node=>node.props['aria-label']==='Select all knowledge').props.checked===true,'select all checks the workspace sources');
+nodes(bulkTree).find(node=>node.type==='Button'&&words(node)==='Delete selected').props.onClick();
+bulkTree=bulkPanel.render(props());
+check(bulkCalls.length===1,'delete selection opens confirmation without writing');
+await nodes(bulkTree).find(node=>node.type==='Button'&&words(node)==='Delete permanently').props.onClick();
+check(bulkCalls[1].body.confirmed===true&&bulkCalls[1].body.sourceIds.join(',')==='current,archived','explicit confirmation commits exactly the selected source IDs');
+check(nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.value==='on','Knowledge displays current On state');
+check(!words(tree).includes('Only approved, active knowledge')&&!words(tree).includes('Change this in Assistant'),'old approval banner is removed');
+check(!nodes(tree).some(n=>n.type==='WebsiteManager'),'website panel is not on the main Knowledge page');
+await nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.onChange({target:{value:'off'}});tree=knowledge.render(props());
+check(calls.at(-1).body.workspaceId==='tenant-a'&&Object.keys(calls.at(-1).body.settings).join()==='auto_approve_sources','approval update contains only this tenant and setting');
+check(calls.at(-1).body.settings.auto_approve_sources===false&&updated.auto_approve_sources===false,'Off is persisted and shared with parent workspace');
+check(nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.value==='off','successful save updates the displayed state');
+failure=true;await nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.onChange({target:{value:'on'}});tree=knowledge.render(props());
+check(nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.value==='off','failed save keeps the last persisted value');
+check(words(tree).includes('Save failed'),'failed approval update is visible');
+workspace={id:'tenant-b',auto_approve_sources:true};tree=knowledge.render(props());tree=knowledge.render(props());
+check(nodes(tree).find(n=>n.props['aria-label']==='Auto approve').props.value==='on','switching tenant reloads that tenant’s setting');
+const add=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast(){}}),base44:{functions:{invoke}}});
+const addProps={workspace:{...workspace,website_url:'https://customer.example'},sources:[{id:'website-a'}],open:true,onOpenChange(){},onSaved(){}};
+tree=add.render(addProps);
+check(nodes(tree).find(n=>n.type==='Tabs').props.value==='url','Website is the default import type');
+check(nodes(tree).filter(n=>n.type==='TabsTrigger').map(n=>n.props.value).join()==='url,file,text','Website is first, followed by file and text');
+check(nodes(tree).some(n=>n.type==='WebsiteManager'&&n.props.sources===addProps.sources),'website discovery and refresh are available inside Add knowledge');
+check(nodes(tree).find(n=>n.props.id==='source-url').props.value==='','single-page address starts blank');
+const websites=mount('src/components/knowledge/WebsiteManager.jsx','WebsiteManager',{...components});
+const websiteTree=websites.render({workspace:addProps.workspace,sources:[]});
+check(nodes(websiteTree).find(n=>n.props['aria-label']==='Website or sitemap address').props.value===''&&nodes(websiteTree).find(n=>words(n)==='Discover pages'&&n.type==='Button').props.disabled,'discovery starts blank and requires an address even with a saved business website');
+nodes(tree).find(n=>n.type==='Tabs').props.onValueChange('file');tree=add.render(addProps);
+nodes(tree).find(n=>n.type==='Dialog').props.onOpenChange(false);tree=add.render(addProps);
+check(nodes(tree).find(n=>n.type==='Tabs').props.value==='url','reopening Add knowledge returns to Website');
+failure=false;
+for(const [filename,type] of [['guide.pdf','application/pdf'],['guide.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document']]){
+ nodes(tree).find(n=>n.type==='Tabs').props.onValueChange('file');tree=add.render(addProps);
+ const file=new File(['synthetic upload bytes'],filename,{type});
+ const fileInput=nodes(tree).find(n=>n.props.id==='source-file');
+ fileInput.props.onChange({target:{files:[file]}});
+ tree=add.render(addProps);
+ const fileForm=nodes(tree).find(n=>n.type==='form'&&nodes(n).some(input=>input.props.id==='source-file'));
+ await fileForm.props.onSubmit({preventDefault(){}});
+ const {name,body}=calls.at(-1);
+ check(name==='ingestDocument'&&body instanceof FormData&&body.get('workspaceId')===workspace.id&&body.get('title')===filename&&body.get('file')===file&&!body.has('url'),'binary document import submits the selected file and no URL');
+ tree=add.render(addProps);
+}
+let liveStarts=0,standardStarts=0,reply={answer:'Approved answer',bd:null};
+const win={location:{origin:'https://engage-dev.example'}};win.self=win.top=win;
+const chat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,emailDisplay,emailCaption,window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async()=>({data:{...reply,conversationId:'conversation-a',sessionToken:'secret'}})}}});
+const chatProps={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true,guidedHandoffEnabled:true},workspaceKey:'demo-key'};
+tree=chat.render(chatProps);
+check(!words(tree).includes('Request a callback')&&!words(tree).includes('Contact the team'),'initial chat has no static callback or contact shortcuts');
+check(!nodes(tree).some(n=>n.props['aria-label']==='Voice mode')&&!words(tree).includes('Speak naturally'),'voice selector and speak-naturally guidance are removed');
+nodes(tree).find(n=>n.type==='button'&&words(n)==='Start voice conversation').props.onClick();
+check(liveStarts===1&&standardStarts===0,'Start voice uses natural conversation by default');
+async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'A customer answer'}});tree=chat.render(chatProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(chatProps);}
+await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'),'qualified accepted callback displays its form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
+const settingsGlobals={...components,VoiceNoteButton:'VoiceNoteButton',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',base44:{functions:{invoke}},useToast:()=>({toast(){}})};
+failure=false;workspace={id:'tenant-c',agent_instructions:'Existing style',sector_script:'Existing script'};
+const instructions=mount('src/components/agent/AgentInstructionsPanel.jsx','AgentInstructionsPanel',settingsGlobals);
+let settingsProps={workspace,onWorkspaceChange(){}};tree=instructions.render(settingsProps);await flush();tree=instructions.render(settingsProps);
+check(!words(tree).includes('Style and boundaries')&&!words(tree).includes('Sales or business script'),'enquiry guidance is absent from Assistant');
+check(nodes(tree).find(n=>n.type==='Select').props.value==='other','unset sectors default to General business');
+check(!words(tree).includes('combined instructions')&&!words(tree).includes('Share anonymised'),'Assistant has no combined preview or sharing controls');
+settingsProps={...settingsProps,enquiry:true};tree=instructions.render(settingsProps);
+check(words(tree).includes('Style and boundaries')&&words(tree).includes('Sales or business script'),'both guidance fields are available in enquiry setup');
+check(nodes(tree).filter(n=>n.type==='VoiceNoteButton').length===2,'both enquiry text fields accept voice notes');
+nodes(tree).filter(n=>n.type==='VoiceNoteButton')[0].props.onText('New spoken style');tree=instructions.render(settingsProps);
+check(nodes(tree).find(n=>n.props.id==='agent_instructions'&&n.type==='Textarea').props.value==='Existing style\nNew spoken style','voice notes append to the draft for review');
+await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+check(Object.keys(calls.at(-1).body.settings).sort().join()==='agent_instructions,sector_script','enquiry guidance saves only its own fields');
+const behaviour={opening:'Hello',disclosure:'I am an AI assistant.',goal:'qualify_and_book',tone:'friendly',requestType:'callback'};
+const assistant=mount('src/components/agent/AgentPanel.jsx','AgentPanel',{...settingsGlobals,AssistantBehaviourFields:'AssistantBehaviourFields',assistantBehaviour:()=>behaviour});const assistantProps={workspace:{...workspace,assistant_behaviour:behaviour,business_context:'Existing notes',access_mode:'internal',member_emails:['staff@example.invalid']},onWorkspaceChange(){}};tree=assistant.render(assistantProps);tree=assistant.render(assistantProps);
+check(!words(tree).includes('Voice:')&&!words(tree).includes('HTTPS')&&!words(tree).includes('How answers stay grounded'),'Assistant clutter is removed');
+check(nodes(tree).some(n=>n.type==='AssistantBehaviourFields'),'Assistant contains the single behaviour section');
+check(nodes(tree).some(n=>n.type==='Label'&&n.props.htmlFor==='business_context'&&words(n)==='Agent instructions')&&nodes(tree).find(n=>n.props.id==='business_context').props.value==='Existing notes','Agent instructions relabels the existing field and preserves its content');
+await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+check(!('assistant_behaviour' in calls.at(-1).body.settings),'a save without behaviour edits leaves stored conversation settings alone');
+check(!nodes(tree).some(n=>['access_mode','member_emails'].includes(n.props.id))&&
+  !('access_mode' in calls.at(-1).body.settings)&&!('member_emails' in calls.at(-1).body.settings),'Assistant edits leave staff-only access settings alone');
+tree=assistant.render(assistantProps);
+nodes(tree).find(n=>n.type==='AssistantBehaviourFields').props.onChange({...behaviour,opening:'New opening'},'opening');
+tree=assistant.render(assistantProps);
+await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+check(Object.keys(calls.at(-1).body.settings.assistant_behaviour).join()==='opening'&&calls.at(-1).body.settings.assistant_behaviour.opening==='New opening','editing the opening sends only the changed behaviour field');
+const behaviourFields=mount('src/components/agent/AssistantBehaviourFields.jsx','AssistantBehaviourFields',settingsGlobals);const behaviourTree=behaviourFields.render({value:behaviour,onChange(){},workspaceId:workspace.id});
+check(!nodes(behaviourTree).some(n=>n.type==='select')&&!/Callback or appointment invitation|After a request is saved/.test(words(behaviourTree)),'Conversation behaviour shows only the remaining wording controls');
+check(nodes(behaviourTree).filter(n=>n.type==='VoiceNoteButton').length===2,'editable assistant wording fields accept voice notes');
+check(!words(behaviourTree).includes('When an answer is unavailable'),'Assistant Settings hides the unavailable-answer section');
+const callbackConfig={provider:'internal',timezone:'Europe/London',duration:15,buffer:10,notice_hours:2,horizon_days:14,hours:['1:09:00-17:00'],privacy_text:'Privacy message',fields:[{key:'question_1',label:'Your project',type:'short_text',required:false}],name_enabled:false};
+const callbackSettings=mount('src/components/bd/CallbackSettings.jsx','WorkspaceCallbackSettings',{...components,WeeklyHoursDialog:'WeeklyHoursDialog',hoursSummary:hours=>hours.join(' · '),CallbackQuestionDialog:'CallbackQuestionDialog',Badge:'Badge',base44:{functions:{invoke:async()=>({data:{draft:{config:callbackConfig},defaults:{config:callbackConfig},connections:[]}})}}});
+tree=callbackSettings.render({workspace});await flush();tree=callbackSettings.render({workspace});
+check(words(tree).includes('Name, email and phone are required')&&!words(tree).includes('Answer ID'),'contact details are mandatory and internal answer IDs are hidden');
+check(!nodes(tree).some(n=>n.props['aria-label']==='Callback availability'),'Enquiry setup has no availability configuration');
+nodes(tree).find(n=>n.type==='Button'&&words(n)==='+ Add question').props.onClick();tree=callbackSettings.render({workspace});
+check(nodes(tree).some(n=>n.type==='CallbackQuestionDialog'&&n.props.open),'Add question opens a popup without changing the draft');
+let added;const questionDialog=mount('src/components/bd/CallbackQuestionDialog.jsx','CallbackQuestionDialog',{...components});
+const dialogProps={open:true,onOpenChange(){},fields:callbackConfig.fields,onAdd:question=>{added=question;}};
+tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='input'&&n.props.maxLength===120).props.onChange({target:{value:'Preferred finish'}});tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+check(added.key==='question_2'&&added.label==='Preferred finish','popup creates a unique hidden ID and preserves question wording');
+let spoken=[],simulated=[];const draft=mount('src/components/bd/BdDraftTest.jsx','BdDraftTest',{...settingsGlobals,window:{speechSynthesis:{cancel(){},speak:utterance=>spoken.push(utterance.text)},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}}},base44:{functions:{invoke:async(name,body)=>{simulated.push({name,body});return {data:{reply:'What would you like help with?',known:{}}};}}}});
+const draftProps={workspaceId:workspace.id,questions:[],meta:{}};tree=draft.render(draftProps);await nodes(tree).find(n=>n.type==='VoiceNoteButton').props.onText('I need a consultation');tree=draft.render(draftProps);
+check(simulated.at(-1).name==='manageBdSetup'&&simulated.at(-1).body.action==='simulate'&&simulated.at(-1).body.message==='I need a consultation','spoken test input uses the tenant draft simulation');
+check(spoken.at(-1)==='What would you like help with?','voice draft tests speak the simulated reply');
+check(nodes(tree).some(n=>n.type==='Input')&&nodes(tree).some(n=>n.type==='Button'&&['Listen to reply','Stop speaking'].includes(words(n))),'draft testing retains text input and reply playback');
+let savedQuestion;const advancedQuestion=mount('src/components/bd/QuestionEditorDialog.jsx','QuestionEditorDialog',{...settingsGlobals,DialogFooter:'DialogFooter',crypto:globalThis.crypto});
+const advancedProps={open:true,question:null,answerTypes:[],targetFields:[],onOpenChange(){},onSave:question=>{savedQuestion=question;}};tree=advancedQuestion.render(advancedProps);tree=advancedQuestion.render(advancedProps);
+check(!nodes(tree).some(n=>n.props.id==='q-key'),'advanced questions also hide internal answer IDs');
+nodes(tree).find(n=>n.props.id==='q-wording').props.onChange({target:{value:'Which service interests you?'}});tree=advancedQuestion.render(advancedProps);nodes(tree).find(n=>n.type==='Button'&&words(n).trim()==='Save question').props.onClick();
+check(/^question_[a-z0-9]{24}$/.test(savedQuestion.key),'advanced questions automatically receive stable IDs');
+const calendarView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,Link:'Link',CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:{items:[],pending:[],connections:[],timezone:'Europe/London'}})}}});
+tree=calendarView.render({workspace});await flush();tree=calendarView.render({workspace});check(words(tree).includes('Internal calendar')&&!words(tree).includes('Automatic booking is not available'),'Calendar defaults to the internal week view');check(nodes(tree).some(n=>n.type==='CallbackSettings'&&n.props.availability),'Calendar owns the availability configuration');
+nodes(tree).find(n=>n.type==='Button'&&words(n)==='Add booking').props.onClick();tree=calendarView.render({workspace});await nodes(tree).find(n=>n.type?.name==='BookingDialog').props.onSaved({confirmation_email_state:'failed'});tree=calendarView.render({workspace});check(words(tree).includes('Confirmation email failed; open the booking to retry'),'failed confirmation emails are visible after the booking is saved');
+nodes(tree).find(n=>n.type==='Button'&&words(n)==='Add booking').props.onClick();tree=calendarView.render({workspace});await nodes(tree).find(n=>n.type?.name==='BookingDialog').props.onSaved({confirmation_email_state:'sending'});tree=calendarView.render({workspace});check(words(tree).includes('Confirmation email pending')&&!words(tree).includes('Confirmation email failed'),'pending sends are not falsely reported as failures');
+const spokenProps={...chatProps,config:{...chatProps.config,voiceFormsEnabled:true}};
+reply={answer:'What is your name?',bd:{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,voiceForm:{active:true,phase:'field',kind:'callback',question:'What is your name?',fields:[],choices:[]}}};
+tree=chat.render(spokenProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Please help me request a callback'}});tree=chat.render(spokenProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(spokenProps);
+check(nodes(tree).some(n=>n.type==='ConversationForm'),'a spoken request uses the conversational collection card');
+check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'spoken collection does not force a visitor into a typed contact form');
+const spokenCard=mount('src/components/widget/ConversationForm.jsx','ConversationForm',{Button:'Button'});let supplied;
+tree=spokenCard.render({form:{active:true,kind:'callback',phase:'confirm',fields:[{key:'email',label:'Email',value:'synthetic@example.invalid'}],choices:[{label:'Yes',value:'Yes'}]},voiceActive:true,busy:false,onAnswer:text=>{supplied=text;},onType(){}});
+check(words(tree).includes('Reply aloud')&&words(tree).includes('synthetic@example.invalid'),'voice collection shows draft details and keeps the spoken path clear');
+nodes(tree).find(n=>n.type==='Button').props.onClick();check(supplied==='Yes','confirmation choices use the same conversation handler');
+
+check(!nodes(instructions.render({...settingsProps,enquiry:false})).some(n=>n.type==='VoiceNoteButton'),'Language has no voice note');
+const setup=mount('src/components/bd/BdSetupPanel.jsx','BdSetupPanel',{...settingsGlobals,CallbackSettings:'CallbackSettings',AgentInstructionsPanel:'AgentInstructionsPanel',QuestionBankEditor:'QuestionBankEditor',BdHandoffSettings:'BdHandoffSettings',BdPublishPanel:'BdPublishPanel',BdDraftTest:'BdDraftTest',Save:'Save',base44:{functions:{invoke:async()=>({data:{meta:{},version:0}})}}});
+tree=setup.render({workspace});await flush();tree=setup.render({workspace});check(!nodes(tree).some(n=>['AgentInstructionsPanel','BdPromptSettings'].includes(n.type))&&!words(tree).includes('Conversation guidance'),'BDE instructions and conversation guidance are absent from Enquiry setup');check(nodes(tree).some(n=>n.type==='form'&&n.props['aria-label']==='Enquiry setup')&&!nodes(tree).some(n=>n.type==='details'),'enquiry setup sections are always visible');check(!words(tree).includes('Question bank')&&!words(tree).includes('Save draft')&&!nodes(tree).some(n=>['BdPublishPanel','BdDraftTest'].includes(n.type)),'enquiry setup uses a single save and omits testing and history tabs');
+tree=callbackSettings.render({workspace});check(!nodes(tree).some(n=>n.type==='fieldset'||n.type==='textarea'),'extra questions and hours show summaries instead of inline editors');
+nodes(tree).find(n=>n.type==='Button'&&words(n)==='Edit').props.onClick();tree=callbackSettings.render({workspace});const editDialog=nodes(tree).find(n=>n.type==='CallbackQuestionDialog');check(editDialog.props.question.key==='question_1','Edit opens the existing extra question');editDialog.props.onAdd({...editDialog.props.question,label:'Updated project'});editDialog.props.onOpenChange(false);tree=callbackSettings.render({workspace});check(words(tree).includes('Updated project'),'saving the popup updates the question summary');
+tree=callbackSettings.render({workspace,availability:true});check(words(tree).includes('Provider')&&!words(tree).includes('Extra questions'),'Calendar availability mode contains only scheduling settings');nodes(tree).find(n=>n.type==='Button'&&words(n)==='Edit hours').props.onClick();tree=callbackSettings.render({workspace,availability:true});check(nodes(tree).some(n=>n.type==='WeeklyHoursDialog'),'calendar weekly hours open in a popup');
+const hours=mount('src/components/bd/WeeklyHoursDialog.jsx','WeeklyHoursDialog',{...components});let savedHours;
+const hp={hours:['1:09:00-17:00'],onSave:value=>{savedHours=value;},onClose(){}};tree=hours.render(hp);check(nodes(tree).filter(n=>n.type==='select').length===3&&!nodes(tree).some(n=>n.type==='textarea'),'hours use day, opening and closing dropdowns');nodes(tree).find(n=>n.props['aria-label']==='Opens 1').props.onChange({target:{value:'10:00'}});tree=hours.render(hp);check(!savedHours,'hours remain a draft until saved');nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});check(savedHours[0]==='1:10:00-17:00','hours preserve the selected day and time');
+const leads=mount('src/components/leads/LeadsInbox.jsx','LeadList',{...components,CallbackCrm:'CallbackCrm',LeadDetail:'LeadDetail',Badge:'Badge',formatDateTime:value=>value,base44:{functions:{invoke:async()=>({data:{items:[{id:'callback:1',requestId:'1',source:'callback',type:'Callback',name:'Alex',status:'New'},{id:'enquiry:2',requestId:'2',source:'enquiry',type:'Enquiry',name:'Sam',status:'New'}],counts:{shown:2,callbacks:1,enquiries:1,followUp:2},statuses:['New']}})}}});
+tree=leads.render({workspace});await flush();tree=leads.render({workspace});check(nodes(tree).filter(n=>n.type==='table').length===1&&words(tree).includes('Callback')&&words(tree).includes('Enquiry'),'callback and enquiry types share one lead table');nodes(tree).find(n=>n.type==='button'&&words(n)==='Alex').props.onClick();tree=leads.render({workspace});check(nodes(tree).some(n=>n.type==='CallbackCrm'&&n.props.requestId==='1'),'callback leads retain their booking and conversation actions');
+const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
+
+const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
+console.log(checks+' customer knowledge and conversation UI checks passed');
+
+// Published help is readable without exposing authoring controls in the customer view.
+const helpArticle={key:'calendar-hours',published:{title:'Set callback hours',category:'Calendar',body:'Open Calendar, choose Callback availability, and save weekly hours.'}};
+const helpCalls=[];const help=mount('src/components/help/AskDetentPanel.jsx','AskDetentPanel',{...components,VoiceNoteButton:'VoiceNoteButton',base44:{functions:{invoke:async(name,body)=>{helpCalls.push(body);return {data:body.action==='ask'?{answer:'Open Calendar and choose Callback availability.',sources:[{key:helpArticle.key,title:helpArticle.published.title}]}:{articles:[helpArticle]}};}}}});
+let helpTree=help.render({workspaceId:'tenant-a'});await flush();helpTree=help.render({workspaceId:'tenant-a'});check(words(helpTree).includes('Set callback hours'),'customer help loads published guides');check(!nodes(helpTree).some(n=>n.type==='Button'&&['Publish','Save draft','Unpublish'].includes(words(n))),'customer help has no knowledge administration controls');
+nodes(helpTree).find(n=>n.props.id==='ask-detent-question').props.onChange({target:{value:'How do I set hours?'}});helpTree=help.render({workspaceId:'tenant-a'});await nodes(helpTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();helpTree=help.render({workspaceId:'tenant-a'});check(helpCalls.at(-1).workspaceId==='tenant-a'&&helpCalls.at(-1).action==='ask','help question carries the selected tenant for authorization');check(words(helpTree).includes('Read guide: Set callback hours'),'help answers expose their published source');
+nodes(helpTree).find(n=>n.type==='button'&&words(n).includes('Read guide:')).props.onClick();helpTree=help.render({workspaceId:'tenant-a'});check(nodes(helpTree).find(n=>n.type==='Dialog').props.open,'source button opens the full guide');
+console.log('5 Ask Detent customer help checks passed.');

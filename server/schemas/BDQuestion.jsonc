@@ -1,0 +1,182 @@
+{
+  "name": "BDQuestion",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "config_version": {
+      "type": "number",
+      "description": "0 for the editable draft bank, otherwise the published version this question belongs to"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "published",
+        "retired"
+      ],
+      "default": "draft"
+    },
+    "key": {
+      "type": "string",
+      "description": "Stable tenant answer key, for example intended_use"
+    },
+    "label": {
+      "type": "string"
+    },
+    "wording": {
+      "type": "string",
+      "description": "Question wording shown to the visitor"
+    },
+    "answer_type": {
+      "type": "string",
+      "enum": [
+        "text",
+        "single_choice",
+        "multi_choice",
+        "date_window",
+        "number",
+        "email",
+        "phone",
+        "timezone",
+        "confirmation"
+      ],
+      "default": "text"
+    },
+    "choices": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Choice value or value|label entries"
+    },
+    "required_mode": {
+      "type": "string",
+      "enum": [
+        "optional",
+        "required_qualification",
+        "required_booking"
+      ],
+      "default": "optional"
+    },
+    "ask_when": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Conditions such as buying_stage:comparing, need:answered or budget:not_answered"
+    },
+    "target_field": {
+      "type": "string",
+      "description": "Whitelisted lead field this answer fills"
+    },
+    "priority": {
+      "type": "number",
+      "default": 50
+    },
+    "order": {
+      "type": "number",
+      "default": 0
+    },
+    "enabled": {
+      "type": "boolean",
+      "default": true
+    },
+    "skip_when_known": {
+      "type": "boolean",
+      "default": true
+    },
+    "collect_in_form": {
+      "type": "boolean",
+      "default": false,
+      "description": "Collected in the inline callback form rather than asked in conversation"
+    },
+    "help_text": {
+      "type": "string"
+    },
+    "routing_tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "score_points": {
+      "type": "number",
+      "default": 0
+    },
+    "score_values": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "created_by": {
+      "type": "string"
+    },
+    "supporting_answer": {
+      "type": "string"
+    },
+    "candidate": {
+      "type": "boolean"
+    },
+    "sector": {
+      "type": "string"
+    },
+    "topic": {
+      "type": "string"
+    },
+    "conversation_purpose": {
+      "type": "string"
+    },
+    "ask_when_text": {
+      "type": "string"
+    },
+    "guidance_text": {
+      "type": "string"
+    },
+    "answer_hint": {
+      "type": "string"
+    },
+    "source_keys": {
+      "type": "string"
+    },
+    "qualification_percent": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "key",
+    "wording"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

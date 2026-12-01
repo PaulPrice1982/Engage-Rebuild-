@@ -1,0 +1,62 @@
+import {revokePilotEmails,requestUser} from '../../shared/pilot.ts';
+import { createClientFromRequest } from '../../runtime/client.ts';
+import { authorizeWorkspace } from '../../shared/access.ts';
+import { normaliseOrigin } from '../../shared/guardrails.ts';
+import { SECTOR_KEYS, sectorTemplate, adoptedGuidance, effectiveProfile } from '../../shared/persona.ts';
+import {normaliseAssistantBehaviour,readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
+export default async function(req) {
+ try {
+  const base44=createClientFromRequest(req), user=await requestUser(base44,req);
+  if(!user)return Response.json({error:'Sign in to change settings.'},{status:401});
+  const body=await req.json(), auth=await authorizeWorkspace(base44,user,body.workspaceId);
+  if(auth.error)return Response.json({error:auth.error},{status:auth.status});
+  const values=body.settings || {}, changes={};
+  if(body.action==='get')return Response.json({behaviour:await readAssistantBehaviour(base44.asServiceRole,auth.workspace)});
+  for(const [key,max] of Object.entries({agent_name:80,placeholder:120,business_context:1500,logo_url:500,agent_instructions:4000,sector_script:4000})) {
+   if(typeof values[key] === 'string') changes[key]=values[key].trim().slice(0,Number(max));
+  }
+  if(['voice_enabled','voice_name','answer_provider','answer_model','transcription_model','speech_model'].some(key=>key in values))return Response.json({error:'AI settings are managed in the Command Centre.'},{status:403});
+  if (values.access_mode !== undefined) {
+   if (!['public','internal'].includes(values.access_mode)) return Response.json({error:'Choose public website or internal staff access.'},{status:400});
+   changes.access_mode=values.access_mode;
+  }
+  if (values.member_emails !== undefined) {
+   if (!Array.isArray(values.member_emails) || values.member_emails.length > 100) return Response.json({error:'Enter up to 100 individual staff email addresses.'},{status:400});
+   const emails=values.member_emails.map(value=>String(value).trim().toLowerCase());
+   if(emails.some(email=>!/^\S+@\S+\.\S+$/.test(email))) return Response.json({error:'Check the staff email addresses.'},{status:400});
+   changes.member_emails=[...new Set(emails)];
+  }
+  if(values.assistant_behaviour!==undefined){
+   if(!values.assistant_behaviour||typeof values.assistant_behaviour!=='object'||Array.isArray(values.assistant_behaviour))return Response.json({error:'Check the assistant behaviour settings.'},{status:400});
+   const current=await readAssistantBehaviour(base44.asServiceRole,auth.workspace);
+   changes.assistant_behaviour=normaliseAssistantBehaviour({...current,...values.assistant_behaviour});
+  }
+  if(/^#[0-9a-f]{6}$/i.test(values.accent_colour || ''))changes.accent_colour=values.accent_colour;
+  if(Array.isArray(values.allowed_origins)){
+   const origins=values.allowed_origins.map(normaliseOrigin);
+   if(origins.some(o=>!o) || origins.length>20)return Response.json({error:'Enter valid website origins, such as https://example.com.'},{status:400});
+   changes.allowed_origins=[...new Set(origins)];
+  }
+  if(changes.logo_url && !/^https:\/\//i.test(changes.logo_url))return Response.json({error:'Logo URL must use HTTPS.'},{status:400});
+  if(values.sector !== undefined) {
+   const sector=String(values.sector||'').trim();
+   if(sector && !SECTOR_KEYS.includes(sector))return Response.json({error:'Choose a supported business sector.'},{status:400});
+   changes.sector=sector;
+   const template=sectorTemplate(sector);
+   if(template && sector!==(auth.workspace.sector||'')) {
+    // A sector change refreshes the script only while the client has not written their own.
+    const supplied=typeof values.sector_script==='string'?values.sector_script.trim():'';
+    const current=supplied||String(auth.workspace.sector_script||'').trim();
+    const previous=String(sectorTemplate(auth.workspace.sector)?.script||'').trim();
+    if(!current||current===previous)changes.sector_script=template.script;
+   }
+  }
+  if(typeof values.auto_approve_sources==='boolean')changes.auto_approve_sources=values.auto_approve_sources;
+  if('sector_learning_opt_in' in values){if(user.role!=='admin')return Response.json({error:'Pattern sharing is managed by Detent.'},{status:403});if(typeof values.sector_learning_opt_in!=='boolean')return Response.json({error:'Choose On or Off.'},{status:400});changes.sector_learning_opt_in=values.sector_learning_opt_in;}
+  if(changes.member_emails)await revokePilotEmails(base44,auth.workspace.id,(auth.workspace.member_emails||[]).filter(email=>!changes.member_emails.includes(email)));
+  await base44.asServiceRole.entities.Workspace.update(auth.workspace.id,changes);
+  const workspace={...auth.workspace,...changes};
+  const guidance=await adoptedGuidance(base44.asServiceRole,workspace.id);
+  return Response.json({workspace,profile:effectiveProfile(workspace,guidance)});
+ } catch {return Response.json({error:'Settings could not be saved.'},{status:500});}
+}

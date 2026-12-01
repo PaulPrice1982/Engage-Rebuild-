@@ -1,0 +1,312 @@
+import {emailDisplay,emailCaption} from '@/lib/contactDisplay';
+import ConversationForm from './ConversationForm';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, Loader2, X, Mic, Square, Volume2 } from 'lucide-react';
+import { base44 } from '@/api/base44Client';
+import { cn } from '@/lib/utils';
+import EnquiryForm from './EnquiryForm';
+import BdPrompt from './BdPrompt';
+import BdCallbackForm from './BdCallbackForm';
+import BdAvailability from './BdAvailability';
+import BdBookingReview from './BdBookingReview';
+import BdBookingStatus from './BdBookingStatus';
+import useVoiceConversation from './useVoiceConversation';
+import useLiveVoiceConversation from './useLiveVoiceConversation';
+import { widgetHostOrigin } from '@/lib/widget-origin';
+
+const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
+const isConfirmedAppointment = data => {
+  const form = data?.bd?.voiceForm;
+  return form?.kind === 'appointment' && form.phase === 'complete' &&
+    form.receipt?.status === 'Scheduled' && form.receipt.pending === false;
+};
+
+function createVisitorId() {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `v_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+export default function WidgetChat({ config, workspaceKey,testHarness=false,onTestTrace=undefined,onNewConversation=undefined,onKnowledgeReview=undefined }) {
+  // The greeting and the AI disclosure open the conversation before the visitor asks anything.
+  const opening = () => [
+    ...(config.greeting ? [{ role: 'agent', content: config.greeting }] : []),
+    ...(config.disclosure ? [{ role: 'agent', content: config.disclosure }] : []),
+  ];
+  const [messages, setMessages] = useState(opening);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [error, setError] = useState('');
+  const [bd, setBd] = useState(null);
+  const [slot, setSlot] = useState(null);
+  const [changing, setChanging] = useState(false);
+  const [appointmentClosePending, setAppointmentClosePending] = useState(false);
+  const appointmentCloseTimer = useRef(0);
+  const voiceStopRef = useRef(null);
+  const busyRef = useRef(false);
+  const conversationRef = useRef(null);
+  const tokenRef = useRef('');
+  const hostOrigin = widgetHostOrigin();
+  const visitorRef = useRef('');
+  const endRef = useRef(null);
+  const framed = typeof window !== 'undefined' && window.self !== window.top;
+
+  useEffect(() => {
+    try {
+      visitorRef.current = localStorage.getItem('kb_visitor_id') || createVisitorId();
+      localStorage.setItem('kb_visitor_id', visitorRef.current);
+    } catch {
+      visitorRef.current = createVisitorId();
+    }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(`detent_session_${workspaceKey}`) || 'null');
+      conversationRef.current = saved?.id || null; tokenRef.current = saved?.token || '';
+      if (saved?.id && saved?.token) {
+        busyRef.current=true;setBusy(true);setRestoring(true);
+        base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:saved.id,sessionToken:saved.token,hostOrigin})
+        .then(({data})=>{
+            setMessages([...opening(),...(data.messages||[]),...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
+            if(testHarness){const history=data.messages||[];history.forEach((message,index)=>{if(message.role==='agent'&&message.test_trace)onTestTrace?.({question:[...history.slice(0,index)].reverse().find(item=>item.role==='visitor')?.content||'Previous test question',answer:message.content,trace:message.test_trace,createdAt:message.created_date});});}
+            setBd(data.bd||null);
+          })
+          .catch(err=>{
+            if(err?.response?.status===403){conversationRef.current=null;tokenRef.current='';sessionStorage.removeItem('detent_session_'+workspaceKey);}
+            else setError('Your saved conversation could not be restored. Refresh to retry.');
+          })
+          .finally(()=>{busyRef.current=false;setBusy(false);setRestoring(false);});
+      }
+    } catch {
+      conversationRef.current = null;
+    }
+  }, [workspaceKey,testHarness,onTestTrace]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy]);
+
+  const cancelAppointmentClose = () => {
+    if(appointmentCloseTimer.current)window.clearTimeout(appointmentCloseTimer.current);
+    appointmentCloseTimer.current=0;
+    setAppointmentClosePending(false);
+  };
+  const closeChat = () => {
+    cancelAppointmentClose();
+    voiceStopRef.current?.();
+    window.parent.postMessage('detent:close', hostOrigin || window.location.origin);
+  };
+
+  const ask = async (text, inputMode = 'text',fieldEdits=undefined,editedVersion=undefined) => {
+    if (text.trim().length < (bd?.voiceForm?.active?1:2) || busyRef.current) throw new Error('Please wait for the current answer.');
+    cancelAppointmentClose();
+    busyRef.current = true; setError(''); setBusy(true);
+    setMessages(prev=>[...prev,{role:'visitor',content:text}]);
+    try {
+      const response = await base44.functions.invoke(config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent', {
+        key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
+        sessionToken: tokenRef.current, hostOrigin, visitorId: visitorRef.current, inputMode,fieldEdits,
+      });
+      const data = response?.data ?? response;
+      if (data?.error) throw new Error(data.error);
+      if(data.knowledgeReview){
+        onKnowledgeReview?.();
+        setMessages(prev=>[...prev,{role:'agent',content:data.answer}]);
+        return data;
+      }
+      if(data.testTrace)onTestTrace?.({question:text,answer:data.answer,trace:data.testTrace});
+      conversationRef.current = data.conversationId;
+      tokenRef.current = data.sessionToken || tokenRef.current;
+      try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
+      setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[]}]);
+      setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
+      setChanging(false);
+      if(isConfirmedAppointment(data))setAppointmentClosePending(true);
+      return {...data,sessionToken:tokenRef.current};
+    } catch (err) {
+      if (err?.response?.status === 403) { conversationRef.current=null;tokenRef.current='';try {sessionStorage.removeItem('detent_session_'+workspaceKey);} catch {} }
+      setError(err?.response?.data?.error || err?.message || 'Something went wrong. Please try again.');
+      throw err;
+    } finally { busyRef.current=false;setBusy(false); }
+  };
+  const {voiceProvider,voiceReady}=config;
+  const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:setError});
+  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:setError,
+    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness}),
+    onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
+    onVisitorSpeech:cancelAppointmentClose,
+    onTurn:({question,reply,interrupted})=>{
+      cancelAppointmentClose();
+      if(!interrupted)setError('');
+      if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
+      setMessages(previous=>[...previous,{role:'visitor',content:question},{role:'agent',content:reply.answer,sources:reply.sources||[]}]);
+      if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
+      if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
+        setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
+        if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
+      }
+    },
+  });
+  const naturalVoice=!!config.liveVoiceEnabled;
+  const voice=naturalVoice?liveVoice:standardVoice;
+  const voiceActive=voice.phase!=='idle';
+  voiceStopRef.current=voice.stop;
+  useEffect(()=>{
+    if(!framed||testHarness||!appointmentClosePending||busy||!['idle','listening'].includes(voice.phase))return;
+    appointmentCloseTimer.current=window.setTimeout(()=>{
+      appointmentCloseTimer.current=0;
+      setAppointmentClosePending(false);
+      voiceStopRef.current?.();
+      window.parent.postMessage('detent:close',hostOrigin||window.location.origin);
+    },APPOINTMENT_CLOSE_DELAY_MS);
+    return ()=>{
+      window.clearTimeout(appointmentCloseTimer.current);
+      appointmentCloseTimer.current=0;
+    };
+  },[appointmentClosePending,busy,framed,hostOrigin,testHarness,voice.phase,workspaceKey]);
+  useEffect(()=>{
+    if(!framed||testHarness)return;
+    const pause=event=>{
+      if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
+        window.clearTimeout(appointmentCloseTimer.current);
+        appointmentCloseTimer.current=0;
+        setAppointmentClosePending(false);
+      }
+    };
+    window.addEventListener('message',pause);
+    return ()=>window.removeEventListener('message',pause);
+  },[framed,hostOrigin,testHarness,workspaceKey]);
+  const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
+  const voiceLabels={starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'I’m looking into that now for you…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
+  const send = async event => {
+    event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive)return;
+    setInput('');try {await ask(text);} catch {setInput(text);}
+  };
+  const cancelAppointment = async () => {
+    const booking = bd?.booking;
+    if (!booking) return;
+    setError('');
+    try {
+      const { data } = await base44.functions.invoke('calendarBooking', { action:'cancel', key:workspaceKey, hostOrigin, bookingId:booking.id, leadId:booking.lead_id||'', conversationId:conversationRef.current, sessionToken:tokenRef.current });
+      if (data?.error) throw new Error(data.error);
+      setBd(null);
+      setMessages(prev=>[...prev,{role:'agent',content:data.message||'Your appointment is cancelled.'}]);
+    } catch (err) {
+      setError(err?.response?.data?.error || err?.message || 'That appointment could not be cancelled. Please try again.');
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-background">
+      <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="flex items-center gap-3 border-b border-border px-4 py-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
+          {<img src={config.logoUrl || '/brand/assistant-avatar-default.svg'} alt="" className="h-9 w-9 rounded-full bg-white object-contain"/>}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-heading text-sm font-semibold leading-tight text-foreground">{config.agentName}</p>
+          <p className="truncate text-[11px] text-muted-foreground">
+            {config.businessName} · AI assistant
+          </p>
+        </div>
+        {framed && (
+          <button
+            type="button"
+            aria-label="Close chat"
+            onClick={closeChat}
+            className="text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
+      </header>
+
+      <div className="kb-scroll flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {messages.map((message, index) => (
+          <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex justify-start'}>
+            <div className="max-w-[86%]">
+              <div
+                className={cn(
+                  'whitespace-pre-wrap rounded-lg px-3.5 py-2.5 text-sm leading-relaxed',
+                  message.role === 'visitor'
+                    ? 'rounded-br-sm bg-primary text-primary-foreground'
+                    : 'rounded-bl-sm bg-muted text-foreground'
+                )}
+              >
+                {emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
+              </div>
+              {message.sources?.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {message.sources.map((source) => (
+                    <span
+                      key={source}
+                      className="rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground"
+                    >
+                      {source}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+
+        {busy && (
+          <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':'I’m looking into that now for you…'}
+          </div>
+        )}
+        <div ref={endRef} />
+      </div>
+
+      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setSlot(null);setChanging(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
+        <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
+      )}
+      {config.voiceFormsEnabled&&bd?.voiceForm?.active
+        ? <ConversationForm onEdit={async (fields,version)=>{if(busyRef.current)throw Error('Please wait for the current reply.');if(naturalVoice&&voiceActive){busyRef.current=true;setBusy(true);try{await liveVoice.edit(fields,version);}finally{busyRef.current=false;setBusy(false);}}else await ask('Updated details using the on-screen editor.','text',fields,version);}} form={bd.voiceForm} voiceActive={voiceActive} busy={busy} onType={()=>voice.stop()} onAnswer={async text=>{if(busyRef.current)return;if(naturalVoice&&voiceActive){busyRef.current=true;setBusy(true);setError('');try{await liveVoice.answer(text,bd.voiceForm.version);}catch(err){setError(err?.response?.data?.error||err?.message||'Please try that choice again.');}finally{busyRef.current=false;setBusy(false);}}else{if(voiceActive)voice.stop();ask(text).catch(()=>{});}}}/>
+        : slot
+        ? <BdBookingReview bd={bd} slot={slot} collectedFields={bd?.collectedFields||config.collectedFields||[]} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onBack={()=>setSlot(null)} onDone={confirmation=>{setSlot(null);setBd(null);setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/>
+        : (changing || (bd?.calendar?.live && bd?.state==='finding_time'))
+          ? <BdAvailability bd={bd} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} busy={busy||voiceActive} onPick={picked=>{setChanging(false);setSlot({...picked,timezone:bd?.booking?.timezone||picked.timezone||''});}} onCancelBooking={cancelAppointment}/>
+          : handoffReady&&bd.requestType==='appointment'
+            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><EnquiryForm autoOpen requestType="booking" workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={message=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(previous=>[...previous,{role:'agent',content:message}]);}}/></div>
+          : handoffReady
+            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
+            : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
+      {config.voiceEnabled && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
+        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={()=>{cancelAppointmentClose();setError('');voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
+        <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
+          {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
+          {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
+          <button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.stop}><Square className="h-3 w-3"/>End voice</button>
+        </div></div>}
+        <details className="mt-2 text-[10px] text-muted-foreground"><summary className="cursor-pointer">Voice privacy</summary><p className="mt-1">{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</p></details>
+        {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
+      </section>}
+      <form onSubmit={send} className="border-t border-border px-4 py-3">
+        {error && <p role="alert" className="mb-2 text-[11px] text-rose-600">{error}</p>}
+        <div className="flex items-center gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground">
+          <input
+            aria-label="Your question"
+            disabled={busy || voiceActive}
+            value={input}
+            onChange={(event) => {cancelAppointmentClose();setInput(event.target.value);}}
+            placeholder={config.placeholder || 'Ask a question…'}
+            maxLength={1200}
+            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          />
+          <button
+            type="submit"
+            disabled={busy || voiceActive || input.trim().length < (bd?.voiceForm?.active?1:2)}
+            aria-label="Send"
+            className="flex h-6 w-6 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-opacity disabled:opacity-30"
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <p className="mt-2 text-center text-[10px] text-muted-foreground">AI assistant · Answers from approved knowledge</p><img src="/brand/powered-by-detent-light.svg" alt="Powered by Detent" className="mx-auto mt-2 h-3"/>
+      </form>
+    </div>
+  );
+}

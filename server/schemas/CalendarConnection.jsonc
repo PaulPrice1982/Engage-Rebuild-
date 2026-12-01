@@ -1,0 +1,154 @@
+{
+  "name": "CalendarConnection",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "host_email": {
+      "type": "string",
+      "description": "The signed-in host this calendar belongs to; never shared between hosts or tenants"
+    },
+    "host_name": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string",
+      "enum": [
+        "outlook"
+      ],
+      "default": "outlook"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "disconnected",
+        "connected",
+        "error"
+      ],
+      "default": "disconnected"
+    },
+    "account_email": {
+      "type": "string",
+      "description": "Microsoft 365 account the host authorized"
+    },
+    "account_name": {
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string",
+      "default": "Europe/London",
+      "description": "Time zone the working hours are written in"
+    },
+    "call_minutes": {
+      "type": "number",
+      "default": 20
+    },
+    "buffer_minutes": {
+      "type": "number",
+      "default": 10
+    },
+    "min_notice_hours": {
+      "type": "number",
+      "default": 2
+    },
+    "horizon_days": {
+      "type": "number",
+      "default": 14
+    },
+    "working_hours": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        "1:09:00-17:00",
+        "2:09:00-17:00",
+        "3:09:00-17:00",
+        "4:09:00-17:00",
+        "5:09:00-17:00"
+      ],
+      "description": "Weekly working hours as weekday:HH:MM-HH:MM entries, weekday 0 is Sunday"
+    },
+    "is_default": {
+      "type": "boolean",
+      "default": true,
+      "description": "The host new visitors are offered"
+    },
+    "test_passed": {
+      "type": "boolean",
+      "default": false,
+      "description": "The provider flow has been exercised against this calendar"
+    },
+    "tested_at": {
+      "type": "string"
+    },
+    "test_detail": {
+      "type": "string"
+    },
+    "snapshot": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Published open start times the visitor flow may offer"
+    },
+    "snapshot_at": {
+      "type": "string"
+    },
+    "snapshot_state": {
+      "type": "string",
+      "enum": [
+        "never",
+        "fresh",
+        "stale"
+      ],
+      "default": "never"
+    },
+    "snapshot_busy_count": {
+      "type": "number"
+    },
+    "connected_at": {
+      "type": "string"
+    },
+    "disconnected_at": {
+      "type": "string"
+    },
+    "last_checked_at": {
+      "type": "string"
+    },
+    "last_error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "host_email"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

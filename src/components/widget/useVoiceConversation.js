@@ -1,0 +1,51 @@
+import {useEffect,useRef,useState} from 'react';
+import {base44} from '@/api/base44Client';
+import {createVoiceCapture} from '@/lib/voiceCapture';
+import {transcribeRecording} from '@/lib/voiceUpload';
+const read=response=>response?.data??response;
+const errorText=error=>error?.name==='NotAllowedError'?'Microphone access was blocked. Allow it in your browser settings, or type your question.':error?.name==='NotFoundError'?'No microphone was found. Connect one or type your question.':error?.response?.data?.error||error?.message||'Voice could not complete this turn. Please type or try again.';
+export default function useVoiceConversation(options) {
+ const latest=useRef(options);latest.current=options;
+ const [phase,setPhase]=useState('idle'),active=useRef(false),epoch=useRef(0),device=useRef(null),timer=useRef(null);
+ const stop=()=>{active.current=false;epoch.current++;if(timer.current)clearTimeout(timer.current);timer.current=null;device.current?.dispose();device.current=null;setPhase('idle');};
+ const fail=error=>{stop();latest.current.onError(errorText(error));};
+ const listen=()=>{if(active.current&&device.current){device.current.listen();setPhase('listening');}};
+ const start=async()=>{
+  if(active.current)return;
+  active.current=true;const version=++epoch.current;setPhase('starting');
+  try {
+   const capture=await createVoiceCapture(async blob=>{
+    if(!active.current||version!==epoch.current)return;
+    setPhase('transcribing');
+    try {
+     const current=latest.current;
+     const response=read(await transcribeRecording(base44.functions.invoke,{workspaceKey:current.workspaceKey,hostOrigin:current.hostOrigin,blob}));
+     if(!active.current||version!==epoch.current)return;
+     if(response?.error)throw Error(response.error);
+     setPhase('thinking');
+     const answer=await current.onTranscript(response.text);
+     if(answer?.knowledgeReview){listen();return;}
+     if(!active.current||version!==epoch.current)return;
+     if(!answer?.messageId)throw Error('Your reply is shown as text. Voice cannot play it yet.');
+     setPhase('preparing');
+     const speech=read(await base44.functions.invoke('speakAgentReply',{key:current.workspaceKey,hostOrigin:current.hostOrigin,conversationId:answer.conversationId,sessionToken:answer.sessionToken,messageId:answer.messageId}));
+     if(!active.current||version!==epoch.current)return;
+     if(speech?.error)throw Error(speech.error);
+     if(typeof speech.audio!=='string'||speech.audio.length>6000000)throw Error('The spoken reply is unavailable. Please read the text answer.');
+     const binary=atob(speech.audio),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+     setPhase('speaking');await capture.play(bytes.buffer);
+     if(active.current&&version===epoch.current)listen();
+    }catch(error){if(active.current&&version===epoch.current)fail(error);}
+   },fail,()=>latest.current.onVisitorSpeech?.());
+   if(!active.current||version!==epoch.current){capture.dispose();return;}
+   device.current=capture;listen();
+   timer.current=setTimeout(()=>{stop();latest.current.onError('Voice session ended after five minutes. Start voice again to continue.');},300000);
+  }catch(error){if(active.current&&version===epoch.current)fail(error);}
+ };
+ useEffect(()=>{
+  const hide=()=>{if(document.hidden)stop();},pause=event=>{if(event.source===window.parent&&event.data==='detent:pause')stop();};
+  document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',stop);window.addEventListener('message',pause);
+  return ()=>{active.current=false;epoch.current++;if(timer.current)clearTimeout(timer.current);device.current?.dispose();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',stop);window.removeEventListener('message',pause);};
+ },[options.workspaceKey]);
+ return {phase,start,stop,sendNow:()=>{if(!device.current?.finish())latest.current.onError('Speak your question first, then choose Send now.');},interrupt:()=>{device.current?.interrupt();listen();}};
+}

@@ -1,0 +1,50 @@
+import {handoffRequestType} from '../../shared/request-type.mjs';
+import {formPayload} from '../../shared/voice-form.ts';
+import { createClientFromRequest } from '../../runtime/client.ts';
+import { findWorkspaceByKey } from '../../shared/access.ts';
+import { digestToken, widgetAccess } from '../../shared/guardrails.ts';
+import { activeConfig, knownAnswers, list, nextQuestion, bdQuestionPayload, DEFAULT_CONFIRMATION } from '../../shared/bd.ts';
+import {guidedHandoffEnabled,handoffConfig,handoffQualification} from '../../shared/handoff.ts';
+import {hasApprovedHandoff} from '../../shared/approved-scope.ts';
+
+export default async function(req) {
+  try {
+    const base44=createClientFromRequest(req), service=base44.asServiceRole;
+    const body=await req.json().catch(()=>({}));
+    const workspace=await findWorkspaceByKey(base44,body.key);
+    if(!workspace || workspace.status!=='active' || !await widgetAccess(base44,workspace,req,body.hostOrigin,body._pilotSession))return Response.json({error:'Session unavailable.'},{status:403});
+    const conversation=await service.entities.Conversation.get(String(body.conversationId||'')).catch(()=>null);
+    if(!conversation || conversation.workspace_id!==workspace.id || conversation.session_digest!==await digestToken(String(body.sessionToken||'')) ||
+      (conversation.access_version||'')!==(workspace.access_version||'') || !Number.isFinite(Date.parse(conversation.expires_at)) || Date.parse(conversation.expires_at)<=Date.now())
+      return Response.json({error:'This chat session has expired. Start a new conversation.'},{status:403});
+    const messages=list(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},'created_date',200))
+      .map(row=>({id:row.id,role:row.role,content:row.content,sources:row.sources||[]}));
+    const guided=guidedHandoffEnabled(),config=guided?await handoffConfig(service,workspace,conversation):await activeConfig(service,workspace.id,conversation.bd_version||0);
+    const approved=await hasApprovedHandoff(service,workspace,conversation);
+    let bd=null, confirmation='';
+    if(conversation.callback_request_ids?.length&&!conversation.callback_confirmation)confirmation='Your callback request is saved. The team will check its status and follow up; no callback time is confirmed yet.';
+    if(conversation.callback_request_ids?.length)bd={state:'requested',requestSaved:true,detailsRequired:false,calendarReady:false,calendar:{live:false},question:null};
+    if(conversation.lead_id) {
+      // Only a lead belonging to this exact visitor session may be shown.
+      const lead=await service.entities.LeadRequest.get(conversation.lead_id).catch(()=>null);
+      if(lead?.workspace_id===workspace.id && lead.conversation_id===conversation.id) {
+        confirmation=guided&&conversation.guided_request_type==='appointment'?'Your appointment request has been saved. The team will confirm a time.':DEFAULT_CONFIRMATION;
+        bd={state:'requested',version:config?.version||0,requestSaved:true,detailsRequired:false,calendarReady:false,calendar:{live:false},question:null};
+      }
+    }
+    if(config && !bd && approved) {
+      const known=(await knownAnswers(service,workspace.id,conversation.id)).map;
+      const requesting=conversation.bd_booking_requested===true || conversation.bd_handoff==='accepted';
+      const qualified=guided&&handoffQualification(config,conversation.bd_lead_qualified===true,requesting);
+      const question=guided?null:nextQuestion(config,known,{bookingRequested:requesting,handoffDeclined:conversation.bd_handoff==='declined'});
+      const detailsRequired=requesting&&!question&&(!guided||qualified)&&conversation.bd_handoff!=='declined';
+      bd={state:detailsRequired?'details_required':question?'qualifying':'answering',version:config.version,
+        mode:'callback_request',calendarReady:false,calendar:{live:false},question:bdQuestionPayload(question),
+        collectedFields:config.questions.filter(item=>item.enabled!==false&&item.collect_in_form).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type,choices:item.choices||[],required:item.required_mode!=='optional'})),detailsRequired,qualifiedForHandoff:qualified,requestType:handoffRequestType(config,conversation),answers:known,handoff:conversation.bd_handoff||'',
+        hostName:config.meta.host_name||'',service:config.meta.service_label||'specialist callback',
+        callMinutes:Number(config.meta.call_minutes)||20,confirmationText:DEFAULT_CONFIRMATION};
+    }
+    if(approved&&conversation.voice_form?.scopeKey===conversation.approved_handoff_scope_key&&conversation.voice_form?.scopeKey&&!['complete','cancelled'].includes(conversation.voice_form.phase)){const form=formPayload(conversation.voice_form);bd={...(bd||{}),state:'details_required',detailsRequired:true,qualifiedForHandoff:true,question:null,requestType:form.kind,voiceForm:form};}
+    return Response.json({messages,bd,confirmation});
+  } catch { return Response.json({error:'The saved conversation could not be restored. Try again.'},{status:500}); }
+}

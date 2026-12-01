@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import {ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections} from '../src/lib/workspaceNavigation.js';
+
+// Exercise the actual JSX and hook lifecycle without calling any customer APIs.
+const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
+function mount(file,name,globals){
+ const slots=[];let cursor=0,effects=[];
+ const changed=(old,deps)=>!old||deps.some((value,i)=>value!==old[i]);
+ const hooks={
+  useState(initial){const i=cursor++;if(!(i in slots))slots[i]=initial;return [slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];},
+  useMemo(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,value:fn()};return slots[i].value;},
+  useCallback(fn,deps){return hooks.useMemo(()=>fn,deps);},
+  useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
+ };
+ const source=fs.readFileSync(file,'utf8').replaceAll('import.meta.env.VITE_DEPLOYMENT_ENV', 'deploymentEnv').replace(/^import .*;\r?\n/gm,'').replaceAll('export default ','').replaceAll('export ','');
+ const context=vm.createContext({...hooks,...globals,URLSearchParams,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
+ return {render(props){cursor=0;effects=[];const tree=context.Component(props);effects.forEach(fn=>fn());return tree;},unmount(){slots.forEach(slot=>slot?.cleanup?.());}};
+}
+let checks=0;
+const check=(value,label)=>{assert.ok(value,label);checks++;};
+check(workspaceSections(false).length===11,'customers have dashboard, connections and voice/region sections');
+check(workspaceSections(true).length===14,'staff also have team access, AI and usage/data sections');
+for(const role of [false,true])for(const value of [null,'unknown','memory','__proto__','ai','users','preview']){
+ const selected=currentWorkspaceSection(value,role);
+ check(workspaceSections(role).some(item=>item.id===selected),'selection always resolves to an allowed section');
+}
+const groupedIds=ADMIN_WORKSPACE_GROUPS.flatMap(group=>group.sections);
+check(groupedIds.length===new Set(groupedIds).size,'staff section groups have no duplicate links');
+check(workspaceSections(true).every(item=>groupedIds.includes(item.id)),'all staff sections remain reachable in groups');
+let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'customer_admin',email:'synthetic@example.invalid'};
+const iconNames=['CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','Phone','ShieldCheck','UserRoundCog','Users'];
+const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
+ deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
+ useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections,
+});
+let tree=layout.render();
+const register=nodes(tree).find(n=>n.type==='Provider').props.value.register;
+const oldCleanup=register({id:'a',name:'Customer A',adminMode:false});
+tree=layout.render();
+let links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
+check(links.length===11,'registered customer sections render in sidebar');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
+check(links.every(n=>n.props.to.pathname==='/portal'&&n.props.to.search.includes('keep=1')),'links stay in customer route and preserve query');
+check(links.filter(n=>n.props['aria-current']==='page').length===1,'only one section is active');
+check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='Try assistant','bookmarked preview selected');
+check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'customer has no staff navigation');
+check(!nodes(tree).some(n=>n.type==='details'),'customer navigation stays flat');
+const nextCleanup=register({id:'b',name:'Customer B',adminMode:false});oldCleanup();tree=layout.render();
+check(nodes(tree).some(n=>n.props.title==='Customer B'),'old workspace cleanup cannot clear new workspace');
+location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'};tree=layout.render();
+check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'stale workspace menu hidden on route change');
+nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});tree=layout.render();
+links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
+check(links.length===14,'staff workspace includes all sections');
+check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='AI & voice','staff AI bookmark works');
+const staffNav=nodes(tree).find(n=>n.props['aria-label']==='Command centre');
+check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'command centre shows the release version');
+check(nodes(staffNav).some(n=>n.props.to==='/admin/guardrails'),'Dev staff can open Guardrails');
+check(staffNav.children[0].length===4,'four primary platform links stay visible');
+const groups=nodes(tree).filter(n=>n.type==='details');
+check(groups.length===5,'platform and customer tools are grouped');
+check(groups.filter(n=>n.props.open).length===1,'only the current customer group opens by default');
+check(nodes(groups.find(n=>n.props.open)).some(n=>n.type==='summary'&&n.props['aria-label']==='Settings sections'),'AI bookmark opens customer Settings');
+location={pathname:'/admin/email',search:''};tree=layout.render();
+check(nodes(tree).filter(n=>n.type==='details'&&n.props.open).length===1,'email bookmark opens Platform');
+check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'customer menu clears on a platform page');
+location={pathname:'/portal',search:'?section=users'};tree=layout.render();
+check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visiting customer portal gets customer layout');
+nextCleanup();
+
+const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','LeadsPanel','CalendarPanel'];
+let query='?section=ai';
+const consoleView=mount('src/components/WorkspaceConsole.jsx','WorkspaceConsole',{
+ ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,
+});
+const workspace={id:'synthetic',business_name:'Test workspace',status:'active'};
+for(const section of workspaceSections(true)){
+ query='?section='+section.id;
+ tree=consoleView.render({workspace,adminMode:false});
+ check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
+ check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',crm:'CallbackCrm',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel'}[section.id])),'query renders expected customer panel: '+section.id);
+}
+for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings']]){
+ query='?section='+section;tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type===panel),'staff can render '+section);
+}
+query='?section=knowledge';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).some(n=>n.type==='LearningPanel'),'suggested improvements are on Knowledge');
+query='?section=conversations';tree=consoleView.render({workspace,adminMode:false});check(!nodes(tree).some(n=>n.type==='LearningPanel'),'Conversations no longer contains improvement controls');
+check(currentWorkspaceSection('crm',false)==='leads','old callback bookmarks resolve to combined Leads area');
+console.log(checks+' workspace navigation checks passed');

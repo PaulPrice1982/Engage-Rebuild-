@@ -1,0 +1,148 @@
+{
+  "name": "Conversation",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string",
+      "description": "Owner of the workspace this conversation belongs to"
+    },
+    "visitor_id": {
+      "type": "string"
+    },
+    "page_url": {
+      "type": "string"
+    },
+    "preview": {
+      "type": "string"
+    },
+    "test_harness": {
+      "type": "boolean",
+      "default": false,
+      "description": "Marks a conversation created from the customer portal test harness for the standard conversation retention window"
+    },
+    "message_count": {
+      "type": "number"
+    },
+    "session_digest": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "host_origin": {
+      "type": "string"
+    },
+    "access_version": {
+      "type": "string"
+    },
+    "approved_handoff_source_id": {
+      "type": "string",
+      "description": "Tenant knowledge source verified for the current visitor handoff"
+    },
+    "approved_handoff_scope_key": {
+      "type": "string",
+      "description": "Digest of the approved source and service passage that the current visitor handoff is bound to"
+    },
+    "approved_handoff_subject_message_id": {
+      "type": "string",
+      "description": "Visitor message that established the current verified service"
+    },
+    "bd_state": {
+      "type": "string",
+      "enum": [
+        "answering",
+        "qualifying",
+        "handoff_offered",
+        "finding_time",
+        "details_required",
+        "review",
+        "booking_pending",
+        "booked",
+        "requested"
+      ],
+      "default": "answering",
+      "description": "Qualification and booking state for the BD journey"
+    },
+    "bd_version": {
+      "type": "number",
+      "description": "Published question version this session is running"
+    },
+    "bd_handoff": {
+      "type": "string",
+      "enum": [
+        "",
+        "offered",
+        "accepted",
+        "declined"
+      ],
+      "default": ""
+    },
+    "bd_booking_requested": {
+      "type": "boolean",
+      "default": false
+    },
+    "bd_answered_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "bd_asked_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "lead_id": {
+      "type": "string"
+    },
+    "anonymised": {
+      "type": "boolean"
+    },
+    "visitor_message_count": {
+      "type": "number"
+    },
+    "agent_reply_count": {
+      "type": "number"
+    },
+    "grounded_answer_count": {
+      "type": "number"
+    },
+    "engaged": {
+      "type": "boolean"
+    },
+    "last_activity_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+name: Publish Dev customer demo website
+on:
+  push:
+    branches: [develop, demo/customer-website-20261117]
+    paths: ['demo-customer/**', '.github/workflows/demo-customer.yml']
+permissions:
+  contents: read
+concurrency:
+  group: engage-dev-demo-customer
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node demo-customer/check.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engage-dev-demo-customer
+          path: |
+            demo-customer/dist
+            demo-customer/Deploy-DemoCustomer.ps1
+            demo-customer/check-iis.mjs
+          if-no-files-found: error
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/demo/customer-website-20261117'
+    runs-on: [self-hosted, Windows, X64, detent-engage-static]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: engage-dev-demo-customer
+          path: '${{ runner.temp }}/engage-dev-demo-customer-${{ github.run_id }}'
+      - name: Publish only the separate Dev demo website folder
+        shell: powershell
+        run: '& "${{ runner.temp }}/engage-dev-demo-customer-${{ github.run_id }}/Deploy-DemoCustomer.ps1"'

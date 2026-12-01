@@ -1,0 +1,37 @@
+import {useEffect,useRef,useState} from 'react';
+import {base44} from '@/api/base44Client';
+import {connectLiveVoice} from '@/lib/liveVoice';
+export default function useLiveVoiceConversation(options){
+ const latest=useRef(options);latest.current=options;
+ const [phase,setPhase]=useState('idle'),[caption,setCaption]=useState('');
+ const connection=useRef(null),epoch=useRef(0),starting=useRef(false),lines=useRef([]),abort=useRef(null);
+ const stop=()=>{epoch.current++;starting.current=false;abort.current?.abort();connection.current?.close();connection.current=null;setPhase('idle');setCaption('');};
+ const start=async()=>{
+  if(starting.current||connection.current)return;starting.current=true;setCaption('');lines.current=[];const version=++epoch.current;abort.current=new AbortController();
+  try{
+   const result=await connectLiveVoice({signal:abort.current.signal,invoke:base44.functions.invoke,session:()=>latest.current.session(),voiceProvider:latest.current.voiceProvider,onSession:result=>{if(version===epoch.current)latest.current.onSession(result);},onTurn:turn=>{if(version===epoch.current)latest.current.onTurn(turn);},
+    onVisitorSpeech:()=>{if(version===epoch.current)latest.current.onVisitorSpeech?.();},
+    onState:value=>{if(version===epoch.current){setPhase(value);if(value==='idle')connection.current=null;}},
+    onCaption:(who,text,partial=false,id='')=>{
+     if(version!==epoch.current||!text)return;
+     if(who==='You')latest.current.onVisitorSpeech?.();
+     const rows=lines.current;
+     const existing=id?rows.find(row=>row.id===id):partial&&rows.at(-1)?.who===who?rows.at(-1):null;
+     if(existing)existing.text=partial?existing.text+text:text;
+     else rows.push({id,who,text});
+     if(rows.length>12)rows.shift();
+     setCaption(rows.map(row=>row.who+': '+row.text).join('\n').slice(-1000));
+    },
+    onError:message=>{if(version===epoch.current){connection.current=null;latest.current.onError(message);}},
+   });
+   if(version!==epoch.current){result.close();return;}if(!result.closed)connection.current=result;
+  }catch(error){if(version===epoch.current){setPhase('idle');latest.current.onError(error?.name==='NotAllowedError'?'Allow microphone access, or type your question.':error?.response?.data?.error||error?.message||'Live voice could not start. Please try again or type your question.');}}
+  finally{if(version===epoch.current)starting.current=false;}
+ };
+ useEffect(()=>{
+  const hide=()=>{if(document.hidden)stop();},pause=event=>{if(event.source===window.parent&&event.data==='detent:pause')stop();};
+  document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',stop);window.addEventListener('message',pause);
+  return ()=>{epoch.current++;abort.current?.abort();connection.current?.close();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',stop);window.removeEventListener('message',pause);};
+ },[options.workspaceKey]);
+ return {phase,caption:caption.slice(-500),start,stop,async edit(fields,formVersion){if(!connection.current)throw Error('Start voice again to continue.');await connection.current.edit(fields,formVersion);},async answer(text,formVersion){if(!connection.current)throw Error('Start voice again to continue your request.');await connection.current.answer(text,formVersion);},sendNow(){},interrupt(){}};
+}

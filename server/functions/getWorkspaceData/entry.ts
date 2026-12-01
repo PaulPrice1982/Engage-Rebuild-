@@ -1,0 +1,43 @@
+import {requestUser} from '../../shared/pilot.ts';
+import {createClientFromRequest} from '../../runtime/client.ts';
+import {authorizeWorkspace} from '../../shared/access.ts';
+import {sectorTemplates,effectiveProfile,adoptedGuidance} from '../../shared/persona.ts';
+import {reviewWorkspaceKnowledge} from '../../shared/knowledge-review.ts';
+import {allRows} from '../../shared/daily-maintenance.ts';
+import {guidedHandoffEnabled} from '../../shared/handoff.ts';
+const list=value=>Array.isArray(value)?value:value?.items||[];
+export default async function(req){
+ try{
+ const base44=createClientFromRequest(req),user=await requestUser(base44,req);
+ if(!user)return Response.json({error:'Sign in.'},{status:401});
+ const body=await req.json(),service=base44.asServiceRole,email=String(user.email||'').toLowerCase();
+ if(body.action==='workspaces'&&user.pilot_workspace_id){const ws=await service.entities.Workspace.get(user.pilot_workspace_id);const canManage=user.pilot_role==='customer_admin';return Response.json({workspaces:[{workspace:canManage?ws:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:canManage?'customer_admin':'agent_user'}]});}
+ if(body.action==='workspaces'){
+ const groups=await Promise.all([
+ service.entities.Workspace.filter({owner_email:email},undefined,100),
+ service.entities.Workspace.filter({admin_emails:{$in:[email]}},undefined,100),
+ service.entities.Workspace.filter({member_emails:{$in:[email]}},undefined,100)]);
+ const seen=new Map();for(const item of groups.flatMap(list))seen.set(item.id,item);
+ return Response.json({workspaces:[...seen.values()].filter(ws=>!ws.customer_state||ws.customer_state==='active').map(ws=>{
+ const canManage=ws.owner_email?.toLowerCase()===email||(ws.admin_emails||[]).includes(email)||user.role==='admin';
+ return canManage?{workspace:ws,accessRole:'customer_admin'}:{workspace:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:'agent_user'};
+ })});
+ }
+ const auth=await authorizeWorkspace(base44,user,body.workspaceId);
+ if(auth.error)return Response.json({error:auth.error},{status:auth.status});
+ const workspaceId=auth.workspace.id;
+ if(body.action==='knowledgeReview'){
+  if(!guidedHandoffEnabled())return Response.json({error:'Knowledge review is available in Engage Dev only.'},{status:404});
+  return Response.json(await reviewWorkspaceKnowledge(service,auth.workspace));
+ }
+ if(body.action==='sources')return Response.json({items:await allRows(service.entities.KnowledgeSource,{workspace_id:workspaceId},'-created_date')});
+ if(body.action==='conversations')return Response.json({items:list(await service.entities.Conversation.filter({workspace_id:workspaceId,anonymised:{$ne:true},updated_date:{$gte:new Date(Date.now()-(Math.min(30,Math.max(1,Number(auth.workspace.conversation_retention_days)||30)))*86400000).toISOString()}},'-updated_date',50))});
+ if(body.action==='messages'){
+ const conversation=await service.entities.Conversation.get(String(body.conversationId||'')).catch(()=>null);
+ if(!conversation||conversation.workspace_id!==workspaceId)return Response.json({error:'Conversation not found.'},{status:404});
+ return Response.json({items:list(await service.entities.Message.filter({workspace_id:workspaceId,conversation_id:conversation.id},'created_date',200))});
+ }
+ if(body.action==='profile')return Response.json({sectors:sectorTemplates(),profile:effectiveProfile(auth.workspace,await adoptedGuidance(service,workspaceId))});
+ return Response.json({error:'Unsupported request.'},{status:400});
+ }catch{return Response.json({error:'Workspace data could not be loaded.'},{status:500});}
+}

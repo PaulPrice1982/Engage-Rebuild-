@@ -1,0 +1,23 @@
+{
+  "name": "CallbackConfig",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number"
+    },
+    "default_version": {
+      "type": "number"
+    },
+    "inherit": {
+      "type": "boolean"
+    },
+    "config": {
+      "type": "object"
+    }
+  }
+}

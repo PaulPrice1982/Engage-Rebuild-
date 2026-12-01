@@ -1,0 +1,90 @@
+{
+  "name": "AgentGuidance",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string",
+      "description": "Workspace the guidance belongs to"
+    },
+    "owner_email": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "guidance": {
+      "type": "string",
+      "description": "Approved instruction added to the agent profile; never a source of visitor-facing facts"
+    },
+    "origin": {
+      "type": "string",
+      "enum": [
+        "client_learning",
+        "sector_learning"
+      ],
+      "default": "client_learning"
+    },
+    "insight_id": {
+      "type": "string",
+      "description": "LearningInsight or SectorInsight this guidance came from"
+    },
+    "sector": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "adopted",
+        "retired"
+      ],
+      "default": "adopted"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Private supporting excerpts, visible to workspace admins only"
+    },
+    "adopted_by": {
+      "type": "string"
+    },
+    "adopted_at": {
+      "type": "string"
+    },
+    "retired_by": {
+      "type": "string"
+    },
+    "retired_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "title",
+    "guidance"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

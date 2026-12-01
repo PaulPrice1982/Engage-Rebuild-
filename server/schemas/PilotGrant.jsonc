@@ -1,0 +1,67 @@
+{
+  "name": "PilotGrant",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string"
+    },
+    "salt": {
+      "type": "string"
+    },
+    "password_hash": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "session_version": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "failures": {
+      "type": "number"
+    },
+    "locked_until": {
+      "type": "string"
+    },
+    "last_failure_at": {
+      "type": "string"
+    },
+    "issued_by": {
+      "type": "string"
+    },
+    "workspace_version": {
+      "type": "string"
+    }
+  },
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "__service_only__"
+      }
+    }
+  }
+}

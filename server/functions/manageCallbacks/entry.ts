@@ -1,0 +1,99 @@
+import {handoffConfig} from '../../shared/handoff.ts';
+import {handoverFields,scopedHandoverFields,teamHandover} from '../../shared/team-handover.ts';
+import {createClientFromRequest} from '../../runtime/client.ts';
+import {entity,atomic} from '../../runtime/store.ts';
+import {HttpError,fail} from '../../runtime/errors.ts';
+import {requestUser} from '../../shared/pilot.ts';
+import {authorizeWorkspace,findWorkspaceByKey} from '../../shared/access.ts';
+import {widgetAccess,digestToken,newToken,normaliseOrigin} from '../../shared/guardrails.ts';
+import {callbackDraft,callbackSnapshot,platformDefault,saveCallbackDraft} from '../../shared/callback-config.ts';
+import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES} from '../../shared/callback-schema.ts';
+import {createCallback,offerSlots,publicResult,recoverCallback,reserveCallback,audit} from '../../shared/callback-service.ts';
+import {calendarClient} from '../../shared/callback-calendar.ts';
+import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
+
+export default async function(req:Request){try{
+ const body=await req.json(),client=createClientFromRequest(req);
+ if(['start','context','availability','submit'].includes(body.action)){
+  const ws=await findWorkspaceByKey(client,body.key);if(!ws||ws.status!=='active'||!await widgetAccess(client,ws,req,body.hostOrigin,body._pilotSession))fail(403,'Assistant unavailable.');
+  if(body.action==='start'){const token=newToken(),config=await callbackSnapshot(ws.id);const conversation=await entity('Conversation').create({workspace_id:ws.id,owner_email:ws.owner_email,callback_config:config,bd_version:-1,access_version:ws.access_version||'',session_digest:await digestToken(token),host_origin:normaliseOrigin(body.hostOrigin),expires_at:new Date(Date.now()+86400000).toISOString(),preview:'Callback request',message_count:0});return Response.json({conversationId:conversation.id,sessionToken:token});}
+  let conversation=await entity('Conversation').get(String(body.conversationId||'')).catch(()=>null);
+  if(!conversation||conversation.workspace_id!==ws.id||!body.sessionToken||conversation.session_digest!==await digestToken(String(body.sessionToken))||(conversation.access_version||'')!==(ws.access_version||'')||!(Date.parse(conversation.expires_at)>Date.now()))fail(403,'Start a new conversation to request a callback.');
+  if(body.action!=='context'&&!await hasApprovedHandoff(client.asServiceRole,ws,conversation))fail(403,HANDOFF_SCOPE_REQUIRED);
+  const baseConfig=await atomic('callback-session:'+conversation.id,async()=>{const row=await entity('Conversation').get(conversation.id);if(row.callback_config)return row.callback_config;const snapshot=await callbackSnapshot(ws.id);await entity('Conversation').update(row.id,{callback_config:snapshot});return snapshot;});
+  const bank=await handoffConfig(client.asServiceRole,ws,conversation),team=teamHandover(conversation.voice_form?.config?.team_handover||bank?.meta?.team_handover);
+  const config={...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]};
+  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields}});
+  if(body.action==='availability'){
+   if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');
+   await entity('Conversation').update(conversation.id,{callback_last_availability:new Date().toISOString()});
+   let result;try{result=await offerSlots(config);}catch{result={slots:[],reason:'Live availability could not be checked. You can request manual follow-up.'};console.warn(JSON.stringify({event:'callback_availability_failed',workspaceId:ws.id,conversationId:conversation.id}));}
+   await entity('Conversation').update(conversation.id,{callback_offers:result.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});return Response.json({...result,timezone:config.timezone});
+  }
+  config.fields=scopedHandoverFields(config.fields,team,body.answers||{});
+  const result=await createCallback(ws,conversation,config,body);if(result.errors)return Response.json({error:'Check the highlighted details.',fields:result.errors},{status:400});return Response.json(publicResult(result.row));
+ }
+ const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
+ const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};
+ if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
+ if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
+  const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;
+  const availabilityKeys=['provider','timezone','duration','buffer','notice_hours','horizon_days','hours'];
+  if(['availability','questions'].includes(body.scope)){
+   const keys=body.scope==='availability'?availabilityKeys:['fields'];const source=body.action==='reset'?{...current.defaults.config,provider:'internal',fields:[]}:input.config;
+   input.config={...current.draft.config,...Object.fromEntries(keys.filter(key=>source[key]!==undefined).map(key=>[key,source[key]]))};
+  }
+  const config={...input.config,host_workspace_id:ws.id};
+  if(!['manual','internal'].includes(config.provider)){
+   // A host may delegate their own connected calendar. Keep a previously authorised host
+   // while other workspace admins edit fields; arbitrary account IDs are never accepted.
+   const old=current.draft.config;
+   if(config.host_account_id!==old.host_account_id||config.provider!==old.provider||!config.host_account_id)config.host_account_id=user.id;
+   if(!(await entity('OAuthConnection').filter({account_id:config.host_account_id,provider:config.provider},undefined,1)).length)fail(400,'Connect the selected calendar with the host account before saving.');
+  }else config.host_account_id=config.provider==='internal'?'internal:'+ws.id:'';
+  try{await saveCallbackDraft(ws.id,{...input,config},user.id);}catch(e){if(e instanceof HttpError)throw e;fail(400,(e as Error).message);}
+  return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
+ });}
+ if(body.action==='publish'){
+  const result=await atomic('callback-config:'+ws.id,async()=>{const d=await callbackDraft(ws.id);const config=validateConfig(d.draft.config);if(config.provider!=='manual'){if(config.provider!=='internal'){const host=await entity('AuthAccount').get(config.host_account_id).catch(()=>null);if(!host||host.disabled||(![ws.owner_email,...(ws.admin_emails||[])].map(v=>String(v).toLowerCase()).includes(host.email.toLowerCase())&&host.role!=='admin'))fail(403,'Choose an active host with access to this workspace.');}const calendar=await calendarClient(config);await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}
+   const previous=await entity('CallbackConfig').filter({workspace_id:ws.id,kind:'published'},'-version',1),version=(previous[0]?.version||0)+1;return entity('CallbackConfig').create({workspace_id:ws.id,kind:'published',version,inherit:d.draft.inherit!==false,default_version:d.defaults.version,config,published_by:user.id});});
+  return Response.json({published:result,...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
+ }
+ if(body.action==='saveDefault'){
+  if(user.role!=='admin')fail(403,'Platform administrator access required.');
+  try{const config=validateConfig({...DEFAULT_CALLBACK,...body.config,provider:'manual',host_account_id:''});await atomic('callback-config:__platform__',async()=>{const before=await platformDefault();await entity('CallbackConfig').create({workspace_id:'__platform__',kind:'default',version:before.version+1,config,published_by:user.id});});}catch(e){if(e instanceof HttpError)throw e;fail(400,(e as Error).message);}
+  return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:true,fieldTypes:FIELD_TYPES});
+ }
+ if(body.action==='list'){
+  const filter:any={workspace_id:ws.id};if(CALLBACK_STATUSES.includes(body.status))filter.status=body.status;
+  if(body.since&&/^\d{4}-\d{2}-\d{2}$/.test(body.since))filter.created_date={$gte:body.since};
+  if(body.search){const search=clean(body.search,120).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');filter.$or=['name','email','phone'].map(k=>({[k]:{$regex:search}}));}
+  const skip=Math.max(0,Math.min(100000,Number(body.skip)||0)),rows=await entity('CallbackRequest').filter(filter,'-created_date',50,skip),total=await entity('CallbackRequest').count(filter);
+  const pending=await entity('CallbackRequest').count({workspace_id:ws.id,reservation_state:{$in:['unknown','processing','cancelling']}});
+  return Response.json({rows:rows.map(({config,idempotency_key,payload_hash,...row}:any)=>row),total,pending,statuses:CALLBACK_STATUSES});
+ }
+ const row=await entity('CallbackRequest').get(String(body.requestId||'')).catch(()=>null);if(!row||row.workspace_id!==ws.id)fail(404,'Callback request not found.');
+ if(body.action==='detail'){
+  const history=row.contact_id?await entity('CallbackRequest').filter({workspace_id:ws.id,contact_id:row.contact_id},'-created_date',100):[row];
+  const messages=row.conversation_id?await entity('Message').filter({workspace_id:ws.id,conversation_id:row.conversation_id},'created_date',200):[];
+  const activity=await entity('CallbackActivity').filter({workspace_id:ws.id,request_id:row.id},'-created_date',100);
+  return Response.json({request:{...row,config:undefined,idempotency_key:undefined,payload_hash:undefined},history:history.map((r:any)=>({id:r.id,status:r.status,start:r.start,created_date:r.created_date})),messages,activity});
+ }
+ if(body.action==='recover')return Response.json({result:publicResult(await recoverCallback(row.id))});
+ if(body.action==='resolve'){
+  if(!['unknown','processing'].includes(row.reservation_state)||Date.parse(row.processing_until||'')>Date.now())fail(409,'Wait for the active calendar check to finish.');
+  const calendar=await calendarClient(row.config),event=await calendar.find(row);
+  if(event&&!event.cancelled&&!event.isCancelled&&event.status!=='cancelled')return Response.json({result:publicResult(await reserveCallback(row))});
+  await atomic('callback-create',async()=>{const fresh=await entity('CallbackRequest').get(row.id);if(fresh.reservation_state!==row.reservation_state||Date.parse(fresh.processing_until||'')>Date.now())fail(409,'The calendar check changed. Refresh this request.');await entity('CallbackRequest').update(row.id,{status:'Needs follow-up',reservation_state:'none',failure_reason:'Host verified that no callback reservation exists. Arrange manual follow-up.'});await audit(row,'No provider reservation found; capacity released',user.id);});return Response.json({saved:true});
+ }
+ if(body.action==='status'){
+  if(!CALLBACK_STATUSES.includes(body.status)||['New','Scheduled'].includes(body.status))fail(400,'Scheduled status is set only by a verified calendar reservation.');
+  if(['processing','unknown'].includes(row.reservation_state)||(row.reservation_state==='cancelling'&&body.status!=='Cancelled'))fail(409,'Reconcile the calendar reservation before changing its status.');
+  if(body.status==='Cancelled'&&row.event_id){
+   const claimed=await atomic('callback-create',async()=>{const fresh=await entity('CallbackRequest').get(row.id);if(!['reserved','cancelling'].includes(fresh.reservation_state)||Date.parse(fresh.processing_until||'')>Date.now())fail(409,'Refresh this request before cancelling.');return entity('CallbackRequest').update(row.id,{reservation_state:'cancelling',processing_until:new Date(Date.now()+600000).toISOString()});});
+   try{await (await calendarClient(claimed.config)).cancel(claimed);}catch{await entity('CallbackRequest').update(row.id,{processing_until:''});await audit(row,'Cancellation requires host review',user.id);fail(409,'Cancellation could not be verified. Reconnect the host calendar if needed, then retry cancellation.');}
+  }
+  await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:body.status,...(body.status==='Cancelled'?{reservation_state:'none'}:{})});await audit(row,'Status changed to '+body.status,user.id);});return Response.json({saved:true});
+ }
+ fail(400,'Unknown callback action.');
+}catch(error){const status=error instanceof HttpError?error.status:500;if(status>=500)console.error(JSON.stringify({event:'callback_request_failed',status}));return Response.json({error:status<500?(error as Error).message:'The callback request could not be completed. Please retry.'},{status});}}

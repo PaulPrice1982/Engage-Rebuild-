@@ -1,0 +1,7 @@
+import {useState} from 'react';
+import {base44} from '@/api/base44Client';
+export default function CustomerLearningSettings({workspace,onChange}){
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const change=async enabled=>{setBusy(true);setError('');try{const {data}=await base44.functions.invoke('updateAgentSettings',{workspaceId:workspace.id,settings:{sector_learning_opt_in:enabled}});onChange(data.workspace);}catch(err){setError(err?.response?.data?.error||'Sharing could not be saved.');}finally{setBusy(false);}};
+ return <section className="mt-5 rounded-lg border p-4"><label className="flex flex-wrap items-center gap-3 text-sm">Share anonymised patterns<select aria-label="Share anonymised patterns" disabled={busy} value={workspace.sector_learning_opt_in===false?'off':'on'} onChange={e=>change(e.target.value==='on')} className="rounded-md border bg-background px-3 py-2"><option value="on">On</option><option value="off">Off</option></select></label><p className="mt-2 text-xs text-muted-foreground">Detent only. Reviewed behavioural improvements can be drafted from one participating business after it has conversation activity. Business facts stay private.</p>{error&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}{workspace.learning_error&&<p className="mt-2 text-xs text-destructive">Learning review: {workspace.learning_error}</p>}{workspace.learning_checked_at&&<p className="mt-2 text-xs text-muted-foreground">Last learning check: {new Date(workspace.learning_checked_at).toLocaleString()}</p>}</section>;
+}

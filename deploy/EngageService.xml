@@ -1,0 +1,9 @@
+<service>
+ <id>DetentEngage</id><name>Detent Engage API</name><description>Loopback Engage API backed by SQL Server</description>
+ <executable>C:\Program Files\nodejs\node.exe</executable>
+ <arguments>--import tsx server/index.ts</arguments>
+ <workingdirectory>%BASE%\..</workingdirectory>
+ <env name="NODE_ENV" value="production" />
+ <logpath>%BASE%\..\logs</logpath><log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
+ <onfailure action="restart" delay="10 sec" /><stoptimeout>20 sec</stoptimeout>
+</service>

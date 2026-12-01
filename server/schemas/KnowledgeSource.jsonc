@@ -1,0 +1,118 @@
+{
+  "name": "KnowledgeSource",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner_email": {
+      "type": "string",
+      "description": "Owner of the workspace this source belongs to"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "text",
+        "document",
+        "website"
+      ]
+    },
+    "source_url": {
+      "type": "string"
+    },
+    "file_uri": {
+      "type": "string"
+    },
+    "file_name": {
+      "type": "string"
+    },
+    "page_urls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "processing",
+        "ready",
+        "failed"
+      ]
+    },
+    "error_message": {
+      "type": "string"
+    },
+    "char_count": {
+      "type": "number"
+    },
+    "chunk_count": {
+      "type": "number"
+    },
+    "approved": {
+      "type": "boolean",
+      "default": false
+    },
+    "approved_by": {
+      "type": "string"
+    },
+    "approved_at": {
+      "type": "string"
+    },
+    "archived": {
+      "type": "boolean",
+      "default": false
+    },
+    "content_hash": {
+      "type": "string"
+    },
+    "last_checked_at": {
+      "type": "string"
+    },
+    "refresh_error": {
+      "type": "string"
+    },
+    "replaces_source_id": {
+      "type": "string"
+    },
+    "help_supplied_hash": {
+      "type": "string"
+    },
+    "help_history": {
+      "type": "array"
+    },
+    "last_refreshed_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "title",
+    "type"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

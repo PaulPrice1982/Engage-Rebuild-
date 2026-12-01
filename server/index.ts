@@ -1,0 +1,12 @@
+import 'dotenv/config';
+import {createApp} from './app.ts';
+import {closeDatabase} from './runtime/store.ts';
+import {closeLiveVoiceSessions} from './runtime/live-voice.ts';
+import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
+import {attachSpeechEngine} from './runtime/speech-engine.ts';
+if(process.env.NODE_ENV==='production'&&!/^https:\/\/[^/]+$/.test(process.env.PUBLIC_ORIGIN||''))throw new Error('PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash.');
+const app=await createApp(),port=Number(process.env.PORT||3001);
+const server=app.listen(port,'127.0.0.1',()=>console.log('Engage API listening on 127.0.0.1:'+port));
+const stopSpeechEngine=attachSpeechEngine(server);
+const stopMaintenance=startDailyMaintenance();
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{stopMaintenance();stopSpeechEngine();const voices=closeLiveVoiceSessions();server.close(async()=>{await voices;await closeDatabase();process.exit(0);});setTimeout(()=>process.exit(1),15000).unref();});

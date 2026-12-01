@@ -1,0 +1,23 @@
+{
+  "name": "Contact",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "identity_key": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "identity_verified": {
+      "type": "boolean"
+    }
+  }
+}
