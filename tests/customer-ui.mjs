@@ -203,3 +203,15 @@ let helpTree=help.render({workspaceId:'tenant-a'});await flush();helpTree=help.r
 nodes(helpTree).find(n=>n.props.id==='ask-detent-question').props.onChange({target:{value:'How do I set hours?'}});helpTree=help.render({workspaceId:'tenant-a'});await nodes(helpTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();helpTree=help.render({workspaceId:'tenant-a'});check(helpCalls.at(-1).workspaceId==='tenant-a'&&helpCalls.at(-1).action==='ask','help question carries the selected tenant for authorization');check(words(helpTree).includes('Read guide: Set callback hours'),'help answers expose their published source');
 nodes(helpTree).find(n=>n.type==='button'&&words(n).includes('Read guide:')).props.onClick();helpTree=help.render({workspaceId:'tenant-a'});check(nodes(helpTree).find(n=>n.type==='Dialog').props.open,'source button opens the full guide');
 console.log('5 Ask Detent customer help checks passed.');
+const smallTalkCalls=[];let smallTalkSaved=null;
+const smallTalkStaff=mount('src/components/admin/SmallTalkStaffSettings.jsx','SmallTalkStaffSettings',{base44:{functions:{invoke:async(name,body)=>{smallTalkCalls.push({name,body});return {data:{workspace:{id:'tenant-a',small_talk_mode:body.settings.small_talk_mode}}};}}}});
+let smallTalkTree=smallTalkStaff.render({workspace:{id:'tenant-a'},onChange:next=>{smallTalkSaved=next;}});
+const ruleSelect=()=>nodes(smallTalkTree).find(n=>n.type==='select'&&n.props['aria-label']==='Small talk rule');
+check(ruleSelect().props.value==='wider','the small talk rule shows wider by default');
+check(words(smallTalkTree).includes('not on for this workspace')&&words(smallTalkTree).includes('Owner setting: off'),'staff see capability and owner setting status');
+await ruleSelect().props.onChange({target:{value:'strict'}});
+check(smallTalkCalls.at(-1).name==='updateAgentSettings'&&JSON.stringify(smallTalkCalls.at(-1).body.settings)==='{"small_talk_mode":"strict"}','the small talk rule saves only its own field');
+check(smallTalkSaved?.small_talk_mode==='strict','the saved rule is passed back to the console');
+smallTalkTree=smallTalkStaff.render({workspace:{id:'tenant-a',small_talk_mode:'strict',small_talk:true,capabilities:['small_talk_v1']},onChange(){}});
+check(ruleSelect().props.value==='strict'&&words(smallTalkTree).includes('small_talk_v1: on for this workspace')&&words(smallTalkTree).includes('Owner setting: on'),'a strict workspace shows its rule and status');
+console.log('5 small talk staff rule checks passed.');

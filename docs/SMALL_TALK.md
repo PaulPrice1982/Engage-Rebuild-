@@ -23,7 +23,7 @@ Each workspace has a trigger rule, `small_talk_mode`, set by Detent staff only. 
 - `wider` (the default, also used for a missing or unknown value): any turn that produced no business answer can be small talk, whether the model classified it as outside the business or could not classify it. A social message usually matches no approved knowledge, so the model never classifies it; this rule lets small talk work in practice.
 - `strict`: only a turn the model classified as outside the business. Use it as a per-workspace fallback if the pilot shows wrong calls. Expect small talk to fire rarely, and almost never on a workspace with little approved knowledge.
 
-A turn the model classifies as related to the business is never small talk under either rule. Staff change the rule with `updateAgentSettings` and `settings: {small_talk_mode: 'strict'}` (or `'wider'`).
+A turn the model classifies as related to the business is never small talk under either rule. Staff change the rule in the Command Centre: open the customer (Customers, then the workspace) and use **Small talk rule** under the Share anonymised patterns control (`src/components/admin/SmallTalkStaffSettings.jsx`). The same panel shows whether `small_talk_v1` is on for the workspace and whether the owner has switched small talk on. It saves through `updateAgentSettings` with `settings: {small_talk_mode}`. The customer portal does not render it.
 
 ## What it never does
 
