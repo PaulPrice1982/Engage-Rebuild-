@@ -27,6 +27,12 @@ Still one update per operation, only after 1.5 seconds of pending work (CH07). I
 
 `server/shared/model-comparison.ts` compares answer models on the same cases: required approved facts, forbidden claims and grounding, with median and (from 100 cases) p95 reasoning time. Ranking puts unsupported claims first, then accuracy, then speed, so speed never offsets a wrong answer. Speech models are compared separately through the voice timing above.
 
+## Choosing the answer model
+
+`scripts/compare-answer-models.mjs` turns the comparison into evidence from a real Dev endpoint. Set a Dev test workspace to the model under test in the Command Centre, then run `node --import tsx scripts/compare-answer-models.mjs run --url <chatWithAgent URL> --key <embed key> --origin <host origin> --label <model label>`. Each of the 24 synthetic cases in `evaluation/model-cases.json` (built from the Synthetic Garden Rooms facts: prices with VAT and exclusions, consultation details, coverage, guarantee, installation time, unknown services that must not be called unavailable, and an out-of-scope question) is posted as a new conversation, and the answer, grounded flag and wall-clock time are saved to `evaluation/model-runs/<label>.json`. The embed key is not saved. Repeat for each model, then run `report` to write `docs/MODEL_COMPARISON.md`, ranked by unsupported claims, then accuracy, then median time, with p95 only from 100 cases. A failed request is never counted as correct.
+
+The answer model stays a per-workspace choice made by a Detent administrator. A faster model is acceptable only with zero unsupported claims and no accuracy loss against the current model. Wall-clock time includes network time, so compare runs made from the same machine and network.
+
 ## Not measured here
 
 No live latency figures exist yet. The Phase 1 targets (p95 simple-answer onset of 2.5 seconds or less, median of 1 second where feasible) need real sessions on Dev with at least 100 turns per device profile.
