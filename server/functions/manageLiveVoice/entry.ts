@@ -8,6 +8,7 @@ import {newToken,digestToken,normaliseOrigin} from '../../shared/guardrails.ts';
 import {activeConfig} from '../../shared/bd.ts';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
+import {memoryStart} from '../../shared/visitor-memory.ts';
 export default async function(req){
  if(!liveVoiceEnabled())return Response.json({error:'Live voice is available in Engage Dev only.'},{status:404});
  try{
@@ -43,7 +44,11 @@ export default async function(req){
   if(!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Please type your question.'},{status:429});
   if(!conversation){
    body.sessionToken=newToken();const config=await activeConfig(client.asServiceRole,auth.workspace.id);
-   conversation=await client.asServiceRole.entities.Conversation.create({workspace_id:auth.workspace.id,owner_email:auth.workspace.owner_email,callback_config:await callbackSnapshot(auth.workspace.id),bd_version:config?.version||-1,access_version:auth.workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,session_digest:await digestToken(body.sessionToken),expires_at:new Date(Date.now()+86400000).toISOString(),message_count:0});
+   // Recommendation 8: a visitor who opted in to being remembered sends a memory token; only its digest is stored.
+   const memory:any=await memoryStart(client.asServiceRole,auth.workspace,body.memoryToken);
+   // The live voice opening (voiceOpening) speaks the welcome, so the first text reply does not repeat it.
+   if(memory.fields.memory_recall&&!engine)memory.fields.memory_recall.delivered='voice_opening';
+   conversation=await client.asServiceRole.entities.Conversation.create({workspace_id:auth.workspace.id,owner_email:auth.workspace.owner_email,callback_config:await callbackSnapshot(auth.workspace.id),bd_version:config?.version||-1,access_version:auth.workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,session_digest:await digestToken(body.sessionToken),expires_at:new Date(Date.now()+86400000).toISOString(),message_count:0,...memory.fields});
   }
   const connection=engine?await startSpeechEngine(req,body,auth,conversation,engine):await startLiveVoice(req,body,auth,conversation);
   return Response.json({...connection,conversationId:conversation.id,sessionToken:body.sessionToken});

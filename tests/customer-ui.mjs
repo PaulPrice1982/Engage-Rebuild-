@@ -91,10 +91,11 @@ for(const [filename,type] of [['guide.pdf','application/pdf'],['guide.docx','app
 }
 let liveStarts=0,standardStarts=0,reply={answer:'Approved answer',bd:null};
 const win={location:{origin:'https://engage-dev.example'}};win.self=win.top=win;
-const chat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,emailDisplay,emailCaption,window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async()=>({data:{...reply,conversationId:'conversation-a',sessionToken:'secret'}})}}});
+const chat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async()=>({data:{...reply,conversationId:'conversation-a',sessionToken:'secret'}})}}});
 const chatProps={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true,guidedHandoffEnabled:true},workspaceKey:'demo-key'};
 tree=chat.render(chatProps);
 check(!words(tree).includes('Request a callback')&&!words(tree).includes('Contact the team'),'initial chat has no static callback or contact shortcuts');
+check(nodes(tree).some(n=>n.type==='input'&&n.props.type==='checkbox'&&n.props.checked===false)&&words(tree).includes('Remember this conversation on this device'),'visitor memory is offered unticked by default');
 check(!nodes(tree).some(n=>n.props['aria-label']==='Voice mode')&&!words(tree).includes('Speak naturally'),'voice selector and speak-naturally guidance are removed');
 nodes(tree).find(n=>n.type==='button'&&words(n)==='Start voice conversation').props.onClick();
 check(liveStarts===1&&standardStarts===0,'Start voice uses natural conversation by default');

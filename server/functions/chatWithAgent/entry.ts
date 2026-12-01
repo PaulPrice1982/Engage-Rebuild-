@@ -26,6 +26,7 @@ import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,rest
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
+import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack} from '../../shared/visitor-memory.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -84,12 +85,17 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       if(!conversation || conversation.workspace_id!==workspace.id || (conversation.access_version||'')!==(workspace.access_version||'') || !token ||
         conversation.session_digest!==await digestToken(token) || !Number.isFinite(Date.parse(conversation.expires_at)) || Date.parse(conversation.expires_at)<=now)
         return Response.json({error:'This chat session has expired. Start a new conversation.'},{status:403});
+      // Recommendation 8: consent ticked after the conversation started is recorded on a later turn.
+      const consent=forgetRequested(visitorText)?null:await memoryConsentUpdate(conversation,body.memoryToken,now);
+      if(consent)conversation=await service.entities.Conversation.update(conversation.id,consent);
     } else {
       const initialBd=await activeConfig(service,workspace.id);
       token=newToken();
+      // Recommendation 8: only a visitor who opted in sends a memory token; only its digest is stored.
+      const memory=forgetRequested(visitorText)?{fields:{}}:await memoryStart(service,workspace,body.memoryToken,{now});
       conversation=await service.entities.Conversation.create({workspace_id:workspace.id,owner_email:workspace.owner_email,
         callback_config:await callbackSnapshot(workspace.id),bd_version:initialBd?.version||-1,access_version:workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,
-        session_digest:await digestToken(token),expires_at:new Date(now+86400000).toISOString(),preview:visitorText.slice(0,160),message_count:0});
+        session_digest:await digestToken(token),expires_at:new Date(now+86400000).toISOString(),preview:visitorText.slice(0,160),message_count:0,...memory.fields});
     }
     // A retry of a turn this conversation has already accepted returns its recorded outcome, not a second answer.
     const replay=replayDecision(conversation.chat_turns,turnId);
@@ -105,6 +111,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   if(admitted instanceof Response)return admitted;
   const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
+  if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
   const stillCurrent=async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision);
   let superseded=false;
   // CH02: one record of what the visitor has said, shared with voice and the request form. Each change is
@@ -481,6 +488,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     question:qualificationQuestion,objective:bd?.question?.key==='handoff_interest'?'Team handover':bd?.question?.label||'',requestType:bd?.requestType||''},
   }:undefined;
   signal?.throwIfAborted();
+  if(conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0))answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
   const supersede=async()=>{
    await conversationLock(async()=>{
