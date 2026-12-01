@@ -1,3 +1,4 @@
+import {memoGenerate,memoScope,rehearsalClient} from '../../shared/rehearsal.ts';
 import {VOICE_STYLE,voiceSentenceLimit} from '../../shared/voice-style.ts';
 import {bookingPreferences,answerOnly} from '../../shared/turn-intents.ts';
 import {amountsIn,priceFacts,resolveProduct,checkPriceClaims,commercialFallback} from '../../shared/commercial-facts.ts';
@@ -50,10 +51,11 @@ const abandonsPendingHandoff=message=>/^(?:no[.! ]*$|(?:no thanks|no thank you|n
 
 // admit(work,key) serialises admission per workspace; lock(key,work) serialises a conversation's commits.
 // Both default to direct execution for single-process tests; the API and voice paths pass the SQL lock.
-export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined}:any={}) {
+export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false}:any={}) {
  try {
   const requestStarted=performance.now();let knowledgeFetchMs=0,knowledgeMatchMs=0,answerGenerationMs=0,answerVerificationMs=0,qualificationMs=0,knowledgeMatches=0;
-  const base44=createClientFromRequest(req), service=base44.asServiceRole, body=await req.json().catch(()=>({}));
+  // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
+  const client0=createClientFromRequest(req),base44=rehearsal?rehearsalClient(client0):client0, service=base44.asServiceRole, body=await req.json().catch(()=>({}));
   const visitorText=String(body.message||'').trim();
   if(visitorText.length<2 || visitorText.length>1200)return Response.json({error:'Enter a question between 2 and 1,200 characters.'},{status:400});
   const workspace=await findWorkspaceByKey(base44,body.key);
@@ -69,7 +71,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const testHarness=testRequested&&!(await authorizeWorkspace(base44,await requestUser(base44,req),workspace.id)).error;
   const guided=guidedHandoffEnabled();
   const channel=body.inputMode==='voice'?'voice':'text';
-  const generateTurn=(service,workspace,request)=>generateEvidence(service,workspace,{timeoutMs:10_000,...request},channel,signal);
+  // Identical model calls within a conversation reuse a rehearsal's result for a few seconds (recommendation 7).
+  const generateTurn=(service,workspace,request)=>memoGenerate(memoScope(body.conversationId,body.sessionToken),{...request,model:workspace?.answer_model||''},()=>generateEvidence(service,workspace,{timeoutMs:10_000,...request},channel,rehearsal?undefined:signal));
   const turnId=validTurnId(body.turnId);
   const admitted=await admit(async()=>{
     signal?.throwIfAborted();
@@ -331,6 +334,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   }
   // P2-02: the point at which the visitor's answer is decided; later work is persistence and qualification.
   const answerReadyMs=Math.round(performance.now()-requestStarted);
+  if(rehearsal)return Response.json({rehearsal:true,answerStatus,grounded,answerReadyMs});
   // Recommendation 2: a checked, grounded factual answer is released to the voice layer now, before qualification,
   // the next question and storage finish. Only answers the later steps can add to, never replace, are released.
   if(typeof onAnswerReady==='function'&&grounded&&answerStatus==='answered'&&!requestsHandoff&&!startBooking&&!humanRequest&&!declineHandoff&&!suspicious&&!superseded){

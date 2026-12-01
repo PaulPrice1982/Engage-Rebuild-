@@ -20,6 +20,8 @@ import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic} from './store.ts';
+import chatWithAgent from '../functions/chatWithAgent/entry.ts';
+import {memoScope,memoStats} from '../shared/rehearsal.ts';
 import {voiceTuning} from '../shared/voice-tuning.ts';
 import {acknowledgementFor} from '../shared/acknowledgements.ts';
 import {createVoiceCoordinator} from '../shared/native-voice.ts';
@@ -112,7 +114,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   };
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];waiter.close();
-   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued),voice_timing:timingSummary(entry.timing.turns),early_answer_releases:entry.earlyReleases||0,evidence_prefetches:entry.prefetch.records.length,device_unsupported:entry.deviceUnsupported,...(entry.turnTaking?.semantic?{device_profile:entry.turnTaking.profile,backchannels_ignored:entry.turnTaking.dropped,barge_in_detection_ms:entry.turnTaking.detections.slice(-50)}:{}),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls,acknowledgements:coordinator.acknowledgements}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued),voice_timing:timingSummary(entry.timing.turns),early_answer_releases:entry.earlyReleases||0,rehearsals:entry.rehearsals||0,rehearsal_reuse:memoStats(memoScope(conversation.id,body.sessionToken)).hits,evidence_prefetches:entry.prefetch.records.length,device_unsupported:entry.deviceUnsupported,...(entry.turnTaking?.semantic?{device_profile:entry.turnTaking.profile,backchannels_ignored:entry.turnTaking.dropped,barge_in_detection_ms:entry.turnTaking.detections.slice(-50)}:{}),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls,acknowledgements:coordinator.acknowledgements}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){transcriptRouter?.close();gate?.close();coordinator?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
    entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref();
@@ -177,7 +179,12 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
      if(['response_cancel_not_active','output_audio_buffer_clear_not_active'].includes(event.error?.code))return;
      entry.audioError='OpenAI voice could not complete this turn. You can continue in chat.';entry.voiceState='listening';return;
     }
-    if(event.type==='input_audio_buffer.speech_stopped'){entry.timing.speechEnded('provider_vad');bargeIn?.speechStopped();}
+    if(event.type==='input_audio_buffer.speech_stopped'){entry.timing.speechEnded('provider_vad');bargeIn?.speechStopped();
+     // Recommendation 7 (pilot): rehearse the turn on the words heard so far while the final transcript is produced.
+     const heard=typeof event.item_id==='string'?String(partials.get('rt:'+event.item_id)||'').trim():'';
+     if(semantic&&!entry.formActive&&heard.split(/\s+/).length>=4&&!(entry.rehearsed||=new Set()).has(event.item_id)){entry.rehearsed.add(event.item_id);entry.rehearsals=(entry.rehearsals||0)+1;
+      const rehearse=dependencies.rehearse||((text:string)=>chatWithAgent(new Request(req.url,{method:'POST',headers,body:JSON.stringify({key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,message:text,inputMode:'voice'})}),{rehearsal:true}));
+      void Promise.resolve().then(()=>rehearse(heard)).catch(()=>{});}}
     if(event.type==='conversation.item.input_audio_transcription.delta'&&typeof event.item_id==='string'&&typeof event.delta==='string')partial('rt:'+event.item_id,event.delta);
     if(event.type==='output_audio_buffer.started'&&coordinator?.owner==='native')entry.timing.nativeStarted();
     realtimeSpeech.event(event);
