@@ -84,10 +84,11 @@ export function incompleteSpelling(text:string,field:string){
 
 // Endpointing per device profile. "verified" stays false until each profile has been checked on real devices.
 export const DEVICE_PROFILES=['desktop','mobile','headset','speakerphone'] as const;
-export function turnDetection(profile:string,{spelling=false}:{spelling?:boolean}={}){
+// tuning (recommendation 5): speaker_silence_ms, spelling_silence_ms and an eagerness override from voiceTuning.
+export function turnDetection(profile:string,{spelling=false,tuning={}}:{spelling?:boolean,tuning?:any}={}){
  const base={create_response:false,interrupt_response:true};
- if(profile==='speakerphone')return {...base,type:'server_vad',threshold:0.7,prefix_padding_ms:300,silence_duration_ms:spelling?1400:900};
- return {...base,type:'semantic_vad',eagerness:spelling?'low':profile==='mobile'?'medium':'auto'};
+ if(profile==='speakerphone')return {...base,type:'server_vad',threshold:0.7,prefix_padding_ms:300,silence_duration_ms:spelling?(tuning.spelling_silence_ms??1400):(tuning.speaker_silence_ms??900)};
+ return {...base,type:'semantic_vad',eagerness:spelling?'low':tuning.eagerness||(profile==='mobile'?'medium':'auto')};
 }
 export function deviceProfile(input:any){
  const form=input?.form==='mobile'?'mobile':'desktop',output=String(input?.output||'');

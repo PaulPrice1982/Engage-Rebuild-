@@ -155,7 +155,9 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
   // source is ever audible; the provider's own voice activity detection handles barge-in for both.
   const ownPlayback=muted=>{if(realtime&&player)player.muted=muted;};
-  if(realtime&&result.semanticTurns===true)bargeIn=createSemanticBargeIn({duck:()=>clips?.duck?.(),restore:()=>clips?.restore?.(),stop:()=>stopForVisitor()});
+  // Recommendation 5: the interruption window comes from the server's tuning, kept within safe limits here too.
+  const confirmMs=Math.min(800,Math.max(200,Number(result.tuning?.confirm_ms)||350));
+  if(realtime&&result.semanticTurns===true)bargeIn=createSemanticBargeIn({confirmMs,duck:()=>clips?.duck?.(),restore:()=>clips?.restore?.(),stop:()=>stopForVisitor()});
   clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{ownPlayback(false);playing=false;onset?.stop();if(!closed)onState('listening');},onError:message=>{ownPlayback(false);playing=false;onset?.stop();if(!closed){onState('listening');onError(message);}},onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();}},dependencies);
   if(closed){invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});return api;}
   onSession(result);

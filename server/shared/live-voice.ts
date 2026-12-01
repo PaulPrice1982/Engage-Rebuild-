@@ -67,7 +67,7 @@ export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()
    const correction=/^(?:actually|no\b|not\b|wait\b|sorry\b|change\b|correction\b|i (?:meant|said)\b)/i.test(text);
    const question=(previous?previous+(correction?'\nCaller clarification: ':'\nCaller continuation: ')+text:text).slice(-1200),version=revision;
    previous=question;
-   onQuestion();
+   onQuestion(question);
    const operationId=(id||'transcript')+':'+version;
    if(!requestForm)progress.start(operationId,'answer_lookup',{elapsedMs:elapsedSinceInput()});
    try{

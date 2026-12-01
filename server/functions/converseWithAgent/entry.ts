@@ -63,7 +63,7 @@ export async function conversationTurn(req:Request,control:any={}){
   if(review)return review;
   const isCurrent=()=>!control.isCurrent||control.isCurrent();
   const assertAccess=async()=>{if(!isCurrent())fail(409,'Please repeat your latest answer.');const current=await findWorkspaceByKey(client,body.key);if(!current||current.status!=='active'||!await widgetAccess(client,current,req,body.hostOrigin,body._pilotSession)||!await validVoiceSession(client,current,conversation.id,body.sessionToken))fail(403,'This chat session has expired.');};
-  const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),lock:(key,work)=>atomic(key,work),signal:control.signal}));
+  const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),lock:(key,work)=>atomic(key,work),signal:control.signal,onAnswerReady:control.onAnswerReady}));
   // AT49 and AT47: the visitor's own booking can be cancelled, after an explicit yes, or its confirmation email resent.
   // Only the verified session's own request is touched, and only the actual outcome is reported.
   const bookingTurn=await (async()=>{

@@ -30,3 +30,10 @@ Still one update per operation, only after 1.5 seconds of pending work (CH07). I
 ## Not measured here
 
 No live latency figures exist yet. The Phase 1 targets (p95 simple-answer onset of 2.5 seconds or less, median of 1 second where feasible) need real sessions on Dev with at least 100 turns per device profile.
+
+## Experience recommendations 2 to 5 (2026.12.01v0.25)
+
+- **Early answer release (2).** Once a grounded factual answer has passed every check (approved evidence, price facts, Conversation Web), chat hands it to the voice layer before qualification, the next question and storage finish. Only answers the later steps can add to are released; booking, handoff, clarification and out-of-scope replies are not. The voice layer speaks it at once and, when the full reply arrives, speaks only what follows it; a different final reply stops the early audio and replaces it. Sentence-by-sentence generation is not implemented: it would need streaming verification and would weaken the checks.
+- **Instant acknowledgement (3, native voice pilot).** A fixed, figure-free phrase chosen by intent ("Sure, let me check the price.") is spoken natively as soon as the visitor finishes; the checked answer replaces it. Skipped for backchannels, wait requests, corrections, regulated advice and request forms. Counted per session (`acknowledgements`).
+- **Shorter voice answers (4).** Voice turns use at most three sentences and a speakable style; text is unchanged.
+- **Tunable timings (5).** `VOICE_TUNING` (JSON) and `workspace.voice_tuning` set confirm_ms, spelling_wait_ms, progress_delay_ms, speaker_silence_ms, spelling_silence_ms and eagerness, each clamped to safe limits. `node --import tsx scripts/voice-tuning-report.mjs <records.json>` writes docs/VOICE_TUNING_REPORT.md with conservative suggestions per device profile from session records (20 sessions minimum).

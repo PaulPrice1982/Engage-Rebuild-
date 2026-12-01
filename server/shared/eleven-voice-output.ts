@@ -1,3 +1,4 @@
+export const startsWithText=(full:string,prefix:string)=>{const a=String(full||'').replace(/\s+/g,' ').trim(),b=String(prefix||'').replace(/\s+/g,' ').trim();return !!b&&a.startsWith(b);};
 export const reviewVersion=(reply:any)=>{const form=reply?.bd?.voiceForm;return form&&['review','confirm'].includes(form.phase)&&Number.isInteger(form.version)?form.version:undefined;};
 export function elevenReviewText(reply:any){
  const form=reply.bd?.voiceForm;if(form?.phase!=='review'||!form.timeLabel)return '';
@@ -17,7 +18,7 @@ import {speechSegments} from './speech-segments.ts';
 // clip carries its response, segment number and whether it contains the follow-up question, so the
 // browser can report what was actually heard. An interruption invalidates all queued and in-flight work.
 export function createApplicationVoiceOutput({speak,onAudio,onError}){
- let lastAnswer=0,confirmation:any=undefined,spokenProgress=new Set<string>(),generation=0,seq=0,responses=0,closed=false,expected=0,parts=[],followUp='',questionKey='',replacement='',queue=Promise.resolve(),abort:any=null,characters=0;
+ let lastAnswer=0,confirmation:any=undefined,released='',spokenProgress=new Set<string>(),generation=0,seq=0,responses=0,closed=false,expected=0,parts=[],followUp='',questionKey='',replacement='',queue=Promise.resolve(),abort:any=null,characters=0;
  const enqueue=(text:string,meta:any={})=>{
   if(!text.trim()||closed)return;
   const revision=generation,response=++responses,segments=speechSegments(text);
@@ -46,14 +47,20 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
    else if(typeof data.approvedAnswer==='string'){parts.push(data.approvedAnswer);if(expected&&parts.length===expected){const answer=parts.join('').trim();
      const distinctFollowUp=followUp&&!answer.toLowerCase().endsWith(followUp.toLowerCase())?followUp:'';
      const spokenFollowUp=distinctFollowUp||(followUp&&answer.toLowerCase().endsWith(followUp.toLowerCase())?followUp:'');
-     enqueue(replacement||[answer,distinctFollowUp].filter(Boolean).join(' '),replacement?{confirmation}:{followUp:spokenFollowUp,questionKey,confirmation});
+     let full=replacement||[answer,distinctFollowUp].filter(Boolean).join(' ');const meta=replacement?{confirmation}:{followUp:spokenFollowUp,questionKey,confirmation};
+     // Recommendation 2: an answer already released early is not spoken twice; only what follows it is. If the final
+     // reply is different, the early audio is stopped and the final reply is spoken instead.
+     if(released){const prior=released;released='';if(startsWithText(full,prior))full=full.replace(/\s+/g,' ').trim().slice(prior.replace(/\s+/g,' ').trim().length).trim();else{generation++;abort?.abort();}}
+     if(full)enqueue(full,meta);
      parts=[];expected=0;followUp='';replacement='';questionKey='';}}
   },
   // P2-04: a booking read-back is tagged with the form version it describes, so the form can tell whether it was heard.
  reply(reply){replacement=elevenReviewText(reply);questionKey=String(reply?.bd?.question?.key||'');confirmation=reviewVersion(reply);},
  // P2-01: the native voice coordinator hands a whole reply to this adapter when the reply must be exact.
+ // Recommendation 2: speak a checked answer as soon as it is final, before the rest of the turn completes.
+ release(text){const value=String(text||'').trim();if(!value||closed)return;released=value;lastAnswer=0;enqueue(value,{});},
  speakText(text,{followUp='',questionKey:key='',confirmation:version=undefined}={}){enqueue(String(text||''),{followUp,questionKey:key,confirmation:version});},
-  interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';confirmation=undefined;},
+  interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';confirmation=undefined;released='';},
   close(){closed=true;generation++;abort?.abort();},
   get generation(){return generation;},drain:()=>queue,
  };

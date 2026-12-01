@@ -6,7 +6,7 @@
 // exact-wording adapter (CH05) instead. The decision is made per reply, so exactly one renderer owns each reply,
 // and the coordinator silences the other before the owner starts. Actions never pass through the native layer:
 // its session has no tools and any tool call it emits is dropped and counted.
-import {elevenReviewText,reviewVersion} from './eleven-voice-output.ts';
+import {elevenReviewText,reviewVersion,startsWithText} from './eleven-voice-output.ts';
 import {holdsRequest} from './voice-form.ts';
 import {issueClip} from './voice-delivery.ts';
 
@@ -47,7 +47,7 @@ export function rendererFor(reply:any,{matrix=NATIVE_PROVIDER_MATRIX['gpt-realti
 // The single playback owner. native: {speak(text), interrupt()}; strict: {speakText(text,meta), interrupt()}.
 // issued is the session's delivery map, so native replies count in heard-state and delivery evidence.
 export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:string)=>{},onFallback=(_reason:string)=>{},matrix=NATIVE_PROVIDER_MATRIX['gpt-realtime-2']}:any){
- let owner:''|'native'|'strict'='',generation=0,serial=0,current:any=null,blockedToolCalls=0,closed=false;
+ let owner:''|'native'|'strict'='',generation=0,serial=0,current:any=null,blockedToolCalls=0,closed=false,acknowledging=false,acknowledgements=0,released='';
  const decisions:any[]=[];
  const settle=(status:string)=>{
   if(!current)return;
@@ -55,9 +55,14 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
   if(item&&item.status==='issued'){item.status=status;if(item.question&&status!=='played')onUnheard(item.question);}
   current=null;
  };
- const useStrict=(text:string,meta:any)=>{native.interrupt();settle('interrupted');owner='strict';strict.speakText(text,meta);};
+ const useStrict=(text:string,meta:any)=>{native.interrupt();acknowledging=false;settle('interrupted');owner='strict';strict.speakText(text,meta);};
  return {
   // Openings are the business's own approved wording, so they always use the exact adapter.
+  // Recommendation 3: a fixed, claim-free acknowledgement while the checked answer is prepared. It is not a reply, is
+  // never counted as heard content, and the reply that follows replaces it.
+  acknowledge(phrase:string){if(closed||!phrase||/\d|£|\$|€|%/.test(phrase))return false;acknowledging=true;acknowledgements++;owner='native';native.speak(phrase);decisions.push({renderer:'native',reason:'acknowledgement'});if(decisions.length>50)decisions.shift();return true;},
+  // Recommendation 2: a checked answer released before the turn completes; always the exact renderer.
+  early(text:string){if(closed||!text)return;released=String(text).replace(/\s+/g,' ').trim();useStrict(released,{});decisions.push({renderer:'strict',reason:'early_answer'});if(decisions.length>50)decisions.shift();},
   opening(text:string){if(closed||!text)return;useStrict(text,{});decisions.push({renderer:'strict',reason:'opening'});},
   reply(reply:any,transcript=''){
    if(closed)return null;
@@ -65,8 +70,11 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
    const decision=rendererFor(reply,{matrix,transcript});decisions.push({renderer:decision.renderer,reason:decision.reason});if(decisions.length>50)decisions.shift();
    const questionKey=String(reply?.bd?.question?.key||'');
    if(decision.renderer==='none')return decision;
+   if(released){const prior=released;released='';
+    if(startsWithText(decision.text,prior)){const rest=decision.text.replace(/\s+/g,' ').trim().slice(prior.length).trim();if(rest)strict.speakText(rest,{followUp:String(reply?.bd?.question?.wording||''),questionKey});return {...decision,text:rest,reason:'remainder_after_early'};}
+    strict.interrupt();}
    if(decision.renderer==='strict'){useStrict(decision.text,{followUp:String(reply?.bd?.question?.wording||''),questionKey,confirmation:reviewVersion(reply)});return decision;}
-   strict.interrupt();settle('interrupted');owner='native';
+   strict.interrupt();settle('interrupted');if(acknowledging){native.interrupt();acknowledging=false;}owner='native';
    const seq=-(++serial);
    current={seq,generation,reply,transcript};
    issueClip(issued,{seq,generation,response:serial,segment:0,segments:1,question:questionKey&&decision.text.trim().endsWith(String(reply.bd.question.wording||'').trim())?questionKey:''});
@@ -78,7 +86,7 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
    if(closed)return;
    const type=String(event?.type||'');
    if(/function_call/.test(type)||(type==='response.output_item.added'&&event.item?.type==='function_call')){blockedToolCalls++;return;}
-   if(!current)return;
+   if(!current){if(acknowledging&&['output_audio_buffer.stopped','output_audio_buffer.cleared'].includes(type))acknowledging=false;return;}
    if(type==='output_audio_buffer.stopped')settle('played');
    else if(type==='output_audio_buffer.cleared')settle('interrupted');
    else if(type==='response.done'&&['failed','incomplete'].includes(event.response?.status)){
@@ -87,8 +95,8 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
     const decision=rendererFor(reply,{matrix,transcript});useStrict(decision.text,{followUp:String(reply?.bd?.question?.wording||''),questionKey:String(reply?.bd?.question?.key||'')});
    }
   },
-  interrupt(){if(closed)return;generation++;native.interrupt();strict.interrupt();settle('interrupted');owner='';},
+  interrupt(){if(closed)return;generation++;native.interrupt();strict.interrupt();settle('interrupted');owner='';released='';},
   close(){closed=true;settle('interrupted');owner='';},
-  get owner(){return owner;},get blockedToolCalls(){return blockedToolCalls;},get decisions(){return decisions.slice();},
+  get owner(){return owner;},get blockedToolCalls(){return blockedToolCalls;},get acknowledgements(){return acknowledgements;},get decisions(){return decisions.slice();},
  };
 }
