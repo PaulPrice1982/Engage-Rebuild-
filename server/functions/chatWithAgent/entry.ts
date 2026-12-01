@@ -20,6 +20,7 @@ import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
+import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -41,7 +42,9 @@ function handoffBeforeClarification(history){
 }
 const abandonsPendingHandoff=message=>/^(?:no[.! ]*$|(?:no thanks|no thank you|not now|not yet|maybe later|never mind|forget it)(?:[.! ,]|$))|\b(?:don['’]?t|do not|no longer (?:want|need) to)\b.{0,35}\b(?:book|schedule|arrange|call|contact)\b/i.test(message);
 
-export default async function(req,{admit=work=>work(),signal=undefined}={}) {
+// admit(work,key) serialises admission per workspace; lock(key,work) serialises a conversation's commits.
+// Both default to direct execution for single-process tests; the API and voice paths pass the SQL lock.
+export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work()}={}) {
  try {
   const requestStarted=performance.now();let knowledgeFetchMs=0,knowledgeMatchMs=0,answerGenerationMs=0,answerVerificationMs=0,qualificationMs=0,knowledgeMatches=0;
   const base44=createClientFromRequest(req), service=base44.asServiceRole, body=await req.json().catch(()=>({}));
@@ -61,6 +64,7 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
   const guided=guidedHandoffEnabled();
   const channel=body.inputMode==='voice'?'voice':'text';
   const generateTurn=(service,workspace,request)=>generateEvidence(service,workspace,{timeoutMs:10_000,...request},channel,signal);
+  const turnId=validTurnId(body.turnId);
   const admitted=await admit(async()=>{
     signal?.throwIfAborted();
     const recent=asList(await service.entities.Message.filter({workspace_id:workspace.id,role:'visitor'},{sort:'-created_date',limit:1000}));
@@ -82,16 +86,27 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
         callback_config:await callbackSnapshot(workspace.id),bd_version:initialBd?.version||-1,access_version:workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,
         session_digest:await digestToken(token),expires_at:new Date(now+86400000).toISOString(),preview:visitorText.slice(0,160),message_count:0});
     }
+    // A retry of a turn this conversation has already accepted returns its recorded outcome, not a second answer.
+    const replay=replayDecision(conversation.chat_turns,turnId);
+    if(replay)return Response.json(replay.kind==='replay'?{...replay.body,sessionToken:token,replayed:true}:replay.body,{status:replay.status});
     if((conversation.message_count||0)>=60)return Response.json({error:'This chat has reached its message limit. Start a new conversation.'},{status:429});
     const visitorMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:visitorText,sources:[],grounded:false});
-    return {conversation,token,visitorMessage};
-  });
+    // Each accepted input advances the revision. Work begun for an older revision cannot commit route or question changes.
+    const inputRevision=(Number(conversation.input_revision)||0)+1;
+    const turnKey=turnId||visitorMessage.id;
+    conversation=await service.entities.Conversation.update(conversation.id,{input_revision:inputRevision,chat_turns:startTurn(conversation.chat_turns,{id:turnKey,revision:inputRevision,channel:body.inputMode==='voice'?'voice':'text'})});
+    return {conversation,token,visitorMessage,inputRevision,turnKey};
+  },workspace.id);
   if(admitted instanceof Response)return admitted;
-  const {conversation,token,visitorMessage}=admitted;
+  const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;
+  const conversationLock=work=>lock('conversation:'+conversation.id,work);
+  const stillCurrent=async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision);
+  let superseded=false;
   // CH02: one record of what the visitor has said, shared with voice and the request form. Each change is
   // kept as an operation and replayed onto the freshly read record when the turn commits.
   let visitorState=readState(conversation);const stateOps=[];
-  const applyState=op=>{visitorState=op(visitorState);stateOps.push(op);};
+  // Facts from an accepted input are kept even if the turn is superseded; question records are not.
+  const applyState=(op,kind='fact')=>{visitorState=op(visitorState);stateOps.push({op,kind});};
   const inputSeq=Date.parse(visitorMessage.created_date)||Date.now(),factOptions={messageId:visitorMessage.id,channel};
   const volunteered=[...contactStatements(visitorText).filter(item=>item.value).map(item=>({concept:item.concept,value:item.value,raw:visitorText,inputSeq,reason:item.rejected.length?'visitor_correction':''})),
    ...declinedContacts(visitorText).map(concept=>({concept,status:'declined',inputSeq,reason:'visitor_declined'}))];
@@ -219,11 +234,11 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
   const preserveScope=smallTalk||declineHandoff||!!outstanding;
   const sameScope=!!handoffScopeKey&&handoffScopeKey===conversation.approved_handoff_scope_key;
   const priorHandoff=preserveScope||sameScope?conversation:{...conversation,bd_handoff:'',bd_booking_requested:false};
-  if(!preserveScope)await service.entities.Conversation.update(conversation.id,{
+  if(!preserveScope)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{
    approved_handoff_source_id:handoffSourceId,approved_handoff_scope_key:handoffScopeKey,
    approved_handoff_subject_message_id:inheritedScope?conversation.approved_handoff_subject_message_id||'':handoffSourceId&&!contactOnly?visitorMessage.id:sameScope?conversation.approved_handoff_subject_message_id||'':'',
    ...(!sameScope?{bd_handoff:'',bd_booking_requested:false,bd_state:'answering',callback_offers:[],callback_offers_until:''}:{}),
-  });
+  });});
   // A published BD configuration owns qualification: answers are captured with message evidence, then the
   // server selects the next question. The model never chooses a question, a field or a tenant.
   const engagement=await engagementPromise;
@@ -298,7 +313,7 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
      }
      const priorAsked=Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[];
      const nextAskedKeys=question?[...new Set([...priorAsked,question.key])]:priorAsked;
-     await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});
+     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
      // A session that already holds an appointment can see it, move it or cancel it from the thread.
      const appointment=listRows(await service.entities.Booking.filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',3)).find(item=>item.state!=='failed')||null;
      bd={state,version:config.version,mode:config.meta.booking_mode||'callback_request',calendarReady:calendarLive,
@@ -370,6 +385,17 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
     question:qualificationQuestion,objective:bd?.question?.key==='handoff_interest'?'Team handover':bd?.question?.label||'',requestType:bd?.requestType||''},
   }:undefined;
   signal?.throwIfAborted();
+  // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
+  const supersede=async()=>{
+   await conversationLock(async()=>{
+    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+    const facts=stateOps.filter(item=>item.kind==='fact');
+    await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
+     ...(facts.length?{conversation_state:facts.reduce((next,item)=>item.op(next),readState(fresh))}:{})});
+   });
+   return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
+  };
+  if(superseded||!await stillCurrent())return supersede();
   const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
@@ -377,13 +403,24 @@ export default async function(req,{admit=work=>work(),signal=undefined}={}) {
   // Only a question actually stored in the transcript becomes the outstanding question; a repeat keeps the original record.
   const questionState:any=outstanding?{bd_question_repeats:repeatRecords(conversation.bd_question_repeats,outstanding.key,reply.id)}:bd?.question?{bd_pending_question:pendingRecord(bd.question,questionMessage?.id||reply.id)}:unanswerable?{bd_pending_question:null}:{};
   const deliveredQuestion=bd?.question&&!outstanding?(engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}:null;
-  if(deliveredQuestion)applyState(s=>recordQuestion(s,{key:bd.question.key,concept:conceptFor(deliveredQuestion),wording:bd.question.wording,messageId:questionMessage?.id||reply.id,channel}).state);
-  if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state);
-  if(stateOps.length){
+  if(deliveredQuestion)applyState(s=>recordQuestion(s,{key:bd.question.key,concept:conceptFor(deliveredQuestion),wording:bd.question.wording,messageId:questionMessage?.id||reply.id,channel}).state,'question');
+  if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state,'question');
+  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1'};
+  // Commit against the freshly read record: counts and state are applied to what is stored now, not to the
+  // copy read when the turn began, and the turn's outcome is recorded for retries.
+  const committed=await conversationLock(async()=>{
    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
-   questionState.conversation_state=stateOps.reduce((next,op)=>op(next),readState(fresh));
+   if(!isCurrentRevision(fresh,inputRevision))return false;
+   if(stateOps.length)questionState.conversation_state=stateOps.reduce((next,item)=>item.op(next),readState(fresh));
+   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,
+    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response:result}),...(testHarness?{test_harness:true}:{})});
+   return true;
+  });
+  if(!committed){
+   await service.entities.Message.delete(reply.id).catch(()=>{});
+   if(questionMessage)await service.entities.Message.delete(questionMessage.id).catch(()=>{});
+   return supersede();
   }
-  await service.entities.Conversation.update(conversation.id,{message_count:(conversation.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,...(testHarness?{test_harness:true}:{})});
-  return Response.json({conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1'});
+  return Response.json(result);
  } catch {return Response.json({error:'The assistant could not check that right now. Please try again.'},{status:500});}
 }

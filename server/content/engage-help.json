@@ -297,8 +297,8 @@
     "key": "website-testing",
     "category": "Website",
     "title": "Test the embedded or demo website",
-    "body": "Try assistant is the real widget inside the portal. Open in a separate tab helps with browser permission limits. The Dev demo website is a separate site containing the embedded agent, useful for testing a visitor's complete experience.\nTest the actual intended host and device: opening, appearance, answerable and unknown questions, qualification, decline, details, correction and final outcome. After publishing, start a new conversation rather than using a pinned older version.\nUse synthetic contacts for practice. A real address can receive a confirmation if a booking is confirmed. Mock Preview form and Test draft do not check the entire published journey. Demo requests must not be confused with real customer appointments or messages to the business.",
-    "reviewed_at": "2026-11-19"
+    "body": "Try assistant is the real widget inside the portal. Open in a separate tab helps with browser permission limits. The Dev demo website is a separate site containing the embedded agent, useful for testing a visitor's complete experience.\nTest the actual intended host and device: opening, appearance, answerable and unknown questions, qualification, decline, details, correction and final outcome. After publishing, start a new conversation rather than using a pinned older version.\nUse synthetic contacts for practice. A real address can receive a confirmation if a booking is confirmed. Mock Preview form and Test draft do not check the entire published journey. Demo requests must not be confused with real customer appointments or messages to the business. If the same visitor sends messages from two open tabs at once, only the newest message is answered; the older tab shows that a newer message replaced its reply, and nothing the visitor typed is lost.",
+    "reviewed_at": "2026-12-01"
   },
   {
     "key": "account-login",

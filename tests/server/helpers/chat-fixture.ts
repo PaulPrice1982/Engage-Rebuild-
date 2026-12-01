@@ -19,11 +19,12 @@ import * as requestType from '../../../server/shared/request-type.mjs';
 import * as voiceForm from '../../../server/shared/voice-form.ts';
 import * as pendingQuestion from '../../../server/shared/pending-question.ts';
 import * as conversationState from '../../../server/shared/conversation-state.ts';
+import * as conversationTurns from '../../../server/shared/conversation-turns.ts';
 
 export const PASSAGE='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey.';
 export const FOLLOW_UP='What would you mainly like the garden room for?';
 
-export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows}:any={}){
+export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{}}:any={}){
  const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',business_name:'Synthetic Garden Rooms',embed_key:'synthetic-key',access_mode:'public',allowed_origins:['https://synthetic.example.invalid'],access_version:'1'};
  const questions=adjust(bd.defaultBank().map(q=>bd.rowFor(workspace,q,1,'published','owner@example.invalid')));
  const {service,tables}=memoryService({Workspace:[workspace],BDConfigVersion:[{id:'cfg-1',workspace_id:workspace.id,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request'}],BDQuestion:questions.map((q,i)=>({id:'q-'+i,...q})),KnowledgeSource:[{id:'source-1',workspace_id:workspace.id,title:'Services',approved:true,status:'ready'}]});
@@ -31,14 +32,14 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
  const generateEvidence=async(_service,_workspace,request)=>{
   const properties=request.response_json_schema?.properties||{};
   prompts.push(Object.keys(properties).join(','));
-  if(properties.domain){answerPrompts.push(request.prompt);return {domain:'related',service_excerpt_id:'E1',supported:true,evidence:[{excerpt_id:'E1'}],draft_answer:'We design and install insulated garden offices.',brief_answer:'Yes, we install garden offices.',request_understood:true,needs_clarification:false};}
+  if(properties.domain){answerPrompts.push(request.prompt);await beforeAnswer(request.prompt);return {domain:'related',service_excerpt_id:'E1',supported:true,evidence:[{excerpt_id:'E1'}],draft_answer:'We design and install insulated garden offices.',brief_answer:'Yes, we install garden offices.',request_understood:true,needs_clarification:false};}
   if(properties.intent)return extract(request.prompt);
   if(properties.question)return {question:FOLLOW_UP};
   return null;
  };
  const client={asServiceRole:service,auth:{me:async()=>null}};
  const shared={'../../runtime/client.ts':{createClientFromRequest:()=>client},'../../shared/access.ts':{authorizeWorkspace:async()=>({error:'not staff'}),findWorkspaceByKey:async(_c,key)=>key===workspace.embed_key?structuredClone(tables.Workspace[0]):null},
-  '../../shared/guardrails.ts':{...guardrails,widgetAccess:async()=>true},'../../shared/bd.ts':bd,'../../shared/handoff.ts':handoff,'../../shared/approved-scope.ts':approvedScope,'../../shared/request-type.mjs':requestType,'../../shared/pending-question.ts':pendingQuestion,'../../shared/conversation-state.ts':conversationState};
+  '../../shared/guardrails.ts':{...guardrails,widgetAccess:async()=>true},'../../shared/bd.ts':bd,'../../shared/handoff.ts':handoff,'../../shared/approved-scope.ts':approvedScope,'../../shared/request-type.mjs':requestType,'../../shared/pending-question.ts':pendingQuestion,'../../shared/conversation-state.ts':conversationState,'../../shared/conversation-turns.ts':conversationTurns};
  const {default:chat}=await loadSource('server/functions/chatWithAgent/entry.ts',{...shared,
   '../../shared/callback-config.ts':{callbackSnapshot:async()=>({})},'../../shared/pilot.ts':{requestUser:async()=>null},
   '../../shared/knowledge.ts':{alternateKnowledgeQuery:()=>'',customerEvidencePassages:()=>[{excerpt_id:'E1',chunk_id:'chunk-1',quote:PASSAGE}]},
@@ -49,7 +50,7 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
   '../../shared/platform-guardrails.mjs':{platformGuardrails:{active:async()=>platformGuardrails.DEFAULT_GUARDRAILS}},
   '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal});
  const {default:resume}=await loadSource('server/functions/resumeConversation/entry.ts',{...shared,'../../shared/voice-form.ts':voiceForm});
- const post=(handler,body)=>handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://synthetic.example.invalid',...body})}));
+ const post=(handler,body,options=undefined)=>handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://synthetic.example.invalid',...body})}),options);
  return {chat,resume,post,tables,prompts,answerPrompts};
 }
 

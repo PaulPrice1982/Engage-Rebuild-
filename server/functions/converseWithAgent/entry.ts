@@ -14,6 +14,7 @@ import {offerSlots} from '../../shared/callback-service.ts';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 import {knowledgeReviewTurn} from '../../shared/knowledge-review.ts';
 import {readState,currentContacts,formFactEntries,recordFacts} from '../../shared/conversation-state.ts';
+import {beginAttempt,settleAttempt,outcomeFor} from '../../shared/action-attempts.ts';
 import chatWithAgent from '../chatWithAgent/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
 import manageLeadRequest from '../manageLeadRequest/entry.ts';
@@ -60,7 +61,7 @@ export async function conversationTurn(req:Request,control:any={}){
   if(review)return review;
   const isCurrent=()=>!control.isCurrent||control.isCurrent();
   const assertAccess=async()=>{if(!isCurrent())fail(409,'Please repeat your latest answer.');const current=await findWorkspaceByKey(client,body.key);if(!current||current.status!=='active'||!await widgetAccess(client,current,req,body.hostOrigin,body._pilotSession)||!await validVoiceSession(client,current,conversation.id,body.sessionToken))fail(403,'This chat session has expired.');};
-  const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),signal:control.signal}));
+  const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),lock:(key,work)=>atomic(key,work),signal:control.signal}));
   const businessReply=async(form:any)=>{
    await assertAccess();const response=await answerConversation();if(!response.ok)return response;const data=await response.json(),paused=data.answerStatus==='clarification';
    await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form?.version!==form.version)fail(409,'The request changed. Please repeat your latest answer.');form=fresh.approved_handoff_scope_key===form.scopeKey&&await hasApprovedHandoff(service,workspace,{...fresh,voice_form:null})?{...fresh.voice_form,pausedBusiness:paused,version:fresh.voice_form.version+1}:null;await entity('Conversation').update(conversation.id,{voice_form:form});});
@@ -146,8 +147,15 @@ export async function conversationTurn(req:Request,control:any={}){
    try{await assertAccess();}catch(error){await checkConfirmation();throw error;}
    await checkConfirmation();
    const values=form.values,payload={key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,action:'submit',name:values.name,email:values.email,phone:values.phone,details:values.details||'',preferredTime:values.preferred||'',confirmed:true,consent:true,marketingOptIn:false};
-   const response=calendarForm(form)?await manageCallbacks(requestFor(req,{...payload,answers:Object.fromEntries(form.config.fields.filter(f=>formFields(form).some(field=>field.key===f.key)).map(f=>[f.key,values[f.key]])),start:form.start,idempotencyKey:form.idempotencyKey})):await atomic('team-handover:'+workspace.id,()=>manageLeadRequest(requestFor(req,{...payload,source:'bd',requestType:'booking',extra:Object.fromEntries(form.config.fields.filter(f=>f.key.startsWith('handover_')).map(f=>[f.key,values[f.key]])),preferredTime:values.preferred||'',timezone:form.config.timezone})));
-   const result=await response.json();
+   // Record the attempt before it runs; settle it with the actual outcome. The provider's own idempotency
+   // (callback key, one lead per conversation) still prevents a duplicate when an unknown result is retried.
+   const action=calendarForm(form)?'callback_booking':'lead_request';let attemptId='';
+   await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);const begun=beginAttempt(fresh.action_attempts,{action,reviewDigest:form.reviewHash,idempotencyKey:calendarForm(form)?form.idempotencyKey:'conversation:'+conversation.id});attemptId=begun.attempt.id;if(!begun.alreadySucceeded)await entity('Conversation').update(conversation.id,{action_attempts:begun.attempts});});
+   const settle=async(status:string,httpStatus:number|null,receipt:any=null)=>atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,{action_attempts:settleAttempt(fresh.action_attempts,attemptId,{status,httpStatus,receipt})});});
+   let response:Response;
+   try{response=calendarForm(form)?await manageCallbacks(requestFor(req,{...payload,answers:Object.fromEntries(form.config.fields.filter(f=>formFields(form).some(field=>field.key===f.key)).map(f=>[f.key,values[f.key]])),start:form.start,idempotencyKey:form.idempotencyKey})):await atomic('team-handover:'+workspace.id,()=>manageLeadRequest(requestFor(req,{...payload,source:'bd',requestType:'booking',extra:Object.fromEntries(form.config.fields.filter(f=>f.key.startsWith('handover_')).map(f=>[f.key,values[f.key]])),preferredTime:values.preferred||'',timezone:form.config.timezone})));}catch(error){await settle('unknown',null).catch(()=>{});throw error;}
+   const result=await response.json().catch(()=>({}));
+   await settle(outcomeFor(response.status),response.status,response.ok?{request_id:String(result.requestId||result.id||''),status:String(result.status||'requested'),pending:result.pending===true}:null);
    await atomic('voice-form:'+conversation.id,async()=>{
     const fresh=await entity('Conversation').get(conversation.id);form=fresh.voice_form;
     if(response.ok){form={...form,phase:'complete',receipt:{requestId:result.requestId||result.id,status:result.status||'requested',pending:result.pending===true,message:result.message}};answer=result.message;}

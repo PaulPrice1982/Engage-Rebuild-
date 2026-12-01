@@ -162,3 +162,21 @@ test('reviewing knowledge during an appointment form does not collect an answer 
   assert.deepEqual(f.conversation.voice_form,form);assert.equal(f.writes,0);
  }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
 });
+test('CH03 AT44 AT45 the action ledger records a lost submission as unknown and its retry as one reconciled success',async()=>{
+ const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
+  const f=await fixture();await f.collect();f.loseResponse();
+  await f.call('Yes, please send it.');
+  const stored=()=>f.tables.Conversation.find(row=>row.id===f.conversation.id);
+  let ledger=stored().action_attempts;
+  assert.equal(ledger.length,1);
+  assert.equal(ledger[0].status,'unknown','A lost response is not reported as success or failure');
+  assert.equal(ledger[0].action,'callback_booking');
+  await f.call('Yes, please send it.');
+  ledger=stored().action_attempts;
+  assert.equal(ledger.length,2);
+  assert.equal(ledger[1].status,'succeeded');
+  assert.equal(ledger[1].reconciles,ledger[0].id);
+  assert.equal(ledger[1].idempotency_key,ledger[0].idempotency_key);
+  assert.equal(f.writes,1,'Still exactly one callback');
+ }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
+});
