@@ -29,7 +29,7 @@ import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from 
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack} from '../../shared/visitor-memory.ts';
-import {smallTalkEnabled,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
+import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -281,9 +281,10 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     }
   }
   // Next 4: light social conversation, only where the workspace has small_talk_v1 and has switched small talk on. Only
-  // a turn that produced no business answer and whose whole message is social qualifies. The generated reply is
+  // a turn that produced no business answer and whose whole message is social qualifies (in Detent's strict mode, only
+  // a turn the model classified as outside the business). The generated reply is
   // checked; on any failure the turn keeps the existing decline. Small talk records no facts and starts no actions.
-  const socialTurn=!smallTalk&&!outstanding&&!holdTurn&&!humanRequest&&!requestsHandoff&&!startBooking&&!declineHandoff&&!suspicious&&!grounded&&!handoffSourceId&&!inheritedScope&&domain!=='related'&&smallTalkEnabled(workspace)?socialKind(message):'';
+  const socialTurn=!smallTalk&&!outstanding&&!holdTurn&&!humanRequest&&!requestsHandoff&&!startBooking&&!declineHandoff&&!suspicious&&!grounded&&!handoffSourceId&&!inheritedScope&&smallTalkDomainAllowed(workspace,domain)&&smallTalkEnabled(workspace)?socialKind(message):'';
   let smallTalkAnswer='';
   if(socialTurn){
    const started=performance.now();

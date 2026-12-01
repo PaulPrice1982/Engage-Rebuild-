@@ -8,7 +8,7 @@ import {pathToFileURL} from 'node:url';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 import {memoryService} from './helpers/memory-service.ts';
 import {loadSource} from './helpers/load-source.ts';
-import {smallTalkEnabled,socialKind,validateSmallTalk,smallTalkReply,smallTalkRequest} from '../../server/shared/small-talk.ts';
+import {smallTalkEnabled,smallTalkMode,smallTalkDomainAllowed,socialKind,validateSmallTalk,smallTalkReply,smallTalkRequest} from '../../server/shared/small-talk.ts';
 import {CONVERSATIONAL_STATUSES,rendererFor} from '../../server/shared/native-voice.ts';
 import {SCOPE_BOUNDARY} from '../../server/shared/approved-scope.ts';
 import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES} from '../../server/shared/capabilities.ts';
@@ -183,13 +183,13 @@ test('voice treats small talk as conversational',()=>{
  assert.equal(rendererFor({answer:'Thanks! It costs £5.',answerStatus:'small_talk',grounded:false,sources:[]}).renderer,'strict','A detail still forces the strict renderer');
 });
 
-async function settingsFixture(workspace:any){
+async function settingsFixture(workspace:any,role='user'){
  const f=memoryService({Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',...workspace}]});
  const file='server/functions/updateAgentSettings/entry.ts',deps:any={};
  for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
   const ref=match[2];
   if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:f.service})};
-  else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>({role:'user',email:'owner@example.com'}),revokePilotEmails:async()=>{}};
+  else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>({role,email:'owner@example.com'}),revokePilotEmails:async()=>{}};
   else deps[ref]=await import(pathToFileURL(path.resolve(path.dirname(file),ref)).href);
  }
  const handler=(await loadSource(file,deps)).default;
@@ -199,17 +199,54 @@ async function settingsFixture(workspace:any){
 test('the owner switches small talk on and off in agent settings; it defaults to off',()=>withCapabilities('small_talk_v1',async()=>{
  const f=await settingsFixture({capabilities:['small_talk_v1']});
  const before=await f.call({action:'get'});
- assert.deepEqual(before.data.smallTalk,{available:true,enabled:false});
+ assert.deepEqual(before.data.smallTalk,{available:true,enabled:false,mode:'wider'});
  assert.equal((await f.call({settings:{small_talk:'yes'}})).status,400);
  assert.equal(f.tables.Workspace[0].small_talk,undefined);
  const on=await f.call({settings:{small_talk:true}});
  assert.equal(on.status,200);
  assert.equal(f.tables.Workspace[0].small_talk,true);
- assert.deepEqual(on.data.smallTalk,{available:true,enabled:true});
+ assert.deepEqual(on.data.smallTalk,{available:true,enabled:true,mode:'wider'});
  await f.call({settings:{agent_name:'Helper'}});
  assert.equal(f.tables.Workspace[0].small_talk,true,'Other saves leave the setting alone');
  await f.call({settings:{small_talk:false}});
  assert.equal(f.tables.Workspace[0].small_talk,false);
  const unavailable=await settingsFixture({});
- assert.deepEqual((await unavailable.call({action:'get'})).data.smallTalk,{available:false,enabled:false});
+ assert.deepEqual((await unavailable.call({action:'get'})).data.smallTalk,{available:false,enabled:false,mode:'wider'});
+}));
+
+test('the trigger rule defaults to wider; strict allows only turns classified outside the business',()=>{
+ assert.equal(smallTalkMode({}),'wider');
+ assert.equal(smallTalkMode({small_talk_mode:'anything'}),'wider','An unknown value keeps the default');
+ assert.equal(smallTalkMode({small_talk_mode:'strict'}),'strict');
+ for(const domain of ['outside','uncertain'])assert.equal(smallTalkDomainAllowed({},domain),true,domain);
+ assert.equal(smallTalkDomainAllowed({},'related'),false,'A business turn is never small talk');
+ assert.equal(smallTalkDomainAllowed({small_talk_mode:'strict'},'outside'),true);
+ assert.equal(smallTalkDomainAllowed({small_talk_mode:'strict'},'uncertain'),false);
+ assert.equal(smallTalkDomainAllowed({small_talk_mode:'strict'},'related'),false);
+});
+
+test('in strict mode the chat handler gives small talk only when the model classified the turn as outside',()=>withNonGuidedOrigin(()=>withCapabilities('small_talk_v1',async()=>{
+ const strict={...ON,small_talk_mode:'strict'};
+ const outside=await fixture({workspaceExtra:strict,answerResult:OUTSIDE,smallTalk:()=>({small_talk_reply:REPLY})});
+ assert.equal((await chatTurn(outside,'How are you today?')).answerStatus,'small_talk');
+ const uncertain=await fixture({workspaceExtra:strict,answerResult:{...OUTSIDE,domain:'uncertain'},render:()=>({method:'paraphrase',answer:''}),smallTalk:()=>({small_talk_reply:REPLY})});
+ const data=await chatTurn(uncertain,'How are you doing?');
+ assert.notEqual(data.answerStatus,'small_talk');
+ assert.equal(smallTalkPrompts(uncertain),0,'No small talk generation is attempted');
+})));
+
+test('only Detent staff can change the small talk rule',()=>withCapabilities('small_talk_v1',async()=>{
+ const owner=await settingsFixture({capabilities:['small_talk_v1']});
+ const refused=await owner.call({settings:{small_talk_mode:'strict'}});
+ assert.equal(refused.status,403);
+ assert.equal(owner.tables.Workspace[0].small_talk_mode,undefined);
+ const staff=await settingsFixture({capabilities:['small_talk_v1']},'admin');
+ assert.equal((await staff.call({settings:{small_talk_mode:'loose'}})).status,400);
+ assert.equal(staff.tables.Workspace[0].small_talk_mode,undefined);
+ const saved=await staff.call({settings:{small_talk_mode:'strict'}});
+ assert.equal(saved.status,200);
+ assert.equal(staff.tables.Workspace[0].small_talk_mode,'strict');
+ assert.equal(saved.data.smallTalk.mode,'strict');
+ await staff.call({settings:{small_talk_mode:'wider'}});
+ assert.equal(staff.tables.Workspace[0].small_talk_mode,'wider');
 }));
