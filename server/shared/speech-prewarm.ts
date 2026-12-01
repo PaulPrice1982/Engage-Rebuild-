@@ -1,0 +1,69 @@
+// Recommendation 1: refresh a workspace's pre-recorded approved wording after the business publishes. Runs in the
+// background, never blocks the publishing request, and logs failures without any content.
+import {dbContext,atomic} from '../runtime/store.ts';
+import {activeConfig,list} from './bd.ts';
+import {readAssistantBehaviour,assistantOpening} from './assistant-behaviour.mjs';
+import {approvedWorkspaceSources,workspaceKnowledgeChunks} from './knowledge-review.ts';
+import {callbackSnapshot} from './callback-config.ts';
+import {teamHandover,handoverFields} from './team-handover.ts';
+import {tenantCapability,providerReady} from './capabilities.ts';
+import {elevenLabsEnabled,elevenSpeech,recordElevenUsage} from './elevenlabs.ts';
+import {openAIRequest} from './voice.ts';
+import {recordSpeechUsage} from './usage.ts';
+import {approvedSpeech,prewarmSpeech,speechVoice,defaultSpeechStore,SPEECH_CACHE_CAP,type SpeechStore} from './speech-cache.ts';
+
+// Must match the instructions server/runtime/live-voice.ts sends with gpt-4o-mini-tts, or cached audio would differ
+// from live audio. tests/server/speech-cache.test.ts checks they stay the same.
+export const SPEECH_INSTRUCTIONS='Speak English with a natural, neutral British (UK) accent, not an American accent. Keep the UK accent consistent. Speak warmly and conversationally. Use full weekday and month names; preserve names, email addresses, web addresses, reference codes and exact values. Read only the supplied words and preserve all conditions and facts. This is an AI assistant.';
+
+// The exact-wording voices this workspace's live voice can use, with a synthesiser for each.
+export function prewarmVoices(service:any,workspace:any,{env=process.env}:{env?:any}={}){
+ if(workspace?.voice_enabled!==true)return [];
+ const apiKey=env.OPENAI_API_KEY,voices:any[]=[];
+ const openai=(voice:any)=>({...voice,synthesise:async(text:string)=>{
+  const response=await openAIRequest('speech',apiKey,{model:voice.model,voice:voice.voice,input:text,response_format:'mp3',...(voice.model==='gpt-4o-mini-tts'?{instructions:SPEECH_INSTRUCTIONS}:{})},true,AbortSignal.timeout(20_000));
+  const bytes=Buffer.from(await response.arrayBuffer());
+  await recordSpeechUsage(service,workspace,'openai',voice.model,'speech',{characters_submitted:Array.from(text).length});
+  return {audio:bytes.toString('base64'),mimeType:'audio/mpeg'};
+ }});
+ if(workspace.voice_provider==='elevenlabs'){
+  const voice=speechVoice(workspace,{eleven:true});
+  if(voice&&elevenLabsEnabled()&&providerReady('elevenlabs',env))voices.push({...voice,synthesise:async(text:string)=>{const result=await elevenSpeech(text,workspace);await recordElevenUsage(service,workspace,voice.model,text.length);return result;}});
+ }else if(apiKey){const voice=speechVoice(workspace);if(voice)voices.push(openai(voice));}
+ if(apiKey&&tenantCapability(workspace,'native_voice_v1',env))voices.push(openai(speechVoice(workspace,{realtime:true})));
+ return voices;
+}
+
+// Everything approvedSpeech needs, read from the published configuration and approved knowledge.
+export async function approvedSpeechInputs(service:any,workspace:any,{callback=callbackSnapshot}:{callback?:(id:string)=>Promise<any>}={}){
+ const behaviour=await readAssistantBehaviour(service,workspace).catch(()=>null);
+ const config=await activeConfig(service,workspace.id).catch(()=>null);
+ const published=list(await service.entities.BDConfigVersion.filter({workspace_id:workspace.id,status:'published'},'-version',1))[0]||null;
+ const sources=await approvedWorkspaceSources(service,workspace.id);
+ const chunks=await workspaceKnowledgeChunks(service,workspace.id,sources);
+ let form:any=await callback(workspace.id).catch(()=>null);
+ if(form&&config){const team=teamHandover(config.meta?.team_handover);form={...form,team_handover:team,fields:[...(form.fields||[]),...handoverFields(team).filter((field:any)=>!(form.fields||[]).some((existing:any)=>existing.key===field.key))]};}
+ return {opening:behaviour?assistantOpening(behaviour):'',callback:form,questions:config?.questions||[],web:published?.conversation_web||null,sources,chunks};
+}
+
+export async function prewarmWorkspaceSpeech(service:any,workspace:any,{store=defaultSpeechStore(),voices=prewarmVoices(service,workspace),load=(()=>approvedSpeechInputs(service,workspace)) as ()=>Promise<any>,cap=SPEECH_CACHE_CAP}:{store?:SpeechStore,voices?:any[],load?:()=>Promise<any>,cap?:number}={}){
+ // Without a usable voice nothing can be recorded; any earlier recordings are no longer used.
+ const texts=voices.length?approvedSpeech(workspace,await load()):[];
+ return prewarmSpeech({store,workspace,texts,voices,cap});
+}
+
+// Fire and forget after a publish. Outside the request's transaction; the read waits for the request's workspace
+// lock, so it sees the committed publication, and synthesis happens after the lock is released.
+export function schedulePrewarm(service:any,workspace:any){
+ if(process.env.SPEECH_CACHE==='off'||!workspace?.id)return;
+ const voices=prewarmVoices(service,workspace);
+ const run=async()=>{
+  try{
+   const inputs=voices.length?await atomic(workspace.id,()=>approvedSpeechInputs(service,workspace)):null;
+   await prewarmWorkspaceSpeech(service,workspace,{voices,load:async()=>inputs});
+  }catch{console.error('Speech prewarm failed.');}
+ };
+ // Without a voice only earlier recordings are cleared, which needs no database access.
+ const timer=setTimeout(()=>{try{if(voices.length)void dbContext.run(undefined,run);else void run();}catch{console.error('Speech prewarm failed.');}},0);
+ timer.unref?.();
+}

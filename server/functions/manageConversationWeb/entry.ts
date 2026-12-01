@@ -12,6 +12,7 @@ import {validateGraph,LIMITS} from '../../shared/conversation-web.ts';
 import {publicationBlockers,publishVersion,simulate,digest} from '../../shared/conversation-web-authoring.ts';
 import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/transcript-store.ts';
 import {tenantCapability} from '../../shared/capabilities.ts';
+import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
 
@@ -90,12 +91,15 @@ export default async function(req:Request){
     const publication={draft_revision:revision,digest:digest(graph),published_by:email,approved_by:approval.by,approved_at:approval.at,
      evidence:[...new Set((graph.nodes||[]).flatMap((n:any)=>(n.variants||[]).flatMap((v:any)=>(v.evidence||[]).map((e:any)=>e.source_id))))]};
     const version=await publishVersion(service,workspace,email,{graph,publication});
+    // Recommendation 1: refresh pre-recorded approved wording in the background once this publication commits.
+    schedulePrewarm(service,workspace);
     return Response.json({published:true,version,publication});
    }
    if(body.action==='withdraw'){
     if(!allowed(workspace,user,'publishers'))return fail('You do not have permission to withdraw the Conversation Web.',403);
     if(!published?.conversation_web)return fail('No Conversation Web is live.',400);
     const version=await publishVersion(service,workspace,email,{graph:null,publication:{withdrawn:true,published_by:email,at:new Date().toISOString()}});
+    schedulePrewarm(service,workspace);
     return Response.json({withdrawn:true,version});
    }
    if(body.action==='rollback'){
@@ -105,6 +109,7 @@ export default async function(req:Request){
     const check=validateGraph(target.conversation_web,{sourceIds:ev.sourceIds});
     if(!check.valid)return fail('That version no longer passes publication checks, for example because approved knowledge it used was withdrawn.',400,{blockers:check.errors});
     const version=await publishVersion(service,workspace,email,{graph:target.conversation_web,publication:{...(target.conversation_web_publication||{}),restored_from:target.version,published_by:email,at:new Date().toISOString()}});
+    schedulePrewarm(service,workspace);
     return Response.json({restored:true,version});
    }
    return fail('Unknown Conversation Web action.',400);

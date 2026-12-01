@@ -16,9 +16,11 @@ export function voiceAdmission(entries:any[],workspace:any,env:any=process.env){
 }
 
 // Playback evidence for a closed session, from the clips it issued and the receipts the browser returned.
-export function deliverySummary(issued:Map<number,any>|undefined){
+// Recommendation 1: speech cache hits and misses for the session are counts only; no text is recorded.
+export function deliverySummary(issued:Map<number,any>|undefined,speechCache?:{hits:number,misses:number}){
  const clips=[...(issued?.values()||[])];
  const count=(status:string)=>clips.filter(clip=>clip.status===status).length;
  return {segments_issued:clips.length,segments_played:count('played'),segments_interrupted:count('interrupted'),segments_unplayed:count('unplayed'),segments_unreported:count('issued'),
-  played_ms:clips.reduce((sum,clip)=>sum+(Number(clip.played_ms)||0),0)};
+  played_ms:clips.reduce((sum,clip)=>sum+(Number(clip.played_ms)||0),0),
+  ...(speechCache?{speech_cache_hits:Math.max(0,Number(speechCache.hits)||0),speech_cache_misses:Math.max(0,Number(speechCache.misses)||0)}:{})};
 }
