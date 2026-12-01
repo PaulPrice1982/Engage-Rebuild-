@@ -26,7 +26,8 @@ export default function useLiveVoiceConversation(options){
      if(rows.length>12)rows.shift();
      setCaption(rows.map(row=>row.who+': '+row.text).join('\n').slice(-1000));
     },
-    onError:message=>{if(version===epoch.current){connection.current=null;latest.current.onError(message);}},
+    // CH07: a recoverable audio warning keeps the healthy connection; a terminal failure ends it through the idle state.
+    onError:message=>{if(version===epoch.current)latest.current.onError(message);},
    });
    if(version!==epoch.current){result.close();return;}if(!result.closed)connection.current=result;
   }catch(error){if(version===epoch.current){setPhase('idle');latest.current.onError(error?.name==='NotAllowedError'?'Allow microphone access, or type your question.':error?.response?.data?.error||error?.message||'Live voice could not start. Please try again or type your question.');}}

@@ -16,19 +16,21 @@ import {speechSegments} from './speech-segments.ts';
 // clip carries its response, segment number and whether it contains the follow-up question, so the
 // browser can report what was actually heard. An interruption invalidates all queued and in-flight work.
 export function createApplicationVoiceOutput({speak,onAudio,onError}){
- let generation=0,seq=0,responses=0,closed=false,expected=0,parts=[],followUp='',questionKey='',replacement='',queue=Promise.resolve(),abort:any=null,characters=0;
+ let lastAnswer=0,spokenProgress=new Set<string>(),generation=0,seq=0,responses=0,closed=false,expected=0,parts=[],followUp='',questionKey='',replacement='',queue=Promise.resolve(),abort:any=null,characters=0;
  const enqueue=(text:string,meta:any={})=>{
   if(!text.trim()||closed)return;
   const revision=generation,response=++responses,segments=speechSegments(text);
+  if(!meta.progress)lastAnswer=response;
   segments.forEach((segment,index)=>{queue=queue.then(async()=>{
-   if(closed||revision!==generation)return;
+   // CH07: a progress update whose answer is already queued is no longer true, so it is not spoken.
+   if(closed||revision!==generation||(meta.progress&&lastAnswer>response))return;
    characters+=segment.length;if(characters>32000){if(index===0||characters-segment.length<=32000)onError('This voice session reached its speech limit. Start voice again to continue.');return;}
    abort=new AbortController();
    try{
     const audio=await speak(segment,abort.signal);
     if(!closed&&revision===generation){
      const asks=!!meta.followUp&&index===segments.length-1&&segment.replace(/\s+/g,' ').trim().endsWith(meta.followUp.replace(/\s+/g,' ').trim());
-     onAudio({...audio,text:segment,generation,seq:++seq,response,segment:index,segments:segments.length,...(asks?{question:meta.questionKey||'follow_up'}:{})});
+     onAudio({...audio,text:segment,generation,seq:++seq,response,segment:index,segments:segments.length,...(asks?{question:meta.questionKey||'follow_up'}:{}),...(meta.progress?{progress:meta.progress}:{})});
     }
    }catch(error){if(!closed&&revision===generation&&error.name!=='AbortError')onError('The assistant could not speak this reply. Your conversation is saved; retry voice or use text.');}
    finally{abort=null;}
@@ -39,6 +41,7 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
    if(event.type==='session.thinking.append'&&Number.isInteger(data.answerParts)){expected=data.answerParts;parts=[];followUp=typeof data.followUp==='string'?data.followUp.trim():'';}
    if(event.type!=='session.commentary.append')return;
    if(typeof data.opening==='string')enqueue(data.opening);
+   else if(data.progress&&typeof data.progress==='object'&&typeof data.progress.text==='string'&&data.progress.operation_id){const id=String(data.progress.operation_id);if(!spokenProgress.has(id)){spokenProgress.add(id);if(spokenProgress.size>200)spokenProgress.delete(spokenProgress.values().next().value);enqueue(data.progress.text,{progress:id});}}
    else if(typeof data.approvedAnswer==='string'){parts.push(data.approvedAnswer);if(expected&&parts.length===expected){const answer=parts.join('').trim();
      const distinctFollowUp=followUp&&!answer.toLowerCase().endsWith(followUp.toLowerCase())?followUp:'';
      const spokenFollowUp=distinctFollowUp||(followUp&&answer.toLowerCase().endsWith(followUp.toLowerCase())?followUp:'');

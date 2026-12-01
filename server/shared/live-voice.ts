@@ -1,4 +1,5 @@
 import {LIVE_VOICES,ASSISTANT_LOCALE} from './tenant-preferences.mjs';
+import {createProgressGate} from './progress.ts';
 export const LIVE_VOICE_MAX_MS=15*60*1000;
 export const LIVE_VOICE_ORIGIN='https://engage-dev.mialab.co.uk';
 export const liveVoiceEnabled=()=>process.env.PUBLIC_ORIGIN===LIVE_VOICE_ORIGIN&&!!(process.env.OPENAI_API_KEY||process.env.ELEVENLABS_API_KEY);
@@ -44,9 +45,11 @@ export function liveCommentary(answer:string){
 
 // Provider events are handled once on the trusted server. The browser cannot inject
 // tool output or change instructions. Late results never answer a newer question.
-export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()=>{},initialRequestForm=false,externalSpeech=false,openingQuestion="Hello, I’m your AI assistant. How can I help you today?"}){
- const seen=new Set(),delegations=new Set();let pending='',previous='',revision=0,closed=false,queue=Promise.resolve(),requestForm=initialRequestForm,acknowledged=false,opened=false,inputSeen=false,openingOutputSeen=false,fallbackTimer,lastFallbackCommentary=[];
+export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()=>{},initialRequestForm=false,externalSpeech=false,progressOptions={},openingQuestion="Hello, I’m your AI assistant. How can I help you today?"}){
+ const seen=new Set(),delegations=new Set();let pending='',previous='',revision=0,closed=false,queue=Promise.resolve(),requestForm=initialRequestForm,opened=false,inputSeen=false,openingOutputSeen=false,fallbackTimer,lastFallbackCommentary=[];
  const clearFallback=()=>{clearTimeout(fallbackTimer);fallbackTimer=undefined;};
+ // CH07: progress is spoken only while a lookup is actually pending past the delay, once per operation.
+ const progress=createProgressGate({...progressOptions,emit:event=>{if(!closed)send({type:'session.commentary.append',delegation_id:null,content:JSON.stringify({progress:event})});}});
  // Quiet transcripts still belong to the application if the provider omits delegation.
  // New speech cancels the timer and invalidates any in-flight result.
  const armFallback=()=>{clearFallback();if(!pending.trim())return;const expected=revision;fallbackTimer=setTimeout(()=>{if(!closed&&revision===expected&&pending.trim())work(null);},2500);fallbackTimer.unref?.();};
@@ -63,9 +66,11 @@ export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()
    const question=(previous?previous+(correction?'\nCaller clarification: ':'\nCaller continuation: ')+text:text).slice(-1200),version=revision;
    previous=question;
    onQuestion();
-   if(!requestForm&&!acknowledged){acknowledged=true;emit('session.commentary.append',id,JSON.stringify({progress:"I’m looking into that now for you."}));}
+   const operationId=(id||'transcript')+':'+version;
+   if(!requestForm)progress.start(operationId,'answer_lookup');
    try{
     const reply=await ask(question,{isCurrent:()=>!closed&&version===revision,turnId:id||'live_transcript_'+crypto.randomUUID(),formVersion,fieldEdits});
+    progress.finish(operationId);
     if(closed)return;
     if(reply.formEditErrors)return reply;
     onTurn({question,reply,interrupted:version!==revision});
@@ -81,7 +86,7 @@ export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()
     const control={followUp:followUp===answer?'':followUp,requiresForm:!!reply.bd?.detailsRequired,requestType:reply.bd?.requestType||'callback',qualifiedForHandoff:reply.bd?.qualifiedForHandoff===true,requestForm:!!form?.active,submissionResult:form?.phase==='complete',bookingConfirmed,keepConversationOpen:!bookingConfirmed&&form?.phase!=='cancelled',answerParts:contents.length,delivery:'The commentary parts are one complete answer. Join them naturally in order, preserve every condition and exact value, and ask only the final supplied question. Do not pause for a response between parts or read field labels as separate confirmations.'};
     emit('session.thinking.append',id,JSON.stringify(control));
     lastFallbackCommentary=id===null?contents:[];for(const content of contents)emit('session.commentary.append',id,content);return reply;
-   }catch{if(!closed&&version!==revision){emit('session.thinking.append',id,'The caller changed their answer. Delegate their latest correction; nothing has been confirmed.');return;}if(!closed){previous='';const reply={answer:'I couldn’t check that right now. Please try asking again.',retryable:true};onTurn({question,reply,interrupted:false});emit('session.thinking.append',id,JSON.stringify({answerParts:1}));emit('session.commentary.append',id,JSON.stringify({approvedAnswer:reply.answer}));}}
+   }catch{progress.finish(operationId);if(!closed&&version!==revision){emit('session.thinking.append',id,'The caller changed their answer. Delegate their latest correction; nothing has been confirmed.');return;}if(!closed){previous='';const reply={answer:'I couldn’t check that right now. Please try asking again.',retryable:true};onTurn({question,reply,interrupted:false});emit('session.thinking.append',id,JSON.stringify({answerParts:1}));emit('session.commentary.append',id,JSON.stringify({approvedAnswer:reply.answer}));}}
   }).catch(()=>{if(!closed)onError('Voice could not complete this turn.');});
  };
  const handle=event=>{
@@ -89,14 +94,14 @@ export function createLiveVoiceController({ask,send,onTurn,onError,onQuestion=()
   if(event.event_id){if(seen.has(event.event_id))return;seen.add(event.event_id);if(seen.size>3000){closed=true;onError('This voice session has reached its limit.');return;}}
   if(event.type==='session.output_transcript.delta'&&!opened&&!inputSeen){openingOutputSeen=true;return;}
   if(event.type==='session.input_transcript.delta'){
-   if(typeof event.delta==='string'){inputSeen=true;pending=(pending+event.delta).slice(-2400);revision++;armFallback();}return;
+   if(typeof event.delta==='string'){inputSeen=true;pending=(pending+event.delta).slice(-2400);revision++;progress.cancelAll();armFallback();}return;
   }
   if(event.type!=='session.delegation.created'||event.delegation?.target!=='client')return;
   const id=event.delegation.id;if(typeof id!=='string'||delegations.has(id))return;delegations.add(id);
   work(id);
  };
- return {handle,interrupt(){if(closed)return;inputSeen=true;revision++;clearFallback();pending='';if(requestForm)previous='';},transcript(text){if(closed||typeof text!=='string'||!text.trim())return Promise.resolve();revision++;inputSeen=true;pending=text.trim().slice(0,1200);work(null);return queue;},edit(fieldEdits,formVersion){if(closed||!requestForm)throw Error('No active spoken request form.');revision++;previous='';pending='Updated details using the on-screen editor.';work(null,formVersion,fieldEdits);return queue;},ready(){if(closed||opened)return;opened=true;if(inputSeen||openingOutputSeen&&!externalSpeech)return;emit('session.instructions.append',null,'The caller has started voice. Speak the application opening once now, then wait for their reply. Do not add a permission-to-collect question or any further greeting.');emit('session.commentary.append',null,JSON.stringify({opening:openingQuestion.trim().replace(/\s+/g,' ')}));},answer(text,formVersion=undefined){if(closed||!requestForm)throw Error('No active spoken request form.');revision++;previous='';pending=String(text).trim().slice(0,1200);work(null,formVersion);return queue;},drain:()=>queue,
+ return {handle,interrupt(){if(closed)return;inputSeen=true;revision++;progress.cancelAll();clearFallback();pending='';if(requestForm)previous='';},transcript(text){if(closed||typeof text!=='string'||!text.trim())return Promise.resolve();revision++;inputSeen=true;pending=text.trim().slice(0,1200);work(null);return queue;},edit(fieldEdits,formVersion){if(closed||!requestForm)throw Error('No active spoken request form.');revision++;previous='';pending='Updated details using the on-screen editor.';work(null,formVersion,fieldEdits);return queue;},ready(){if(closed||opened)return;opened=true;if(inputSeen||openingOutputSeen&&!externalSpeech)return;emit('session.instructions.append',null,'The caller has started voice. Speak the application opening once now, then wait for their reply. Do not add a permission-to-collect question or any further greeting.');emit('session.commentary.append',null,JSON.stringify({opening:openingQuestion.trim().replace(/\s+/g,' ')}));},answer(text,formVersion=undefined){if(closed||!requestForm)throw Error('No active spoken request form.');revision++;previous='';pending=String(text).trim().slice(0,1200);work(null,formVersion);return queue;},drain:()=>queue,
   // CH06: on a mode switch, final speech that has not yet been delegated is processed now rather than dropped.
   flush(){if(closed||!pending.trim())return queue;work(null);return queue;},
-  close(){closed=true;clearFallback();pending='';previous='';}};
+  close(){closed=true;progress.cancelAll();clearFallback();pending='';previous='';}};
 }

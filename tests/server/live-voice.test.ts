@@ -86,13 +86,23 @@ test('a tapped confirmation carries its displayed form version and invalidates a
 });
 
 
-test('the first business lookup acknowledges immediately without storing progress as an answer or repeating it',async()=>{
+// CH07 (spec 14.7): this test previously required a fixed "I'm looking into that now for you." on the first lookup,
+// sent immediately whether or not anything was slow, and never spoken by the application renderer.
+test('a slow business lookup gets one typed progress update after the delay; a fast lookup gets none',async()=>{
  let finish;const events=[],turns=[];let count=0;
- const controller=createLiveVoiceController({ask:async()=>++count===1?new Promise(resolve=>{finish=resolve;}):{answer:'The team can explain that.'},send:e=>events.push(e),onTurn:t=>turns.push(t),onError:assert.fail});
+ const controller=createLiveVoiceController({progressOptions:{delayMs:20},ask:async()=>++count===1?new Promise(resolve=>{finish=resolve;}):{answer:'The team can explain that.'},send:e=>events.push(e),onTurn:t=>turns.push(t),onError:assert.fail});
  controller.handle(input('Can you help with a house move?'));controller.handle(delegation());await new Promise(resolve=>setImmediate(resolve));
- const progress=events.filter(e=>e.type==='session.commentary.append');assert.equal(progress.length,1);assert.equal(JSON.parse(progress[0].content).progress,'I’m looking into that now for you.');assert.equal(turns.length,0);
- finish({answer:'The property team handles house purchases.'});await controller.drain();assert.equal(turns.length,1);assert.equal(turns[0].reply.answer,'The property team handles house purchases.');
- controller.handle(input('What happens next?','i2'));controller.handle(delegation('d2','e2'));await controller.drain();assert.equal(events.filter(e=>e.content?.includes('"progress"')).length,1);controller.close();
+ const commentary=()=>events.filter(e=>e.type==='session.commentary.append'&&e.content.includes('"progress"'));
+ assert.equal(commentary().length,0,'Nothing is said before the delay');
+ await new Promise(resolve=>setTimeout(resolve,40));
+ assert.equal(commentary().length,1);
+ const update=JSON.parse(commentary()[0].content).progress;
+ assert.equal(update.type,'progress');assert.equal(update.operation,'answer_lookup');assert.ok(update.operation_id);
+ assert.notEqual(update.text,'I’m looking into that now for you.');assert.equal(turns.length,0);
+ finish({answer:'The property team handles house purchases.'});await controller.drain();assert.equal(turns.length,1);assert.equal(turns[0].reply.answer,'The property team handles house purchases.','Progress is never stored as an answer');
+ controller.handle(input('What happens next?','i2'));controller.handle(delegation('d2','e2'));await controller.drain();
+ await new Promise(resolve=>setTimeout(resolve,40));
+ assert.equal(commentary().length,1,'A fast lookup gets no progress update');controller.close();
 });
 
 test('voice opens with the application greeting once without waiting for caller speech',()=>{const events=[];const controller=createLiveVoiceController({ask:assert.fail,send:event=>events.push(event),onTurn:assert.fail,onError:assert.fail});controller.ready();controller.ready();assert.equal(events.filter(event=>event.type==='session.commentary.append').length,1);assert.match(events.at(-1).content,/How can I help you today/);controller.close();controller.ready();assert.equal(events.filter(event=>event.type==='session.commentary.append').length,1);});
@@ -127,13 +137,21 @@ test('an opening already spoken from seeded context is not repeated by a late re
  controller.handle({type:'session.output_transcript.delta',event_id:'opening-output',delta:'Hello'});controller.ready();controller.ready();assert.equal(events.length,0);controller.close();
 });
 
-test('only the initial business lookup supplies a spoken checking phrase',async()=>{
- const events=[];const controller=createLiveVoiceController({ask:async()=>({answer:'Application next question.',bd:{voiceForm:{active:true}}}),send:event=>events.push(event),onTurn(){},onError:assert.fail});
+// CH07: replaces the test that only the first lookup supplied the fixed checking phrase.
+test('request-form turns get no lookup progress, and new speech cancels a pending update',async()=>{
+ const events=[];const controller=createLiveVoiceController({progressOptions:{delayMs:20},ask:async()=>({answer:'Application next question.',bd:{voiceForm:{active:true}}}),send:event=>events.push(event),onTurn(){},onError:assert.fail});
  controller.handle(input('I need a solicitor'));controller.handle(delegation());await controller.drain();
  controller.handle(input('My name is Alex Taylor','input-next'));controller.handle(delegation('next','event-next'));await controller.drain();
- assert.equal(events.filter(event=>event.type==='session.commentary.append'&&event.content.includes('"progress"')).length,1);
- assert.equal(events.filter(event=>event.type==='session.thinking.append'&&event.content.includes('looking into')).length,0);
+ await new Promise(resolve=>setTimeout(resolve,40));
+ assert.equal(events.filter(event=>event.type==='session.commentary.append'&&event.content.includes('"progress"')).length,0,'Fast work and request-form answers stay silent');
  assert.ok(events.some(event=>event.type==='session.thinking.append'&&event.content.includes('Remain silent')));controller.close();
+ const later=[];let release;
+ const slow=createLiveVoiceController({progressOptions:{delayMs:30},ask:()=>new Promise(resolve=>{release=resolve;}),send:event=>later.push(event),onTurn(){},onError(){}});
+ slow.handle(input('Can you do Thursday?','t1'));slow.handle(delegation('d1','e1'));await new Promise(resolve=>setImmediate(resolve));
+ slow.handle(input(' Actually Friday','t2'));
+ await new Promise(resolve=>setTimeout(resolve,60));
+ assert.equal(later.filter(event=>event.content?.includes('"progress"')).length,0,'An update for the superseded request is cancelled');
+ release({answer:'Thursday is available.'});slow.close();
 });
 
 test('external speech still receives its opening when the muted provider already generated one',()=>{

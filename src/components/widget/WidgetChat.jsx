@@ -149,7 +149,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       cancelAppointmentClose();
       if(!interrupted)setError('');
       if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
-      setMessages(previous=>[...previous,{role:'visitor',content:question},{role:'agent',content:reply.answer,sources:reply.sources||[]}]);
+      // CH07: an interrupted answer is stale and is not shown as current; a confirmed request receipt still is.
+      const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
+      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,sources:reply.sources||[]}]:receipt?[{role:'agent',content:receipt}]:[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
         setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
@@ -187,7 +189,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     return ()=>window.removeEventListener('message',pause);
   },[framed,hostOrigin,testHarness,workspaceKey]);
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
-  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'I’m looking into that now for you…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
+  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive)return;
     setInput('');try {await ask(text);} catch {setInput(text);}
