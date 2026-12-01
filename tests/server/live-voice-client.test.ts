@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connectLiveVoice} from '../../src/lib/liveVoice.js';
 function fixture(){
- const state={stopped:0,paused:0,peer:null,calls:[],session:{key:'synthetic-key',hostOrigin:'https://example.invalid'},turns:[],errors:[],phases:[],captions:[]};
+ const state={stopped:0,paused:0,peer:null,player:null,calls:[],session:{key:'synthetic-key',hostOrigin:'https://example.invalid'},turns:[],errors:[],phases:[],captions:[]};
  const stream={getTracks:()=>[{stop(){state.stopped++;}}],getAudioTracks:()=>[{}]};
  class Peer{
   iceGatheringState='complete';connectionState='connected';localDescription=null;channel={readyState:'open',send(event){state.calls.push(JSON.parse(event));},close(){}};
   constructor(){state.peer=this;}addTrack(){}createDataChannel(){return this.channel;}async createOffer(){return {sdp:'synthetic-offer'};}async setLocalDescription(offer){this.localDescription=offer;}async setRemoteDescription(answer){assert.equal(answer.sdp,'synthetic-answer');}close(){}
  }
- class Player{autoplay=false;srcObject=null;async play(){}pause(){state.paused++;}}
+ class Player{autoplay=false;srcObject=null;constructor(){state.player=this;}async play(){}pause(){state.paused++;}}
  const invoke=async(name,body)=>{state.calls.push({name,body});return {data:body.action==='start'?{id:'lease',secret:'lease-secret',conversationId:'conversation-a',sessionToken:'chat-secret',sdp:'synthetic-answer'}:body.action==='status'?{turns:[{seq:1,question:'Studio price?',reply:{answer:'Studios start at £18,500.'}}]}:{closed:true}};};
  return {state,deps:{Peer,AudioPlayer:Player,media:{getUserMedia:async()=>stream}},options:{invoke,session:()=>state.session,onSession:data=>{state.session={...state.session,conversationId:data.conversationId,sessionToken:data.sessionToken};},onTurn:turn=>state.turns.push(turn),onState:phase=>state.phases.push(phase),onCaption:(...caption)=>state.captions.push(caption),onError:error=>state.errors.push(error)}};
 }
@@ -121,5 +121,25 @@ test('a failed speech clip shows the checked text and keeps the voice connection
  assert.deepEqual(state.errors,['Audio could not play.']);
  assert.equal(state.turns.length,1);
  assert.equal(state.turns[0].reply.answer,'The price is £2,900.');
+ connection.close();
+});
+test('P2-01 a native session plays exact clips with the native audio muted, and native speech supersedes a queued clip',async()=>{
+ const {state,deps,options}=fixture(),original=options.invoke;let starts=0,interrupts=0,callbacks=null;
+ options.voiceProvider='openai-realtime';
+ options.invoke=async(name,body)=>{if(body.action==='start'){const result=await original(name,body);result.data.voiceProvider='openai-realtime';return result;}
+  if(body.action==='status')return {data:{turns:[],audioGeneration:0,audioClips:[{seq:1,generation:0,audio:'SUQz',text:'Studios start from £18,000 excluding VAT.'}]}};return {data:{turns:[]}};};
+ deps.createClipPlayer=cb=>{callbacks=cb;return {enqueue:clip=>{starts++;cb.onStart(clip.text);},interrupt(){interrupts++;return true;},close(){}};};
+ const connection=await connectLiveVoice(options,deps);
+ state.peer.ontrack({streams:[{}]});assert.equal(state.player.muted,false,'Native audio is audible by default');
+ await new Promise(resolve=>setTimeout(resolve,400));
+ assert.equal(starts,1,'The exact clip is played in a native session');
+ assert.equal(state.player.muted,true,'Native audio is muted while the exact clip plays');
+ assert.deepEqual(state.captions.at(-1),['Assistant','Studios start from £18,000 excluding VAT.']);
+ callbacks.onEnd();assert.equal(state.player.muted,false,'Native audio returns when the clip ends');
+ const emit=type=>state.peer.channel.onmessage({data:JSON.stringify({type})});
+ const before=interrupts;emit('output_audio_buffer.started');
+ assert.equal(interrupts,before+1,'Native speech starting stops any exact clip still queued');
+ emit('input_audio_buffer.speech_started');
+ assert.equal(interrupts,before+2,'Visitor speech stops exact playback locally at once');
  connection.close();
 });

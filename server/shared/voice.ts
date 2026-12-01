@@ -2,7 +2,7 @@ import {findWorkspaceByKey} from './access.ts';
 import {providerReady} from './capabilities.ts';
 import {elevenLabsEnabled} from './elevenlabs.ts';
 import {asList,widgetAccess,digestToken} from './guardrails.ts';
-import {bridalLiveProvider,bridalRealtimeAvailable,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from './speech-engine.ts';
+import {bridalLiveProvider,bridalRealtimeAvailable,bridalSpeechEngine,nativeVoiceAvailable,BRIDAL_REALTIME_PROVIDER} from './speech-engine.ts';
 export const VOICES=['coral','marin','cedar','alloy','sage'];
 export function validateWav(bytes) {
  if(bytes.length<44)throw new Error('Record a short voice question first.');
@@ -23,7 +23,7 @@ export async function voiceAccess(base44,req,body) {
  if(!await widgetAccess(base44,workspace,req,body.hostOrigin,body._pilotSession))return {error:'Sign in with an authorised account or use an enabled website.',status:403};
  const apiKey=process.env.OPENAI_API_KEY;
  if(body.action==='start'){
-  const provider=bridalLiveProvider(workspace,body);
+  const provider=bridalLiveProvider(workspace,body)||(nativeVoiceAvailable(workspace,body)?BRIDAL_REALTIME_PROVIDER:'');
   if(provider){
    if(body.voiceProvider&&body.voiceProvider!==provider)return {error:'The voice settings have changed. Reload the assistant to start a new session.',status:409};
    body.voiceProvider=provider;
@@ -31,7 +31,7 @@ export async function voiceAccess(base44,req,body) {
   }
  }
  if(body.voiceProvider===BRIDAL_REALTIME_PROVIDER){
-  if(!bridalRealtimeAvailable(body))return {error:'GPT-Realtime-2 is unavailable for this assistant.',status:403};
+  if(!bridalRealtimeAvailable(body)&&!nativeVoiceAvailable(workspace,body))return {error:'GPT-Realtime-2 is unavailable for this assistant.',status:403};
  }else if(workspace.voice_provider==='elevenlabs'||(!body.testHarness&&bridalSpeechEngine(body.key,body.hostOrigin))){
   if(!elevenLabsEnabled()||!providerReady('elevenlabs'))return {error:'ElevenLabs voice is awaiting configuration. You can still type your question.',status:503};
  }else if(!apiKey)return {error:'Voice is awaiting configuration. You can still type your question.',status:503};

@@ -4,8 +4,9 @@
 // changes nothing. Tenant capabilities additionally require the workspace to opt in. Host and origin
 // authorisation, session checks and server-side credentials are unchanged.
 export const DEV_ORIGIN='https://engage-dev.mialab.co.uk';
-export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voice','elevenlabs','platform_guardrails','conversation_examples','conversation_web_v1'] as const;
-export const TENANT_CAPABILITIES=['conversation_web_v1'] as const;
+export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voice','elevenlabs','platform_guardrails','conversation_examples','conversation_web_v1','native_voice_v1'] as const;
+// P2-01 native_voice_v1 is a pilot: off unless ENGAGE_CAPABILITIES lists it and the workspace opts in.
+export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1'] as const;
 
 const LEGACY_DEV=['guided_handoff','voice_forms','live_voice','elevenlabs','conversation_examples','conversation_web_v1'];
 

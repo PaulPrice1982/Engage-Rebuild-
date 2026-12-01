@@ -49,6 +49,8 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
      parts=[];expected=0;followUp='';replacement='';questionKey='';}}
   },
   reply(reply){replacement=elevenReviewText(reply);questionKey=String(reply?.bd?.question?.key||'');},
+ // P2-01: the native voice coordinator hands a whole reply to this adapter when the reply must be exact.
+ speakText(text,{followUp='',questionKey:key=''}={}){enqueue(String(text||''),{followUp,questionKey:key});},
   interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';},
   close(){closed=true;generation++;abort?.abort();},
   get generation(){return generation;},drain:()=>queue,

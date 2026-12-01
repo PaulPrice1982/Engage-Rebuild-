@@ -5,7 +5,7 @@ import { widgetAccess } from '../../shared/guardrails.ts';
 import {activeConfig} from '../../shared/bd.ts';
 import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {liveVoiceEnabled} from '../../shared/live-voice.ts';
-import {bridalRealtimeAvailable,bridalLiveProvider,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
+import {bridalRealtimeAvailable,bridalLiveProvider,bridalSpeechEngine,nativeVoiceAvailable,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
 export default async function(req) {
  try {
@@ -18,8 +18,9 @@ export default async function(req) {
     return Response.json({error:internal?'Sign in with an authorised staff account to use this assistant.':'This website is not enabled for this assistant.',signInRequired:internal},{status:403});
   }
   const [bd,behaviour]=await Promise.all([activeConfig(base44.asServiceRole,workspace.id,0),readAssistantBehaviour(base44.asServiceRole,workspace)]);
-  const voiceProvider=bridalLiveProvider(workspace,body)||(workspace.voice_provider==='elevenlabs'?'elevenlabs':'openai');
-  const voiceReady=voiceProvider===BRIDAL_REALTIME_PROVIDER?bridalRealtimeAvailable(body):voiceProvider==='elevenlabs-speech-engine'?!!bridalSpeechEngine(body.key,body.hostOrigin):voiceProvider==='openai'?!!process.env.OPENAI_API_KEY:!!process.env.ELEVENLABS_API_KEY;
+  const native=!bridalLiveProvider(workspace,body)&&nativeVoiceAvailable(workspace,body);
+  const voiceProvider=bridalLiveProvider(workspace,body)||(native?BRIDAL_REALTIME_PROVIDER:workspace.voice_provider==='elevenlabs'?'elevenlabs':'openai');
+  const voiceReady=voiceProvider===BRIDAL_REALTIME_PROVIDER?(native||bridalRealtimeAvailable(body)):voiceProvider==='elevenlabs-speech-engine'?!!bridalSpeechEngine(body.key,body.hostOrigin):voiceProvider==='openai'?!!process.env.OPENAI_API_KEY:!!process.env.ELEVENLABS_API_KEY;
   return Response.json({config:{businessName:workspace.business_name,agentName:workspace.agent_name||'Assistant',
     voiceEnabled:workspace.voice_enabled===true,voiceReady,voiceProvider,liveVoiceEnabled:liveVoiceEnabled(),guidedHandoffEnabled:guidedHandoffEnabled(),voiceFormsEnabled:voiceFormsEnabled(),
     disclosure:behaviour.disclosure,

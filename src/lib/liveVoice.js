@@ -107,7 +107,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed)return;
    if(realtime){
     if(event.type==='session.created'){providerStarted=true;onState('listening');void greet();}
-    if(event.type==='input_audio_buffer.speech_started'){playing=false;onVisitorSpeech?.();onState('listening');}
+    if(event.type==='input_audio_buffer.speech_started'){stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
     if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta){
      const line=(partialTranscripts.get(event.item_id)||'')+event.delta;
      partialTranscripts.set(event.item_id,line);
@@ -117,7 +117,8 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
      partialTranscripts.delete(event.item_id);
      onCaption('You',event.transcript.trim(),false,event.item_id);
     }
-    if(event.type==='output_audio_buffer.started'){playing=true;onState('speaking');}
+    // P2-01: the latest owner wins; native speech starting means any queued exact clip is out of date.
+    if(event.type==='output_audio_buffer.started'){clips?.interrupt();if(player)player.muted=false;playing=true;onState('speaking');}
     if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){playing=false;onState('listening');}
     return;
    }
@@ -138,11 +139,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp})).data;
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
-  if(realtime&&result.voiceProvider!=='openai-realtime'){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('Refresh the Bridal demo to use GPT-Realtime-2.');}
-  if(!realtime){
-   onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
-   clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{playing=false;onset?.stop();if(!closed)onState('listening');},onError:message=>{playing=false;onset?.stop();if(!closed){onState('listening');onError(message);}},onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();}},dependencies);
-  }
+  if(realtime&&result.voiceProvider!=='openai-realtime'){void invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});lease=null;throw Error('The voice settings changed. Refresh the page to start voice again.');}
+  if(!realtime)onset=(dependencies.createSpeechOnset||createSpeechOnset)(stream,{onSpeech:()=>{stopForVisitor();onVisitorSpeech?.();}},dependencies);
+  // P2-01: native sessions also play exact-wording clips. While one plays the native track is muted, so only one
+  // source is ever audible; the provider's own voice activity detection handles barge-in for both.
+  const ownPlayback=muted=>{if(realtime&&player)player.muted=muted;};
+  clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{ownPlayback(false);playing=false;onset?.stop();if(!closed)onState('listening');},onError:message=>{ownPlayback(false);playing=false;onset?.stop();if(!closed){onState('listening');onError(message);}},onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();}},dependencies);
   if(closed){invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});return api;}
   onSession(result);
   await peer.setRemoteDescription({type:'answer',sdp:result.sdp});await greet();

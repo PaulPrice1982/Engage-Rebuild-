@@ -44,6 +44,7 @@ export function createRealtimeSpeech({send,onState,onAudioError}) {
   pending=false;
  };
  return {
+  say:speak,
   open(event){if(event.type!=='session.commentary.append')return;const {opening}=JSON.parse(event.content);if(typeof opening==='string')speak(opening);},
   reply(reply,transcript=''){
    const answer=String(reply.answer||'').trim(),question=String(reply.bd?.question?.wording||'').trim();
