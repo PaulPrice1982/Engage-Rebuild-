@@ -1,3 +1,4 @@
+import {amountsIn,priceFacts,resolveProduct,checkPriceClaims,commercialFallback} from '../../shared/commercial-facts.ts';
 import {waitRequest} from '../../shared/turn-taking.ts';
 import {bookingRedirect,declinesPhoneContact,handoffRequestType,handoffOffer,schedulingIntent} from '../../shared/request-type.mjs';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
@@ -154,6 +155,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const unansweredConcept=unanswerable?conceptFor(conversation.bd_pending_question):'';
   if(unanswerable)applyState(s=>setQuestionStatus(recordFacts(s,[{concept:unansweredConcept,status:unanswerable,inputSeq,reason:'visitor_'+unanswerable}],factOptions).state,unansweredConcept,unanswerable==='declined'?'declined':'deferred',{messageId:visitorMessage.id}));
   const clarification=outstanding||humanRequest||suspicious||declinedOffer||holdTurn?'':requestClarification(message,history);let needsClarification=!!clarification;
+  let commercialCheck='';
   let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='';
   let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':holdTurn?'hold':smallTalk?'conversation':'no_approved_knowledge';
   const inheritedScope=guided&&contactOnly&&!suspicious&&!declineHandoff&&
@@ -234,6 +236,25 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
         grounded=true;sources=[...new Set(used.map(e=>e.source).filter(Boolean))];knowledgeUsed=used.map(e=>({sourceId:e.sourceId,title:e.source||'Approved knowledge',excerpt:e.quote}));
        }
       }
+      // P2-05: a price in the answer must belong to the product asked about and carry its price type, VAT, charging
+      // basis, exclusions and eligibility. Otherwise the approved wording of that product's price is used instead, a
+      // question is asked when several products fit, or the price is not stated.
+      if(grounded&&answer&&replyMode!=='quotation'&&amountsIn(answer).length){
+       const sourceRows=asList(await Promise.resolve().then(()=>service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-updated_date',500)).catch(()=>[]));
+       const facts=priceFacts(passages.map(item=>{const sourceId=ranked.find(chunk=>chunk.id===item.chunk_id)?.source_id||'';const row=sourceRows.find(source=>source.id===sourceId);return {quote:item.quote,sourceId,sourceVersion:row?.updated_date||'',updatedAt:row?.updated_date||''};}));
+       const resolution=resolveProduct(message,facts),requested=resolution.status==='match'?resolution.fact:null,maxAgeDays=Number(workspace.price_max_age_days)||0;
+       const quoted=new Set(amountsIn(answer).map(item=>item.amount));
+       const partial=resolution.status==='ambiguous'&&!resolution.candidates.every((fact:any)=>fact.amounts.some((item:any)=>quoted.has(item.amount)));
+       const problems=partial?[{code:'ambiguous_product'}]:checkPriceClaims(answer,facts,{requested,maxAgeDays});
+       commercialCheck=problems.length?'replaced:'+[...new Set(problems.map(item=>item.code))].join('.'):'ok';
+       if(problems.length){
+        const owners=facts.filter(fact=>fact.amounts.some((item:any)=>quoted.has(item.amount)));
+        const fallback=commercialFallback(facts,resolution.status==='none'&&new Set(owners.map(fact=>fact.key)).size===1?{status:'match',fact:owners[0]}:resolution,{maxAgeDays});
+        if(fallback.kind==='quotation'){answer=fallback.answer;replyMode='commercial_quotation';const row=sourceRows.find(source=>source.id===fallback.fact.source_id);knowledgeUsed=[{sourceId:fallback.fact.source_id,title:row?.title||'Approved knowledge',excerpt:fallback.fact.wording}];sources=[row?.title||'Approved knowledge'];}
+        else if(fallback.kind==='clarification'){answer=fallback.answer;grounded=false;answerStatus='clarification';needsClarification=true;knowledgeUsed=[];sources=[];}
+        else{answer='I can’t confirm that price from the business’s current approved information. The team can confirm it for you.';grounded=false;answerStatus='price_unconfirmed';knowledgeUsed=[];sources=[];}
+       }
+      }
       if(!grounded&&handoffSourceId&&informationQuestion&&!requestsHandoff){
        const contact=passages.find(item=>item.excerpt_id===parsed?.contact_excerpt_id);
        const approved=contact&&validateEvidence({supported:true,evidence:[contact]},ranked)[0];
@@ -243,7 +264,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   }
   const priceBoundary=priceAuthorityReply(message);
   if(priceBoundary&&domain==='related'&&!grounded&&!smallTalk&&!humanRequest){answer=priceBoundary;answerStatus='authority_boundary';needsClarification=false;contactRoute='';knowledgeUsed=[];}
-  const needsTeamAnswer=!!handoffSourceId&&!grounded&&!needsClarification&&!requestsHandoff&&informationQuestion&&answerStatus!=='authority_boundary';
+  const needsTeamAnswer=!!handoffSourceId&&!grounded&&!needsClarification&&!requestsHandoff&&informationQuestion&&!['authority_boundary','price_unconfirmed'].includes(answerStatus);
   if(needsTeamAnswer){
    answer='I don’t have enough information to answer that accurately.'+(contactRoute?' You can contact the team at '+contactRoute+'.':'');
    replyMode='escalation';
@@ -467,7 +488,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const turnTrace=buildTurnTrace({turn:turnKey,inputRevision,channel,adapter:channel==='voice'?'voice_delegation':'text',models:{answer:workspace.answer_model||'gpt-4.1-mini'},graphVersion:engagement?.version||0,
    intent:webTrace?.intent,route:webTrace?.route,node:webTrace?.node,answerStatus,replyMode,factChanges:changedConcepts(initialState,visitorState),
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
-   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:'generated',qualification:speculation,
+   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:'generated',qualification:speculation,commercial:commercialCheck,
    timings:{answer_ready_ms:answerReadyMs,knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
   const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
