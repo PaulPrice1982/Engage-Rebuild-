@@ -24,7 +24,7 @@ export async function openAI(path,options={}){
 // An explicit short output cap (under 1,600 tokens, at least 256) is honoured by both providers, for example the main
 // answer call (speed plan step 4). Without one, or with a larger one, the previous ceilings apply unchanged.
 const shortCap=request=>{const cap=Number(request?.max_output_tokens);return Number.isFinite(cap)&&cap>0&&cap<1600?Math.max(256,Math.round(cap)):0;};
-function strictSchema(schema){const result={...schema};if(result.type==='object'){result.additionalProperties=false;result.properties=Object.fromEntries(Object.entries(result.properties).map(([k,v])=>[k,strictSchema(v)]));}if(result.items)result.items=strictSchema(result.items);return result;}
+export function strictSchema(schema){const result={...schema};if(result.type==='object'){result.additionalProperties=false;result.properties=Object.fromEntries(Object.entries(result.properties).map(([k,v])=>[k,strictSchema(v)]));}if(result.items)result.items=strictSchema(result.items);return result;}
 export async function generateEvidence(service,workspace,request,channel?:'text'|'voice',cancel?:AbortSignal){
  cancel?.throwIfAborted();
  const timeout=cancel||request.timeoutMs?AbortSignal.timeout(request.timeoutMs||45000):undefined;
