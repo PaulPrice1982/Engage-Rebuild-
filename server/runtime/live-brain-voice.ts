@@ -42,15 +42,17 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[]})=>Promise<any>,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string}){
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false;
+ // Lookups from earlier in this call: a figure found then is not new when Live repeats it.
+ const earlier:string[]=[];
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
  const samples={useful:[] as number[],holding:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
  const finish=async(text:string,interrupted:boolean)=>{
   await Promise.race([visitorSaved,new Promise(resolve=>setTimeout(resolve,1500))]);
   const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{})};
-  const audit=auditReply(text,{lookups:[...lookups,core],visitor:question});
+  const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
   const reply=await saveAgent({text,interrupted,timings,audit,lookups}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
-  lookups=[];firstAudio=0;
+  earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];firstAudio=0;
  };
  return {
   async handle(event:any){
@@ -68,8 +70,9 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      const said=output.filter((item:any)=>item?.type==='message').map(messageText).filter(Boolean).join(' ').trim();
      const calls=output.filter((item:any)=>item?.type==='function_call');
      const interrupted=event.response?.status==='cancelled';
+     const onlySaving=!!said&&calls.length>0&&calls.every((call:any)=>call.name==='record_details');
      if(calls.length&&!interrupted){
-      if(said&&speechStopped&&firstAudio)keep(samples.holding,firstAudio-speechStopped);
+      if(said&&speechStopped&&firstAudio&&!onlySaving)keep(samples.holding,firstAudio-speechStopped);
       await visitorSaved;
       for(const call of calls){
        let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
@@ -77,6 +80,8 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
        if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));
        send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
       }
+      // Saving details only: what Live already said is the reply; no second response.
+      if(onlySaving){if(speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);await finish(said,false);break;}
       send({type:'response.create'});
       break;
      }

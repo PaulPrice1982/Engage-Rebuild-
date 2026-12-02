@@ -90,7 +90,9 @@ export async function liveChatTurn(ctx:any){
   result=await turnImpl({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
- const audit=result?auditReply(answer,{lookups:[...result.lookups,core],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
+ // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
+ const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
+ const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
  const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),

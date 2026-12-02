@@ -97,3 +97,10 @@ test('the core knowledge pack is preloaded: key sources first, never example con
  assert.ok(text.includes('CORE KNOWLEDGE')&&text.includes('answer straight away with no lookup'));
  assert.equal(audit('Alterations are from £95.',{lookups:[pack]}).ok,true,'A preloaded figure is approved');
 });
+
+test('a product catalogue is knowledge, not a script; a short script is still recognised (found testing against OpenAI)',async()=>{
+ const {looksLikeScript}=await import('../../server/shared/live-brain.ts');
+ assert.equal(looksLikeScript('Aurora: lace fishtail gown, UK sizes 8 to 16, £1,450.\nIsla: satin A-line, UK sizes 6 to 24, £1,150.\nMarnie: tulle ball gown, UK sizes 10 to 30.'),false);
+ assert.equal(looksLikeScript('Bride: I am getting married in November\nConsultant: Lovely!\nBride: Great\nConsultant: See you then'),true);
+ assert.equal(looksLikeScript('Opening hours: 9 to 5\nAddress: 24 Manor Lane\nParking: free on site'),false,'Heading: value facts are knowledge');
+});
