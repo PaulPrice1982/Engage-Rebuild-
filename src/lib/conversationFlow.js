@@ -45,6 +45,8 @@ export function describeConditions(when){
 
 // Layout: each route is a horizontal band, steps placed left to right by distance from the route's first step.
 // A step shared by several routes is drawn once, in the first route that reaches it.
+// A position the business set by dragging a step (stored on the step as layout {x,y}).
+export const savedPosition=node=>node?.layout&&Number.isFinite(node.layout.x)&&Number.isFinite(node.layout.y)?{x:Math.max(0,node.layout.x),y:Math.max(0,node.layout.y)}:null;
 export function flowLayout(graph){
  const nodes=new Map((graph?.nodes||[]).map(node=>[node.id,node])),edges=graph?.edges||[];
  const placed=new Map(),bands=[];let top=0;
@@ -57,13 +59,16 @@ export function flowLayout(graph){
   }
   const rows=Math.max(1,...[...columns.values()].map(c=>c.length));
   const height=rows*BOX.height+(rows-1)*BOX.gapY;
-  for(const [depth,ids] of columns)ids.forEach((id,row)=>placed.set(id,{id,route:route.id,x:BOX.labelWidth+depth*(BOX.width+BOX.gapX),y:top+row*(BOX.height+BOX.gapY)}));
-  bands.push({route,y:top,height});
-  top+=height+BOX.bandGap;
+  for(const [depth,ids] of columns)ids.forEach((id,row)=>{const saved=savedPosition(nodes.get(id));placed.set(id,{id,route:route.id,x:saved?saved.x:BOX.labelWidth+depth*(BOX.width+BOX.gapX),y:saved?saved.y:top+row*(BOX.height+BOX.gapY)});});
+  // A band wraps its steps, including any the business has dragged elsewhere.
+  const mine=[...placed.values()].filter(box=>box.route===route.id);
+  const bandTop=Math.min(top,...mine.map(box=>box.y)),bandBottom=Math.max(top+height,...mine.map(box=>box.y+BOX.height));
+  bands.push({route,y:bandTop,height:bandBottom-bandTop});
+  top=Math.max(top+height,bandBottom)+BOX.bandGap;
  }
  // Steps no route reaches (still being built) go in a final band so they are never hidden.
  const loose=[...nodes.keys()].filter(id=>!placed.has(id));
- if(loose.length){loose.forEach((id,i)=>placed.set(id,{id,route:'',x:BOX.labelWidth+i*(BOX.width+BOX.gapX),y:top}));bands.push({route:{id:'',label:'Not connected yet'},y:top,height:BOX.height});top+=BOX.height+BOX.bandGap;}
+ if(loose.length){loose.forEach((id,i)=>{const saved=savedPosition(nodes.get(id));placed.set(id,{id,route:'',x:saved?saved.x:BOX.labelWidth+i*(BOX.width+BOX.gapX),y:saved?saved.y:top});});bands.push({route:{id:'',label:'Not connected yet'},y:top,height:BOX.height});top+=BOX.height+BOX.bandGap;}
  const boxes=[...placed.values()].map(box=>({...box,node:nodes.get(box.id)}));
  const lines=edges.filter(e=>placed.has(e.from)&&placed.has(e.to)).map(edge=>{
   const a=placed.get(edge.from),b=placed.get(edge.to),back=b.x<=a.x;
@@ -72,7 +77,7 @@ export function flowLayout(graph){
   return {edge,path,label:describeConditions(edge.when),labelX:back?x2:(x1+x2)/2,labelY:back?y2+60:y2-4};
  });
  const width=Math.max(BOX.labelWidth+BOX.width,...boxes.map(b=>b.x+BOX.width))+40;
- return {boxes,lines,bands,width,height:Math.max(top,BOX.height)};
+ return {boxes,lines,bands,width,height:Math.max(top,BOX.height,...boxes.map(b=>b.y+BOX.height+BOX.bandGap))};
 }
 
 const uniqueId=(taken,base)=>{let n=1,id=base;while(taken.has(id))id=base+'_'+(++n);return id;};
@@ -112,3 +117,57 @@ export function removeStep(graph,id){
 export function renameRoute(graph,routeId,label){return {...graph,routes:(graph.routes||[]).map(r=>r.id===routeId?{...r,label:String(label).slice(0,80)}:r)};}
 // The steps a test conversation visited, in order, for highlighting on the flowchart.
 export const testedPath=simulation=>[...new Set((simulation?.steps||[]).map(step=>step.node).filter(Boolean))];
+
+// ---- Drag and drop, and branch editing (v0.10) ----
+const roundTo=(value,step=4)=>Math.round(value/step)*step;
+export function setStepPosition(graph,id,x,y){
+ return {...graph,nodes:(graph.nodes||[]).map(node=>node.id===id?{...node,layout:{x:Math.max(0,roundTo(x)),y:Math.max(0,roundTo(y))}}:node)};
+}
+export function clearPositions(graph){return {...graph,nodes:(graph.nodes||[]).map(({layout:_layout,...node})=>node)};}
+
+// Connect one step to another (dragged from the first onto the second). Returns the graph and the new connection's
+// id, or the existing one if they are already connected. A step is never connected to itself.
+export function addConnection(graph,from,to){
+ if(!from||!to||from===to)return {graph,id:''};
+ const existing=(graph.edges||[]).find(e=>e.from===from&&e.to===to);
+ if(existing)return {graph,id:existing.id};
+ const id=uniqueId(new Set((graph.edges||[]).map(e=>e.id)),('to_'+to).slice(0,60));
+ return {graph:{...graph,edges:[...(graph.edges||[]),{id,from,to,priority:Math.min(1000,nextPriority(graph,from)),on:'visitor_input'}]},id};
+}
+export const removeConnection=(graph,id)=>({...graph,edges:(graph.edges||[]).filter(e=>e.id!==id)});
+export function updateConnection(graph,id,patch){
+ return {...graph,edges:(graph.edges||[]).map(edge=>{
+  if(edge.id!==id)return edge;
+  const next={...edge,...patch};
+  if(Array.isArray(next.when)&&!next.when.length)delete next.when;
+  return next;
+ })};
+}
+// The paths leaving a step, in the order they are checked (highest priority first).
+export const pathsFrom=(graph,from)=>(graph.edges||[]).filter(e=>e.from===from).sort((a,b)=>b.priority-a.priority);
+// Move a path earlier (-1) or later (+1) in the order it is checked, by swapping priorities with its neighbour.
+export function movePath(graph,id,direction){
+ const edge=(graph.edges||[]).find(e=>e.id===id);if(!edge)return graph;
+ const order=pathsFrom(graph,edge.from),index=order.findIndex(e=>e.id===id),other=order[index+(direction<0?-1:1)];
+ if(!other)return graph;
+ return {...graph,edges:graph.edges.map(e=>e.id===edge.id?{...e,priority:other.priority}:e.id===other.id?{...e,priority:edge.priority}:e)};
+}
+
+// Branch conditions in plain English, for the editor.
+export const CONDITION_OPERATORS=[
+ {value:'exists',label:'is known',needsValue:false},{value:'missing',label:'is not known yet',needsValue:false},
+ {value:'eq',label:'is',needsValue:true},{value:'neq',label:'is not',needsValue:true},{value:'in',label:'is one of',needsValue:true,list:true},
+ {value:'gt',label:'is more than',needsValue:true,number:true},{value:'lt',label:'is less than',needsValue:true,number:true},
+ {value:'declined',label:'they would rather not say',needsValue:false},{value:'unknown',label:'they don’t know',needsValue:false},
+];
+// Builds a valid condition from the editor's fields, or null while it is incomplete.
+export function makeCondition(fact,op,raw=''){
+ const spec=CONDITION_OPERATORS.find(item=>item.value===op);
+ if(!fact||!spec)return null;
+ if(!spec.needsValue)return {fact,op};
+ const text=String(raw??'').trim();if(!text)return null;
+ if(spec.list){const values=text.split(',').map(v=>v.trim()).filter(Boolean).slice(0,20);return values.length?{fact,op,value:values}:null;}
+ if(spec.number){const number=Number(text.replace(/[£,\s]/g,''));return Number.isFinite(number)?{fact,op,value:number}:null;}
+ return {fact,op,value:text.slice(0,200)};
+}
+export const conditionValueText=condition=>Array.isArray(condition?.value)?condition.value.join(', '):condition?.value===undefined?'':String(condition.value);

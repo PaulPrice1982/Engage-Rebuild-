@@ -47,6 +47,8 @@ export function validateGraph(graph:any,{sourceIds=new Set<string>()}:{sourceIds
   // P2-06: exit conditions say when a step's purpose is already met, so it is passed through rather than run as a
   // script; memory updates record workflow progress separately from anything the visitor said.
   if(node.exit!==undefined){if(!Array.isArray(node.exit)||node.exit.length>LIMITS.conditions)errors.push(name+' exit conditions must be a list of up to '+LIMITS.conditions+'.');else node.exit.forEach((c:any,i:number)=>validCondition(c,name+' exit condition '+(i+1),errors));}
+  // v0.10: where the business dragged the step on its flowchart (display only).
+  if(node.layout!==undefined&&!(isObject(node.layout)&&Object.keys(node.layout).every(k=>k==='x'||k==='y')&&[node.layout.x,node.layout.y].every((v:any)=>Number.isFinite(v)&&v>=0&&v<=20000)))errors.push(name+' has an invalid position.');
   // v0.10: what a booking request at this step leads to (the business's flow); empty uses the business-wide setting.
   if(node.outcome!==undefined&&!['','calendar','callback_request','booking_link'].includes(node.outcome))errors.push(name+' has an unknown booking outcome.');
   if(node.memory!==undefined&&(!Array.isArray(node.memory)||node.memory.length>LIMITS.conditions||node.memory.some((m:any)=>!isObject(m)||!/^[a-z][a-z0-9_]{0,40}$/.test(String(m.key||''))||typeof m.value!=='string'||!m.value.trim()||m.value.length>80)))errors.push(name+' has invalid memory updates.');

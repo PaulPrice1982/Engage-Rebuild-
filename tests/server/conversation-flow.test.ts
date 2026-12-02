@@ -42,3 +42,34 @@ test('details are named in plain English, and a business can add its own',()=>{
  assert.equal(describeConditions([{fact:'purchase.budget',op:'missing'}]),'If Budget is not known yet');
  assert.deepEqual(testedPath({steps:[{node:'welcome'},{node:'style'},{node:'style'},{node:null}]}),['welcome','style']);
 });
+
+test('dragging a step saves its position, the layout honours it, and Tidy layout clears it',async()=>{
+ const {setStepPosition,clearPositions}=await import('../../src/lib/conversationFlow.js');
+ const moved=setStepPosition(GRAPH,'book',901,402);
+ assert.deepEqual(moved.nodes.find((n:any)=>n.id==='book').layout,{x:900,y:404},'Snapped to a 4px grid');
+ assert.equal(validateGraph(moved).valid,true,JSON.stringify(validateGraph(moved).errors));
+ const box=flowLayout(moved).boxes.find(b=>b.id==='book')!;assert.deepEqual([box.x,box.y],[900,404]);
+ assert.equal(validateGraph({...GRAPH,nodes:GRAPH.nodes.map(n=>n.id==='book'?{...n,layout:{x:-1,y:'a'}}:n)}).valid,false,'An invalid position is refused');
+ assert.equal(clearPositions(moved).nodes.some((n:any)=>n.layout),false);
+});
+
+test('dragging one step onto another connects them; branches are edited, ordered and deleted, and stay valid',async()=>{
+ const {addConnection,updateConnection,removeConnection,movePath,pathsFrom,makeCondition,conditionValueText}=await import('../../src/lib/conversationFlow.js');
+ const self=addConnection(GRAPH,'style','style');assert.equal(self.id,'');assert.equal(self.graph,GRAPH,'A step is never connected to itself');
+ const again=addConnection(GRAPH,'welcome','style');assert.equal(again.id,'e1','An existing connection is reused');
+ const {graph,id}=addConnection(GRAPH,'welcome','book');
+ assert.equal(validateGraph(graph).valid,true,JSON.stringify(validateGraph(graph).errors));
+ assert.deepEqual(pathsFrom(graph,'welcome').map((e:any)=>e.id),[id,'e1'],'A new path is checked first, with its own priority');
+ const ordered=movePath(graph,id,1);
+ assert.deepEqual(pathsFrom(ordered,'welcome').map((e:any)=>e.id),['e1',id]);
+ assert.equal(validateGraph(ordered).valid,true);
+ const conditions=[makeCondition('purchase.budget','gt','£1,500'),makeCondition('custom.dress_style','in','lace, satin'),makeCondition('custom.wedding_date','missing')];
+ assert.deepEqual(conditions,[{fact:'purchase.budget',op:'gt',value:1500},{fact:'custom.dress_style',op:'in',value:['lace','satin']},{fact:'custom.wedding_date',op:'missing'}]);
+ assert.equal(makeCondition('purchase.budget','eq',''),null,'Incomplete conditions are not built');
+ assert.equal(conditionValueText(conditions[1]),'lace, satin');
+ const branched=updateConnection(ordered,id,{when:conditions,on:'visitor_input'});
+ assert.equal(validateGraph(branched).valid,true,JSON.stringify(validateGraph(branched).errors));
+ assert.equal(describeConditions(branched.edges.find((e:any)=>e.id===id).when),'If Budget is more than 1500 and Dress style is one of lace, satin and Wedding date is not known yet');
+ assert.equal('when' in updateConnection(branched,id,{when:[]}).edges.find((e:any)=>e.id===id),false,'No conditions: always taken');
+ assert.equal(removeConnection(branched,id).edges.some((e:any)=>e.id===id),false);
+});
