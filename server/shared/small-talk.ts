@@ -15,6 +15,13 @@ export function smallTalkEnabled(workspace:any,env:any=process.env){
  return workspace?.small_talk===true&&tenantCapability(workspace,SMALL_TALK_CAPABILITY,env);
 }
 
+// Which turns may become small talk. 'wider' (the default): any turn with no business answer. 'strict': only a turn
+// the model classified as outside the business. Set per workspace by Detent staff only; owners never see it.
+export const SMALL_TALK_MODES=['wider','strict'] as const;
+export type SmallTalkMode=typeof SMALL_TALK_MODES[number];
+export const smallTalkMode=(workspace:any):SmallTalkMode=>workspace?.small_talk_mode==='strict'?'strict':'wider';
+export const smallTalkDomainAllowed=(workspace:any,domain:string)=>domain!=='related'&&(smallTalkMode(workspace)==='wider'||domain==='outside');
+
 // Anything that asks for information, advice, opinions or detail is never small talk, however friendly it sounds.
 const DETAIL=/\d|[£$€¥%@]|https?:|www\.|\.(?:com|co\.uk|org|net|io|uk)\b/i;
 const NOT_SOCIAL=new RegExp('\\b(?:'+[

@@ -70,6 +70,7 @@ export default function ConversationWebPanel({workspace}){
       {item.kind==='conflict'&&!job.resolved_items.includes(item.id)&&<Button type="button" variant="outline" className="ml-2 h-7" disabled={busy} onClick={()=>run(()=>call('resolveConflict',{importId:job.id,itemId:item.id}),'Conflict marked resolved')}>Mark resolved</Button>}</span>
     </li>)}</ul>
     <Button type="button" className="mt-2" disabled={busy} onClick={()=>run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'merge',importId:job.id,expectedRevision:view.revision,itemIds:(job.proposal?.items||[]).filter(item=>chosen[job.id+item.id]).map(item=>item.id)}),'Changes added to the draft')}>Add selected to draft</Button>
+    <Button type="button" variant="outline" className="ml-2 mt-2" disabled={busy} onClick={()=>{if(window.confirm('Delete this imported transcript? The draft is not changed.'))run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'delete',importId:job.id}),'Transcript deleted');}}>Delete transcript</Button>
    </div>)}
   </div>}
   {mode==='simulate'&&<div className="space-y-3 text-sm">

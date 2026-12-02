@@ -1,0 +1,144 @@
+// Responsiveness dashboard and staff controls. Response times by channel and stage come from real turn traces and
+// voice sessions, never from test conversations; medians and 95th percentiles need enough samples; the ChatGPT
+// comparison uses the staff-entered reference with its date and method; only Detent staff can change features,
+// limits and the reference, every value is validated, and the widget's on-screen time is stored once per reply for
+// the caller's own conversation only. Synthetic data only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {responsiveness,stats,percentile,cleanReference,compare,AREAS,MIN_MEDIAN,MIN_P95} from '../../server/shared/responsiveness.ts';
+import {timingSummary} from '../../server/shared/voice-timing.ts';
+import {loadSource} from './helpers/load-source.ts';
+import {memoryService as memory} from './helpers/memory-service.ts';
+const memoryService=(seed:any)=>memory(seed).service;
+
+const from=new Date('2026-11-01T00:00:00Z'),to=new Date('2026-12-01T00:00:00Z'),at='2026-11-15T12:00:00Z';
+const reply=(timings:any,over:any={})=>({role:'agent',conversation_id:'c1',created_date:at,turn_trace:{channel:'text',delivery:'generated',timings},...over});
+
+test('percentiles and minimum samples: no misleading figure from a handful of replies',()=>{
+ assert.equal(percentile([5,1,3,2,4],50),3);assert.equal(percentile([],50),null);
+ assert.deepEqual(stats([1000,2000]),{samples:2,median_ms:null,p95_ms:null},'Two replies are not enough for a median');
+ const many=Array.from({length:MIN_P95},(_,i)=>(i+1)*100);
+ const s=stats(many);assert.equal(s.samples,MIN_P95);assert.equal(s.median_ms,1000);assert.equal(s.p95_ms,1900);
+ assert.equal(stats(Array.from({length:MIN_MEDIAN},()=>500)).p95_ms,null,'Five replies give a median but no 95th percentile');
+ assert.equal(stats([-5,'x',NaN,900_000,700]).samples,1,'Invalid and absurd values are ignored');
+});
+
+test('typed, voice, kept-answer and stage timings come from turn traces; test conversations are excluded',()=>{
+ const messages=[
+  ...Array.from({length:6},()=>reply({answer_ready_ms:2000,total_ms:3000,client_displayed_ms:3200,knowledge_fetch_ms:100,answer_generation_ms:1500,answer_verification_ms:200})),
+  ...Array.from({length:5},()=>reply({answer_ready_ms:150,total_ms:900,answer_cache_ms:40},{turn_trace:{channel:'text',delivery:'answer_cache',timings:{answer_ready_ms:150,total_ms:900}}})),
+  ...Array.from({length:5},()=>reply({answer_ready_ms:1800,total_ms:2500},{turn_trace:{channel:'voice',delivery:'generated',timings:{answer_ready_ms:1800,total_ms:2500}}})),
+  reply({answer_ready_ms:99999,total_ms:99999},{conversation_id:'test-1'}),
+  reply({answer_ready_ms:1,total_ms:1},{created_date:'2026-10-01T00:00:00Z'}),
+  {role:'visitor',conversation_id:'c1',created_date:at,content:'Hello'},
+ ];
+ const result=responsiveness({messages,usage:[],from,to,testConversations:new Set(['test-1'])});
+ const row=(key:string)=>result.rows.find((r:any)=>r.key===key)!;
+ assert.equal(result.turns,16,'Test and out-of-period replies are left out');
+ assert.equal(row('text_ready').samples,11);assert.equal(row('text_screen').median_ms,3200);
+ assert.equal(row('kept_answer').median_ms,150);assert.equal(row('voice_ready').median_ms,1800);
+ assert.equal(row('answer_generation').samples,6,'Stages count only generated answers, so kept answers do not flatter them');
+ assert.equal(result.kept_answer_rate,31);
+ assert.ok(AREAS.every(area=>result.rows.some((r:any)=>r.key===area.key)),'Every area has a row');
+ assert.ok(!JSON.stringify(result).includes('Hello'),'No message text is read');
+});
+
+test('voice sessions supply first words, holding replies and interruption timings, exactly pooled across sessions',()=>{
+ const records=Array.from({length:4},(_,i)=>({speech_end_to_useful_audio_ms:1000+i*100,speech_end_to_holding_audio_ms:400}));
+ const summary=timingSummary(records);
+ assert.deepEqual(summary.useful_samples,[1000,1100,1200,1300],'Sessions now keep their individual timings');
+ const usage=[{created_date:at,voice_timing:summary,barge_in_detection_ms:[200,220,240]},{created_date:at,voice_timing:{...summary,useful_samples:[1400,1500],holding_samples:[500]},barge_in_detection_ms:[260,280]}];
+ const result=responsiveness({messages:[],usage,from,to});
+ const row=(key:string)=>result.rows.find((r:any)=>r.key===key)!;
+ assert.equal(result.voice_sessions,2);
+ assert.equal(row('voice_first_audio').samples,6);assert.equal(row('voice_first_audio').median_ms,1200);
+ assert.equal(row('voice_interrupt').median_ms,240);assert.equal(row('voice_holding').samples,5);
+});
+
+test('the ChatGPT comparison uses the staff reference, with date and method, and says how far off Engage is',()=>{
+ assert.equal(cleanReference({}),null);
+ const ref=cleanReference({text_full_reply_ms:'2500',voice_first_audio_ms:900,voice_interrupt_ms:-1,measured_on:'2026-12-02',method:'stopwatch',notes:'  iPhone,   20 questions '});
+ assert.deepEqual(ref,{text_full_reply_ms:2500,voice_first_audio_ms:900,measured_on:'2026-12-02',method:'stopwatch',notes:'iPhone, 20 questions'});
+ assert.equal(cleanReference({text_full_reply_ms:1000,method:'guess',measured_on:'yesterday'}).method,'other');
+ assert.deepEqual(compare(5000,2500),{reference_ms:2500,difference_ms:2500,speed_index:50});
+ assert.deepEqual(compare(1000,2500)?.speed_index,200,'Faster than ChatGPT is capped at 200%');
+ assert.equal(compare(null,2500),null);
+ const messages=Array.from({length:5},()=>reply({answer_ready_ms:2000,total_ms:3000,client_displayed_ms:5000}));
+ const result=responsiveness({messages,from,to,reference:{text_full_reply_ms:2500,method:'stopwatch',measured_on:'2026-12-02'}});
+ const screen=result.rows.find((r:any)=>r.key==='text_screen')!;
+ assert.equal(screen.comparison.speed_index,50);assert.match(screen.reference_label,/ChatGPT typed/);
+ assert.equal(result.reference.measured_on,'2026-12-02');
+});
+
+// ---- Staff controls ----
+async function staffHandler(user:any,service:any){
+ return (await loadSource('server/functions/manageStaffControls/entry.ts',{
+  '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},
+  '../../shared/pilot.ts':{requestUser:async()=>user},
+ })).default;
+}
+const call=(handler:any,body:any)=>handler(new Request('https://engage.example.invalid/api/functions/manageStaffControls',{method:'POST',body:JSON.stringify(body)})).then(async(r:any)=>({status:r.status,data:await r.json()}));
+
+test('only Detent staff can read or change staff controls',async()=>{
+ const service=memoryService({Workspace:[{id:'ws-1',business_name:'Synthetic Bridal',capabilities:[]}]});
+ for(const user of [null,{email:'owner@example.invalid',role:'user'}]){
+  const handler=await staffHandler(user,service);
+  const result=await call(handler,{action:'save',workspaceId:'ws-1',values:{capabilities:['conversation_web_v1']}});
+  assert.ok([401,403].includes(result.status));
+ }
+ assert.deepEqual((await service.entities.Workspace.get('ws-1')).capabilities,[],'Nothing changed');
+});
+
+test('staff switch features on with their dependencies, and every value is validated and clamped',async()=>{
+ const service=memoryService({Workspace:[{id:'ws-1',business_name:'Synthetic Bridal',capabilities:['legacy_flag']}]});
+ const handler=await staffHandler({email:'staff@detent.invalid',role:'admin'},service);
+ let result=await call(handler,{action:'save',workspaceId:'ws-1',values:{capabilities:['native_claims_v1']}});
+ assert.equal(result.status,400);assert.match(result.data.error,/needs Continuous voice/);
+ result=await call(handler,{action:'save',workspaceId:'ws-1',values:{capabilities:['made_up']}});assert.equal(result.status,400);
+ result=await call(handler,{action:'save',workspaceId:'ws-1',values:{plan:'free'}});assert.equal(result.status,400,'Unknown settings are refused');
+ result=await call(handler,{action:'save',workspaceId:'ws-1',values:{capabilities:['conversation_web_v1','native_voice_v1','native_claims_v1'],daily_message_limit:5000,live_voice_session_limit:0,price_max_age_days:30,
+  realtime_voice_name:'cedar',native_claims_verify:'audio',voice_tuning:{confirm_ms:99999,eagerness:'wild',classes:{speakerphone:{confirm_ms:450},spaceship:{confirm_ms:1}}},conversation_web_separation:true}});
+ assert.equal(result.status,200);
+ const ws=await service.entities.Workspace.get('ws-1');
+ assert.deepEqual(ws.capabilities,['legacy_flag','conversation_web_v1','native_voice_v1','native_claims_v1'],'Other flags are kept');
+ assert.equal(ws.daily_message_limit,1000);assert.equal(ws.live_voice_session_limit,1);assert.equal(ws.price_max_age_days,30);assert.equal(ws.realtime_voice_name,'cedar');
+ assert.equal(ws.voice_tuning.confirm_ms,800,'Clamped to the safe limit');assert.equal(ws.voice_tuning.eagerness,undefined);
+ assert.deepEqual(Object.keys(ws.voice_tuning.classes),['speakerphone'],'Unknown device classes are dropped');
+ assert.equal(ws.controls_updated_by,'staff@detent.invalid');
+ result=await call(handler,{action:'save',workspaceId:'ws-1',values:{realtime_voice_name:'not-a-voice'}});assert.equal(result.status,400);
+ const view=await call(handler,{action:'get',workspaceId:'ws-1'});
+ assert.equal(view.data.features.find((f:any)=>f.key==='conversation_web_v1').enabled,true);
+ assert.ok('environment' in view.data.features[0],'Each feature says whether this environment allows it');
+});
+
+test('staff save and clear the ChatGPT speed reference; the platform view lists environment features',async()=>{
+ const service=memoryService({PilotSettings:[]});
+ const handler=await staffHandler({email:'staff@detent.invalid',role:'admin'},service);
+ let result=await call(handler,{action:'saveSpeedReference',reference:{text_full_reply_ms:2500,measured_on:'2026-12-02',method:'stopwatch'}});
+ assert.equal(result.data.speedReference.text_full_reply_ms,2500);
+ result=await call(handler,{action:'platform'});
+ assert.equal(result.data.speedReference.text_full_reply_ms,2500);
+ assert.ok(result.data.capabilities.some((c:any)=>c.key==='conversation_web_v1'&&c.tenant===true));
+ result=await call(handler,{action:'saveSpeedReference',reference:{}});assert.equal(result.data.speedReference,null);
+ assert.equal((await service.entities.PilotSettings.filter({name:'speed_reference'})).length,1,'One settings row, updated in place');
+});
+
+// ---- On-screen timing ----
+test('the widget records on-screen time once, only for a reply in its own conversation',async()=>{
+ const {digestToken}=await import('../../server/shared/guardrails.ts');
+ const service=memoryService({Workspace:[{id:'ws-1',embed_key:'public-key-1'}],Conversation:[{id:'c1',workspace_id:'ws-1',session_digest:await digestToken('secret-1')},{id:'c2',workspace_id:'ws-2',session_digest:await digestToken('secret-2')}],
+  Message:[{id:'m1',conversation_id:'c1',role:'agent',turn_trace:{timings:{answer_ready_ms:1500}}},{id:'m2',conversation_id:'c2',role:'agent',turn_trace:{timings:{}}}]});
+ const handler=(await loadSource('server/functions/recordDisplayTiming/entry.ts',{
+  '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},
+  '../../shared/access.ts':{findWorkspaceByKey:async(_c:any,key:string)=>key==='public-key-1'?{id:'ws-1'}:null},
+ })).default;
+ const send=(body:any)=>handler(new Request('https://engage.example.invalid/api/functions/recordDisplayTiming',{method:'POST',body:JSON.stringify(body)})).then((r:any)=>r.status);
+ assert.equal(await send({key:'public-key-1',conversationId:'c1',sessionToken:'wrong',messageId:'m1',displayedMs:2000}),403);
+ assert.equal(await send({key:'public-key-1',conversationId:'c1',sessionToken:'secret-1',messageId:'m2',displayedMs:2000}),404,'Another conversation’s reply is refused');
+ assert.equal(await send({key:'public-key-1',conversationId:'c1',sessionToken:'secret-1',messageId:'m1',displayedMs:999999}),400);
+ assert.equal(await send({key:'public-key-1',conversationId:'c1',sessionToken:'secret-1',messageId:'m1',displayedMs:2100}),200);
+ assert.equal(await send({key:'public-key-1',conversationId:'c1',sessionToken:'secret-1',messageId:'m1',displayedMs:50}),200);
+ const message=await service.entities.Message.get('m1');
+ assert.equal(message.turn_trace.timings.client_displayed_ms,2100,'Recorded once; a second report does not overwrite it');
+ assert.equal(message.turn_trace.timings.answer_ready_ms,1500,'Server timings are kept');
+});

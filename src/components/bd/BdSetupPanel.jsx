@@ -6,7 +6,7 @@ import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
-import {loadBackendCapabilities,workflowAvailable} from '@/lib/backendCapabilities';
+import {loadBackendCapabilities,workflowAvailable,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
  const {toast}=useToast();
@@ -43,6 +43,14 @@ export default function BdSetupPanel({workspace}){
    {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
    {meta?<fieldset disabled={busy}><BdHandoffSettings meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
   </form>
-  {workflowAvailable('conversation_web',workspace,backend)&&<ConversationWebPanel workspace={workspace}/>}
+  {workflowAvailable('conversation_web',workspace,backend)?<ConversationWebPanel workspace={workspace}/>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>}
  </div>;
+}
+
+// The Conversation Web is never hidden silently: say why it is not shown and who can change it.
+function ConversationWebUnavailable({workspace,backend}){
+ if(!(backend instanceof Set))return null;
+ const tenant=Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes('conversation_web_v1');
+ const reason=readinessUnreachable(backend)?'The server readiness check could not be reached, so the Conversation Web is not shown. Reload the page to try again.':!tenant?'The Conversation Web is not switched on for this account. Detent staff can switch it on under AI & voice.':!backend.has('conversation-web-v1')?'The Conversation Web is not enabled in this environment. Detent staff can allow it in the deployment settings.':'The Conversation Web is waiting for a database update (the transcript store). Detent staff need to apply the pending database migration.';
+ return <section className="mt-8 rounded-lg border p-4" aria-label="Conversation Web"><h2 className="text-xl font-semibold">Conversation Web</h2><p role="status" className="mt-2 text-sm text-muted-foreground">{reason}</p></section>;
 }

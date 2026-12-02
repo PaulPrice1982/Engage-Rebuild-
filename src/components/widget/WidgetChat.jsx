@@ -30,6 +30,16 @@ function createVisitorId() {
   }
 }
 
+// Responsiveness dashboard: report when a reply is actually drawn. Never allowed to affect the chat: any missing
+// browser feature or failed request is ignored.
+const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{return Date.now();}};
+function reportDisplayed(sentAt,body){
+ try{
+  const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
+  frame(()=>frame(()=>{try{const displayedMs=Math.round(now()-sentAt);Promise.resolve(base44.functions.invoke('recordDisplayTiming',{...body,displayedMs})).catch(()=>{});}catch{/* timing is optional */}}));
+ }catch{/* timing is optional */}
+}
+
 export default function WidgetChat({ config, workspaceKey,testHarness=false,onTestTrace=undefined,onNewConversation=undefined,onKnowledgeReview=undefined }) {
   // The greeting and the AI disclosure open the conversation before the visitor asks anything.
   const opening = () => [
@@ -110,6 +120,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     cancelAppointmentClose();
     busyRef.current = true; setError(''); setBusy(true);
     setMessages(prev=>[...prev,{role:'visitor',content:text}]);
+    const sentAt=now();
     try {
       const response = await base44.functions.invoke(config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent', {
         key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
@@ -128,6 +139,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       tokenRef.current = data.sessionToken || tokenRef.current;
       try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
       setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[]}]);
+      // Responsiveness dashboard: report when the reply is actually drawn (two frames after it is added). Typed turns
+      // only; milliseconds only; a failure is ignored.
+      if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId});
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
       setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
       setChanging(false);

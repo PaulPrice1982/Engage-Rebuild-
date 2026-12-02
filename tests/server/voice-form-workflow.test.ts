@@ -131,10 +131,15 @@ test('qualify and pass to the team cannot silently reserve an internal calendar 
 
 test('a callback asks for the visitor preference then submits the confirmed calendar slot once',async()=>{
  const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';try{
-  const slot={start:'2026-12-01T10:00:00Z',end:'2026-12-01T10:15:00Z',reserved_end:'2026-12-01T10:25:00Z',label:'Tuesday 1 December at 10am'};const f=await fixture('qualify_and_book',[slot]);
+  // The slot must be in the future, or the form rightly refuses it: a Tuesday at least a week ahead, 10am UK time.
+  const day=new Date();day.setUTCDate(day.getUTCDate()+7+((2-day.getUTCDay()+7)%7));day.setUTCHours(10,0,0,0);
+  if(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'numeric',hour12:false}).format(day)==='11')day.setUTCHours(9);
+  const when=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'long',day:'numeric',month:'long'}).format(day).replace(',','');
+  const at=(minutes:number)=>new Date(day.getTime()+minutes*60000).toISOString().replace('.000Z','Z');
+  const slot={start:at(0),end:at(15),reserved_end:at(25),label:when+' at 10am'};const f=await fixture('qualify_and_book',[slot]);
   for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three','skip'])assert.equal((await f.call(text)).status,200);
   assert.equal(f.conversation.voice_form.phase,'preference');assert.equal(f.writes,0);
-  let result=await f.call('Tuesday 1 December at ten in the morning');assert.equal(result.data.bd.voiceForm.phase,'review');assert.match(result.data.answer,/callback time below is available/);assert.equal(f.writes,0);
+  let result=await f.call(when+' at ten in the morning');assert.equal(result.data.bd.voiceForm.phase,'review');assert.match(result.data.answer,/callback time below is available/);assert.equal(f.writes,0);
   assert.equal(f.conversation.voice_form.phase,'review');assert.equal(f.writes,0);
   result=await f.call('Yes, please send it.');assert.equal(f.writes,1);assert.equal(f.submissions[0].start,slot.start);assert.equal(result.data.bd.voiceForm.phase,'complete');await f.call('Yes');assert.equal(f.writes,1);
  }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}

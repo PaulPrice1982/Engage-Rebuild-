@@ -29,7 +29,7 @@ import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from 
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack} from '../../shared/visitor-memory.ts';
-import {smallTalkEnabled,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
+import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 const SCHEMA={type:'object',properties:{domain:{type:'string',enum:['related','outside','uncertain']},service_excerpt_id:{type:'string'},contact_excerpt_id:{type:'string'},draft_answer:{type:'string'},brief_answer:{type:'string'},next_question:{type:'string'},request_understood:{type:'boolean'},needs_clarification:{type:'boolean'},clarification_kind:{type:'string',enum:['request','service','reference']},supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{excerpt_id:{type:'string'}},required:['excerpt_id']}}},required:['domain','service_excerpt_id','contact_excerpt_id','draft_answer','request_understood','needs_clarification','clarification_kind','supported','evidence']};
@@ -56,11 +56,12 @@ const abandonsPendingHandoff=message=>/^(?:no[.! ]*$|(?:no thanks|no thank you|n
 // Both default to direct execution for single-process tests; the API and voice paths pass the SQL lock.
 // answerCache is the answer cache store (server/shared/answer-cache.ts); without one no answer is cached or served
 // from the cache. onAnswerCached(workspace, service) is told when a voice answer has been cached, so its audio can be recorded.
-export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined}:any={}) {
+export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined,warm=false}:any={}) {
  try {
   const requestStarted=performance.now();let knowledgeFetchMs=0,knowledgeMatchMs=0,answerGenerationMs=0,answerVerificationMs=0,qualificationMs=0,knowledgeMatches=0;
   // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
-  const client0=createClientFromRequest(req),base44=rehearsal?rehearsalClient(client0):client0, service=base44.asServiceRole, body=await req.json().catch(()=>({}));
+  // Lag fix: a warm-up answers a likely question the same way, writing nothing but the kept answer.
+  const client0=createClientFromRequest(req),base44=(rehearsal||warm)?rehearsalClient(client0):client0, service=base44.asServiceRole, body=await req.json().catch(()=>({}));
   const visitorText=String(body.message||'').trim();
   if(visitorText.length<2 || visitorText.length>1200)return Response.json({error:'Enter a question between 2 and 1,200 characters.'},{status:400});
   const workspace=await findWorkspaceByKey(base44,body.key);
@@ -211,6 +212,10 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    contextualQuery(message,history)===message;
   // Only an answer worked out with no earlier conversation is stored, so a stored answer never carries another visitor's context.
   const cacheStorable=cacheEligible&&history.length===0;
+  // Lag fix: the knowledge search starts now, alongside the kept-answer check, instead of after it.
+  const lookupStarted=performance.now();
+  const lookupPromise=needsLookup?Promise.resolve().then(()=>workspaceKnowledgeSearch(service,workspace.id)):null;
+  lookupPromise?.catch(()=>{});
   let cacheCheck=null,cacheHit=null,cacheAnswer=null,answerCacheMs=0;
   if(cacheEligible){
    const started=performance.now();
@@ -231,9 +236,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    handoffSourceId=cacheHit.handoff_source_id||'';handoffScopeKey=handoffSourceId?cacheHit.handoff_scope_key||'':'';
    suggestedFollowUpText=cacheHit.next_question||(replyMode!=='quotation'&&answer?explorationQuestion:'');
   }
-  const knowledgeFetchStarted=performance.now();
-  const lookup=needsLookup&&!cacheHit?await workspaceKnowledgeSearch(service,workspace.id):null;
-  knowledgeFetchMs=Math.round(performance.now()-knowledgeFetchStarted);
+  const lookup=needsLookup&&!cacheHit?await lookupPromise:null;
+  knowledgeFetchMs=lookup?Math.round(performance.now()-lookupStarted):0;
   if(lookup?.hasSources) {
     answerStatus='no_retrieved_evidence';
     const matchingStarted=performance.now();
@@ -319,9 +323,10 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     }
   }
   // Next 4: light social conversation, only where the workspace has small_talk_v1 and has switched small talk on. Only
-  // a turn that produced no business answer and whose whole message is social qualifies. The generated reply is
+  // a turn that produced no business answer and whose whole message is social qualifies (in Detent's strict mode, only
+  // a turn the model classified as outside the business). The generated reply is
   // checked; on any failure the turn keeps the existing decline. Small talk records no facts and starts no actions.
-  const socialTurn=!smallTalk&&!outstanding&&!holdTurn&&!humanRequest&&!requestsHandoff&&!startBooking&&!declineHandoff&&!suspicious&&!grounded&&!handoffSourceId&&!inheritedScope&&domain!=='related'&&smallTalkEnabled(workspace)?socialKind(message):'';
+  const socialTurn=!smallTalk&&!outstanding&&!holdTurn&&!humanRequest&&!requestsHandoff&&!startBooking&&!declineHandoff&&!suspicious&&!grounded&&!handoffSourceId&&!inheritedScope&&smallTalkDomainAllowed(workspace,domain)&&smallTalkEnabled(workspace)?socialKind(message):'';
   let smallTalkAnswer='';
   if(socialTurn){
    const started=performance.now();
@@ -412,6 +417,19 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   // decided by the Conversation Web step (an approved response variant) is timed and released here.
   if(!answerReadyMs)answerReadyMs=Math.round(performance.now()-requestStarted);
   if(rehearsal)return Response.json({rehearsal:true,answerStatus,grounded,answerReadyMs});
+  // Lag fix: a warm-up stops here, after every grounding, price and Conversation Web check, and keeps the answer only
+  // under the same conditions a live turn does, against unchanged evidence. Nothing else is written.
+  if(warm){
+   let stored=false;
+   if(cacheAnswer&&cacheCheck&&grounded&&answerStatus==='answered'&&!requestsHandoff&&!startBooking&&!humanRequest&&!declineHandoff&&!suspicious&&
+    replyMode===cacheAnswer.replyMode&&plainConversationText(answer).startsWith(plainConversationText(cacheAnswer.answer))){
+    const current=await readEvidence(service,workspace.id);
+    if(current.fingerprint===cacheCheck.evidence)stored=await writeAnswer(answerCache,workspace.id,cacheCheck.key,{question:questionDigest(workspace.id,cacheQuestion),channel,evidence:cacheCheck.evidence,
+     answer:cacheAnswer.answer,reply_mode:cacheAnswer.replyMode,domain:cacheAnswer.domain,sources:cacheAnswer.sources,knowledge_used:cacheAnswer.knowledgeUsed,
+     handoff_source_id:cacheAnswer.handoffSourceId,handoff_scope_key:cacheAnswer.handoffScopeKey,next_question:cacheAnswer.nextQuestion});
+   }
+   return Response.json({warmed:stored,answerStatus,grounded,answerReadyMs});
+  }
   releaseAnswer();
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=!smallTalkAnswer&&(domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message)));

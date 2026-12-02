@@ -15,11 +15,15 @@ export function workflowAvailable(name,workspace,backendCapabilities){
 }
 
 let pending=null;
+// Results from a readiness check that could not be reached, so screens can say so instead of 'not enabled'.
+const unreachable=new WeakSet();
+export const readinessUnreachable=set=>set instanceof Set&&unreachable.has(set);
 export function loadBackendCapabilities(fetcher=globalThis.fetch){
  if(!pending)pending=Promise.resolve().then(()=>fetcher('/api/health/ready',{credentials:'omit',cache:'no-store'}))
-  .then(response=>response.ok?response.json():{capabilities:[]})
+  // A failed check is not remembered: the next screen asks again, so one error cannot hide a workflow until a reload.
+  .then(response=>{if(!response.ok)throw new Error('not ready');return response.json();})
   .then(data=>new Set(Array.isArray(data?.capabilities)?data.capabilities.map(String):[]))
-  .catch(()=>{pending=null;return new Set();});
+  .catch(()=>{pending=null;const failed=new Set();unreachable.add(failed);return failed;});
  return pending;
 }
 export const resetBackendCapabilities=()=>{pending=null;};

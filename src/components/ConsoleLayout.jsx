@@ -1,5 +1,6 @@
 import ReleaseVersion from './ReleaseVersion';
-import {useCallback,useMemo,useState} from 'react';
+import {useCallback,useEffect,useMemo,useState} from 'react';
+import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
 import {CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,ChevronDown,Code2,History,LayoutDashboard,Lightbulb,ListChecks,LogOut,Mail,Menu,MessageSquare,MessagesSquare,Phone,ShieldCheck,UserRoundCog,Users} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
@@ -13,6 +14,10 @@ export default function ConsoleLayout(){
  const platformMode=location.pathname.startsWith('/admin')&&user?.role==='admin';
  const [workspace,setWorkspace]=useState(null);
  const [menuOpen,setMenuOpen]=useState(false);
+ // Staff links follow what the running server reports, not the build label, so a feature the server has switched on
+ // is never hidden from the menu.
+ const [backend,setBackend]=useState(null);
+ useEffect(()=>{if(!platformMode)return;let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[platformMode]);
  const register=useCallback(value=>{
   const entry={...value,path:location.pathname};setWorkspace(entry);
   return ()=>setWorkspace(current=>current===entry?null:current);
@@ -22,7 +27,7 @@ export default function ConsoleLayout(){
  const selected=currentWorkspaceSection(new URLSearchParams(location.search).get('section'),visibleWorkspace?.adminMode);
  const items=[{to:'/admin/connections',label:'Connections',Icon:Code2},{to:'/admin',label:'Overview',Icon:LayoutDashboard,end:true},{to:'/admin/customers',label:'Customers',Icon:Building2},{to:'/admin/sector-learning',label:'Insights',Icon:Lightbulb}];
  const platformItems=[{to:'/admin/ask-detent',label:'Ask Detent',Icon:CircleHelp},{to:'/admin/integrations',label:'OpenAI',Icon:MessageSquare,end:true},{to:'/admin/integrations/anthropic',label:'Claude',Icon:MessageSquare},{to:'/admin/integrations/elevenlabs',label:'ElevenLabs',Icon:MessageSquare},{to:'/admin/email',label:'Email',Icon:Mail},{to:'/admin/access',label:'Admin access',Icon:UserRoundCog}];
- if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev')platformItems.unshift({to:'/admin/guardrails',label:'Guardrails',Icon:ShieldCheck});
+ if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'||backend?.has('platform-guardrails-v1'))platformItems.unshift({to:'/admin/guardrails',label:'Guardrails',Icon:ShieldCheck});
  const platformSelected=platformItems.some(item=>item.end?location.pathname===item.to:location.pathname.startsWith(item.to));
  const labelClass=menuOpen?'inline':'hidden md:inline';
  const renderPlatformLink=({to,label,Icon,end})=><NavLink key={to} to={to} end={end} onClick={()=>setMenuOpen(false)} aria-label={label} title={label} className={({isActive})=>itemClass(isActive)}><Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75}/><span className={labelClass}>{label}</span></NavLink>;

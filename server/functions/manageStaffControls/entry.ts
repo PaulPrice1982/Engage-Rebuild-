@@ -1,0 +1,138 @@
+// Staff controls: the server settings that previously had no screen and could only be changed in the database.
+// Detent staff (admin role) only. Every value is validated and clamped to the same limits the server enforces when it
+// reads it, and nothing outside the listed fields can be written.
+//
+// Actions:
+//  platform            environment capabilities, provider readiness, server switches and the ChatGPT speed reference
+//  saveSpeedReference  replace the ChatGPT speed reference shown on every responsiveness dashboard
+//  get                 one customer's feature switches, limits and voice settings, with what each depends on
+//  save                change one customer's feature switches, limits and voice settings
+//  clearAnswers        clear the customer's kept answers (they are answered afresh and warmed again)
+//  refresh             re-record approved wording and warm likely questions now, as after a publish
+//  requests            the platform queue of upgrade and credit requests
+import {createClientFromRequest} from '../../runtime/client.ts';
+import {requestUser} from '../../shared/pilot.ts';
+import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,environmentCapabilities,providerReady} from '../../shared/capabilities.ts';
+import {TUNING_LIMITS,EAGERNESS,DEVICE_CLASSES} from '../../shared/voice-tuning.ts';
+import {voiceLimits} from '../../shared/voice-capacity.ts';
+import {LIVE_VOICES} from '../../shared/tenant-preferences.mjs';
+import {readSpeedReference,saveSpeedReference} from '../../shared/speed-reference.ts';
+import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
+import {warmEnabled,warmLimit} from '../../shared/answer-warm.ts';
+
+// Features a customer can be given, what each needs, and what it does, in plain words for the screen.
+export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
+ conversation_web_v1:{label:'Conversation Web',detail:'The customer can build, test and publish conversation flows, and import transcripts to author them.'},
+ native_voice_v1:{label:'Continuous voice (pilot)',detail:'Natural, always-listening voice with interruptions and short acknowledgements.'},
+ native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
+ small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
+};
+export const LIMITS={daily_message_limit:[1,1000,500],live_voice_session_limit:[1,10,2],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0]} as const;
+const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode'];
+
+const clampInt=(value:any,[min,max]:readonly [number,number,number])=>{const n=Math.round(Number(value));return Number.isFinite(n)?Math.min(max,Math.max(min,n)):null;};
+
+// Voice tuning: only known keys, each clamped to TUNING_LIMITS; eagerness from EAGERNESS; per-class sections for
+// known device classes. Anything else is dropped. An empty result clears the override.
+export function cleanVoiceTuning(input:any){
+ const section=(value:any)=>{
+  const out:any={};
+  for(const [key,[min,max]] of Object.entries(TUNING_LIMITS)){const n=Number(value?.[key]);if(value?.[key]!==''&&value?.[key]!==null&&Number.isFinite(n))out[key]=Math.round(Math.min(max,Math.max(min,n)));}
+  if(EAGERNESS.includes(value?.eagerness))out.eagerness=value.eagerness;
+  return out;
+ };
+ const out:any=section(input);
+ const classes:any={};
+ for(const cls of DEVICE_CLASSES){if(cls==='default')continue;const value=section(input?.classes?.[cls]);if(Object.keys(value).length)classes[cls]=value;}
+ if(Object.keys(classes).length)out.classes=classes;
+ return Object.keys(out).length?out:null;
+}
+
+// Validates a save. Returns {changes} or {error}.
+export function staffChanges(workspace:any,values:any,env:any=process.env){
+ const changes:any={};
+ for(const key of Object.keys(values||{}))if(!SETTINGS.includes(key))return {error:'Unknown setting: '+key+'.'};
+ if('capabilities' in values){
+  if(!Array.isArray(values.capabilities))return {error:'Choose the features as a list.'};
+  const wanted=[...new Set(values.capabilities.map(String))];
+  const unknown=wanted.filter(item=>!(TENANT_CAPABILITIES as readonly string[]).includes(item));
+  if(unknown.length)return {error:'Unknown feature: '+unknown.join(', ')+'.'};
+  for(const item of wanted){const need=FEATURES[item]?.requires;if(need&&!wanted.includes(need))return {error:FEATURES[item].label+' needs '+FEATURES[need].label+' switched on too.'};}
+  // Capabilities this screen does not manage are kept as they are.
+  const others=(Array.isArray(workspace?.capabilities)?workspace.capabilities:[]).filter((item:any)=>!(TENANT_CAPABILITIES as readonly string[]).includes(item));
+  changes.capabilities=[...others,...wanted];
+ }
+ if('native_claims_verify' in values){if(!['audio','transcript'].includes(values.native_claims_verify))return {error:'Choose audio or transcript checking.'};changes.native_claims_verify=values.native_claims_verify;}
+ if('realtime_voice_name' in values){if(!LIVE_VOICES.includes(values.realtime_voice_name))return {error:'Choose a supported live voice.'};changes.realtime_voice_name=values.realtime_voice_name;}
+ for(const key of Object.keys(LIMITS) as (keyof typeof LIMITS)[]){
+  if(!(key in values))continue;
+  const n=clampInt(values[key],LIMITS[key]);
+  if(n===null)return {error:'Enter a number for '+key.replaceAll('_',' ')+'.'};
+  changes[key]=n;
+ }
+ if('voice_tuning' in values)changes.voice_tuning=cleanVoiceTuning(values.voice_tuning);
+ if('conversation_web_separation' in values){if(typeof values.conversation_web_separation!=='boolean')return {error:'Choose on or off for separate publishing.'};changes.conversation_web_separation=values.conversation_web_separation;}
+ if('small_talk_mode' in values){if(!['wider','strict'].includes(values.small_talk_mode))return {error:'Choose wider or strict.'};changes.small_talk_mode=values.small_talk_mode;}
+ return {changes};
+}
+
+export function workspaceControls(workspace:any,env:any=process.env){
+ const allowed=environmentCapabilities(env),has=new Set(Array.isArray(workspace?.capabilities)?workspace.capabilities:[]);
+ const limits=voiceLimits(workspace,env);
+ return {
+  features:(TENANT_CAPABILITIES as readonly string[]).map(key=>({key,...FEATURES[key],enabled:has.has(key),environment:allowed.has(key)})),
+  settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:LIVE_VOICES.includes(workspace?.realtime_voice_name)?workspace.realtime_voice_name:'marin',
+   daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],LIMITS.daily_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
+   price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),
+   voice_tuning:workspace?.voice_tuning||null,conversation_web_separation:workspace?.conversation_web_separation===true,small_talk_mode:workspace?.small_talk_mode==='strict'?'strict':'wider'},
+  options:{voices:LIVE_VOICES,tuning_limits:TUNING_LIMITS,eagerness:EAGERNESS,device_classes:DEVICE_CLASSES.filter(cls=>cls!=='default'),limits:LIMITS},
+ };
+}
+
+export function platformControls(env:any=process.env){
+ const allowed=environmentCapabilities(env);
+ return {
+  capabilities:ENVIRONMENT_CAPABILITIES.map(key=>({key,enabled:allowed.has(key),tenant:(TENANT_CAPABILITIES as readonly string[]).includes(key)})),
+  configured:typeof env.ENGAGE_CAPABILITIES==='string',
+  providers:{openai:providerReady('openai',env),elevenlabs:providerReady('elevenlabs',env)},
+  switches:{answer_cache:answerCacheEnabled(env),answer_warm:warmEnabled(env),answer_warm_limit:warmLimit(env),speech_cache:env.SPEECH_CACHE!=='off',native_claims_verify:env.NATIVE_CLAIMS_VERIFY==='transcript'?'transcript':'audio',
+   live_voice_max_sessions:voiceLimits({},env).platform,voice_tuning:!!env.VOICE_TUNING},
+ };
+}
+
+const list=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
+
+export default async function(req:Request){
+ try{
+  const client=createClientFromRequest(req),user=await requestUser(client,req);
+  if(!user)return Response.json({error:'Sign in.'},{status:401});
+  if(user.role!=='admin')return Response.json({error:'Detent staff access required.'},{status:403});
+  const body:any=await req.json().catch(()=>({})),service=client.asServiceRole;
+  if(body.action==='platform')return Response.json({...platformControls(),speedReference:await readSpeedReference(service).catch(()=>null)});
+  if(body.action==='saveSpeedReference')return Response.json({speedReference:await saveSpeedReference(service,body.reference,user.email)});
+  if(body.action==='requests'){
+   const rows=list(await service.entities.CommercialRequest.filter({},'-created_date',200));
+   const workspaces=new Map(list(await service.entities.Workspace.filter({},'-created_date',1000)).map((ws:any)=>[ws.id,ws.business_name]));
+   return Response.json({requests:rows.map((row:any)=>({id:row.id,workspace_id:row.workspace_id,business_name:workspaces.get(row.workspace_id)||'',kind:row.kind,status:row.status||'open',created_date:row.created_date,requested_by:row.requested_by||row.owner_email||''}))});
+  }
+  const workspace=await service.entities.Workspace.get(String(body.workspaceId||'')).catch(()=>null);
+  if(!workspace)return Response.json({error:'Customer not found.'},{status:404});
+  if(body.action==='get'){
+   const answers=await listAnswers(defaultAnswerStore(),workspace.id).catch(()=>[]);
+   return Response.json({...workspaceControls(workspace),keptAnswers:answers.length});
+  }
+  if(body.action==='save'){
+   const result=staffChanges(workspace,body.values||{});
+   if(result.error)return Response.json({error:result.error},{status:400});
+   const updated=await service.entities.Workspace.update(workspace.id,{...result.changes,controls_updated_by:user.email,controls_updated_at:new Date().toISOString()});
+   return Response.json({workspace:updated,...workspaceControls(updated)});
+  }
+  if(body.action==='clearAnswers'||body.action==='refresh'){
+   if(body.action==='clearAnswers')await purgeAnswerCache(workspace.id).catch(()=>{});
+   const {schedulePrewarm}=await import('../../shared/speech-prewarm.ts');
+   schedulePrewarm(service,workspace);
+   return Response.json({ok:true,message:body.action==='clearAnswers'?'Kept answers cleared. Likely questions are being answered again in the background.':'Pre-recorded wording and likely answers are being refreshed in the background.'});
+  }
+  return Response.json({error:'Unknown action.'},{status:400});
+ }catch{return Response.json({error:'Staff controls could not be updated. Please try again.'},{status:500});}
+}

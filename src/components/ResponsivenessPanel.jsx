@@ -1,0 +1,57 @@
+import {useState} from 'react';
+import {base44} from '@/api/base44Client';
+import {Button} from '@/components/ui/button';
+
+// Responsiveness dashboard: how quickly the assistant responds, by channel and stage, with the ChatGPT reference.
+// Figures come from real (non-test) conversations in the selected period. Medians need 5 replies and the 95th
+// percentile needs 20, otherwise "Not enough data" is shown rather than a misleading number.
+const seconds=ms=>ms===null||ms===undefined?'':(ms/1000).toLocaleString('en-GB',{minimumFractionDigits:1,maximumFractionDigits:1})+' s';
+const CHANNELS={text:'Typed chat',voice:'Voice',all:'All channels',stage:'Where the time goes'};
+const METHOD_LABELS={stopwatch:'stopwatch test of ChatGPT',openai_api_baseline:'OpenAI API baseline (no knowledge lookup)',other:'other measurement'};
+
+function Comparison({row}){
+ if(!row.reference_label)return <span className="text-muted-foreground">—</span>;
+ if(!row.comparison)return <span className="text-muted-foreground">{row.median_ms===null?'Not enough data yet':'No ChatGPT reference entered'}</span>;
+ const {reference_ms,difference_ms,speed_index}=row.comparison;
+ const tone=speed_index>=90?'text-emerald-700':speed_index>=60?'text-amber-700':'text-destructive';
+ return <span><span className={'font-semibold '+tone}>{speed_index}%</span> <span className="text-muted-foreground">of ChatGPT speed · ChatGPT {seconds(reference_ms)} · {difference_ms>0?seconds(difference_ms)+' slower':seconds(-difference_ms)+' faster'}</span></span>;
+}
+
+export function ReferenceForm({reference,onSaved}){
+ const [values,setValues]=useState({text_first_words_ms:reference?.text_first_words_ms||'',text_full_reply_ms:reference?.text_full_reply_ms||'',voice_first_audio_ms:reference?.voice_first_audio_ms||'',voice_interrupt_ms:reference?.voice_interrupt_ms||'',
+  measured_on:reference?.measured_on||'',method:reference?.method||'stopwatch',notes:reference?.notes||''});
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
+ const field=(key,label)=><label className="grid gap-1 text-sm">{label}<input type="number" min="0" step="10" inputMode="numeric" aria-label={label} className="rounded-md border bg-background px-3 py-2" value={values[key]} onChange={e=>setValues({...values,[key]:e.target.value})}/></label>;
+ const save=async()=>{setBusy(true);setError('');setMessage('');try{const {data}=await base44.functions.invoke('manageStaffControls',{action:'saveSpeedReference',reference:values});setMessage(data.speedReference?'ChatGPT reference saved. Every dashboard now compares against it.':'Reference cleared.');onSaved?.(data.speedReference);}catch(err){setError(err?.response?.data?.error||'The reference could not be saved.');}finally{setBusy(false);}};
+ return <details className="mt-4 rounded-lg border p-4"><summary className="cursor-pointer text-sm font-medium">Detent only: ChatGPT reference times</summary>
+  <p className="mt-2 text-xs text-muted-foreground">ChatGPT cannot be timed from inside Engage. Enter the median times, in milliseconds, from your own measured tests: the same questions, device and network, timed with a stopwatch, or from scripts/measure-openai-baseline.mjs. Every customer's dashboard compares against these values and shows the date and method.</p>
+  <div className="mt-3 grid gap-3 sm:grid-cols-2">{field('text_first_words_ms','Typed: first words on screen (ms)')}{field('text_full_reply_ms','Typed: full reply on screen (ms)')}{field('voice_first_audio_ms','Voice: first words spoken (ms)')}{field('voice_interrupt_ms','Voice: stops when interrupted (ms)')}
+   <label className="grid gap-1 text-sm">Measured on<input type="date" aria-label="Measured on" className="rounded-md border bg-background px-3 py-2" value={values.measured_on} onChange={e=>setValues({...values,measured_on:e.target.value})}/></label>
+   <label className="grid gap-1 text-sm">Method<select aria-label="Method" className="rounded-md border bg-background px-3 py-2" value={values.method} onChange={e=>setValues({...values,method:e.target.value})}>{Object.entries(METHOD_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+  </div>
+  <label className="mt-3 grid gap-1 text-sm">Notes<input aria-label="Notes" maxLength={300} className="rounded-md border bg-background px-3 py-2" value={values.notes} onChange={e=>setValues({...values,notes:e.target.value})} placeholder="For example: 20 questions, iPhone 15, home broadband, ChatGPT app voice mode"/></label>
+  <Button className="mt-3" size="sm" disabled={busy} onClick={save}>{busy?'Saving…':'Save reference'}</Button>
+  {message&&<p role="status" className="mt-2 text-sm text-muted-foreground">{message}</p>}{error&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+ </details>;
+}
+
+export default function ResponsivenessPanel({data,staff=false,onReferenceSaved}){
+ if(!data)return null;
+ const groups=Object.keys(CHANNELS).map(channel=>[channel,data.rows.filter(row=>row.channel===channel)]).filter(([,rows])=>rows.length);
+ const ref=data.reference;
+ return <article className="rounded-lg border p-5" aria-label="Responsiveness">
+  <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">Responsiveness</h3>
+   <p className="text-xs text-muted-foreground">{data.turns.toLocaleString('en-GB')} replies and {data.voice_sessions.toLocaleString('en-GB')} voice sessions in this period{data.kept_answer_rate!==null?' · '+data.kept_answer_rate+'% answered from kept answers':''}. Test conversations are excluded.</p></div>
+  <div className="mt-4 overflow-x-auto"><table className="w-full min-w-[640px] text-sm">
+   <thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="py-2 pr-3 font-medium">Area</th><th className="py-2 pr-3 font-medium">Typical (median)</th><th className="py-2 pr-3 font-medium">95% within</th><th className="py-2 pr-3 font-medium">Measured</th><th className="py-2 font-medium">Compared with ChatGPT</th></tr></thead>
+   {groups.map(([channel,rows])=><tbody key={channel}><tr><th colSpan={5} className="pt-4 pb-1 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">{CHANNELS[channel]}</th></tr>
+    {rows.map(row=><tr key={row.key} className="border-b last:border-0 align-top"><td className="py-2 pr-3"><span className="font-medium">{row.label}</span><span className="block text-xs text-muted-foreground">{row.detail}</span></td>
+     <td className="py-2 pr-3 tabular-nums">{row.median_ms===null?<span className="text-muted-foreground">Not enough data</span>:seconds(row.median_ms)}</td>
+     <td className="py-2 pr-3 tabular-nums">{row.p95_ms===null?<span className="text-muted-foreground">—</span>:seconds(row.p95_ms)}</td>
+     <td className="py-2 pr-3 tabular-nums">{row.samples.toLocaleString('en-GB')}</td>
+     <td className="py-2"><Comparison row={row}/></td></tr>)}</tbody>)}
+  </table></div>
+  <p className="mt-3 text-xs text-muted-foreground">{ref?<>ChatGPT reference measured {ref.measured_on||'(date not given)'} by {METHOD_LABELS[ref.method]||'other measurement'}{ref.notes?' · '+ref.notes:''}. 100% means as fast as ChatGPT. ChatGPT answers from general knowledge; Engage also checks every answer against your approved knowledge, which takes a little extra time.</>:'No ChatGPT reference has been entered yet, so the comparison column is empty.'} The typical figure needs at least {data.minimums.median} replies, and the 95% figure at least {data.minimums.p95}.</p>
+  {staff&&<ReferenceForm reference={ref} onSaved={onReferenceSaved}/>}
+ </article>;
+}

@@ -4,6 +4,8 @@ import TenantPreferences from '@/components/TenantPreferences';
 import ConnectionsMarketplace from '@/components/ConnectionsMarketplace';
 import CustomerDataSettings from '@/components/admin/CustomerDataSettings';
 import CustomerLearningSettings from '@/components/admin/CustomerLearningSettings';
+import SmallTalkStaffSettings from '@/components/admin/SmallTalkStaffSettings';
+import StaffControlsPanel from '@/components/admin/StaffControlsPanel';
 import LeadsInbox from '@/components/leads/LeadsInbox';
 import { useEffect, useState } from 'react';
 import {useSearchParams} from 'react-router-dom';
@@ -83,6 +85,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       </div>
 
       {adminMode&&<CustomerLearningSettings workspace={ws} onChange={update}/>}
+      {adminMode&&<SmallTalkStaffSettings workspace={ws} onChange={update}/>}
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       {adminMode&&ws.onboarding?.status==='draft'&&<p className="mt-5 text-sm">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}
       <div className="mt-8">
@@ -103,7 +106,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
-        {section==='ai'&&<div>{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
+        {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}
         {section==='embed'&&<div>
           <EmbedPanel workspace={ws} />

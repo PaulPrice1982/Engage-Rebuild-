@@ -87,7 +87,7 @@ export async function prewarmWorkspaceSpeech(service:any,workspace:any,{store=de
 // BD setup or Conversation Web) also clears the workspace's cached answers; a refresh after a newly cached answer
 // (invalidate false) does not.
 export function schedulePrewarm(service:any,workspace:any,{invalidate=true}:{invalidate?:boolean}={}){
- if(invalidate&&workspace?.id)invalidateAnswerCache(workspace);
+ if(invalidate&&workspace?.id){invalidateAnswerCache(workspace);scheduleAnswerWarm(service,workspace);}
  if(process.env.SPEECH_CACHE==='off'||!workspace?.id)return;
  const voices=prewarmVoices(service,workspace);
  const run=async()=>{
@@ -114,4 +114,30 @@ export function scheduleAnswerPrewarm(service:any,workspace:any,{now=Date.now(),
  state.timer=setTimeout(()=>{answerPrewarms.set(workspace.id,{next:Date.now()+ANSWER_PREWARM_INTERVAL_MS,timer:null});run();},Math.max(0,state.next-now));
  state.timer.unref?.();
  return 'later';
+}
+
+// Lag fix: after a publish or knowledge change clears the kept answers, answer the likely questions again in the
+// background (server/shared/answer-warm.ts). Runs only in the API process, where the answer cache is configured.
+// Loaded lazily so the publishing handlers stay light.
+export function scheduleAnswerWarm(service:any,workspace:any){
+ if(!workspace?.id)return;
+ void import('./answer-warm.ts').then(warm=>warm.scheduleWarm(workspace,async()=>{
+  const {answerCacheOptions}=await import('./answer-cache.ts');
+  const options:any=answerCacheOptions();
+  if(!options.answerCache)return;
+  const handler=(await import('../functions/chatWithAgent/entry.ts')).default;
+  await dbContext.run(undefined,async()=>{
+   const fresh=await service.entities.Workspace.get(workspace.id).catch(()=>null);
+   const origin=warm.warmOrigin(fresh);
+   if(!fresh?.embed_key||!origin)return;
+   const questions=await warm.collectWarmQuestions(service,fresh);
+   const base=process.env.PUBLIC_ORIGIN||'http://localhost';
+   const report=await warm.warmAnswers({questions,channels:fresh.voice_enabled===true?['text','voice']:['text'],ask:async(question,channel)=>{
+    const response=await handler(new Request(base+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json'},
+     body:JSON.stringify({key:fresh.embed_key,hostOrigin:origin,message:question,inputMode:channel})}),{...options,warm:true});
+    return response.json();
+   }});
+   if(report.failed)console.error('Answer warm-up: '+report.failed+' question(s) could not be answered.');
+  });
+ })).catch(()=>console.error('Answer warm-up failed.'));
 }

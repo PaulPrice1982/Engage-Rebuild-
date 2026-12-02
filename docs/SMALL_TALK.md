@@ -16,6 +16,15 @@ When a chat turn produces no business answer and the whole visitor message is so
 
 The check is clause by clause (`socialKind` in `server/shared/small-talk.ts`). "Hello, how much is a garden office?" is not small talk, because one clause asks a question.
 
+## Trigger rule (Detent only)
+
+Each workspace has a trigger rule, `small_talk_mode`, set by Detent staff only. Owners never see it, and the settings function refuses it from anyone who is not an admin (403).
+
+- `wider` (the default, also used for a missing or unknown value): any turn that produced no business answer can be small talk, whether the model classified it as outside the business or could not classify it. A social message usually matches no approved knowledge, so the model never classifies it; this rule lets small talk work in practice.
+- `strict`: only a turn the model classified as outside the business. Use it as a per-workspace fallback if the pilot shows wrong calls. Expect small talk to fire rarely, and almost never on a workspace with little approved knowledge.
+
+A turn the model classifies as related to the business is never small talk under either rule. Staff change the rule in the Command Centre: open the customer (Customers, then the workspace) and use **Small talk rule** under the Share anonymised patterns control (`src/components/admin/SmallTalkStaffSettings.jsx`). The same panel shows whether `small_talk_v1` is on for the environment (read from the server, since `ENGAGE_CAPABILITIES` is server configuration; `updateAgentSettings` returns it to admins only), whether it is on for the workspace, and whether the owner has switched small talk on. It saves through `updateAgentSettings` with `settings: {small_talk_mode}`. The customer portal does not render it.
+
 ## What it never does
 
 These keep the existing decline:
@@ -45,7 +54,7 @@ Both are needed:
 1. Detent enables the capability: add `small_talk_v1` to `ENGAGE_CAPABILITIES` for the environment, and to the workspace's `capabilities` list.
 2. The business owner ticks **Friendly small talk** on Assistant and selects **Save assistant**. This stores `small_talk: true` on the workspace through `updateAgentSettings`. The option is shown only when step 1 is in place.
 
-Removing either switches small talk off at once. No schema change: `small_talk` is an undeclared workspace field in the JSON document, so the pinned Dev schema review is unchanged.
+Removing either switches small talk off at once. No schema change: `small_talk` and `small_talk_mode` are undeclared workspace fields in the JSON document, so the pinned Dev schema review is unchanged.
 
 ## Voice
 
@@ -53,4 +62,4 @@ Removing either switches small talk off at once. No schema change: `small_talk` 
 
 ## Tests
 
-`tests/server/small-talk.test.ts` covers the gating, the classifier, the validator, the chat handler with synthetic data, the absence of state writes and the voice status.
+`tests/server/small-talk.test.ts` covers the gating, the trigger rule and its staff-only setting, the classifier, the validator, the chat handler with synthetic data, the absence of state writes and the voice status.

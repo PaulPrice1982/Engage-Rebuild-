@@ -7,6 +7,7 @@ import {Checkbox} from '@/components/ui/checkbox';
 import AddKnowledgeDialog from './AddKnowledgeDialog';
 const icons={document:FileText,website:Globe,text:AlignLeft};
 export default function KnowledgePanel({workspace,onWorkspaceChange=undefined}){
+ const [loadFailed,setLoadFailed]=useState(false);
  const [sources,setSources]=useState([]),[loading,setLoading]=useState(true),[add,setAdd]=useState(false),[review,setReview]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState([]),[confirmDelete,setConfirmDelete]=useState(false),[notice,setNotice]=useState('');
  const [autoApprove,setAutoApprove]=useState(workspace.auto_approve_sources===true),[savingApproval,setSavingApproval]=useState(false);
  useEffect(()=>setAutoApprove(workspace.auto_approve_sources===true),[workspace.id,workspace.auto_approve_sources]);
@@ -19,7 +20,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined}){
   }catch(e){setError(e?.response?.data?.error||e?.message||'Auto approve could not be changed. Please try again.');}
   finally{setSavingApproval(false);}
  };
- const load=useCallback(async()=>{try{const r=await base44.functions.invoke('getWorkspaceData',{workspaceId:workspace.id,action:'sources'});const items=r.data?.items||[];setSources(items);setSelected(previous=>previous.filter(id=>items.some(source=>source.id===id)));}catch{setError('Knowledge could not be loaded. Please try again.');}finally{setLoading(false);}},[workspace.id]);
+ const load=useCallback(async()=>{try{const r=await base44.functions.invoke('getWorkspaceData',{workspaceId:workspace.id,action:'sources'});const items=r.data?.items||[];setSources(items);setSelected(previous=>previous.filter(id=>items.some(source=>source.id===id)));setLoadFailed(false);}catch{setLoadFailed(true);setError('Knowledge could not be loaded. Your knowledge has not been removed. Please try again.');}finally{setLoading(false);}},[workspace.id]);
  useEffect(()=>{load();},[load]);
  const action=async(source,type)=>{
   setBusy(true);setError('');
@@ -67,7 +68,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined}){
   </div>}
   {notice&&<p role="status" className="mt-4 text-sm text-muted-foreground">{notice}</p>}
   {error&&!confirmDelete&&<p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
-  {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:!sources.length?<div className="mt-6 rounded-lg border border-dashed p-10 text-center"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
+  {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="mt-6 rounded-lg border p-6 text-sm"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="mt-6 rounded-lg border border-dashed p-10 text-center"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
   <ul className="mt-6 divide-y rounded-lg border bg-card px-5">{sources.map(s=>{const Icon=icons[s.type]||FileText;const state=s.archived?'Archived':s.status==='failed'?'Processing failed':s.approved?'Approved':'Awaiting approval';return <li key={s.id} className="flex flex-wrap items-center gap-4 py-5">
    <Checkbox disabled={busy} checked={selection.has(s.id)} onCheckedChange={()=>toggle(s.id)} aria-label={'Select '+s.title}/>
    <Icon className="h-5 w-5 text-muted-foreground"/><div className="min-w-0 flex-1"><p className="font-medium">{s.title}</p><p className="mt-1 truncate text-xs text-muted-foreground">{s.last_checked_at?'Checked '+new Date(s.last_checked_at).toLocaleString()+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{s.type} · {s.chunk_count||0} passages{s.source_url?' · '+s.source_url:''}</p></div>

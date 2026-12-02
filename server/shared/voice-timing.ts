@@ -49,5 +49,7 @@ export function timingSummary(records:any[]){
  const holding=records.map(r=>r.speech_end_to_holding_audio_ms).filter((v:any)=>Number.isFinite(v));
  return {turns:records.length,useful_measured:useful.length,useful_p50_ms:percentile(useful,50),useful_p95_ms:useful.length>=P95_MIN_SAMPLE?percentile(useful,95):null,
   holding_measured:holding.length,holding_p50_ms:percentile(holding,50),estimated:records.some(r=>r.estimated),
-  native_useful:records.filter(r=>r.renderer==='native').length,exact_useful:records.filter(r=>r.renderer==='exact').length};
+  native_useful:records.filter(r=>r.renderer==='native').length,exact_useful:records.filter(r=>r.renderer==='exact').length,
+  // Responsiveness dashboard: the individual timings (milliseconds only, last 200), so medians across sessions are exact.
+  useful_samples:useful.slice(-200),holding_samples:holding.slice(-200)};
 }

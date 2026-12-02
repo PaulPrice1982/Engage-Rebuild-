@@ -110,6 +110,7 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
           setEditedBehaviour(prev=>({...prev,[key]:true}));
         }} workspaceId={workspace.id} busy={saving}/>}
 
+        {!smallTalk.available&&<p className="rounded-md border p-3 text-sm text-muted-foreground">Friendly small talk (short, warm replies to greetings and thanks) is not switched on for your account. Ask Detent if you would like it.</p>}
         {smallTalk.available&&<div className="flex items-start gap-3 rounded-md border p-3">
           <Checkbox id="small_talk" checked={smallTalk.enabled} disabled={saving} onCheckedChange={(checked)=>setSmallTalk(previous=>({...previous,enabled:checked===true,edited:true}))}/>
           <div className="space-y-1">
