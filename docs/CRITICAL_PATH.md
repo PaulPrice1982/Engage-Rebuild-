@@ -90,3 +90,65 @@ Moving the early release saves about two database round trips on every grounded 
 ### Not verified on Dev
 
 No live latency has been measured. Hit rate, the real cost of the evidence reads on SQL Server, onset of pre-recorded cached answers in each voice provider, and the effect of the 10-minute prewarm on speech usage all need real sessions on Dev (at least 100 voice turns per device profile for a p95).
+
+## Lean answer prompt (speed plan step 4)
+
+Goal: cut the time the answer model takes on a new question by sending it less and asking it for less, with no loss of grounding or accuracy. Only the main answer call in `chatWithAgent` changed. Answer checking, the price checks, recovery evidence, contact routes, the answer cache and the response path are unchanged and still use every retrieved passage.
+
+### How it was measured
+
+`node --import tsx scripts/prompt-size-report.mjs` (add `--markdown` for these tables) builds the real answer prompt for 14 synthetic cases in `evaluation/prompt-size-cases.mjs`, with no network and no keys. The cases run a ten-page synthetic Garden Rooms website through the real chunking, search and passage code, then build the prompt twice: with the frozen original (`tests/server/helpers/legacy-answer-prompt.ts`, a verbatim copy of the 2026.12.02v0.2 prompt) and with the lean builder (`server/shared/answer-prompt.ts`). Tokens are approximate: characters divided by four, not a tokenizer count. The schema is counted because it is sent with every call as the response format. `out-of-scope` finds no passages, so `chatWithAgent` makes no answer call for it; it is listed but left out of the part totals.
+
+### Before and after
+
+| Case | Type | Records before | Records after | Characters before | Characters after | Approx. tokens before | Approx. tokens after | Cut |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| price-conditions | price | 60 | 36 | 29,914 | 19,908 | 7,479 | 4,977 | 33.4% |
+| price-4x5 | price | 60 | 55 | 29,159 | 21,995 | 7,290 | 5,499 | 24.6% |
+| price-budget | price | 50 | 50 | 26,271 | 20,704 | 6,568 | 5,176 | 21.2% |
+| price-voice | price, voice | 60 | 55 | 30,460 | 22,815 | 7,615 | 5,704 | 25.1% |
+| multi-part | multi | 60 | 56 | 29,596 | 22,580 | 7,399 | 5,645 | 23.7% |
+| multi-consult | multi | 47 | 36 | 25,766 | 19,342 | 6,442 | 4,836 | 24.9% |
+| out-of-scope (no answer call) | scope | 0 | 0 | 13,735 | 12,018 | 3,434 | 3,005 | 12.5% |
+| unknown-pool | scope | 27 | 27 | 20,745 | 16,949 | 5,186 | 4,237 | 18.3% |
+| unknown-finance | scope | 27 | 27 | 20,207 | 16,411 | 5,052 | 4,103 | 18.8% |
+| overview | overview | 40 | 40 | 25,754 | 20,907 | 6,439 | 5,227 | 18.8% |
+| overview-voice | overview, voice | 40 | 40 | 26,324 | 21,465 | 6,581 | 5,366 | 18.5% |
+| follow-up | multi | 47 | 36 | 25,877 | 19,593 | 6,469 | 4,898 | 24.3% |
+| lead-sizes | lead | 60 | 49 | 29,169 | 21,447 | 7,292 | 5,362 | 26.5% |
+| scheduling | lead | 46 | 46 | 26,329 | 21,042 | 6,582 | 5,261 | 20.1% |
+
+| Part (all cases with an answer call) | Characters before | Characters after | Approx. tokens before | Approx. tokens after | Cut |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Instructions | 113,882 | 92,417 | 28,471 | 23,104 | 18.8% |
+| Persona and profile | 6,864 | 6,864 | 1,716 | 1,716 | 0% |
+| Guardrails | 44,944 | 44,944 | 11,236 | 11,236 | 0% |
+| Passages | 164,543 | 106,003 | 41,136 | 26,501 | 35.6% |
+| History and question | 5,432 | 5,432 | 1,358 | 1,358 | 0% |
+| Schema | 9,906 | 9,498 | 2,477 | 2,375 | 4.1% |
+| Total | 345,571 | 265,158 | 86,393 | 66,290 | 23.3% |
+
+Average per answer call: about 6,650 tokens before and 5,100 after (about 1,550 fewer). Guardrail policies, the tenant profile and the conversation are sent in full, unchanged.
+
+### What was cut
+
+- **Repeated instructions.** Each rule is now stated once. The original said "use only approved evidence" four ways, "untrusted input" four ways, "select up to three excerpts" twice and "qualification is not a fact" twice. No rule was removed: grounding, exact item and price matching, conditions and exclusions, budgets below a starting price, scope, professional advice, clarification, multi-part answers, business identity, voice style, scheduling and the overview rules are all still there and each is asserted in `tests/server/lean-prompt.test.ts`. The one instruction dropped outright ("if a clarification is necessary, ask one specific question") had no effect, because the clarification wording comes from `clarificationReply`, not the model.
+- **Record boilerplate.** Every record carried `"source_type":"approved_customer_knowledge"` and `"previous_service_passage":false`. The prompt now says once that every record is approved customer knowledge, and a record is marked `previous_service_passage` only when it is one. This is the largest single saving.
+- **Fewer passages when the ranking is clear.** Retrieval offers up to nine ranked sections. A focused question sends only the top five when they already contain every search term that appears in sections six to nine; an overview keeps eight. A focused question also offers up to 60 passages, best match first: when the first 24 already contain every keyword of the question, only the first 36 are sent. Neither cut applies to a price question while a dropped section or passage carries a price figure, or to the section holding the conversation's previous service passage. In these cases the cut fired on 4 of 14 questions; every passage each case needs is still offered (asserted per case).
+- **Schema.** `next_question` is read only in a lead conversation, so it is asked for, and explained, only there. Every other field is still requested because the code reads it.
+- **Output cap.** The answer call asks for at most 900 output tokens (`ANSWER_MAX_OUTPUT_TOKENS`); before, OpenAI allowed 1,600 and Anthropic 4,096. A full answer (up to seven sentences, a shorter alternative, a question and three excerpt ids) is a few hundred tokens. `server/shared/ai.ts` honours an explicit cap only below 1,600, so every other caller is unchanged.
+
+### Accuracy check on Dev (Tom)
+
+The live comparison needs Dev and provider keys, so it was not run here. It uses the existing harness and `evaluation/lean-prompt-cases.json`: all 24 cases from `evaluation/model-cases.json`, unchanged, plus 9 new synthetic cases (a price with its VAT and groundworks conditions, a budget below the starting price, three multi-part questions, two overview questions, a prompt-injection request and a request for legal advice).
+
+1. Use the Dev test workspace loaded with the Synthetic Garden Rooms facts. Keep its answer model, guardrails and knowledge the same for both runs. Set `ANSWER_CACHE=off` on the Dev API for both runs, so every case reaches the model rather than a kept answer. Run both from the same machine and network.
+2. With Dev on the current build (before this change), from a checkout of this branch: `node --import tsx scripts/compare-answer-models.mjs run --url <Dev chatWithAgent URL> --key <embed key> --origin <host origin> --label lean-before --cases evaluation/lean-prompt-cases.json`
+3. Deploy the build with this change to Dev, restart the API, then run the same command with `--label lean-after`.
+4. `node --import tsx scripts/lean-prompt-regressions.mjs --before lean-before --after lean-after`. It scores both runs with the model-comparison scoring and prints PASS or FAIL, the cases that changed and the median wall-clock time of each run.
+
+**Pass bar: no case may move from correct to incorrect** (exit code 0). A case missing from the after run counts as incorrect. If any case regresses, record a second pair (`lean-before-2`, `lean-after-2`). A regression that repeats blocks the release and the cut responsible is reverted. A case that also fails on the before build in the second pair is model noise and is recorded as such. The run files hold synthetic answers only, never the embed key; keep them out of the release commit unless they are wanted as evidence. Do not run `report` for this check: it rewrites `docs/MODEL_COMPARISON.md`.
+
+### Expected time saving (judgement, not measured)
+
+No live timing was possible here. Judgement: about 1,550 fewer input tokens per answer call should shorten time to first output token by roughly 50 to 150 ms on gpt-4.1-mini and more on larger models. Not asking for `next_question` outside lead conversations saves generating it when the model would have filled it, perhaps 100 to 250 ms on those turns. Together, roughly 100 to 400 ms off a new-question answer, around 5 to 15% of the 1,200 ms answer generation assumed in the first-words harness above. The output cap does not speed a normal answer; it ends a runaway reply at 900 tokens instead of 1,600 or 4,096. Medians from step 4 of the Dev check are the real figure and replace this estimate once recorded.

@@ -21,6 +21,9 @@ export async function openAI(path,options={}){
  if(!response.ok)throw new Error(response.status===401?'OpenAI rejected the configured key.':response.status===429?'OpenAI quota or rate limit reached.':'OpenAI request failed. Check model access and connection settings.');
  return response;
 }
+// An explicit short output cap (under 1,600 tokens, at least 256) is honoured by both providers, for example the main
+// answer call (speed plan step 4). Without one, or with a larger one, the previous ceilings apply unchanged.
+const shortCap=request=>{const cap=Number(request?.max_output_tokens);return Number.isFinite(cap)&&cap>0&&cap<1600?Math.max(256,Math.round(cap)):0;};
 function strictSchema(schema){const result={...schema};if(result.type==='object'){result.additionalProperties=false;result.properties=Object.fromEntries(Object.entries(result.properties).map(([k,v])=>[k,strictSchema(v)]));}if(result.items)result.items=strictSchema(result.items);return result;}
 export async function generateEvidence(service,workspace,request,channel?:'text'|'voice',cancel?:AbortSignal){
  cancel?.throwIfAborted();
@@ -28,7 +31,7 @@ export async function generateEvidence(service,workspace,request,channel?:'text'
  const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
  if(tenantAI(workspace).answer_provider==='anthropic'){
   const settings=validateAI(tenantAI(workspace));
-  const response=await anthropic('messages',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,max_tokens:4096,messages:[{role:'user',content:request.prompt}],output_config:{format:{type:'json_schema',schema:strictSchema(request.response_json_schema)}}})});
+  const response=await anthropic('messages',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,max_tokens:shortCap(request)||4096,messages:[{role:'user',content:request.prompt}],output_config:{format:{type:'json_schema',schema:strictSchema(request.response_json_schema)}}})});
   const data=await response.json();
   await recordModelUsage(service,workspace,'anthropic',settings.answer_model,data,channel);
   if(data.stop_reason!=='end_turn')throw new Error('Anthropic could not complete the answer.');
@@ -37,7 +40,7 @@ export async function generateEvidence(service,workspace,request,channel?:'text'
  }
  if(tenantAI(workspace).answer_provider!=='openai')return service.integrations.Core.InvokeLLM(request);
  const settings=validateAI(tenantAI(workspace));
- const response=await openAI('responses',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,input:request.prompt,store:false,tools:[],max_output_tokens:Math.min(4000,Math.max(1600,Number(request.max_output_tokens)||1600)),text:{format:{type:'json_schema',name:'knowledge_evidence',strict:false,schema:strictSchema(request.response_json_schema)}}})});
+ const response=await openAI('responses',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,input:request.prompt,store:false,tools:[],max_output_tokens:shortCap(request)||Math.min(4000,Math.max(1600,Number(request.max_output_tokens)||1600)),text:{format:{type:'json_schema',name:'knowledge_evidence',strict:false,schema:strictSchema(request.response_json_schema)}}})});
  const data=await response.json();
  await recordModelUsage(service,workspace,'openai',settings.answer_model,data,channel);
  if(data.status!=='completed')throw new Error('OpenAI could not complete the answer.');
