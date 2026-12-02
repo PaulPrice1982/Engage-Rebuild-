@@ -15,6 +15,17 @@ function normalizeValues(text: string) {
     return compact.replace(/\.\d+$/,fraction=>fraction.replace(/0+$/,'').replace(/\.$/,''));
   }));
 }
+// 2026.12.02 audit (R18): a size inside a stated range is stated. "Sizes 8 to 16" and "UK 6-24" support 10 or 12. Only
+// whole numbers of one or two digits after "size", "sizes", "UK" or "EU" count, so a price, time, percentage or
+// any other figure is never taken from a range.
+const SIZE_RANGE = /\b(?:sizes?|uk|eu)\s*(?:(?:uk|eu)\s*)?(?:from\s+)?(\d{1,2})\s*(?:-|–|—|to|through|up to)\s*(?:(?:size|uk|eu)\s*)?(\d{1,2})\b/gi;
+function sizeRanges(text: string) {
+  return [...text.matchAll(SIZE_RANGE)].map(match=>[Number(match[1]),Number(match[2])]).filter(([low,high])=>low<high);
+}
+const plainWholeNumber = (value: string) => /^\d{1,2}$/.test(value);
+// A figure the visitor gave in their own message ("I'm a size 14") may be repeated back, except a money amount:
+// a price (a currency amount, or a figure given in pounds) must always be stated in the approved passages.
+const visitorFigures = (text: string) => new Set([...normalizeValues(text.replace(/\d[\d,.]*\s*(?:k\b|pounds?|quid|gbp|euros?|dollars?)/gi,' '))].filter(value=>!/^[£€$]/.test(value)));
 const exactRequest = (text: string) => /\b(?:(?:exact|original)\s+wording|verbatim|word for word|exact\s+(?:quote|quotation|text))\b|(?:^|\b(?:please|can you|could you|would you)\s+)quote\s+(?:the|that|this|it|your|from)\b/i.test(text);
 
 function copiesPassage(draft: string, passages: string[]) {
@@ -45,12 +56,15 @@ export async function renderApprovedReply({message, draft, alternative, evidence
     const excerpt=passages[0];
     return excerpt&&excerpt.length<=420?{answer:excerpt,method:'quotation'}:{answer:'',method:'unavailable'};
   }
+  const fromVisitor=visitorFigures(String(message||''));
   const safeDraft=(value:unknown,sources=passages)=>{
-    const knownValues=normalizeValues(sources.join(' '));
+    const sourceText=sources.join(' '),knownValues=normalizeValues(sourceText),ranges=sizeRanges(sourceText);
+    const supported=(value:string)=>knownValues.has(value)||fromVisitor.has(value)||
+      (plainWholeNumber(value)&&ranges.some(([low,high])=>Number(value)>=low&&Number(value)<=high));
     const answer=typeof value==='string'?value.trim().replace(/\s+/g,' '):'';
     const sentences=answer.split(/[.!](?=\s|$)|[。！？]+/u).filter(part=>part.trim()).length;
     if(!answer||answer.length>1100||words(answer).length>165||sentences>maxSentences||/[<>?]|\*\*|https?:\/\//i.test(answer)||copiesPassage(answer,sources)||
-      [...normalizeValues(answer)].some(value=>!knownValues.has(value)))return '';
+      [...normalizeValues(answer)].some(value=>!supported(value)))return '';
     return answer;
   };
   const answer=passages.length?safeDraft(draft):'',brief=passages.length?safeDraft(alternative):'';

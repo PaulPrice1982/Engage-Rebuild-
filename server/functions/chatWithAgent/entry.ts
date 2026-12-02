@@ -22,7 +22,7 @@ import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
-import {ANSWER_MAX_OUTPUT_TOKENS,answerRecords,answerSchema,buildAnswerPrompt,promptPassages} from '../../shared/answer-prompt.ts';
+import {ANSWER_MAX_OUTPUT_TOKENS,CATALOGUE_RETRIEVAL,answerRecords,answerSchema,buildAnswerPrompt,catalogueQuestion,promptPassages} from '../../shared/answer-prompt.ts';
 import {activeConfig,explicitHumanRequest,knownAnswers,recordAnswers,extractTurn,formulateFollowUp,journeyFlags,nextQuestion as selectNextQuestion,scoreLead,bdQuestionPayload,DEFAULT_CONFIRMATION,list as listRows} from '../../shared/bd.ts';
 import {HANDOFF_SUBJECT_QUESTION,hasActiveHandoffScope,isUnspecifiedContactRequest,MISSING_KNOWLEDGE,SCOPE_BOUNDARY} from '../../shared/approved-scope.ts';
 import {approvedContactRoute,renderApprovedReply,RESPONSE_QUALITY_POLICY} from '../../shared/response-quality.ts';
@@ -36,9 +36,9 @@ import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,rest
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
-import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack} from '../../shared/visitor-memory.ts';
+import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack,withoutRecalled,answeredState,recalledFacts} from '../../shared/visitor-memory.ts';
 import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
-import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact} from '../../shared/conversation-state.ts';
+import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -253,7 +253,10 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    !conversation.lead_id&&!conversation.callback_request_ids?.length&&!(conversation.memory_recall?.need&&!conversation.memory_recall.delivered)&&
    contextualQuery(message,history)===message;
   // Only an answer worked out with no earlier conversation is stored, so a stored answer never carries another visitor's context.
-  const cacheStorable=cacheEligible&&history.length===0;
+  // 2026.12.02 audit: nor any fact the visitor did not give in this very message. A first message in a conversation that
+  // recalled facts from an earlier visit (Detent Memory with consent) is answered with those facts in view, so its answer
+  // is never kept for anyone else.
+  const cacheStorable=cacheEligible&&history.length===0&&onlyFactsFrom(visitorState,visitorMessage.id);
   // Lag fix: the knowledge search starts now, alongside the kept-answer check, instead of after it.
   const lookupStarted=performance.now();
   const lookupPromise=needsLookup?Promise.resolve().then(()=>workspaceKnowledgeSearch(service,workspace.id)):null;
@@ -300,9 +303,13 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     const matchingStarted=performance.now();
     const previousTopic=conversation.approved_handoff_source_id?history.filter(turn=>turn.role==='visitor').slice(-3).map(turn=>turn.content).join(' ').slice(-650):'';
     const query=[contextualQuery(message,history),previousTopic].filter(Boolean).join(' ').slice(0,1800);
-    const primary=lookup.search(query,broad,broad?8:6);
+    // 2026.12.02 audit: a question about products, styles, sizes, colours or availability searches a catalogue, where the
+    // matching rows are many and short, so it takes ten primary sections and up to fourteen in all. Other questions keep
+    // six primary sections and nine in all.
+    const catalogue=!broad&&catalogueQuestion(message);
+    const primary=lookup.search(query,broad,broad?8:catalogue?CATALOGUE_RETRIEVAL.primary:6);
     const alternate=broad?'':alternateKnowledgeQuery(message);
-    const ranked=[...new Map([...primary,...(alternate?lookup.search(alternate,false,4):[])].map(chunk=>[chunk.id,chunk])).values()].slice(0,9);
+    const ranked=[...new Map([...primary,...(alternate?lookup.search(alternate,false,4):[])].map(chunk=>[chunk.id,chunk])).values()].slice(0,catalogue?CATALOGUE_RETRIEVAL.total:9);
     const referenceOnly=/^(?:so[ ,]+)?(?:do you (?:offer|sell|provide|have)|can you (?:do|help with)) (?:that|it|those|this)[?.! ]*$/i.test(message);
     const passages=customerEvidencePassages(ranked,referenceOnly?query:message,broad);
     knowledgeMatches=passages.length;knowledgeTexts=passages.map(item=>String(item.quote||''));knowledgeMatchMs=Math.round(performance.now()-matchingStarted);
@@ -310,7 +317,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       const previousScope=conversation.approved_handoff_scope_key;
       // Speed plan step 4: only the sections the question needs are offered (server/shared/answer-prompt.ts). The
       // section holding the previous service passage is always offered; every passage is still used after the answer.
-      const offered=promptPassages({passages,ranked,query,question:referenceOnly?query:message,alternate,broad,keepChunkIds:ranked.filter(chunk=>chunk.source_id&&chunk.source_id===conversation.approved_handoff_source_id).map(chunk=>chunk.id)});
+      const offered=promptPassages({passages,ranked,query,question:referenceOnly?query:message,alternate,broad,...(catalogue?{focusedSections:CATALOGUE_RETRIEVAL.total}:{}),keepChunkIds:ranked.filter(chunk=>chunk.source_id&&chunk.source_id===conversation.approved_handoff_source_id).map(chunk=>chunk.id)});
       const context=answerRecords(await Promise.all(offered.map(async item=>{
        const sourceId=ranked.find(chunk=>chunk.id===item.chunk_id)?.source_id;
        const previous_service_passage=!!previousScope&&sourceId===conversation.approved_handoff_source_id&&await digestToken(sourceId+'\n'+item.quote)===previousScope;
@@ -318,15 +325,15 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       })));
       assistantProfile??=profileGuidance(styledWorkspace,await adoptedGuidance(service,workspace.id).catch(()=>[]));
       const answerGenerationStarted=performance.now();
-      // Speed step 2 (docs/STREAMING_ANSWERS.md), off unless STREAM_ANSWERS=on and the workspace has
-      // streaming_answers_v1. A plain factual turn asks for the gate fields before draft_answer (a rehearsal of the
-      // same turn asks the same way, so its result is still reused). A live turn with a release hook streams the answer
+      // Speed step 2 (docs/STREAMING_ANSWERS.md), off unless STREAM_ANSWERS=on; no capability is needed, and a workspace
+      // can opt out with streaming_answers_off (streamingAnswersEnabled). A plain factual turn asks for the gate fields
+      // before draft_answer (a rehearsal of the same turn asks the same way, so its result is still reused). A live turn with a release hook streams the answer
       // and releases each complete sentence that passes the same checks as the full answer; a warm-up or rehearsal
       // never streams or releases.
       const streamShape=streamingAnswersEnabled(workspace)&&!warm&&!requestsHandoff&&!startBooking&&!humanRequest&&!contactOnly&&!declineHandoff&&!suspicious&&!acceptedOffer&&!declinedOffer&&!formInProgress&&!inheritedScope;
       const answerRequest={
         add_context_from_internet:false,
-        prompt:buildAnswerPrompt({broad,scheduling:guided&&!!(startBooking||schedulingIntent(pendingHandoff)),leadConversation,guardrails,channel,assistantProfile,businessName:String(workspace.business_name||''),history,visitorFacts:factsContext(visitorState),message,records:context}),
+        prompt:buildAnswerPrompt({broad,scheduling:guided&&!!(startBooking||schedulingIntent(pendingHandoff)),leadConversation,guardrails,channel,assistantProfile,businessName:String(workspace.business_name||''),history,visitorFacts:factsContext(withoutRecalled(visitorState)),rememberedFacts:recalledFacts(visitorState),message,records:context}),
         max_output_tokens:ANSWER_MAX_OUTPUT_TOKENS,
         response_json_schema:answerSchema({leadConversation})
       };
@@ -552,10 +559,11 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      }
      if(!offTopic&&guided&&['handoff_no','handoff_yes','booking_request'].includes(proposal.intent))await recordAnswers(service,{workspace,config,conversationId:conversation.id,messageId:visitorMessage.id,entries:[{key:'handoff_interest',raw:proposal.intent==='handoff_no'?'no':'yes',rawEvidence:message,confidence:1,source:'visitor',confirmed:true}]});
      // Equivalent questions share a concept: an established need or a declined phone number is not asked for again under another key.
-     const known=knownWithConcepts(config,(await knownAnswers(service,workspace.id,conversation.id)).map,visitorState);
+     // A need recalled from an earlier visit is not an answer given in this conversation (answeredState).
+     const known=knownWithConcepts(config,(await knownAnswers(service,workspace.id,conversation.id)).map,answeredState(visitorState));
      const flags=journeyFlags(priorHandoff,{},proposal.intent);
      const requesting=flags.bookingRequested||flags.handoff==='accepted';
-     const askedKeys=[...new Set([...(Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[]),...settledKeys(config,visitorState)])];
+     const askedKeys=[...new Set([...(Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[]),...settledKeys(config,answeredState(visitorState))])];
      const allowRepeat=!guided&&/\b(?:repeat|say that again|ask me again|what was the question)\b/i.test(message);
      const journeyConfig=guided?{...config,questions:config.questions.filter(q=>!requesting||q.key!=='buying_stage').map(q=>({...q,skip_when_known:true}))}:config;
      const discussionUseful=!noPhone&&(needsTeamAnswer?guardrails.offerHandoffForMissingDetail:proposal.discussionUseful);
@@ -569,7 +577,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      const booking=bookingMethod(config.meta,{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'});
      const calendarLive=booking.method==='calendar';
      let question=null,state='answering',detailsRequired=false;
-     const webAllowed=webNode&&Array.isArray(webNode.follow_up_concepts)?new Set(allowedFollowUps(webNode,visitorState)):null;
+     const webAllowed=webNode&&Array.isArray(webNode.follow_up_concepts)?new Set(allowedFollowUps(webNode,answeredState(visitorState))):null;
      const savedRequest=(conversation.lead_id||conversation.callback_request_ids?.length) && conversation.bd_state==='requested';
      if(offTopic){
       state='answering';flags.handoff='';flags.bookingRequested=false;
@@ -611,7 +619,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      }
      const priorAsked=Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[];
      const nextAskedKeys=question?[...new Set([...priorAsked,question.key])]:priorAsked;
-     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
+     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
      // A session that already holds an appointment can see it, move it or cancel it from the thread.
      const appointment=listRows(await service.entities.Booking.filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',3)).find(item=>item.state!=='failed')||null;
      bd={state,version:config.version,mode:config.meta.booking_mode||'callback_request',calendarReady:calendarLive,
@@ -688,7 +696,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     question:qualificationQuestion,objective:bd?.question?.key==='handoff_interest'?'Team handover':bd?.question?.label||'',requestType:bd?.requestType||''},
   }:undefined;
   signal?.throwIfAborted();
-  if(conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0))answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
+  // The welcome-back opening is offered once; memory_recall.delivered records that, as the voice opening does.
+  const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
+  if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
   const supersede=async()=>{
    await conversationLock(async()=>{
@@ -724,6 +734,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    if(!isCurrentRevision(fresh,inputRevision))return false;
    if(stateOps.length)questionState.conversation_state=stateOps.reduce((next,item)=>item.op(next),readState(fresh));
    await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,
+    ...(recallOffered&&fresh.memory_recall&&!fresh.memory_recall.delivered?{memory_recall:{...fresh.memory_recall,delivered:'chat_opening'}}:{}),
     chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response:result}),...(testHarness?{test_harness:true}:{})});
    return true;
   });

@@ -9,11 +9,16 @@ const STOPWORDS = new Set([
   'would', 'like', 'make', 'made', 'use', 'used', 'using', 'available', 'question', 'questions',
 ]);
 
+// 2026.12.02 audit (R18): words shorter than three characters are dropped, except a one- or two-digit number straight
+// after "size" or "UK", so "Do you have a size 8?" searches for the 8 and not only for "size".
 export function keywords(text, limit = 8) {
-  const matches = String(text || '').toLowerCase().match(/[a-z0-9]{2,}/g) || [];
+  const matches = String(text || '').toLowerCase().match(/[a-z0-9]+/g) || [];
   const counts = new Map();
+  let previous = '';
   for (const word of matches) {
-    if (word.length < 3 || STOPWORDS.has(word)) continue;
+    const sizeFigure = /^\d{1,2}$/.test(word) && /^(?:size|sizes|uk)$/.test(previous);
+    previous = word;
+    if ((word.length < 3 && !sizeFigure) || STOPWORDS.has(word)) continue;
     counts.set(word, (counts.get(word) || 0) + 1);
   }
   return [...counts.entries()]

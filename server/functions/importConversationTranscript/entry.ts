@@ -74,7 +74,7 @@ export default async function(req:Request){
     if(files.length>BATCH_LIMITS.files)return fail('Choose at most '+BATCH_LIMITS.files+' transcripts at once.',413);
     const decoded:{name:string,format:string,bytes:Buffer}[]=[];let total=0;
     for(const file of files){
-     const format=formatOf(file?.fileName);if(!format)return fail('Upload .txt, .srt, .vtt or .docx transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',400);
+     const format=formatOf(file?.fileName);if(!format)return fail('Upload .txt, .srt, .vtt, .docx or .xlsx transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',400);
      const encoded=String(file?.contentBase64||'');if(!encoded||encoded.length>Math.ceil(LIMITS.bytes*4/3)+8)return fail(String(file?.fileName||'A transcript').slice(0,60)+' is empty or larger than 2 MB.',413);
      const bytes=Buffer.from(encoded,'base64');if(bytes.length>LIMITS.bytes)return fail(String(file?.fileName||'A transcript').slice(0,60)+' is larger than 2 MB.',413);
      total+=bytes.length;if(total>BATCH_LIMITS.bytes)return fail('The transcripts together are larger than 8 MB. Import them in smaller groups.',413);

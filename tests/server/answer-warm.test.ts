@@ -14,10 +14,12 @@ test('likely questions come from Conversation Web phrases, knowledge FAQ lines a
  assert.deepEqual(questionLines('Our services\nQ: Do you offer alterations?\n- What sizes do you stock?\nWe open at 9.\nIs parking free'),['Do you offer alterations?','What sizes do you stock?']);
  assert.deepEqual(webPhrases({nodes:[{phrases:['When can I visit?','book a fitting']},{phrases:'not a list'},{}]}),['When can I visit?','book a fitting']);
  const list=warmQuestions({phrases:['When can I visit?','book a fitting'],knowledge:['Do you offer alterations?','when can I visit','Is order 12345 ready?','Email me at a@b.invalid?'],limit:6});
- assert.deepEqual(list.slice(0,3),['When can I visit?','book a fitting','Do you offer alterations?'],'Business phrases first, duplicates removed');
+ // Changed by design (2026.12.02 audit): only questions are pre-answered, so the statement 'book a fitting' is no longer
+ // warmed and the list moves up by one. The order rule (phrases, then knowledge, then the general list) is unchanged.
+ assert.deepEqual(list.slice(0,2),['When can I visit?','Do you offer alterations?'],'Business phrases first, duplicates removed');
  assert.ok(!list.some(q=>/\d|@/.test(q)),'References, numbers and emails are never warmed');
  assert.equal(list.length,6,'The limit caps the list, filled from the general questions');
- assert.equal(list[3],CORE_QUESTIONS[0]);
+ assert.equal(list[2],CORE_QUESTIONS[0]);
  assert.equal(warmLimit({}),120);assert.equal(warmLimit({ANSWER_WARM_LIMIT:'500'}),300);assert.equal(warmLimit({ANSWER_WARM_LIMIT:'0'}),0);
 });
 

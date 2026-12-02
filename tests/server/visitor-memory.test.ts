@@ -50,7 +50,11 @@ test('only service need, preferred time and meeting format are carried, marked a
  for(const concept of Object.keys(facts))assert.ok(!concept.startsWith('contact.')&&!concept.startsWith('purchase.'),'Never carried: '+concept);
  assert.deepEqual([...created.memory_recall.concepts].sort(),[...MEMORY_CONCEPTS].sort());
  assert.equal(created.memory_recall.source_conversation_id,undefined,'The source conversation is not linked');
- assert.ok(!['need','preferred','preferred_time','meeting_format'].includes(data.bd?.question?.key),'Recalled preferences are not asked again');
+ // Changed by design (2026.12.02 audit): a need recalled from an earlier visit no longer counts as answered, because the
+ // visitor may want something different this time, so 'need' may now be asked. Recalled booking preferences are still
+ // not asked again.
+ assert.ok(!['preferred','preferred_time','meeting_format'].includes(data.bd?.question?.key),'Recalled preferences are not asked again');
+ assert.equal(created.memory_recall.delivered,'chat_opening','The chat path records that the welcome-back was offered');
  // The welcome is the opening only; a later turn does not repeat it.
  const later=await turn(ctx,'What sizes do you install?',{memoryToken:TOKEN,previous:data});
  assert.ok(!later.answer.startsWith('Welcome back'));

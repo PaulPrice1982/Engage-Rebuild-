@@ -203,6 +203,10 @@ export function factsContext(state:any){
 
 export function stateUpdate(state:any){return {conversation_state:state};}
 
+// True when every fact in the state was taken from the given message: nothing from an earlier message and nothing
+// recalled from an earlier visit (source memory). Used to decide whether an answer may be kept for other visitors.
+export const onlyFactsFrom=(state:any,messageId:string)=>Object.values(state?.facts||{}).every((fact:any)=>fact?.source!=='memory'&&!!messageId&&fact?.message_id===messageId);
+
 // Form fields that map to shared concepts. Only values that changed in this turn are recorded.
 const FORM_CONCEPTS:Record<string,string>={name:'contact.name',email:'contact.email',phone:'contact.phone',details:'service.need',preferred:'booking.preferred_time'};
 export function formFactEntries(before:any={},after:any={}){

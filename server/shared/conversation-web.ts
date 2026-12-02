@@ -4,6 +4,7 @@
 // response variants whose evidence is current, tenant-owned and contains every figure the wording states.
 import {currentFact,readState} from './conversation-state.ts';
 import {tenantCapability} from './capabilities.ts';
+import {meaningWords} from './instant-match.ts';
 
 export const CAPABILITY='conversation_web_v1';
 export const LIMITS={nodes:200,edges:600,routes:40,phrases:20,variants:8,conditions:12,text:800,quote:800,hops:8,stack:5};
@@ -119,9 +120,15 @@ export function conditionHolds(condition:any,state:any){
 }
 export const allHold=(conditions:any[]|undefined,state:any)=>(conditions||[]).every(condition=>conditionHolds(condition,state));
 
-const tokens=(text:string)=>new Set(String(text||'').toLowerCase().replace(/[’']/g,'').match(/[a-z0-9£]+/g)||[]);
+// Content words only: stopwords and filler ("the", "you", "what", "do") are removed and plurals and common synonyms
+// joined, the same reduction instant replies use (instant-match.ts), so "a" or "you" can never carry a match.
+const tokens=(text:string)=>meaningWords(text);
+export const ROUTE_ENTRY={sharedWords:2,sharedWithIntent:1};
 // Which route a visitor message enters. Intent (validated against the fixed list) decides first; example
 // phrases break ties by shared words. The choice is deterministic for the same input.
+// 2026.12.02 audit: a route with example phrases is entered only when the message shares at least two content words
+// with one of them, or one content word and a matching intent. A route with no example phrases is entered by its
+// intent alone, as before, since it has no wording to share.
 export function selectRoute(graph:any,{message='',intent='',intents=[] as string[],state=null}:any={}){
  const wanted=[intent,...intents].filter(item=>item&&INTENTS.includes(item));
  const nodes=new Map(graph.nodes.map((node:any)=>[node.id,node]));const words=tokens(message);
@@ -131,7 +138,14 @@ export function selectRoute(graph:any,{message='',intent='',intents=[] as string
   // The first intent in the message counts fully; a later one in the same message still counts, slightly less.
   const position=wanted.findIndex(item=>(entry.intents||[]).includes(item));
   const intentMatch=position<0?0:position===0?1:0.75;
-  const overlap=Math.max(0,...(entry.phrases||[]).map((phrase:string)=>{const p=tokens(phrase);let shared=0;for(const w of p)if(words.has(w))shared++;return p.size?shared/p.size:0;}));
+  const phrases=(Array.isArray(entry.phrases)?entry.phrases:[]).filter((phrase:any)=>String(phrase||'').trim());
+  let shared=0,overlap=0;
+  for(const phrase of phrases){
+   const p=tokens(phrase);let common=0;for(const w of p)if(words.has(w))common++;
+   shared=Math.max(shared,common);overlap=Math.max(overlap,p.size?common/p.size:0);
+  }
+  const enters=phrases.length?shared>=ROUTE_ENTRY.sharedWords||(shared>=ROUTE_ENTRY.sharedWithIntent&&intentMatch>0):intentMatch>0;
+  if(!enters)continue;
   const score=intentMatch*2+overlap;
   if(score>0&&(!best||score>best.score))best={route,score};
  }

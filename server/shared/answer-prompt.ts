@@ -22,14 +22,21 @@ export function answerSchema({leadConversation=false}={}){
 // saves time when an answer would run longer, so a generous limit costs nothing on normal answers.
 export const ANSWER_MAX_OUTPUT_TOKENS=1500;
 
-// Retrieval sends up to nine ranked sections. A focused question whose top five sections already hold every search
+// 2026.12.02 audit: a question about products, styles, sizes, colours or availability is a catalogue search, where the
+// matching rows are many and short. chatWithAgent then takes ten primary sections and up to fourteen in all, and offers
+// up to fourteen sections here (focusedSections). Every other question keeps six primary sections and nine in all.
+export const CATALOGUE_RETRIEVAL={primary:10,total:14};
+export const catalogueQuestion=(message:string)=>/\b(?:products?|styles?|silhouettes?|necklines?|sizes?|sizing|colou?rs?|shades?|availab(?:le|ility)|in stock|stock(?:ed|ist|ists)?|collections?|catalogues?|designers?|brands?)\b/i.test(String(message||''));
+
+// Retrieval sends up to nine ranked sections (fourteen for a catalogue question, which passes focusedSections). A focused question whose top five sections already hold every search
 // term found in the rest sends only those five; an overview keeps eight. Anything that could hide a needed fact keeps all.
 export const PROMPT_SECTIONS={focused:9,confident:5,overview:8};
 const CURRENCY=/[£€$]\s*\d/;
 const sectionText=(chunk:any)=>String(chunk?.search_text||chunk?.content||'').toLowerCase();
-export function promptSectionCount({ranked,query,alternate='',broad,keepChunkIds=[] as string[]}:{ranked:any[];query:string;alternate?:string;broad:boolean;keepChunkIds?:string[]}){
+// focusedSections raises the focused ceiling for a catalogue question (CATALOGUE_RETRIEVAL in knowledge.ts).
+export function promptSectionCount({ranked,query,alternate='',broad,keepChunkIds=[] as string[],focusedSections=PROMPT_SECTIONS.focused}:{ranked:any[];query:string;alternate?:string;broad:boolean;keepChunkIds?:string[];focusedSections?:number}){
  if(broad)return Math.min(ranked.length,PROMPT_SECTIONS.overview);
- const all=Math.min(ranked.length,PROMPT_SECTIONS.focused);
+ const all=Math.min(ranked.length,Math.max(PROMPT_SECTIONS.focused,focusedSections));
  if(all<=PROMPT_SECTIONS.confident)return all;
  const top=ranked.slice(0,PROMPT_SECTIONS.confident).map(sectionText),rest=ranked.slice(PROMPT_SECTIONS.confident,all);
  // A price question keeps every section that carries a figure, so a product's price row is never dropped.
@@ -52,8 +59,8 @@ const isPriceQuestion=(query:string,alternate:string)=>/\b(?:cost|prices?|fees?|
 // (for a named catalogue item, that item's own row) is always kept. The full passage list is still used afterwards for
 // recovery, price checks and contact routes, so nothing downstream changes. question is the text the passages were
 // ranked by (customerEvidencePassages); it defaults to query.
-export function promptPassages({passages,ranked,query,question=query,alternate='',broad,keepChunkIds=[]}:{passages:any[];ranked:any[];query:string;question?:string;alternate?:string;broad:boolean;keepChunkIds?:string[]}){
- const count=promptSectionCount({ranked,query,alternate,broad,keepChunkIds});
+export function promptPassages({passages,ranked,query,question=query,alternate='',broad,keepChunkIds=[],focusedSections=PROMPT_SECTIONS.focused}:{passages:any[];ranked:any[];query:string;question?:string;alternate?:string;broad:boolean;keepChunkIds?:string[];focusedSections?:number}){
+ const count=promptSectionCount({ranked,query,alternate,broad,keepChunkIds,focusedSections});
  const allowed=new Set(ranked.slice(0,count).map(chunk=>chunk.id));
  let offered=count>=ranked.length?passages:passages.filter((item,index)=>index===0||allowed.has(item.chunk_id));
  if(!broad&&offered.length>PROMPT_PASSAGES.confident){
@@ -73,10 +80,12 @@ export function answerRecords(passages:any[]){
 }
 
 type Guardrails={scopePolicy?:string;responsePolicy?:string;negativePrompts?:string;maxSentences:number;allowExactQuotes?:boolean};
-export type AnswerPromptInput={broad:boolean;scheduling:boolean;leadConversation:boolean;guardrails:Guardrails;channel:'text'|'voice';assistantProfile:any;businessName:string;history:any[];visitorFacts:any;message:string;records:any[]};
+// rememberedFacts (optional): facts recalled from the visitor's earlier visit with their consent (visitor-memory.ts).
+// They are never part of visitorFacts and are labelled as remembered, not yet confirmed in this conversation.
+export type AnswerPromptInput={broad:boolean;scheduling:boolean;leadConversation:boolean;guardrails:Guardrails;channel:'text'|'voice';assistantProfile:any;businessName:string;history:any[];visitorFacts:any;rememberedFacts?:Record<string,string>;message:string;records:any[]};
 
 // The prompt in named parts, so its size can be reported part by part. The order is the order sent.
-export function answerPromptParts({broad,scheduling,leadConversation,guardrails,channel,assistantProfile,businessName,history,visitorFacts,message,records}:AnswerPromptInput){
+export function answerPromptParts({broad,scheduling,leadConversation,guardrails,channel,assistantProfile,businessName,history,visitorFacts,rememberedFacts={},message,records}:AnswerPromptInput){
  const voice=channel==='voice';
  const task=(broad?'This is a business overview. Lead with directly evidenced services or product categories a visitor can use, covering up to three distinct areas from the provided sections and starting with the business’s primary offering when a record supports it. Avoid individual product prices, contact details and opening hours unless asked. Give the overview even if extra details are missing. ':'')+
   (scheduling?'The visitor is trying to schedule through this chat; Engage owns the next booking step. Return the service_excerpt_id of the approved record showing the requested service is offered. Omit external scheduling instructions, phone numbers, email and web links. Answer any separate factual question from the approved evidence. Never claim a request or booking has been completed. ':'')+
@@ -98,6 +107,7 @@ export function answerPromptParts({broad,scheduling,leadConversation,guardrails,
   'Qualification objectives, their answers, qualification guidance, shared sector guidance and previous conversation shape behaviour and follow-up questions only; they are never business facts. Prior conversation only resolves references. If the visitor changes to an unrelated subject, do not answer it. Do not give legal, medical or other professional advice.';
  const conversation='\nCONVERSATION (JSON): '+JSON.stringify(history.slice(-12).map(m=>({role:m.role,content:String(m.content||'').slice(0,600)})))+
   '\nVISITOR FACTS (JSON): the visitor’s own latest stated details for this conversation, with corrections applied and older values removed. Use them to understand the request and its constraints. They are not business evidence and must never support a claim about the business. Do not ask for a detail listed here again. '+JSON.stringify(visitorFacts)+
+  (Object.keys(rememberedFacts||{}).length?'\nREMEMBERED FACTS (JSON): remembered from an earlier visit, not yet confirmed in this conversation. They are not the visitor’s latest stated details and not business evidence. Do not treat them as answers to this question or rely on them for a claim; at most, check whether they still apply. '+JSON.stringify(rememberedFacts):'')+
   '\nQUESTION (JSON): '+JSON.stringify(message);
  const evidence='\nRECORDS (JSON): '+JSON.stringify(records);
  return {task,policy,profile,understanding,products,business,selection,output,conversation,evidence};
