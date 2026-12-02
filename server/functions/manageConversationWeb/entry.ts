@@ -46,7 +46,7 @@ export default async function(req:Request){
    const state=()=>({graph,revision,live:published?.conversation_web||null,validation:graph?validateGraph(graph,{sourceIds:ev.sourceIds}):{valid:false,errors:[]},approval:record.conversation_web_approval||null,editedBy:record.conversation_web_edited_by||'',separation,
     blockers:publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email}),
     history:versions.map((v:any)=>({version:v.version,status:v.status,published_at:v.published_at||'',published_by:v.published_by||'',hasWeb:!!v.conversation_web,publication:v.conversation_web_publication||null})),
-    imports:imports.map((job:any)=>({id:job.id,file_name:job.file_name,status:job.status,conversations:job.conversations||1,generated:job.generated===true,created_at:job.created_at,flags:job.flags,redaction:job.redaction,proposal:job.proposal,merged_items:job.merged_items||[],resolved_items:job.resolved_items||[]})),
+    imports:imports.map((job:any)=>({id:job.id,file_name:job.file_name,status:job.status,conversations:job.conversations||1,generated:job.generated===true,created_at:job.created_at,flags:job.flags,redaction:job.redaction,proposal:job.proposal,merged_items:job.merged_items||[],resolved_items:job.resolved_items||[],answered_items:job.answered_items||[]})),
     sources:ev.sources.map((s:any)=>({id:s.id,title:s.title||'Approved knowledge'}))});
    const expect=()=>Number.isInteger(body.expectedRevision)&&body.expectedRevision===revision;
    const stale=()=>fail('Someone else changed this draft. Reload it and try again.',409,{revision});
@@ -74,6 +74,15 @@ export default async function(req:Request){
     const approval={revision,digest:digest(graph),by:email,at:new Date().toISOString()};
     await service.entities.BDConfigVersion.update(record.id,{conversation_web_approval:approval});
     return Response.json({approved:true,approval});
+   }
+   // Upload and go: a fact the business has supplied (added as approved knowledge by the checklist) is recorded against
+   // the import, so the checklist does not ask for it again. It does not resolve conflicts; those keep resolveConflict.
+   if(body.action==='answerItem'){
+    if(!allowed(workspace,user,'reviewers'))return fail('You do not have permission to update this import.',403);
+    const job=imports.find((item:any)=>item.id===body.importId);if(!job)return fail('That import has expired or does not exist.',404);
+    if(!job.proposal.items.some((item:any)=>item.id===body.itemId&&item.kind==='evidence_gap'))return fail('That is not a question in this import.',400);
+    await saveImport(service,record,{...job,answered_items:[...new Set([...(job.answered_items||[]),String(body.itemId)])]});
+    return Response.json({answered:true});
    }
    if(body.action==='resolveConflict'){
     if(!allowed(workspace,user,'reviewers'))return fail('You do not have permission to resolve conflicts.',403);
