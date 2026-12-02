@@ -89,6 +89,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [scrolledUp, setScrolledUp] = useState(false);
   // Holding line: shown only when a reply is still being checked after half a second, so instant replies never flash it.
   const [slowReply, setSlowReply] = useState(false);
+  // v0.14: a varied holding line, never the same twice running (Live's own line replaces it when it arrives).
+  const holdingLines=['Let me just check that for you…','Bear with me one moment…','Let me find that for you…','Let me just have a look…','One second, I’ll check…'];
+  const lastHolding=useRef(-1);
+  const [holdingLine,setHoldingLine]=useState(holdingLines[0]);
   const framed = typeof window !== 'undefined' && window.self !== window.top;
 
   // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
@@ -129,6 +133,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, [messages, busy, slowReply]);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
+    let next=Math.floor(Math.random()*holdingLines.length);if(next===lastHolding.current)next=(next+1)%holdingLines.length;lastHolding.current=next;setHoldingLine(holdingLines[next]);
     const timer=setTimeout(()=>setSlowReply(true),500);
     return ()=>clearTimeout(timer);
   }, [busy]);
@@ -356,7 +361,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
         {busy && (restoring || slowReply) && (
           <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':'Let me just check that for you…'}
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
           </div>
         )}
         <div ref={endRef} />

@@ -18,25 +18,36 @@ const BUILT_IN=/built-?in|internal|macbook|imac|\brealtek\b|conexant|cirrus|inte
 const pick=(devices,kind,id)=>{const list=devices.filter(d=>d.kind===kind);return list.find(d=>id&&d.deviceId===id)||list.find(d=>d.deviceId==='default')||list[0]||null;};
 // Pure: decides the class from the active input and output labels, the microphone track settings and whether the
 // browser reports a phone or tablet.
-/** @param {{mobile?:boolean,input?:string,output?:string,settings?:{sampleRate?:number}}} [options] */
-export function classifyAudioDevice({mobile=false,input='',output='',settings={}}={}){
+// v0.13: iPadOS Safari reports a Macintosh user agent ("Request desktop website" is on by default), so an iPad looked
+// like a computer. A Macintosh that reports more than one touch point is an iPad.
+export function isIPad(nav={}){
+ const ua=String(nav?.userAgent||'');
+ return /iPad/.test(ua)||(/Macintosh/.test(ua)&&Number(nav?.maxTouchPoints)>1);
+}
+// tablet: an iPad (or other tablet) on its own loudspeaker. Unless a headset is in use it gets the loudspeaker
+// (speakerphone) profile: plain silence-based endpointing and far-field noise reduction, because the speaker is loud
+// and the microphone hears the room.
+/** @param {{mobile?:boolean,tablet?:boolean,input?:string,output?:string,settings?:{sampleRate?:number}}} [options] */
+export function classifyAudioDevice({mobile=false,tablet=false,input='',output='',settings={}}={}){
  const labels=[input,output].map(label=>String(label||'').replace(/^default\s*-\s*/i,'').trim()),text=labels.join(' ');
  const narrowband=Number(settings?.sampleRate)>0&&Number(settings.sampleRate)<=16000;
  if(BLUETOOTH.test(text))return EXTERNAL_SPEAKER.test(labels[1])&&!WIRED.test(labels[1])&&!/airpods|buds|head/i.test(labels[1])?'speakerphone':'bluetooth_headset';
  // A headset label on a narrowband hands-free microphone is a Bluetooth headset even when the label does not say so.
  if(WIRED.test(text))return narrowband?'bluetooth_headset':'wired_headset';
  if(labels[1]&&EXTERNAL_SPEAKER.test(labels[1])&&!BUILT_IN.test(labels[1]))return 'speakerphone';
+ if(tablet)return 'speakerphone';
  if(mobile)return 'mobile';
  if(labels.some(label=>label&&BUILT_IN.test(label)))return 'desktop';
  return 'default';
 }
 export async function describeDevice(dependencies={}){
  const nav=dependencies.navigator||globalThis.navigator||{};
- const mobile=nav.userAgentData?.mobile===true||/Mobi|Android|iPhone|iPad/i.test(String(nav.userAgent||''));
+ const tablet=isIPad(nav);
+ const mobile=tablet||nav.userAgentData?.mobile===true||/Mobi|Android|iPhone|iPad/i.test(String(nav.userAgent||''));
  let settings={},input='',output='';
  try{settings=dependencies.stream?.getAudioTracks?.()[0]?.getSettings?.()||{};}catch{settings={};}
  try{const devices=await nav.mediaDevices?.enumerateDevices?.()||[];input=pick(devices,'audioinput',settings.deviceId)?.label||'';output=pick(devices,'audiooutput','')?.label||'';}catch{}
- const deviceClass=classifyAudioDevice({mobile,input,output,settings:{sampleRate:settings.sampleRate}});
+ const deviceClass=classifyAudioDevice({mobile,tablet,input,output,settings:{sampleRate:settings.sampleRate}});
  const out=deviceClass==='wired_headset'||deviceClass==='bluetooth_headset'?'headset':deviceClass==='speakerphone'||deviceClass==='mobile'?'speaker':'unknown';
  return {form:mobile?'mobile':'desktop',output:out,class:deviceClass};
 }

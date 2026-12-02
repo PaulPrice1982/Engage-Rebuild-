@@ -1,0 +1,128 @@
+// Instant replies page: the common questions the assistant answers straight away, what it currently says, and the
+// business's decision on each (confirm, use its own reply, or never answer instantly). See
+// server/shared/instant-replies.ts for how the chat path honours these decisions.
+//
+// Read-only use of the pre-answer list (answer-warm.ts) and the kept answers (answer-cache.ts). Only the calling
+// workspace's data is read or changed. Nothing about questions or answers is logged.
+import {requestUser} from '../../shared/pilot.ts';
+import { createClientFromRequest } from '../../runtime/client.ts';
+import { authorizeWorkspace } from '../../shared/access.ts';
+import { collectWarmQuestions, warmEnabled, warmOrigin } from '../../shared/answer-warm.ts';
+import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, readEvidence } from '../../shared/answer-cache.ts';
+import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
+import { instantReplies, setInstantReply, unsupportedFigures, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
+import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
+
+const ANSWER_PREVIEW = 2000;
+const LIVE_HELP = 'Instant replies are prepared once your assistant is live on your website. Add your website address under Add to website first.';
+
+async function approvedText(service, workspace) {
+  const sources = await approvedWorkspaceSources(service, workspace.id);
+  const chunks = await workspaceKnowledgeChunks(service, workspace.id, sources);
+  return chunks.map((chunk) => String(chunk?.content || '')).join('\n');
+}
+
+// The kept text-channel answer for each question, matched on the hashed normalised question and the current
+// evidence fingerprint, so an answer kept before a knowledge change is never shown as current.
+async function keptAnswers(service, workspace) {
+  const store = answerCacheOptions().answerCache;
+  if (!store) return new Map();
+  const [entries, evidence] = await Promise.all([listAnswers(store, workspace.id), readEvidence(service, workspace.id)]);
+  const byQuestion = new Map();
+  for (const entry of entries) {
+    if (entry.channel !== 'text' || entry.evidence !== evidence.fingerprint) continue;
+    const current = byQuestion.get(entry.question);
+    if (!current || Date.parse(entry.stored_at) > Date.parse(current.stored_at)) byQuestion.set(entry.question, entry);
+  }
+  return byQuestion;
+}
+
+async function listItems(service, workspace) {
+  const [questions, kept, text] = await Promise.all([collectWarmQuestions(service, workspace), keptAnswers(service, workspace), approvedText(service, workspace)]);
+  const decisions = instantReplies(workspace);
+  const byKey = new Map(decisions.map((row) => [normaliseQuestion(row.question), row]));
+  const seen = new Set();
+  const items = [];
+  // Questions the business has decided on stay listed even if they leave the pre-answer list, so they can be restored.
+  for (const question of [...questions, ...decisions.map((row) => row.question)]) {
+    const key = normaliseQuestion(question);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const decision = byKey.get(key);
+    const entry = kept.get(questionDigest(workspace.id, key));
+    const unsupported = decision?.status === 'edited' ? unsupportedFigures(decision.answer, text) : [];
+    items.push({
+      question,
+      status: decision?.status || 'automatic',
+      kept_answer: entry ? String(entry.answer || '').slice(0, ANSWER_PREVIEW) : '',
+      kept: !!entry,
+      business_answer: decision?.status === 'edited' ? decision.answer : '',
+      confirmed_answer: decision?.status === 'confirmed' ? decision.answer : '',
+      needs_check: unsupported,
+      updated_at: decision?.updated_at || '',
+      updated_by: decision?.updated_by || '',
+    });
+  }
+  return items;
+}
+
+const canWarm = (workspace) => warmEnabled() && !!workspace?.embed_key && !!warmOrigin(workspace);
+
+export default async function (req) {
+  try {
+    const base44 = createClientFromRequest(req);
+    const user = await requestUser(base44, req);
+    if (!user) return Response.json({ error: 'Sign in to manage instant replies.' }, { status: 401 });
+    const body = await req.json().catch(() => ({}));
+    const auth = await authorizeWorkspace(base44, user, body.workspaceId);
+    if (auth.error) return Response.json({ error: auth.error }, { status: auth.status });
+    const service = base44.asServiceRole;
+    const workspace = auth.workspace;
+    const now = new Date().toISOString();
+
+    if (body.action === 'list') {
+      return Response.json({ items: await listItems(service, workspace), live: canWarm(workspace), message: canWarm(workspace) ? '' : LIVE_HELP });
+    }
+
+    if (body.action === 'refresh') {
+      if (!canWarm(workspace)) return Response.json({ error: LIVE_HELP }, { status: 400 });
+      scheduleAnswerWarm(service, workspace);
+      return Response.json({ ok: true, message: 'Your assistant is preparing its instant replies again. This takes a few minutes; refresh the list later to see them.' });
+    }
+
+    if (!['confirm', 'edit', 'remove', 'restore'].includes(body.action)) return Response.json({ error: 'Unknown action.' }, { status: 400 });
+    const question = String(body.question || '').replace(/\s+/g, ' ').trim();
+    const key = normaliseQuestion(question);
+    if (!key) return Response.json({ error: 'Choose a question from the list.' }, { status: 400 });
+    const items = await listItems(service, workspace);
+    const item = items.find((row) => normaliseQuestion(row.question) === key);
+    if (!item) return Response.json({ error: 'That question is not on your instant replies list. Refresh the page and try again.' }, { status: 404 });
+
+    let change;
+    if (body.action === 'confirm') {
+      if (!item.kept) return Response.json({ error: 'There is no instant reply to confirm yet. Press Refresh, or write your own reply instead.' }, { status: 400 });
+      change = { status: 'confirmed', answer: item.kept_answer };
+    } else if (body.action === 'edit') {
+      const answer = String(body.answer || '').trim();
+      if (answer.length < 2) return Response.json({ error: 'Write the reply you want visitors to receive.' }, { status: 400 });
+      if (answer.length > INSTANT_REPLY_LIMITS.answer) return Response.json({ error: 'Keep the reply under ' + INSTANT_REPLY_LIMITS.answer + ' characters.' }, { status: 400 });
+      // Evidence rule: every figure in the reply must already be in approved knowledge.
+      const unsupported = unsupportedFigures(answer, await approvedText(service, workspace));
+      if (unsupported.length) {
+        return Response.json({ error: 'Your reply mentions ' + unsupported.join(', ') + ', which is not in your approved knowledge. Add it to your knowledge and approve it first, or take the figure out of the reply.', unsupported }, { status: 400 });
+      }
+      change = { status: 'edited', answer };
+    } else if (body.action === 'remove') {
+      change = { status: 'removed', answer: '' };
+    } else {
+      change = { status: null };
+    }
+
+    const instant_replies = setInstantReply(workspace, item.question, { ...change, actor: String(user.email || ''), now });
+    await service.entities.Workspace.update(workspace.id, { instant_replies });
+    const updated = { ...workspace, instant_replies };
+    return Response.json({ ok: true, items: await listItems(service, updated) });
+  } catch {
+    return Response.json({ error: 'Instant replies could not be updated. Please try again.' }, { status: 500 });
+  }
+}

@@ -2,12 +2,12 @@ import ReleaseVersion from './ReleaseVersion';
 import {useCallback,useEffect,useMemo,useState} from 'react';
 import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
-import {CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,ChevronDown,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,LogOut,Mail,Menu,MessageSquare,MessagesSquare,Phone,ShieldCheck,UserRoundCog,Users} from 'lucide-react';
+import {CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,ChevronDown,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,LogOut,Mail,Menu,MessageSquare,MessagesSquare,Phone,ShieldCheck,UserRoundCog,Users,Zap} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import BrandMark from './BrandMark';
-const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users};
+const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users,Zap};
 const itemClass=active=>'flex items-center justify-center gap-3 rounded-md border-l-2 px-2 py-2.5 text-sm transition-colors md:justify-start md:px-4 '+(active?'border-[#F4A23B] bg-[#16283B] text-white':'border-transparent text-[#A4B6C7] hover:bg-[#16283B] hover:text-white');
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();

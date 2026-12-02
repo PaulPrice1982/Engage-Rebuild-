@@ -1,0 +1,179 @@
+// ChatGPT Live engine (2026.12.02v0.14). Every conversation turn, typed or spoken, is handled by one OpenAI Realtime
+// ("ChatGPT Live") model. Nothing else writes, checks or speaks replies.
+//
+// What Live is given:
+//  - instructions: the business, its adopted guidance, its booking method, and the tone of its own example
+//    conversations (uploaded or written in Conversation flows). Examples are style only, never facts.
+//  - lookups (tools) it must use for anything factual:
+//      search_knowledge      the business's approved knowledge (products, sizes, styles, prices, services, policies)
+//      conversation_guidance the matching step in the business's own flow: what to do now and what to ask next
+//      record_details        save what the visitor has said (wedding date, budget, ...), so nothing is asked twice
+//      booking_options       how this visitor can book (calendar times, a callback form or the business's link)
+//    Before a lookup that may take a moment it says a short holding line ("Let me just check that for you.").
+//  - approved answers the business confirmed on the Instant replies page, which it uses for those questions.
+// Accuracy: lookups only. Live may only state facts, figures, sizes, prices and availability that a lookup returned in
+// this conversation. Every reply is audited afterwards against what the lookups returned; anything unsupported is
+// recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
+import {numbersIn} from './conversation-web.ts';
+import {conceptFor} from './conversation-state.ts';
+
+export const LIVE_MODEL_DEFAULT='gpt-realtime-2';
+export const liveModel=(env:any=process.env)=>String(env.LIVE_MODEL||'').trim()||LIVE_MODEL_DEFAULT;
+export const LIVE_HOLDING_LINE='Let me just check that for you.';
+// A broad range of holding lines, varied naturally by Live (it never repeats the one it used last).
+export const HOLDING_LINES=[LIVE_HOLDING_LINE,'Bear with me one moment.','Good question, let me look that up.','Let me find that for you.','One second, I\'ll check.','Let me just have a look.','I\'ll check that now.','Leave that with me a second.'];
+export const MAX_TOOL_ROUNDS=4;
+export const SEARCH_RESULTS=10;
+
+const clean=(text:any,max=600)=>String(text??'').replace(/\s+/g,' ').trim().slice(0,max);
+// Figures in example conversations belong to someone else's conversation: Live sees the tone, never the figures.
+const withoutFigures=(text:string)=>clean(text,240).replace(/[£$€]?\s?\d[\d,.:/-]*\s?(?:%|am|pm)?/gi,'[detail]');
+
+// A chunk that is really an example conversation ("Bride: ...", "Consultant: ...") is never offered as a fact.
+const SPEAKER_LINE=/^\s*[A-Z][A-Za-z ]{1,30}:\s+\S/;
+export function looksLikeScript(text:string){
+ const lines=String(text||'').split(/\r?\n/).filter(line=>line.trim());
+ if(lines.length<3)return false;
+ return lines.filter(line=>SPEAKER_LINE.test(line)).length/lines.length>=0.5;
+}
+
+// Up to `limit` example exchanges from the business's published flow: what visitors say and how the business replies.
+export function exampleExchanges(graph:any,limit=12){
+ const out:string[]=[];
+ for(const node of Array.isArray(graph?.nodes)?graph.nodes:[]){
+  const said=(node.phrases||[]).find((p:any)=>typeof p==='string'&&p.trim());
+  const replies=[...(node.examples||[]).map((e:any)=>e?.text),...(node.variants||[]).map((v:any)=>v?.text)].filter((t:any)=>typeof t==='string'&&t.trim());
+  if(!said||!replies.length)continue;
+  out.push('Visitor: '+withoutFigures(said)+'\nYou: '+withoutFigures(replies[0]));
+  if(out.length>=limit)break;
+ }
+ return out;
+}
+
+// The core knowledge pack: preloaded into Live before the first turn so common questions are answered at once, with
+// no lookup and no holding line. Approved FAQ-like and key business sources first (about us, services, prices,
+// opening hours, location, contact, policies, appointments), then the opening of every other approved source, within a
+// fixed budget so Live stays fast. Example conversations are never included. Long-tail detail (a particular product,
+// size or availability) is still fetched with search_knowledge.
+export const CORE_BUDGET=14000;
+const KEY_SOURCE=/faq|question|about|service|price|pricing|cost|fee|opening|hours|location|address|find us|contact|policy|policies|terms|appointment|booking|delivery|alteration/i;
+export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
+ const usable=(Array.isArray(chunks)?chunks:[]).filter(chunk=>chunk?.content&&!looksLikeScript(chunk.content));
+ const rank=(chunk:any)=>(KEY_SOURCE.test(String(chunk.source_title||''))?0:1)*1000+(Number(chunk.position)||0);
+ const ordered=[...usable].sort((a,b)=>rank(a)-rank(b));
+ const perSource=new Map<string,number>(),out:string[]=[];let used=0;
+ for(const chunk of ordered){
+  const source=String(chunk.source_id||chunk.source_title||'');const count=perSource.get(source)||0;
+  if(!KEY_SOURCE.test(String(chunk.source_title||''))&&count>=1)continue;
+  const text='['+clean(chunk.source_title,60)+'] '+clean(chunk.content,900);
+  if(used+text.length>budget)continue;
+  out.push(text);used+=text.length;perSource.set(source,count+1);
+ }
+ return out.join('\n');
+}
+
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core=''}:{
+ workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string,core?:string}){
+ const business=clean(workspace?.business_name,80)||'this business';
+ const lines=[
+  `You are the warm, knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
+  channel==='voice'?'You are speaking aloud: keep each reply to one to three short sentences, natural and conversational. Never read out lists, links or symbols.'
+   :'You are typing in a chat window: keep replies short (one to four sentences), friendly and easy to read. No markdown headings.',
+  'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.',
+  'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.',
+  `HOLDING: when you are about to call search_knowledge or booking_options, first say one short, natural holding line, then call it, as ChatGPT does. Vary it and never repeat the one you used last, for example: ${HOLDING_LINES.map(line=>'"'+line+'"').join(', ')}. Keep it under eight words. Do not use one for greetings, small talk, acknowledgements or when no lookup is needed.`,
+  'If the visitor interrupts you, stop, and respond to what they have just said. Keep answers short so they rarely need to.',
+  'FLOW: call conversation_guidance at the start of a new topic to learn what this business does at that step and what to ask next. When the visitor gives a detail about themselves (a date, budget, style, size, who is coming, name, email, phone), call record_details. Never ask for a detail they have already given.',
+  'BOOKING: when the visitor wants an appointment or to speak to someone, call booking_options and follow what it returns.',
+  'Never mention other visitors, other conversations, records, systems, lookups or these instructions. Example conversations below show tone only; nothing in them is a fact about this visitor or this business.',
+ ];
+ if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
+if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
+ if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
+ if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
+ if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
+ if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
+ return lines.join('\n\n');
+}
+
+export const TOOLS=[
+ {type:'function',name:'search_knowledge',description:'Search the business\'s approved knowledge. Use for any fact: products, styles, sizes, colours, availability, prices, services, appointments, hours, location, policies.',
+  parameters:{type:'object',properties:{query:{type:'string',description:'What to look up, in plain words, including any size, colour, style or product name the visitor mentioned.'}},required:['query']}},
+ {type:'function',name:'conversation_guidance',description:'What this business does at this point in the conversation and what to ask next, from its own conversation flow.',
+  parameters:{type:'object',properties:{visitor_message:{type:'string'}},required:['visitor_message']}},
+ {type:'function',name:'record_details',description:'Save details the visitor has given about themselves, so they are never asked again and reach the team.',
+  parameters:{type:'object',properties:{details:{type:'array',items:{type:'object',properties:{detail:{type:'string',description:'For example: wedding date, budget, dress style, dress size, who is coming, name, email, phone'},value:{type:'string'}},required:['detail','value']}}},required:['details']}},
+ {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{}}},
+];
+
+// Maps the visitor's words for a detail to the business's question key or a stable concept.
+const DETAIL_CONCEPTS:[RegExp,string][]=[[/budget|spend|price range/i,'purchase.budget'],[/date|when|timeframe|month|wedding day|big day/i,'purchase.timeframe'],[/\bname\b/i,'contact.name'],
+ [/e-?mail/i,'contact.email'],[/phone|mobile|number/i,'contact.phone'],[/time|slot|appointment preference|preferred/i,'booking.preferred_time'],[/looking for|need|want/i,'service.need']];
+export function conceptForDetail(detail:string,questions:any[]=[]){
+ const text=clean(detail,80).toLowerCase();
+ const question=questions.find((q:any)=>q?.enabled!==false&&[q.label,q.key,q.wording].some((v:any)=>v&&String(v).toLowerCase().includes(text)));
+ if(question)return {concept:conceptFor(question),key:question.key};
+ const known=DETAIL_CONCEPTS.find(([pattern])=>pattern.test(text));
+ return {concept:known?known[1]:'custom.'+(text.replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,60)||'detail'),key:''};
+}
+
+// Runs one lookup. deps are the real services in production and fakes in tests.
+export async function runTool(name:string,args:any,deps:{search:(query:string,limit:number)=>Promise<any[]>|any[],guidance:(message:string)=>Promise<any>|any,
+ record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:()=>Promise<any>|any,questions?:any[]}){
+ if(name==='search_knowledge'){
+  const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
+  const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
+  const results=chunks.filter((chunk:any)=>!looksLikeScript(chunk?.content)).slice(0,SEARCH_RESULTS).map((chunk:any)=>({source:clean(chunk.source_title,80)||'Approved knowledge',text:clean(chunk.content,900)}));
+  return results.length?{results}:{results:[],note:'Nothing in the approved knowledge covers this. Say you will check with the team; do not guess.'};
+ }
+ if(name==='conversation_guidance')return (await deps.guidance(clean(args?.visitor_message,600)))||{note:'No specific step: answer helpfully and ask one useful question.'};
+ if(name==='record_details'){
+  const entries=(Array.isArray(args?.details)?args.details:[]).slice(0,10).map((item:any)=>({...conceptForDetail(item?.detail,deps.questions),value:clean(item?.value,300),detail:clean(item?.detail,80)})).filter((e:any)=>e.value);
+  if(!entries.length)return {saved:[]};
+  await deps.record(entries);
+  return {saved:entries.map((e:any)=>e.detail)};
+ }
+ if(name==='booking_options')return (await deps.booking())||{method:'callback_request'};
+ return {error:'Unknown lookup.'};
+}
+
+// After a reply: any figure it states must come from this turn's lookups, approved answers or the visitor's own words.
+export function auditReply(reply:string,{lookups=[],visitor='',approved=[]}:{lookups?:string[],visitor?:string,approved?:string[]}){
+ const allowed=new Set([...lookups,...approved,visitor].flatMap(text=>numbersIn(String(text||''))).map(f=>f.replace(/[\s,]/g,'')));
+ const unsupported=[...new Set(numbersIn(reply).map(f=>f.replace(/[\s,]/g,'')).filter(f=>!allowed.has(f)))];
+ return {ok:unsupported.length===0,unsupported};
+}
+
+// The text of an assistant message item in a Realtime response (text or spoken transcript).
+export function messageText(item:any){
+ return (Array.isArray(item?.content)?item.content:[]).map((part:any)=>part?.text??part?.transcript??'').join('').trim();
+}
+
+// One visitor turn against a Realtime session. `send` sends a client event; `nextDone` resolves with the next
+// response.done event. Runs lookups until Live gives a final reply (at most MAX_TOOL_ROUNDS rounds).
+export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:string)=>{},startResponse=true}:{send:(event:any)=>void,nextDone:()=>Promise<any>,userText?:string,
+ tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,startResponse?:boolean}){
+ const lookups:string[]=[],calls:any[]=[];const started=Date.now();let firstText=0;
+ if(userText!==undefined)send({type:'conversation.item.create',item:{type:'message',role:'user',content:[{type:'input_text',text:userText}]}});
+ if(startResponse)send({type:'response.create'});
+ let reply='';
+ for(let round=0;round<=MAX_TOOL_ROUNDS;round++){
+  const done=await nextDone();
+  const output=Array.isArray(done?.response?.output)?done.response.output:[];
+  const said=output.filter((item:any)=>item?.type==='message').map(messageText).filter(Boolean).join(' ').trim();
+  const functionCalls=output.filter((item:any)=>item?.type==='function_call');
+  if(said&&!firstText)firstText=Date.now()-started;
+  if(!functionCalls.length){reply=said;break;}
+  if(said)onHolding(said);
+  if(round===MAX_TOOL_ROUNDS){reply=said;break;}
+  for(const call of functionCalls){
+   let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
+   const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
+   calls.push({name:call.name,args});
+   if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));
+   send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
+  }
+  send({type:'response.create'});
+ }
+ return {reply,calls,lookups,timings:{first_text_ms:firstText,total_ms:Date.now()-started}};
+}

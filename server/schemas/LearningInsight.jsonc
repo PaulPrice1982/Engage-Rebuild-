@@ -60,6 +60,22 @@
     },
     "resolved_by": {
       "type": "string"
+    },
+    "knowledge_titles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Titles of approved knowledge sources the suggestion points the assistant to"
+    },
+    "knowledge_sources": {
+      "type": "number",
+      "description": "Approved knowledge sources included in the analysis"
+    },
+    "edited": {
+      "type": "boolean",
+      "description": "The business reworded the suggestion before adopting it"
     }
   },
   "required": [

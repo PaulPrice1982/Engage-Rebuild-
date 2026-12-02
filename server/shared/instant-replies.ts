@@ -1,0 +1,72 @@
+// Instant replies: the business's own decisions about the common questions its assistant answers straight away.
+//
+// The questions themselves come from the pre-answer list (server/shared/answer-warm.ts). For each one the business
+// can confirm the kept answer, replace it with its own approved wording, or stop it being answered instantly. Those
+// decisions are stored on the workspace as instant_replies:
+//   [{question, answer, status:'confirmed'|'edited'|'removed', updated_at, updated_by}]
+//
+// The chat path reads them through the two pure helpers below; nothing here reads or writes the database.
+//  - businessReply(workspace, normalisedQuestion) returns the business's own reply text for that question, or null.
+//  - removedQuestion(workspace, normalisedQuestion) is true when the business asked for no instant answer.
+// Questions are matched by the same normalisation the answer cache uses (normaliseQuestion in answer-cache.ts).
+//
+// Evidence rule: a business reply may state a figure (a price, a time, a size) only when that figure appears in
+// approved knowledge. It is checked when the reply is saved, and again at answer time when the caller passes the
+// approved knowledge text, so a reply whose figure has since been withdrawn from knowledge is not used.
+import {normaliseQuestion} from './answer-cache.ts';
+import {numbersIn} from './conversation-web.ts';
+
+export type InstantReplyStatus='confirmed'|'edited'|'removed';
+export type InstantReply={question:string,answer:string,status:InstantReplyStatus,updated_at:string,updated_by:string};
+
+export const INSTANT_REPLY_LIMITS={entries:300,question:300,answer:1200};
+const STATUSES=new Set(['confirmed','edited','removed']);
+const figureKey=(figure:string)=>String(figure||'').replace(/[£$€%]/g,'');
+
+// The stored decisions, cleaned. Anything malformed is ignored.
+export function instantReplies(workspace:any):InstantReply[]{
+ const rows=Array.isArray(workspace?.instant_replies)?workspace.instant_replies:[];
+ return rows.filter((row:any)=>row&&typeof row==='object'&&STATUSES.has(row.status)&&String(row.question||'').trim()).slice(0,INSTANT_REPLY_LIMITS.entries).map((row:any)=>({
+  question:String(row.question).replace(/\s+/g,' ').trim().slice(0,INSTANT_REPLY_LIMITS.question),
+  answer:String(row.answer||'').trim().slice(0,INSTANT_REPLY_LIMITS.answer),
+  status:row.status,
+  updated_at:String(row.updated_at||''),
+  updated_by:String(row.updated_by||''),
+ }));
+}
+
+// The decision for one question, matched on the normalised wording.
+export function instantReplyFor(workspace:any,normalisedQuestion:string):InstantReply|null{
+ const key=normaliseQuestion(normalisedQuestion);
+ if(!key)return null;
+ return instantReplies(workspace).find(row=>normaliseQuestion(row.question)===key)||null;
+}
+
+// Figures in a reply that approved knowledge does not contain. Currency and percentage signs are ignored, so
+// "£1,200" in the reply matches "1200" in knowledge.
+export function unsupportedFigures(answer:string,approvedText:string){
+ const approved=new Set(numbersIn(approvedText).map(figureKey));
+ return [...new Set(numbersIn(answer))].filter(figure=>!approved.has(figureKey(figure)));
+}
+
+// The business's own reply for this question, or null. Pass approvedText (the approved knowledge the turn would use)
+// to re-check the evidence rule at answer time; a reply whose figures are no longer in approved knowledge is null.
+export function businessReply(workspace:any,normalisedQuestion:string,{approvedText}:{approvedText?:string}={}):string|null{
+ const row=instantReplyFor(workspace,normalisedQuestion);
+ if(!row||row.status!=='edited'||!row.answer)return null;
+ if(typeof approvedText==='string'&&unsupportedFigures(row.answer,approvedText).length)return null;
+ return row.answer;
+}
+
+// True when the business has asked for this question never to be answered instantly.
+export function removedQuestion(workspace:any,normalisedQuestion:string):boolean{
+ return instantReplyFor(workspace,normalisedQuestion)?.status==='removed';
+}
+
+// Returns the new list with one decision set (or, with status null, cleared so the question is automatic again).
+export function setInstantReply(workspace:any,question:string,change:{status:InstantReplyStatus|null,answer?:string,actor:string,now:string}){
+ const key=normaliseQuestion(question);
+ const rows=instantReplies(workspace).filter(row=>normaliseQuestion(row.question)!==key);
+ if(change.status)rows.unshift({question:String(question).replace(/\s+/g,' ').trim().slice(0,INSTANT_REPLY_LIMITS.question),answer:String(change.answer||'').trim().slice(0,INSTANT_REPLY_LIMITS.answer),status:change.status,updated_at:change.now,updated_by:change.actor});
+ return rows.slice(0,INSTANT_REPLY_LIMITS.entries);
+}

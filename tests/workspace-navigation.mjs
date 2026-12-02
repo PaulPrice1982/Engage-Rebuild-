@@ -22,9 +22,11 @@ function mount(file,name,globals){
 }
 let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
-// v0.13: twelve, with the new Conversation flows page (was eleven).
-check(workspaceSections(false).length===12&&workspaceSections(false).some(item=>item.id==='flows'),'customers have dashboard, connections, voice/region and conversation flows sections');
-check(workspaceSections(true).length===15,'staff also have team access, AI and usage/data sections'); // v0.13: fifteen with Conversation flows (was fourteen).
+// Counts changed by design: the Instant replies page is a new customer-visible section, so customers have thirteen
+// (v0.13 had twelve) and staff sixteen (v0.13 had fifteen).
+check(workspaceSections(false).length===13&&workspaceSections(false).some(item=>item.id==='flows')&&workspaceSections(false).some(item=>item.id==='instant'),'customers have dashboard, connections, voice/region, conversation flows and instant replies sections');
+check(workspaceSections(true).length===16,'staff also have team access, AI and usage/data sections');
+check(ADMIN_WORKSPACE_GROUPS.find(group=>group.id==='assistant').sections.includes('instant'),'Instant replies sits in the Assistant group for staff');
 for(const role of [false,true])for(const value of [null,'unknown','memory','__proto__','ai','users','preview']){
  const selected=currentWorkspaceSection(value,role);
  check(workspaceSections(role).some(item=>item.id===selected),'selection always resolves to an allowed section');
@@ -33,7 +35,7 @@ const groupedIds=ADMIN_WORKSPACE_GROUPS.flatMap(group=>group.sections);
 check(groupedIds.length===new Set(groupedIds).size,'staff section groups have no duplicate links');
 check(workspaceSections(true).every(item=>groupedIds.includes(item.id)),'all staff sections remain reachable in groups');
 let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'customer_admin',email:'synthetic@example.invalid'};
-const iconNames=['CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','Phone','ShieldCheck','UserRoundCog','Users'];
+const iconNames=['CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','Phone','ShieldCheck','UserRoundCog','Users','Zap'];
 const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
  deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
  useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections,loadBackendCapabilities:async()=>new Set(),
@@ -43,7 +45,7 @@ const register=nodes(tree).find(n=>n.type==='Provider').props.value.register;
 const oldCleanup=register({id:'a',name:'Customer A',adminMode:false});
 tree=layout.render();
 let links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
-check(links.length===12,'registered customer sections render in sidebar (v0.13: twelve with Conversation flows)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
+check(links.length===13,'registered customer sections render in sidebar (thirteen with Instant replies; v0.13 had twelve)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
 check(links.every(n=>n.props.to.pathname==='/portal'&&n.props.to.search.includes('keep=1')),'links stay in customer route and preserve query');
 check(links.filter(n=>n.props['aria-current']==='page').length===1,'only one section is active');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='Try assistant','bookmarked preview selected');
@@ -55,7 +57,7 @@ location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'stale workspace menu hidden on route change');
 nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});tree=layout.render();
 links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
-check(links.length===15,'staff workspace includes all sections (v0.13: fifteen with Conversation flows)');
+check(links.length===16,'staff workspace includes all sections (sixteen with Instant replies; v0.13 had fifteen)');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='AI & voice','staff AI bookmark works');
 const staffNav=nodes(tree).find(n=>n.props['aria-label']==='Command centre');
 check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'command centre shows the release version');
@@ -72,7 +74,7 @@ location={pathname:'/portal',search:'?section=users'};tree=layout.render();
 check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visiting customer portal gets customer layout');
 nextCleanup();
 
-const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel'];
+const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel'];
 let query='?section=ai';
 const consoleView=mount('src/components/WorkspaceConsole.jsx','WorkspaceConsole',{
  ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,
@@ -82,7 +84,7 @@ for(const section of workspaceSections(true)){
  query='?section='+section.id;
  tree=consoleView.render({workspace,adminMode:false});
  check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
- check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',crm:'CallbackCrm',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel'}[section.id])),'query renders expected customer panel: '+section.id);
+ check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',crm:'CallbackCrm',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel'}[section.id])),'query renders expected customer panel: '+section.id);
 }
 for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings']]){
  query='?section='+section;tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type===panel),'staff can render '+section);

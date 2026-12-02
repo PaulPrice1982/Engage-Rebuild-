@@ -80,7 +80,9 @@ test('the console shows a new workflow only when the tenant has it and the backe
 test('the release help refresh publishes the updated Conversation Web guide over an earlier published copy',async()=>{
  const article=HELP_ARTICLES.find(row=>row.key==='conversation-web');
  assert.match(article.body,/stored separately from your settings, expire after 30 days and are then deleted/);
- assert.match(article.body,/section is hidden rather than shown with controls that would not work/);
+ // Rule changed by design in v0.13: the Conversation Web is on by default with its own page, and when it is off it is
+ // no longer hidden silently; a note explains why (ConversationWebUnavailable). The guide now says so.
+ assert.match(article.body,/a note on the page explains why and who can change it, instead of showing controls that would not work/);
  const {service,lock}=memoryService({KnowledgeSource:[{id:'help-row',workspace_id:'__detent_help_engage__',help_key:'conversation-web',help_version:1,
   help_published:{title:article.title,category:article.category,body:'Imports expire after 30 days and are then no longer shown or used.'}}]});
  const report=await refreshSuppliedHelp(service,'release-test',lock);

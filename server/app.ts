@@ -37,6 +37,8 @@ export async function createApp(){
  app.use('/api/functions/pilotLogin',rateLimit({windowMs:900000,limit:30,standardHeaders:'draft-8',legacyHeaders:false}));
  app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});
  // Raw bytes preserve multipart boundaries and uploaded audio/documents for Web Request handlers.
+ // Knowledge uploads may be a zip of up to 60 MB; every other route keeps the 24 MB limit.
+ app.use('/api/functions/ingestDocument',express.raw({type:()=>true,limit:'64mb'}));
  app.use('/api',express.raw({type:()=>true,limit:'24mb'}));
  const handlers=new Map();for(const name of await readdir(new URL('./functions/',import.meta.url))){const module=await import('./functions/'+name+'/entry.ts');handlers.set(name,module.default);}
  const webRequest=(req:any)=>{const headers=new Headers();for(const[k,v]of Object.entries<any>(req.headers))if(v!==undefined&&!['host','content-length','transfer-encoding'].includes(k))headers.set(k,Array.isArray(v)?v.join(','):v);return new Request((process.env.PUBLIC_ORIGIN||'http://localhost:3001')+req.originalUrl,{method:req.method,headers,...(!['GET','HEAD'].includes(req.method)&&req.body?.length?{body:req.body}: {})});};

@@ -3,6 +3,7 @@ import {requestUser} from '../../shared/pilot.ts';
 import { createClientFromRequest } from '../../runtime/client.ts';
 import { authorizeWorkspace } from '../../shared/access.ts';
 import { indexKnowledge, stripHtml } from '../../shared/knowledge.ts';
+import { looksLikeConversationText, CONVERSATION_REFUSAL } from '../../shared/knowledge-files.ts';
 
 export default async function (req) {
   try {
@@ -19,6 +20,8 @@ export default async function (req) {
     if (title.length < 2) return Response.json({ error: 'Give this knowledge source a title.' }, { status: 400 });
     if (content.length < 40) return Response.json({ error: 'Add a little more content so the agent has something to learn from.' }, { status: 400 });
     if (content.length > 400000) return Response.json({ error: 'This is too long for one source. Split it into a few entries.' }, { status: 400 });
+    // Example conversations shape how the assistant talks (Conversation flows); they are never facts.
+    if (looksLikeConversationText(content)) return Response.json({ error: CONVERSATION_REFUSAL }, { status: 400 });
 
     const auth = await authorizeWorkspace(base44, user, body.workspaceId);
     if (auth.error) return Response.json({ error: auth.error }, { status: auth.status });

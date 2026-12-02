@@ -2,6 +2,11 @@
   "name": "Workspace",
   "type": "object",
   "properties": {
+    "instant_replies": {
+      "type": "array",
+      "default": [],
+      "description": "The business's decisions on instant replies: [{question, answer, status confirmed|edited|removed, updated_at, updated_by}]"
+    },
     "business_name": {
       "type": "string",
       "description": "Customer business name"

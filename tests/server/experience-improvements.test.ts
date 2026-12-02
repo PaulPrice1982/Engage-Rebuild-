@@ -102,7 +102,11 @@ test('Rec 5: timings are settings, clamped to safe limits, with the business ove
  assert.equal(voiceTuning({},{VOICE_TUNING:'not json'}).confirm_ms,350,'A bad setting falls back safely');
  assert.equal(turnDetection('speakerphone',{tuning:{speaker_silence_ms:1100}}).silence_duration_ms,1100);
  assert.equal(turnDetection('desktop',{tuning:{eagerness:'medium'}}).eagerness,'medium');
- assert.equal(turnDetection('desktop',{spelling:true,tuning:{eagerness:'high'}}).eagerness,'low','Spelling stays patient');
+ // Rule changed by design in v0.13: spelling no longer uses semantic_vad at eagerness "low" (which left visitors waiting
+ // after the last letter) but a fixed, longer silence (spelling_silence_ms). A business eagerness override still
+ // cannot make spelling impatient.
+ const spelt=turnDetection('desktop',{spelling:true,tuning:{eagerness:'high',spelling_silence_ms:1600}});
+ assert.equal(spelt.type,'server_vad','Spelling stays patient');assert.equal(spelt.silence_duration_ms,1600);assert.equal(spelt.eagerness,undefined);
 });
 
 test('Rec 5: suggestions need enough sessions and stay conservative; the report is generated from the records',()=>{

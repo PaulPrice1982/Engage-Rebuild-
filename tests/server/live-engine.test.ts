@@ -1,0 +1,99 @@
+// v0.14 ChatGPT Live engine: one Live model writes every typed reply, with this business's knowledge, flow, guidance,
+// booking method and approved answers supplied as instructions and lookups. The Live connection is simulated here (no
+// network); the real one is proven on Dev. Synthetic data only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {buildInstructions,exampleExchanges,looksLikeScript,runTool,runTurn,auditReply,conceptForDetail,HOLDING_LINES,TOOLS} from '../../server/shared/live-brain.ts';
+import {liveTextTurn,closeLiveTextSessions,openLiveSessions} from '../../server/shared/live-text.ts';
+import {useLiveTurn,LIVE_UNAVAILABLE,liveEngineEnabled} from '../../server/shared/live-chat.ts';
+import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+
+const GRAPH={routes:[{id:'bridal',label:'Wedding dresses',entry:'welcome'}],nodes:[{id:'welcome',purpose:'Congratulate and ask the date',phrases:['I am getting married in November and need a dress'],
+ examples:[{text:'Congratulations! November is a lovely time. Our gowns start at £900. When is the big day?'}],follow_up_concepts:['purchase.timeframe']}],edges:[]};
+
+test('instructions carry the business, its guidance, tone-only examples, approved answers and what the visitor has said',()=>{
+ const examples=exampleExchanges(GRAPH);
+ assert.equal(examples.length,1);assert.ok(!/900|£/.test(examples[0]),'Figures in examples never reach Live');
+ const text=buildInstructions({workspace:{business_name:'Synthetic Bridal'},guidance:['Always mention free parking.'],examples,approved:[{question:'Do you do alterations?',answer:'Yes, in house.'}],channel:'voice',known:'Budget: about £2,000'});
+ for(const part of ['Synthetic Bridal','free parking','Do you do alterations?','tone and style only','Budget: about £2,000','search_knowledge','congratulate','one to three short sentences','interrupts'])assert.ok(text.includes(part),part);
+ assert.ok(HOLDING_LINES.length>=6&&HOLDING_LINES.every(line=>text.includes(line)),'A broad range of holding lines');
+ assert.deepEqual(TOOLS.map(t=>t.name),['search_knowledge','conversation_guidance','record_details','booking_options']);
+});
+
+test('lookups never offer example conversations as facts, and say plainly when nothing is known',async()=>{
+ const script='Bride: I am getting married in November\nConsultant: Lovely!\nBride: first appointment please\nConsultant: Of course';
+ assert.equal(looksLikeScript(script),true);assert.equal(looksLikeScript('Aurora gown: lace, sizes 8 to 16, £1,200.'),false);
+ const deps:any={search:()=>[{source_title:'Scripts',content:script},{source_title:'Catalogue',content:'Aurora gown: lace, sizes 8 to 16, £1,200.'}],guidance:()=>null,record:()=>{},booking:()=>({method:'callback_request'})};
+ const found:any=await runTool('search_knowledge',{query:'Aurora size 14'},deps);
+ assert.deepEqual(found.results.map((r:any)=>r.source),['Catalogue']);
+ const none:any=await runTool('search_knowledge',{query:'veils'},{...deps,search:()=>[]});
+ assert.match(none.note,/do not guess/);
+ const saved:any=[];await runTool('record_details',{details:[{detail:'wedding date',value:'October'},{detail:'budget',value:'£2,000'}]},{...deps,record:(e:any)=>saved.push(...e)});
+ assert.deepEqual(saved.map((e:any)=>e.concept),['purchase.timeframe','purchase.budget']);
+ assert.equal(conceptForDetail('dress size').concept,'custom.dress_size');
+});
+
+const done=(...output:any[])=>({type:'response.done',response:{output}});
+const message=(text:string)=>({type:'message',role:'assistant',content:[{type:'output_text',text}]});
+const call=(name:string,args:any,id='c1')=>({type:'function_call',name,call_id:id,arguments:JSON.stringify(args)});
+
+test('a turn: holding line, lookup, then the answer; the audit flags figures no lookup returned',async()=>{
+ const sent:any[]=[],held:string[]=[];
+ const responses=[done(message('Bear with me one moment.'),call('search_knowledge',{query:'Aurora size 14'})),done(message('The Aurora comes in sizes 8 to 16, so a 14 is available to try.'))];
+ const result=await runTurn({send:e=>sent.push(e),nextDone:async()=>responses.shift(),userText:'Do you have the Aurora in a 14?',onHolding:t=>held.push(t),
+  tools:async(name)=>name==='search_knowledge'?{results:[{source:'Catalogue',text:'Aurora gown: lace, sizes 8 to 16.'}]}:{}});
+ assert.deepEqual(held,['Bear with me one moment.']);
+ assert.equal(result.reply,'The Aurora comes in sizes 8 to 16, so a 14 is available to try.');
+ assert.ok(sent.some(e=>e.type==='conversation.item.create'&&e.item.type==='function_call_output'&&e.item.call_id==='c1'));
+ assert.equal(auditReply(result.reply,{lookups:result.lookups,visitor:'Do you have the Aurora in a 14?'}).ok,true);
+ assert.deepEqual(auditReply('The Aurora is £1,500.',{lookups:result.lookups,visitor:''}).unsupported,['£1500']);
+});
+
+test('one Live session per conversation, kept open between messages, history replayed once, never shared',async()=>{
+ closeLiveTextSessions();const opened:any[]=[];
+ const open=async({instructions}:any)=>{const events:any[]=[],queue:any[]=[];const session:any={sent:events,instructions,send:(e:any)=>{events.push(e);if(e.type==='response.create')queue.push(done(message('Reply '+events.length)));},
+  nextDone:async()=>queue.shift(),close(){session.closed=true;},lastUsed:0,busy:Promise.resolve(),closed:false};opened.push(session);return session;};
+ const turn=(id:string,text:string,history:any[]=[])=>liveTextTurn({conversationId:id,apiKey:'k',instructions:'i',history,userText:text,tools:async()=>({}),open:open as any});
+ await turn('conv-a','Hello',[{role:'visitor',content:'Earlier'},{role:'agent',content:'Earlier reply'}]);
+ await turn('conv-a','Second');
+ await turn('conv-b','Hello');
+ assert.equal(opened.length,2,'Reused within a conversation, separate for another');
+ assert.equal(opened[0].sent.filter((e:any)=>e.type==='conversation.item.create'&&e.item.type==='message').length,4,'Two replayed messages and two visitor turns');
+ assert.ok(!opened[1].sent.some((e:any)=>JSON.stringify(e).includes('Earlier')),'Nothing from conversation A reaches B');
+ assert.equal(openLiveSessions(),2);closeLiveTextSessions();
+});
+
+test('Live answers typed chat end to end and the turn is stored; unreachable Live never falls back to another engine',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  assert.equal(liveEngineEnabled(),true);assert.equal(liveEngineEnabled({OPENAI_API_KEY:'k',LIVE_ENGINE:'off'}),false);
+  const ctx=await fixture();let seen:any=null;
+  useLiveTurn(async(args:any)=>{seen=args;args.onHolding('Let me find that for you.');const tool:any=await args.tools('search_knowledge',{query:'garden offices'});
+   return {reply:'Yes, we design and install insulated garden offices across Surrey.',calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(tool)],timings:{first_text_ms:300,total_ms:900}};});
+  const released:any[]=[];
+  const body=await (await ctx.post(ctx.chat,{message:'Do you install garden offices?'},{onAnswerReady:(e:any)=>released.push(e)})).json();
+  assert.equal(body.answer,'Yes, we design and install insulated garden offices across Surrey.');
+  assert.equal(body.grounded,true);assert.equal(ctx.answerPrompts.length,0,'The previous engine wrote nothing');
+  assert.equal(released[0]?.holding,true,'The holding line is released first');
+  assert.ok(seen.instructions.includes('Synthetic Garden Rooms'));
+  const agent=ctx.tables.Message.find((m:any)=>m.role==='agent');assert.equal(agent.turn_trace.engine,'live');
+  useLiveTurn(async()=>{throw Error('unreachable');});
+  const down=await (await ctx.post(ctx.chat,{message:'What sizes do you build?',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
+  assert.equal(down.answer,LIVE_UNAVAILABLE);assert.equal(ctx.answerPrompts.length,0,'No fallback to another engine');
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('the core knowledge pack is preloaded: key sources first, never example conversations, within budget, and it counts as approved',async()=>{
+ const {corePack,buildInstructions:build,auditReply:audit,CORE_BUDGET}=await import('../../server/shared/live-brain.ts');
+ const chunks=[{source_id:'a',source_title:'Lookbook',position:0,content:'Our dresses are designed in Halesowen.'},{source_id:'a',source_title:'Lookbook',position:1,content:'Second lookbook page.'},
+  {source_id:'f',source_title:'FAQs',position:0,content:'Appointments last two hours and are free.'},{source_id:'f',source_title:'FAQs',position:1,content:'Alterations are priced from £95.'},
+  {source_id:'s',source_title:'Scripts',position:0,content:'Bride: married in November\nConsultant: Lovely\nBride: appointment\nConsultant: Yes'}];
+ const pack=corePack(chunks);
+ assert.ok(pack.indexOf('[FAQs]')<pack.indexOf('[Lookbook]'),'Key sources first');
+ assert.ok(pack.includes('from £95')&&pack.includes('designed in Halesowen')&&!pack.includes('Second lookbook page'),'Key sources in full, others by their opening');
+ assert.ok(!pack.includes('November'),'Example conversations are never preloaded as facts');
+ assert.ok(corePack(Array.from({length:100},(_,i)=>({source_id:'f',source_title:'FAQs',position:i,content:'x'.repeat(800)}))).length<=CORE_BUDGET);
+ const text=build({workspace:{business_name:'B'},core:pack});
+ assert.ok(text.includes('CORE KNOWLEDGE')&&text.includes('answer straight away with no lookup'));
+ assert.equal(audit('Alterations are from £95.',{lookups:[pack]}).ok,true,'A preloaded figure is approved');
+});

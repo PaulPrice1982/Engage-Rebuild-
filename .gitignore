@@ -11,3 +11,6 @@ var/
 # P2-08: reviewer packets and their answer keys stay out of git (keys must never reach reviewers).
 evaluation/packets/
 evaluation/keys/
+
+# Claude builder worktrees (never committed)
+.claude/worktrees/

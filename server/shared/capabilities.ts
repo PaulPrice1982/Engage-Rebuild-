@@ -9,7 +9,8 @@ export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voic
 // native_claims_v1 (one voice from start to finish) also needs native_voice_v1: approved claims are voiced by the live
 // model and checked before playback.
 // Next 4 small_talk_v1: off unless ENGAGE_CAPABILITIES lists it, the workspace has it and its owner switches small talk on.
-// Speed step 2 streaming_answers_v1: v0.9 streams for every workspace unless STREAM_ANSWERS=off (see streamed-answer.ts); the capability remains for reporting.
+// Speed step 2 streaming_answers_v1: since v0.12 streaming is off unless STREAM_ANSWERS=on, and a workspace can opt out
+// with streaming_answers_off (see streamed-answer.ts). The capability remains for reporting only: it has no staff switch.
 export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1'] as const;
 
 const LEGACY_DEV=['guided_handoff','voice_forms','live_voice','elevenlabs','conversation_examples','conversation_web_v1'];

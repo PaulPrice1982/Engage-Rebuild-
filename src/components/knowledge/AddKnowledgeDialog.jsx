@@ -11,7 +11,15 @@ import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/use-toast';
 import WebsiteManager from './WebsiteManager';
 
-const TEXT_FILE = /\.(txt|md|markdown|csv|json|html?)$/i;
+// Plain text files are read in the browser. Everything else (PDF, Word, spreadsheets, CSV and zip files) is read on
+// the server, which also keeps spreadsheet and CSV rows whole and refuses example conversations.
+const TEXT_FILE = /\.(txt|md|markdown|json|html?)$/i;
+const UPLOADABLE = /\.(pdf|docx|xlsx|csv|zip|txt|md|markdown|json|html?)$/i;
+const ACCEPT = '.pdf,.docx,.xlsx,.csv,.zip,.txt,.md,.markdown,.json,.html,.htm';
+const MB = 1024 * 1024;
+// Largest file accepted for each type, matching the server.
+const uploadLimit = (name) => /\.zip$/i.test(name) ? 60 * MB : /\.(xlsx|csv)$/i.test(name) ? 20 * MB : 10 * MB;
+const limitLabel = (name) => /\.zip$/i.test(name) ? '60 MB' : /\.(xlsx|csv)$/i.test(name) ? '20 MB' : '10 MB';
 
 const readError = (error) =>
   error?.response?.data?.error || error?.data?.error || error?.message || 'Something went wrong. Please try again.';
@@ -24,7 +32,9 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
   const [error, setError] = useState('');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [file, setFile] = useState(null);
+  const [files, setFiles] = useState([]);
+  const [progress, setProgress] = useState(null);
+  const [results, setResults] = useState([]);
   const [url, setUrl] = useState('');
   const [pageContent, setPageContent] = useState('');
   const [pagePreview,setPagePreview]=useState(null);
@@ -34,7 +44,9 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     setTab('url');
     setTitle('');
     setContent('');
-    setFile(null);
+    setFiles([]);
+    setProgress(null);
+    setResults([]);
     setUrl('');
     setPageContent('');
     setPagePreview(null);
@@ -62,38 +74,63 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     }
   };
 
+  // One file at a time, so a large batch shows its progress and one failure does not stop the rest.
+  const uploadOne = async (file, fileTitle) => {
+    if (!UPLOADABLE.test(file.name)) throw new Error('Use a PDF, Word, spreadsheet (.xlsx), CSV, zip, text or HTML file.');
+    if (file.size > uploadLimit(file.name)) throw new Error('Use a file smaller than ' + limitLabel(file.name) + '. Split larger files before uploading.');
+    if (TEXT_FILE.test(file.name)) {
+      const text = await file.text();
+      await base44.functions.invoke('ingestText', {
+        workspaceId: workspace.id,
+        title: fileTitle,
+        content: text,
+        type: 'document',
+        fileName: file.name,
+      });
+      return { added: 1, notes: [] };
+    }
+    const form = new FormData();
+    form.set('workspaceId', workspace.id);
+    form.set('title', fileTitle);
+    form.set('file', file);
+    const response = await base44.functions.invoke('ingestDocument', form);
+    const data = response?.data || {};
+    const notes = [...(data.refused || []).map((item) => item.file + ': ' + item.message), ...(data.skipped || []).map((item) => item.file + ': ' + item.reason)];
+    return { added: data.sources?.length || 1, notes };
+  };
+
   const submitFile = async (event) => {
     event.preventDefault();
-    if (!file) {
+    if (!files.length) {
       setError('Choose a file first.');
       return;
     }
     setError('');
-    if (file.size > 10 * 1024 * 1024) { setError('Use a file smaller than 10 MB. Split larger documents before uploading.'); return; }
-    if (!/\.(pdf|txt|md|markdown|csv|json|html?|docx)$/i.test(file.name)) { setError('Use a PDF, Word, text, CSV, JSON or HTML file.'); return; }
+    setResults([]);
     setBusy(true);
-    try {
-      if (TEXT_FILE.test(file.name)) {
-        const text = await file.text();
-        await base44.functions.invoke('ingestText', {
-          workspaceId: workspace.id,
-          title: title || file.name,
-          content: text,
-          type: 'document',
-          fileName: file.name,
-        });
-      } else {
-        const form = new FormData();
-        form.set('workspaceId', workspace.id);
-        form.set('title', title || file.name);
-        form.set('file', file);
-        await base44.functions.invoke('ingestDocument', form);
+    const outcome = [];
+    let added = 0;
+    for (const [index, file] of files.entries()) {
+      setProgress({ done: index, total: files.length, current: file.name });
+      try {
+        const result = await uploadOne(file, files.length === 1 ? (title || file.name) : file.name);
+        added += result.added;
+        outcome.push({ file: file.name, ok: true, notes: result.notes });
+      } catch (err) {
+        outcome.push({ file: file.name, ok: false, message: readError(err) });
       }
-      finish('Document imported — review and approve it to go live');
-    } catch (err) {
-      setError(readError(err));
-      setBusy(false);
     }
+    setProgress(null);
+    const failed = outcome.filter((item) => !item.ok);
+    if (!failed.length && !outcome.some((item) => item.notes?.length)) {
+      finish(added === 1 ? 'Document imported — review and approve it to go live' : added + ' sources imported — review and approve them to go live');
+      return;
+    }
+    // Something needs the owner's attention: keep the dialog open and show what happened to each file.
+    setResults(outcome);
+    setBusy(false);
+    if (failed.length === outcome.length) setError(failed.length === 1 ? failed[0].message : 'None of the files could be added. See the details below.');
+    else onSaved?.();
   };
 
   const submitUrl = async (event) => {
@@ -125,7 +162,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
         <DialogHeader>
           <DialogTitle className="font-display text-2xl font-normal">Add knowledge</DialogTitle>
           <DialogDescription>
-            Import website pages, upload a file or paste text.
+            Import website pages, upload files (including spreadsheets and zip files) or paste text.
           </DialogDescription>
         </DialogHeader>
 
@@ -168,15 +205,21 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
           <TabsContent value="file" className="mt-0 min-w-0">
             <form onSubmit={submitFile} className="space-y-4">
               <div className="space-y-2">
-                <Label htmlFor="source-file">Document</Label>
+                <Label htmlFor="source-file">Documents</Label>
                 <Input
                   id="source-file"
                   type="file"
-                  accept=".pdf,.txt,.md,.markdown,.csv,.json,.html,.docx"
-                  onChange={(event) => setFile(event.target.files?.[0] || null)}
+                  multiple
+                  accept={ACCEPT}
+                  onChange={(event) => { setFiles(Array.from(event.target.files || [])); setResults([]); setError(''); }}
                 />
                 <p className="text-xs text-muted-foreground">
-                  PDF, Word, text, CSV or HTML. Files are kept private to your workspace.
+                  PDF, Word, Excel spreadsheet (.xlsx), CSV, text or HTML, or a zip of them. You can choose several files at once.
+                  Each spreadsheet sheet becomes its own source and every row is kept together. PDF and Word up to 10 MB,
+                  spreadsheets and CSV up to 20 MB, zip files up to 60 MB with at most 50 files. Files are kept private to your workspace.
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Example conversations or scripts belong in Conversation flows, step 2, not here.
                 </p>
               </div>
               <div className="space-y-2">
@@ -185,13 +228,25 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                   id="source-file-title"
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
-                  placeholder={file?.name || 'Product catalogue 2026'}
+                  disabled={files.length > 1}
+                  placeholder={files.length > 1 ? 'Each file keeps its own name' : files[0]?.name || 'Product catalogue 2026'}
                 />
               </div>
+              {progress && <p role="status" className="text-sm text-muted-foreground">{`Uploading ${progress.done + 1} of ${progress.total}: ${progress.current}`}</p>}
+              {results.length > 0 && (
+                <ul aria-label="Upload results" className="space-y-1 rounded-lg border p-3 text-sm">
+                  {results.map((item, index) => (
+                    <li key={item.file + index}>
+                      <span className="font-medium">{item.file}</span>: {item.ok ? 'added for review' : item.message}
+                      {item.notes?.map((note, n) => <span key={n} className="block text-xs text-muted-foreground">{note}</span>)}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {error && <p className="text-sm text-rose-600">{error}</p>}
               <Button type="submit" disabled={busy} className="w-full sm:w-auto">
                 {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                {busy ? 'Reading and indexing…' : 'Import for review'}
+                {busy ? 'Reading and indexing…' : files.length > 1 ? 'Import ' + files.length + ' files for review' : 'Import for review'}
               </Button>
             </form>
           </TabsContent>

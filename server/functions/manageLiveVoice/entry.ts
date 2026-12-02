@@ -1,4 +1,5 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
+import {liveEngineEnabled} from '../../shared/live-chat.ts';
 import {findLiveVoice,startLiveVoice} from '../../runtime/live-voice.ts';
 import {findSpeechEngine,startSpeechEngine} from '../../runtime/speech-engine.ts';
 import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
@@ -10,12 +11,13 @@ import {callbackSnapshot} from '../../shared/callback-config.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
 import {memoryStart} from '../../shared/visitor-memory.ts';
 export default async function(req){
- if(!liveVoiceEnabled())return Response.json({error:'Live voice is available in Engage Dev only.'},{status:404});
+ if(!liveVoiceEnabled()&&!liveEngineEnabled())return Response.json({error:'Live voice is available in Engage Dev only.'},{status:404});
  try{
   const body=await req.json(),client=createClientFromRequest(req),auth=await voiceAccess(client,req,body);
   const testHarness=body.testHarness===true&&guidedHandoffEnabled()&&normaliseOrigin(req.headers.get('origin'))===normaliseOrigin(process.env.PUBLIC_ORIGIN);
   if(auth.error)return Response.json({error:auth.error},{status:auth.status});
-  const realtime=body.voiceProvider===BRIDAL_REALTIME_PROVIDER;
+  // v0.14: ChatGPT Live is the only voice; the bridal ElevenLabs engine is not used while it is on.
+  const realtime=body.voiceProvider===BRIDAL_REALTIME_PROVIDER||liveEngineEnabled();
   const engine=!realtime&&!body.testHarness&&bridalSpeechEngine(body.key,body.hostOrigin);
   if(!['start','status','stop','answer','ready','edit','transcript'].includes(body.action))return Response.json({error:'Unknown voice action.'},{status:400});
   let conversation=body.conversationId?await validVoiceSession(client,auth.workspace,body.conversationId,body.sessionToken):null;

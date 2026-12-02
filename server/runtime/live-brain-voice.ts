@@ -1,0 +1,92 @@
+// Voice through ChatGPT Live (v0.14). The visitor's browser connects straight to one OpenAI Realtime session (WebRTC):
+// Live listens, decides, looks things up and speaks, all in its own single voice. The server keeps a side connection to
+// the same session to run the lookups against this business's data, to save both sides of the conversation, and to
+// show the visitor any booking button or form. The visitor can talk over Live at any time: Live stops and listens.
+// Nothing else speaks: there is no separate text-to-speech voice, pre-recorded clip or second engine.
+import {liveModel,auditReply,messageText,TOOLS} from '../shared/live-brain.ts';
+export const LIVE_VOICE_PROVIDER='openai-realtime';
+const realtimeApi='https://api.openai.com/v1/realtime';
+
+// Turn detection: Live answers as soon as the visitor stops, and stops speaking when the visitor talks over it.
+// Loudspeakers (iPad, laptop speakers) use a fixed silence so room noise cannot hold the turn open; headsets use
+// semantic detection, which also waits through a natural mid-sentence pause.
+export function liveTurnDetection(deviceClassName:string){
+ const loud=['speakerphone','mobile','desktop','default',''].includes(String(deviceClassName||''));
+ return loud?{type:'server_vad',threshold:0.6,prefix_padding_ms:300,silence_duration_ms:650,create_response:true,interrupt_response:true}
+  :{type:'semantic_vad',eagerness:'high',create_response:true,interrupt_response:true};
+}
+export const liveNoiseReduction=(deviceClassName:string)=>['wired_headset','bluetooth_headset'].includes(String(deviceClassName||''))?'near_field':'far_field';
+
+export function liveVoiceSession({instructions,voice,deviceClassName}:{instructions:string,voice:string,deviceClassName:string}){
+ return {type:'realtime',model:liveModel(),instructions,tools:TOOLS,tool_choice:'auto',output_modalities:['audio'],
+  audio:{input:{transcription:{model:'gpt-4o-mini-transcribe',language:'en'},noise_reduction:{type:liveNoiseReduction(deviceClassName)},turn_detection:liveTurnDetection(deviceClassName)},
+   output:{voice:voice||'marin'}}};
+}
+
+export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream:any=fetch){
+ const form=new FormData();form.set('sdp',sdp);form.set('session',JSON.stringify(session));
+ const headers=new Headers();headers.set('Authorization','Bearer '+apiKey);
+ const result=await upstream(realtimeApi+'/calls',{method:'POST',headers,body:form,signal:AbortSignal.timeout(20000)});
+ if(!result.ok)throw Error('Live voice is unavailable for the configured OpenAI account. Please try again later or type your question.');
+ const callId=result.headers.get('location')?.split('/').at(-1);
+ if(!callId||!/^rtc_[a-zA-Z0-9_-]{1,150}$/.test(callId))throw Error('The voice service returned an invalid connection.');
+ const hangup=()=>upstream(realtimeApi+'/calls/'+callId+'/hangup',{method:'POST',headers,signal:AbortSignal.timeout(5000)}).catch(()=>{});
+ const answer=await result.text();
+ if(!answer.startsWith('v=0')){void hangup();throw Error('The voice service returned an invalid connection.');}
+ return {sdp:answer,url:'wss://api.openai.com/v1/realtime?call_id='+encodeURIComponent(callId),hangup};
+}
+
+// The side-connection logic: lookups, saving and turns for the widget. Pure enough to test with a fake session.
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core=''}:{
+ send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
+ saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[]})=>Promise<any>,
+ onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string}){
+ let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false;
+ // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
+ const samples={useful:[] as number[],holding:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
+ const finish=async(text:string,interrupted:boolean)=>{
+  await Promise.race([visitorSaved,new Promise(resolve=>setTimeout(resolve,1500))]);
+  const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{})};
+  const audit=auditReply(text,{lookups:[...lookups,core],visitor:question});
+  const reply=await saveAgent({text,interrupted,timings,audit,lookups}).catch(()=>null);
+  onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
+  lookups=[];firstAudio=0;
+ };
+ return {
+  async handle(event:any){
+   if(closed||!event?.type)return;
+   switch(event.type){
+    case 'input_audio_buffer.speech_started':onState('listening');break;
+    case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;onState('thinking');break;
+    case 'conversation.item.input_audio_transcription.completed':{
+     const text=String(event.transcript||'').trim();if(!text)break;
+     question=text;visitorSaved=saveVisitor(text).catch(()=>null);break;}
+    case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
+    case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
+    case 'response.done':{
+     const output=Array.isArray(event.response?.output)?event.response.output:[];
+     const said=output.filter((item:any)=>item?.type==='message').map(messageText).filter(Boolean).join(' ').trim();
+     const calls=output.filter((item:any)=>item?.type==='function_call');
+     const interrupted=event.response?.status==='cancelled';
+     if(calls.length&&!interrupted){
+      if(said&&speechStopped&&firstAudio)keep(samples.holding,firstAudio-speechStopped);
+      await visitorSaved;
+      for(const call of calls){
+       let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
+       const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
+       if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));
+       send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
+      }
+      send({type:'response.create'});
+      break;
+     }
+     if(said&&!interrupted&&speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);
+     if(said)await finish(said,interrupted);
+     break;
+    }
+   }
+  },
+  close(){closed=true;},
+  stats:()=>({useful_samples:[...samples.useful],holding_samples:[...samples.holding]}),
+ };
+}

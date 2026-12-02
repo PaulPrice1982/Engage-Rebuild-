@@ -6,7 +6,7 @@ export const TUNING_LIMITS:Record<string,[number,number,number]>={
  spelling_wait_ms:[1000,5000,2500], // how long an unfinished spelled email or number waits for the rest
  progress_delay_ms:[800,4000,800],  // how long work must be pending before a holding phrase (v0.9: as early as allowed)
  speaker_silence_ms:[500,1500,900], // end-of-speech silence on a phone speaker
- spelling_silence_ms:[800,2500,1400],// end-of-speech silence while a visitor spells on a phone speaker
+ spelling_silence_ms:[800,2500,1400],// end-of-speech silence while a visitor spells an email or phone number (every device since v0.13)
 };
 export const EAGERNESS=['auto','low','medium','high'];
 

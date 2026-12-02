@@ -19,6 +19,7 @@ import {lowRiskAnswer,riskBasedChecksEnabled} from '../../shared/risk-check.ts';
 import {similarQuestion,warmCandidates} from '../../shared/instant-match.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
+import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,answerRecords,answerSchema,buildAnswerPrompt,promptPassages} from '../../shared/answer-prompt.ts';
@@ -142,6 +143,19 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const [guardrails,behaviour]=await Promise.all([platformGuardrails.active(),readAssistantBehaviour(service,workspace)]);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
   const history=(conversation.message_count||0)>0 ? asList(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:guided?61:9})).filter(item=>item.id!==visitorMessage.id||!item.id).reverse() : [];
+  // v0.14 ChatGPT Live: every typed turn is answered by the one Live model, with this business's knowledge, flow,
+  // guidance, booking method and approved answers supplied as instructions and lookups (server/shared/live-chat.ts).
+  // No other engine replies. LIVE_ENGINE=off (environment) returns to the previous engine; without an OpenAI key Live
+  // cannot run. Voice turns use Live voice directly and do not come through here.
+  if(liveEngineEnabled()&&!rehearsal&&!warm&&body.inputMode!=='voice'){
+   const [engagement,guidanceRows,calendar]=await Promise.all([
+    handoffConfig(service,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
+    adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
+   return liveChatTurn({service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
+    guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
+    calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
+    search:async(query:string,limit:number)=>{const index=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
+  }
   const bridal=guided&&body.key===bridalDemoKey;
   const previous=history.at(-1);
   const acceptedOffer=bridal&&acceptsAppointmentOffer(visitorText,previous);

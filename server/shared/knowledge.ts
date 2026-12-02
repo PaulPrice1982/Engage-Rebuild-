@@ -272,8 +272,9 @@ export function buildContext(chunks, maxChars = 7000) {
   return parts.join('\n\n---\n\n');
 }
 
-export async function indexKnowledge(base44, workspace, { title, type, text, sourceUrl = '', fileUri = '', fileName = '', pageUrls = [] }) {
-  const chunks = chunkText(text);
+// chunks: optional ready-made chunks, used by spreadsheet and CSV imports so each row stays whole in one chunk.
+export async function indexKnowledge(base44, workspace, { title, type, text, sourceUrl = '', fileUri = '', fileName = '', pageUrls = [], chunks: provided = null }) {
+  const chunks = Array.isArray(provided) ? provided.map((chunk) => String(chunk || '').trim()).filter(Boolean) : chunkText(text);
   const source = await base44.asServiceRole.entities.KnowledgeSource.create({
     workspace_id: workspace.id,
     owner_email: workspace.owner_email || '',

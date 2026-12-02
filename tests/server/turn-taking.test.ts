@@ -99,7 +99,10 @@ test('P2-03 listening settings follow the device and are more patient while spel
  assert.equal(tt.deviceProfile({form:'mobile',output:'headset'}),'headset');
  assert.equal(tt.deviceProfile(undefined),'desktop');
  assert.deepEqual(tt.turnDetection('desktop'),{create_response:false,interrupt_response:true,type:'semantic_vad',eagerness:'auto'});
- assert.equal(tt.turnDetection('desktop',{spelling:true}).eagerness,'low');
+ // Rule changed by design in v0.13: while an email or phone number is spelled every device waits for a fixed silence
+ // (server_vad, spelling_silence_ms) instead of semantic_vad at eagerness "low", which could keep the visitor waiting.
+ const spelt=tt.turnDetection('desktop',{spelling:true});
+ assert.equal(spelt.type,'server_vad');assert.equal(spelt.silence_duration_ms,1400);
  assert.equal(tt.turnDetection('mobile').eagerness,'medium');
  const speaker=tt.turnDetection('speakerphone'),spelling=tt.turnDetection('speakerphone',{spelling:true});
  assert.equal(speaker.type,'server_vad');assert.ok(speaker.threshold>0.5,'A higher threshold rejects room noise and echo');assert.ok(spelling.silence_duration_ms>speaker.silence_duration_ms);

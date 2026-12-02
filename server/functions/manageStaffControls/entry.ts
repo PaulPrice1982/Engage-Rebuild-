@@ -27,6 +27,10 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
  native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
  small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
 };
+// The tenant capabilities this screen switches. streaming_answers_v1 is a tenant capability kept for reporting only
+// (streaming follows STREAM_ANSWERS and streaming_answers_off), so it has no switch here: listing it showed a blank
+// checkbox that did nothing. A workspace that already carries it keeps it when staff save.
+export const STAFF_FEATURES=(TENANT_CAPABILITIES as readonly string[]).filter(key=>key in FEATURES);
 export const LIMITS={daily_message_limit:[1,1000,500],live_voice_session_limit:[1,10,2],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0]} as const;
 const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode'];
 
@@ -55,11 +59,11 @@ export function staffChanges(workspace:any,values:any,env:any=process.env){
  if('capabilities' in values){
   if(!Array.isArray(values.capabilities))return {error:'Choose the features as a list.'};
   const wanted=[...new Set(values.capabilities.map(String))];
-  const unknown=wanted.filter(item=>!(TENANT_CAPABILITIES as readonly string[]).includes(item));
+  const unknown=wanted.filter(item=>!STAFF_FEATURES.includes(item));
   if(unknown.length)return {error:'Unknown feature: '+unknown.join(', ')+'.'};
   for(const item of wanted){const need=FEATURES[item]?.requires;if(need&&!wanted.includes(need))return {error:FEATURES[item].label+' needs '+FEATURES[need].label+' switched on too.'};}
   // Capabilities this screen does not manage are kept as they are.
-  const others=(Array.isArray(workspace?.capabilities)?workspace.capabilities:[]).filter((item:any)=>!(TENANT_CAPABILITIES as readonly string[]).includes(item));
+  const others=(Array.isArray(workspace?.capabilities)?workspace.capabilities:[]).filter((item:any)=>!STAFF_FEATURES.includes(item));
   changes.capabilities=[...others,...wanted];
   // A default-on feature that staff untick is recorded as switched off for this business.
   changes.capabilities_off=DEFAULT_ON_TENANT_CAPABILITIES.filter(item=>!wanted.includes(item));
@@ -82,7 +86,7 @@ export function workspaceControls(workspace:any,env:any=process.env){
  const allowed=environmentCapabilities(env);
  const limits=voiceLimits(workspace,env);
  return {
-  features:(TENANT_CAPABILITIES as readonly string[]).map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:allowed.has(key)})),
+  features:STAFF_FEATURES.map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:allowed.has(key)})),
   settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:LIVE_VOICES.includes(workspace?.realtime_voice_name)?workspace.realtime_voice_name:'marin',
    daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],LIMITS.daily_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),

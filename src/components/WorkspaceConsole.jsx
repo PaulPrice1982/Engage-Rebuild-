@@ -27,6 +27,7 @@ import LearningPanel from '@/components/conversations/LearningPanel';
 import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
+import InstantRepliesPanel from '@/components/InstantRepliesPanel';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
   const { toast } = useToast();
@@ -102,6 +103,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
           <AgentPanel workspace={ws} onWorkspaceChange={update} />
           <AgentInstructionsPanel workspace={ws} onWorkspaceChange={update} />
         </div>}
+        {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}

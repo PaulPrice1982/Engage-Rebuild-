@@ -15,6 +15,8 @@ test('live endpoint gates Dev, tenant access, conversation secrets, SDP and sess
  const client={auth:{me:async()=>user},asServiceRole:{entities:{Workspace:{filter:async()=>[workspace]},Conversation:{get:async()=>conversation},VoiceUsage:{filter:async()=>[],create:async()=>({})}}}};
  let closed=false;
  const context=vm.createContext({Response,Date,JSON,Number,String,process,createClientFromRequest:()=>client,voiceAccess,reserveVoiceUse,validVoiceSession,liveVoiceEnabled,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER,
+  // v0.14: the harness injects imports by hand; ChatGPT Live is off here so the existing gates are what is tested.
+  liveEngineEnabled:()=>false,
   findLiveVoice:(id,secret,tenant,idOfConversation)=>id==='lease'&&secret==='lease-secret'&&tenant===workspace.id&&idOfConversation===conversation.id?{closed:false,error:'',seq:0,turns:[],close(){closed=true;}}:null,
   startLiveVoice:async()=>{starts++;return {id:'lease',secret:'lease-secret',sdp:'synthetic-answer'};},
  });

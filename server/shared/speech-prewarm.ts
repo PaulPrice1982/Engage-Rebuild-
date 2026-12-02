@@ -130,7 +130,9 @@ export function scheduleAnswerWarm(service:any,workspace:any){
    const fresh=await service.entities.Workspace.get(workspace.id).catch(()=>null);
    const origin=warm.warmOrigin(fresh);
    if(!fresh?.embed_key||!origin)return;
-   const questions=await warm.collectWarmQuestions(service,fresh);
+   // Questions the business removed on the Instant replies page are never pre-answered.
+   const {removedQuestion}=await import('./instant-replies.ts');
+   const questions=(await warm.collectWarmQuestions(service,fresh)).filter(question=>!removedQuestion(fresh,question));
    const base=process.env.PUBLIC_ORIGIN||'http://localhost';
    const report=await warm.warmAnswers({questions,channels:fresh.voice_enabled===true?['text','voice']:['text'],ask:async(question,channel)=>{
     const response=await handler(new Request(base+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json'},

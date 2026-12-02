@@ -58,6 +58,12 @@
     },
     "retired_at": {
       "type": "string"
+    },
+    "edited_by": {
+      "type": "string"
+    },
+    "edited_at": {
+      "type": "string"
     }
   },
   "required": [

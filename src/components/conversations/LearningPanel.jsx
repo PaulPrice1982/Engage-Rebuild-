@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Lightbulb, Loader2, Sparkles, Undo2, X } from 'lucide-react';
+import { Lightbulb, Loader2, Pencil, Sparkles, Undo2, X } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import SectorInsights from '@/components/conversations/SectorInsights';
 
 const ORIGIN = { client_learning: 'From your conversations', sector_learning: 'Shared sector guidance' };
+// The same limits the server applies when it saves a suggestion.
+const TITLE_LIMIT = 90;
+const GUIDANCE_LIMIT = 600;
 
 export default function LearningPanel({ workspace }) {
  const {formatDateTime}=useRegionalFormat();
@@ -13,6 +18,11 @@ export default function LearningPanel({ workspace }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // Wording the business has changed, keyed by suggestion or guidance ID. Untouched items show the drafted wording.
+  const [edits, setEdits] = useState({});
+  const [editingGuidance, setEditingGuidance] = useState('');
+  const wording = (item) => edits[item.id] || { title: item.title || '', guidance: item.guidance || '' };
+  const change = (item, field, value) => setEdits((current) => ({ ...current, [item.id]: { ...(current[item.id] || { title: item.title || '', guidance: item.guidance || '' }), [field]: value } }));
 
   const load = useCallback(async () => {
     const response = await base44.functions.invoke('manageLearning', { workspaceId: workspace.id, action: 'list' });
@@ -25,6 +35,8 @@ export default function LearningPanel({ workspace }) {
     setState(null);
     setError('');
     setNotice('');
+    setEdits({});
+    setEditingGuidance('');
     load().catch(() => setError('Improvements could not be loaded. Refresh to retry.'));
   }, [load]);
 
@@ -38,8 +50,10 @@ export default function LearningPanel({ workspace }) {
       if (data.error) throw new Error(data.error);
       await load();
       setNotice(typeof message === 'function' ? message(data) : message);
+      return true;
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'That could not be completed. Please try again.');
+      return false;
     } finally {
       setBusy('');
     }
@@ -65,10 +79,10 @@ export default function LearningPanel({ workspace }) {
         <div>
           <h2 className="font-heading text-lg font-semibold tracking-tight">Suggested improvements</h2>
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-            Review suggestions from recent conversations. They only take effect when you adopt them.
+            Review suggestions drawn from recent conversations and your approved knowledge. Change the wording if you like; they only take effect when you adopt them.
           </p>
         </div>
-        <Button disabled={!!busy} onClick={() => run('analyse', {}, (data) => `Reviewed ${data.scanned?.conversations ?? 0} conversations with ${data.scanned?.unanswered ?? 0} unanswered questions.`)}>
+        <Button disabled={!!busy} onClick={() => run('analyse', {}, (data) => `Reviewed ${data.scanned?.conversations ?? 0} conversations with ${data.scanned?.unanswered ?? 0} unanswered questions, and ${data.scanned?.knowledge ?? 0} approved knowledge sources.` + (data.insights?.length ? '' : ' No new suggestions this time: the ideas found are already in your list.'))}>
           {busy === 'analyse' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
           Find suggestions
         </Button>
@@ -80,7 +94,7 @@ export default function LearningPanel({ workspace }) {
       <h3 className="mt-8 font-heading text-sm font-medium">To review</h3>
       {!suggested.length ? (
         <p className="mt-3 rounded-sm border border-dashed border-border p-4 text-sm text-muted-foreground">
-          Nothing to review yet. Run an analysis after your visitors have had a few conversations.
+          Nothing to review yet. Press Find suggestions once you have approved some knowledge or your visitors have had a few conversations.
         </p>
       ) : (
         <ul className="mt-3 space-y-4">
@@ -89,8 +103,9 @@ export default function LearningPanel({ workspace }) {
               <div className="flex flex-wrap items-start gap-4">
                 <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.6} />
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium">{item.title}</p>
-                  <p className="mt-2 text-sm leading-relaxed">{item.guidance}</p>
+                  <Input aria-label="Suggestion title" maxLength={TITLE_LIMIT} value={wording(item).title} onChange={(event) => change(item, 'title', event.target.value)} />
+                  <Textarea aria-label="Suggestion guidance" className="mt-2" rows={3} maxLength={GUIDANCE_LIMIT} value={wording(item).guidance} onChange={(event) => change(item, 'guidance', event.target.value)} />
+                  {!!item.knowledge_titles?.length && <p className="mt-2 text-xs text-muted-foreground">Points your assistant to: {item.knowledge_titles.join(', ')}</p>}
                   {item.rationale && <p className="mt-2 text-xs text-muted-foreground">{item.rationale}</p>}
                   {!!item.evidence?.length && (
                     <div className="mt-3 rounded-sm bg-muted/60 p-3">
@@ -106,7 +121,7 @@ export default function LearningPanel({ workspace }) {
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" disabled={!!busy} onClick={() => run('adopt', { insightId: item.id }, 'Improvement adopted — it now guides your assistant.')}>Adopt</Button>
+                  <Button size="sm" disabled={!!busy || !wording(item).title.trim() || !wording(item).guidance.trim()} onClick={() => run('adopt', { insightId: item.id, title: wording(item).title, guidance: wording(item).guidance }, 'Improvement adopted — it now guides your assistant.')}>Adopt</Button>
                   <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => run('dismiss', { insightId: item.id }, 'Suggestion dismissed.')}><X className="mr-1.5 h-4 w-4" />Dismiss</Button>
                 </div>
               </div>
@@ -123,12 +138,27 @@ export default function LearningPanel({ workspace }) {
         <ul className="mt-3 divide-y divide-border border-y border-border">
           {adopted.map((item) => (
             <li key={item.id} className="flex flex-wrap items-start gap-4 py-4">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm">{item.guidance}</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {ORIGIN[item.origin] || 'Adopted'}{item.adopted_by ? ` · adopted by ${item.adopted_by}` : ''}
-                </p>
-              </div>
+              {editingGuidance === item.id ? (
+                <div className="min-w-0 flex-1 space-y-2">
+                  <Input aria-label="Guidance title" maxLength={TITLE_LIMIT} value={wording(item).title} onChange={(event) => change(item, 'title', event.target.value)} />
+                  <Textarea aria-label="Guidance wording" rows={3} maxLength={GUIDANCE_LIMIT} value={wording(item).guidance} onChange={(event) => change(item, 'guidance', event.target.value)} />
+                  <div className="flex gap-2">
+                    <Button size="sm" disabled={!!busy || !wording(item).title.trim() || !wording(item).guidance.trim()} onClick={async () => { if (await run('edit_guidance', { guidanceId: item.id, title: wording(item).title, guidance: wording(item).guidance }, 'Guidance saved — your assistant now uses the new wording.')) setEditingGuidance(''); }}>Save</Button>
+                    <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => { setEditingGuidance(''); setEdits((current) => { const next = { ...current }; delete next[item.id]; return next; }); }}>Cancel</Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="min-w-0 flex-1">
+                  {item.title && <p className="text-sm font-medium">{item.title}</p>}
+                  <p className="text-sm">{item.guidance}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {ORIGIN[item.origin] || 'Adopted'}{item.adopted_by ? ` · adopted by ${item.adopted_by}` : ''}{item.edited_by ? ` · edited by ${item.edited_by}` : ''}
+                  </p>
+                </div>
+              )}
+              {editingGuidance !== item.id && item.origin !== 'sector_learning' && (
+                <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setEditingGuidance(item.id)}><Pencil className="mr-1.5 h-4 w-4" />Edit</Button>
+              )}
               <Button size="sm" variant="outline" disabled={!!busy} onClick={() => run('retire', { guidanceId: item.id }, 'Guidance retired and no longer used.')}>Retire</Button>
             </li>
           ))}

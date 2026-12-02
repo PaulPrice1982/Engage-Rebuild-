@@ -86,3 +86,29 @@ export function aggregateTopics(perClientTopics, minClients = 1) {
     .slice(0, 15)
     .map(([term, count]) => ({ term, clients: count }));
 }
+
+// A compact view of the business's approved knowledge for client learning: source titles with a short excerpt each,
+// chosen by how many words they share with the topics visitors raised and the questions left unanswered. With no
+// signals yet (no conversations), the opening of each source is used, so suggestions can be drafted from knowledge
+// alone. Only approved, current sources are ever passed in (see approvedWorkspaceSources).
+export function knowledgeDigest(sources, chunks, signals = [], { limit = 8, excerptChars = 240 } = {}) {
+  const titles = new Map((Array.isArray(sources) ? sources : []).map((source) => [source.id, String(source.title || '').replace(/\s+/g, ' ').trim().slice(0, 120)]));
+  const wanted = new Set((Array.isArray(signals) ? signals : []).flatMap((text) => keywords(text, 8)));
+  const best = new Map();
+  for (const chunk of Array.isArray(chunks) ? chunks : []) {
+    if (!titles.has(chunk?.source_id)) continue;
+    const content = String(chunk.content || '').replace(/\s+/g, ' ').trim();
+    if (!content) continue;
+    const words = new Set(String(content).toLowerCase().match(/[a-z0-9]{3,}/g) || []);
+    let score = 0;
+    for (const word of wanted) if (words.has(word)) score += 1;
+    const position = Number(chunk.position) || 0;
+    const current = best.get(chunk.source_id);
+    if (!current || score > current.score || (score === current.score && position < current.position)) best.set(chunk.source_id, { score, position, content });
+  }
+  return [...best.entries()]
+    .filter(([, item]) => !wanted.size || item.score > 0)
+    .sort((a, b) => b[1].score - a[1].score || (titles.get(a[0]) < titles.get(b[0]) ? -1 : 1))
+    .slice(0, limit)
+    .map(([sourceId, item], index) => ({ index: index + 1, title: titles.get(sourceId), excerpt: item.content.slice(0, excerptChars) }));
+}

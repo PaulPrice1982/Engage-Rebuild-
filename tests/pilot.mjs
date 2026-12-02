@@ -10,6 +10,8 @@ async function load(path){
  for(const match of [...source.matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"];?/g)]){
   if((match[2].startsWith('npm:')||match[2].endsWith('/runtime/client.ts')))source=source.replace(match[0],'const createClientFromRequest=()=>globalThis.__client;');
   else if(match[2].endsWith('/runtime/integrations.ts'))source=source.replace(match[0],'const extractDocument=async()=>{globalThis.__pilotExtracted=true;return ({text:"Synthetic reference text sufficiently long to index in the test.",file_uri:"local-private:synthetic.pdf"});};');
+  // Node built-ins load as they are (as in guardrails.mjs); knowledge uploads now read zip files with node:zlib.
+  else if(match[2].startsWith('node:'))continue;
   else {const target=fileURLToPath(new URL(match[2],pathToFileURL(path)));const module=await load(target),key='__voice_module_'+moduleCount++;globalThis[key]=module;source=source.replace(match[0],'const '+match[1].replace(/\b(\w+)\s+as\s+(\w+)\b/g,'$1:$2')+'=globalThis['+JSON.stringify(key)+'];');}
  }
  const result=await import('data:text/javascript;base64,'+Buffer.from(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64'));

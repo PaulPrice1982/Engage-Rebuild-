@@ -16,6 +16,8 @@ import {liveWebFields} from '../../shared/conversation-web-authoring.ts';
 import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 
 import {bookingLinkUrl,bookingLinkLabel} from '../../shared/booking-method.ts';
+// Settings a business edits on the Enquiry setup page (saveSettings). Anything else is kept from the live record.
+const SETTINGS_KEYS=['team_handover','service_label','booking_mode','booking_mode_requested','booking_link_url','booking_link_label'];
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 
 // calendarReady is derived from the connected and tested host calendars, never taken from the client:
@@ -121,8 +123,15 @@ export default async function (req) {
       if(body.action==='getSettings')return Response.json({meta:enquiryRecord(source),version:live?.version||0});
       if(Number(body.version)!==(live?.version||0))return Response.json({error:'Enquiry setup changed in another window. Reload it before saving.'},{status:409});
       const input=body.meta||{};
-      const editable=Object.fromEntries(['team_handover','service_label'].filter(key=>key in input).map(key=>[key,input[key]]));
+      // v0.13 fix: "How visitors book" is edited here too. Before, only the team and service name were kept, so the
+      // chosen method, link and button wording were rebuilt from the old record and never saved. metaFields still
+      // validates them: an https link only, and calendar mode only while the calendar is live (the choice itself is
+      // kept as booking_mode_requested, so it takes effect once the calendar is connected).
+      const editable:any=Object.fromEntries(SETTINGS_KEYS.filter(key=>key in input).map(key=>[key,input[key]]));
+      if('booking_mode' in editable&&!('booking_mode_requested' in editable))editable.booking_mode_requested=editable.booking_mode;
       const meta=metaFields({...source,...editable},calendar.live);
+      if(meta.booking_mode_requested==='booking_link'&&String(input.booking_link_url??'').trim()&&!meta.booking_link_url)
+        return Response.json({error:'Check your enquiry settings.',errors:['Use the full secure booking page address, starting https://']},{status:400});
       const questions=live?.questions||(draft?list(await service.entities.BDQuestion.filter({workspace_id:workspace.id,config_version:0,status:'draft'},'order',500)):defaultQuestionCollection(workspace.sector||workspace.business_sector));
       const validation=validateBank(questions,meta);
       if(validation.errors.length)return Response.json({error:'Check your enquiry settings.',errors:validation.errors},{status:400});

@@ -10,7 +10,9 @@
 export function earlyAnswerPayload(early:any){
  if(!early||typeof early.answer!=='string'||!early.answer.trim()||!early.conversationId||!early.sessionToken)return null;
  return {answer:early.answer,partial:true,conversationId:early.conversationId,sessionToken:early.sessionToken,turnId:early.turnId||'',
-  sources:Array.isArray(early.sources)?early.sources:[],grounded:true,answerStatus:'answered'};
+  sources:Array.isArray(early.sources)?early.sources:[],
+  // v0.14: Live's holding line arrives first and is marked as such; it is never a grounded answer.
+  ...(early.holding===true?{grounded:false,answerStatus:'holding',holding:true}:{grounded:true,answerStatus:'answered'})};
 }
 
 // run(onAnswerReady) starts the turn and resolves to its normal Response.

@@ -6,10 +6,26 @@ import {readState,setQuestionStatus} from './conversation-state.ts';
 export const RECEIPT_STATUSES=['played','interrupted','unplayed'];
 export const ISSUED_LIMIT=120;
 
-export function issueClip(issued:Map<number,any>,clip:any){
- issued.set(clip.seq,{generation:clip.generation,response:clip.response,segment:clip.segment,segments:clip.segments,question:clip.question||'',status:'issued',issued_at:Date.now(),...(Number.isInteger(clip.confirmation)?{confirmation:clip.confirmation}:{}),...(clip.progress?{progress:true}:{})});
+// v0.13: a clip whose playback report has not arrived is treated as finished at its expected end plus this grace.
+// Before, a lost or late report (common on iPad Safari) left the clip "issued", so the assistant counted as still
+// speaking and the visitor's "yes" was dropped as a backchannel.
+export const CLIP_FINISH_GRACE_MS=300;
+// Spoken length of a clip. A duration from the speech engine is used when there is one; otherwise it is estimated from
+// the words at a steady British speaking rate (about 15 characters a second), never less than 600 ms.
+export function clipDurationMs(clip:any){
+ const given=Number(clip?.durationMs);
+ if(Number.isFinite(given)&&given>0)return Math.min(given,120000);
+ return Math.max(600,Math.round(String(clip?.text||'').length*67));
+}
+export function issueClip(issued:Map<number,any>,clip:any,now=Date.now()){
+ // Clips of one reply play one after another, so a clip starts when the previous one in the same generation ends.
+ const previous=[...issued.values()].filter((item:any)=>item.generation===clip.generation&&Number.isFinite(item.expected_end_at)).at(-1);
+ const start=Math.max(now,previous?.expected_end_at||0),expected=start+clipDurationMs(clip);
+ issued.set(clip.seq,{generation:clip.generation,response:clip.response,segment:clip.segment,segments:clip.segments,question:clip.question||'',status:'issued',issued_at:now,expected_end_at:expected,...(Number.isInteger(clip.confirmation)?{confirmation:clip.confirmation}:{}),...(clip.progress?{progress:true}:{})});
  while(issued.size>ISSUED_LIMIT)issued.delete(issued.keys().next().value);
 }
+// Whether an issued clip may still be playing: no playback report yet, and not past its expected end plus the grace.
+export const clipStillPlaying=(clip:any,now=Date.now())=>clip?.status==='issued'&&!(Number.isFinite(clip.expected_end_at)&&now>clip.expected_end_at+CLIP_FINISH_GRACE_MS);
 
 // Apply browser receipts to the issued clips. Returns the question keys that were not heard.
 export function applyReceipts(issued:Map<number,any>,receipts:any){

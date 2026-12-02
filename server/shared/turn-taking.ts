@@ -88,9 +88,20 @@ export const DEVICE_PROFILES=['desktop','mobile','headset','speakerphone'] as co
 // tuning (recommendation 5): speaker_silence_ms, spelling_silence_ms and an eagerness override from voiceTuning.
 export function turnDetection(profile:string,{spelling=false,tuning={}}:{spelling?:boolean,tuning?:any}={}){
  const base={create_response:false,interrupt_response:true};
- if(profile==='speakerphone')return {...base,type:'server_vad',threshold:0.7,prefix_padding_ms:300,silence_duration_ms:spelling?(tuning.spelling_silence_ms??1400):(tuning.speaker_silence_ms??900)};
- return {...base,type:'semantic_vad',eagerness:spelling?'low':tuning.eagerness||(profile==='mobile'?'medium':'auto')};
+ // A loudspeaker (a speakerphone, or an iPad on its own speaker) uses plain silence-based endpointing with a higher
+ // threshold: semantic_vad at eagerness auto kept waiting on iPad after the visitor had stopped, because room noise
+ // and echo never read as a finished sentence.
+ if(profile==='speakerphone')return {...base,type:'server_vad',threshold:0.7,prefix_padding_ms:300,silence_duration_ms:spelling?(tuning.spelling_silence_ms??SPELLING_SILENCE_MS):(tuning.speaker_silence_ms??SPEAKER_SILENCE_MS)};
+ // While an email or phone number is spelled, every device waits for a fixed, longer silence. semantic_vad at eagerness
+ // low could wait up to several seconds after the last letter, so the visitor was left waiting.
+ if(spelling)return {...base,type:'server_vad',threshold:0.5,prefix_padding_ms:300,silence_duration_ms:tuning.spelling_silence_ms??SPELLING_SILENCE_MS};
+ return {...base,type:'semantic_vad',eagerness:tuning.eagerness||(profile==='mobile'?'medium':'auto')};
 }
+export const SPEAKER_SILENCE_MS=900;
+export const SPELLING_SILENCE_MS=1400;
+// Realtime input noise reduction for the profile: near_field suits a microphone close to the mouth (a headset);
+// everything else (a computer, a phone or tablet on its loudspeaker, a speakerphone) is far field.
+export const noiseReductionFor=(profile:string)=>({type:profile==='headset'?'near_field':'far_field'});
 // Next 3: the class the browser detected wins when it is one of the known classes; older widgets send only form and
 // output. Device labels and ids are never read here.
 const HEADSETS=['wired_headset','bluetooth_headset'];
@@ -131,7 +142,16 @@ export const SPELLING_WAIT_MS=2500;
 export const SPLIT_WINDOW_MS=5000;
 // onWait (Next 3, counts only): 'start' when a spelling wait begins, 'joined' when more speech completed it, 'timeout'
 // when the wait ran out, and 'split' when the rest of the detail arrived after a timeout.
-export function createTurnGate({deliver,field=()=>'',assistantSpeaking=()=>false,waitMs=SPELLING_WAIT_MS,onDropped=(_kind:string)=>{},onWait=(_event:string)=>{},now=()=>Date.now(),schedule=(fn:()=>void,ms:number)=>{const t=setTimeout(fn,ms);(t as any).unref?.();return t;},cancel=(t:any)=>clearTimeout(t)}:any){
+// Whether the assistant is waiting for the visitor's answer: its last utterance ended with a question, or a request
+// form is waiting for the visitor to confirm (consent, a read-back, the final confirmation or a time offer).
+const AWAITING_CONFIRMATION=['consent','review','confirm','time'];
+export function expectsReply({text='',form=null}:{text?:string,form?:any}={}){
+ if(form?.active&&AWAITING_CONFIRMATION.includes(form.phase))return true;
+ return /\?["'’”)\]]*$/.test(String(text||'').trim());
+}
+// expectsReply (v0.13 fix): while the assistant waits for an answer, "yes", "okay" or "sure" is the answer, not a
+// backchannel, even if the end of the question is still playing. Only non-committal sounds ("mm-hm") are dropped then.
+export function createTurnGate({deliver,field=()=>'',assistantSpeaking=()=>false,expectsReply=()=>false,waitMs=SPELLING_WAIT_MS,onDropped=(_kind:string)=>{},onWait=(_event:string)=>{},now=()=>Date.now(),schedule=(fn:()=>void,ms:number)=>{const t=setTimeout(fn,ms);(t as any).unref?.();return t;},cancel=(t:any)=>clearTimeout(t)}:any){
  let pending='',timer:any=null,closed=false,timedOutAt:number|null=null,timedOutField='';
  const release=()=>{if(timer!==null){cancel(timer);timer=null;}const text=pending;pending='';if(text&&!closed)deliver(text);};
  const expire=()=>{timer=null;timedOutAt=now();timedOutField=field();onWait('timeout');release();};
@@ -139,7 +159,7 @@ export function createTurnGate({deliver,field=()=>'',assistantSpeaking=()=>false
   transcript(text:string){
    if(closed)return 'closed';
    const value=String(text||'').trim();if(!value)return 'empty';
-   if(!pending&&assistantSpeaking()&&isBackchannel(value)){onDropped('backchannel');return 'dropped';}
+   if(!pending&&assistantSpeaking()&&isBackchannel(value)&&(!expectsReply()||isNonCommittal(value))){onDropped('backchannel');return 'dropped';}
    const combined=pending?pending+' '+value:value;
    const active=field();
    if(timedOutAt!==null){if(active&&active===timedOutField&&now()-timedOutAt<=SPLIT_WINDOW_MS&&continuesSpelling(value,active))onWait('split');timedOutAt=null;}

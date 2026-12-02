@@ -22,7 +22,7 @@ function mount(file,name,globals){
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
-const componentNames=['UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm'];
+const componentNames=['UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights'];
 const components=Object.fromEntries(componentNames.map(name=>[name,name]));
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];
@@ -225,6 +225,99 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
 const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
 
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
+// Several knowledge files at once: uploaded one by one with progress; spreadsheets, CSV and zip files go to the
+// server; a refused file (example conversations) is reported without stopping the others.
+{const uploads=[];let pending=null,saved=0;
+ const multi=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast(){}}),base44:{functions:{invoke:async(name,body)=>{
+  uploads.push({name,file:body instanceof FormData?body.get('file').name:body.fileName,title:body instanceof FormData?body.get('title'):body.title});
+  if(pending)await pending;
+  if(body instanceof FormData&&body.get('file').name==='Chat.xlsx')throw Object.assign(Error('refused'),{response:{data:{error:'This looks like example conversations. Upload it in Conversation flows, step 2, so it shapes how the assistant talks instead of being treated as facts.'}}});
+  if(body instanceof FormData&&body.get('file').name==='Shop.zip')return {data:{sources:[{id:'a'},{id:'b'}],refused:[],skipped:[{file:'inner.zip',reason:'Zip files inside a zip are not opened.'}]}};
+  return {data:{source:{id:'x'},sources:[{id:'x'}]}};
+ }}}});
+ const mp={workspace:{id:'tenant-a'},sources:[],open:true,onOpenChange(){},onSaved(){saved++;}};
+ let view=multi.render(mp);nodes(view).find(n=>n.type==='Tabs').props.onValueChange('file');view=multi.render(mp);
+ const input=nodes(view).find(n=>n.props.id==='source-file');
+ check(input.props.multiple===true&&['.xlsx','.csv','.zip','.pdf','.docx'].every(ext=>input.props.accept.split(',').includes(ext)),'the file picker accepts several files, including spreadsheets, CSV and zip files');
+ check(words(view).includes('Conversation flows, step 2'),'the help text says where example conversations belong');
+ const files=[new File(['a'],'Prices.csv'),new File(['b'],'Chat.xlsx'),new File(['c'],'Shop.zip'),new File(['Opening hours are Tuesday to Saturday.'],'Notes.txt')];
+ input.props.onChange({target:{files}});view=multi.render(mp);
+ check(words(view).includes('Import 4 files for review')&&nodes(view).find(n=>n.props.id==='source-file-title').props.disabled===true,'with several files each keeps its own name');
+ let release;pending=new Promise(resolve=>{release=resolve;});
+ const done=nodes(view).find(n=>n.type==='form'&&nodes(n).some(i=>i.props.id==='source-file')).props.onSubmit({preventDefault(){}});
+ await flush();view=multi.render(mp);
+ check(words(view).includes('Uploading 1 of 4: Prices.csv')&&uploads.length===1,'files are uploaded one at a time with progress');
+ pending=null;release();await done;view=multi.render(mp);
+ check(uploads.map(u=>u.name+':'+u.file).join()==='ingestDocument:Prices.csv,ingestDocument:Chat.xlsx,ingestDocument:Shop.zip,ingestText:Notes.txt','CSV, spreadsheet and zip files are read on the server, plain text in the browser');
+ check(uploads.every(u=>u.title===u.file),'each file is titled with its own name');
+ const results=nodes(view).find(n=>n.props['aria-label']==='Upload results');
+ check(results&&words(results).includes('Chat.xlsx: This looks like example conversations')&&words(results).includes('inner.zip: Zip files inside a zip are not opened.'),'refused and skipped files are listed while the dialog stays open');
+ check(saved===1,'the knowledge list refreshes for the files that were added');}
+
+// Learning suggestions: wording can be changed before adopting, and adopted guidance can be edited later.
+{const learningCalls=[];
+ const learningState={insights:[{id:'i1',status:'suggested',title:'Ask about dates',guidance:'Ask for the wedding date early.',knowledge_titles:['Alterations guide']}],guidance:[{id:'g1',status:'adopted',origin:'client_learning',title:'Old',guidance:'Old wording.'},{id:'g2',status:'adopted',origin:'sector_learning',title:'Shared',guidance:'Shared wording.'}],sectorInsights:[],participation:false};
+ const learningPanel=mount('src/components/conversations/LearningPanel.jsx','LearningPanel',{...components,SectorInsights:'SectorInsights',base44:{functions:{invoke:async(name,body)=>{learningCalls.push(body);return {data:body.action==='list'?learningState:{ok:true}};}}}});
+ const lp={workspace:{id:'tenant-a'}};
+ let view=learningPanel.render(lp);await flush();view=learningPanel.render(lp);
+ check(nodes(view).find(n=>n.props['aria-label']==='Suggestion guidance').props.value==='Ask for the wedding date early.','each suggestion shows its guidance in an editable box');
+ check(words(view).includes('Points your assistant to: Alterations guide'),'a suggestion shows the approved knowledge it points to');
+ nodes(view).find(n=>n.props['aria-label']==='Suggestion title').props.onChange({target:{value:'Wedding date first'}});
+ nodes(view).find(n=>n.props['aria-label']==='Suggestion guidance').props.onChange({target:{value:'Ask for the wedding date before suggesting gowns.'}});
+ view=learningPanel.render(lp);
+ await nodes(view).find(n=>n.type==='Button'&&words(n)==='Adopt').props.onClick();
+ const adoptCall=learningCalls.find(c=>c.action==='adopt');
+ check(adoptCall.insightId==='i1'&&adoptCall.title==='Wedding date first'&&adoptCall.guidance==='Ask for the wedding date before suggesting gowns.','Adopt sends the edited wording');
+ view=learningPanel.render(lp);
+ const edits=nodes(view).filter(n=>n.type==='Button'&&words(n).endsWith('Edit'));
+ check(edits.length===1,'only the business’s own adopted guidance can be edited');
+ edits[0].props.onClick();view=learningPanel.render(lp);
+ nodes(view).find(n=>n.props['aria-label']==='Guidance wording').props.onChange({target:{value:'New wording for the assistant.'}});view=learningPanel.render(lp);
+ await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save').props.onClick();view=learningPanel.render(lp);
+ const editCall=learningCalls.find(c=>c.action==='edit_guidance');
+ check(editCall.guidanceId==='g1'&&editCall.guidance==='New wording for the assistant.'&&editCall.title==='Old','Save sends the edited adopted guidance');
+ check(!nodes(view).some(n=>n.props['aria-label']==='Guidance wording'),'the editor closes after saving');}
+
+// Instant replies: the common questions, what the assistant says, and the business's control over each.
+{const instantCalls=[];let live=true;
+ const items=[
+  {question:'What are your opening hours?',status:'automatic',kept:true,kept_answer:'We are open Tuesday to Saturday.',business_answer:'',confirmed_answer:'',needs_check:[]},
+  {question:'How much does it cost?',status:'edited',kept:false,kept_answer:'',business_answer:'Gowns start at £1,450.',confirmed_answer:'',needs_check:['£1450']},
+  {question:'Where are you based?',status:'removed',kept:false,kept_answer:'',business_answer:'',confirmed_answer:'',needs_check:[]},
+ ];
+ const instant=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>{instantCalls.push({name,body});
+  if(body.action==='list')return {data:{items,live,message:live?'':'Instant replies are prepared once your assistant is live on your website.'}};
+  if(body.action==='refresh')return {data:{ok:true,message:'Your assistant is preparing its instant replies again.'}};
+  return {data:{ok:true,items}};
+ }}}});
+ const ip={workspace:{id:'tenant-a'}};
+ let view=instant.render(ip);await flush();view=instant.render(ip);
+ const list=nodes(view).find(n=>n.props['aria-label']==='Instant replies');
+ check(words(list).includes('What are your opening hours?')&&words(list).includes('We are open Tuesday to Saturday.')&&words(list).includes('Answered automatically'),'each question shows its current reply and status');
+ check(words(list).includes('Your own reply')&&words(list).includes('Not answered instantly'),'edited and removed questions are labelled');
+ check(words(list).includes('is no longer in your approved knowledge'),'a reply whose figure has left approved knowledge is flagged');
+ const row=q=>nodes(view).find(n=>n.type==='li'&&words(n).startsWith(q));
+ await nodes(row('What are your opening hours?')).find(n=>n.type==='Button'&&words(n).endsWith('Confirm')).props.onClick();
+ check(instantCalls.at(-1).body.action==='confirm'&&instantCalls.at(-1).body.question==='What are your opening hours?','Confirm marks the question as confirmed');
+ view=instant.render(ip);
+ nodes(row('What are your opening hours?')).find(n=>n.type==='Button'&&words(n).endsWith('Edit')).props.onClick();view=instant.render(ip);
+ const editor=nodes(view).find(n=>n.props['aria-label']==='Your reply to What are your opening hours?');
+ check(editor.props.value==='We are open Tuesday to Saturday.','Edit starts from the current reply');
+ editor.props.onChange({target:{value:'Open Tuesday to Saturday, ten until five.'}});view=instant.render(ip);
+ await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save').props.onClick();
+ check(instantCalls.at(-1).body.action==='edit'&&instantCalls.at(-1).body.answer==='Open Tuesday to Saturday, ten until five.','Save sends the business’s own reply');
+ view=instant.render(ip);
+ await nodes(row('Where are you based?')).find(n=>n.type==='Button'&&words(n).endsWith('Restore')).props.onClick();
+ check(instantCalls.at(-1).body.action==='restore','a removed question can be restored');
+ view=instant.render(ip);
+ await nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Remove')).props.onClick();
+ check(instantCalls.at(-1).body.action==='remove'&&instantCalls.at(-1).body.question==='How much does it cost?','Remove stops a question being answered instantly');
+ view=instant.render(ip);
+ await nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Refresh')).props.onClick();
+ check(instantCalls.some(c=>c.body.action==='refresh'),'Refresh asks the server to pre-answer again');
+ live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
+ view=offline.render(ip);await flush();view=offline.render(ip);
+ check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Refresh')).props.disabled===true&&words(view).includes('live on your website'),'Refresh waits until the assistant is live');}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.
