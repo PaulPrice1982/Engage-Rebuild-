@@ -1,6 +1,6 @@
 # Streaming answers (speed plan step 2)
 
-Status: on by default from 2026.12.02v0.9 (the two-second target). `STREAM_ANSWERS=off` turns it off for the environment, and `streaming_answers_off: true` on a workspace turns it off for that customer; with it off, every turn runs exactly as before. Typed chat receives the first checked sentence through the early-answer reply, so no proxy buffering change is needed for typed chat. From v0.9 a plain, low-risk sentence is checked locally (server/shared/risk-check.ts); a sentence with a price, figure, date, promise, condition or negation still gets the full AI check. The switch-on steps below describe the earlier pilot and are kept for history.
+Status: off by default again from 2026.12.02v0.12 (it was on by default in v0.9 to v0.11). On the live bridal demo, default-on streaming made the model decide whether it could answer before writing the answer, producing "I don't have that information" for answerable questions, and early sentences were spoken by the exact-wording voice instead of the one-voice renderer, so two voices were heard. `STREAM_ANSWERS=on` turns it on; `streaming_answers_off: true` keeps it off for one workspace. Both defects must be fixed before it is switched on again.
 
 ## Goal
 

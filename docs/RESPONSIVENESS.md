@@ -61,8 +61,11 @@ ChatGPT cannot be timed from inside Engage. Detent staff enter reference times (
   Voice says "Let me just check that for you." after 0.8 s (`progress_delay_ms`).
 - **Cost.** Each pre-answer is one answer call and one check call. 120 questions on text and voice is about 480 calls
   per publication; at gpt-4.1-mini rates this is a few pence. Lower `ANSWER_WARM_LIMIT` if the OpenAI usage tier is low.
-- **Streaming on by default.** The first checked sentence of a new answer is shown (typed chat, through the early-answer
-  reply, no proxy change needed) and spoken (voice) while the rest is written. `STREAM_ANSWERS=off` turns it off.
+- **Streaming: off by default from v0.12** (it was on in v0.9 to v0.11). See docs/STREAMING_ANSWERS.md for the two live
+  defects it caused. `STREAM_ANSWERS=on` turns it on.
+- **Instant replies and Detent Memory refresh on every host** (server/runtime/memory-and-warm.ts): a minute after the
+  API starts, and daily, each active workspace's memory is relearned and its likely questions pre-answered, so a fresh
+  deployment has instant replies without waiting for a publish. `MEMORY_AND_WARM=off` turns it off.
 - **Replies to the assistant's own questions** skip the knowledge search and use the next question's approved wording,
   with no second AI call.
 - **Detent Memory** (server/shared/detent-memory.ts): questions visitors ask in several conversations are added to the

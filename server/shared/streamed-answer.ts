@@ -1,5 +1,5 @@
-// Speed plan step 2, wired (docs/STREAMING_ANSWERS.md). On by default from v0.9; STREAM_ANSWERS=off (environment) or
-// streaming_answers_off (workspace) turns it off, and with it off nothing here runs.
+// Speed plan step 2, wired (docs/STREAMING_ANSWERS.md). Off by default (v0.12); STREAM_ANSWERS=on turns it on, and
+// streaming_answers_off (workspace) keeps it off for one business. With it off nothing here runs.
 //
 // For a new, plain factual answer, chatWithAgent streams the main answer call (ai-stream.ts) and feeds the growing
 // draft_answer into sentence-release.ts. Every complete sentence is checked before it is released, using the same
@@ -21,11 +21,12 @@ export const STREAM_UNIT_LIMIT:Record<'text'|'voice',number>={text:1,voice:3};
 // Asked for before draft_answer when streaming, so release can be gated on them.
 export const STREAM_GATE_FIELDS=['domain','request_understood','needs_clarification','clarification_kind','supported','evidence'];
 
-// v0.9: on for every workspace (the two-second target), unless STREAM_ANSWERS=off for the environment or the
-// workspace opts out with streaming_answers_off. Typed chat receives the first checked sentence through the early answer
-// reply (no chunked HTTP), so no proxy setting is needed. tenantCapability is kept for staff reporting only.
+// v0.12: off by default again. On the live bridal demo, v0.9's default-on streaming (1) made the model decide whether it
+// could answer before writing the answer, which produced "I don't have that information" for answerable questions, and
+// (2) sent early sentences to the exact-wording voice instead of the one-voice renderer, so two voices were heard. It
+// runs only with STREAM_ANSWERS=on, and a workspace can still opt out with streaming_answers_off.
 export function streamingAnswersEnabled(workspace:any,env:any=process.env){
- return String(env?.STREAM_ANSWERS||'').trim().toLowerCase()!=='off'&&workspace?.streaming_answers_off!==true;
+ return String(env?.STREAM_ANSWERS||'').trim().toLowerCase()==='on'&&workspace?.streaming_answers_off!==true;
 }
 export const streamingCapabilityListed=(workspace:any,env:any=process.env)=>tenantCapability(workspace,STREAMING_ANSWERS_CAPABILITY,env);
 

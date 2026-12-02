@@ -71,11 +71,12 @@ async function setup({draft=[S1,S2,S3].join(' '),extra={},reject=(_answer:string
  return {ctx,log,onAnswerReady};
 }
 
-// v0.9 (two-second target): streaming is on by default. This test previously required STREAM_ANSWERS=on, the environment
-// capability and a staff tick; the rule changed by design, and the switch-off guarantee is still tested below.
-test('streaming is on by default; STREAM_ANSWERS=off or a workspace opt-out turns it off',()=>{
- assert.equal(streamingAnswersEnabled({},{}),true,'On by default');
+// v0.12: streaming is off by default again, after the live regressions described in streamed-answer.ts (v0.9 had made
+// it on by default). The rule changed by design; the switch-off guarantee is still tested below.
+test('streaming is off by default; STREAM_ANSWERS=on turns it on, and a workspace can opt out',()=>{
+ assert.equal(streamingAnswersEnabled({},{}),false,'Off by default');
  assert.equal(streamingAnswersEnabled({capabilities:[]},{STREAM_ANSWERS:'on'}),true);
+ assert.equal(streamingAnswersEnabled({streaming_answers_off:true},{STREAM_ANSWERS:'on'}),false);
  assert.equal(streamingAnswersEnabled({},{STREAM_ANSWERS:'off'}),false);
  assert.equal(streamingAnswersEnabled({},{STREAM_ANSWERS:' OFF '}),false);
  assert.equal(streamingAnswersEnabled({streaming_answers_off:true},{}),false,'A workspace can opt out');
@@ -101,7 +102,7 @@ test('the streaming schema only moves the gate fields ahead of the draft, and th
 
 test('switch off: the turn runs exactly as before, with no stream, the original schema and the same release',()=>withNonGuidedOrigin(async()=>{
  const results:any[]=[];
- for(const env of [{STREAM_ANSWERS:'off'},{STREAM_ANSWERS:'off',ENGAGE_CAPABILITIES:'streaming_answers_v1'},{STREAM_ANSWERS:'on',optOut:true},{optOut:true,capable:false}] as any[]){
+ for(const env of [{},{STREAM_ANSWERS:'off'},{STREAM_ANSWERS:'off',ENGAGE_CAPABILITIES:'streaming_answers_v1'},{STREAM_ANSWERS:'on',optOut:true}] as any[]){
   await withStreaming(async()=>{
    const {ctx,log,onAnswerReady}=await setup({capable:env.capable!==false,optOut:env.optOut===true});
    const body=await (await ctx.post(ctx.chat,{message:QUESTION},{onAnswerReady})).json();
@@ -249,4 +250,4 @@ test('v0.9: a plain streamed sentence is released after the local check, without
  assert.ok(released>=0,'The first sentence is released');
  assert.ok(!log.events.slice(0,released).some((event:string)=>event.startsWith('verify:')),'No AI check ran before the plain first sentence was released');
  assert.ok(released<log.events.indexOf('stream_end'),'It is released while the answer is still being written');
-},{ENGAGE_CAPABILITIES:'streaming_answers_v1'}));
+},{STREAM_ANSWERS:'on',ENGAGE_CAPABILITIES:'streaming_answers_v1'})); // v0.12: streaming is off by default, so this test switches it on.
