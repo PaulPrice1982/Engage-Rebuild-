@@ -292,8 +292,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());
   try{
    await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
-   // Live greets in its own voice, from the business's opening.
-   if(opening)sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening}});
+   // Live greets in its own voice, from the business's opening, once the visitor's browser reports its audio link is
+   // ready (the widget's "ready" call), so the first words are never lost; a fallback greets after 4 s regardless.
+   let greeted=false;const greet=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening}});};
+   entry.controller={ready:greet};const fallbackGreet=setTimeout(greet,4000);fallbackGreet.unref?.();
    entry.timer=setTimeout(()=>entry.close(),LIVE_VOICE_MAX_MS);entry.timer.unref?.();
    let checking=false;
    entry.heartbeat=setInterval(async()=>{if(checking||entry.closed)return;checking=true;

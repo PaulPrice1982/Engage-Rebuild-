@@ -8,7 +8,10 @@ import {liveVoiceEnabled} from '../../server/shared/live-voice.ts';
 import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../server/shared/speech-engine.ts';
 import {digestToken} from '../../server/shared/guardrails.ts';
 test('live endpoint gates Dev, tenant access, conversation secrets, SDP and session leases before connecting',async()=>{
- const oldOrigin=process.env.PUBLIC_ORIGIN,oldKey=process.env.OPENAI_API_KEY;
+ const oldOrigin=process.env.PUBLIC_ORIGIN,oldKey=process.env.OPENAI_API_KEY,oldLive=process.env.LIVE_ENGINE;
+ // v0.16: voiceAccess reads the Live switch from the environment, so the stub below no longer reaches it; Live is
+ // switched off here so this test still covers the pre-Live gates. The Live gate has its own test (live-voice-gate).
+ process.env.LIVE_ENGINE='off';
  let user={email:'owner@example.invalid',role:'user'},starts=0;
  const workspace={id:'tenant-a',owner_email:user.email,status:'active',voice_enabled:true,access_mode:'internal',embed_key:'public-key'};
  const conversation={id:'conversation-a',workspace_id:workspace.id,expires_at:new Date(Date.now()+60000).toISOString(),session_digest:await digestToken('conversation-secret')};
@@ -34,5 +37,5 @@ test('live endpoint gates Dev, tenant access, conversation secrets, SDP and sess
   conversation.workspace_id='foreign';assert.equal((await call({action:'status',id:'lease',secret:'lease-secret'})).status,403);conversation.workspace_id=workspace.id;
   assert.equal((await call({action:'stop',id:'lease',secret:'lease-secret'})).status,200);assert.equal(closed,true);
   workspace.voice_enabled=false;assert.equal((await call({})).status,403);assert.equal(starts,1);
- }finally{if(oldOrigin===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=oldOrigin;if(oldKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=oldKey;}
+ }finally{if(oldOrigin===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=oldOrigin;if(oldKey===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=oldKey;if(oldLive===undefined)delete process.env.LIVE_ENGINE;else process.env.LIVE_ENGINE=oldLive;}
 });

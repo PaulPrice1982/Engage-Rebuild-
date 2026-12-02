@@ -19,7 +19,8 @@ export const useLiveTurn=(fn:any)=>{turnImpl=fn||liveTextTurn;};
 export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again in a moment.';
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
-export const liveEngineEnabled=(env:any=process.env)=>String(env.LIVE_ENGINE||'').trim().toLowerCase()!=='off'&&!!env.OPENAI_API_KEY;
+import {liveEngineEnabled} from './live-switch.ts';
+export {liveEngineEnabled};
 
 // Business-confirmed answers from the Instant replies page.
 export const approvedAnswers=(workspace:any)=>(Array.isArray(workspace?.instant_replies)?workspace.instant_replies:[])

@@ -1,4 +1,5 @@
-import {findWorkspaceByKey} from './access.ts';
+import {findWorkspaceByKey} from './access.ts';
+import {liveEngineEnabled} from './live-switch.ts';
 import {providerReady} from './capabilities.ts';
 import {elevenLabsEnabled} from './elevenlabs.ts';
 import {asList,widgetAccess,digestToken} from './guardrails.ts';
@@ -22,6 +23,14 @@ export async function voiceAccess(base44,req,body) {
  if(workspace.status!=='active'||workspace.voice_enabled!==true)return {error:'Voice is not enabled for this assistant.',status:403};
  if(!await widgetAccess(base44,workspace,req,body.hostOrigin,body._pilotSession))return {error:'Sign in with an authorised account or use an enabled website.',status:403};
  const apiKey=process.env.OPENAI_API_KEY;
+ // v0.15.1: with ChatGPT Live on, every voice session (website and Try assistant) uses the one Live voice. The older
+ // pilot and bridal-demo gates below do not apply; only the OpenAI key is needed.
+ if(liveEngineEnabled()){
+  if(!apiKey)return {error:'Voice is awaiting configuration. You can still type your question.',status:503};
+  if(body.action==='start'&&body.voiceProvider&&body.voiceProvider!==BRIDAL_REALTIME_PROVIDER)return {error:'The voice settings have changed. Reload the assistant to start a new session.',status:409};
+  body.voiceProvider=BRIDAL_REALTIME_PROVIDER;
+  return {workspace,apiKey};
+ }
  if(body.action==='start'){
   const provider=bridalLiveProvider(workspace,body)||(nativeVoiceAvailable(workspace,body)?BRIDAL_REALTIME_PROVIDER:'');
   if(provider){
