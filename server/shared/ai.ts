@@ -21,7 +21,7 @@ export async function openAI(path,options={}){
  if(!response.ok)throw new Error(response.status===401?'OpenAI rejected the configured key.':response.status===429?'OpenAI quota or rate limit reached.':'OpenAI request failed. Check model access and connection settings.');
  return response;
 }
-function strictSchema(schema){const result={...schema};if(result.type==='object'){result.additionalProperties=false;result.properties=Object.fromEntries(Object.entries(result.properties).map(([k,v])=>[k,strictSchema(v)]));}if(result.items)result.items=strictSchema(result.items);return result;}
+export function strictSchema(schema){const result={...schema};if(result.type==='object'){result.additionalProperties=false;result.properties=Object.fromEntries(Object.entries(result.properties).map(([k,v])=>[k,strictSchema(v)]));}if(result.items)result.items=strictSchema(result.items);return result;}
 export async function generateEvidence(service,workspace,request,channel?:'text'|'voice',cancel?:AbortSignal){
  cancel?.throwIfAborted();
  const timeout=cancel||request.timeoutMs?AbortSignal.timeout(request.timeoutMs||45000):undefined;

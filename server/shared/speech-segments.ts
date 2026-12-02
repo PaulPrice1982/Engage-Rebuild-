@@ -9,7 +9,12 @@ const ABBREVIATIONS=/\b(?:Mr|Mrs|Ms|Dr|Prof|St|Ltd|Co|Inc|No|approx|incl|excl|e\
 // A sentence that qualifies the previous one belongs with it.
 const QUALIFIER=/^(?:but|however|although|though|except|excluding|excludes|exclusive of|plus|including|includes|inclusive of|subject to|unless|only|provided|providing|as long as|where|if|this (?:excludes|includes|does not include|is subject|applies|price|fee|cost)|these (?:exclude|include|apply)|that (?:excludes|includes|price|fee)|prices?|fees?|costs?|vat|terms|conditions|eligibility|availability|minimum|maximum|delivery|installation)\b/i;
 const QUALIFYING_TERMS=/\b(?:vat|excl|exclud|inclusive|plus|from|starting|subject to|conditions? apply|terms apply|minimum|maximum|per (?:hour|day|month|year|person|session)|eligible|eligibility)\b/i;
-const MONEY=/[£$€]\s?\d|\b\d+(?:\.\d+)?\s?(?:pounds|gbp|percent|%)/i;
+export const MONEY=/[£$€]\s?\d|\b\d+(?:\.\d+)?\s?(?:pounds|gbp|percent|%)/i;
+// True when a sentence qualifies the one before it (a condition, exclusion, price qualification or caveat),
+// so the two must be delivered as one unit. Shared with sentence-release.ts.
+export function qualifiesPrevious(previous:string,sentence:string){
+ return QUALIFIER.test(sentence)||(MONEY.test(previous)&&QUALIFYING_TERMS.test(sentence)&&!MONEY.test(sentence))||sentence.length<24;
+}
 
 function sentences(paragraph:string){
  const out:string[]=[];let start=0;
@@ -30,7 +35,7 @@ export function speechSegments(text:string,target=SEGMENT_TARGET){
  for(const paragraph of paragraphs){
   for(const sentence of sentences(paragraph)){
    const previous=units.at(-1);
-   const qualifies=previous!==undefined&&(QUALIFIER.test(sentence)||(MONEY.test(previous)&&QUALIFYING_TERMS.test(sentence)&&!MONEY.test(sentence))||sentence.length<24);
+   const qualifies=previous!==undefined&&qualifiesPrevious(previous,sentence);
    if(qualifies)units[units.length-1]=previous+' '+sentence;
    else units.push(sentence);
   }
