@@ -163,9 +163,10 @@ export function proposeChanges(turns:any[],{graph=null,approvedText=''}:any={}){
   if(reply?.speaker==='agent'){
    const placeholders=[...new Set(reply.text.match(PLACEHOLDER)||[])];
    const unsupported=numbersIn(reply.text.replace(PLACEHOLDER,' ')).filter(f=>!approvedFigures.has(f.replace(/[£$€%]/g,''))&&!saidByCustomer(turn,f));
-   if(unsupported.length)conflicts.push({turn:reply.id,figures:unsupported,kind:'figure_not_in_approved_knowledge'});
+   // The sentence and the customer's question travel with the item, so the business can confirm it in one place.
+   if(unsupported.length)conflicts.push({turn:reply.id,figures:unsupported,kind:'figure_not_in_approved_knowledge',text:reply.text.slice(0,300),question:turn.text.slice(0,300)});
    const claim=reply.text.match(UNCONFIRMED_CLAIM);
-   if(claim&&!unsupported.length)conflicts.push({turn:reply.id,figures:[],claim:claim[0],kind:'claim_needs_confirmation',text:reply.text.slice(0,300)});
+   if(claim&&!unsupported.length)conflicts.push({turn:reply.id,figures:[],claim:claim[0],kind:'claim_needs_confirmation',text:reply.text.slice(0,300),question:turn.text.slice(0,300)});
    if(placeholders.length)gaps.push({turn:reply.id,kind:'fact_needed',placeholders,question:turn.text.slice(0,300),text:placeholders.join(', ')+' for: '+turn.text.slice(0,240)});
    entry.responses.push({turn:reply.id,text:reply.text.slice(0,500),blocked:unsupported.length>0||placeholders.length>0||!!claim});
   }else if(/\?\s*$/.test(turn.text))gaps.push({turn:turn.id,kind:'unanswered_question',text:turn.text.slice(0,300)});

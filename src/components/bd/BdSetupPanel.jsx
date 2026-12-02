@@ -6,6 +6,7 @@ import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
+import UploadAndGoPanel from './UploadAndGoPanel';
 import {loadBackendCapabilities,workflowAvailable,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
@@ -43,7 +44,7 @@ export default function BdSetupPanel({workspace}){
    {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
    {meta?<fieldset disabled={busy}><BdHandoffSettings meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
   </form>
-  {workflowAvailable('conversation_web',workspace,backend)?<ConversationWebPanel workspace={workspace}/>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>}
+  {workflowAvailable('conversation_web',workspace,backend)?<><UploadAndGoPanel workspace={workspace}/><ConversationWebPanel workspace={workspace}/></>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>}
  </div>;
 }
 

@@ -22,7 +22,7 @@ function mount(file,name,globals){
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
-const componentNames=['Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm'];
+const componentNames=['UploadAndGoPanel','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm'];
 const components=Object.fromEntries(componentNames.map(name=>[name,name]));
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];
@@ -122,6 +122,25 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(asks.slice(1).every(c=>c.body.turnId===asks[0].body.turnId&&c.body.earlyAnswer!==true&&c.body.conversationId==='c-early'),'the rest is collected on the same turn and conversation');
  check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2,'the follow-up arrives and the answer is not shown twice');
  check(calls.some(c=>c.name==='recordDisplayTiming'&&c.body.messageId==='m-early'),'on-screen time is reported for the reply');}
+// Upload and go: one screen, a checklist of only what the business must confirm, and Go live blocked until promises are confirmed.
+{const calls=[];const view={revision:2,separation:false,live:null,graph:{nodes:[{id:'n1'}],routes:[],edges:[]},imports:[{id:'imp-1',conversations:513,merged_items:['add_x'],resolved_items:[],answered_items:[],
+  proposal:{items:[{id:'add_x',kind:'add_route'},{id:'gap_1',kind:'evidence_gap',reason:'fact_needed',placeholders:['[APPOINTMENT LENGTH]'],question:'How long is an appointment?'},{id:'conflict_2',kind:'conflict',reason:'claim_needs_confirmation',claim:'complimentary',text:'Alterations are complimentary.',question:'Are alterations included?'}]}}]};
+ const globals={...components,AddKnowledgeDialog:'AddKnowledgeDialog',fileToBase64:async()=>'',base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});
+  if(name==='getWorkspaceData')return {data:{items:[{id:'s1',approved:true,status:'ready'}]}};if(name==='manageConversationWeb'&&body.action==='get')return {data:view};if(name==='ingestText')return {data:{source:{id:'new-source'}}};return {data:{ok:true}};}}}};
+ const panel=mount('src/components/bd/UploadAndGoPanel.jsx','UploadAndGoPanel',globals),ws={id:'tenant-u',business_name:'Synthetic Bridal'};
+ let tree2=panel.render({workspace:ws});await flush();tree2=panel.render({workspace:ws});
+ const rows=nodes(tree2).filter(n=>typeof n.type==='function'&&n.props.entry);
+ check(rows.length===2&&rows.map(n=>n.props.entry.type).sort().join()==='fact,promise','the checklist holds only the fact to supply and the promise to confirm');
+ check(words(tree2).includes('513 conversations added so far'),'the screen shows what has been added');
+ check(nodes(tree2).find(n=>n.type==='Button'&&words(n)==='Go live')?.props.disabled===true,'Go live waits until promises are confirmed');
+ let done=0;const fact=rows.find(n=>n.props.entry.type==='fact').props.entry;
+ const row=mount('src/components/bd/UploadAndGoPanel.jsx','ChecklistItem',globals),rowProps={entry:fact,workspace:ws,businessName:'Synthetic Bridal',busy:false,onDone(){done++;}};
+ let rowTree=row.render(rowProps);check(words(rowTree).includes('How long is an appointment?'),'each item shows the customer question');
+ nodes(rowTree).find(n=>n.type==='input').props.onChange({target:{value:'Around two hours in a private suite.'}});rowTree=row.render(rowProps);
+ await nodes(rowTree).find(n=>n.type==='Button'&&words(n)==='Save answer').props.onClick();await flush();
+ const saved=calls.find(c=>c.name==='ingestText');
+ check(saved&&saved.body.content.includes('How long is an appointment?')&&saved.body.content.includes('Around two hours'),'an answer becomes knowledge with its question');
+ check(calls.some(c=>c.name==='manageKnowledgeSource'&&c.body.action==='approve'&&c.body.sourceId==='new-source')&&calls.some(c=>c.name==='manageConversationWeb'&&c.body.action==='answerItem'&&c.body.itemId==='gap_1')&&done===1,'the answer is approved and recorded against the checklist');}
 const settingsGlobals={...components,VoiceNoteButton:'VoiceNoteButton',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',base44:{functions:{invoke}},useToast:()=>({toast(){}})};
 failure=false;workspace={id:'tenant-c',agent_instructions:'Existing style',sector_script:'Existing script'};
 const instructions=mount('src/components/agent/AgentInstructionsPanel.jsx','AgentInstructionsPanel',settingsGlobals);
