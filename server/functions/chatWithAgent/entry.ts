@@ -15,6 +15,9 @@ import {businessOverviewQuestion,contextualQuery,conversationalReply,priceAuthor
 import {adoptedGuidance,profileGuidance,scriptQuestions} from '../../shared/persona.ts';
 import {knowledgeReviewTurn,workspaceKnowledgeSearch} from '../../shared/knowledge-review.ts';
 import {generateEvidence} from '../../shared/ai.ts';
+import {lowRiskAnswer,riskBasedChecksEnabled} from '../../shared/risk-check.ts';
+import {similarQuestion,warmCandidates} from '../../shared/instant-match.ts';
+import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,answerRecords,answerSchema,buildAnswerPrompt,promptPassages} from '../../shared/answer-prompt.ts';
@@ -160,7 +163,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   if(answerOnly(message)&&!requestsHandoff&&!startBooking)applyState(s=>recordFacts(s,[{concept:'engagement.mode',value:'answer_only',inputSeq,reason:'visitor_answer_only'}],factOptions).state);
   else if((requestsHandoff||startBooking)&&currentFact(visitorState,'engagement.mode')==='answer_only')applyState(s=>recordFacts(s,[{concept:'engagement.mode',value:'open',inputSeq,reason:'visitor_ready'}],factOptions).state);
   const holdQualification=currentFact(visitorState,'engagement.mode')==='answer_only';
-  const engagementPromise=handoffConfig(service,workspace,conversation,behaviour).catch(()=>null);
+  // Detent Memory: what this workspace's conversations have taught about which follow-up questions keep visitors engaged
+  // and lead to outcomes is applied to the question set (bounded; see detent-memory.ts).
+  const engagementPromise=handoffConfig(service,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null);
   const styledWorkspace={...workspace,sector:workspace.sector||workspace.business_sector,assistant_behaviour:behaviour};
   let assistantProfile;
   let smallTalk=humanRequest?'':conversationalReply(message,String(workspace.business_name||'').trim());
@@ -238,7 +243,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const lookupStarted=performance.now();
   const lookupPromise=needsLookup?Promise.resolve().then(()=>workspaceKnowledgeSearch(service,workspace.id)):null;
   lookupPromise?.catch(()=>{});
-  let cacheCheck=null,cacheHit=null,cacheAnswer=null,answerCacheMs=0;
+  let cacheCheck=null,cacheHit=null,cacheAnswer=null,answerCacheMs=0,instantMatch=0;
+  const instantMatching=String(process.env.INSTANT_MATCH||'').toLowerCase()!=='off'&&!warm&&!rehearsal;
   if(cacheEligible){
    const started=performance.now();
    try{
@@ -249,6 +255,17 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
     const key=answerCacheKey(workspace.id,channel,cacheQuestion,context,evidence.fingerprint);
     cacheCheck={key,evidence:evidence.fingerprint};
     cacheHit=await readAnswer(answerCache,workspace.id,key,{evidence:evidence.fingerprint});
+    // v0.9 instant replies: no answer kept for this exact wording, so look for the pre-answered common question that
+    // means the same (instant-match.ts), and use the answer kept under it. Strict; no match falls through as before.
+    if(!cacheHit&&instantMatching)try{
+     const candidates=await warmCandidates(workspace.id,evidence.fingerprint,()=>import('../../shared/answer-warm.ts').then(warm=>warm.collectWarmQuestions(service,workspace)));
+     const near=similarQuestion(message,candidates);
+     const nearKey=near?normaliseQuestion(near.question):'';
+     if(nearKey&&nearKey!==cacheQuestion){
+      cacheHit=await readAnswer(answerCache,workspace.id,answerCacheKey(workspace.id,channel,nearKey,context,evidence.fingerprint),{evidence:evidence.fingerprint});
+      if(cacheHit)instantMatch=Math.round(near.score*100)/100;
+     }
+    }catch{cacheHit=null;instantMatch=0;/* A failed near-match never affects the exact lookup or the normal answer. */}
    }catch{cacheCheck=null;cacheHit=null;}
    answerCacheMs=Math.round(performance.now()-started);
   }
@@ -301,7 +318,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       if(streamShape)answerRequest.response_json_schema=streamingSchema(answerRequest.response_json_schema);
       if(streamShape&&!rehearsal&&typeof onAnswerReady==='function'&&!signal?.aborted){
        const unitCheck=streamedUnitCheck({message,passages,ranked,history,validate:validateEvidence,maxAgeDays:Number(workspace.price_max_age_days)||0,
-        render:input=>renderApprovedReply({...input,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})}),
+        render:input=>renderApprovedReply({...input,localCheck:riskBasedChecksEnabled()?(text:string,quotes:string[])=>lowRiskAnswer({message,answer:text,evidence:quotes}).ok:undefined,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})}),
         format:text=>conversationTimeFormat(fullConversationWords(text),workspace.time_format),
         loadSourceRows:()=>Promise.resolve().then(()=>service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-updated_date',500)).then(asList)});
        let streamSources:string[]=[],parts=0;
@@ -343,7 +360,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
        const groups=Map.groupBy(passages,p=>p.chunk_id);
        const candidates=broad?[0,1,2].flatMap(index=>[...groups.values()].flatMap(group=>group[index]?[group[index]]:[])):passages;
        const recoveryEvidence=requestsHandoff?[]:candidates.slice(0,broad?18:10).flatMap(p=>validateEvidence({supported:true,evidence:[p]},ranked));
-       const rendered=await renderApprovedReply({message,draft:parsed.draft_answer,alternative:parsed.brief_answer,evidence,recoveryEvidence,leadConversation,nextQuestion:leadConversation?parsed.next_question:'',history,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})});
+       const rendered=await renderApprovedReply({localCheck:riskBasedChecksEnabled()&&!warm&&!rehearsal&&!requestsHandoff&&!broad?(text:string,quotes:string[])=>lowRiskAnswer({message,answer:text,evidence:quotes}).ok:undefined,message,draft:parsed.draft_answer,alternative:parsed.brief_answer,evidence,recoveryEvidence,leadConversation,nextQuestion:leadConversation?parsed.next_question:'',history,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})});
        answerVerificationMs=Math.round(performance.now()-started);
        replyMode=rendered.method;
        renderedNextQuestion=rendered.nextQuestion||'';
@@ -564,7 +581,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      if(guided&&question?.key==='handoff_interest')question={...question,wording:handoffOffer(requestType,conversation.callback_config?.provider,behaviour.offer)};
      // The active Conversation Web node decides which follow-up concepts may be asked here.
      if(question&&webAllowed&&question.key!=='handoff_interest'&&!webAllowed.has(conceptFor(question))){question=null;if(state==='qualifying')state='answering';}
-     if(question&&question.key!=='handoff_interest'&&!(guided&&requesting&&question.key==='timeframe')){
+     // v0.9: a reply to the assistant's question moves straight on with the next question's approved wording, without
+     // a second AI call to rephrase it (about a second saved); other turns still get a natural, context-aware wording.
+     if(question&&question.key!=='handoff_interest'&&!(guided&&requesting&&question.key==='timeframe')&&!(replyToQuestion&&String(question.wording||'').trim().endsWith('?'))){
       const sectorProfile=assistantProfile??profileGuidance(styledWorkspace,await adoptedGuidance(service,workspace.id));
       const wording=await formulateFollowUp(service,workspace,question,known,[...history,{role:'visitor',content:message}],sectorProfile,generateTurn,guided);
       question=wording?{...question,wording}:null;
@@ -664,7 +683,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const turnTrace=buildTurnTrace({turn:turnKey,inputRevision,channel,adapter:channel==='voice'?'voice_delegation':'text',models:{answer:workspace.answer_model||'gpt-4.1-mini'},graphVersion:engagement?.version||0,
    intent:webTrace?.intent,route:webTrace?.route,node:webTrace?.node,answerStatus,replyMode,factChanges:changedConcepts(initialState,visitorState),
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
-   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:cacheHit?'answer_cache':'generated',qualification:speculation,commercial:commercialCheck,
+   actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:cacheHit?(instantMatch?'instant_match':'answer_cache'):'generated',...(instantMatch?{instant_match_score:instantMatch}:{}),qualification:speculation,commercial:commercialCheck,
    timings:{answer_ready_ms:answerReadyMs,...(firstSentenceMs?{first_sentence_ms:firstSentenceMs}:{}),...(cacheCheck?{answer_cache_ms:answerCacheMs}:{}),knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
   const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.

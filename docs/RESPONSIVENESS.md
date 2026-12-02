@@ -44,3 +44,33 @@ ChatGPT cannot be timed from inside Engage. Detent staff enter reference times (
 - A failed knowledge load now shows an error and Try again, instead of the empty "Start with what your customers ask most" page.
 - The Guardrails link follows what the server reports, not the build label.
 - Small talk shows a note when it is not switched on; imported transcripts can be deleted; customers see their upgrade and credit requests; Conversation quality is shown on the dashboard.
+
+## v0.9: under two seconds
+
+- **Instant replies for common questions.** Every example phrase in the customer's adopted conversations (uploaded
+  example conversations, call transcripts or instant-reply sheets), FAQ lines in approved knowledge and the core list are
+  answered in advance, up to `ANSWER_WARM_LIMIT` per channel (default 120, at most 300), four at a time. Pre-answered
+  replies always get the full AI check, because they are prepared in the background. A visitor's differently worded
+  question is matched to the pre-answered question that means the same (`server/shared/instant-match.ts`; strict: a
+  figure, an @, a negation or an extra topic means no match). Switch off with `INSTANT_MATCH=off`.
+- **Risk-based checking for new questions** (`server/shared/risk-check.ts`). Anything with a price, amount, figure,
+  date or time, promise, offer, eligibility, condition or negation, and any "how much / how long" question, gets the full
+  AI check (about 1.8 s). A plain answer of up to three sentences whose words closely match the selected approved
+  evidence is checked locally instead. Switch off with `RISK_BASED_CHECKS=off`.
+- **Holding line.** Typed chat shows "Let me just check that for you…" when a reply takes longer than half a second.
+  Voice says "Let me just check that for you." after 0.8 s (`progress_delay_ms`).
+- **Cost.** Each pre-answer is one answer call and one check call. 120 questions on text and voice is about 480 calls
+  per publication; at gpt-4.1-mini rates this is a few pence. Lower `ANSWER_WARM_LIMIT` if the OpenAI usage tier is low.
+- **Streaming on by default.** The first checked sentence of a new answer is shown (typed chat, through the early-answer
+  reply, no proxy change needed) and spoken (voice) while the rest is written. `STREAM_ANSWERS=off` turns it off.
+- **Replies to the assistant's own questions** skip the knowledge search and use the next question's approved wording,
+  with no second AI call.
+- **Detent Memory** (server/shared/detent-memory.ts): questions visitors ask in several conversations are added to the
+  pre-answered list automatically (daily, or Refresh now on the dashboard), so instant replies grow with use; follow-up
+  questions are re-ranked by how often visitors answer them and reach a request (after 20 asks, at most 15 priority
+  points; required questions and the appointment offer are never changed).
+- **Targets, to be confirmed on Dev with the dashboard.** Common and learned questions: under 1 s. New plain questions:
+  first sentence about 1 to 1.5 s. New questions with a price, date, promise or condition: first checked sentence about
+  2 to 2.5 s. Replies to the assistant's questions: about 1 to 1.5 s. These are estimates from the stage timings on the
+  live dashboard; they have not been measured on Dev yet.
+

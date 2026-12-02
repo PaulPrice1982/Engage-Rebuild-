@@ -96,7 +96,7 @@ test('Rec 3 end to end (pilot): an acknowledgement is spoken natively before the
 });
 
 test('Rec 5: timings are settings, clamped to safe limits, with the business override winning',()=>{
- assert.deepEqual(voiceTuning({},{}),{confirm_ms:350,spelling_wait_ms:2500,progress_delay_ms:1500,speaker_silence_ms:900,spelling_silence_ms:1400});
+ assert.deepEqual(voiceTuning({},{}),{confirm_ms:350,spelling_wait_ms:2500,progress_delay_ms:800,speaker_silence_ms:900,spelling_silence_ms:1400});
  const tuned=voiceTuning({voice_tuning:{confirm_ms:5,eagerness:'high'}},{VOICE_TUNING:'{"confirm_ms":400,"spelling_wait_ms":99999}'});
  assert.deepEqual([tuned.confirm_ms,tuned.spelling_wait_ms,tuned.eagerness],[TUNING_LIMITS.confirm_ms[0],TUNING_LIMITS.spelling_wait_ms[1],'high'],'Business override wins; every value is clamped');
  assert.equal(voiceTuning({},{VOICE_TUNING:'not json'}).confirm_ms,350,'A bad setting falls back safely');

@@ -1,11 +1,11 @@
-// Speed plan step 2, wired (docs/STREAMING_ANSWERS.md). Behind a switch that is off by default: the environment must
-// set STREAM_ANSWERS=on and list streaming_answers_v1 in ENGAGE_CAPABILITIES, and Detent staff must tick the feature
-// for the workspace. With the switch off nothing here runs.
+// Speed plan step 2, wired (docs/STREAMING_ANSWERS.md). On by default from v0.9; STREAM_ANSWERS=off (environment) or
+// streaming_answers_off (workspace) turns it off, and with it off nothing here runs.
 //
 // For a new, plain factual answer, chatWithAgent streams the main answer call (ai-stream.ts) and feeds the growing
 // draft_answer into sentence-release.ts. Every complete sentence is checked before it is released, using the same
 // functions the full answer uses: renderApprovedReply (the draft rules and the LLM verifier, on everything released
-// so far plus the new sentence, against the evidence the model selected), validateEvidence, and the price, VAT and
+// so far plus the new sentence, against the evidence the model selected; from v0.9 a plain low-risk sentence is checked
+// locally, see risk-check.ts), validateEvidence, and the price, VAT and
 // conditions check (checkPriceClaims with the same product resolution). A check that needs the whole answer makes the
 // sentence wait: the gate fields (domain, supported, request_understood, needs_clarification and evidence) are asked
 // for before draft_answer, so they are complete before the first sentence can be checked. The first sentence that
@@ -21,10 +21,13 @@ export const STREAM_UNIT_LIMIT:Record<'text'|'voice',number>={text:1,voice:3};
 // Asked for before draft_answer when streaming, so release can be gated on them.
 export const STREAM_GATE_FIELDS=['domain','request_understood','needs_clarification','clarification_kind','supported','evidence'];
 
-// Both the environment switch and the workspace capability (which itself needs ENGAGE_CAPABILITIES) must be on.
+// v0.9: on for every workspace (the two-second target), unless STREAM_ANSWERS=off for the environment or the
+// workspace opts out with streaming_answers_off. Typed chat receives the first checked sentence through the early answer
+// reply (no chunked HTTP), so no proxy setting is needed. tenantCapability is kept for staff reporting only.
 export function streamingAnswersEnabled(workspace:any,env:any=process.env){
- return String(env?.STREAM_ANSWERS||'').trim().toLowerCase()==='on'&&tenantCapability(workspace,STREAMING_ANSWERS_CAPABILITY,env);
+ return String(env?.STREAM_ANSWERS||'').trim().toLowerCase()!=='off'&&workspace?.streaming_answers_off!==true;
 }
+export const streamingCapabilityListed=(workspace:any,env:any=process.env)=>tenantCapability(workspace,STREAMING_ANSWERS_CAPABILITY,env);
 
 // The same answer schema with the gate fields first. Only the property order changes; the model writes structured
 // output in schema order, so draft_answer starts after the fields release depends on.

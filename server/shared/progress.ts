@@ -4,7 +4,7 @@
 // request. Wording rotates per operation and avoids the phrases used most recently.
 export const PROGRESS_DELAY_MS=1500;
 export const OPERATIONS:Record<string,string[]>={
- answer_lookup:['Let me check that for you.','One moment while I check the details.','I’m checking that now.'],
+ answer_lookup:['Let me just check that for you.','One moment while I check the details.','I’m just checking that now.'],
  availability_check:['I’m checking the available times now.','Let me look at the calendar for you.'],
  request_submission:['I’m sending your request now.','One moment while I send that.'],
 };

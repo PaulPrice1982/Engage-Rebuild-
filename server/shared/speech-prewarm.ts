@@ -136,7 +136,7 @@ export function scheduleAnswerWarm(service:any,workspace:any){
     const response=await handler(new Request(base+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json'},
      body:JSON.stringify({key:fresh.embed_key,hostOrigin:origin,message:question,inputMode:channel})}),{...options,warm:true});
     return response.json();
-   }});
+   },concurrency:4});
    if(report.failed)console.error('Answer warm-up: '+report.failed+' question(s) could not be answered.');
   });
  })).catch(()=>console.error('Answer warm-up failed.'));

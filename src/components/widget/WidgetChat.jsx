@@ -86,6 +86,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const endRef = useRef(null);
   const historyRef = useRef(null);
   const [scrolledUp, setScrolledUp] = useState(false);
+  // Holding line: shown only when a reply is still being checked after half a second, so instant replies never flash it.
+  const [slowReply, setSlowReply] = useState(false);
   const framed = typeof window !== 'undefined' && window.self !== window.top;
 
   // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
@@ -122,8 +124,13 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, [workspaceKey,testHarness,onTestTrace]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, busy]);
+    endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy, slowReply]);
+  useEffect(() => {
+    if(!busy){setSlowReply(false);return undefined;}
+    const timer=setTimeout(()=>setSlowReply(true),500);
+    return ()=>clearTimeout(timer);
+  }, [busy]);
 
   const cancelAppointmentClose = () => {
     if(appointmentCloseTimer.current)window.clearTimeout(appointmentCloseTimer.current);
@@ -346,9 +353,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           </div>
         ))}
 
-        {busy && (
+        {busy && (restoring || slowReply) && (
           <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':'I’m looking into that now for you…'}
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':'Let me just check that for you…'}
           </div>
         )}
         <div ref={endRef} />

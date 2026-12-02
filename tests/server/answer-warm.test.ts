@@ -18,7 +18,7 @@ test('likely questions come from Conversation Web phrases, knowledge FAQ lines a
  assert.ok(!list.some(q=>/\d|@/.test(q)),'References, numbers and emails are never warmed');
  assert.equal(list.length,6,'The limit caps the list, filled from the general questions');
  assert.equal(list[3],CORE_QUESTIONS[0]);
- assert.equal(warmLimit({}),25);assert.equal(warmLimit({ANSWER_WARM_LIMIT:'500'}),60);assert.equal(warmLimit({ANSWER_WARM_LIMIT:'0'}),0);
+ assert.equal(warmLimit({}),120);assert.equal(warmLimit({ANSWER_WARM_LIMIT:'500'}),300);assert.equal(warmLimit({ANSWER_WARM_LIMIT:'0'}),0);
 });
 
 test('each question is asked once per channel, two at a time, and failures are counted, not thrown',async()=>{

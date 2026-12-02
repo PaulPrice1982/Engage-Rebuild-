@@ -13,6 +13,11 @@ export function startDailyMaintenance(){
  const service={entities:entities('daily-maintenance'),integrations},client={asServiceRole:service};
  const jobs=[
   ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>storeWebsitePage(client,ws,source,page,now),analyse:ws=>analyseWorkspace(service,ws,'daily-maintenance'),generate:sector=>generateSectorDrafts(service,sector,'daily-maintenance'),log:(event,id)=>console.error(JSON.stringify({event,id}))})],
+  // Detent Memory: relearn from each active workspace's recent conversations; pre-answer newly learned questions.
+  ['detent_memory',async()=>{const {refreshMemory}=await import('../shared/detent-memory.ts');const {activeConfig}=await import('../shared/bd.ts');const {scheduleAnswerWarm}=await import('../shared/speech-prewarm.ts');
+   let refreshed=0,learned=0;
+   for(const workspace of await allRows(service.entities.Workspace,{status:'active'})){try{const {memory,newQuestions}=await refreshMemory(service,workspace,{config:await activeConfig(service,workspace.id).catch(()=>null)});refreshed++;learned+=newQuestions;if(newQuestions)scheduleAnswerWarm(service,{...workspace,detent_memory:memory});}catch{}}
+   return {refreshed,learned};}],
   ['retention',()=>runRetentionMaintenance()],
   ['usage_alerts',async()=>sendUsageAlerts({service,workspaces:await allRows(service.entities.Workspace,{}),lock:atomic,send:integrations.Core.SendEmail})],
  ];

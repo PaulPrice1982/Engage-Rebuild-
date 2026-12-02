@@ -8,7 +8,7 @@
 // Conversation Web steps, question lines in its approved knowledge (FAQ entries), and a short fixed list of general
 // questions. Visitor messages are never used. Model usage for warm-ups is recorded like any other turn.
 //
-// ANSWER_WARM=off turns it off. ANSWER_WARM_LIMIT sets the number of questions per channel (default 25, at most 60).
+// ANSWER_WARM=off turns it off. ANSWER_WARM_LIMIT sets the number of questions per channel (default 120, at most 300).
 // This module must not import server/runtime/store.ts or the chat handler statically (see tests/guardrails.mjs).
 import {normaliseQuestion} from './answer-cache.ts';
 
@@ -17,7 +17,9 @@ export const WARM_DELAY_MS=5_000;
 const QUESTION_LINE=/^(?:q(?:uestion)?:\s*)?(?:can|do|does|what|how|when|where|who|which|why|is|are|will|would|should|could)\b.{2,150}\?$/i;
 
 export const warmEnabled=(env:any=process.env)=>env.ANSWER_WARM!=='off';
-export function warmLimit(env:any=process.env){const value=Number(env.ANSWER_WARM_LIMIT);return Number.isFinite(value)&&value>=0?Math.min(60,Math.floor(value)):25;}
+// v0.9: every example phrase from the customer's uploaded conversations should be pre-answered, so the default is 120 per
+// channel and the ceiling 300 (each warm-up is one answer and, where needed, one check; see docs/RESPONSIVENESS.md for cost).
+export function warmLimit(env:any=process.env){const value=Number(env.ANSWER_WARM_LIMIT);return Number.isFinite(value)&&value>=0?Math.min(300,Math.floor(value)):120;}
 
 // Question lines in approved text, such as "Do you offer alterations?" in an FAQ.
 export function questionLines(text:any){
@@ -50,7 +52,10 @@ export async function collectWarmQuestions(service:any,workspace:any,{limit=warm
  const {approvedWorkspaceSources,workspaceKnowledgeChunks}=await import('./knowledge-review.ts');
  const sources=await approvedWorkspaceSources(service,workspace.id);
  const chunks=await workspaceKnowledgeChunks(service,workspace.id,sources);
- return warmQuestions({phrases:webPhrases(published?.conversation_web),knowledge:chunks.flatMap((chunk:any)=>questionLines(chunk?.content)),limit});
+ // Detent Memory: questions visitors have actually asked in several conversations come straight after the business's own
+ // example phrases, so the instant replies grow with use.
+ const {learnedQuestionTexts}=await import('./detent-memory.ts');
+ return warmQuestions({phrases:[...webPhrases(published?.conversation_web),...learnedQuestionTexts(workspace)],knowledge:chunks.flatMap((chunk:any)=>questionLines(chunk?.content)),limit});
 }
 
 // Ask each question once per channel, two at a time. ask(question, channel) runs one warm-up and resolves to

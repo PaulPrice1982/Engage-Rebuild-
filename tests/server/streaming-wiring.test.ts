@@ -53,32 +53,35 @@ function realRender(log:any,reject=(_answer:string)=>false,hold=(_answer:string)
  }});
 }
 
-async function withStreaming(work:()=>Promise<void>,env:Record<string,string|undefined>={STREAM_ANSWERS:'on',ENGAGE_CAPABILITIES:'streaming_answers_v1'}){
- const keys=['STREAM_ANSWERS','ENGAGE_CAPABILITIES'];
+// RISK_BASED_CHECKS=off: these tests follow the full AI check of every streamed sentence; the v0.9 local check of plain
+// sentences is tested separately below.
+async function withStreaming(work:()=>Promise<void>,env:Record<string,string|undefined>={STREAM_ANSWERS:'on',ENGAGE_CAPABILITIES:'streaming_answers_v1',RISK_BASED_CHECKS:'off'}){
+ const keys=['STREAM_ANSWERS','ENGAGE_CAPABILITIES','RISK_BASED_CHECKS'];
  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
  for(const key of keys){if(env[key]===undefined)delete process.env[key];else process.env[key]=env[key];}
  try{await withNonGuidedOrigin(work);}
  finally{for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}}
 }
 
-async function setup({draft=[S1,S2,S3].join(' '),extra={},reject=(_answer:string)=>false,hold=(_answer:string)=>false,passage=PASSAGE_TEXT,capable=true}:any={}){
+async function setup({draft=[S1,S2,S3].join(' '),extra={},reject=(_answer:string)=>false,hold=(_answer:string)=>false,passage=PASSAGE_TEXT,capable=true,optOut=false}:any={}){
  const log:any={streams:[],events:[],releases:[] as any[],streamEnded:false};
- const ctx=await fixture({workspaceExtra:capable?{capabilities:['streaming_answers_v1']}:{},answerResult:answer(draft,extra),render:realRender(log,reject,hold),streamEvidence:fakeStream(()=>answer(draft,extra),log)});
+ const ctx=await fixture({workspaceExtra:{...(capable?{capabilities:['streaming_answers_v1']}:{}),...(optOut?{streaming_answers_off:true}:{})},answerResult:answer(draft,extra),render:realRender(log,reject,hold),streamEvidence:fakeStream(()=>answer(draft,extra),log)});
  ctx.setPassage(passage);
  const onAnswerReady=(early:any)=>{log.releases.push({...early,afterStream:log.streamEnded});log.events.push('release:'+early.text);};
  return {ctx,log,onAnswerReady};
 }
 
-test('the switch needs STREAM_ANSWERS=on, the environment capability and the workspace capability',()=>{
- const workspace={capabilities:['streaming_answers_v1']};
- assert.equal(streamingAnswersEnabled(workspace,{STREAM_ANSWERS:'on',ENGAGE_CAPABILITIES:'streaming_answers_v1'}),true);
- assert.equal(streamingAnswersEnabled(workspace,{ENGAGE_CAPABILITIES:'streaming_answers_v1'}),false,'Off by default');
- assert.equal(streamingAnswersEnabled(workspace,{STREAM_ANSWERS:'off',ENGAGE_CAPABILITIES:'streaming_answers_v1'}),false);
- assert.equal(streamingAnswersEnabled(workspace,{STREAM_ANSWERS:'on'}),false,'The environment must allow the capability');
- assert.equal(streamingAnswersEnabled({capabilities:[]},{STREAM_ANSWERS:'on',ENGAGE_CAPABILITIES:'streaming_answers_v1'}),false,'The workspace must have it');
+// v0.9 (two-second target): streaming is on by default. This test previously required STREAM_ANSWERS=on, the environment
+// capability and a staff tick; the rule changed by design, and the switch-off guarantee is still tested below.
+test('streaming is on by default; STREAM_ANSWERS=off or a workspace opt-out turns it off',()=>{
+ assert.equal(streamingAnswersEnabled({},{}),true,'On by default');
+ assert.equal(streamingAnswersEnabled({capabilities:[]},{STREAM_ANSWERS:'on'}),true);
+ assert.equal(streamingAnswersEnabled({},{STREAM_ANSWERS:'off'}),false);
+ assert.equal(streamingAnswersEnabled({},{STREAM_ANSWERS:' OFF '}),false);
+ assert.equal(streamingAnswersEnabled({streaming_answers_off:true},{}),false,'A workspace can opt out');
  assert.ok((ENVIRONMENT_CAPABILITIES as readonly string[]).includes('streaming_answers_v1'));
  assert.ok((TENANT_CAPABILITIES as readonly string[]).includes('streaming_answers_v1'));
- assert.ok(FEATURES.streaming_answers_v1?.label,'Staff can switch it on per customer');
+ assert.equal(FEATURES.streaming_answers_v1,undefined,'No staff switch that would do nothing');
 });
 
 test('the streaming schema only moves the gate fields ahead of the draft, and the members before it can be read',()=>{
@@ -98,14 +101,14 @@ test('the streaming schema only moves the gate fields ahead of the draft, and th
 
 test('switch off: the turn runs exactly as before, with no stream, the original schema and the same release',()=>withNonGuidedOrigin(async()=>{
  const results:any[]=[];
- for(const env of [{},{ENGAGE_CAPABILITIES:'streaming_answers_v1'},{STREAM_ANSWERS:'on'},{STREAM_ANSWERS:'on',ENGAGE_CAPABILITIES:'streaming_answers_v1',capable:false}] as any[]){
+ for(const env of [{STREAM_ANSWERS:'off'},{STREAM_ANSWERS:'off',ENGAGE_CAPABILITIES:'streaming_answers_v1'},{STREAM_ANSWERS:'on',optOut:true},{optOut:true,capable:false}] as any[]){
   await withStreaming(async()=>{
-   const {ctx,log,onAnswerReady}=await setup({capable:env.capable!==false});
+   const {ctx,log,onAnswerReady}=await setup({capable:env.capable!==false,optOut:env.optOut===true});
    const body=await (await ctx.post(ctx.chat,{message:QUESTION},{onAnswerReady})).json();
    const trace=ctx.tables.Message.find((row:any)=>row.role==='agent').turn_trace;
    results.push({answer:body.answer,grounded:body.grounded,answerStatus:body.answerStatus,sources:body.sources,schemas:ctx.prompts.filter(p=>p.startsWith('domain')),
     streams:log.streams.length,releases:log.releases.map((r:any)=>({text:r.text,append:r.append===true,streamed:r.streamed===true})),firstSentence:'first_sentence_ms' in trace.timings});
-  },{STREAM_ANSWERS:env.STREAM_ANSWERS,ENGAGE_CAPABILITIES:env.ENGAGE_CAPABILITIES});
+  },{STREAM_ANSWERS:env.STREAM_ANSWERS,ENGAGE_CAPABILITIES:env.ENGAGE_CAPABILITIES,RISK_BASED_CHECKS:'off'});
  }
  for(const result of results)assert.deepEqual(result,results[0]);
  assert.equal(results[0].streams,0);
@@ -238,3 +241,12 @@ test('the responsiveness table has a First checked sentence row fed by first_sen
  const row=result.rows.find((r:any)=>r.key==='first_sentence');
  assert.equal(row.samples,6);assert.equal(row.median_ms,920);
 });
+
+test('v0.9: a plain streamed sentence is released after the local check, without waiting for the AI check',()=>withStreaming(async()=>{
+ const {ctx,log,onAnswerReady}=await setup();
+ await (await ctx.post(ctx.chat,{message:QUESTION,inputMode:'voice'},{onAnswerReady})).json();
+ const released=log.events.indexOf('release:'+S1);
+ assert.ok(released>=0,'The first sentence is released');
+ assert.ok(!log.events.slice(0,released).some((event:string)=>event.startsWith('verify:')),'No AI check ran before the plain first sentence was released');
+ assert.ok(released<log.events.indexOf('stream_end'),'It is released while the answer is still being written');
+},{ENGAGE_CAPABILITIES:'streaming_answers_v1'}));

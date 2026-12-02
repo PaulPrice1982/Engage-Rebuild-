@@ -27,13 +27,15 @@ function copiesPassage(draft: string, passages: string[]) {
   });
 }
 
-export async function renderApprovedReply({message, draft, alternative, evidence, recoveryEvidence=[], nextQuestion='', leadConversation=false, history, verify, maxSentences=7, allowExactQuotes=true, responsePolicy='',negativePrompts=''}: {
+export async function renderApprovedReply({message, draft, alternative, evidence, recoveryEvidence=[], nextQuestion='', leadConversation=false, history, verify, maxSentences=7, allowExactQuotes=true, responsePolicy='',negativePrompts='',localCheck=undefined}: {
   message: string; draft: unknown; alternative?:unknown; evidence: {quote:string}[]; recoveryEvidence?:{quote:string}[]; history: {role:string; content?:string}[];
   responsePolicy?:string;
   nextQuestion?:unknown;
   leadConversation?:boolean;
   negativePrompts?:string;
   verify: (request: any) => Promise<any>;
+  // Risk-based checking (server/shared/risk-check.ts): when it accepts the draft, the AI check is skipped.
+  localCheck?: (answer: string, passages: string[]) => boolean;
   maxSentences?:number; allowExactQuotes?:boolean;
 }) {
   const passages=evidence.map(item=>item.quote);
@@ -78,6 +80,11 @@ export async function renderApprovedReply({message, draft, alternative, evidence
     const revised=safeDraft(parsed.supported_answer,indices.map(index=>records[index]));
     return revised?{answer:revised,method:'recovered',recoveryIndexes:indices as number[],...continuation}:null;
   };
+  // Risk-based checking: a plain, low-risk draft that already passed the draft rules above (no figures it cannot source,
+  // no copying, length) and closely matches the selected evidence is approved here without the AI check. Its follow-up
+  // question is used only if it passed the deterministic question rules.
+  if(answer&&localCheck){let local=false;try{local=localCheck(answer,passages)===true;}catch{local=false;}
+    if(local)return {answer,method:'summary',verification:'local',...(suggestion?{nextQuestion:suggestion}:{})};}
   try{
     const verdict=await verify({
       add_context_from_internet:false,

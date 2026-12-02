@@ -27,7 +27,7 @@ Precedence, highest first: workspace.voice_tuning per class, workspace.voice_tun
 |---|---|---|---|---|---|---|---|
 | confirm_ms | 200 to 800 | 350 | 400 | 350 | 300 | 350 | 450 |
 | spelling_wait_ms | 1000 to 5000 | 2500 | 2800 | 2500 | 2500 | 3000 | 2800 |
-| progress_delay_ms | 800 to 4000 | 1500 | 1500 | 1500 | 1500 | 1300 | 1500 |
+| progress_delay_ms | 800 to 4000 | 800 | 800 | 800 | 800 | 1300 | 800 |
 | speaker_silence_ms | 500 to 1500 | 900 | 900 | 900 | 900 | 900 | 1000 |
 | spelling_silence_ms | 800 to 2500 | 1400 | 1400 | 1400 | 1400 | 1400 | 1500 |
 

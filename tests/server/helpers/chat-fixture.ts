@@ -48,7 +48,8 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
   '../../shared/conversation.ts':conversationText,'../../shared/persona.ts':persona,
   '../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Services',content:passage}]})},
   '../../shared/ai.ts':{generateEvidence},
-  ...(streamEvidence?{'../../shared/ai-stream.ts':{streamEvidence}}:{}),
+  // Streaming is on by default from v0.9; without a fake stream the provider behaves like one that cannot stream.
+  '../../shared/ai-stream.ts':{streamEvidence:streamEvidence||((service,workspace,request,{channel,signal}:any={})=>generateEvidence(service,workspace,request,channel,signal))},
   '../../shared/response-quality.ts':{...responseQuality,renderApprovedReply:async(input)=>render?render(input):({method:'paraphrase',answer:'Yes, we design and install insulated garden offices.'})},
   '../../shared/platform-guardrails.mjs':{platformGuardrails:{active:async()=>platformGuardrails.DEFAULT_GUARDRAILS}},
   '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal});
