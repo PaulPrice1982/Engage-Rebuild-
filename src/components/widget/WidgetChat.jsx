@@ -30,13 +30,26 @@ function createVisitorId() {
   }
 }
 
+// Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
+// replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly
+// after 30 seconds or if a newer message replaced the turn; the answer already shown stays.
+async function collectTurn(fn,body,{wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),limitMs=30000}={}){
+ const started=now();
+ for(let attempt=0;now()-started<limitMs;attempt++){
+  try{const response=await base44.functions.invoke(fn,body);const data=response?.data??response;if(data&&!data.error&&!data.partial)return data;if(data?.error&&!data.pending)return null;}
+  catch(err){const data=err?.response?.data;if(!(err?.response?.status===409&&data?.pending))return null;}
+  await wait(attempt<5?250:600);
+ }
+ return null;
+}
+
 // Responsiveness dashboard: report when a reply is actually drawn. Never allowed to affect the chat: any missing
 // browser feature or failed request is ignored.
 const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{return Date.now();}};
-function reportDisplayed(sentAt,body){
+function reportDisplayed(sentAt,body,shownMs=null){
  try{
   const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
-  frame(()=>frame(()=>{try{const displayedMs=Math.round(now()-sentAt);Promise.resolve(base44.functions.invoke('recordDisplayTiming',{...body,displayedMs})).catch(()=>{});}catch{/* timing is optional */}}));
+  frame(()=>frame(()=>{try{const displayedMs=Number.isFinite(shownMs)?shownMs:Math.round(now()-sentAt);Promise.resolve(base44.functions.invoke('recordDisplayTiming',{...body,displayedMs})).catch(()=>{});}catch{/* timing is optional */}}));
  }catch{/* timing is optional */}
 }
 
@@ -122,12 +135,29 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     setMessages(prev=>[...prev,{role:'visitor',content:text}]);
     const sentAt=now();
     try {
-      const response = await base44.functions.invoke(config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent', {
+      const fn=config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent';
+      const request={
         key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
         sessionToken: tokenRef.current, hostOrigin, visitorId: visitorRef.current, inputMode,fieldEdits,
         ...(memoryRef.current ? { memoryToken: memoryRef.current } : {}),
-      });
-      const data = response?.data ?? response;
+      };
+      // Speed step 1: typed turns ask for the checked answer first; the follow-up arrives a moment later.
+      const response = await base44.functions.invoke(fn, inputMode==='text'?{...request,earlyAnswer:true}:request);
+      let data = response?.data ?? response;
+      let earlyMs=null;
+      if(data?.partial){
+        conversationRef.current = data.conversationId;
+        tokenRef.current = data.sessionToken || tokenRef.current;
+        try { sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
+        setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[],early:true}]);
+        earlyMs=Math.round(now()-sentAt);
+        const early=data;
+        const full=await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
+        // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
+        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false}:m));return {...early,partial:false};}
+        data=full;
+        setMessages(prev=>{const next=[...prev];const index=next.findIndex(m=>m.early);if(index>=0)next.splice(index,1);return next;});
+      }
       if (data?.error) throw new Error(data.error);
       if(data.knowledgeReview){
         onKnowledgeReview?.();
@@ -141,7 +171,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[]}]);
       // Responsiveness dashboard: report when the reply is actually drawn (two frames after it is added). Typed turns
       // only; milliseconds only; a failure is ignored.
-      if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId});
+      if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
       setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
       setChanging(false);

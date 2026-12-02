@@ -50,7 +50,7 @@ export async function eligibleForm(service:any,workspace:any,conversation:any,re
  return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need,{...currentContacts(readState(conversation)),...currentBookingPreferences(readState(conversation))}));
 }
 export async function conversationTurn(req:Request,control:any={}){
- if(!voiceFormsEnabled())return chatWithAgent(req,answerCacheOptions());
+ if(!voiceFormsEnabled())return chatWithAgent(req,{...answerCacheOptions(),...(control.onAnswerReady?{onAnswerReady:control.onAnswerReady}:{})});
  try{
   const body=await req.json(),client=createClientFromRequest(req),service=client.asServiceRole,workspace=await findWorkspaceByKey(client,body.key);
   if(!workspace||workspace.status!=='active'||!await widgetAccess(client,workspace,req,body.hostOrigin,body._pilotSession))fail(403,'Assistant unavailable.');

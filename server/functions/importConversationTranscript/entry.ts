@@ -10,6 +10,7 @@ import {authorizeWorkspace} from '../../shared/access.ts';
 import {formatOf,decodeText,checksum,parseConversations,splitConversations,redactTurns,proposeChanges,applyChangeSet,LIMITS,BATCH_LIMITS} from '../../shared/transcript-import.ts';
 import {generationPlan,generateConversations,toTranscript} from '../../shared/conversation-generator.ts';
 import {generateEvidence} from '../../shared/ai.ts';
+import {workbookConversations} from '../../shared/workbook-scripts.ts';
 import {listImports,saveImport,deleteImport,draftGraph,saveDraftGraph,expiry} from '../../shared/transcript-store.ts';
 import {activeSources} from '../../shared/website-workflow.ts';
 import {tenantCapability} from '../../shared/capabilities.ts';
@@ -29,8 +30,8 @@ async function approvedContext(service:any,workspaceId:string){
 // Turns conversation text into a reviewable import: parse speakers per conversation, redact personal details, propose
 // routes and phrases, and check every consultant reply against approved knowledge (figures, unconfirmed promises,
 // [PLACEHOLDER] facts). Used for uploads, batches and generated conversations alike.
-async function buildJob({service,workspace,record,email,texts,format,name,purpose,digest,previous,generated=false}:any){
- const parsed=parseConversations(texts,format);
+async function buildJob({service,workspace,record,email,texts,topics=[],format,name,purpose,digest,previous,generated=false}:any){
+ const parsed=parseConversations(texts,format,{topics});
  if(!parsed.turns.length)return {error:'No conversation turns were found. Use one "Speaker: words" line per turn, for example "Customer:" and "Consultant:".'};
  const redacted=redactTurns(parsed.turns);
  const approved=await approvedContext(service,workspace.id);
@@ -83,18 +84,24 @@ export default async function(req:Request){
     // The same file (or the same batch) is the same job unless a new revision is asked for explicitly.
     const previous=imports.filter(item=>item.checksum===digest).sort((a,b)=>b.revision-a.revision)[0];
     if(previous&&body.newRevision!==true)return Response.json({import:summary(previous),duplicate:true,draft:draftGraph(record)});
-    const texts:string[]=[];let subtitle=false;
+    const texts:string[]=[],topics:string[]=[];let subtitle=false;let workbook:any=null;
     for(const item of decoded){
+     if(item.format==='xlsx'){
+      try{const result=workbookConversations(item.bytes);workbook=result.report;texts.push(...result.texts);topics.push(...result.topics);}
+      catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Save it as .xlsx and try again.',error?.status||400);}
+      if(!workbook.scripts&&!workbook.replies)return fail(item.name.slice(0,60)+' has no sheet of conversation turns (ID, Character, Dialogue columns) or instant replies (example and response columns).',400);
+      continue;
+     }
      let text:string;
      try{text=item.format==='docx'?String((await mammoth.extractRawText({buffer:item.bytes})).value||''):decodeText(new Uint8Array(item.bytes));}
      catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Check the file and try again.',error?.status||400);}
-     if(['srt','vtt'].includes(item.format)){texts.push(text);subtitle=true;}else texts.push(...splitConversations(text));
+     if(['srt','vtt'].includes(item.format)){texts.push(text);topics.push('');subtitle=true;}else for(const part of splitConversations(text)){texts.push(part);topics.push('');}
     }
     const characters=texts.reduce((sum,text)=>sum+text.length,0);
     if(characters>(texts.length>1?BATCH_LIMITS.characters:LIMITS.characters))return fail(texts.length>1?'The transcripts together are longer than 1,000,000 characters.':'The transcript is longer than 200,000 characters.',413);
-    const format=decoded.length===1?(decoded[0].format==='docx'?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
+    const format=decoded.length===1?(['docx','xlsx'].includes(decoded[0].format)?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
     const name=decoded.length===1?decoded[0].name:decoded.length+' transcripts';
-    const result=await buildJob({service,workspace,record,email,texts,format,name,purpose:body.purpose,digest,previous});
+    const result=await buildJob({service,workspace,record,email,texts,topics,format,name,purpose:body.purpose,digest,previous});
     if(result.error)return fail(result.error,400);
     return Response.json({import:summary(result.job),draft:draftGraph(record)});
    }

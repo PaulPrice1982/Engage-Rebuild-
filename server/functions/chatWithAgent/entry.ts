@@ -347,7 +347,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    if(released||rehearsal||typeof onAnswerReady!=='function'||signal?.aborted)return;
    if(!(grounded&&answerStatus==='answered'&&!requestsHandoff&&!startBooking&&!humanRequest&&!declineHandoff&&!suspicious&&!superseded))return;
    const early=replyMode==='quotation'?answer:plainConversationText(answer);
-   if(early){released=true;try{onAnswerReady({text:early,turn:turnKey});}catch{}}
+   // Voice uses text; typed chat (speed step 1) shows answer, so it needs the conversation and session to continue.
+   if(early){released=true;try{onAnswerReady({text:early,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...sources]});}catch{}}
   };
   // Fast first words: a grounded answer is final here. The scope update, the Conversation Web step, qualification
   // and storage below act only when there is no grounded answer, or add a separate question, so they are not needed

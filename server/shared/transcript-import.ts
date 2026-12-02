@@ -3,7 +3,7 @@
 // the result is a reviewable change set with source-turn provenance. Transcript wording can teach a
 // conversational pattern; it can never become an approved price, promise or fact. Nothing is published here.
 import {createHash} from 'node:crypto';
-import {classifyIntent,validateGraph,numbersIn} from './conversation-web.ts';
+import {classifyIntent,validateGraph,numbersIn,LIMITS as WEB_LIMITS} from './conversation-web.ts';
 import {suspiciousQuestion} from './guardrails.ts';
 
 export const LIMITS={bytes:2*1024*1024,characters:200_000,turns:2000,examplesPerRoute:20};
@@ -21,7 +21,7 @@ export function splitConversations(text:string){
  flush();
  return parts.length?parts.slice(0,BATCH_LIMITS.conversations):[String(text||'')];
 }
-export const FORMATS=['txt','srt','vtt','docx'];
+export const FORMATS=['txt','srt','vtt','docx','xlsx'];
 export const RETENTION_DAYS=30;
 
 export const checksum=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
@@ -38,6 +38,8 @@ export function decodeText(bytes:Uint8Array){
 
 const AGENT=/^(?:agent|assistant|advisor|adviser|staff|rep|representative|consultant|sales|support|reception|receptionist|team|host|business|bot|ai|stylist|boutique|shop|store|owner|manager)\b/i;
 const VISITOR=/^(?:customer|visitor|caller|client|prospect|user|guest|buyer|patient|enquirer|lead|bride|groom|fianc[eé]e?|couple|shopper)\b/i;
+// A business role anywhere in the label ("Bridal Consultant", "Senior Stylist") is the business speaking.
+const AGENT_WORD=/\b(?:consultant|stylist|advisor|adviser|assistant|receptionist|staff|seamstress)\b/i;
 // Generated scripts mark facts the business must supply as [PLACEHOLDERS]; they are gaps, never wording to reuse.
 export const PLACEHOLDER=/\[[^\]\n]{2,60}\]/g;
 // Promises with no figure in them, which the figure check cannot catch. Each needs the business to confirm it.
@@ -51,12 +53,12 @@ function splitSpeaker(line:string){line=plain(line);const m=line.match(/^\s*(?:\
 // Parse into turns with source references. Damaged timestamps and unclear speakers are flagged, never guessed.
 // Several conversations, parsed separately so speakers are worked out per conversation, then joined. Turn ids stay
 // unique and every turn carries its conversation number, so a question is never paired with a reply from the next.
-export function parseConversations(texts:string[],format:string,{maxTurns=BATCH_LIMITS.turns}:{maxTurns?:number}={}){
- if(texts.length===1)return parseTranscript(texts[0],format);
+export function parseConversations(texts:string[],format:string,{maxTurns=BATCH_LIMITS.turns,topics=[] as string[]}:{maxTurns?:number,topics?:string[]}={}){
+ if(texts.length===1&&!topics[0])return parseTranscript(texts[0],format);
  const turns:any[]=[],flags:any[]=[];
  texts.forEach((text,index)=>{
   const parsed=parseTranscript(text,format),prefix='c'+(index+1);
-  for(const turn of parsed.turns){if(turns.length>=maxTurns)break;turns.push({...turn,id:prefix+turn.id,conversation:index+1});}
+  for(const turn of parsed.turns){if(turns.length>=maxTurns)break;turns.push({...turn,id:prefix+turn.id,conversation:index+1,...(topics[index]?{topic:String(topics[index]).slice(0,80)}:{})});}
   for(const flag of parsed.flags)flags.push({...flag,turn:flag.turn?prefix+flag.turn:'',conversation:index+1});
  });
  if(turns.length>=maxTurns)flags.push({turn:'',kind:'truncated'});
@@ -86,7 +88,7 @@ export function parseTranscript(text:string,format:string){
   }
  }
  const labels=[...new Set(raw.map(t=>t.label).filter(Boolean))];
- const role=(label:string)=>{if(!label)return 'unknown';if(AGENT.test(label))return 'agent';if(VISITOR.test(label))return 'visitor';
+ const role=(label:string)=>{if(!label)return 'unknown';if(AGENT.test(label)||AGENT_WORD.test(label))return 'agent';if(VISITOR.test(label))return 'visitor';
   if(labels.length===2){const other=labels.find(l=>l!==label)!;if(AGENT.test(other))return 'visitor';if(VISITOR.test(other))return 'agent';}return 'unknown';};
  let previousStart=-1;
  const turns=raw.slice(0,LIMITS.turns).map((t,index)=>{
@@ -138,30 +140,42 @@ const ROUTE_LABELS:Record<string,string>={pricing:'Pricing',service:'Service und
 // conflict that blocks that wording from ever becoming a response.
 export function proposeChanges(turns:any[],{graph=null,approvedText=''}:any={}){
  const routes=new Map<string,any>(),gaps:any[]=[],conflicts:any[]=[];
+ const topicCapacity=Math.max(0,WEB_LIMITS.routes-((graph?.routes||[]).length)-12);let topicRoutes=0;
  const nodesByIntent=new Map<string,any>();for(const node of graph?.nodes||[])for(const intent of node.intents||[])if(!nodesByIntent.has(intent))nodesByIntent.set(intent,node);
  const approvedFigures=new Set(numbersIn(approvedText).map(f=>f.replace(/[£$€%]/g,'')));
+ // A figure the customer said earlier in the same conversation (their budget, date or size) and the consultant repeats
+ // back is not a business claim, so it is not a conflict.
+ const customerFigures=new Map<any,Set<string>>();
+ const saidByCustomer=(turn:any,figure:string)=>customerFigures.get(turn.conversation??0)?.has(figure.replace(/[£$€%]/g,''))===true;
  turns.forEach((turn,index)=>{
+  if(turn.speaker==='visitor'){const key=turn.conversation??0;const set=customerFigures.get(key)||new Set<string>();for(const f of numbersIn(turn.text))set.add(f.replace(/[£$€%]/g,''));customerFigures.set(key,set);}
   if(turn.speaker!=='visitor')return;
   const same=(t:any)=>(t.conversation??0)===(turn.conversation??0);
   const intent=classifyIntent(turn.text),reply=turns.slice(index+1).filter(same).find(t=>t.speaker!=='unknown');
-  const entry=routes.get(intent)||{intent,examples:[],responses:[],concepts:new Set<string>()};
+  // A named topic (for example one row of an "instant replies" sheet) becomes its own step while route capacity
+  // allows; beyond that it joins the broad step for its intent.
+  const topic=String(turn.topic||'').trim().slice(0,80);
+  let key=intent;
+  if(topic){const named='topic:'+topic.toLowerCase();if(routes.has(named)||topicRoutes<topicCapacity){if(!routes.has(named))topicRoutes++;key=named;}}
+  const entry=routes.get(key)||{intent,examples:[],responses:[],concepts:new Set<string>(),...(key!==intent?{topic}:{})};
   if(entry.examples.length<LIMITS.examplesPerRoute)entry.examples.push({turn:turn.id,text:turn.text.slice(0,200)});
   for(const [concept,pattern] of CONCEPTS)if(pattern.test(turn.text))entry.concepts.add(concept);
   if(reply?.speaker==='agent'){
    const placeholders=[...new Set(reply.text.match(PLACEHOLDER)||[])];
-   const unsupported=numbersIn(reply.text.replace(PLACEHOLDER,' ')).filter(f=>!approvedFigures.has(f.replace(/[£$€%]/g,'')));
+   const unsupported=numbersIn(reply.text.replace(PLACEHOLDER,' ')).filter(f=>!approvedFigures.has(f.replace(/[£$€%]/g,''))&&!saidByCustomer(turn,f));
    if(unsupported.length)conflicts.push({turn:reply.id,figures:unsupported,kind:'figure_not_in_approved_knowledge'});
    const claim=reply.text.match(UNCONFIRMED_CLAIM);
    if(claim&&!unsupported.length)conflicts.push({turn:reply.id,figures:[],claim:claim[0],kind:'claim_needs_confirmation',text:reply.text.slice(0,300)});
    if(placeholders.length)gaps.push({turn:reply.id,kind:'fact_needed',placeholders,question:turn.text.slice(0,300),text:placeholders.join(', ')+' for: '+turn.text.slice(0,240)});
    entry.responses.push({turn:reply.id,text:reply.text.slice(0,500),blocked:unsupported.length>0||placeholders.length>0||!!claim});
   }else if(/\?\s*$/.test(turn.text))gaps.push({turn:turn.id,kind:'unanswered_question',text:turn.text.slice(0,300)});
-  routes.set(intent,entry);
+  routes.set(key,entry);
  });
  const items:any[]=[];
  for(const entry of routes.values()){
-  const existing=nodesByIntent.get(entry.intent),id=(existing?'extend_':'add_')+entry.intent;
-  items.push({id,kind:existing?'extend_node':'add_route',intent:entry.intent,label:ROUTE_LABELS[entry.intent]||'Other questions',node:existing?.id||entry.intent.replace(/_/g,'-'),
+  const slug=entry.topic?'reply-'+entry.topic.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,50):'';
+  const existing=entry.topic?(graph?.nodes||[]).find((n:any)=>n.id===slug):nodesByIntent.get(entry.intent),id=(existing?'extend_':'add_')+(slug||entry.intent);
+  items.push({id,kind:existing?'extend_node':'add_route',intent:entry.intent,label:entry.topic||ROUTE_LABELS[entry.intent]||'Other questions',node:existing?.id||slug||entry.intent.replace(/_/g,'-'),
    phrases:entry.examples.map((e:any)=>e.text),source_turns:[...entry.examples.map((e:any)=>e.turn),...entry.responses.map((r:any)=>r.turn)],
    example_responses:entry.responses.filter((r:any)=>!r.blocked).map((r:any)=>({turn:r.turn,text:r.text})),follow_up_concepts:[...entry.concepts],
    confidence:Math.min(0.95,0.4+entry.examples.length*0.1)});

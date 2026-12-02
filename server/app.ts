@@ -18,6 +18,7 @@ import {guardrailsEnabled} from './shared/platform-guardrails.mjs';
 import {guidedHandoffEnabled} from './shared/handoff.ts';
 import {initializeBridalSpeechEngine} from './runtime/speech-engine-settings.ts';
 import {answerCacheOptions} from './shared/answer-cache.ts';
+import {withEarlyAnswer} from './shared/early-answer.ts';
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -45,7 +46,9 @@ export async function createApp(){
  app.post('/api/functions/:name',(req,res)=>{const handler=handlers.get(req.params.name);if(!handler)return res.status(404).json({error:'Unknown function.'});const direct=['chatWithAgent','switchConversationMode','manageCallbacks','manageInternalCalendar','converseWithAgent','askDetent','manageCustomerOnboarding','manageBridalSpeechEngine'].includes(req.params.name);const transactional=req.params.name==='manageLiveVoice'?(body=>!['edit','answer','transcript','status'].includes(body.action)):!direct;// Chat is not run inside one workspace-wide transaction: that held a tenant lock across retrieval and model
  // calls, so one visitor's answer delayed every other visitor of the same customer. Admission (usage limits
  // and the visitor message) and each conversation's commits are serialised with short SQL locks instead.
- const work=req.params.name==='chatWithAgent'?(request:Request)=>handler(request,{admit:(run:any,key:string)=>atomic(key,run),lock:(key:string,run:any)=>atomic(key,run),...answerCacheOptions()}):handler;
+ const base=req.params.name==='chatWithAgent'?(request:Request,extra:any={})=>handler(request,{admit:(run:any,key:string)=>atomic(key,run),lock:(key:string,run:any)=>atomic(key,run),...answerCacheOptions(),...extra}):(request:Request,extra:any={})=>handler(request,extra);
+ // Speed step 1: a typed turn can reply with its checked answer first (server/shared/early-answer.ts).
+ const work=['chatWithAgent','converseWithAgent'].includes(req.params.name)?async(request:Request)=>{const body:any=await request.clone().json().catch(()=>({}));return body?.earlyAnswer===true&&body?.inputMode!=='voice'?withEarlyAnswer(onAnswerReady=>base(request,{onAnswerReady})):base(request);}:handler;
  return execute(req,res,work,transactional);});
  app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
  app.get('/api/oauth/:provider/start',(req,res)=>execute(req,res,r=>oauthStart(String(req.params.provider),r)));

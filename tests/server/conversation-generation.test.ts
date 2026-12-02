@@ -115,3 +115,74 @@ test('Engage writes conversations from approved knowledge only, for review; noth
  const refused=await none.call({action:'generate'});
  assert.equal(refused.status,400);assert.match(refused.data.error,/Approve some knowledge first/);
 });
+
+// ---- Spreadsheets (.xlsx) ----
+import {deflateRawSync} from 'node:zlib';
+import {readWorkbook} from '../../server/shared/xlsx-lite.ts';
+import {workbookConversations} from '../../server/shared/workbook-scripts.ts';
+// A minimal .xlsx written here, so no client file is stored in the repository. Tags use a namespace prefix, as some
+// tools write them, and strings use the shared-strings table.
+function xlsx(sheets:{name:string,rows:string[][]}[]){
+ const shared:string[]=[],index=(s:string)=>{let i=shared.indexOf(s);if(i<0){shared.push(s);i=shared.length-1;}return i;};
+ const esc=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+ const col=(n:number)=>String.fromCharCode(65+n);
+ const files:Record<string,string>={
+  'xl/workbook.xml':'<x:workbook xmlns:x="m"><x:sheets>'+sheets.map((s,i)=>'<x:sheet name="'+esc(s.name)+'" sheetId="'+(i+1)+'" r:id="R'+i+'"/>').join('')+'</x:sheets></x:workbook>',
+  'xl/_rels/workbook.xml.rels':'<Relationships>'+sheets.map((_s,i)=>'<Relationship Id="R'+i+'" Target="/xl/worksheets/sheet'+(i+1)+'.xml"/>').join('')+'</Relationships>',
+ };
+ sheets.forEach((s,i)=>{files['xl/worksheets/sheet'+(i+1)+'.xml']='<x:worksheet><x:sheetData>'+s.rows.map((row,r)=>'<x:row r="'+(r+1)+'">'+row.map((v,c)=>v===''?'':'<x:c r="'+col(c)+(r+1)+'" t="s"><x:v>'+index(v)+'</x:v></x:c>').join('')+'</x:row>').join('')+'</x:sheetData></x:worksheet>';});
+ files['xl/sharedStrings.xml']='<x:sst>'+shared.map(s=>'<x:si><x:t>'+esc(s)+'</x:t></x:si>').join('')+'</x:sst>';
+ const locals:Buffer[]=[],centrals:Buffer[]=[];let offset=0;
+ for(const [name,text] of Object.entries(files)){
+  const data=Buffer.from(text),packed=deflateRawSync(data),nameBytes=Buffer.from(name);
+  const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(8,8);local.writeUInt32LE(packed.length,18);local.writeUInt32LE(data.length,22);local.writeUInt16LE(nameBytes.length,26);
+  const central=Buffer.alloc(46);central.writeUInt32LE(0x02014b50,0);central.writeUInt16LE(8,10);central.writeUInt32LE(packed.length,20);central.writeUInt32LE(data.length,24);central.writeUInt16LE(nameBytes.length,28);central.writeUInt32LE(offset,42);
+  locals.push(local,nameBytes,packed);centrals.push(central,nameBytes);offset+=30+nameBytes.length+packed.length;
+ }
+ const dir=Buffer.concat(centrals),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50,0);end.writeUInt16LE(Object.keys(files).length,8);end.writeUInt16LE(Object.keys(files).length,10);end.writeUInt32LE(dir.length,12);end.writeUInt32LE(offset,16);
+ return Buffer.concat([...locals,dir,end]);
+}
+const WORKBOOK=()=>xlsx([
+ {name:'Scenario index',rows:[['','Bridal scenarios'],['','ID','Scenario']]},
+ {name:'Conversation scripts',rows:[['','Scripts'],[],['','ID','Scenario','Turn','Character','Dialogue / scene direction'],
+  ['','BR001','November','0','Scene','A first enquiry begins with only a month.'],
+  ['','BR001','November','1','Bride','Hi, I am getting married in November. My budget is £1,500.'],
+  ['','BR001','November','2','Bridal Consultant','Congratulations! We will keep your £1,500 budget in mind. What date in November?'],
+  ['','BR002','Venue','1','Bride','Can I try dresses before we book a venue?'],
+  ['','BR002','Venue','2','Bridal Consultant','Of course. Appointments are free; how long they last is [APPOINTMENT LENGTH].']]},
+ {name:'Instant replies',rows:[['','Reply ID','Common enquiry','Example bride statements / questions','Suggested response: adapt to context'],
+  ['','IR01','Wedding news','I am getting married in May.\nWe are marrying next summer.','Ah, that is amazing news, congratulations! What date are you getting married?']]},
+]);
+
+test('a spreadsheet of scripts and instant replies imports as conversations with named steps',()=>{
+ const sheets=readWorkbook(WORKBOOK());
+ assert.deepEqual(sheets.map(s=>s.name),['Scenario index','Conversation scripts','Instant replies']);
+ const {texts,topics,report}=workbookConversations(WORKBOOK());
+ assert.equal(report.scripts,2);assert.equal(report.replies,2,'One exchange per example line');
+ assert.ok(!texts.join('\n').includes('A first enquiry begins'),'Scene directions are left out');
+ const parsed=ti.parseConversations(texts,'txt',{topics});
+ assert.ok(parsed.turns.filter((t:any)=>t.label==='Bridal Consultant').every((t:any)=>t.speaker==='agent'),'"Bridal Consultant" is the business');
+ const {items}=ti.proposeChanges(parsed.turns,{approvedText:'Appointments are free.'});
+ assert.ok(!items.some((i:any)=>i.kind==='conflict'&&(i.figures||[]).includes('£1500')),'A budget the bride gave and the consultant repeats is not a conflict');
+ assert.ok(items.some((i:any)=>i.reason==='fact_needed'),'Placeholders become facts needed');
+ const named=items.find((i:any)=>i.label==='Wedding news');
+ assert.ok(named&&named.phrases.length===2&&named.node==='reply-wedding-news','Each instant reply becomes its own named step with its examples');
+ const merged=ti.applyChangeSet(null,items,{sourceIds:new Set()});assert.equal(merged.valid,true,merged.errors.join('; '));
+});
+
+test('a figure the consultant introduces is still a conflict, even when the customer gave a different one',()=>{
+ const turns=[{id:'a',speaker:'visitor',text:'My budget is £1,500. What do gowns cost?',conversation:1},{id:'b',speaker:'agent',text:'Our gowns start from £2,200.',conversation:1}];
+ const {items}=ti.proposeChanges(turns,{approvedText:''});
+ assert.ok(items.some((i:any)=>i.kind==='conflict'&&i.figures.includes('£2200')));
+});
+
+test('a spreadsheet uploads through the import screen as one review',async()=>{
+ const ctx=await endpoint();
+ const result=await ctx.call({action:'import',files:[{fileName:'Bridal scripts.xlsx',contentBase64:WORKBOOK().toString('base64')}]});
+ assert.equal(result.status,200);assert.equal(result.data.import.conversations,4);
+ const empty=xlsx([{name:'Notes',rows:[['Topic','Guidance'],['A','B']]}]);
+ const refused=await ctx.call({action:'import',files:[{fileName:'notes.xlsx',contentBase64:empty.toString('base64')}]});
+ assert.equal(refused.status,400);assert.match(refused.data.error,/no sheet of conversation turns/);
+ const broken=await ctx.call({action:'import',files:[{fileName:'broken.xlsx',contentBase64:Buffer.from('not a spreadsheet').toString('base64')}]});
+ assert.equal(broken.status,400);
+});
