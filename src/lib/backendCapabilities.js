@@ -6,10 +6,17 @@ export const WORKFLOW_REQUIREMENTS={
 };
 
 // Pure decision, tested directly: missing or unreadable readiness means "not ready".
+// v0.13: mirrors server/shared/capabilities.ts. Default-on features are available unless switched off for the business.
+export const DEFAULT_ON_TENANT_CAPABILITIES=['conversation_web_v1'];
+export function workspaceHas(workspace,name){
+ if(Array.isArray(workspace?.capabilities_off)&&workspace.capabilities_off.includes(name))return false;
+ if(Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes(name))return true;
+ return DEFAULT_ON_TENANT_CAPABILITIES.includes(name);
+}
 export function workflowAvailable(name,workspace,backendCapabilities){
  const rule=WORKFLOW_REQUIREMENTS[name];
  if(!rule)return false;
- const tenant=Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes(rule.tenant);
+ const tenant=workspaceHas(workspace,rule.tenant);
  const ready=backendCapabilities instanceof Set&&rule.backend.every(item=>backendCapabilities.has(item));
  return tenant&&ready;
 }

@@ -31,9 +31,11 @@ async function fixture({workspaceExtra={}}={}){
 }
 
 test('AT67 two editors saving against the same draft revision: one succeeds, the other gets a conflict',async()=>{
- const ctx=await fixture({workspaceExtra:{capabilities:[]}});
- assert.equal((await ctx.web({action:'get'})).status,404,'Not available until enabled for the business');
- ctx.tables.Workspace[0].capabilities=['conversation_web_v1'];
+ // v0.13: the Conversation Web is on by default for every business; Detent staff switch it off with capabilities_off.
+ // This test previously used an empty capability list to mean "not enabled"; it now switches it off explicitly.
+ const ctx=await fixture({workspaceExtra:{capabilities:[],capabilities_off:['conversation_web_v1']}});
+ assert.equal((await ctx.web({action:'get'})).status,404,'Not available when switched off for the business');
+ ctx.tables.Workspace[0].capabilities_off=[];
  assert.equal((await ctx.web({action:'save',graph:GRAPH,expectedRevision:0})).data.revision,1);
  const stale=await ctx.web({action:'save',graph:{...GRAPH,nodes:[]},expectedRevision:0});
  assert.equal(stale.status,409);

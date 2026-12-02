@@ -23,8 +23,18 @@ export function environmentCapabilities(env:any=process.env){
 export const capabilityEnabled=(name:string,env:any=process.env)=>environmentCapabilities(env).has(name);
 
 // A tenant feature is on only when the environment allows it and the workspace has opted in.
+// v0.13: features every business should have are on by default, so no one has to switch them on per customer (the
+// Conversation Web, where each business designs its own flows, was hidden from TDR for exactly that reason). Detent
+// staff can still switch one off for a business; that is recorded in capabilities_off.
+export const DEFAULT_ON_TENANT_CAPABILITIES=['conversation_web_v1'];
+export function workspaceHasCapability(workspace:any,name:string){
+ // Switched off for this business always wins.
+ if(Array.isArray(workspace?.capabilities_off)&&workspace.capabilities_off.includes(name))return false;
+ if(Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes(name))return true;
+ return DEFAULT_ON_TENANT_CAPABILITIES.includes(name);
+}
 export function tenantCapability(workspace:any,name:string,env:any=process.env){
- return (TENANT_CAPABILITIES as readonly string[]).includes(name)&&capabilityEnabled(name,env)&&Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes(name);
+ return (TENANT_CAPABILITIES as readonly string[]).includes(name)&&capabilityEnabled(name,env)&&workspaceHasCapability(workspace,name);
 }
 
 // A provider is ready only when its server-side key is configured. Keys are never exposed.

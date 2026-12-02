@@ -26,8 +26,10 @@ export function sharedAudioElement(){
 }
 
 export function unlockAudio({recording=false}={}){
- // Safari 17+: let speech play while the microphone is open, and through the speaker even with the ring switch on silent.
- try{const session=/** @type {any} */(globalThis.navigator)?.audioSession;if(session)session.type=recording?'play-and-record':'playback';}catch{}
+ // v0.13: the Safari audio session type is deliberately left as Safari's own default ("auto"). v0.8 set it to
+ // play-and-record or playback; on an iPad that can turn off the microphone's echo and noise processing, so the
+ // assistant's own voice or room noise kept the microphone "hearing" the visitor after they had stopped talking.
+ void recording;
  const ctx=sharedAudioContext();
  if(ctx){
   try{const resumed=ctx.resume?.();resumed?.catch?.(()=>{});}catch{}

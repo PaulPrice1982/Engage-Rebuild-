@@ -110,9 +110,11 @@ test('AT37 and AT67 imports are idempotent, new revisions are explicit, and merg
 
 test('AT51 another customer cannot read or import into this workspace; unsupported files are refused',async()=>{
  const ctx=await endpoint();
- ctx.tables.Workspace[0].capabilities=[];
- assert.equal((await ctx.call({action:'list'})).status,404,'A business without the Conversation Web cannot use imports');
- ctx.tables.Workspace[0].capabilities=['conversation_web_v1'];
+ // v0.13: the Conversation Web is on by default for every business; Detent staff switch it off with capabilities_off.
+ // This test previously used an empty capability list to mean "not enabled"; it now switches it off explicitly.
+ ctx.tables.Workspace[0].capabilities_off=['conversation_web_v1'];
+ assert.equal((await ctx.call({action:'list'})).status,404,'A business with the Conversation Web switched off cannot use imports');
+ ctx.tables.Workspace[0].capabilities_off=[];
  await ctx.call(upload());
  ctx.setUser({email:'other@example.invalid',role:'user'});
  assert.equal((await ctx.call({action:'list'})).status,403);

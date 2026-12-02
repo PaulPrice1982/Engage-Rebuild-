@@ -89,7 +89,8 @@ test('existing published supporting answers map into approved variants backed by
 
 // CH11: the environment must allow the capability (ENGAGE_CAPABILITIES) as well as the tenant opting in.
 async function withEnvironment(value:string|undefined,work:()=>Promise<void>){const previous=process.env.ENGAGE_CAPABILITIES;if(value===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=value;try{await work();}finally{if(previous===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=previous;}}
-const webFixture=(capabilities:string[])=>fixture({workspaceExtra:{capabilities},configExtra:{conversation_web:graph()},seed:{KnowledgeChunk:[{id:'chunk-x',workspace_id:'ws-synthetic',source_id:'source-1',position:1,content:chunks[0].content}]}});
+// v0.13: an empty list means switched off for the business (the feature is otherwise on by default).
+const webFixture=(capabilities:string[])=>fixture({workspaceExtra:{capabilities,...(capabilities.length?{}:{capabilities_off:[web.CAPABILITY]})},configExtra:{conversation_web:graph()},seed:{KnowledgeChunk:[{id:'chunk-x',workspace_id:'ws-synthetic',source_id:'source-1',position:1,content:chunks[0].content}]}});
 
 test('the chat runtime tracks the route, limits follow-ups to the node and answers from an approved variant when retrieval fails',()=>withNonGuidedOrigin(()=>withEnvironment(web.CAPABILITY,async()=>{
  const ctx=await webFixture([web.CAPABILITY]);

@@ -7,7 +7,7 @@ import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
 import UploadAndGoPanel from './UploadAndGoPanel';
-import {loadBackendCapabilities,workflowAvailable,readinessUnreachable} from '@/lib/backendCapabilities';
+import {loadBackendCapabilities,workflowAvailable,readinessUnreachable,workspaceHas} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
  const {toast}=useToast();
@@ -49,9 +49,18 @@ export default function BdSetupPanel({workspace}){
 }
 
 // The Conversation Web is never hidden silently: say why it is not shown and who can change it.
-function ConversationWebUnavailable({workspace,backend}){
+export function ConversationWebUnavailable({workspace,backend}){
  if(!(backend instanceof Set))return null;
- const tenant=Array.isArray(workspace?.capabilities)&&workspace.capabilities.includes('conversation_web_v1');
+ const tenant=workspaceHas(workspace,'conversation_web_v1');
  const reason=readinessUnreachable(backend)?'The server readiness check could not be reached, so the Conversation Web is not shown. Reload the page to try again.':!tenant?'The Conversation Web is not switched on for this account. Detent staff can switch it on under AI & voice.':!backend.has('conversation-web-v1')?'The Conversation Web is not enabled in this environment. Detent staff can allow it in the deployment settings.':'The Conversation Web is waiting for a database update (the transcript store). Detent staff need to apply the pending database migration.';
  return <section className="mt-8 rounded-lg border p-4" aria-label="Conversation Web"><h2 className="text-xl font-semibold">Conversation Web</h2><p role="status" className="mt-2 text-sm text-muted-foreground">{reason}</p></section>;
+}
+
+// v0.13: Conversation flows as its own page, so a business finds where it designs its flows and uploads its example
+// conversations, without opening Enquiry setup.
+export function ConversationFlowsPage({workspace}){
+ const [backend,setBackend]=useState(null);
+ useEffect(()=>{let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[]);
+ if(!(backend instanceof Set))return <p role="status" className="text-sm text-muted-foreground">Loading conversation flows…</p>;
+ return workflowAvailable('conversation_web',workspace,backend)?<div className="space-y-8"><UploadAndGoPanel workspace={workspace}/><ConversationWebPanel workspace={workspace}/></div>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>;
 }

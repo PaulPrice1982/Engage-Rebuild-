@@ -12,7 +12,7 @@
 //  requests            the platform queue of upgrade and credit requests
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
-import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,environmentCapabilities,providerReady} from '../../shared/capabilities.ts';
+import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,DEFAULT_ON_TENANT_CAPABILITIES,environmentCapabilities,providerReady,workspaceHasCapability} from '../../shared/capabilities.ts';
 import {TUNING_LIMITS,EAGERNESS,DEVICE_CLASSES} from '../../shared/voice-tuning.ts';
 import {voiceLimits} from '../../shared/voice-capacity.ts';
 import {LIVE_VOICES} from '../../shared/tenant-preferences.mjs';
@@ -61,6 +61,8 @@ export function staffChanges(workspace:any,values:any,env:any=process.env){
   // Capabilities this screen does not manage are kept as they are.
   const others=(Array.isArray(workspace?.capabilities)?workspace.capabilities:[]).filter((item:any)=>!(TENANT_CAPABILITIES as readonly string[]).includes(item));
   changes.capabilities=[...others,...wanted];
+  // A default-on feature that staff untick is recorded as switched off for this business.
+  changes.capabilities_off=DEFAULT_ON_TENANT_CAPABILITIES.filter(item=>!wanted.includes(item));
  }
  if('native_claims_verify' in values){if(!['audio','transcript'].includes(values.native_claims_verify))return {error:'Choose audio or transcript checking.'};changes.native_claims_verify=values.native_claims_verify;}
  if('realtime_voice_name' in values){if(!LIVE_VOICES.includes(values.realtime_voice_name))return {error:'Choose a supported live voice.'};changes.realtime_voice_name=values.realtime_voice_name;}
@@ -77,10 +79,10 @@ export function staffChanges(workspace:any,values:any,env:any=process.env){
 }
 
 export function workspaceControls(workspace:any,env:any=process.env){
- const allowed=environmentCapabilities(env),has=new Set(Array.isArray(workspace?.capabilities)?workspace.capabilities:[]);
+ const allowed=environmentCapabilities(env);
  const limits=voiceLimits(workspace,env);
  return {
-  features:(TENANT_CAPABILITIES as readonly string[]).map(key=>({key,...FEATURES[key],enabled:has.has(key),environment:allowed.has(key)})),
+  features:(TENANT_CAPABILITIES as readonly string[]).map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:allowed.has(key)})),
   settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:LIVE_VOICES.includes(workspace?.realtime_voice_name)?workspace.realtime_voice_name:'marin',
    daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],LIMITS.daily_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),

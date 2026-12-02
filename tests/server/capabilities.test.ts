@@ -32,10 +32,14 @@ test('an explicit capability list enables features on any environment, ignores u
  await withEnv({PUBLIC_ORIGIN:caps.DEV_ORIGIN,ENGAGE_CAPABILITIES:''},()=>assert.deepEqual(gates().guided,false,'An explicit empty list turns Dev defaults off'));
 });
 
-test('a tenant capability needs both the environment and the workspace',async()=>{
- await withEnv({ENGAGE_CAPABILITIES:'conversation_web_v1'},()=>{
+// v0.13: the Conversation Web is on by default for every business; Detent staff switch it off with capabilities_off.
+// This test previously used an empty capability list to mean "not enabled"; it now switches it off explicitly.
+test('a tenant capability needs both the environment and the workspace; the Conversation Web is on unless switched off',async()=>{
+ await withEnv({ENGAGE_CAPABILITIES:'conversation_web_v1,native_voice_v1'},()=>{
   assert.equal(caps.tenantCapability({capabilities:['conversation_web_v1']},'conversation_web_v1'),true);
-  assert.equal(caps.tenantCapability({capabilities:[]},'conversation_web_v1'),false);
+  assert.equal(caps.tenantCapability({capabilities:[]},'conversation_web_v1'),true,'On by default');
+  assert.equal(caps.tenantCapability({capabilities:[],capabilities_off:['conversation_web_v1']},'conversation_web_v1'),false,'Switched off for this business');
+  assert.equal(caps.tenantCapability({capabilities:[]},'native_voice_v1'),false,'Pilot features still need switching on');
   assert.equal(caps.tenantCapability({capabilities:['guided_handoff']},'guided_handoff'),false,'Only listed tenant capabilities can be opted into');
  });
  await withEnv({},()=>assert.equal(caps.tenantCapability({capabilities:['conversation_web_v1']},'conversation_web_v1'),false));

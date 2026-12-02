@@ -25,7 +25,7 @@ import EmbedPanel from '@/components/embed/EmbedPanel';
 import ConversationsPanel from '@/components/conversations/ConversationsPanel';
 import LearningPanel from '@/components/conversations/LearningPanel';
 import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
-import BdSetupPanel from '@/components/bd/BdSetupPanel';
+import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
@@ -103,6 +103,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
           <AgentInstructionsPanel workspace={ws} onWorkspaceChange={update} />
         </div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
+        {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}

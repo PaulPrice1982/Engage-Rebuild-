@@ -53,13 +53,16 @@ test('rollback: a chat turn on a conversation written by a newer release keeps t
  assert.deepEqual(stored.action_attempts.map(a=>[a.status,a.later_release_field]),[['running','kept']],'A pending action is left for reconciliation, unchanged');
 }));
 
+// v0.13: the Conversation Web is on by default for every business; Detent staff switch it off with capabilities_off.
+// This test previously used an empty capability list to mean "not enabled"; it now switches it off explicitly.
 test('the console shows a new workflow only when the tenant has it and the backend reports it ready',async()=>{
  const workspace={capabilities:['conversation_web_v1']};
  const ready=new Set(['conversation-web-v1','transcript-import-store-v1']);
  assert.equal(workflowAvailable('conversation_web',workspace,ready),true);
  assert.equal(workflowAvailable('conversation_web',workspace,new Set(['conversation-web-v1'])),false,'Backend without the transcript table: hidden');
  assert.equal(workflowAvailable('conversation_web',workspace,null),false,'Readiness not yet known: hidden');
- assert.equal(workflowAvailable('conversation_web',{capabilities:[]},ready),false,'Tenant not opted in: hidden');
+ assert.equal(workflowAvailable('conversation_web',{capabilities:[]},ready),true,'On by default');
+ assert.equal(workflowAvailable('conversation_web',{capabilities:[],capabilities_off:['conversation_web_v1']},ready),false,'Switched off for this business: hidden');
  assert.equal(workflowAvailable('unknown_workflow',workspace,ready),false);
  resetBackendCapabilities();
  let calls=0;
