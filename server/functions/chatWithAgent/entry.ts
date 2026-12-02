@@ -18,6 +18,7 @@ import {generateEvidence} from '../../shared/ai.ts';
 import {lowRiskAnswer,riskBasedChecksEnabled} from '../../shared/risk-check.ts';
 import {similarQuestion,warmCandidates} from '../../shared/instant-match.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
+import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,answerRecords,answerSchema,buildAnswerPrompt,promptPassages} from '../../shared/answer-prompt.ts';
@@ -550,7 +551,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      // Live appointment times need a published calendar version, a host who signed in and tested their
      // calendar, and availability refreshed from it recently enough to still be true.
      const calendar=await calendarReadiness(service,workspace.id);
-     const calendarLive=calendar.live===true&&config.meta.booking_mode==='calendar'&&behaviour.goal==='qualify_and_book';
+     // v0.10: how this visitor books: the business's chosen method, or the current step's own outcome in its flow.
+     const booking=bookingMethod(config.meta,{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'});
+     const calendarLive=booking.method==='calendar';
      let question=null,state='answering',detailsRequired=false;
      const webAllowed=webNode&&Array.isArray(webNode.follow_up_concepts)?new Set(allowedFollowUps(webNode,visitorState)):null;
      const savedRequest=(conversation.lead_id||conversation.callback_request_ids?.length) && conversation.bd_state==='requested';
@@ -558,6 +561,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       state='answering';flags.handoff='';flags.bookingRequested=false;
      }else if(savedRequest){
       state='requested';
+     }else if(requesting&&booking.method==='booking_link'){
+      // The business books through its own page: offer the link instead of collecting details here.
+      state='link_offered';
      }else if(guided&&requesting){state='details_required';detailsRequired=true;
      }else if(guided&&behaviour.goal==='answer_only'){
       state='answering';
@@ -597,7 +603,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      bd={state,version:config.version,mode:config.meta.booking_mode||'callback_request',calendarReady:calendarLive,
       calendar:{live:calendarLive,reason:calendar.reason||''},
       booking:appointment?{id:appointment.id,lead_id:appointment.lead_id||'',state:appointment.state,slot_start:appointment.slot_start,slot_label:slotLabel(appointment.slot_start,appointment.timezone||'Europe/London',workspace.time_format),timezone:appointment.timezone||''}:null,
-      collectedFields:config.questions.filter(item=>item.enabled!==false&&item.collect_in_form).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type,choices:item.choices||[],required:item.required_mode!=='optional'})),question:bdQuestionPayload(question),handoff:flags.handoff||'',detailsRequired,declined:flags.handoff==='declined',
+      collectedFields:config.questions.filter(item=>item.enabled!==false&&item.collect_in_form).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type,choices:item.choices||[],required:item.required_mode!=='optional'})),question:bdQuestionPayload(question),handoff:flags.handoff||'',detailsRequired,bookingLink:state==='link_offered'&&booking.method==='booking_link'?{url:booking.url,label:booking.label}:null,declined:flags.handoff==='declined',
       hostName:config.meta.host_name||'',hostEmail:config.meta.host_email||'',service:config.meta.service_label||'specialist callback',
       callMinutes:Number(config.meta.call_minutes)||30,confirmationText:behaviour.confirmation||DEFAULT_CONFIRMATION,
       ...(!guided||testHarness?{score:scored.percentage,scorePercentage:scored.percentage,reasons:scored.reasons}:{}),qualified:!offTopic&&handoffQualified,qualifiedForHandoff:!offTopic&&handoffQualified,requestType,answers:known};
@@ -628,6 +634,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   else if(outsideApprovedScope){answer=SCOPE_BOUNDARY;sources=[];knowledgeUsed=[];grounded=false;needsClarification=false;answerStatus='out_of_scope';}
   else if(humanRequest&&!handoffSourceId&&!grounded&&(contactOnly||domain==='uncertain'&&!needsClarification)){answer=HANDOFF_SUBJECT_QUESTION;answerStatus='clarification';needsClarification=true;}
   else if(guided&&bd?.declined&&!grounded&&!smallTalk&&/^(?:no|not now|not yet|maybe later)\b/i.test(message)){answer='Understood.';sources=[];knowledgeUsed=[];grounded=false;answerStatus='handoff_declined';}
+  // v0.10: the business books through its own page; the reply points to the button the widget shows.
+  if(bd?.bookingLink&&!grounded&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope){answer=LINK_REPLY;answerStatus='handoff';}
   if(guidedHandoffEnabled()&&bd&&!grounded&&!smallTalk){
    if(bd.detailsRequired&&!bd.requestPreserved){answer=bd.requestType==='appointment'?'Please complete the appointment request below. The team will confirm a time.':'Please add your details below, then review and confirm your callback request.';answerStatus='handoff';}
   }

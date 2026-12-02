@@ -15,6 +15,7 @@ import { calendarReadiness } from '../../shared/calendar.ts';
 import {liveWebFields} from '../../shared/conversation-web-authoring.ts';
 import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 
+import {bookingLinkUrl,bookingLinkLabel} from '../../shared/booking-method.ts';
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 
 // calendarReady is derived from the connected and tested host calendars, never taken from the client:
@@ -26,7 +27,11 @@ function metaFields(source = {}, calendarReady = false) {
     host_email: clean(source.host_email, 200),
     service_label: clean(source.service_label || 'specialist callback', 80),
     call_minutes: Math.min(Math.max(Number(source.call_minutes) || 20, 10), 180),
-    booking_mode: source.booking_mode === 'calendar' && calendarReady === true ? 'calendar' : 'callback_request',
+    // v0.10: the business chooses how visitors book. Calendar mode needs a live calendar; link mode needs an https link.
+    booking_mode: source.booking_mode === 'calendar' && calendarReady === true ? 'calendar' : source.booking_mode === 'booking_link' && bookingLinkUrl(source.booking_link_url) ? 'booking_link' : 'callback_request',
+    booking_mode_requested: ['calendar','callback_request','booking_link'].includes(source.booking_mode_requested||source.booking_mode) ? (source.booking_mode_requested||source.booking_mode) : 'callback_request',
+    booking_link_url: bookingLinkUrl(source.booking_link_url),
+    booking_link_label: bookingLinkLabel(source.booking_link_label),
     calendar_ready: calendarReady === true,
   };
 }

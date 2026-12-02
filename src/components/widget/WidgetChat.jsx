@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import EnquiryForm from './EnquiryForm';
 import BdPrompt from './BdPrompt';
 import BdCallbackForm from './BdCallbackForm';
+import BookingLinkButton from './BookingLinkButton';
 import BdAvailability from './BdAvailability';
 import BdBookingReview from './BdBookingReview';
 import BdBookingStatus from './BdBookingStatus';
@@ -367,7 +368,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
         <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
       )}
-      {config.voiceFormsEnabled&&bd?.voiceForm?.active
+      {bd?.bookingLink?.url
+        ? <BookingLinkButton link={bd.bookingLink} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})}/>
+        : config.voiceFormsEnabled&&bd?.voiceForm?.active
         ? <ConversationForm onEdit={async (fields,version)=>{if(busyRef.current)throw Error('Please wait for the current reply.');if(naturalVoice&&voiceActive){busyRef.current=true;setBusy(true);try{await liveVoice.edit(fields,version);}finally{busyRef.current=false;setBusy(false);}}else await ask('Updated details using the on-screen editor.','text',fields,version);}} form={bd.voiceForm} voiceActive={voiceActive} busy={busy} onType={()=>voice.stop()} onAnswer={async text=>{if(busyRef.current)return;if(naturalVoice&&voiceActive){busyRef.current=true;setBusy(true);setError('');try{await liveVoice.answer(text,bd.voiceForm.version);}catch(err){setError(err?.response?.data?.error||err?.message||'Please try that choice again.');}finally{busyRef.current=false;setBusy(false);}}else{if(voiceActive)voice.stop();ask(text).catch(()=>{});}}}/>
         : slot
         ? <BdBookingReview bd={bd} slot={slot} collectedFields={bd?.collectedFields||config.collectedFields||[]} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onBack={()=>setSlot(null)} onDone={confirmation=>{setSlot(null);setBd(null);setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/>

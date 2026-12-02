@@ -3,7 +3,10 @@ import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw} from 'luci
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
-import {routeTree,describeChange,linesToList,listToLines,withNode,fileToBase64} from '@/lib/conversationWebView';
+import {describeChange,linesToList,listToLines,withNode,fileToBase64} from '@/lib/conversationWebView';
+import {OUTCOME_LABELS,testedPath} from '@/lib/conversationFlow';
+import ConversationFlowDesigner from './ConversationFlowDesigner';
+import ConceptPicker from './ConceptPicker';
 
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
 // version, simulate without side effects, approve, publish and restore. Shown only when the workspace has the
@@ -56,19 +59,21 @@ export default function ConversationWebPanel({workspace}){
   </div>
   {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
   {view.blockers.length>0&&<div role="status" className="rounded-md border border-amber-500 p-3 text-sm"><p className="font-medium">Before you can publish</p><ul className="mt-1 list-disc pl-5">{view.blockers.map(item=><li key={item}>{item}</li>)}</ul></div>}
-  <div role="tablist" className="flex gap-2 text-sm">{['map','list','imports','simulate','history'].map(id=><button key={id} role="tab" aria-selected={mode===id} type="button" className={'rounded px-2 py-1 '+(mode===id?'bg-primary text-primary-foreground':'border')} onClick={()=>setMode(id)}>{({map:'Map',list:'List',imports:'Transcripts',simulate:'Test',history:'History'})[id]}</button>)}</div>
-  {(mode==='map'||mode==='list')&&<div className="grid gap-4 md:grid-cols-2">
-   <div aria-label="Routes" className="space-y-3 text-sm">
-    {mode==='map'?routeTree(draft).map(({route,rows})=><div key={route.id} className="rounded border p-2"><p className="font-medium">{route.label}</p>{rows.map((row,i)=><button type="button" key={route.id+i} onClick={()=>setSelected(row.id)} className="block text-left" style={{paddingLeft:row.depth*16}}>{row.via?'↳ ':''}{row.id}{row.shared?' · shared':''}{row.repeat?' · returns':''}<span className="text-muted-foreground"> — {row.purpose}</span></button>)}</div>)
-     :(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span> — {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
+  <div role="tablist" className="flex gap-2 text-sm">{['map','list','imports','simulate','history'].map(id=><button key={id} role="tab" aria-selected={mode===id} type="button" className={'rounded px-2 py-1 '+(mode===id?'bg-primary text-primary-foreground':'border')} onClick={()=>setMode(id)}>{({map:'Flow',list:'All steps',imports:'Transcripts',simulate:'Test',history:'History'})[id]}</button>)}</div>
+  {mode==='map'&&<ConversationFlowDesigner graph={draft} selected={selected} onSelect={setSelected} onChange={setDraft} highlight={testedPath(simulation)} disabled={busy}/>}
+  {(mode==='map'||mode==='list')&&<div className={mode==='map'?'grid gap-4':'grid gap-4 md:grid-cols-2'}>
+   {mode==='list'&&<div aria-label="Routes" className="space-y-3 text-sm">
+    {(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span> — {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
     <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
-   </div>
+   </div>}
    {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
     <label className="block">Purpose<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
     <label className="block">What visitors say (one per line)<textarea className="mt-1 w-full rounded border p-2" rows={4} value={listToLines(node.phrases)} onChange={e=>update({phrases:linesToList(e.target.value)})}/></label>
-    <label className="block">Details this step may ask for (one per line, for example purchase.timeframe)<textarea className="mt-1 w-full rounded border p-2" rows={2} value={listToLines(node.follow_up_concepts)} onChange={e=>update({follow_up_concepts:linesToList(e.target.value)})}/></label>
+    <ConceptPicker label="Then ask for" help="Details this step may ask the visitor for, one at a time and only if not already known." graph={draft} value={node.follow_up_concepts} onChange={value=>update({follow_up_concepts:value})} disabled={busy}/>
     {/* P2-06: a step whose details are already known is passed through instead of being asked as a script. */}
-    <label className="block">Skip this step once these details are known (one per line, for example booking.preferred_time)<textarea aria-label="Skip when known" className="mt-1 w-full rounded border p-2" rows={2} value={listToLines((node.exit||[]).filter(c=>c.op==='exists').map(c=>c.fact))} onChange={e=>{const facts=linesToList(e.target.value);update({exit:facts.length?facts.map(fact=>({fact,op:'exists'})):undefined});}}/></label>
+    <ConceptPicker label="Skip this step once we know" help="If the visitor has already given these, the conversation moves straight past this step." graph={draft} value={(node.exit||[]).filter(c=>c.op==='exists').map(c=>c.fact)} onChange={facts=>update({exit:facts.length?facts.map(fact=>({fact,op:'exists'})):undefined})} disabled={busy}/>
+    <label className="block">If the visitor wants to book at this step<select aria-label="Booking at this step" className="mt-1 w-full rounded border bg-background p-2" value={node.outcome||''} onChange={e=>update({outcome:e.target.value||undefined})}>{Object.entries(OUTCOME_LABELS).map(([value,text])=><option key={value} value={value}>{text}</option>)}</select>
+     <span className="mt-1 block text-xs text-muted-foreground">Set your booking link and calendar in Enquiry setup, How visitors book.</span></label>
     <div><p className="font-medium">Approved responses</p><p className="text-xs text-muted-foreground">Each response must quote your approved knowledge exactly. Any price or figure must appear in the quote.</p>
      {(node.variants||[]).map((variant,index)=><div key={index} className="mt-2 rounded border p-2">
       <textarea aria-label="Response wording" className="w-full rounded border p-2" value={variant.text} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,text:e.target.value}:v)})}/>
@@ -105,6 +110,7 @@ export default function ConversationWebPanel({workspace}){
    <label className="block">Visitor messages to test (one per line)<textarea className="mt-1 w-full rounded border p-2" rows={4} value={script} onChange={e=>setScript(e.target.value)}/></label>
    <Button type="button" variant="outline" disabled={busy||!script.trim()} onClick={async()=>setSimulation(await run(()=>call('simulate',{messages:linesToList(script)})))}><PlayCircle className="mr-1.5 h-4 w-4"/>Run test</Button>
    <p className="text-xs text-muted-foreground">Tests never book, email or create leads. Actions are shown as simulated.</p>
+   {simulation?.steps?.length>0&&<Button type="button" size="sm" variant="outline" onClick={()=>setMode('map')}>Show this path on the flow</Button>}
    {simulation?.steps?.map((step,i)=><div key={i} className="rounded border p-2"><p><span className="font-medium">Visitor:</span> {step.message}</p><p className="text-muted-foreground">Route {step.route||'none'} · step {step.node||'none'} · {step.response_status.replaceAll('_',' ')}</p>{step.response&&<p><span className="font-medium">Response:</span> {step.response.text}</p>}{step.tools.map(tool=><p key={tool.tool} className="text-xs">Simulated action: {tool.tool.replaceAll('_',' ')} (nothing sent)</p>)}</div>)}
   </div>}
   {mode==='history'&&<ul className="space-y-2 text-sm">{view.history.map(item=><li key={item.version} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2">
