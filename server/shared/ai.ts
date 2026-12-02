@@ -37,7 +37,7 @@ export async function generateEvidence(service,workspace,request,channel?:'text'
  }
  if(tenantAI(workspace).answer_provider!=='openai')return service.integrations.Core.InvokeLLM(request);
  const settings=validateAI(tenantAI(workspace));
- const response=await openAI('responses',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,input:request.prompt,store:false,tools:[],max_output_tokens:1600,text:{format:{type:'json_schema',name:'knowledge_evidence',strict:false,schema:strictSchema(request.response_json_schema)}}})});
+ const response=await openAI('responses',{method:'POST',signal,body:JSON.stringify({model:settings.answer_model,input:request.prompt,store:false,tools:[],max_output_tokens:Math.min(4000,Math.max(1600,Number(request.max_output_tokens)||1600)),text:{format:{type:'json_schema',name:'knowledge_evidence',strict:false,schema:strictSchema(request.response_json_schema)}}})});
  const data=await response.json();
  await recordModelUsage(service,workspace,'openai',settings.answer_model,data,channel);
  if(data.status!=='completed')throw new Error('OpenAI could not complete the answer.');

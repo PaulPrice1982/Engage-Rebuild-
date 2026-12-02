@@ -7,6 +7,20 @@ import {classifyIntent,validateGraph,numbersIn} from './conversation-web.ts';
 import {suspiciousQuestion} from './guardrails.ts';
 
 export const LIMITS={bytes:2*1024*1024,characters:200_000,turns:2000,examplesPerRoute:20};
+// A batch (several files, or one file holding many conversations) becomes ONE import, so a set of 100 scripts is
+// reviewed together and never pushes earlier imports out of the store.
+export const BATCH_LIMITS={files:200,bytes:8*1024*1024,characters:1_000_000,turns:6000,conversations:300};
+// Lines that separate conversations in one file: ---, ===, a heading, or 'Conversation 12', 'Script 3', 'Scenario 4'.
+const SEPARATOR=/^\s*(?:-{3,}|={3,}|\*{3,}|#{1,6}\s+.*|(?:conversation|script|scenario|dialogue|example|transcript)\s*(?:no\.?\s*)?#?\s*\d+\b.*)\s*$/i;
+// Splits text into conversations. Text without separators is one conversation. A part needs at least two
+// 'Speaker: words' lines to count, so headings and stray notes are dropped.
+export function splitConversations(text:string){
+ const parts:string[]=[];let current:string[]=[];
+ const flush=()=>{const body=current.join('\n').trim();if(body&&body.split('\n').filter(line=>splitSpeaker(line)).length>=2)parts.push(body);current=[];};
+ for(const line of String(text||'').split('\n')){if(SEPARATOR.test(line)&&!splitSpeaker(line)){flush();continue;}current.push(line);}
+ flush();
+ return parts.length?parts.slice(0,BATCH_LIMITS.conversations):[String(text||'')];
+}
 export const FORMATS=['txt','srt','vtt','docx'];
 export const RETENTION_DAYS=30;
 
@@ -22,13 +36,33 @@ export function decodeText(bytes:Uint8Array){
  return text;
 }
 
-const AGENT=/^(?:agent|assistant|advisor|adviser|staff|rep|representative|consultant|sales|support|reception|receptionist|team|host|business|bot|ai)\b/i;
-const VISITOR=/^(?:customer|visitor|caller|client|prospect|user|guest|buyer|patient|enquirer|lead)\b/i;
+const AGENT=/^(?:agent|assistant|advisor|adviser|staff|rep|representative|consultant|sales|support|reception|receptionist|team|host|business|bot|ai|stylist|boutique|shop|store|owner|manager)\b/i;
+const VISITOR=/^(?:customer|visitor|caller|client|prospect|user|guest|buyer|patient|enquirer|lead|bride|groom|fianc[eé]e?|couple|shopper)\b/i;
+// Generated scripts mark facts the business must supply as [PLACEHOLDERS]; they are gaps, never wording to reuse.
+export const PLACEHOLDER=/\[[^\]\n]{2,60}\]/g;
+// Promises with no figure in them, which the figure check cannot catch. Each needs the business to confirm it.
+export const UNCONFIRMED_CLAIM=/\b(?:complimentary|free of charge|for free|at no (?:extra )?cost|included in the price|(?:is|are) included|guarantee[ds]?|always|never charge|unlimited|same[- ]day|next[- ]day|money[- ]back|full refund|price match)\b/i;
 const seconds=(stamp:string)=>{const m=String(stamp).trim().match(/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?$/);if(!m)return null;return (Number(m[1]||0)*3600)+Number(m[2])*60+Number(m[3])+Number((m[4]||'0').padEnd(3,'0'))/1000;};
 
-function splitSpeaker(line:string){const m=line.match(/^\s*(?:\[([0-9:.,]+)\]\s*)?([A-Za-z][A-Za-z .'-]{0,40}?)\s*:\s+(.+)$/);return m?{stamp:m[1]||'',label:m[2].trim(),text:m[3].trim()}:null;}
+// Generated scripts often use Markdown: **Customer:** or a bullet before the speaker. Formatting is removed first.
+const plain=(line:string)=>String(line||'').replace(/^\s*(?:[-*•]|\d+[.)])\s+(?=\S)/,'').replace(/\*\*|__/g,'').replace(/^\s*\*([^*]+)\*\s*:/,'$1:');
+function splitSpeaker(line:string){line=plain(line);const m=line.match(/^\s*(?:\[([0-9:.,]+)\]\s*)?([A-Za-z][A-Za-z .'-]{0,40}?)\s*:\s+(.+)$/);return m?{stamp:m[1]||'',label:m[2].trim(),text:m[3].trim()}:null;}
 
 // Parse into turns with source references. Damaged timestamps and unclear speakers are flagged, never guessed.
+// Several conversations, parsed separately so speakers are worked out per conversation, then joined. Turn ids stay
+// unique and every turn carries its conversation number, so a question is never paired with a reply from the next.
+export function parseConversations(texts:string[],format:string,{maxTurns=BATCH_LIMITS.turns}:{maxTurns?:number}={}){
+ if(texts.length===1)return parseTranscript(texts[0],format);
+ const turns:any[]=[],flags:any[]=[];
+ texts.forEach((text,index)=>{
+  const parsed=parseTranscript(text,format),prefix='c'+(index+1);
+  for(const turn of parsed.turns){if(turns.length>=maxTurns)break;turns.push({...turn,id:prefix+turn.id,conversation:index+1});}
+  for(const flag of parsed.flags)flags.push({...flag,turn:flag.turn?prefix+flag.turn:'',conversation:index+1});
+ });
+ if(turns.length>=maxTurns)flags.push({turn:'',kind:'truncated'});
+ return {turns,flags,conversations:texts.length};
+}
+
 export function parseTranscript(text:string,format:string){
  const raw:any[]=[],flags:any[]=[];
  if(format==='srt'||format==='vtt'){
@@ -108,14 +142,19 @@ export function proposeChanges(turns:any[],{graph=null,approvedText=''}:any={}){
  const approvedFigures=new Set(numbersIn(approvedText).map(f=>f.replace(/[£$€%]/g,'')));
  turns.forEach((turn,index)=>{
   if(turn.speaker!=='visitor')return;
-  const intent=classifyIntent(turn.text),reply=turns.slice(index+1).find(t=>t.speaker!=='unknown');
+  const same=(t:any)=>(t.conversation??0)===(turn.conversation??0);
+  const intent=classifyIntent(turn.text),reply=turns.slice(index+1).filter(same).find(t=>t.speaker!=='unknown');
   const entry=routes.get(intent)||{intent,examples:[],responses:[],concepts:new Set<string>()};
   if(entry.examples.length<LIMITS.examplesPerRoute)entry.examples.push({turn:turn.id,text:turn.text.slice(0,200)});
   for(const [concept,pattern] of CONCEPTS)if(pattern.test(turn.text))entry.concepts.add(concept);
   if(reply?.speaker==='agent'){
-   const unsupported=numbersIn(reply.text).filter(f=>!approvedFigures.has(f.replace(/[£$€%]/g,'')));
+   const placeholders=[...new Set(reply.text.match(PLACEHOLDER)||[])];
+   const unsupported=numbersIn(reply.text.replace(PLACEHOLDER,' ')).filter(f=>!approvedFigures.has(f.replace(/[£$€%]/g,'')));
    if(unsupported.length)conflicts.push({turn:reply.id,figures:unsupported,kind:'figure_not_in_approved_knowledge'});
-   entry.responses.push({turn:reply.id,text:reply.text.slice(0,500),blocked:unsupported.length>0});
+   const claim=reply.text.match(UNCONFIRMED_CLAIM);
+   if(claim&&!unsupported.length)conflicts.push({turn:reply.id,figures:[],claim:claim[0],kind:'claim_needs_confirmation',text:reply.text.slice(0,300)});
+   if(placeholders.length)gaps.push({turn:reply.id,kind:'fact_needed',placeholders,question:turn.text.slice(0,300),text:placeholders.join(', ')+' for: '+turn.text.slice(0,240)});
+   entry.responses.push({turn:reply.id,text:reply.text.slice(0,500),blocked:unsupported.length>0||placeholders.length>0||!!claim});
   }else if(/\?\s*$/.test(turn.text))gaps.push({turn:turn.id,kind:'unanswered_question',text:turn.text.slice(0,300)});
   routes.set(intent,entry);
  });
@@ -128,7 +167,7 @@ export function proposeChanges(turns:any[],{graph=null,approvedText=''}:any={}){
    confidence:Math.min(0.95,0.4+entry.examples.length*0.1)});
  }
  for(const conflict of conflicts)items.push({...conflict,id:'conflict_'+conflict.turn,kind:'conflict',reason:conflict.kind,blocks_publication:true});
- for(const gap of gaps)items.push({id:'gap_'+gap.turn,...gap,kind:'evidence_gap'});
+ for(const gap of gaps)items.push({id:'gap_'+gap.turn,...gap,reason:gap.kind,kind:'evidence_gap'});
  const tests=items.filter(i=>i.kind==='add_route'||i.kind==='extend_node').flatMap((i:any)=>i.phrases.slice(0,2).map((phrase:string)=>({say:phrase,expect_route:i.intent})));
  return {items:items.sort((a,b)=>(b.confidence||0)-(a.confidence||0)),tests};
 }

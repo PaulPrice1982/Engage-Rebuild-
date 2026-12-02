@@ -10,6 +10,7 @@ import {routeTree,describeChange,linesToList,listToLines,withNode,fileToBase64} 
 // conversation_web_v1 capability.
 export default function ConversationWebPanel({workspace}){
  const {toast}=useToast();
+ const [progress,setProgress]=useState(''),[generateCount,setGenerateCount]=useState(10),[tone,setTone]=useState('');
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
@@ -23,6 +24,27 @@ export default function ConversationWebPanel({workspace}){
  const liveGraph=view.live||null;
  const update=patch=>setDraft(withNode(draft,selected,patch));
  const upload=async file=>{if(!file)return;await run(async()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',fileName:file.name,contentBase64:await fileToBase64(file)}),'Transcript checked and redacted');};
+ // Many transcripts at once, or one file holding many conversations: sent as ONE batch, reviewed as one import.
+ const uploadMany=async files=>{
+  const list=[...(files||[])];if(!list.length)return;
+  setProgress('Reading '+list.length+' file'+(list.length===1?'':'s')+'…');
+  try{
+   const payload=[];for(const file of list)payload.push({fileName:file.name,contentBase64:await fileToBase64(file)});
+   setProgress('Checking and removing personal details…');
+   const result=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',files:payload}),list.length===1?'Transcript checked and redacted':list.length+' transcripts checked and redacted');
+   const job=(result?.data??result)?.import;if(job?.conversations>1)toast({title:job.conversations+' conversations ready to review'});
+  }finally{setProgress('');}
+ };
+ // Engage writes example conversations from this business's approved knowledge, for review like an upload.
+ const generate=async()=>{
+  setProgress('Writing '+generateCount+' conversations from your approved knowledge. This can take a minute…');
+  try{
+   const result=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'generate',count:generateCount,tone}),'Conversations written from your approved knowledge');
+   const report=(result?.data??result)?.generated;if(report?.failed)toast({title:report.written+' of '+report.requested+' conversations written. Try again for the rest.'});
+  }finally{setProgress('');}
+ };
+ const selectRoutes=(job,value)=>setChosen(previous=>({...previous,...Object.fromEntries((job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>[job.id+item.id,value]))}));
+
  return <section aria-label="Conversation Web" className="space-y-6 border-t border-border pt-6">
   <div className="flex flex-wrap items-start justify-between gap-4">
    <div><h2 className="text-xl font-semibold">Conversation Web</h2><p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
@@ -59,14 +81,20 @@ export default function ConversationWebPanel({workspace}){
    </fieldset>:<p className="text-sm text-muted-foreground">Choose a step to review or edit it.</p>}
   </div>}
   {mode==='imports'&&<div className="space-y-4 text-sm">
-   <label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2"><Upload className="h-4 w-4"/>Upload a transcript (.txt, .srt, .vtt or .docx)<input type="file" className="sr-only" accept=".txt,.srt,.vtt,.docx" onChange={e=>upload(e.target.files?.[0])}/></label>
-   <p className="text-xs text-muted-foreground">Personal details are removed before anything is saved, and the original file is not kept. Transcripts never become approved knowledge and nothing is published automatically.</p>
+   <label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2"><Upload className="h-4 w-4"/>Upload transcripts (.txt, .srt, .vtt or .docx; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx" onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>{progress&&<p role="status" className="text-xs text-muted-foreground">{progress}</p>}
+   <section className="rounded border p-3" aria-label="Create from approved knowledge"><p className="font-medium">Create from your approved knowledge</p>
+    <p className="mt-1 text-xs text-muted-foreground">Engage writes realistic example conversations using only your approved products, services, brochures and FAQs, then proposes routes for you to adopt or leave out. Anything your knowledge does not cover is listed as a fact needed, never invented. Nothing is published until you choose to.</p>
+    <div className="mt-2 flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs">Conversations<select aria-label="Number of conversations" className="rounded border bg-background px-2 py-1.5 text-sm" value={generateCount} disabled={busy} onChange={e=>setGenerateCount(Number(e.target.value))}>{[10,20,30].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+     <label className="grid min-w-[220px] flex-1 gap-1 text-xs">Tone (optional)<input aria-label="Tone" maxLength={300} className="rounded border bg-background px-2 py-1.5 text-sm" placeholder="For example: warm, reassuring, exceptional personal service" value={tone} disabled={busy} onChange={e=>setTone(e.target.value)}/></label>
+     <Button type="button" size="sm" disabled={busy} onClick={generate}>Create conversations</Button></div></section>
+   <p className="text-xs text-muted-foreground">Upload scripts written elsewhere too: choose several files, or one file with many conversations separated by --- or a heading such as "Conversation 12". Use "Customer:" and "Consultant:" (or "Staff:") at the start of each line. Personal details are removed before anything is saved, and the original file is not kept. Transcripts never become approved knowledge and nothing is published automatically.</p>
    {view.imports.map(job=><div key={job.id} className="rounded border p-3">
-    <p className="font-medium">{job.file_name} · {job.status}</p>
+    <p className="font-medium">{job.file_name} · {job.status}{job.conversations>1?' · '+job.conversations+' conversations':''}{job.generated&&<span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-xs">Written from your approved knowledge</span>}</p>
+    {(job.proposal?.items||[]).some(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id))&&<p className="mt-1 text-xs">Tick the changes to adopt; anything left unticked is declined. After adding them, change any wording in Map or List before publishing. <button type="button" className="underline" onClick={()=>selectRoutes(job,true)}>Select all</button> · <button type="button" className="underline" onClick={()=>selectRoutes(job,false)}>Clear</button></p>}
     <p className="text-xs text-muted-foreground">Removed: {Object.entries(job.redaction?.counts||{}).map(([kind,count])=>count+' '+kind).join(', ')||'nothing'} · Flags: {(job.flags||[]).map(f=>f.kind.replaceAll('_',' ')).join(', ')||'none'}</p>
     <ul className="mt-2 space-y-1">{(job.proposal?.items||[]).map(item=><li key={item.id} className="flex items-start gap-2">
      {['add_route','extend_node'].includes(item.kind)&&<input type="checkbox" aria-label={'Include '+item.label} disabled={job.merged_items.includes(item.id)} checked={!!chosen[job.id+item.id]||job.merged_items.includes(item.id)} onChange={e=>setChosen({...chosen,[job.id+item.id]:e.target.checked})}/>}
-     <span>{item.kind==='conflict'?'Conflict: the transcript states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain.':item.kind==='evidence_gap'?'Unanswered question: '+item.text:(item.kind==='extend_node'?'Extend ':'Add ')+item.label+' with '+item.phrases.length+' example phrases'}
+     <span>{item.kind==='conflict'?(item.reason==='claim_needs_confirmation'?'Check this promise with the business before relying on it ("'+item.claim+'"): '+(item.text||''):'Conflict: the transcript states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain.'):item.kind==='evidence_gap'?(item.reason==='fact_needed'?'Fact needed from the business: '+item.text+'. Add the real answer under Knowledge.':'Unanswered question: '+item.text):(item.kind==='extend_node'?'Extend ':'Add ')+item.label+' with '+item.phrases.length+' example phrases'}
       {item.kind==='conflict'&&!job.resolved_items.includes(item.id)&&<Button type="button" variant="outline" className="ml-2 h-7" disabled={busy} onClick={()=>run(()=>call('resolveConflict',{importId:job.id,itemId:item.id}),'Conflict marked resolved')}>Mark resolved</Button>}</span>
     </li>)}</ul>
     <Button type="button" className="mt-2" disabled={busy} onClick={()=>run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'merge',importId:job.id,expectedRevision:view.revision,itemIds:(job.proposal?.items||[]).filter(item=>chosen[job.id+item.id]).map(item=>item.id)}),'Changes added to the draft')}>Add selected to draft</Button>
