@@ -1,3 +1,4 @@
+import {sharedAudioContext} from './audioUnlock.js';
 export function encodeVoiceWav(samples,sourceRate) {
  const length=Math.floor(samples.length*16000/sourceRate),buffer=new ArrayBuffer(44+length*2),view=new DataView(buffer);
  const put=(offset,text)=>{for(let i=0;i<text.length;i++)view.setUint8(offset+i,text.charCodeAt(i));};
@@ -6,15 +7,19 @@ export function encodeVoiceWav(samples,sourceRate) {
  for(let i=0;i<length;i++){const position=i*sourceRate/16000,left=Math.floor(position),mix=position-left;const value=Math.max(-1,Math.min(1,(samples[left]||0)*(1-mix)+(samples[left+1]||0)*mix));view.setInt16(44+i*2,value<0?value*32768:value*32767,true);}
  return new Blob([buffer],{type:'audio/wav'});
 }
-export async function createVoiceCapture(onTurn,onError,onSpeech) {
- if(!navigator.mediaDevices?.getUserMedia||!window.AudioContext)throw new Error('Voice is unavailable in this browser. Please type your question.');
+// iPad and iPhone: the reply is played through the shared AudioContext that the visitor's tap unlocked (audioUnlock.js).
+// A context created here, after the microphone prompt, would be suspended by Safari and the reply would be silent.
+// The shared context stays open after the session so the next session can still play.
+export async function createVoiceCapture(onTurn,onError,onSpeech,{context:provided=undefined}={}) {
+ if(!navigator.mediaDevices?.getUserMedia||!(window.AudioContext||/** @type {any} */(window).webkitAudioContext))throw new Error('Voice is unavailable in this browser. Please type your question.');
  const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
- let context;
- try {context=new AudioContext();await context.resume();}catch(error){stream.getTracks().forEach(track=>track.stop());throw error;}
+ let context;const shared=provided!==undefined?provided:sharedAudioContext();
+ try {context=shared||new AudioContext();await context.resume();}catch(error){stream.getTracks().forEach(track=>track.stop());throw error;}
+ const release=()=>{if(context!==shared)context.close().catch(()=>{});};
  let source,processor,muted;
  try {source=context.createMediaStreamSource(stream);processor=context.createScriptProcessor(2048,1,1);muted=context.createGain();
   muted.gain.value=0;source.connect(processor);processor.connect(muted);muted.connect(context.destination);
- } catch(error) {stream.getTracks().forEach(track=>track.stop());context.close().catch(()=>{});throw error;}
+ } catch(error) {stream.getTracks().forEach(track=>track.stop());release();throw error;}
  let closed=false,listening=false,speaking=false,blocks=[],prefix=[],lastSound=0,count=0,voicedSamples=0,playback=null;
  const reset=()=>{speaking=false;blocks=[];prefix=[];lastSound=0;count=0;voicedSamples=0;};
  const finish=()=>{
@@ -53,6 +58,6 @@ export async function createVoiceCapture(onTurn,onError,onSpeech) {
     try{node.start();}catch(error){reject(error);}
    });
   },
-  dispose(){if(closed)return;closed=true;listening=false;reset();if(playback){try{playback.stop();}catch{}playback=null;}processor.onaudioprocess=null;source.disconnect();processor.disconnect();muted.disconnect();stream.getTracks().forEach(track=>track.stop());context.close().catch(()=>{});}
+  dispose(){if(closed)return;closed=true;listening=false;reset();if(playback){try{playback.stop();}catch{}playback=null;}processor.onaudioprocess=null;source.disconnect();processor.disconnect();muted.disconnect();stream.getTracks().forEach(track=>track.stop());release();}
  };
 }

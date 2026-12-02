@@ -14,6 +14,7 @@ import useVoiceConversation from './useVoiceConversation';
 import useLiveVoiceConversation from './useLiveVoiceConversation';
 import { widgetHostOrigin } from '@/lib/widget-origin';
 import { readMemoryToken, createMemoryToken, clearMemoryToken } from './visitorMemory';
+import { unlockAudio } from '@/lib/audioUnlock';
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
 const isConfirmedAppointment = data => {
@@ -61,6 +62,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   ];
   const [messages, setMessages] = useState(opening);
   const [input, setInput] = useState('');
+  const questionRef = useRef(null);
+  // Grow the message box with its text, up to its maximum height; reset it after sending.
+  const fitQuestion = (element, reset = false) => {const box=element?.style?element:null;if(!box)return;box.style.height='auto';if(!reset)box.style.height=Math.min(box.scrollHeight||0,144)+'px';};
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
@@ -80,8 +84,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [remember, setRemember] = useState(false);
   const [memoryNote, setMemoryNote] = useState('');
   const endRef = useRef(null);
+  const historyRef = useRef(null);
+  const [scrolledUp, setScrolledUp] = useState(false);
   const framed = typeof window !== 'undefined' && window.self !== window.top;
 
+  // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
+  useEffect(()=>{if(typeof document==='undefined')return undefined;const unlock=()=>unlockAudio();document.addEventListener('pointerdown',unlock,{capture:true,once:true});return ()=>document.removeEventListener('pointerdown',unlock,true);},[]);
   useEffect(() => {
     try {
       visitorRef.current = localStorage.getItem('kb_visitor_id') || createVisitorId();
@@ -245,7 +253,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive)return;
-    setInput('');try {await ask(text);} catch {setInput(text);}
+    setInput('');fitQuestion(questionRef.current,true);try {await ask(text);} catch {setInput(text);}
   };
   // Unticking or "Forget me" removes the token from this device first, then asks the server to forget it and reports what happened.
   const forgetMe = async () => {
@@ -304,7 +312,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         )}
       </header>
 
-      <div className="kb-scroll flex-1 space-y-4 overflow-y-auto px-4 py-4">
+      {/* Chat history: always shows a scrollbar on the right (desktop browsers) so the visitor can scroll back; min-h-0
+          lets it scroll inside the chat window instead of stretching it. On iPad and iPhone the bar shows while
+          swiping, and "Back to latest" appears whenever the visitor has scrolled up. */}
+      <div className="relative min-h-0 flex-1">
+      <div ref={historyRef} onScroll={event=>{const box=event.currentTarget;setScrolledUp(box.scrollHeight-box.scrollTop-box.clientHeight>80);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
         {messages.map((message, index) => (
           <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex justify-start'}>
             <div className="max-w-[86%]">
@@ -341,6 +353,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         )}
         <div ref={endRef} />
       </div>
+      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:'smooth',block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
+      </div>
 
       <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setSlot(null);setChanging(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
@@ -358,7 +372,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
       {config.voiceEnabled && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
-        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
+        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
           {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
@@ -369,15 +383,20 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       </section>}
       <form onSubmit={send} className="border-t border-border px-4 py-3">
         {error && <p role="alert" className="mb-2 text-[11px] text-rose-600">{error}</p>}
-        <div className="flex items-center gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground">
-          <input
+        <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground">
+          {/* The message wraps onto new lines and the box grows upwards as you type (up to about six lines, then it
+              scrolls), so the whole message stays visible. Enter sends; Shift+Enter starts a new line. */}
+          <textarea
+            ref={questionRef}
+            rows={1}
             aria-label="Your question"
             disabled={busy || voiceActive}
             value={input}
-            onChange={(event) => {cancelAppointmentClose();setInput(event.target.value);}}
+            onChange={(event) => {cancelAppointmentClose();setInput(event.target.value);fitQuestion(event.target);}}
+            onKeyDown={(event) => {if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent?.isComposing){event.preventDefault();event.currentTarget.form?.requestSubmit?.();}}}
             placeholder={config.placeholder || 'Ask a question…'}
             maxLength={1200}
-            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+            className="max-h-36 min-h-[20px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-5 outline-none placeholder:text-muted-foreground"
           />
           <button
             type="submit"

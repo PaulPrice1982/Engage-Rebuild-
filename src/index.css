@@ -115,6 +115,25 @@
     border-radius: 9999px;
   }
 
+  /* Chat history: a visible scrollbar on the right so visitors can scroll back. */
+  .kb-history {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.5) transparent;
+    scrollbar-gutter: stable;
+    -webkit-overflow-scrolling: touch;
+  }
+  .kb-history::-webkit-scrollbar {
+    width: 8px;
+  }
+  .kb-history::-webkit-scrollbar-thumb {
+    background: hsl(var(--muted-foreground) / 0.45);
+    border-radius: 9999px;
+  }
+  .kb-history::-webkit-scrollbar-track {
+    background: hsl(var(--muted) / 0.6);
+    border-radius: 9999px;
+  }
+
   .kb-rise {
     animation: kb-rise 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
   }

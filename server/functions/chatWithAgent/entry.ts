@@ -178,10 +178,30 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const unanswerable=!outstanding&&!holdTurn&&conversation.bd_pending_question?.key?nonAnswer(message):null;
   const unansweredConcept=unanswerable?conceptFor(conversation.bd_pending_question):'';
   if(unanswerable)applyState(s=>setQuestionStatus(recordFacts(s,[{concept:unansweredConcept,status:unanswerable,inputSeq,reason:'visitor_'+unanswerable}],factOptions).state,unansweredConcept,unanswerable==='declined'?'declined':'deferred',{messageId:visitorMessage.id}));
-  const clarification=outstanding||humanRequest||suspicious||declinedOffer||holdTurn?'':requestClarification(message,history);let needsClarification=!!clarification;
+  // Reply to a question: when the assistant's last message asked something (a tracked question or a follow-up the answer
+  // model wrote) and this message is not itself a question, it is probably the visitor's answer. Extraction runs first;
+  // if it records an answer, or the visitor accepts or declines the offer, the turn is handled as that answer: no
+  // knowledge search, no new answer, the facts are saved and the next question is chosen. Otherwise the turn continues
+  // as a normal question and the extraction is reused, so nothing is lost and nothing runs twice.
+  const lastAgent=[...history].reverse().find(item=>item.role==='agent');
+  const askedLast=!!conversation.bd_pending_question?.key||/\?\s*$/.test(String(lastAgent?.content||'').trim());
+  const replyCandidate=askedLast&&!outstanding&&!holdTurn&&!unanswerable&&!humanRequest&&!suspicious&&!startBooking&&!acceptedOffer&&!declinedOffer&&
+   !informationQuestion&&!holdQualification&&!rehearsal&&!warm&&message.length<=300&&!message.includes('@');
+  const replyStarted=performance.now();
+  const replyExtraction=replyCandidate?await (async()=>{
+   const config=await engagementPromise;if(!config)return null;
+   const before=(await knownAnswers(service,workspace.id,conversation.id)).map;
+   const proposal=await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
+   return {config,before,proposal,ms:Math.round(performance.now()-replyStarted)};
+  })().catch(()=>null):null;
+  const replyToQuestion=!!replyExtraction&&!['off_topic','product_question'].includes(replyExtraction.proposal.intent)&&
+   (replyExtraction.proposal.answers.length>0||['handoff_yes','handoff_no'].includes(replyExtraction.proposal.intent));
+  if(replyToQuestion)smallTalk='';
+  const clarification=outstanding||humanRequest||suspicious||declinedOffer||holdTurn||replyToQuestion?'':requestClarification(message,history);let needsClarification=!!clarification;
   let commercialCheck='';let knowledgeTexts:string[]=[];
   let domain='uncertain',handoffSourceId='',handoffScopeKey='',contactRoute='',replyMode='',suggestedFollowUpText='',renderedNextQuestion='';
   let answer=outstanding?.wording||clarification||smallTalk||fallback, grounded=false, sources=[],knowledgeUsed=[], answerStatus=outstanding?'repeat_question':clarification?'clarification':holdTurn?'hold':smallTalk?'conversation':'no_approved_knowledge';
+  if(replyToQuestion){answer='Thank you.';answerStatus='conversation';replyMode='acknowledgement';}
   const inheritedScope=guided&&contactOnly&&!suspicious&&!declineHandoff&&
    await hasActiveHandoffScope(service,workspace,conversation).catch(()=>false);
   if(inheritedScope){
@@ -189,27 +209,27 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    handoffSourceId=conversation.approved_handoff_source_id;
    handoffScopeKey=conversation.approved_handoff_scope_key;
   }
-  const needsLookup=!outstanding&&!inheritedScope&&!needsClarification&&!smallTalk&&!suspicious&&!declineHandoff&&(!contactOnly||conversation.approved_handoff_scope_key);
+  const needsLookup=!outstanding&&!replyToQuestion&&!inheritedScope&&!needsClarification&&!smallTalk&&!suspicious&&!declineHandoff&&(!contactOnly||conversation.approved_handoff_scope_key);
   // P2-02: qualification extraction reads only the visitor's message, history and known answers, never the answer,
   // so it starts now and runs alongside retrieval and answer generation instead of after them. Its result is used
   // only if this turn reaches qualification; otherwise it is discarded and recorded as such in the turn trace.
   let speculation='';
-  const speculativeExtraction=(needsLookup||inheritedScope)&&!requestsHandoff&&!declineHandoff&&!holdQualification?(async()=>{
+  const speculativeExtraction=replyExtraction?Promise.resolve(replyExtraction):(needsLookup||inheritedScope)&&!requestsHandoff&&!declineHandoff&&!holdQualification?(async()=>{
    const config=await engagementPromise;if(!config)return null;
    const before=(await knownAnswers(service,workspace.id,conversation.id)).map,started=performance.now();
    const proposal=await extractTurn(service,workspace,config,before,message,history,generateTurn,guided);
    return {config,before,proposal,ms:Math.round(performance.now()-started)};
   })().catch(()=>null):null;
   // Fast first words: a repeat of a common, self-contained question is answered from the answer cache, skipping
-  // retrieval, generation and checking. Only a turn that depends on nothing the conversation has built up can use it
-  // (no open request form, pending question, Conversation Web route, recorded fact, earlier topic or reference to
-  // earlier messages), and a hit is otherwise handled exactly like a generated answer. See server/shared/answer-cache.ts.
+  // retrieval, generation and checking. A kept answer is always one worked out with no earlier conversation, so it can
+  // be reused at any point in a conversation for a question that stands on its own (no reference to earlier messages),
+  // except while a request is being made (open form, accepted handoff, saved request). Earlier facts, questions and the
+  // Conversation Web position still drive the follow-up, which is chosen fresh. See server/shared/answer-cache.ts.
   const cacheQuestion=answerCache?normaliseQuestion(message):'';
   const formInProgress=!!conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase);
   const cacheEligible=!!answerCache&&!rehearsal&&answerCacheEnabled()&&needsLookup&&!!cacheQuestion&&!message.includes('@')&&
    !requestsHandoff&&!startBooking&&!humanRequest&&!contactOnly&&!declineHandoff&&!acceptedOffer&&!declinedOffer&&!formInProgress&&
-   !conversation.bd_pending_question&&!webPosition(conversation).route&&!Object.keys(visitorState?.facts||{}).length&&
-   !conversation.approved_handoff_source_id&&!conversation.approved_handoff_scope_key&&conversation.bd_handoff!=='accepted'&&conversation.bd_booking_requested!==true&&
+   conversation.bd_handoff!=='accepted'&&conversation.bd_booking_requested!==true&&
    !conversation.lead_id&&!conversation.callback_request_ids?.length&&!(conversation.memory_recall?.need&&!conversation.memory_recall.delivered)&&
    contextualQuery(message,history)===message;
   // Only an answer worked out with no earlier conversation is stored, so a stored answer never carries another visitor's context.
@@ -236,7 +256,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    answer=cacheHit.answer;grounded=true;answerStatus='answered';domain=['related','uncertain'].includes(cacheHit.domain)?cacheHit.domain:'related';
    replyMode=cacheHit.reply_mode;sources=[...cacheHit.sources];knowledgeUsed=cacheHit.knowledge_used.map(item=>({sourceId:item.sourceId,title:item.title,excerpt:item.excerpt}));
    handoffSourceId=cacheHit.handoff_source_id||'';handoffScopeKey=handoffSourceId?cacheHit.handoff_scope_key||'':'';
-   suggestedFollowUpText=cacheHit.next_question||(replyMode!=='quotation'&&answer?explorationQuestion:'');
+   // A kept follow-up was written for a first message; later in a conversation the normal question selection decides.
+   suggestedFollowUpText=(!history.length&&cacheHit.next_question)||(replyMode!=='quotation'&&answer?explorationQuestion:'');
   }
   const lookup=needsLookup&&!cacheHit?await lookupPromise:null;
   knowledgeFetchMs=lookup?Math.round(performance.now()-lookupStarted):0;
@@ -409,7 +430,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const openForm=!!conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase);
   const activeRequest=conversation.bd_handoff==='accepted'||conversation.bd_booking_requested===true||openForm;
   const sideTurn=activeRequest&&!!conversation.approved_handoff_scope_key&&!requestsHandoff&&!startBooking&&!declineHandoff;
-  const preserveScope=smallTalk||!!socialTurn||declineHandoff||!!outstanding||sideTurn;
+  const preserveScope=smallTalk||!!socialTurn||declineHandoff||!!outstanding||sideTurn||replyToQuestion;
   const sameScope=!!handoffScopeKey&&handoffScopeKey===conversation.approved_handoff_scope_key;
   const priorHandoff=preserveScope||sameScope?conversation:{...conversation,bd_handoff:'',bd_booking_requested:false};
   if(!preserveScope)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{
@@ -476,7 +497,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   releaseAnswer();
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=!smallTalkAnswer&&(domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message)));
-  if(!needsClarification&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff)){
+  if(!needsClarification&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff||replyToQuestion)){
    try{
     const config=engagement;
     if(config){
@@ -492,7 +513,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
      const offTopic=proposal.intent==='off_topic';
      if(!offTopic&&proposal.answers.length){
       const saved=await recordAnswers(service,{workspace,config,conversationId:conversation.id,messageId:visitorMessage.id,
-       entries:proposal.answers.map(item=>({key:item.key,raw:item.value,rawEvidence:message,confidence:Number(item.confidence),source:Number(item.confidence)>=0.6?'visitor':'inferred',confirmed:Number(item.confidence)>=0.6}))});
+       entries:proposal.answers.map(item=>({key:item.key,raw:item.value,rawEvidence:message,replace:proposal.intent==='details_correction',confidence:Number(item.confidence),source:Number(item.confidence)>=0.6?'visitor':'inferred',confirmed:Number(item.confidence)>=0.6}))});
       // Accepted answers become current facts under their shared concept; low-confidence inferences stay provisional.
       const facts=saved.map(row=>({concept:conceptFor(config.questions.find(q=>q.key===row.question_key)||{key:row.question_key}),value:row.value,raw:row.raw_value,confidence:row.confidence,status:row.confirmed===false||row.source==='inferred'?'provisional':'confirmed',inputSeq}));
       if(facts.length)applyState(s=>{const result=recordFacts(s,facts,factOptions);return result.changed.reduce((next,concept)=>next.facts[concept]?.status==='confirmed'?setQuestionStatus(next,concept,'answered',{messageId:visitorMessage.id}):next,result.state);});

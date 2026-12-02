@@ -106,24 +106,27 @@ test('a cached answer never crosses workspaces',()=>withNonGuidedOrigin(async()=
  await assert.rejects(store.write('../escape',key+'.json',Buffer.from('x')));
 }));
 
-test('conditional turns, requests and contact details are never cached or served from the cache',()=>withNonGuidedOrigin(async()=>{
+test('requests, references to earlier messages and contact details are never cached or served; kept answers serve later turns',()=>withNonGuidedOrigin(async()=>{
  const ctx=await fixture(),store=memoryAnswerStore();
  await ask(ctx,store,{message:QUESTION});assert.equal(await entryCount(store),1);
  let generated=ctx.answerPrompts.length;
  const expectGenerated=async(body:any,label:string)=>{const before=await entryCount(store);await ask(ctx,store,body);assert.equal(ctx.answerPrompts.length,++generated,label);assert.equal(await entryCount(store),before,label+': nothing new is stored');};
- // A conversation with a pending question, recorded facts, an open request form or a Conversation Web route.
+ // Lag fix (2026.12.02v0.8): a kept answer was worked out with no earlier conversation, so a self-contained question
+ // later in a conversation is served from it even with a pending question, recorded facts or a Conversation Web
+ // position; those still decide the follow-up, chosen fresh. Nothing new is stored from a conversation part-way through.
+ const expectServed=async(body:any,label:string)=>{const before=await entryCount(store);const reply=await ask(ctx,store,body);assert.equal(ctx.answerPrompts.length,generated,label+': served from the kept answer');assert.equal(reply.data.grounded,true,label);assert.equal(await entryCount(store),before,label+': nothing new is stored');};
  const start=await ask(ctx,store,{message:'Hello'});
  const conversation=()=>ctx.tables.Conversation.find((row:any)=>row.id===start.data.conversationId);
  const same={conversationId:start.data.conversationId,sessionToken:start.data.sessionToken};
  const reset=()=>{const row=conversation();delete row.bd_pending_question;delete row.voice_form;delete row.conversation_state;delete row.approved_handoff_source_id;delete row.approved_handoff_scope_key;};
  reset();conversation().bd_pending_question={key:'timeframe',wording:'When would you like it?',message_id:'m-1'};
- await expectGenerated({...same,message:QUESTION},'Pending question');
+ await expectServed({...same,message:QUESTION},'Pending question');
  reset();conversation().conversation_state=recordFacts({},[{concept:'purchase.budget',value:'£12,000',inputSeq:1}],{messageId:'m-1',channel:'text'}).state;
- await expectGenerated({...same,message:QUESTION},'Recorded facts');
+ await expectServed({...same,message:QUESTION},'Recorded facts');
  reset();conversation().voice_form={phase:'field',kind:'callback'};
  await expectGenerated({...same,message:QUESTION},'Open request form');
  reset();conversation().conversation_state=setWebPosition(readState({}),{version:1,route:'pricing',node:'n1',stack:[]});assert.equal(webPosition(conversation()).route,'pricing');
- await expectGenerated({...same,message:QUESTION},'Conversation Web route part-way through');
+ await expectServed({...same,message:QUESTION},'Conversation Web route part-way through');
  reset();
  // A follow-up that refers to earlier messages depends on them.
  await expectGenerated({...same,message:'Do you install them in Surrey too?'},'Reference to earlier messages');

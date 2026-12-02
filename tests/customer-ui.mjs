@@ -100,7 +100,8 @@ for(const [filename,type] of [['guide.pdf','application/pdf'],['guide.docx','app
 }
 let liveStarts=0,standardStarts=0,reply={answer:'Approved answer',bd:null};
 const win={location:{origin:'https://engage-dev.example'}};win.self=win.top=win;
-const chat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async()=>({data:{...reply,conversationId:'conversation-a',sessionToken:'secret'}})}}});
+let unlocks=0;
+const chat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio:()=>{unlocks++;},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async()=>({data:{...reply,conversationId:'conversation-a',sessionToken:'secret'}})}}});
 const chatProps={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true,guidedHandoffEnabled:true},workspaceKey:'demo-key'};
 tree=chat.render(chatProps);
 check(!words(tree).includes('Request a callback')&&!words(tree).includes('Contact the team'),'initial chat has no static callback or contact shortcuts');
@@ -108,6 +109,7 @@ check(nodes(tree).some(n=>n.type==='input'&&n.props.type==='checkbox'&&n.props.c
 check(!nodes(tree).some(n=>n.props['aria-label']==='Voice mode')&&!words(tree).includes('Speak naturally'),'voice selector and speak-naturally guidance are removed');
 nodes(tree).find(n=>n.type==='button'&&words(n)==='Start voice conversation').props.onClick();
 check(liveStarts===1&&standardStarts===0,'Start voice uses natural conversation by default');
+check(unlocks===1,'Start voice unlocks sound for the reply within the tap (iPad and iPhone)');
 async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'A customer answer'}});tree=chat.render(chatProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(chatProps);}
 await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'),'qualified accepted callback displays its form');
