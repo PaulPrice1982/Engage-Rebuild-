@@ -68,7 +68,11 @@ export function createVoiceCoordinator({native,strict,issued,onUnheard=(_key:str
   // never counted as heard content, and the reply that follows replaces it.
   acknowledge(phrase:string){if(closed||!phrase||/\d|£|\$|€|%/.test(phrase))return false;acknowledging=true;acknowledgements++;owner='native';native.speak(phrase);decisions.push({renderer:'native',reason:'acknowledgement'});if(decisions.length>50)decisions.shift();return true;},
   // Recommendation 2: a checked answer released before the turn completes; always the exact renderer.
-  early(text:string){if(closed||!text)return;released=String(text).replace(/\s+/g,' ').trim();useStrict(released,{});decisions.push({renderer:'strict',reason:'early_answer'});if(decisions.length>50)decisions.shift();},
+  // Speed step 2: append adds a further checked sentence after the words already released, queued behind them, so the
+  // final reply's remainder is worked out from everything released and nothing is spoken twice.
+  early(text:string,{append=false}:{append?:boolean}={}){if(closed||!text)return;const part=String(text).replace(/\s+/g,' ').trim();if(!part)return;
+   if(append&&released){released+=' '+part;strict.speakText(part,{});decisions.push({renderer:'strict',reason:'early_answer_part'});if(decisions.length>50)decisions.shift();return;}
+   released=part;useStrict(released,{});decisions.push({renderer:'strict',reason:'early_answer'});if(decisions.length>50)decisions.shift();},
   opening(text:string){if(closed||!text)return;useStrict(text,{});decisions.push({renderer:'strict',reason:'opening'});},
   reply(reply:any,transcript=''){
    if(closed)return null;

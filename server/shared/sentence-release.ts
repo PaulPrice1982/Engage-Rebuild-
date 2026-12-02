@@ -1,4 +1,4 @@
-// Checked early release of a streamed answer (speed plan step 2). Not wired into chatWithAgent yet: see
+// Checked early release of a streamed answer (speed plan step 2). Wired by streamed-answer.ts behind a switch: see
 // docs/STREAMING_ANSWERS.md.
 //
 // Feed it the answer text as it grows (update) and once more when the field is complete (finish). It cuts the text

@@ -144,7 +144,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   // Recommendation 2: each ask gets a release hook; a checked answer is spoken as soon as it is final, and only for
   // the ask that is still current.
   const withReview=(ask:any)=>async(question:any,control:any)=>{const reviewDelivery=await entry.awaitReview();const token={};entry.asking=token;
-   const onAnswerReady=(early:any)=>{if(entry.asking!==token||entry.closed||!early?.text)return;entry.earlyReleases=(entry.earlyReleases||0)+1;entry.timing.mark('reply');entry.voiceState='preparing';if(coordinator)coordinator.early(early.text);else entry.speech?.release(early.text);};
+   const onAnswerReady=(early:any)=>{if(entry.asking!==token||entry.closed||!early?.text)return;const append=early.append===true;if(!append)entry.earlyReleases=(entry.earlyReleases||0)+1;entry.timing.mark('reply');entry.voiceState='preparing';if(coordinator)coordinator.early(early.text,{append});else entry.speech?.release(early.text,{append});};
    return ask(question,{...control,...(reviewDelivery?{reviewDelivery}:{}),onAnswerReady});};
   entry.controller=createLiveVoiceController({send,externalSpeech:true,progressOptions:{delayMs:tuning.progress_delay_ms},elapsedSinceInput:()=>entry.timing.sinceSpeechEnd(),openingQuestion,initialRequestForm:!!requestOpening,
    onQuestion:(question:string)=>{liveTurn++;entry.timing.mark('transcript');if(coordinator)coordinator.interrupt();else entry.speech?.interrupt();entry.audio=[];

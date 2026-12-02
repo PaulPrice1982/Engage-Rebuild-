@@ -24,7 +24,7 @@ import * as conversationTurns from '../../../server/shared/conversation-turns.ts
 export const PASSAGE='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey.';
 export const FOLLOW_UP='What would you mainly like the garden room for?';
 
-export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={},answerResult=null,render=null,smallTalk=(_prompt:string):any=>null}:any={}){
+export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={},answerResult=null,render=null,smallTalk=(_prompt:string):any=>null,streamEvidence=null}:any={}){
  let passage=PASSAGE,answerUnavailable=false;
  const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',business_name:'Synthetic Garden Rooms',embed_key:'synthetic-key',access_mode:'public',allowed_origins:['https://synthetic.example.invalid'],access_version:'1',...workspaceExtra};
  const questions=adjust(bd.defaultBank().map(q=>bd.rowFor(workspace,q,1,'published','owner@example.invalid')));
@@ -48,6 +48,7 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
   '../../shared/conversation.ts':conversationText,'../../shared/persona.ts':persona,
   '../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Services',content:passage}]})},
   '../../shared/ai.ts':{generateEvidence},
+  ...(streamEvidence?{'../../shared/ai-stream.ts':{streamEvidence}}:{}),
   '../../shared/response-quality.ts':{...responseQuality,renderApprovedReply:async(input)=>render?render(input):({method:'paraphrase',answer:'Yes, we design and install insulated garden offices.'})},
   '../../shared/platform-guardrails.mjs':{platformGuardrails:{active:async()=>platformGuardrails.DEFAULT_GUARDRAILS}},
   '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal});

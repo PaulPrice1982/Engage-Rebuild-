@@ -1,7 +1,7 @@
 import {memoGenerate,memoScope,rehearsalClient} from '../../shared/rehearsal.ts';
 import {voiceSentenceLimit} from '../../shared/voice-style.ts';
 import {bookingPreferences,answerOnly} from '../../shared/turn-intents.ts';
-import {amountsIn,priceFacts,resolveProduct,checkPriceClaims,commercialFallback} from '../../shared/commercial-facts.ts';
+import {amountsIn,commercialFallback} from '../../shared/commercial-facts.ts';
 import {waitRequest} from '../../shared/turn-taking.ts';
 import {bookingRedirect,declinesPhoneContact,handoffRequestType,handoffOffer,schedulingIntent} from '../../shared/request-type.mjs';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
@@ -15,6 +15,8 @@ import {businessOverviewQuestion,contextualQuery,conversationalReply,priceAuthor
 import {adoptedGuidance,profileGuidance,scriptQuestions} from '../../shared/persona.ts';
 import {knowledgeReviewTurn,workspaceKnowledgeSearch} from '../../shared/knowledge-review.ts';
 import {generateEvidence} from '../../shared/ai.ts';
+import {streamEvidence} from '../../shared/ai-stream.ts';
+import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,answerRecords,answerSchema,buildAnswerPrompt,promptPassages} from '../../shared/answer-prompt.ts';
 import {activeConfig,explicitHumanRequest,knownAnswers,recordAnswers,extractTurn,formulateFollowUp,journeyFlags,nextQuestion as selectNextQuestion,scoreLead,bdQuestionPayload,DEFAULT_CONFIRMATION,list as listRows} from '../../shared/bd.ts';
 import {HANDOFF_SUBJECT_QUESTION,hasActiveHandoffScope,isUnspecifiedContactRequest,MISSING_KNOWLEDGE,SCOPE_BOUNDARY} from '../../shared/approved-scope.ts';
@@ -238,6 +240,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   }
   const lookup=needsLookup&&!cacheHit?await lookupPromise:null;
   knowledgeFetchMs=lookup?Math.round(performance.now()-lookupStarted):0;
+  // Speed step 2: the streamed answer for this turn, if any, and when its first checked sentence was released.
+  let streamed:any=null,firstSentenceMs=0;
   if(lookup?.hasSources) {
     answerStatus='no_retrieved_evidence';
     const matchingStarted=performance.now();
@@ -261,12 +265,42 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       })));
       assistantProfile??=profileGuidance(styledWorkspace,await adoptedGuidance(service,workspace.id).catch(()=>[]));
       const answerGenerationStarted=performance.now();
-      const result=await generateTurn(service,workspace,{
+      // Speed step 2 (docs/STREAMING_ANSWERS.md), off unless STREAM_ANSWERS=on and the workspace has
+      // streaming_answers_v1. A plain factual turn asks for the gate fields before draft_answer (a rehearsal of the
+      // same turn asks the same way, so its result is still reused). A live turn with a release hook streams the answer
+      // and releases each complete sentence that passes the same checks as the full answer; a warm-up or rehearsal
+      // never streams or releases.
+      const streamShape=streamingAnswersEnabled(workspace)&&!warm&&!requestsHandoff&&!startBooking&&!humanRequest&&!contactOnly&&!declineHandoff&&!suspicious&&!acceptedOffer&&!declinedOffer&&!formInProgress&&!inheritedScope;
+      const answerRequest={
         add_context_from_internet:false,
         prompt:buildAnswerPrompt({broad,scheduling:guided&&!!(startBooking||schedulingIntent(pendingHandoff)),leadConversation,guardrails,channel,assistantProfile,businessName:String(workspace.business_name||''),history,visitorFacts:factsContext(visitorState),message,records:context}),
         max_output_tokens:ANSWER_MAX_OUTPUT_TOKENS,
         response_json_schema:answerSchema({leadConversation})
-      }).catch(()=>null);
+      };
+      if(streamShape)answerRequest.response_json_schema=streamingSchema(answerRequest.response_json_schema);
+      if(streamShape&&!rehearsal&&typeof onAnswerReady==='function'&&!signal?.aborted){
+       const unitCheck=streamedUnitCheck({message,passages,ranked,history,validate:validateEvidence,maxAgeDays:Number(workspace.price_max_age_days)||0,
+        render:input=>renderApprovedReply({...input,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})}),
+        format:text=>conversationTimeFormat(fullConversationWords(text),workspace.time_format),
+        loadSourceRows:()=>Promise.resolve().then(()=>service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-updated_date',500)).then(asList)});
+       let streamSources:string[]=[],parts=0;
+       streamed=createStreamedAnswer({channel,signal,
+        check:async(unit,context)=>{const verdict:any=await unitCheck(unit,context);if(verdict.ok)streamSources=verdict.sources;return verdict;},
+        // The incremental release hook: the first sentence is released like an early answer (typed chat shows it);
+        // later ones are marked append, so voice adds them after the words already spoken and never repeats them.
+        onUnit:unit=>{
+         if(signal?.aborted||superseded)return '';
+         const shown=conversationTimeFormat(fullConversationWords(unit),workspace.time_format),text=plainConversationText(shown);
+         if(!text)return '';
+         if(!parts)firstSentenceMs=Math.round(performance.now()-requestStarted);
+         try{onAnswerReady({text,answer:shown,streamed:true,part:parts,...(parts?{append:true}:{}),turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...streamSources]});}catch{}
+         parts++;
+         return text;
+        }});
+      }
+      const result=await (streamed?memoGenerate(memoScope(body.conversationId,body.sessionToken),{...answerRequest,model:workspace?.answer_model||''},()=>streamEvidence(service,workspace,{timeoutMs:10_000,...answerRequest},{...streamed.hooks,channel,signal})):generateTurn(service,workspace,answerRequest)).catch(()=>null);
+      // The stream has ended: the full answer path below owns the reply from here.
+      streamed?.complete();
       answerGenerationMs=Math.round(performance.now()-answerGenerationStarted);
       let parsed=result;
       if(typeof result==='string'){try{parsed=JSON.parse(result);}catch{parsed=null;}}
@@ -305,11 +339,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       // question is asked when several products fit, or the price is not stated.
       if(grounded&&answer&&replyMode!=='quotation'&&amountsIn(answer).length){
        const sourceRows=asList(await Promise.resolve().then(()=>service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-updated_date',500)).catch(()=>[]));
-       const facts=priceFacts(passages.map(item=>{const sourceId=ranked.find(chunk=>chunk.id===item.chunk_id)?.source_id||'';const row=sourceRows.find(source=>source.id===sourceId);return {quote:item.quote,sourceId,sourceVersion:row?.updated_date||'',updatedAt:row?.updated_date||''};}));
-       const resolution=resolveProduct(message,facts),requested=resolution.status==='match'?resolution.fact:null,maxAgeDays=Number(workspace.price_max_age_days)||0;
-       const quoted=new Set(amountsIn(answer).map(item=>item.amount));
-       const partial=resolution.status==='ambiguous'&&!resolution.candidates.every((fact:any)=>fact.amounts.some((item:any)=>quoted.has(item.amount)));
-       const problems=partial?[{code:'ambiguous_product'}]:checkPriceClaims(answer,facts,{requested,maxAgeDays});
+       // The same price review each streamed sentence gets (server/shared/streamed-answer.ts).
+       const facts=turnPriceFacts(passages,ranked,sourceRows),maxAgeDays=Number(workspace.price_max_age_days)||0;
+       const {resolution,quoted,problems}=priceReview(answer,message,facts,maxAgeDays);
        commercialCheck=problems.length?'replaced:'+[...new Set(problems.map(item=>item.code))].join('.'):'ok';
        if(problems.length){
         const owners=facts.filter(fact=>fact.amounts.some((item:any)=>quoted.has(item.amount)));
@@ -324,6 +356,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
        const approved=contact&&validateEvidence({supported:true,evidence:[contact]},ranked)[0];
        if(approved){contactRoute=approvedContactRoute(approved.quote);if(contactRoute)knowledgeUsed=[{sourceId:approved.sourceId,title:approved.source||'Approved contact details',excerpt:approved.quote}];}
       }
+      // A sentence check still running when the stream ended finishes before the final answer is released, so the
+      // remainder below is worked out from everything actually released.
+      if(streamed)await streamed.settled();
     }
   }
   // Next 4: light social conversation, only where the workspace has small_talk_v1 and has switched small talk on. Only
@@ -351,6 +386,9 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    if(released||rehearsal||typeof onAnswerReady!=='function'||signal?.aborted)return;
    if(!(grounded&&answerStatus==='answered'&&!requestsHandoff&&!startBooking&&!humanRequest&&!declineHandoff&&!suspicious&&!superseded))return;
    const early=replyMode==='quotation'?answer:plainConversationText(answer);
+   // Speed step 2: after streamed sentences, only the rest of the final answer is released, and only when the final
+   // answer begins with them. Otherwise nothing more is released early and the final reply replaces the early words.
+   if(streamed?.count()){released=true;const rest=streamed.remainder(early);if(rest)try{onAnswerReady({text:rest,answer,streamed:true,append:true,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...sources]});}catch{}return;}
    // Voice uses text; typed chat (speed step 1) shows answer, so it needs the conversation and session to continue.
    if(early){released=true;try{onAnswerReady({text:early,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...sources]});}catch{}}
   };
@@ -606,7 +644,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
    intent:webTrace?.intent,route:webTrace?.route,node:webTrace?.node,answerStatus,replyMode,factChanges:changedConcepts(initialState,visitorState),
    questionConcept:bd?.question?conceptFor((engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}):'',evidence:knowledgeUsed.map(item=>item.sourceId),
    actionState:conversation.lead_id||conversation.callback_request_ids?.length?'request_saved':bd?.detailsRequired?'details_required':'',delivery:cacheHit?'answer_cache':'generated',qualification:speculation,commercial:commercialCheck,
-   timings:{answer_ready_ms:answerReadyMs,...(cacheCheck?{answer_cache_ms:answerCacheMs}:{}),knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
+   timings:{answer_ready_ms:answerReadyMs,...(firstSentenceMs?{first_sentence_ms:firstSentenceMs}:{}),...(cacheCheck?{answer_cache_ms:answerCacheMs}:{}),knowledge_fetch_ms:knowledgeFetchMs,knowledge_match_ms:knowledgeMatchMs,answer_generation_ms:answerGenerationMs,answer_verification_ms:answerVerificationMs,qualification_ms:qualificationMs,total_ms:performance.now()-requestStarted}});
   const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources,grounded,clarification:needsClarification,turn_trace:turnTrace,...(testTrace?{test_trace:testTrace}:{})});
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;

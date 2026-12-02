@@ -1,4 +1,5 @@
-// Streamed answer generation (speed plan step 2). Not wired into chatWithAgent yet: see docs/STREAMING_ANSWERS.md.
+// Streamed answer generation (speed plan step 2). Wired into chatWithAgent behind streaming_answers_v1: see
+// docs/STREAMING_ANSWERS.md.
 //
 // streamEvidence makes the same JSON-schema call as generateEvidence, but with streaming switched on, and resolves
 // to the same parsed object. While the model is still writing, an incremental JSON reader watches named top-level
@@ -161,9 +162,12 @@ export type StreamEvidenceOptions={
  onFallback?:(info:{reason:string;emitted:boolean})=>void;
  // Test seam: the non-streamed call. Defaults to generateEvidence.
  fallback?:typeof generateEvidence;
+ // Told each raw chunk of the model's output before any field listener sees it (streaming wiring reads the members
+ // written before draft_answer from it).
+ onChunk?:(chunk:string)=>void;
 };
 
-export async function streamEvidence(service,workspace,request,{onField,fields=STREAMED_FIELDS,signal:cancel,channel,onFallback,fallback=generateEvidence}:StreamEvidenceOptions={}){
+export async function streamEvidence(service,workspace,request,{onField,fields=STREAMED_FIELDS,signal:cancel,channel,onFallback,fallback=generateEvidence,onChunk}:StreamEvidenceOptions={}){
  cancel?.throwIfAborted();
  const provider=tenantAI(workspace).answer_provider;
  if(provider!=='openai'&&provider!=='anthropic')return fallback(service,workspace,request,channel,cancel);
@@ -172,7 +176,8 @@ export async function streamEvidence(service,workspace,request,{onField,fields=S
  const timeout=AbortSignal.timeout(budget);
  const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
  let emitted=false;
- const extractor=createFieldExtractor(fields,(name,text,done)=>{if(text)emitted=true;onField?.(name,text,done);});
+ const fieldExtractor=createFieldExtractor(fields,(name,text,done)=>{if(text)emitted=true;onField?.(name,text,done);});
+ const extractor=onChunk?{...fieldExtractor,push:(chunk:string)=>{try{onChunk(chunk);}catch{}fieldExtractor.push(chunk);}}:fieldExtractor;
  try{
   return await (provider==='anthropic'?streamAnthropic:streamOpenAI)(service,workspace,request,channel,signal,extractor);
  }

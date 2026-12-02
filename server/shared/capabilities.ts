@@ -4,12 +4,13 @@
 // changes nothing. Tenant capabilities additionally require the workspace to opt in. Host and origin
 // authorisation, session checks and server-side credentials are unchanged.
 export const DEV_ORIGIN='https://engage-dev.mialab.co.uk';
-export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voice','elevenlabs','platform_guardrails','conversation_examples','conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1'] as const;
+export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voice','elevenlabs','platform_guardrails','conversation_examples','conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1'] as const;
 // P2-01 native_voice_v1 is a pilot: off unless ENGAGE_CAPABILITIES lists it and the workspace opts in.
 // native_claims_v1 (one voice from start to finish) also needs native_voice_v1: approved claims are voiced by the live
 // model and checked before playback.
 // Next 4 small_talk_v1: off unless ENGAGE_CAPABILITIES lists it, the workspace has it and its owner switches small talk on.
-export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1'] as const;
+// Speed step 2 streaming_answers_v1: off unless ENGAGE_CAPABILITIES lists it, STREAM_ANSWERS=on and the workspace has it.
+export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1'] as const;
 
 const LEGACY_DEV=['guided_handoff','voice_forms','live_voice','elevenlabs','conversation_examples','conversation_web_v1'];
 

@@ -58,7 +58,9 @@ export function createApplicationVoiceOutput({speak,onAudio,onError}){
  reply(reply){replacement=elevenReviewText(reply);questionKey=String(reply?.bd?.question?.key||'');confirmation=reviewVersion(reply);},
  // P2-01: the native voice coordinator hands a whole reply to this adapter when the reply must be exact.
  // Recommendation 2: speak a checked answer as soon as it is final, before the rest of the turn completes.
- release(text){const value=String(text||'').trim();if(!value||closed)return;released=value;lastAnswer=0;enqueue(value,{});},
+ // Speed step 2: append queues a further checked sentence after those already released, and the final reply's
+ // remainder is worked out from all of them, so nothing is spoken twice.
+ release(text,{append=false}:{append?:boolean}={}){const value=String(text||'').trim();if(!value||closed)return;released=append&&released?released+' '+value:value;lastAnswer=0;enqueue(value,{});},
  speakText(text,{followUp='',questionKey:key='',confirmation:version=undefined}={}){enqueue(String(text||''),{followUp,questionKey:key,confirmation:version});},
   interrupt(){generation++;abort?.abort();parts=[];expected=0;followUp='';replacement='';questionKey='';confirmation=undefined;released='';},
   close(){closed=true;generation++;abort?.abort();},

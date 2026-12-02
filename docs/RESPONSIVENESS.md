@@ -23,6 +23,7 @@ Kept answers match the same question after normalising case, punctuation and spa
 | Voice: first useful words / first holding reply | `AgentUsage.voice_timing.useful_samples` / `holding_samples` (new: individual timings, last 200 per session) |
 | Voice: answer ready | `turn_trace.timings.answer_ready_ms`, channel voice |
 | Voice: stops when interrupted | `AgentUsage.barge_in_detection_ms` |
+| First checked sentence | `first_sentence_ms`, recorded only when a streamed answer released its first checked sentence (speed step 2, docs/STREAMING_ANSWERS.md) |
 | Repeat questions (kept answers) | `answer_ready_ms` where `delivery` is `answer_cache` |
 | Stages | `knowledge_fetch_ms`, `answer_generation_ms`, `answer_verification_ms`, generated answers only |
 

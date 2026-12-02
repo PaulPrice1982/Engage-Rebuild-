@@ -29,6 +29,7 @@ export const AREAS=[
  {key:'voice_holding',channel:'voice',label:'Voice: first holding reply',detail:'From the visitor stopping talking to a short holding reply, such as "Let me check".',reference:''},
  {key:'voice_ready',channel:'voice',label:'Voice: answer ready',detail:'Server time to a checked spoken answer.',reference:''},
  {key:'voice_interrupt',channel:'voice',label:'Voice: stops when interrupted',detail:'From the visitor starting to talk over the assistant to it stopping.',reference:'voice_interrupt_ms'},
+ {key:'first_sentence',channel:'all',label:'First checked sentence',detail:'Server time to the first checked sentence of a new answer, released while the rest is still being written (streaming answers only).',reference:''},
  {key:'kept_answer',channel:'all',label:'Repeat questions (kept answers)',detail:'Answer ready for questions answered from a kept, already checked answer.',reference:''},
  {key:'knowledge_fetch',channel:'stage',label:'Stage: knowledge lookup',detail:'Finding the approved knowledge to answer from.',reference:''},
  {key:'answer_generation',channel:'stage',label:'Stage: writing the answer',detail:'The AI model writing the answer from approved knowledge.',reference:''},
@@ -78,6 +79,7 @@ export function responsiveness({messages=[],usage=[],from,to,reference=null,test
   add(channel+'_ready',t.answer_ready_ms);
   if(channel==='text'){add('text_total',t.total_ms);add('text_screen',t.client_displayed_ms);}
   if(cached){add('kept_answer',t.answer_ready_ms);continue;}
+  if(Number(t.first_sentence_ms)>0)add('first_sentence',t.first_sentence_ms);
   if(Number(t.knowledge_fetch_ms)>0)add('knowledge_fetch',t.knowledge_fetch_ms);
   if(Number(t.answer_generation_ms)>0)add('answer_generation',t.answer_generation_ms);
   if(Number(t.answer_verification_ms)>0)add('answer_check',t.answer_verification_ms);

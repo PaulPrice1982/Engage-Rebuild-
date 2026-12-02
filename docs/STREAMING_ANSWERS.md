@@ -1,6 +1,6 @@
 # Streaming answers (speed plan step 2)
 
-Status: groundwork only. The modules below are built and tested with synthetic streams. Nothing in `chatWithAgent`, the voice path or the widget calls them yet. No visitor sees any change until an integrating change wires them in, so no Ask Detent help article changes are needed for this groundwork.
+Status: wired behind a switch that is off by default (`STREAM_ANSWERS=on` plus the `streaming_answers_v1` capability). With the switch off, every turn runs exactly as before. None of this has run against a real provider yet; see "What Tom must verify on Dev" below.
 
 ## Goal
 
@@ -30,28 +30,82 @@ Today `chatWithAgent` makes one non-streamed JSON call (`generateTurn` to `gener
 
 ### Tests
 
+`tests/server/streaming-wiring.test.ts` runs the real chat handler with a fake provider stream: switch off gives identical results, sentences are released in order and only after their checks, a failing sentence halts release and the final reply replaces the early words, a price is never released without its condition, voice hears nothing twice (coordinator and speech queue), typed chat gets the first sentence early, and warm-ups and rehearsals never stream.
+
 `tests/server/answer-streaming.test.ts` uses synthetic data and a fake `fetch` that serves scripted event streams in small byte chunks (so `£` is split mid-character). It covers field extraction across every two-way split and single-character chunks, escapes and unicode, nested keys, event framing, UK sentence boundaries, price and condition grouping, a failing sentence halting release, a throwing checker, diverging text, ordering with asynchronous checks, abort, deadline expiry, fallback for each failure type, providers without streaming, and usage recorded once for both providers.
 
-## How to wire it (for the integrating session)
+## How it is wired
 
-1. In `chatWithAgent`, for a new answer (not a cached or warm answer, not a rehearsal), call `streamEvidence` instead of `generateEvidence` for the main answer request only. Keep `generateTurn` for the verifier, extraction and small-talk calls. Keep the memo key behaviour: a memo hit has no stream and simply skips early release.
-2. Build one `createSentenceRelease` per turn, with `signal` set to the turn's cancel signal:
-   - `onField('draft_answer', text, done)` goes to `release.update(text)`, and to `release.finish(text)` when `done`.
-   - `onFallback` calls `release.halt('fallback')`.
-   - `onRelease(unit)` sends the unit to text (append to the visible reply) and to voice (feed the same unit to the speech queue that `speechSegments` feeds today, so `onAnswerReady` gets an early first unit).
-3. The checker must be the existing checks, applied to one unit against the evidence already retrieved for this turn:
-   - the `safeDraft` rules in `response-quality.ts` (every figure must appear in the approved passages, no copied passage, no question marks, links or markup, length limits). These are private today; export a `unitPassesDraftRules(unit, passages)` helper rather than copying them;
-   - `checkPriceClaims(unit, facts)` from `commercial-facts.ts` with the turn's price facts;
-   - the approved-scope and negative-prompt rules already applied to full answers;
-   - a gate that returns `false` until `domain` is `related` (watch `domain` with `fields: ['domain', 'draft_answer']`).
-4. When the stream resolves, run the full existing path exactly as today (`renderApprovedReply` and the rest) on the complete object. Then:
-   - if the final approved answer is the draft and `remainderAfter(release.releasedText(), answer)` is a string, send only that remainder;
-   - if it returns `null` (the renderer chose `brief_answer`, a recovered answer or nothing), send the final answer as a correction that replaces the visible early text, and stop speech that has not yet played. This must be designed carefully; see the risks.
-5. Record `stats()` in the turn trace next to the existing first-answer timings, so the responsiveness dashboard can compare `first_release_ms` with the full-answer time.
+### The switch
 
-Recommended prompt change for the integrator to consider: in the `SCHEMA` object in `chatWithAgent`, `draft_answer` comes after `domain` and the two excerpt ids, but before `supported`, `request_understood` and `evidence`. Moving `supported` and `request_understood` before `draft_answer` lets the checker gate on them; moving `draft_answer` earlier still would cut first-word time. This is a model output schema change, not a database change, and it needs its own answer-quality check.
+Streaming runs only when all three are true:
+
+1. the API environment sets `STREAM_ANSWERS=on`;
+2. the environment's `ENGAGE_CAPABILITIES` lists `streaming_answers_v1` (setting that variable replaces the built-in defaults, so list every feature the environment needs);
+3. Detent staff have ticked **Streaming answers (pilot)** for the customer (Command Centre, the customer, Settings, AI & voice, Detent staff controls). This adds `streaming_answers_v1` to the workspace's capabilities.
+
+`streamingAnswersEnabled(workspace)` in `server/shared/streamed-answer.ts` checks all three.
+
+### Which turns stream
+
+In `chatWithAgent`, only the main answer call of a new question that reached retrieval with passages, and only when the turn is not a booking, handoff, contact-only, declined-handoff, suspicious, accepted or declined offer, open request form or inherited-scope turn. Clarifications, small talk, repeat-question, hold and cached answers never reach this call. Warm-ups never stream. Rehearsals never stream or release, but they ask with the same streaming schema, so a live turn that follows a rehearsal reuses its result through the existing memo (and then simply does not stream). A live turn streams only when it has a release hook (`onAnswerReady`): voice always has one, and typed chat has one when the widget asks for an early answer (speed step 1).
+
+### Schema order
+
+When streaming applies, the answer schema is the same schema with `domain`, `request_understood`, `needs_clarification`, `clarification_kind`, `supported` and `evidence` moved ahead of `draft_answer` (`streamingSchema`). Structured output is written in schema order, so the gate fields are complete before the first sentence of the draft can be checked. Only the order changes: the same properties, the same `required` list and the same prompt. If a model ignores the order, the gate reads nothing and no sentence is released; the turn falls back to the full answer.
+
+### Per-sentence checks
+
+`streamEvidence` reports raw chunks (`onChunk`, new) and the growing `draft_answer`. `rootMembersBefore` reads the gate fields written before the draft. `createSentenceRelease` cuts complete sentences (holding a price until its condition is known) and passes each to `streamedUnitCheck`, which applies the checks the full answer gets, using the same functions:
+
+- the gate: `domain` is `related`, `supported` is true, the request was understood, no clarification is needed, and evidence was selected;
+- `validateEvidence` on the selected excerpts, exactly as the full path does;
+- `renderApprovedReply` on everything released so far plus the new sentence, with the turn's guardrails, sentence limit, negative prompts and the same LLM verifier. This applies the draft rules (every figure must be in the selected passages, no copied passage, no questions, links or markup, length and sentence limits) and the "directly supported" verification. The sentence is released only if the verifier approves that exact text;
+- the P2-05 price review (`priceReview`, now shared with the full path): every amount must belong to the product asked about and carry its price type, VAT, charging basis, exclusions and eligibility.
+
+A check that needs the whole answer makes the sentence wait: the verifier sees the released text in full each time, and the gate waits for the fields that come before the draft.
+
+### Release
+
+- Typed chat: one sentence at most. The first released sentence goes out through the speed step 1 early answer (`withEarlyAnswer`), and the widget replaces it with the full reply when it collects the turn.
+- Voice: up to three sentences (the voice sentence limit). The first is released as today's early answer (`coordinator.early` or `speech.release`); later ones carry `append: true` and are queued after the words already released (`coordinator.early(text, {append})`, `speech.release(text, {append})`). The released words accumulate, so the final reply speaks only what follows them.
+- When the stream ends, no further sentence is released early (a check still running finishes first). The full answer path then runs exactly as today: `renderApprovedReply`, the price check and everything after it.
+- If the final checked answer begins with the released words, only the rest is released (`append`), and the final reply adds only its follow-up question. If it does not (a sentence failed and the alternative or recovered answer was chosen, the price check replaced the answer, the stream fell back, or anything else differs), nothing more is released early and the final reply replaces the early words: voice stops the early audio and speaks the final reply, and the widget swaps the early text for the full reply. This is the recommendation 2 fallback already in place.
+- A failing sentence, a checker error, a fallback to the non-streamed call, a cancelled turn or the unit cap halts release for the rest of that answer.
+
+### Timings
+
+`first_sentence_ms` (server time from the request to the first released sentence) is recorded in the turn trace timings, only for turns that released one. The responsiveness dashboard shows it as **First checked sentence**. It is server time, so it is not compared with the ChatGPT on-screen reference.
+
+### Cost
+
+Each released sentence costs one verifier call (at most one per typed turn and three per voice turn), on top of the full-answer verifier call that still runs. Those calls are recorded through the existing usage path.
+
+## How to switch it on for one customer
+
+1. On Dev, set `STREAM_ANSWERS=on` in the API environment and add `streaming_answers_v1` to `ENGAGE_CAPABILITIES` (keep every feature already listed). Restart the API.
+2. In Command Centre, open the customer, then Settings, AI & voice, Detent staff controls. Tick **Streaming answers (pilot)** and choose Save staff controls.
+3. To switch it off for that customer, untick it. To switch it off everywhere at once, remove `STREAM_ANSWERS` or set it to anything other than `on`.
+
+## What Tom must verify on Dev
+
+- **Provider streaming through the outbound proxy.** From the API host, a streamed OpenAI Responses call and a streamed Anthropic Messages call must arrive as a series of events, not one block at the end. Compare the time to the first delta with the time to the whole response. If they are equal, something between the API and the provider is buffering and streaming gains nothing.
+- **Event shapes and schema order**, as listed under "What must be verified live" below, including that both providers write the properties in the streaming schema's order (gate fields before `draft_answer`). Check one streamed answer's raw output in a debugger, not in logs (answer text must not be logged).
+- **Real first-sentence timings on the dashboard.** Enable the switch for one Dev customer, ask ten or more new questions in typed chat (with the widget's early answer) and ten or more in voice, then compare **First checked sentence** with **Answer ready** on the responsiveness table for the same period. Report the medians honestly; do not infer an improvement from a handful of turns.
+- **No repeats and clean replacement in voice.** Ask a question with a three-sentence answer; each sentence must be heard once. Ask one whose answer changes after the first sentence (for example a price question where the approved wording replaces the draft) and confirm the early audio stops and the final reply is spoken.
+- **Typed chat replacement.** The first sentence appears early, then the full reply replaces it without a duplicate bubble.
+- **Verifier load.** Usage records for the extra verifier calls appear and the per-turn token figures are as expected.
 
 ## Risks
+
+Risks as they stand with the wiring:
+
+- **Spoken words cannot be unsaid.** A sentence released to voice passed the same checks as a full answer, but if the final answer is different, the visitor has already heard the early sentence before the replacement. Each such sentence was itself verified as directly supported, so it is never an unchecked claim.
+- **Price exclusions are checked leniently.** `checkPriceClaims` treats an exclusion or eligibility condition as stated when any of its longer words appears in the answer. This is the existing full-answer behaviour, applied unchanged to each sentence; tightening it would change answers with the switch off, so it is left for a separate change.
+- **Typed chat keeps only the first sentence if collection fails.** If the widget cannot collect the full reply (for example a newer message replaced it), the checked first sentence stays on screen, as with speed step 1.
+- **Model ordering is assumed.** If a model writes `draft_answer` before the gate fields, nothing is released and the turn behaves as if the switch were off, apart from the reordered schema.
+
+Original groundwork notes:
 
 - **Weaker check than today for released units.** Today the whole answer also passes an LLM verifier (`verify` in `renderApprovedReply`) that confirms every claim is directly supported, including applicability and exclusions. The per-unit checks above are deterministic and cannot judge support on their own. Either accept deterministic checks for early units (figures, prices and scope are still enforced), or verify the first unit with a short `verify` call, which costs latency and tokens per turn. This is a product decision; until it is made, the safe default is to release only units that pass both the deterministic checks and a fast verifier.
 - **Released words can be superseded.** The full path may reject the draft and pick `brief_answer` or a recovered answer. Text already shown can be replaced, but speech already played cannot be unsaid. Mitigations: release to text first and hold voice for one unit, or stream `brief_answer` instead of `draft_answer` when voice is active.

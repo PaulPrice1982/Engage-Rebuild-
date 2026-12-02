@@ -26,6 +26,7 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
  native_voice_v1:{label:'Continuous voice (pilot)',detail:'Natural, always-listening voice with interruptions and short acknowledgements.'},
  native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
  small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
+ streaming_answers_v1:{label:'Streaming answers (pilot)',detail:'Shows and speaks the first checked sentence of a new answer while the rest is still being written. Also needs STREAM_ANSWERS=on in this environment.'},
 };
 export const LIMITS={daily_message_limit:[1,1000,500],live_voice_session_limit:[1,10,2],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0]} as const;
 const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode'];
