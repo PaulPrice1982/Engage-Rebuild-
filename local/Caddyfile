@@ -1,0 +1,35 @@
+# The local stand-in for IIS: the same three rules as public/web.config, minus the HTTPS redirect (the browser treats
+# http://localhost as secure, so the microphone still works).
+#   1. /api goes to the Node API on 127.0.0.1:3001 (streamed, never buffered, WebSockets included).
+#   2. Real files under /app/dist are served as they are.
+#   3. Every other path is a React route and gets index.html.
+{
+	admin off
+	auto_https off
+	persist_config off
+	log {
+		level WARN
+	}
+}
+
+:8080 {
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		-Server
+	}
+	# IIS allows 24 MB, and 64 MB on the knowledge upload route; the API enforces the same two limits itself.
+	request_body /api/* {
+		max_size 64MB
+	}
+	handle /api* {
+		reverse_proxy 127.0.0.1:3001 {
+			flush_interval -1
+		}
+	}
+	handle {
+		root * /app/dist
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -14,3 +14,9 @@ evaluation/keys/
 
 # Claude builder worktrees (never committed)
 .claude/worktrees/
+
+# Local copy: settings, database and production exports (never committed)
+local/engage.env
+exports/
+*.sqlite
+*.sqlite-*

@@ -1,0 +1,35 @@
+# Local copy of Detent Engage. Start:  docker compose up -d --build   then open http://localhost:8080
+name: detent-engage
+services:
+  engage:
+    build: .
+    image: detent-engage-local
+    init: true
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: local/engage.env
+        required: false
+    volumes:
+      - engage-data:/data
+    restart: unless-stopped
+
+  # Runs the same checks as the release gates (except the SQL Server tests):  docker compose run --rm check
+  check:
+    image: detent-engage-local
+    profiles: ["tools"]
+    # The tests describe production behaviour, so the local copy's own settings (SQLite, Dev features) are cleared first.
+    entrypoint: ["env","-u","DB_ENGINE","-u","SQLITE_PATH","-u","STORAGE_PATH","-u","ENGAGE_CAPABILITIES","-u","PUBLIC_ORIGIN","-u","NODE_ENV","-u","PORT",
+      "bash","-c","pnpm lint && pnpm typecheck && pnpm test && pnpm test:workflows && echo 'ALL CHECKS PASSED'"]
+
+  # Builds the production zip from this folder into exports/:  docker compose run --rm export
+  export:
+    image: detent-engage-local
+    profiles: ["tools"]
+    working_dir: /src
+    volumes:
+      - .:/src
+    entrypoint: ["node","/src/scripts/export-production.mjs"]
+
+volumes:
+  engage-data:
