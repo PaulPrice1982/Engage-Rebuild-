@@ -1,5 +1,6 @@
 import {leadType,leadStatus} from './unified-leads.ts';
 import {clientTopics} from './learning.ts';
+import {scanRows} from './scan-rows.ts';
 import {usageChannel,usageCostUsd} from './usage-cost.ts';
 import {qualityMeasures} from './turn-trace.ts';
 export function telemetryWindow(days=30,now=new Date()){
@@ -51,4 +52,5 @@ export function summariseTelemetry(data,from,to,timeZone='Europe/London'){
  return {quality:qualityMeasures(convos),summary,usageByChannel,byDay,byWeek:[...weeks.values()],models:[...models.values()].sort((a,b)=>b.tokens-a.tokens),topics:[...topics].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),stages:[...stages].map(([name,count])=>({name,count}))};
 }
 export function periodChanges(current,previous){return Object.fromEntries(['conversations','interactions','leads','bookings','totalTokens','engagementRate'].map(key=>[key,{difference:current[key]-previous[key],percent:previous[key]?Math.round((current[key]-previous[key])/previous[key]*10000)/100:null}]));}
-export async function readTelemetryRows(entity,filter,cap=50000){const rows=[];for(let skip=0;skip<cap;skip+=1000){const batch=await entity.filter(filter,'id',1000,skip);const items=Array.isArray(batch)?batch:batch.items||[];rows.push(...items);if(items.length<1000)return {rows,truncated:false};}return {rows,truncated:true};}
+export async function readTelemetryRows(entity,filter,cap=50000){if(!filter||!Object.prototype.hasOwnProperty.call(filter,'id')){const rows=await scanRows(entity,filter||{},{cap:cap+1});return rows.length>cap?{rows:rows.slice(0,cap),truncated:true}:{rows,truncated:false};}// v0.7 scale: key paging
+ const rows=[];for(let skip=0;skip<cap;skip+=1000){const batch=await entity.filter(filter,'id',1000,skip);const items=Array.isArray(batch)?batch:batch.items||[];rows.push(...items);if(items.length<1000)return {rows,truncated:false};}return {rows,truncated:true};}
