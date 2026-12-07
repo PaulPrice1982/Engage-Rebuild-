@@ -8,6 +8,7 @@ import {providerTokens,recordModelUsage} from '../../server/shared/usage.ts';
 import {usageCostUsd} from '../../server/shared/usage-cost.ts';
 import {summariseTelemetry,periodChanges,telemetryWindow} from '../../server/shared/telemetry.ts';
 import {sendUsageAlerts} from '../../server/shared/usage-alerts.ts';
+import {applySubscriptionChange,catalogueSeed} from '../../server/shared/billing.ts';
 import {qualificationWeights,percentageQuestions} from '../../server/shared/qualification.mjs';
 import {scoreLead,validateBank} from '../../server/shared/bd.ts';
 import {validatePreferences} from '../../server/shared/tenant-preferences.mjs';
@@ -69,8 +70,14 @@ test('usage separates text and voice models, prices measured audio and preserves
  assert.equal(usageCostUsd({operation:'speech',provider:'elevenlabs',model:'eleven_flash_v2_5',characters_submitted:1000}),0.05);
  assert.equal(usageCostUsd({operation:'speech',provider:'openai',model:'gpt-4o-mini-tts',characters_submitted:1000}),null);
 });
+// v0.7 billing (spec v3.2 A3): allowance alerts now follow the customer's plan (included voice minutes and replies),
+// not a model-token allowance, so this test seeds a plan and replies instead of tokens. The behaviour under test is the
+// same: only the highest crossed threshold is sent, once a month, and no purchase is implied.
 test('usage alerts send only the highest crossed threshold once per month and never invent a purchase',async()=>{
- const ws={id:'A',owner_email:'owner@example.com',business_name:'A',monthly_token_allowance:100,usage_alerts_enabled:true},f=memoryService({AgentUsage:[{workspace_id:'A',tokens_reported:true,total_tokens:96,created_date:'2026-11-19T10:00:00Z'}]});const emails=[];const run=()=>sendUsageAlerts({...f,workspaces:[ws],now,send:async email=>emails.push(email)});assert.equal(await run(),1);assert.equal(await run(),0);assert.equal(emails.length,1);assert.match(emails[0].subject,/95%/);assert.match(emails[0].body,/No payment/);assert.equal(f.tables.UsageAlert[0].status,'sent');
+ const ws={id:'A',owner_email:'owner@example.com',business_name:'A',display_timezone:'Europe/London',created_date:'2026-10-01T09:00:00Z'};const tier=catalogueSeed().find(row=>row.key==='tier-1');
+ const plan=applySubscriptionChange(null,{tier_key:'tier-1',currency:'GBP',start_date:'2026-10-01',workspace_id:'A',overrides:{included_replies:100}},tier,'2026-10-01').record;
+ const conversations=Array.from({length:96},(_,i)=>({id:'c'+i,workspace_id:'A',created_date:'2026-11-18T10:00:00Z'}));
+ const f=memoryService({CustomerSubscription:[{id:'s',...plan}],Conversation:conversations,Message:conversations.map(c=>({workspace_id:'A',conversation_id:c.id,role:'agent',turn_trace:{channel:'text'},created_date:c.created_date}))});const emails=[];const run=()=>sendUsageAlerts({...f,workspaces:[ws],now,send:async email=>emails.push(email)});assert.equal(await run(),1);assert.equal(await run(),0);assert.equal(emails.length,1);assert.match(emails[0].subject,/95%/);assert.match(emails[0].body,/No payment/);assert.equal(f.tables.UsageAlert[0].status,'sent');
 });
 test('percentage reporting preserves legacy weights and supports explicit contributions',()=>{
  const q=[{key:'need',enabled:true,score_points:30},{key:'time',enabled:true,score_points:20},{key:'handoff_interest',score_points:50}];assert.equal(qualificationWeights(q).need,60);assert.equal(scoreLead({questions:q},{need:'yes'}).percentage,60);const converted=percentageQuestions(q);converted[0].qualification_percent=25;converted[1].qualification_percent=35;const result=scoreLead({questions:converted},{need:'yes',time:'soon'});assert.equal(result.percentage,60);assert.equal(result.qualified,undefined);assert.match(result.reasons[0],/25%/);assert.ok(validateBank([{key:'need',wording:'What do you need?',qualification_percent:80},{key:'time',wording:'When?',qualification_percent:40}]).errors.some(error=>error.includes('100%')));

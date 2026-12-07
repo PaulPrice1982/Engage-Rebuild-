@@ -23,6 +23,8 @@ export const UNLOCKED=new Set([
  'manageStaffAudit','manageCustomerExport',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
+ // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
+ 'manageBilling',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

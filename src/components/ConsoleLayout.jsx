@@ -9,7 +9,7 @@ import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
-const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,ShieldCheck,UserRoundCog,Users,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen
+const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,UserRoundCog,Users,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen v0.7 billing: Receipt
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();
@@ -73,7 +73,7 @@ export default function ConsoleLayout(){
  // Command Centre: the same Engage shell as the customer portal. Inside a customer workspace staff get the customer's
  // own groups plus a Staff group; everywhere else they get the Command Centre links.
  const items=[{to:'/admin/connections',label:'Connections',Icon:Code2},{to:'/admin',label:'Overview',Icon:LayoutDashboard,end:true},{to:'/admin/customers',label:'Customers',Icon:Building2},{to:'/admin/sector-learning',label:'Insights',Icon:Lightbulb}];
- const platformItems=[{to:'/admin/ask-detent',label:'Ask Detent',Icon:CircleHelp},{to:'/admin/integrations',label:'OpenAI',Icon:MessageSquare,end:true},{to:'/admin/integrations/anthropic',label:'Claude',Icon:MessageSquare},{to:'/admin/integrations/elevenlabs',label:'ElevenLabs',Icon:MessageSquare},{to:'/admin/email',label:'Email',Icon:Mail},{to:'/admin/access',label:'Admin access',Icon:UserRoundCog},{to:'/admin/provider-rates',label:'Provider rates',Icon:ListChecks},{to:'/admin/provider-costs',label:'Provider costs',Icon:History}];
+ const platformItems=[{to:'/admin/ask-detent',label:'Ask Detent',Icon:CircleHelp},{to:'/admin/integrations',label:'OpenAI',Icon:MessageSquare,end:true},{to:'/admin/integrations/anthropic',label:'Claude',Icon:MessageSquare},{to:'/admin/integrations/elevenlabs',label:'ElevenLabs',Icon:MessageSquare},{to:'/admin/email',label:'Email',Icon:Mail},{to:'/admin/plans',label:'Plans and prices',Icon:Receipt},{to:'/admin/access',label:'Admin access',Icon:UserRoundCog},{to:'/admin/provider-rates',label:'Provider rates',Icon:ListChecks},{to:'/admin/provider-costs',label:'Provider costs',Icon:History}];
  if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'||backend?.has('platform-guardrails-v1'))platformItems.unshift({to:'/admin/guardrails',label:'Guardrails',Icon:ShieldCheck});
  // v0.7 staff2 (support queue, operations, communications log, health and alert settings) START
  const careItems=[{to:'/admin/support',label:'Support',Icon:LifeBuoy},{to:'/admin/operations',label:'Operations',Icon:Activity},{to:'/admin/communications',label:'Communications',Icon:Mail}];

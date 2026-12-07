@@ -25,6 +25,8 @@ export function startDailyMaintenance(){
    for(const workspace of await allRows(service.entities.Workspace,{status:'active'})){try{const {memory,newQuestions}=await refreshMemory(service,workspace,{config:await activeConfig(service,workspace.id).catch(()=>null)});refreshed++;learned+=newQuestions;if(newQuestions)scheduleAnswerWarm(service,{...workspace,detent_memory:memory});}catch{}}
    return {refreshed,learned};}],
   ['retention',()=>runRetentionMaintenance()],
+  // v0.7 billing: daily usage summaries (so dashboards never scan raw usage) and plan changes that have come into effect.
+  ['billing',async()=>{const {maintainBilling}=await import('../shared/billing.ts');return maintainBilling({service,lock:atomic});}],
   ['usage_alerts',async()=>sendUsageAlerts({service,workspaces:await allRows(service.entities.Workspace,{}),lock:atomic,send:integrations.Core.SendEmail})],
  ];
  const stops=jobs.map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{// Spec v3.1 SCALE-02: one process runs each job, however many are serving.

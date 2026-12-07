@@ -8,6 +8,9 @@
     "cycle": {
       "type": "string"
     },
+    "kind": {
+      "type": "string"
+    },
     "threshold": {
       "type": "number"
     },
