@@ -51,6 +51,11 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
+ // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
+ // its own calendar settings: an internal calendar or a connected Microsoft or Google diary. Otherwise the team confirms
+ // a time from an appointment request, as before.
+ self.bookable=['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0;
+ self.requestType=conversation?.guided_request_type==='callback'?'callback':'appointment';
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Contact details the visitor typed in their own words (an email, a phone number, "my name is ..."), kept as facts so
  // they are put into the form for the visitor to check instead of being asked for again. Regular expressions only.
@@ -102,11 +107,12 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
    // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
    const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};
+   self.requestType=requestType;
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true}:{}),handoff:'accepted',collectedFields:[]};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
-    ?{method:'callback_request',tell_visitor:'This is a voice call: ask for their name, then the best email address and phone number, one question at a time, and save each answer with record_details. The details also appear in the form on their screen for them to check. The team will confirm a time.'}
+    ?{method:'callback_request',tell_visitor:'This is a voice call: ask for their name, then the best email address and phone number, one question at a time, and save each answer with record_details. The details also appear in the form on their screen for them to check. '+(self.bookable?'They choose a time from the free times in that form and confirm it there. Never say a time is booked until they have confirmed it.':'The team will confirm a time.')}
     :{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+FORM_DETAILS_LINE+'" Do not ask for their name, email address or phone number.'};
   },
  });
@@ -116,7 +122,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // The booking state the widget receives after a turn: a new booking step, or the callback form kept on screen, with
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:live.requestType,...(live.requestType==='appointment'&&live.bookable?{bookable:true}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefill(currentContacts(live.state));
  return Object.keys(prefill).length?{...bd,prefill}:bd;
