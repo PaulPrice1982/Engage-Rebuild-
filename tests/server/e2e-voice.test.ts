@@ -227,9 +227,10 @@ test('2b. a booking made by voice: details collected one at a time, the form Liv
  const lead=await store.entity('LeadRequest').get(sent.data.id);
  assert.equal(lead.appointment_request,true);assert.equal(lead.conversation_id,v.session.conversationId);
  const team=await mailTo(BRIDAL_OWNER,before);assert.match(team.subject,/Ivory Lane Bridal/);
- const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handoff_summary_state==='sent'&&row;},5000,'the handover summary');
+ // The handover stream (shared/handover.ts) replaced handoff_summary_state with handover.email.state and the handover email.
+ const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handover?.email?.state==='sent'&&row;},5000,'the handover summary');
  assert.ok(handed.qualification_outcome?.route,'the same team handover as typed chat (handoff-summary.ts)');
- assert.ok(outbox().slice(before).some((m:any)=>/New (?:enquiry|appointment|callback) for Ivory Lane Bridal/.test(m.subject)),'handover summary email');
+ assert.ok(outbox().slice(before).some((m:any)=>/^New (?:enquiry|appointment request|callback request):.*\(Ivory Lane Bridal, ref /.test(m.subject)),'handover summary email');
 });
 
 test('2c. a callback asked for by voice opens the callback form; the visitor reserves a time; both sides are emailed',async()=>{

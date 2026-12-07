@@ -685,4 +685,30 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(asked.length===0,'the widget route makes no sign-in or settings request');
  const portal=provider('/portal');portal.render({children:null});await flush();await flush();
  check(asked.includes('settings')&&asked.includes('me'),'other pages still check who is signed in');}
+// v0.7 scale: the Customers list is searched, filtered, sorted and paged on the server (listCustomers), so every
+// customer can be found however many there are; the care figures are asked for the page's customers only.
+{
+ const care=await import('../src/lib/customerCare.js');
+ const page=n=>({items:[{id:'p'+n,business_name:'Paged customer '+n,owner_email:'p'+n+'@example.invalid',status:'active',created_date:'2026-12-0'+n+'T10:00:00Z'}],
+  records:[{workspace_id:'p'+n,lifecycle_stage:'live',account_manager:'',tags:['far-away-tag'],region:'UK'}],total:120,page:n,pages:3,pageSize:50,tags:['far-away-tag','priority'],staff:[]});
+ const sent=[];const invoke=async(name,body)=>{sent.push({name,body});return {data:name==='listCustomers'?page(Math.min(3,body.page)):{customers:[]}};};
+ const list=mount('src/pages/AdminCustomers.jsx','AdminCustomers',{...components,...care,useSearchParams:()=>[new URLSearchParams(''),()=>{}],consoleEntities:{Workspace:{list:async()=>{throw new Error('the earlier list is not used');}}},base44:{functions:{invoke}},
+  Link:'Link',Plus:'Plus',CreateCustomerDialog:'CreateCustomerDialog',CustomerActions:'CustomerActions',DetentSwitchButton:'DetentSwitchButton',CareColumns:'CareColumns',formatDate:value=>String(value).slice(0,10)});
+ const settle=async()=>{list.render();await flush();await flush();return list.render();};
+ let tree=await settle();
+ const listed=()=>sent.filter(c=>c.name==='listCustomers').map(c=>c.body);
+ check(listed()[0]?.page===1&&listed()[0].pageSize===50&&listed()[0].state==='current'&&listed()[0].sort==='newest'&&listed()[0].search==='','the list asks the server for the first page of 50 current customers, newest first');
+ let nav=nodes(tree).find(n=>n.props?.['aria-label']==='Customer pages');
+ check(nav&&words(nav).includes('120 customers, page 1 of 3'),'the total and the page count come from the server');
+ check(byText(nav,'Previous').props.disabled===true&&byText(nav,'Next').props.disabled===false,'Previous is off on the first page');
+ check(words(tree).includes('Paged customer 1')&&nodes(tree).some(n=>n.type==='option'&&words(n)==='far-away-tag'),'the page shows the server’s customers and the tag filter offers every customer’s tags');
+ check(sent.some(c=>c.name==='manageCustomerCare'&&c.body.action==='customers'&&JSON.stringify(c.body.workspaceIds)==='["p1"]'),'care figures are asked for the page’s customers only');
+ byText(nav,'Next').props.onClick();tree=await settle();
+ nav=nodes(tree).find(n=>n.props?.['aria-label']==='Customer pages');
+ check(listed().at(-1).page===2&&words(tree).includes('Paged customer 2')&&words(nav).includes('page 2 of 3'),'Next loads the next page from the server');
+ nodes(tree).find(n=>n.props?.['aria-label']==='Region').props.onChange({target:{value:'EU'}});tree=await settle();tree=await settle();
+ check(listed().at(-1).region==='EU'&&listed().at(-1).page===1,'a new filter is applied on the server and starts again at page 1');
+ nodes(tree).find(n=>n.props?.['aria-label']==='Sort customers').props.onChange({target:{value:'health'}});tree=await settle();tree=await settle();
+ check(listed().at(-1).sort==='health','the health sort is done on the server, across every customer');
+}
 console.log(checks+' spec v3.1 console checks passed.');

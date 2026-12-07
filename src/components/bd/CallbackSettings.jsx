@@ -22,10 +22,11 @@ function WorkspaceCallbackSettings({workspace,availability=false,onPublished=und
 {availability&&<section aria-label="Callback availability" className="grid gap-4 sm:grid-cols-2">
    <div className="space-y-2 sm:col-span-2"><div className="flex items-center justify-between gap-3"><h4 className="text-sm font-medium">Working hours</h4><Button variant="outline" size="sm" onClick={()=>setHoursOpen(true)}>Edit hours</Button></div><p className="text-sm text-muted-foreground">{hoursSummary(config.hours)}</p></div>
    <label className="block text-sm">Provider<select className={input} value={config.provider} onChange={e=>set({provider:e.target.value,host_account_id:''})}><option value="internal">Internal calendar</option><option value="manual">Manual follow-up</option><option value="outlook">Microsoft 365 / Outlook</option><option value="google-calendar">Google Calendar</option></select></label>
-   {['outlook','google-calendar'].includes(config.provider)&&data.connections.map(c=><div key={c.provider} className="text-sm"><p>{c.provider==='outlook'?'Microsoft 365 / Outlook':'Google Calendar'}: {c.connected?'Connected to your account':c.configured?'Ready to connect':'Contact Detent to enable'}</p><Button size="sm" variant="outline" className="mt-2" disabled={busy||!c.configured} onClick={()=>connect(c.provider)}>{c.connected?'Reconnect':'Connect'}</Button></div>)}
+   {['outlook','google-calendar'].includes(config.provider)&&data.connections.map(c=><div key={c.provider} className="text-sm"><p>{c.provider==='outlook'?'Microsoft 365 / Outlook':'Google Calendar'}: {c.needs_reconnect?'Needs reconnecting: booking into this diary is paused until you reconnect':c.connected?'Connected to your account':c.configured?'Ready to connect':'Contact Detent to enable'}</p><Button size="sm" variant="outline" className="mt-2" disabled={busy||!c.configured} onClick={()=>connect(c.provider)}>{c.connected?'Reconnect':'Connect'}</Button></div>)}
    <p className="text-xs text-muted-foreground sm:col-span-2">Reservations include callback and buffer time.</p>
    <label className="block text-sm">Timezone<input className={input} value={config.timezone} maxLength={60} onChange={e=>set({timezone:e.target.value})}/></label>
-   {[['duration','Callback minutes',5,120],['buffer','Buffer minutes',0,120],['notice_hours','Minimum notice (hours)',1,168],['horizon_days','Offer next (days)',1,30]].map(([key,label,min,max])=><label className="block text-sm" key={key}>{label}<input type="number" min={min} max={max} className={input} value={config[key]} onChange={e=>set({[key]:Number(e.target.value)})}/></label>)}
+   {[['duration',config.appointment_types?.length?'Callback length (minutes)':'Appointment length (minutes)',5,120],['buffer','Buffer minutes',0,120],['notice_hours','Minimum notice (hours)',1,168],['horizon_days','Offer next (days)',1,30]].map(([key,label,min,max])=><label className="block text-sm" key={key}>{label}<input type="number" min={min} max={max} className={input} value={config[key]} onChange={e=>set({[key]:Number(e.target.value)})}/></label>)}
+   <AppointmentTypes types={config.appointment_types||[]} onChange={appointment_types=>set({appointment_types})}/>
 
   </section>}
   {!availability&&<div className="space-y-4">
@@ -44,3 +45,12 @@ function WorkspaceCallbackSettings({workspace,availability=false,onPublished=und
  </section>;
 }
 function PlatformDefault({data,busy,save}){const [policy,setPolicy]=useState(data.defaults.config);return <div className="mt-4 space-y-3"><p className="text-sm text-muted-foreground">Name, email and phone remain mandatory. Existing conversations and published configurations keep their original version.</p><label className="block text-sm">Privacy wording<textarea rows={3} className={input} maxLength={800} value={policy.privacy_text} onChange={e=>setPolicy(p=>({...p,privacy_text:e.target.value}))}/></label><Button variant="outline" disabled={busy} onClick={()=>save(policy)}>Publish platform default</Button></div>;}
+// Appointment types with their own length (optional). With none, every appointment uses the length above.
+export function AppointmentTypes({types,onChange}){
+ const update=(index,patch)=>onChange(types.map((t,i)=>i===index?{...t,...patch}:t));
+ return <fieldset className="space-y-2 sm:col-span-2" aria-label="Appointment types"><legend className="text-sm font-medium">Appointment types (optional)</legend>
+  <p className="text-xs text-muted-foreground">Give each kind of appointment its own length, for example a 90 minute try-on and a 45 minute fitting. Visitors choose the type before they see times. Callbacks use the callback length.</p>
+  {types.map((t,i)=><div key={i} className="flex flex-wrap items-end gap-2"><label className="flex-1 text-sm">Type name<input className={input} maxLength={60} value={t.label} onChange={e=>update(i,{label:e.target.value})}/></label><label className="w-32 text-sm">Length (minutes)<input type="number" min={5} max={240} className={input} value={t.duration} onChange={e=>update(i,{duration:Number(e.target.value)})}/></label><Button type="button" variant="ghost" onClick={()=>onChange(types.filter((_,j)=>j!==i))}>Remove</Button></div>)}
+  {types.length<10&&<Button type="button" variant="outline" onClick={()=>onChange([...types,{label:'',duration:30}])}>Add appointment type</Button>}
+ </fieldset>;
+}

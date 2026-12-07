@@ -28,6 +28,8 @@ function mount(file,name,globals){
 const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
+ // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
+ 'BookingHealthBanner',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
@@ -129,8 +131,11 @@ check(liveStarts===1&&standardStarts===0,'Start voice uses natural conversation 
 check(unlocks===1,'Start voice unlocks sound for the reply within the tap (iPad and iPhone)');
 async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'A customer answer'}});tree=chat.render(chatProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(chatProps);}
 await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
-await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'),'qualified accepted callback displays its form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&!n.props.appointment),'qualified accepted callback displays its form');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
+// A business with a published bookable calendar lets the visitor pick the appointment time on the same calendar form.
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&n.props.appointment===true)&&!nodes(tree).some(n=>n.type==='EnquiryForm'),'a bookable appointment shows appointment times, not a request form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true,appointmentType:'Fitting'});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.appointmentType==='Fitting','the appointment type the assistant inferred is chosen in the form');
 // Spec v3.2 D3: details the visitor typed in the chat are passed to the on-screen form to check, not asked for again.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback',prefill:{name:'Jane Example',email:'jane@example.invalid'}});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.prefill?.email==='jane@example.invalid','typed details reach the callback form as prefill');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',prefill:{phone:'07700 900123'}});check(nodes(tree).find(n=>n.type==='EnquiryForm')?.props.prefill?.phone==='07700 900123','typed details reach the appointment form as prefill');
@@ -140,6 +145,13 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const valueOf=label=>nodes(formTree).find(n=>n.type==='label'&&words(n).startsWith(label))?.children.flatMap(nodes).find(n=>n.type==='input')?.props.value;
  check(valueOf('Name')==='Jane Example'&&valueOf('Email address')==='jane@example.invalid'&&valueOf('Phone number')==='07700 900123','the callback form opens filled with the typed details');
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
+ // Release candidate 2: an appointment with types shows each type's length, starts on the inferred type and checks times
+ // for that type.
+ const typeCalls=[];const typedForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{typeCalls.push(body);return {data:body.action==='context'?{config:{fields:[{key:'appointment_type',label:'Appointment type',type:'single_select',required:true,options:['Bridal try-on','Fitting']}],appointment_types:[{label:'Bridal try-on',duration:90},{label:'Fitting',duration:45}],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}:{slots:[{start:'2026-12-08T09:00:00.000Z',end:'2026-12-08T09:45:00.000Z',label:'Tuesday 8 December at 9am'}],duration:45}};}}},crypto:{randomUUID:()=>'key'}});
+ const typedProps={...formProps,appointment:true,appointmentType:'Fitting'};let typedTree=typedForm.render(typedProps);await flush();typedTree=typedForm.render(typedProps);typedTree=typedForm.render(typedProps);
+ check(words(typedTree).includes('Bridal try-on: 90 minutes · Fitting: 45 minutes')&&words(typedTree).includes('Book an appointment'),'the appointment form shows each type and its length');
+ await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
+ check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
@@ -293,6 +305,20 @@ let added;const questionDialog=mount('src/components/bd/CallbackQuestionDialog.j
 const dialogProps={open:true,onOpenChange(){},fields:callbackConfig.fields,onAdd:question=>{added=question;}};
 tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='input'&&n.props.maxLength===120).props.onChange({target:{value:'Preferred finish'}});tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
 check(added.key==='question_2'&&added.label==='Preferred finish','popup creates a unique hidden ID and preserves question wording');
+// Release candidate 2: the calendar's length is "Appointment length", and appointment types each get their own length.
+{const saves=[];const hoursSettings=mount('src/components/bd/CallbackSettings.jsx','WorkspaceCallbackSettings',{...components,WeeklyHoursDialog:'WeeklyHoursDialog',hoursSummary:hours=>hours.join(' · '),CallbackQuestionDialog:'CallbackQuestionDialog',Badge:'Badge',base44:{functions:{invoke:async(name,body)=>{if(body.action==='saveDraft')saves.push(body);return {data:{draft:{config:callbackConfig},defaults:{config:callbackConfig},connections:[]}};}}}});
+ const props={workspace,availability:true};let view=hoursSettings.render(props);await flush();view=hoursSettings.render(props);
+ check(words(view).includes('Appointment length (minutes)')&&!words(view).includes('Callback minutes'),'the calendar length reads "Appointment length" when there are no types');
+ let editorChanges=[];const editor=mount('src/components/bd/CallbackSettings.jsx','AppointmentTypes',{...components});
+ let editorTree=editor.render({types:[],onChange:types=>editorChanges.push(types)});
+ nodes(editorTree).find(n=>n.type==='Button'&&words(n)==='Add appointment type').props.onClick();
+ editorTree=editor.render({types:editorChanges.at(-1),onChange:types=>editorChanges.push(types)});
+ nodes(editorTree).find(n=>n.type==='input'&&n.props.maxLength===60).props.onChange({target:{value:'Fitting'}});
+ check(editorChanges.at(-1)[0].label==='Fitting'&&editorChanges.at(-1)[0].duration===30&&words(editorTree).includes('Length (minutes)'),'the appointment types editor adds a named type with its length');
+ nodes(view).find(n=>n.type?.name==='AppointmentTypes').props.onChange(editorChanges.at(-1));view=hoursSettings.render(props);
+ check(words(view).includes('Callback length (minutes)'),'with appointment types, the single length is the callback length');
+ await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save draft').props.onClick();await flush();
+ check(saves.at(-1)?.scope==='availability'&&saves.at(-1).config.appointment_types?.[0]?.label==='Fitting'&&saves.at(-1).config.appointment_types[0].duration===30,'appointment types are saved with the calendar settings');}
 let spoken=[],simulated=[];const draft=mount('src/components/bd/BdDraftTest.jsx','BdDraftTest',{...settingsGlobals,window:{speechSynthesis:{cancel(){},speak:utterance=>spoken.push(utterance.text)},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}}},base44:{functions:{invoke:async(name,body)=>{simulated.push({name,body});return {data:{reply:'What would you like help with?',known:{}}};}}}});
 const draftProps={workspaceId:workspace.id,questions:[],meta:{}};tree=draft.render(draftProps);await nodes(tree).find(n=>n.type==='VoiceNoteButton').props.onText('I need a consultation');tree=draft.render(draftProps);
 check(simulated.at(-1).name==='manageBdSetup'&&simulated.at(-1).body.action==='simulate'&&simulated.at(-1).body.message==='I need a consultation','spoken test input uses the tenant draft simulation');
@@ -548,7 +574,8 @@ console.log('9 small talk staff rule checks passed.');
  const data={hours,timezone:z,displayTimezone:z,
   items:[{id:'b1',start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:30:00.000Z',name:'Sarah Jones',service:'Initial consultation',status:'Scheduled',reservation:'reserved',provider:'internal'},{id:'b2',start:'2026-12-10T14:30:00.000Z',end:'2026-12-10T15:15:00.000Z',name:'Amira Khan',service:'Dress fitting',status:'New',reservation:'unknown',provider:'internal'},{id:'b3',start:'2026-12-11T11:00:00.000Z',end:'2026-12-11T12:00:00.000Z',name:'Old booking',service:'Callback',status:'Cancelled',provider:'internal'}],
   blocks:[{id:'k1',start:'2026-12-09T12:00:00.000Z',end:'2026-12-09T14:00:00.000Z',note:'Staff training',allDay:false}],
-  availability:{busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
+  pending:[{id:'l1',name:'Iris Bell',email:'iris@example.invalid',phone:'+447700900222',type:'Fitting',requested:'Saturday morning'}],
+  availability:{slots:[{start:'2026-12-08T09:00:00.000Z',label:'Tuesday 8 December at 9am'}],busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
  const opened=[],blocked=[],slots=[];
  const grid=calMount('src/components/calendar/CalendarGrid.jsx','CalendarGrid',{...calendarGrid});
  const days=calendarGrid.viewDays('week','2026-12-07');
@@ -573,6 +600,11 @@ console.log('9 small talk staff rule checks passed.');
  const gridProps=()=>calNodes(panel).find(n=>n.type==='CalendarGrid').props,press=label=>{calNodes(panel).find(n=>(n.type==='Button'||n.type==='button')&&calWords(n)===label).props.onClick();panel=panelView.render({workspace:ws});};
  const first=gridProps().days;
  ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
+ // Release candidate 2: the first free time is called that, and a request awaiting confirmation shows its type, the
+ // requested time and links to contact the visitor.
+ ok(calWords(panel).includes('Next free time visitors can book: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
+ const pendingRow=calNodes(panel).find(n=>n.props?.['aria-label']==='Awaiting confirmation: Iris Bell');
+ ok(pendingRow&&calWords(pendingRow).includes('Fitting · Requested: Saturday morning')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='mailto:iris@example.invalid')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='tel:+447700900222'),'a pending request shows its name, type, requested time and contact links');
  const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
  ok(panelCalls[0].action==='list'&&from<=calendarGrid.dayStart(first[0],z)&&to>=calendarGrid.dayEnd(first[6],z)&&to-from<=31*86400000,'the page loads every shown day within the 31-day list limit');
  // v0.7 guide: the green line is the next free time a visitor can book, not the next booked callback.
@@ -586,7 +618,12 @@ console.log('9 small talk staff rule checks passed.');
  press('Today');ok(gridProps().days[0]===calendarGrid.dayKeyOf(Date.now(),z),'Today returns to the current day');
  gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});ok(calWords(panel).includes('07/12/2026 at 11:00'),'an empty-slot click asks whether to add a booking or block time');
  press('New booking');const bookingNode=calNodes(panel).find(n=>n.type?.name==='BookingDialog');ok(bookingNode?.props.lead.localStart==='2026-12-07T11:00'&&bookingNode.props.timezone===z,'New booking opens the booking form at the clicked time');
- bookingNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
+ // Release candidate 2: a confirmation the connected calendar did not take is shown to staff, not reported as booked.
+ ok(bookingNode.props.provider==='internal','the booking form is told which calendar it books into');
+ await bookingNode.props.onSaved({id:'x'},'Outlook shows that time as busy, so nothing was booked. The request is still awaiting confirmation. Choose another time.');await flush();panel=panelView.render({workspace:ws});
+ ok(calWords(panel).includes('Outlook shows that time as busy, so nothing was booked.')&&!calWords(panel).includes('Booking confirmed.'),'staff see why the calendar did not take the booking');
+ gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('New booking');
+ calNodes(panel).find(n=>n.type?.name==='BookingDialog').props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
  const blockNode=calNodes(panel).find(n=>n.type?.name==='UnavailableDialog');ok(blockNode?.props.initial.date==='2026-12-07'&&blockNode.props.initial.start==='11:00'&&blockNode.props.initial.end==='12:00','Block time opens the unavailable-time form for that hour');
  blockNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onOpenBooking(data.items[2]);panel=panelView.render({workspace:ws});
  ok(calWords(panel).includes('Cancelled')&&!calNodes(panel).some(n=>n.type==='Button'&&calWords(n)==='Cancel booking'),'a cancelled booking opens without a second cancel action');
@@ -884,4 +921,58 @@ console.log('9 small talk staff rule checks passed.');
  image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
  check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
  console.log(logoChecks+' chat logo fallback checks passed.');
+}
+
+// v0.7 handover: the handover address card (Settings, Connections), a lead's Handover panel and the Customer care warning.
+{
+ let hChecks=0;const hCheck=(value,label)=>{assert.ok(value,label);hChecks++;};
+ const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
+ const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
+ const hCalls=[];
+ const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:['owner@ivorylane.invalid'],fallback:true,staff:false};
+ const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
+  base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
+ const props={workspace:{id:'tenant-h'}};
+ settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
+ hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
+ hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the fallback recipient are shown');
+ hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
+ await hButton(tree,'Resend confirmation').props.onClick();
+ hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');
+ const input=hNodes(tree).find(n=>n.type==='Input');input.props.onChange({target:{value:'team@ivorylane.invalid'}});tree=settingsUi.render(props);
+ await hNodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await hFlush();await hFlush();tree=settingsUi.render(props);
+ hCheck(hCalls.at(-1).body.action==='add'&&hCalls.at(-1).body.emails==='team@ivorylane.invalid'&&hWords(tree).includes('emailed a confirmation link'),'adding an address sends its confirmation');
+ const record={source:'enquiry',id:'lead-1',kind:'appointment',label:'New appointment request',safeguarding:'',brief:{text:'Sarah is getting married in June 2027 and wants an ivory lace gown.',source:'ai',version:1},versions:1,
+  details:[{label:'Name',value:'Sarah Example'},{label:'Phone',value:'07700 900000'}],transcript:[{when:'07/12/2026 10:00',speaker:'Visitor',role:'visitor',text:'Hello, I would like a fitting'}],
+  email:{state:'failed',recipients:[{email:'bookings@ivorylane.invalid',state:'failed',at:'2026-12-07T10:05:00Z'}],attempts:[],sent_at:'',next_attempt_at:'',fallback:false},would_send_to:['bookings@ivorylane.invalid']};
+ const copied=[];const panelCalls=[];
+ const panel=hMount('src/components/handover/HandoverPanel.jsx','HandoverPanel',{Button:'Button',Badge:'Badge',navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
+  base44:{functions:{invoke:async(name,body)=>{panelCalls.push(body);return {data:body.action==='resend'?{handover:{...record,email:{...record.email,state:'sending'}},notice:'Handover queued to send again.'}:{handover:record}};}}}});
+ const panelProps={workspace:{id:'tenant-h'},source:'enquiry',id:'lead-1'};
+ panel.render(panelProps);await hFlush();tree=panel.render(panelProps);
+ hCheck(hWords(tree).includes('Sarah is getting married in June 2027')&&hWords(tree).includes('07700 900000')&&hWords(tree).includes('Hello, I would like a fitting'),'the brief, the prospect’s details and the conversation are shown');
+ hCheck(hWords(tree).includes('Failed')&&hNodes(tree).some(n=>n.props?.['data-handover-state']==='failed'),'a failed email is shown as failed');
+ await hButton(tree,'Copy brief').props.onClick();
+ hCheck(copied[0]===record.brief.text,'Copy brief copies the brief');
+ await hButton(tree,'Resend').props.onClick();tree=panel.render(panelProps);
+ hCheck(panelCalls.at(-1).action==='resend'&&panelCalls.at(-1).source==='enquiry'&&panelCalls.at(-1).id==='lead-1'&&hWords(tree).includes('Handover queued to send again'),'Resend queues the handover again');
+ const warning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:pending})}}});
+ warning.render(props);await hFlush();tree=warning.render(props);
+ hCheck(hWords(tree).includes('No confirmed handover address'),'Customer care warns when no handover address is confirmed');
+ const okWarning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:{...pending,recipients:[{email:'a@b.invalid',state:'confirmed'}]}})}}});
+ okWarning.render(props);await hFlush();
+ hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
+ // v0.7 booking reliability: the booking banner for the customer (Command Centre) and for Detent staff (customer care).
+ const broken={calendar:{state:'reconnect_needed',provider:'outlook',since:'2026-12-08T09:00:00.000Z'},unconfirmed:2,handover_failed:1};
+ const banner=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:broken})}}});
+ banner.render(props);await hFlush();tree=banner.render(props);
+ hCheck(hWords(tree).includes('Your Microsoft 365 Outlook diary needs reconnecting.')&&hWords(tree).includes('enquiry form')&&hNodes(tree).some(n=>n.type==='Button'&&hWords(n).includes('Reconnect diary')),'the Command Centre says the diary needs reconnecting, with a Reconnect button');
+ hCheck(hWords(tree).includes('2 bookings are not yet confirmed by the diary.')&&hWords(tree).includes('1 handover email could not be sent.'),'unconfirmed bookings and failed handover emails are shown');
+ hCheck(!/—/.test(hWords(tree)),'no em dashes in the booking banner');
+ tree=banner.render({...props,staff:true});
+ hCheck(hWords(tree).includes('The customer’s Microsoft 365 Outlook diary needs reconnecting.')&&!hNodes(tree).some(n=>n.type==='Button'),'staff see the same state without a Reconnect button');
+ const fine=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:{calendar:{state:'ok'},unconfirmed:0,handover_failed:0}})}}});
+ fine.render(props);await hFlush();
+ hCheck(fine.render(props)===null,'no banner when all is well');
+ console.log(hChecks+' handover UI checks passed.');
 }

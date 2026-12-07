@@ -21,7 +21,7 @@ export default async function(req:Request,{store=()=>entity('BackgroundJob'),can
   const jobs=store(),workspaceId=auth.workspace.id;
   const own=async()=>{const job=typeof body.jobId==='string'?await jobs.get(body.jobId).catch(()=>null):null;return job&&job.workspace_id===workspaceId?job:null;};
   if(body.action==='list'){
-   const rows=await jobs.filter(body.active===true?{workspace_id:workspaceId,status:{$in:ACTIVE}}:{workspace_id:workspaceId},'-created_date',Math.min(50,Math.max(1,Number(body.limit)||20)));
+   const rows=await jobs.filter(body.active===true?{workspace_id:workspaceId,status:{$in:ACTIVE}}:{workspace_id:workspaceId,...(body.type?{}:{type:{$ne:'handover'}})},'-created_date',Math.min(50,Math.max(1,Number(body.limit)||20)));
    return Response.json({jobs:rows.filter((row:any)=>!body.type||row.type===body.type).map(publicJob)});
   }
   if(!['get','cancel','retry'].includes(body.action))return Response.json({error:'Unknown action.'},{status:400});

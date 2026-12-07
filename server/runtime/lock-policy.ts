@@ -39,6 +39,8 @@ export const UNLOCKED=new Set([
  'recordProactiveEvent',
  // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
  'manageBilling',
+ // v0.7 handover: settings take a short 'handover-recipients:' lock and send confirmation emails outside any transaction.
+ 'manageHandover',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

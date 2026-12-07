@@ -34,7 +34,7 @@ export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=fa
    <input name="phone" value={contact.phone} onChange={e=>setContact(c=>({...c,phone:e.target.value}))} required aria-label="Phone number" maxLength={60} placeholder="Phone number" className="w-full rounded border p-2" {...invalid('phone')}/>{issue('phone')}
    <input name="preferred" value={contact.preferredTime} onChange={e=>setContact(c=>({...c,preferredTime:e.target.value}))} aria-label="Preferred time" maxLength={150} placeholder="Preferred day / time (optional)" className="w-full rounded border p-2"/>
    <textarea name="details" value={contact.details} onChange={e=>setContact(c=>({...c,details:e.target.value}))} aria-label="What you need" required maxLength={2000} placeholder="Briefly tell us what you need. Avoid confidential or sensitive details." className="w-full rounded border p-2"/>
-   <label className="flex gap-2"><input type="checkbox" name="consent" required/>I agree to share these details and this conversation with this business for follow-up.</label>
+   <label className="flex gap-2"><input type="checkbox" name="consent" required/>I agree to share these details and this conversation with this business’s team for follow-up.</label>
    {error&&<p role="alert">{error}</p>}<button disabled={busy} className="rounded bg-primary px-3 py-2 text-primary-foreground">{busy?'Sending…':'Send request'}</button>
   </form>}
  </section>;

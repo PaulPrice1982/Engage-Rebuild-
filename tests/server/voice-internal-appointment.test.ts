@@ -33,15 +33,16 @@ test('confirmed voice appointment reserves actual internal capacity and sends an
  assert.equal(first.row.id,again.row.id);assert.equal(tables.CallbackRequest.length,1);assert.equal(first.row.appointment_kind,'appointment');assert.equal(first.row.status,'Scheduled');assert.equal(first.row.internal_reserved,true);
  assert.equal(sent.length,1);assert.match(sent[0].subject,/appointment.*confirmed/);assert.equal(tables.CallbackRequest[0].confirmation_email_state,'sent');
  const result=callbacks.publicResult(first.row);
- assert.match(result.message,/appointment is booked/);
- assert.match(result.message,/A confirmation email will be sent to the email address you provided/);
- assert.match(result.message,/Thanks for booking\. Goodbye!$/);
+ // The confirmation line changed for release candidate 2 (coordinator, 07/12/2026): "You're booked in for ... We'll send a
+ // confirmation by email." replaces "Your appointment is booked for ... Thanks for booking. Goodbye!".
+ assert.match(result.message,/^You're booked in for /);
+ assert.match(result.message,/We'll send a confirmation by email\.$/);
  assert.equal(result.pending,false);
  assert.equal(tables.Message.filter(message=>message.role==='agent').length,1);
  assert.equal(tables.Message.find(message=>message.role==='agent').content,result.message);
  assert.match(callbacks.publicResult({...first.row,confirmation_email_state:'failed'}).message,/couldn’t send a confirmation email/);
  assert.equal((await adapter.calendarClient(config)).busy?true:false,true);const busy=await (await adapter.calendarClient(config)).busy(start,reserved_end);assert.equal(busy.length,1);
- assert.doesNotMatch(callbacks.publicResult({...first.row,reservation_state:'unknown',status:'Needs follow-up'}).message,/appointment is booked/);
+ assert.doesNotMatch(callbacks.publicResult({...first.row,reservation_state:'unknown',status:'Needs follow-up'}).message,/booked in/);
 });
 
 test('a superseded spoken confirmation returns to review before writing a booking',async()=>{
