@@ -552,3 +552,87 @@ test('appointment types: the config shape is validated and plain',async()=>{
  assert.equal(inferType(BRIDAL_TYPES,'fitting',''),'Fitting');
  assert.equal(inferType(BRIDAL_TYPES,'','Can I book a bridal appointment?'),'','no guess when the words do not name one type');
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Release candidate 2: staff confirming an appointment request write it to the connected Outlook diary, through the same
+// path as a visitor's booking: busy time first, transactionId, recovery, and the request kept on failure.
+const londonDay=(days:number)=>new Date(Date.now()+days*86400000).toLocaleDateString('sv-SE',{timeZone:'Europe/London'});
+async function appointmentRequest(workspaceId:string,name:string,email:string){
+ return store.entity('LeadRequest').create({workspace_id:workspaceId,owner_email:DIARY,appointment_request:true,callback_state:'requested',name,email,phone:'07700900333',details:'Fitting for my dress',preferred_time:'Weekday morning',service_label:'specialist callback',consent_at:new Date().toISOString()});
+}
+const confirmAt=(staff:any,lead:any,localStart:string,extra:any={})=>staff('manageInternalCalendar',{action:'confirm',leadId:lead.id,localStart,timezone:'Europe/London',duration:45,buffer:0,service:'Fitting',idempotencyKey:randomUUID(),...extra});
+
+test('Outlook: staff confirm an appointment request into Outlook after checking busy time; the lead is confirmed and the visitor emailed',async()=>{
+ const {workspace,staff}=await outlookBridal();
+ const lead=await appointmentRequest(workspace.id,'Iris Bell','iris@example.invalid');
+ const pending=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+14*86400000).toISOString()});
+ const row0=pending.data.pending.find((p:any)=>p.id===lead.id);
+ assert.ok(row0,'awaiting confirmation');assert.equal(row0.requested,'Weekday morning');assert.equal(row0.email,'iris@example.invalid');assert.equal(row0.type,'Appointment');
+ const posts=graph.posts,pagesBefore=graph.pages,before=outbox().length;
+ const confirmed=await confirmAt(staff,lead,londonDay(15)+'T11:00');
+ assert.equal(confirmed.status,200,JSON.stringify(confirmed.data));assert.equal(confirmed.data.message,undefined,'no warning when Outlook has it');
+ const row=confirmed.data.booking;
+ assert.equal(row.provider,'outlook');assert.equal(row.reservation_state,'reserved');assert.equal(row.status,'Scheduled');
+ assert.equal(graph.posts,posts+1,'one Outlook event');assert.ok(graph.pages>=pagesBefore,'free/busy was read through calendarView');
+ const event=graph.events.find((e:any)=>e.id===row.event_id);
+ assert.ok(event?.transactionId,'the event carries a transactionId');assert.equal(event.subject,'Fitting: Iris Bell');
+ assert.equal((Date.parse(event.end_utc)-Date.parse(event.start_utc))/60000,45,'the event lasts the confirmed length');
+ assert.doesNotMatch(event.subject+' '+event.body,/iris@example|07700/);
+ const after=await store.entity('LeadRequest').get(lead.id);
+ assert.equal(after.callback_state,'confirmed');assert.equal(after.appointment_id,row.id);
+ assert.ok(await mailTo('iris@example.invalid',before),'the visitor is emailed');
+ const again=await confirmAt(staff,lead,londonDay(15)+'T11:00',{idempotencyKey:randomUUID()});
+ assert.equal(again.data.booking.id,row.id,'confirming twice returns the same booking');assert.equal(graph.posts,posts+1,'and writes nothing more');
+});
+
+test('Outlook: a busy time in Outlook books nothing; the request stays awaiting confirmation and another time works',async()=>{
+ const {workspace,staff}=await outlookBridal();
+ const lead=await appointmentRequest(workspace.id,'Jade Moss','jade@example.invalid');
+ const {appointmentTime}=await import('../../server/shared/internal-calendar.ts');
+ const day=londonDay(16),busyStart=appointmentTime(day+'T11:00','Europe/London');
+ graph.events.push({id:'busy-staff',transactionId:'',subject:'Private',start_utc:busyStart,end_utc:new Date(Date.parse(busyStart)+60*60000).toISOString()});
+ const posts=graph.posts;
+ const refused=await confirmAt(staff,lead,day+'T11:00');
+ assert.equal(refused.status,200,JSON.stringify(refused.data));
+ assert.match(refused.data.message,/Outlook shows that time as busy, so nothing was booked\. The request is still awaiting confirmation/);
+ assert.equal(graph.posts,posts,'nothing written to Outlook');
+ assert.equal((await store.entity('LeadRequest').get(lead.id)).callback_state,'requested','still awaiting confirmation');
+ const listed=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+20*86400000).toISOString()});
+ assert.ok(listed.data.pending.some((p:any)=>p.id===lead.id),'still listed under Awaiting confirmation');
+ const other=await confirmAt(staff,lead,day+'T14:00');
+ assert.equal(other.data.booking.reservation_state,'reserved',JSON.stringify(other.data));assert.equal(other.data.message,undefined);
+ assert.equal((await store.entity('LeadRequest').get(lead.id)).callback_state,'confirmed');
+});
+
+for(const failure of ['503','lost']){
+ test('Outlook: '+(failure==='lost'?'a lost Graph response':'Graph 503')+' on a staff confirmation keeps the request; recovery confirms it once',async()=>{
+  const {workspace,staff}=await outlookBridal();
+  const lead=await appointmentRequest(workspace.id,'Kim '+failure,'kim-'+failure+'@example.invalid');
+  if(failure==='lost')graph.loseNextPost=true;else graph.failNext.push({method:'POST',path:'/me/events',status:503});
+  const day=londonDay(failure==='lost'?17:18);
+  const first=await confirmAt(staff,lead,day+'T10:00');
+  assert.equal(first.status,200,'staff get a saved request, not an error');
+  assert.match(first.data.message,/Outlook did not confirm this booking.+still awaiting confirmation and nothing is lost/);
+  let row=await store.entity('CallbackRequest').get(first.data.booking.id);
+  assert.equal(row.reservation_state,'unknown');assert.equal(row.status,'Needs follow-up');
+  assert.equal((await store.entity('LeadRequest').get(lead.id)).callback_state,'requested');
+  const other=await confirmAt(staff,lead,day+'T15:00');
+  assert.equal(other.status,409,'another time waits until the first attempt is resolved');assert.match(other.data.error,/has not confirmed the earlier attempt yet/);
+  await store.entity('CallbackRequest').update(row.id,{next_attempt_at:new Date(Date.now()-1000).toISOString(),processing_until:''});
+  const recovered=await staff('manageCallbacks',{action:'recover',requestId:row.id});
+  assert.equal(recovered.status,200,JSON.stringify(recovered.data));
+  row=await store.entity('CallbackRequest').get(row.id);
+  assert.equal(row.reservation_state,'reserved');
+  assert.equal(graph.events.filter((e:any)=>e.transactionId&&e.start_utc===row.start).length,1,'one event in Outlook, never two');
+  assert.equal((await store.entity('LeadRequest').get(lead.id)).callback_state,'confirmed','the lead is confirmed once Outlook has it');
+ });
+}
+
+test('internal calendar: staff confirmation is unchanged (internal booking, confirmed at once)',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_internal_confirm_0001');
+ const lead=await store.entity('LeadRequest').create({workspace_id:workspace.id,appointment_request:true,callback_state:'requested',name:'Lou Park',email:'lou@example.invalid',phone:'07700900444',consent_at:new Date().toISOString()});
+ const confirmed=await staff('manageInternalCalendar',{action:'confirm',leadId:lead.id,localStart:londonDay(10)+'T11:00',timezone:'Europe/London',duration:45,buffer:0,idempotencyKey:randomUUID()});
+ assert.equal(confirmed.status,200,JSON.stringify(confirmed.data));
+ assert.equal(confirmed.data.booking.provider,'internal');assert.equal(confirmed.data.booking.reservation_state,'reserved');assert.equal(confirmed.data.message,undefined);
+ assert.equal((await store.entity('LeadRequest').get(lead.id)).callback_state,'confirmed');
+});
