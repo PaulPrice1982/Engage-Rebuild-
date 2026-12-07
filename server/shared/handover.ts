@@ -457,7 +457,8 @@ export function handoverSubject(ctx:any){
  else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
  // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
  const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?'Urgent: ':'';
- const label=ctx.type==='callback'&&g.status==='confirmed'?BOOKED_LABELS.callback:KIND_LABELS[ctx.type];
+ // The label follows the record's booking status (H1): booked only when the calendar confirmed the time.
+ const label=g.status==='confirmed'?BOOKED_LABELS[isAppointment(ctx.type)?'appointment':'callback']:ctx.type==='booked'?KIND_LABELS.appointment:KIND_LABELS[ctx.type];
  return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
 export const SAFEGUARDING_EMAIL_NOTE='The written brief and the conversation are in the Command Centre (sign in required). They are not included in this email because they contain personal information shared in confidence.';
