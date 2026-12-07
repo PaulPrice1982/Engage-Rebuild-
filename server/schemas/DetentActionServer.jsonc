@@ -1,0 +1,72 @@
+{
+  "name": "DetentActionServer",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "auth_header_name": {
+      "type": "string"
+    },
+    "secret_ciphertext": {
+      "type": "string",
+      "description": "AES-256-GCM ciphertext of the MCP server's auth header value. Never returned, logged or sent to a model."
+    },
+    "has_secret": {
+      "type": "boolean"
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "listed_at": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "last_error": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "url"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

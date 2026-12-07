@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "c1eb7e48d0a8396d88bb384eac7c0d268ab4f2abce8067f17630cac484b6e1c3",
+  "sourceSchemaSha256": "a38af58d5c943a379c19a9f3e17bd81d6a0dd5104afcbbad75a18b322e638c3f",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -23,8 +23,16 @@
       "description": "Fresh-install baseline with the spec v3.1 tables (2026.12.07)"
     },
     {
-      "sha256": "c1eb7e48d0a8396d88bb384eac7c0d268ab4f2abce8067f17630cac484b6e1c3",
-      "description": "Fresh-install baseline with the v0.7 staff console tables (2026.12.07)"
+      "sha256": "a449bfefebec715eec382b3eb2562085d3a2cfda85b0aa5bc2f3a89e5be120f0",
+      "description": "Fresh-install baseline with the v0.7 staff console and conversation audit tables (2026.12.07)"
+    },
+    {
+      "sha256": "b69b7a267910cb80c72a4d43c1756faa83f8b9dcbb8603de3a2bcac29e052555",
+      "description": "Fresh-install baseline with the commerce tables (v0.7, 2026.12.07)"
+    },
+    {
+      "sha256": "a38af58d5c943a379c19a9f3e17bd81d6a0dd5104afcbbad75a18b322e638c3f",
+      "description": "Fresh-install baseline with every v0.7 table, regenerated from server/schemas (2026.12.07)"
     }
   ],
   "migrations": [
@@ -73,6 +81,16 @@
       "rollback": "database/rollback/005-staff-console.sql (manual; refuses while any of the tables holds rows)"
     },
     {
+      "file": "database/007-billing.sql",
+      "sha256": "fbb4a4e5418778b5c1114704e85aa8318d5de13e54a3b5f96e1a799d59518cf4",
+      "tables": [
+        "CustomerSubscription",
+        "PlanTier",
+        "UsageDailySummary"
+      ],
+      "rollback": "database/rollback/007-billing.sql (manual; refuses while any table holds rows)"
+    },
+    {
       "file": "database/010-provider-costs.sql",
       "sha256": "ecf155b464e21ced753b9109986de51ae2cf0eb26c9b7b730723d82b34bfec07",
       "tables": [
@@ -81,6 +99,27 @@
         "ProviderRate"
       ],
       "rollback": "database/rollback/010-provider-costs.sql (manual; refuses while the tables hold rates or imported costs)"
+    },
+    {
+      "file": "database/011-commerce.sql",
+      "sha256": "b5cabb134c4be85c8eb207c626d7ecbb9c6810a5a3643cf9ad2b0ed0661a2fc8",
+      "tables": [
+        "CommerceBasket",
+        "CommerceException",
+        "CommerceOrder",
+        "CommerceOrderEvent",
+        "CommerceSettings",
+        "CommerceTestRecord",
+        "CommerceWebhookEvent"
+      ],
+      "rollback": "database/rollback/011-commerce.sql (manual; refuses while any commerce table holds rows)"
+    },
+    {
+      "file": "database/012-conversation-audit.sql",
+      "sha256": "d01195ab3202d6f58062cdcdf9f1208c7a3917dee7ee67f98226bcf7ae2cdebe",
+      "tables": [
+        "ConversationAuditEvent"
+      ]
     },
     {
       "file": "database/013-customer-care.sql",
@@ -93,6 +132,42 @@
         "SupportRequest"
       ],
       "rollback": "database/rollback/013-customer-care.sql (manual; refuses while any of the tables holds rows)"
+    },
+    {
+      "file": "database/014-handoff.sql",
+      "sha256": "e1c7af3625ba91a65f46cd2ca0669526f157f57359c6c2722b84d529c9547856",
+      "tables": [
+        "ContentItem",
+        "ContentSend",
+        "LiveHandover",
+        "LiveHandoverSettings",
+        "PipelineEvent",
+        "PipelineSummary",
+        "TeamAvailability",
+        "TeamPerson",
+        "TeamRouting"
+      ],
+      "rollback": "database/rollback/014-handoff.sql (manual; refuses while any table holds rows)"
+    },
+    {
+      "file": "database/015-proactive-messages.sql",
+      "sha256": "e8a7af98ebb0bcaf39531d77f91b8004f8f982662849cd6fb73d9efcd6273ffd",
+      "tables": [
+        "ProactiveMessage",
+        "ProactiveStat"
+      ],
+      "rollback": "database/rollback/015-proactive-messages.sql (manual; refuses while either table holds rows)"
+    },
+    {
+      "file": "database/016-detent-actions.sql",
+      "sha256": "01b2804ff8ffb0d3fce0a3a3c610675993cac4450e5978531383d789fe057937",
+      "tables": [
+        "DetentAction",
+        "DetentActionPolicy",
+        "DetentActionRun",
+        "DetentActionServer"
+      ],
+      "rollback": "database/rollback/016-detent-actions.sql (manual; refuses while any table holds rows)"
     }
   ],
   "existingTableChanges": [

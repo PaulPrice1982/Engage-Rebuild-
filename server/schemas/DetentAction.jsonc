@@ -1,0 +1,99 @@
+{
+  "name": "DetentAction",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "tool_name": {
+      "type": "string"
+    },
+    "when_to_use": {
+      "type": "string"
+    },
+    "what_it_does": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "https",
+        "mcp",
+        "builtin"
+      ]
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "config": {
+      "type": "object"
+    },
+    "secret_ciphertext": {
+      "type": "string",
+      "description": "AES-256-GCM ciphertext of the header secret or bearer token. Never returned by any API, never logged, never sent to a model."
+    },
+    "has_secret": {
+      "type": "boolean"
+    },
+    "say_success": {
+      "type": "string"
+    },
+    "say_failure": {
+      "type": "string"
+    },
+    "say_waiting": {
+      "type": "string"
+    },
+    "confirm_required": {
+      "type": "boolean"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "revision": {
+      "type": "number"
+    },
+    "updated_by": {
+      "type": "string"
+    },
+    "last_run_at": {
+      "type": "string"
+    },
+    "last_status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "name",
+    "kind"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

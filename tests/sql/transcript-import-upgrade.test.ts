@@ -19,7 +19,7 @@ async function freshDatabase(name:string){
  await query("IF DB_ID(N'"+name+"') IS NOT NULL BEGIN ALTER DATABASE ["+name+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+name+"]; END; CREATE DATABASE ["+name+"];");
  await closeDatabase();process.env.SQL_DATABASE=name;
 }
-// Tables this fixture lacks: TranscriptImport (003) and, since spec v3.1, the migration 004 tables. Updated because the
+// Tables this fixture lacks: TranscriptImport (003) and, since spec v3.1, the migration 004 tables (and since v0.7, 012). Updated because the
 // package now carries migration 004 as well; the checks on 003 itself are unchanged.
 const ADDED=REVIEWED_MIGRATIONS.slice(1).flatMap((item:any)=>item.tables);
 const job=(n:number)=>({id:'import-'+'b'.repeat(11)+n+'-1',revision:1,status:'proposed',file_name:'call-'+n+'.txt',format:'txt',purpose:'workflow_design',checksum:String(n).repeat(64),
@@ -76,11 +76,20 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   await entity('TranscriptImport').deleteMany({workspace_id:workspace.id});
   await atomic('rollback-003',()=>batches(rollback));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'An empty table is removed');
+  // v0.7: every reviewed v0.7 migration is rolled back with its own script, newest first, each refusing tables that hold
+  // rows (016 Detent Actions, 015 proactive messages, 014 handoff, 013 customer care, 012 conversation audit, 011 commerce, 010 provider costs,
+  // 007 billing, 005 staff console). Added because the package now carries them; without them the earlier schema is not reached.
+  await atomic('rollback-016',async()=>batches(await read('database/rollback/016-detent-actions.sql')));
+  await atomic('rollback-015',async()=>batches(await read('database/rollback/015-proactive-messages.sql')));
+  await atomic('rollback-014',async()=>batches(await read('database/rollback/014-handoff.sql')));
+  await atomic('rollback-013',async()=>batches(await read('database/rollback/013-customer-care.sql')));
+  await atomic('rollback-012',async()=>batches(await read('database/rollback/012-conversation-audit.sql')));
+  await atomic('rollback-011',async()=>batches(await read('database/rollback/011-commerce.sql')));
+  await atomic('rollback-010',async()=>batches(await read('database/rollback/010-provider-costs.sql')));
+  await atomic('rollback-007',async()=>batches(await read('database/rollback/007-billing.sql')));
+  await atomic('rollback-005',async()=>batches(await read('database/rollback/005-staff-console.sql')));
   // Migration 004 is rolled back with its own script, which also refuses tables that hold rows.
   await atomic('rollback-004',async()=>batches(await read('database/rollback/004-spec-v31.sql')));
-  // v0.7: migration 005 (staff console tables) is rolled back with its own script too. Added because the package now
-  // carries migration 005; without it the earlier schema is not reached.
-  await atomic('rollback-005',async()=>batches(await read('database/rollback/005-staff-console.sql')));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'The empty v3.1 tables are removed');
   assert.deepEqual(await columns(),before,'Rolled back exactly to the earlier schema');
   assert.deepEqual(readState(await entity('Conversation').get(conversation.id)).facts,state.facts,'Conversations survive the rollback');

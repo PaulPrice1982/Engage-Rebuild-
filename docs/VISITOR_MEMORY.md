@@ -18,6 +18,7 @@ Recommendation 8. A returning visitor can be greeted with what they asked about 
   - `booking.meeting_format`.
 - Contact details, budget and every other fact are never carried. Nothing is looked up across workspaces. The new conversation records `memory_recall` (when, which concepts, the recalled need) but not the source conversation id.
 - Consent ticked after a conversation has started is recorded on the next turn.
+- v0.7 proactive messages: when an enabled proactive message in the workspace uses `{{first_name}}`, `getWidgetConfig` resolves the same memory token to the most recent eligible source conversation (same rules: same workspace, consented, inside retention, not forgotten) and sends the first word of its contact name as `proactive.fn`. It is used only to fill the token on the host page, is never cached in host storage, never enters model context and is not stored on the new conversation. Without the token, or without a name, the token's fallback text is shown.
 
 ## Greeting
 

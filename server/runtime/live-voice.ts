@@ -10,11 +10,11 @@ import {createClientFromRequest} from './client.ts';
 import {voiceAccess,validVoiceSession} from '../shared/voice.ts';
 import {createLiveVoiceController,liveVoiceConfiguration,LIVE_VOICE_MAX_MS} from '../shared/live-voice.ts';
 import {elevenSpeech,validateElevenVoice,recordElevenUsage} from '../shared/elevenlabs.ts';
-import {recordSpeechUsage} from '../shared/usage.ts';
+import {recordSpeechUsage,withUsageContext} from '../shared/usage.ts';
 import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {tenantAI,validateAI} from '../shared/ai.ts';
 import {openAIRequest} from '../shared/voice.ts';
-import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
+import {assistantOpening,readAssistantBehaviour,withVoiceDisclosure} from '../shared/assistant-behaviour.mjs';
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledResponses,deliveryPatch,confirmationPending,reviewDeliveryFrom,clipStillPlaying} from '../shared/voice-delivery.ts';
 import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
@@ -37,6 +37,8 @@ import {liveSpeechCache} from '../shared/speech-cache.ts';
 import {unconfirmedClaims,VOICE_CLAIM_CORRECTION} from '../shared/live-turn-plan.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
+// v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
+import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
 import {buildInstructions,exampleExchanges,liveModel} from '../shared/live-brain.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER} from './live-brain-voice.ts';
@@ -91,7 +93,8 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   if(!admission.ok)throw Error('Voice is busy for this customer. Try again shortly.');
  }
  sessions.set(reservation.id,reservation);ensureVoiceSweep();
- try{return await openLiveVoice(req,body,auth,conversation,dependencies,reservation);}
+ // v0.7 billing: usage records written for this call (speech, transcription, the session) carry the conversation id.
+ try{return await withUsageContext({conversationId:conversation.id},()=>openLiveVoice(req,body,auth,conversation,dependencies,reservation));}
  catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);if(shared)void leaseRelease(VOICE_LEASE+reservation.id);throw error;}
 }
 
@@ -127,7 +130,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const requestOpening=conversation.voice_form&&!['complete','cancelled'].includes(conversation.voice_form.phase)?formQuestion(conversation.voice_form):'';
  // CH06: voice started part-way through a conversation continues it instead of greeting again.
  const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},auth.workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
- const openingQuestion=voiceOpening(conversation,{formQuestion:requestOpening,greeting:assistantOpening(behaviour),known});
+ const openingQuestion=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:requestOpening,greeting:assistantOpening(behaviour),known}),behaviour);
  // P2-03: semantic turn-taking is part of the native voice pilot. The Bridal demo keeps its existing listening settings.
  const semantic=realtime&&tenantCapability(auth.workspace,'native_voice_v1'),profile=deviceProfile(body.device),deviceClassName=deviceClass(body.device),tuning=voiceTuning(auth.workspace,process.env,deviceClassName);
  const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,auth.workspace.realtime_voice_name,semantic?turnDetection(profile,{tuning}):null,noiseReductionFor(profile)):null;
@@ -165,7 +168,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
  return dbContext.run(undefined,async()=>{
   const startedAt=Date.now();let usageRecord,providerSeconds=null,providerBreakdown={};
-  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open'});}catch{console.error('Live usage record failed.');}
+  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{console.error('Live usage record failed.');}
   const headers=new Headers(req.headers);headers.set('Content-Type','application/json');
   const socket=eleven?null:new Socket(realtimeCall?.url||'wss://api.openai.com/v1/live/sessions/'+encodeURIComponent(providerId)+'/attach',{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});
   entry.socket=socket;
@@ -230,6 +233,8 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
     entry.applyFormField?.(turn.reply?.bd?.voiceForm?.active?turn.reply.bd.voiceForm.currentField:'');
     // v0.13: what the assistant is about to say decides whether a short "yes" while it is still speaking is an answer.
     if(!turn.interrupted)entry.expectsReply=expectsReply({text:[String(turn.reply?.answer||''),String(turn.reply?.bd?.question?.wording||'')].filter(Boolean).join(' '),form:turn.reply?.bd?.voiceForm});
+    // TECH-03: measurement only. The reply class decides which latency budget this turn is measured against.
+    if(!turn.interrupted)entry.timing.classify?.(turn.reply?.grounded===true&&turn.reply?.responseClass!=='instant'&&turn.reply?.answerVersion!=='instant-v1'?'grounded':'simple');
     if(!turn.interrupted){entry.timing.mark('reply');entry.voiceState='preparing';if(coordinator)coordinator.reply(turn.reply,turn.question);else entry.speech?.reply(turn.reply);}
     entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();
    },
@@ -301,15 +306,17 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  let lastVisitor={id:'',text:'',at:Date.now()};
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:async(query:string,limit:number)=>{const index:any=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
+ const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
  const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
- const opening=voiceOpening(conversation,{formQuestion:'',greeting:assistantOpening(behaviour),known});
+ const opening=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:'',greeting:assistantOpening(behaviour),known}),behaviour);
  const guidance=(Array.isArray(guidanceRows)?guidanceRows:[]).map((row:any)=>String(row?.guidance||'')).filter(Boolean);
  const core=await liveCorePack(service,workspace.id).catch(()=>'');
  // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
  const liveApproved=await liveApprovedAnswers(service,workspace).catch(()=>[]);
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core});
+ const toolDefinitions=await actionTools;
+ const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})+detentActionInstructions(live);
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName}),dependencies.fetch||fetch);
+ const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
   audio:[],speech:null,controller:{ready(){}},receive:async()=>{}};
@@ -317,7 +324,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  sessions.set(id,entry);
  return dbContext.run(undefined,async()=>{
   let usageRecord:any=null;const startedAt=Date.now();
-  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:workspace.id,provider:'openai',model:liveModel(),operation:'live_voice_session',status:'open',conversation_id:conversation.id});}catch{usageRecord=null;}
+  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:workspace.id,provider:'openai',model:liveModel(),operation:'live_voice_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{usageRecord=null;}
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
@@ -338,13 +345,14 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});
      const learned=live.ops.length>0;live.ops.length=0;live.bd=null;
      // Live keeps what the visitor has told it up to date for the rest of the call.
-     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})}});});
+     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})+detentActionInstructions(live)}});});
     return {messageId:message.id,sources,grounded,bd};},
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
-   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',duration_seconds:Math.round((Date.now()-startedAt)/1000),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});
+   // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
+   if(usageRecord){const seconds=Math.round((Date.now()-startedAt)/1000);void entity('AgentUsage').update(usageRecord.id,{status:'closed',channel:'voice',duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,ended_at:new Date().toISOString(),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});}
    void call.hangup();try{socket.terminate();}catch{}
    entry.notify();entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref?.();
   };
@@ -354,7 +362,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
    // Live greets in its own voice, from the business's opening, once the visitor's browser reports its audio link is
    // ready (the widget's "ready" call), so the first words are never lost; a fallback greets after 4 s regardless.
-   let greeted=false;const greet=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening}});};
+   let greeted=false;const greet=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening+' Always say that you are an AI assistant.'}});};
    entry.controller={ready:greet};const fallbackGreet=setTimeout(greet,4000);fallbackGreet.unref?.();
    entry.timer=setTimeout(()=>entry.close(),LIVE_VOICE_MAX_MS);entry.timer.unref?.();
    let checking=false;

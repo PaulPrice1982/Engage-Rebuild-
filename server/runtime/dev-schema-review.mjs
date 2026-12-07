@@ -9,9 +9,19 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/003-transcript-import.sql',lock:'transcript-import-schema-v1',tables:['TranscriptImport']},
  {file:'database/004-spec-v31.sql',lock:'spec-v31-schema-v1',tables:['BackgroundJob','ConversationProposal','GuidanceArchive','IdempotencyRecord','ProcessLease','RateCounter']},
  {file:'database/005-staff-console.sql',lock:'staff-console-schema-v1',tables:['CustomerProfile','StaffAuditEvent','StaffNote']},
+ // v0.7 billing: plan catalogue, customer subscriptions and daily usage summaries.
+ {file:'database/007-billing.sql',lock:'billing-schema-v1',tables:['CustomerSubscription','PlanTier','UsageDailySummary']},
  {file:'database/010-provider-costs.sql',lock:'provider-costs-schema-v1',tables:['ProviderCostDaily','ProviderCostImport','ProviderRate']},
+ // v0.7 commerce (commerce_v1): assisted purchases, baskets, orders, webhooks and reconciliation exceptions.
+ {file:'database/011-commerce.sql',lock:'commerce-schema-v1',tables:['CommerceBasket','CommerceException','CommerceOrder','CommerceOrderEvent','CommerceSettings','CommerceTestRecord','CommerceWebhookEvent']},
+ {file:'database/012-conversation-audit.sql',lock:'conversation-audit-schema-v1',tables:['ConversationAuditEvent']},
  // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.
  {file:'database/013-customer-care.sql',lock:'customer-care-schema-v1',tables:['CommunicationLog','CustomerHealth','OnboardingChecklist','OperationsSnapshot','SupportRequest']},
+ // v0.7 handoff stream: live handover to a person, team calendars and routing, pipeline summaries, approved content emails.
+ {file:'database/014-handoff.sql',lock:'handoff-schema-v1',tables:['ContentItem','ContentSend','LiveHandover','LiveHandoverSettings','PipelineEvent','PipelineSummary','TeamAvailability','TeamPerson','TeamRouting']},
+ {file:'database/015-proactive-messages.sql',lock:'proactive-messages-schema-v1',tables:['ProactiveMessage','ProactiveStat']},
+ // v0.7 Detent Actions: customer-configured actions, their MCP servers, run history and the plan limit.
+ {file:'database/016-detent-actions.sql',lock:'detent-actions-schema-v1',tables:['DetentAction','DetentActionPolicy','DetentActionRun','DetentActionServer']},
 ];
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;
 export const ALL_FEATURE_TABLES=REVIEWED_MIGRATIONS.flatMap(item=>item.tables);

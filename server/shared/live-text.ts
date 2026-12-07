@@ -12,7 +12,8 @@ type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,la
 const sessions=new Map<string,Session>();
 
 // Opens a Realtime WebSocket in text mode. Socket is injectable for tests.
-export async function openTextSession({apiKey,instructions,Socket,model=liveModel(),timeoutMs=8000}:{apiKey:string,instructions:string,Socket?:any,model?:string,timeoutMs?:number}):Promise<Session>{
+// toolDefinitions: extra tools registered for this workspace (v0.7 Detent Actions), offered after the four lookups.
+export async function openTextSession({apiKey,instructions,Socket,model=liveModel(),timeoutMs=8000,toolDefinitions=[]}:{apiKey:string,instructions:string,Socket?:any,model?:string,timeoutMs?:number,toolDefinitions?:any[]}):Promise<Session>{
  const WS=Socket||(await import('ws')).default;
  const socket=new WS('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+apiKey},handshakeTimeout:timeoutMs,maxPayload:4*1024*1024});
  const done:any[]=[],waiting:{resolve:(v:any)=>void,reject:(e:any)=>void}[]=[];let failure:any=null,closed=false;
@@ -27,7 +28,7 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
  await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Live connection timed out')),timeoutMs);(timer as any).unref?.();
   socket.once('open',()=>{clearTimeout(timer);resolve();});socket.once('error',(e:any)=>{clearTimeout(timer);reject(e);});});
  const send=(event:any)=>{if(!closed)socket.send(JSON.stringify(event));};
- send({type:'session.update',session:{type:'realtime',instructions,tools:TOOLS,tool_choice:'auto',output_modalities:['text']}});
+ send({type:'session.update',session:{type:'realtime',instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['text']}});
  const session:Session={send,closed:false,lastUsed:Date.now(),busy:Promise.resolve(),
   nextDone:()=>{if(failure)return Promise.reject(failure);if(done.length)return Promise.resolve(done.shift());return new Promise((resolve,reject)=>waiting.push({resolve,reject}));},
   close:()=>{session.closed=true;closed=true;try{socket.close();}catch{}},
@@ -38,18 +39,18 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
 const timeout=<T>(work:Promise<T>,ms:number)=>new Promise<T>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Live reply timed out')),ms);(timer as any).unref?.();work.then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});});
 
 // One typed turn. history: earlier messages of THIS conversation only ({role:'visitor'|'agent',content}).
-export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now}:{conversationId:string,apiKey:string,instructions:string,
- history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number}){
+export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions}:{conversationId:string,apiKey:string,instructions:string,
+ history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[]}){
  sweep(now());
  let session=sessions.get(conversationId);
  if(!session||session.closed){
-  session=await open({apiKey,instructions});
+  session=await open({apiKey,instructions,...(toolDefinitions?.length?{toolDefinitions}:{})});
   sessions.set(conversationId,session);
   for(const message of history.slice(-HISTORY_REPLAY)){
    const text=String(message.content||'').trim();if(!text)continue;
    session.send({type:'conversation.item.create',item:message.role==='visitor'?{type:'message',role:'user',content:[{type:'input_text',text}]}:{type:'message',role:'assistant',content:[{type:'output_text',text}]}});
   }
- }else session.send({type:'session.update',session:{type:'realtime',instructions}});
+ }else session.send({type:'session.update',session:{type:'realtime',instructions,...(toolDefinitions?{tools:[...TOOLS,...toolDefinitions]}:{})}});
  const current=session;
  // One turn at a time per conversation.
  const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:current.nextDone,userText,tools,onHolding}),TURN_TIMEOUT_MS));

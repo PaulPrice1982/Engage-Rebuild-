@@ -1,5 +1,6 @@
 export const ELEVEN_MODELS=['eleven_flash_v2_5','eleven_turbo_v2_5','eleven_multilingual_v2','eleven_v3'];
 import {capabilityEnabled} from './capabilities.ts';
+import {usageLinks} from './usage.ts';
 export const elevenLabsEnabled=()=>capabilityEnabled('elevenlabs');
 export async function elevenRequest(route:string,options:any={},upstream=fetch){
  if(!elevenLabsEnabled())throw Error('ElevenLabs is available in Engage Dev only.');
@@ -36,5 +37,5 @@ export async function elevenTranscribe(file:File,language:string,upstream=fetch)
 }
 export async function recordElevenUsage(service:any,workspace:any,model:string,characters:number,status='completed'){
  // Submitted characters are measured application input, not provider billing/token usage.
- await service.entities.AgentUsage.create({workspace_id:workspace.id,provider:'elevenlabs',model,operation:model==='scribe_v2'?'speech_recognition':'speech',tokens_reported:false,characters_submitted:characters,status}).catch(()=>console.error('ElevenLabs usage record failed.'));
+ await service.entities.AgentUsage.create({workspace_id:workspace.id,provider:'elevenlabs',model,operation:model==='scribe_v2'?'speech_recognition':'speech',tokens_reported:false,characters_submitted:characters,status,...usageLinks()}).catch(()=>console.error('ElevenLabs usage record failed.'));
 }

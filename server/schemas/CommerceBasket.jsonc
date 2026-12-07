@@ -1,0 +1,85 @@
+{
+  "name": "CommerceBasket",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "checkout",
+        "closed"
+      ]
+    },
+    "version": {
+      "type": "number"
+    },
+    "lines": {
+      "type": "array"
+    },
+    "products_shown": {
+      "type": "array"
+    },
+    "offers": {
+      "type": "array"
+    },
+    "quote": {
+      "type": "object"
+    },
+    "consent": {
+      "type": "object"
+    },
+    "customer": {
+      "type": "object"
+    },
+    "current_order_id": {
+      "type": "string"
+    },
+    "price_changes": {
+      "type": "array"
+    },
+    "unavailable": {
+      "type": "array"
+    },
+    "delivery_problem": {
+      "type": "string"
+    },
+    "store_problem": {
+      "type": "string"
+    },
+    "status_checks": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "conversation_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

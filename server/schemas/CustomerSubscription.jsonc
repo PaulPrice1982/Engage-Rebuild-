@@ -1,0 +1,103 @@
+{
+  "name": "CustomerSubscription",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "tier_key": {
+      "type": "string"
+    },
+    "tier_name": {
+      "type": "string"
+    },
+    "billing_cycle": {
+      "type": "string",
+      "enum": [
+        "monthly",
+        "annual_upfront"
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "enum": [
+        "GBP",
+        "EUR",
+        "USD",
+        "AUD"
+      ]
+    },
+    "overrides": {
+      "type": "object"
+    },
+    "discount_pct": {
+      "type": "number"
+    },
+    "discount_end_date": {
+      "type": "string"
+    },
+    "start_date": {
+      "type": "string"
+    },
+    "renewal_date": {
+      "type": "string"
+    },
+    "end_date": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "cancelled"
+      ]
+    },
+    "terms": {
+      "type": "object"
+    },
+    "terms_from": {
+      "type": "string"
+    },
+    "history": {
+      "type": "array"
+    },
+    "pending_change": {
+      "type": "object"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "alerts": {
+      "type": "object"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "tier_key"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

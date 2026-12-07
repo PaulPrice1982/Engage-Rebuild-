@@ -28,6 +28,8 @@ export default function useVoiceConversation(options) {
      setPhase('thinking');
      const answer=await current.onTranscript(response.text);
      if(answer?.knowledgeReview){listen();return;}
+     // UX-06: "stop" ends voice at once; the reply stays on screen and the microphone is released.
+     if(answer?.stopVoice){stop();return;}
      if(!active.current||version!==epoch.current)return;
      if(!answer?.messageId)throw Error('Your reply is shown as text. Voice cannot play it yet.');
      setPhase('preparing');

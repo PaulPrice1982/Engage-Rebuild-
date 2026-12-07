@@ -17,6 +17,8 @@ import {liveCorePack} from './live-core.ts';
 import {liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
 import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
+// v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
+import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -123,7 +125,6 @@ export async function liveChatTurn(ctx:any){
  const {service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,guidance,lock,calendarLive,search,started,onAnswerReady,turnId=''}=ctx;
  const live=liveTools({service,workspace,conversation,engagement,calendarLive,search,channel:channel==='voice'?'voice':'text',
   visitor:()=>({id:visitorMessage.id,text:visitorText,at:Date.parse(visitorMessage.created_date)||Date.now()})});
- const tools=live.run,graph=live.graph,booking=live.booking;
  // v0.7 live START: the facts chatWithAgent took from this message (contacts, "use new, not old", declined contacts,
  // booking preferences, a typed name) are applied exactly as the previous engine applied them (CH02, AT05, AT08, AT65).
  // Then the server plans the turn: repeat of the outstanding question, route and next step, what may and may not be
@@ -131,13 +132,21 @@ export async function liveChatTurn(ctx:any){
  if(Array.isArray(ctx.stateOps)&&ctx.stateOps.length)for(const item of ctx.stateOps)live.apply(typeof item==='function'?item:item.op);
  else if(channel!=='voice')live.volunteer({id:visitorMessage.id,text:visitorText,at:Date.parse(visitorMessage.created_date)||Date.now()});
  const volunteeredContacts=channel!=='voice'&&(contactsIn(visitorText).some((c:any)=>c.value)||!!typedName(visitorText));
+ // v0.7 live END
+ // Detent Actions load in parallel with the core pack (one cached read), so ordinary replies are not slowed.
+ const holding=(text:string)=>{if(typeof onAnswerReady!=='function'||!text)return;try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
+ const actionsReady=registerDetentActionTools(live,{service,workspace,conversation,channel:'text',onWaiting:holding,
+  visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
+ const graph=live.graph,booking=live.booking;
+ // v0.7 live START
  const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text'});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,turn:plan.instructions});
+ const toolDefinitions=await actionsReady;const tools=live.run;
+ const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,turn:plan.instructions})+detentActionInstructions(live);
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
@@ -145,8 +154,8 @@ export async function liveChatTurn(ctx:any){
  // v0.7 live END
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
-  const onHolding=(text:string)=>{if(typeof onAnswerReady!=='function'||!text)return;try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding});
+  const onHolding=holding;
+  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding,toolDefinitions});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
  // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and
@@ -154,7 +163,9 @@ export async function liveChatTurn(ctx:any){
  let claimGate:string[]=[],suppressed:string[]=[];
  if(answerStatus==='answered'){
   const onScreen=live.bd?.state==='link_offered'?'A booking button is now on your screen.':live.bd?.calendarReady?'Available times are now on your screen to choose from.':undefined;
-  const gated=gateClaims(answer,confirmedActions(conversation,ctx.confirmedActions),onScreen?{fallback:onScreen}:{});answer=gated.text;claimGate=gated.removed;
+  // A Detent Action that succeeded this turn is server confirmation (detent-actions.ts guards its own wording).
+  const actionDone=(live.detentActionRuns||[]).some((run:any)=>run?.status==='succeeded');
+  const gated=gateClaims(answer,confirmedActions(conversation,actionDone?{booking:true,request:true,contact:true}:ctx.confirmedActions),onScreen?{fallback:onScreen}:{});answer=gated.text;claimGate=gated.removed;
   const asked=withoutSettledQuestions(answer,live.state,engagement?.questions||[]);answer=asked.text;suppressed=asked.removed;
  }
  // v0.7 live END
@@ -169,9 +180,12 @@ export async function liveChatTurn(ctx:any){
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
+ // Detent Actions: the reply never claims success unless an action succeeded this turn.
+ const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
  const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:plan.repeat?'repeat_question':'live',
   ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
+  ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
   timings:{answer_ready_ms:Math.round(performance.now()-started),total_ms:Math.round(performance.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
  const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{})};

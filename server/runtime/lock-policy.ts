@@ -21,8 +21,22 @@ export const UNLOCKED=new Set([
  'manageProviderCosts',
  // v0.7 staff console: the audit log only reads; an export queues a job (its own lock) and a download only reads a file.
  'manageStaffAudit','manageCustomerExport',
+ // v0.7 Detent Actions: test runs and MCP listings make network calls, so the handler takes its own short
+ // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
+ 'manageDetentActions',
  // Reads, or a single self-locking record update.
+ // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
+ 'manageLiveHandover','visitorLive','managePipeline',
+ // v0.7 commerce: the widget's shop actions take short per-basket and per-order locks; no store or payment call runs
+ // inside a workspace transaction.
+ 'shopWithAgent',
+ // v0.7 commerce: Shop and payments settings write under 'commerce-settings:<workspace>'; order changes take per-order locks.
+ 'manageCommerce',
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
+ // v0.7: proactive-message counts take their own per-message lock (shared/proactive.ts).
+ 'recordProactiveEvent',
+ // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
+ 'manageBilling',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={
@@ -30,6 +44,8 @@ export const SCOPED:Record<string,string>={
  importConversationTranscript:'transcript-import',manageKnowledgeSource:'knowledge-source',deleteKnowledgeSource:'knowledge-source',
  ingestText:'knowledge-ingest',ingestWebsite:'knowledge-ingest',getAIIntegrationStatus:'ai-status',
  transcribeVoice:'speech',speakAgentReply:'speech',manageLiveVoice:'voice',
+ manageProactiveMessages:'proactive',
+ manageTeamCalendars:'team-calendars',manageContent:'content',
 };
 // Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).
 const VOICE_UNLOCKED=['edit','answer','transcript','status'];

@@ -1,0 +1,60 @@
+{
+  "name": "CommerceWebhookEvent",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    },
+    "order_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "received_at": {
+      "type": "string"
+    },
+    "payload_digest": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "provider",
+    "event_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

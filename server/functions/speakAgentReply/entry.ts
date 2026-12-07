@@ -2,6 +2,7 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.ts';
 import {validateElevenVoice} from '../../shared/elevenlabs.ts';
 import {renderAgentSpeech} from '../../shared/agent-speech.ts';
+import {withUsageContext} from '../../shared/usage.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req),body=await req.json().catch(()=>({}));
@@ -14,6 +15,7 @@ export default async function(req) {
   if(!input||input.length>2500)return Response.json({error:'This reply is available as text only.'},{status:400});
   if(!await reserveVoiceUse(base44,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. The answer is available as text.'},{status:429});
   await validateElevenVoice(auth.workspace);
-  return Response.json(await renderAgentSpeech(base44.asServiceRole,auth.workspace,input,auth.apiKey));
+  // v0.7 billing: the speech usage record carries this conversation and reply.
+  return Response.json(await withUsageContext({conversationId:message.conversation_id,messageId:message.id},()=>renderAgentSpeech(base44.asServiceRole,auth.workspace,input,auth.apiKey)));
  } catch(error){return Response.json({error:error.name==='TimeoutError'?'Speech took too long. Your text answer is still available.':error.message||'The spoken reply is unavailable.'},{status:502});}
 }

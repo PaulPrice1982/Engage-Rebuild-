@@ -25,6 +25,8 @@ export function createTurnTimer({now=()=>Date.now()}:any={}){
   nativeStarted(at=now()){if(!current)return;if(!current.renderer)current.renderer='native';audible(current,'useful',at,false);},
   // Browser receipt for a clip: startedAt on the browser clock, offset = server clock minus browser clock.
   receipt(seq:number,startedAt:number,offsetMs:number){const entry=bySeq.get(seq);if(!entry||!Number.isFinite(startedAt)||!Number.isFinite(offsetMs))return;audible(entry.turn,entry.kind,startedAt+offsetMs,true);},
+  // TECH-03: whether the reply was a simple one (instant, kept or fixed wording) or a grounded answer, for the budgets.
+  classify(kind:'simple'|'grounded'){if(current&&!current.kind)current.kind=kind;},
   // How long the visitor has been waiting in the current turn, for elapsed-time-aware progress wording.
   sinceSpeechEnd(at=now()){return current&&current.marks.reply===undefined?Math.max(0,at-current.speech_end_at):0;},
   get turns(){return turns.map(turnRecord);},
@@ -35,7 +37,7 @@ const span=(from:number|undefined,to:number|undefined)=>Number.isFinite(from)&&N
 
 export function turnRecord(turn:any){
  const end=turn.speech_end_at,m=turn.marks||{};
- return {speech_end_source:turn.speech_end_source,renderer:turn.renderer||'',estimated:turn.estimated===true,
+ return {speech_end_source:turn.speech_end_source,renderer:turn.renderer||'',estimated:turn.estimated===true,kind:turn.kind||'',
   speech_end_to_transcript_ms:span(end,m.transcript),transcript_to_reply_ms:span(m.transcript??end,m.reply),
   reply_to_useful_audio_ms:span(m.reply,turn.useful??undefined),speech_end_to_useful_audio_ms:span(end,turn.useful??undefined),
   speech_end_to_holding_audio_ms:span(end,turn.holding??undefined)};
@@ -51,5 +53,10 @@ export function timingSummary(records:any[]){
   holding_measured:holding.length,holding_p50_ms:percentile(holding,50),estimated:records.some(r=>r.estimated),
   native_useful:records.filter(r=>r.renderer==='native').length,exact_useful:records.filter(r=>r.renderer==='exact').length,
   // Responsiveness dashboard: the individual timings (milliseconds only, last 200), so medians across sessions are exact.
-  useful_samples:useful.slice(-200),holding_samples:holding.slice(-200)};
+  useful_samples:useful.slice(-200),holding_samples:holding.slice(-200),
+  // TECH-03 latency budgets (measurement only): first audio by reply class, and each turn split into the network and
+  // speech part (speech end to transcript, plus reply to audible audio) and the server part (model and tools).
+  simple_samples:records.filter(r=>r.kind==='simple').map(r=>r.speech_end_to_useful_audio_ms).filter((v:any)=>Number.isFinite(v)).slice(-200),
+  grounded_samples:records.filter(r=>r.kind==='grounded').map(r=>r.speech_end_to_useful_audio_ms).filter((v:any)=>Number.isFinite(v)).slice(-200),
+  split_samples:records.filter(r=>Number.isFinite(r.speech_end_to_useful_audio_ms)&&Number.isFinite(r.transcript_to_reply_ms)).map(r=>({total_ms:r.speech_end_to_useful_audio_ms,server_ms:r.transcript_to_reply_ms,network_ms:Math.max(0,r.speech_end_to_useful_audio_ms-r.transcript_to_reply_ms)})).slice(-200)};
 }

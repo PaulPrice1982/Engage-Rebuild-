@@ -28,6 +28,7 @@ import {answerCacheOptions} from './shared/answer-cache.ts';
 import {withEarlyAnswer} from './shared/early-answer.ts';
 import {logoResponse} from './shared/workspace-logo.ts';
 import {VISITOR_FUNCTIONS,visitorGate,assistantOffReason,WIDGET_CONFIG_MAX_AGE_S} from './shared/kill-switch.ts';
+import {registerCommerceRoutes} from './shared/commerce/routes.ts';
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -53,6 +54,8 @@ export async function createApp(){
   if(result.status===302){res.setHeader('Cache-Control','no-store');return res.redirect(302,String(result.location));}
   if(result.status!==200){res.setHeader('Cache-Control','no-store');return res.status(404).json({error:'Logo not found.'});}
   for(const [key,value] of Object.entries(result.headers||{}))res.setHeader(key,String(value));res.status(200).end(result.bytes);}catch{res.setHeader('Cache-Control','no-store');res.status(404).json({error:'Logo not found.'});}});
+ // v0.7: proactive-message counts are public; at most 120 events a minute per client address.
+ app.use('/api/functions/recordProactiveEvent',sharedRateLimit({name:'recordProactiveEvent',windowMs:60000,limit:120}));
  // Spec v3.1 SCALE-07: process metrics for the operator (lock waits, in-flight requests). Internal callers only.
  app.get('/api/metrics',(req,res)=>{if(!isInternalRequest(req.get('x-engage-internal'),req.socket.remoteAddress))return res.status(404).json({error:'Unknown API route.'});const memory=process.memoryUsage();res.json({process:PROCESS_ID,uptime_s:Math.round(process.uptime()),draining:app.locals.draining,inflight:app.locals.inflight,rss_mb:Math.round(memory.rss/1048576),heap_mb:Math.round(memory.heapUsed/1048576),locks:lockStats});});
  // Spec v3.2 C1: the public widget configuration the embed script reads before it draws the launcher. It says only
@@ -90,6 +93,8 @@ export async function createApp(){
  app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
  app.get('/api/oauth/:provider/start',(req,res)=>execute(req,res,r=>oauthStart(String(req.params.provider),r)));
  app.get('/api/oauth/:provider/callback',(req,res)=>execute(req,res,r=>oauthCallback(String(req.params.provider),r)));
+ // v0.7 commerce: signed provider webhooks, the payment return page and the built-in test payment pages.
+ registerCommerceRoutes(app);
  app.use('/api',(_req,res)=>res.status(404).json({error:'Unknown API route.'}));
  app.use((error:any,_req:any,res:any,_next:any)=>res.status(error.status===413?413:400).json({error:error.status===413?'Upload is too large.':'Invalid request.'}));
  return app;

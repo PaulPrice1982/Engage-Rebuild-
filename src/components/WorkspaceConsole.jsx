@@ -20,6 +20,7 @@ import CustomerCompany from '@/components/admin/CustomerCompany';
 import CustomerTimeline from '@/components/admin/CustomerTimeline';
 import StaffAuditLog from '@/components/admin/StaffAuditLog';
 import CustomerExportPanel from '@/components/admin/CustomerExportPanel';
+import CompliancePanel from '@/components/admin/CompliancePanel';
 import KnowledgePanel from '@/components/knowledge/KnowledgePanel';
 import AgentPlayground from '@/components/agent/AgentPlayground';
 import AgentPanel from '@/components/agent/AgentPanel';
@@ -30,6 +31,16 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import DetentActionsPanel from '@/components/DetentActionsPanel';
+import ProactiveMessagesPanel from '@/components/proactive/ProactiveMessagesPanel';
+import ChargesPage from '@/components/billing/ChargesPage';
+import PlanBillingPanel from '@/components/billing/PlanBillingPanel';
+import LiveConversations from '@/components/handoff/LiveConversations';
+import TeamCalendars from '@/components/handoff/TeamCalendars';
+import ContentLibrary from '@/components/handoff/ContentLibrary';
+import PipelineSection from '@/components/handoff/PipelineSection';
+import ShopPaymentsSettings from '@/components/commerce/ShopPaymentsSettings';
+import CommerceOrdersPanel from '@/components/commerce/CommerceOrdersPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
@@ -83,9 +94,13 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       <div className={adminMode?'mt-8':''} data-section={section}>
 
-        {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws}/></div>}
+        {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws} staff={adminMode}/></div>}
+        {section==='dashboard'&&<div className="mt-8"><PipelineSection workspace={ws}/></div>}
+        {section==='charges'&&<ChargesPage workspace={ws}/>}
+        {section==='billing'&&adminMode&&<PlanBillingPanel workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
+        {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
         {section==='data'&&adminMode&&<CustomerExportPanel workspace={ws}/>}
         {section==='company'&&adminMode&&<CustomerCompany workspace={ws}/>}
@@ -102,10 +117,16 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
+        {section==='proactive'&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
+        {section==='live'&&<div><LiveConversations workspace={ws}/></div>}
+        {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}
+        {section==='content'&&<div><ContentLibrary workspace={ws}/></div>}
+        {section==='shop'&&<div><ShopPaymentsSettings workspace={ws}/></div>}
+        {section==='orders'&&<div>{adminMode&&<CommerceOrdersPanel workspace={ws}/>}</div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
-        {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
+        {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}{adminMode&&<div className="mt-8"><CompliancePanel workspace={ws}/></div>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}
         {section==='embed'&&<div>
           <AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="settings"/>

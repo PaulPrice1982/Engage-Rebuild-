@@ -1,0 +1,54 @@
+{
+  "name": "PipelineEvent",
+  "type": "object",
+  "description": "A visitor opening the assistant, at most once per visitor per day.",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "open"
+      ]
+    },
+    "visitor_key": {
+      "type": "string"
+    },
+    "day": {
+      "type": "string"
+    },
+    "page_url": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "kind"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

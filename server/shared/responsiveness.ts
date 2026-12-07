@@ -10,6 +10,8 @@
 // measured OpenAI API baseline), always shown with the date and method, because ChatGPT itself cannot be timed from
 // inside Engage.
 
+import {latencyBudgets} from './latency-budgets.ts';
+
 export const MIN_MEDIAN=5,MIN_P95=20,MAX_SAMPLES=5000;
 
 export type ReferenceKey='text_first_words_ms'|'text_full_reply_ms'|'voice_first_audio_ms'|'voice_interrupt_ms';
@@ -96,5 +98,7 @@ export function responsiveness({messages=[],usage=[],from,to,reference=null,test
   return {key:area.key,channel:area.channel,label:area.label,detail:area.detail,...s,comparison:area.reference?compare(s.median_ms,ref?.[area.reference as ReferenceKey]):null,reference_label:area.reference?REFERENCE_LABELS[area.reference as ReferenceKey]:''};
  });
  return {rows,kept_answer_rate:kept+generated?Math.round(kept/(kept+generated)*100):null,turns:traces.length,voice_sessions:voiceSessions.length,
-  reference:ref,minimums:{median:MIN_MEDIAN,p95:MIN_P95}};
+  reference:ref,minimums:{median:MIN_MEDIAN,p95:MIN_P95},
+  // TECH-03: the Master Requirements p95 budgets, with misses listed (measurement only).
+  budgets:latencyBudgets({traces,sessions:voiceSessions})};
 }

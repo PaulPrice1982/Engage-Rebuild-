@@ -24,7 +24,7 @@ import * as conversationTurns from '../../../server/shared/conversation-turns.ts
 export const PASSAGE='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey.';
 export const FOLLOW_UP='What would you mainly like the garden room for?';
 
-export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={},answerResult=null,render=null,smallTalk=(_prompt:string):any=>null,streamEvidence=null}:any={}){
+export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',answers:[]}),questions:adjust=(rows:any[])=>rows,beforeAnswer=async(_prompt:string)=>{},workspaceExtra={},configExtra={},seed={},answerResult=null,render=null,smallTalk=(_prompt:string):any=>null,streamEvidence=null,modules={}}:any={}){
  let passage=PASSAGE,answerUnavailable=false;
  const workspace={id:'ws-synthetic',owner_email:'owner@example.invalid',status:'active',business_name:'Synthetic Garden Rooms',embed_key:'synthetic-key',access_mode:'public',allowed_origins:['https://synthetic.example.invalid'],access_version:'1',...workspaceExtra};
  const questions=adjust(bd.defaultBank().map(q=>bd.rowFor(workspace,q,1,'published','owner@example.invalid')));
@@ -52,7 +52,9 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
   '../../shared/ai-stream.ts':{streamEvidence:streamEvidence||((service,workspace,request,{channel,signal}:any={})=>generateEvidence(service,workspace,request,channel,signal))},
   '../../shared/response-quality.ts':{...responseQuality,renderApprovedReply:async(input)=>render?render(input):({method:'paraphrase',answer:'Yes, we design and install insulated garden offices.'})},
   '../../shared/platform-guardrails.mjs':{platformGuardrails:{active:async()=>platformGuardrails.DEFAULT_GUARDRAILS}},
-  '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal});
+  '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal,
+  // v0.7 handoff stream: tests may replace further modules (for example the live handover entry point).
+  ...modules});
  const {default:resume}=await loadSource('server/functions/resumeConversation/entry.ts',{...shared,'../../shared/voice-form.ts':voiceForm});
  const post=(handler,body,options=undefined)=>handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://synthetic.example.invalid',...body})}),options);
  return {chat,resume,post,tables,prompts,answerPrompts,setPassage:(text:string)=>{passage=text;},setAnswerUnavailable:(value:boolean)=>{answerUnavailable=value;}};

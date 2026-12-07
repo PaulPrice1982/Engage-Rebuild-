@@ -1,0 +1,104 @@
+{
+  "name": "UsageDailySummary",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string"
+    },
+    "time_zone": {
+      "type": "string"
+    },
+    "voice_conversations": {
+      "type": "number"
+    },
+    "text_conversations": {
+      "type": "number"
+    },
+    "voice_calls": {
+      "type": "number"
+    },
+    "voice_seconds": {
+      "type": "number"
+    },
+    "voice_minutes": {
+      "type": "number"
+    },
+    "replies": {
+      "type": "number"
+    },
+    "raw_voice_minutes": {
+      "type": "number"
+    },
+    "raw_replies": {
+      "type": "number"
+    },
+    "billing_conversations": {
+      "type": "number"
+    },
+    "capped_conversations": {
+      "type": "number"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "cap_amount": {
+      "type": "number"
+    },
+    "uncapped_value": {
+      "type": "number"
+    },
+    "capped_value": {
+      "type": "number"
+    },
+    "absorbed_value": {
+      "type": "number"
+    },
+    "conversation_values": {
+      "type": "array"
+    },
+    "pricing_key": {
+      "type": "string"
+    },
+    "partial": {
+      "type": "boolean"
+    },
+    "final": {
+      "type": "boolean"
+    },
+    "computed_at": {
+      "type": "string"
+    },
+    "version": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "date"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
