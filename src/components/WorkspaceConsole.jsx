@@ -28,6 +28,8 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import ChargesPage from '@/components/billing/ChargesPage';
+import PlanBillingPanel from '@/components/billing/PlanBillingPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
@@ -99,7 +101,9 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       <div className={adminMode?'mt-8':''} data-section={section}>
 
-        {section==='dashboard'&&<TelemetryDashboard workspace={ws}/>}
+        {section==='dashboard'&&<TelemetryDashboard workspace={ws} staff={adminMode}/>}
+        {section==='charges'&&<ChargesPage workspace={ws}/>}
+        {section==='billing'&&adminMode&&<PlanBillingPanel workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}

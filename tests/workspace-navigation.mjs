@@ -25,8 +25,11 @@ let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 // Counts changed by design: the Instant replies page is a new customer-visible section, so customers have thirteen
 // (v0.13 had twelve) and staff sixteen (v0.13 had fifteen).
-check(workspaceSections(false).length===13&&workspaceSections(false).some(item=>item.id==='flows')&&workspaceSections(false).some(item=>item.id==='instant'),'customers have dashboard, connections, voice/region, conversation flows and instant replies sections');
-check(workspaceSections(true).length===16,'staff also have team access, AI and usage/data sections');
+// Changed by design (v0.7 billing, spec v3.2 A3 and B1): customers gain the Charges page under Settings (fourteen) and
+// staff gain Charges and the Detent-only Plan and billing page (eighteen).
+check(workspaceSections(false).length===14&&workspaceSections(false).some(item=>item.id==='charges')&&workspaceSections(false).some(item=>item.id==='flows')&&workspaceSections(false).some(item=>item.id==='instant'),'customers have dashboard, connections, voice/region, conversation flows and instant replies sections');
+check(workspaceSections(true).length===18&&workspaceSections(true).some(item=>item.id==='billing'&&item.staff),'staff also have team access, AI, usage/data and plan and billing sections');
+check(PORTAL_GROUPS.find(group=>group.id==='settings').sections.includes('charges')&&STAFF_PORTAL_GROUP.sections.includes('billing')&&SECTION_COPY.charges&&STAFF_SECTION_COPY.billing[0]==='Plan and billing','Charges sits under customer Settings; Plan and billing sits in the Staff group');
 check(ADMIN_WORKSPACE_GROUPS.find(group=>group.id==='assistant').sections.includes('instant'),'Instant replies sits in the Assistant group for staff');
 for(const role of [false,true])for(const value of [null,'unknown','memory','__proto__','ai','users','preview']){
  const selected=currentWorkspaceSection(value,role);
@@ -36,7 +39,7 @@ const groupedIds=ADMIN_WORKSPACE_GROUPS.flatMap(group=>group.sections);
 check(groupedIds.length===new Set(groupedIds).size,'staff section groups have no duplicate links');
 check(workspaceSections(true).every(item=>groupedIds.includes(item.id)),'all staff sections remain reachable in groups');
 let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'customer_admin',email:'synthetic@example.invalid'};
-const iconNames=['ArrowLeft','CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','Phone','ShieldCheck','UserRoundCog','Users','Zap'];
+const iconNames=['ArrowLeft','CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','Phone','Receipt','ShieldCheck','UserRoundCog','Users','Zap'];
 const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
  deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
  useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,loadBackendCapabilities:async()=>new Set(),
@@ -46,7 +49,7 @@ const register=nodes(tree).find(n=>n.type==='Provider').props.value.register;
 const oldCleanup=register({id:'a',name:'Customer A',adminMode:false});
 tree=layout.render();
 let links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
-check(links.length===13,'registered customer sections render in sidebar (thirteen with Instant replies; v0.13 had twelve)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
+check(links.length===14,'registered customer sections render in sidebar (fourteen with Charges; v0.13 had twelve)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
 check(links.every(n=>n.props.to.pathname==='/portal'&&n.props.to.search.includes('keep=1')),'links stay in customer route and preserve query');
 check(links.filter(n=>n.props['aria-current']==='page').length===1,'only one section is active');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='Try assistant','bookmarked preview selected');
@@ -54,7 +57,7 @@ check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'customer h
 // Changed by design (Engage v1.3): customer navigation is grouped Workspace, Growth and Settings, and Settings expands
 // with a button rather than a staff-style details group. The checks below cover the new layout.
 check(!nodes(tree).some(n=>n.type==='details'),'customer navigation has no staff-style collapsible groups');
-check(PORTAL_GROUPS.flatMap(group=>group.sections).length===13&&new Set(PORTAL_GROUPS.flatMap(group=>group.sections)).size===13,'every customer section sits in exactly one portal group');
+check(PORTAL_GROUPS.flatMap(group=>group.sections).length===14&&new Set(PORTAL_GROUPS.flatMap(group=>group.sections)).size===14,'every customer section sits in exactly one portal group');
 const settingsToggle=nodes(tree).find(n=>n.type==='button'&&n.props['aria-controls']==='ep-settings-links');
 check(settingsToggle?.props['aria-expanded']===true,'a Settings bookmark (Try assistant) opens Settings');
 check(nodes(tree).some(n=>n.type==='h1'&&words(n)==='Try assistant'),'the header shows the current page title');
@@ -65,7 +68,7 @@ location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'stale workspace menu hidden on route change');
 nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});tree=layout.render();
 links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
-check(links.length===16,'staff workspace includes all sections (sixteen with Instant replies; v0.13 had fifteen)');
+check(links.length===18,'staff workspace includes all sections (eighteen with Charges and Plan and billing; v0.13 had fifteen)');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='AI & voice','staff AI bookmark works');
 // Changed by design (staff layout in the Engage shell): staff inside a customer workspace no longer get the old rail
 // with collapsible details groups and the full Command Centre menu. They get the customer's own portal groups, a Staff
@@ -94,7 +97,7 @@ check(nodes(staffNav).some(n=>n.props.to==='/admin/guardrails'),'Dev staff can o
 // Regression (07/12/2026): the menu offers Guardrails whenever the server allows it, so its page must be routed in every build, not only Dev, or staff get Page Not Found.
 {const app=fs.readFileSync('src/App.jsx','utf8');const route=app.split(/\r?\n/).find(line=>line.includes('path="/admin/guardrails"'));check(route&&!route.includes('VITE_DEPLOYMENT_ENV'),'the Guardrails page is routed in every build, matching the menu');}
 check(staffNav.children[0].children[0].length===4,'four primary platform links stay visible');
-check(['/admin/connections','/admin','/admin/customers','/admin/sector-learning','/admin/ask-detent','/admin/integrations','/admin/integrations/anthropic','/admin/integrations/elevenlabs','/admin/email','/admin/access'].every(to=>nodes(staffNav).some(n=>n.type==='NavLink'&&n.props.to===to)),'every Command Centre link is kept');
+check(['/admin/connections','/admin','/admin/customers','/admin/sector-learning','/admin/ask-detent','/admin/integrations','/admin/integrations/anthropic','/admin/integrations/elevenlabs','/admin/email','/admin/plans','/admin/access'].every(to=>nodes(staffNav).some(n=>n.type==='NavLink'&&n.props.to===to)),'every Command Centre link is kept');
 check(nodes(tree).some(n=>n.type==='button'&&n.props['aria-controls']==='ep-platform-links'&&n.props['aria-expanded']===true),'email bookmark opens Platform settings');
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'customer menu clears on a platform page');
 check(nodes(tree).some(n=>n.type==='button'&&words(n)==='Sign out'),'Command Centre pages have a visible Sign out button');
@@ -104,7 +107,7 @@ location={pathname:'/portal',search:'?section=users'};tree=layout.render();
 check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visiting customer portal gets customer layout');
 nextCleanup();
 
-const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel'];
+const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','ChargesPage','PlanBillingPanel'];
 let query='?section=ai';
 // Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
 let backendReadiness=new Set(['behaviour-updates-retired-v1']);
@@ -116,12 +119,14 @@ const workspace={id:'synthetic',business_name:'Test workspace',status:'active'};
 for(const section of workspaceSections(true)){
  query='?section='+section.id;
  tree=consoleView.render({workspace,adminMode:false});
- check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
- check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',crm:'CallbackCrm',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel'}[section.id])),'query renders expected customer panel: '+section.id);
+ check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel','PlanBillingPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
+ check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',crm:'CallbackCrm',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel',charges:'ChargesPage'}[section.id])),'query renders expected customer panel: '+section.id);
 }
-for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings']]){
+for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'],['billing','PlanBillingPanel']]){
  query='?section='+section;tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type===panel),'staff can render '+section);
 }
+query='?section=dashboard';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).find(n=>n.type==='TelemetryDashboard').props.staff===false,'customers get the dashboard without the technical (token) view');
+tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).find(n=>n.type==='TelemetryDashboard').props.staff===true,'staff keep the technical view of a customer dashboard');
 tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='SmallTalkStaffSettings'),'staff see the small talk rule');
 // Staff layout in the Engage shell: the controls that sat in the old staff banner now sit in one collapsible Staff
 // controls card, and customers never receive it.

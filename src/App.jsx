@@ -23,6 +23,7 @@ import ResetPassword from '@/pages/ResetPassword';
 import Widget from '@/pages/Widget';
 import Portal from '@/pages/Portal';
 import AdminIntegrations from '@/pages/AdminIntegrations';
+import AdminPlans from '@/pages/AdminPlans';
 import AdminHome from '@/pages/AdminHome';
 import AdminCustomers from '@/pages/AdminCustomers';
 import AdminWorkspace from '@/pages/AdminWorkspace';
@@ -78,6 +79,7 @@ const AuthenticatedApp = () => {
             <Route path="/admin/ask-detent" element={<AdminAskDetent />} />
             {/* Always routed: the menu shows Guardrails when the server allows it (platform-guardrails-v1) even in a Live build, and the API refuses it where it is off. */}
             <Route path="/admin/guardrails" element={<AdminGuardrails />} />
+            <Route path="/admin/plans" element={<AdminPlans />} />
             <Route path="/admin/integrations" element={<AdminIntegrations key="openai" />} />
             <Route path="/admin/integrations/anthropic" element={<AdminIntegrations key="anthropic" provider="anthropic" />} />
             <Route path="/admin/integrations/elevenlabs" element={<AdminIntegrations key="elevenlabs" provider="elevenlabs" />} />

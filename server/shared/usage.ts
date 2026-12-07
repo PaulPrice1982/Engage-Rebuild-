@@ -1,8 +1,10 @@
-import {AsyncLocalStorage} from 'node:async_hooks';
 // v0.7 billing: the conversation (and, where known, the message) a usage record belongs to. A request handler opens a
 // context with withUsageContext and fills in the conversation once it is known; every usage record written inside it
 // carries conversation_id (and message_id). Nothing is read from the database and nothing is awaited, so replies are
 // not slowed.
+// Loaded with getBuiltinModule rather than a static import so modules that import this file can still be loaded by the
+// workflow test loaders, which only follow relative imports.
+const {AsyncLocalStorage}=process.getBuiltinModule('node:async_hooks') as typeof import('node:async_hooks');
 export const usageContext=new AsyncLocalStorage<{conversationId?:string;messageId?:string}>();
 export const withUsageContext=<T>(context:{conversationId?:string;messageId?:string},work:()=>T):T=>usageContext.run({...context},work);
 export function setUsageConversation(conversationId:string,messageId?:string){const store=usageContext.getStore();if(!store)return;if(conversationId)store.conversationId=String(conversationId);if(messageId)store.messageId=String(messageId);}

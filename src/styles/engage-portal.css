@@ -300,3 +300,10 @@ select.ep-field{max-width:190px;background:linear-gradient(#fff,#f3f6fb);box-sha
 .ep-usage-table td{padding:8px;border-bottom:1px solid var(--ep-line);overflow-wrap:anywhere}
 .ep-usage-table .ep-usage-hits{text-align:right;width:80px;font-variant-numeric:tabular-nums}
 .ep-usage-empty{margin:4px 0}
+/* v0.7 billing: allowance bars, overage card and expected usage on the dashboard; Charges statement. */
+.ep-allowance-head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:14px}
+.ep-allowance-track{margin-top:6px;height:10px;border-radius:999px;background:#e3eaf2;overflow:hidden}
+.ep-allowance-fill{display:block;height:100%;border-radius:999px;background:#2f6f9f}
+.ep-allowance-fill.ep-allowance-warn{background:#b97700}
+.ep-allowance-fill.ep-allowance-over{background:#a63d2f}
+.ep-expected .ep-usage-table th[scope=row]{font-weight:600;padding:8px;border-bottom:1px solid var(--ep-line);text-align:left}

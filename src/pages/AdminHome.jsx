@@ -4,7 +4,8 @@ import GuidanceRetirementPanel from '@/components/admin/GuidanceRetirementPanel'
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
-import { consoleEntities } from '@/api/base44Client';
+import { base44, consoleEntities } from '@/api/base44Client';
+import { money } from '@/lib/billingFormat';
 import StatCard from '@/components/StatCard';
 import StatusPill from '@/components/StatusPill';
 import { formatDate } from '@/lib/format';
@@ -13,6 +14,14 @@ export default function AdminHome() {
   const [stats, setStats] = useState(null);
   const [error, setError] = useState('');
   const [customers, setCustomers] = useState([]);
+  // v0.7 billing: monthly and annual recurring revenue from active plans, per plan currency (never converted).
+  const [revenue, setRevenue] = useState(null);
+  useEffect(() => {
+    let live = true;
+    base44.functions.invoke('manageBilling', { action: 'platform' }).then(({ data }) => { if (live) setRevenue(data?.revenue || null); }).catch(() => { if (live) setRevenue({ error: true }); });
+    return () => { live = false; };
+  }, []);
+  const perCurrency = (values) => { const entries = Object.entries(values || {}); return entries.length ? entries.map(([currency, amount]) => money(amount, currency)).join(' · ') : money(0, 'GBP'); };
 
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +65,8 @@ export default function AdminHome() {
         <StatCard label="Live assistants" value={stats?.live}  />
         <StatCard label="Knowledge sources" value={stats?.sources}  />
         <StatCard label="Conversations" value={stats?.convos} hint={`${stats?.messages ?? 0} messages exchanged`} />
+        <StatCard label="MRR" value={revenue && !revenue.error ? perCurrency(revenue.mrr) : undefined} hint={revenue?.error ? 'Revenue could not be loaded' : `${revenue?.active ?? 0} active plans, ex VAT`} />
+        <StatCard label="ARR" value={revenue && !revenue.error ? perCurrency(revenue.arr) : undefined} hint="MRR x 12, per plan currency" />
       </div>
 
       <div className="mt-8"><TelemetryDashboard platform/></div>
