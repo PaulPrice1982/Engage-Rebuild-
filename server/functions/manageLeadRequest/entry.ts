@@ -212,7 +212,7 @@ export default async function (req) {
     await log(service, { workspace, leadId: lead.id, actor: user.email, action: 'Follow-up status set to ' + body.status });
     return Response.json({ ok: true });
   } catch (error) {
-    return Response.json({ error: 'The request could not be saved. Please try again.', detail: String(error?.message || error) }, { status: 500 });
+    return Response.json({ error: 'The request could not be saved. Please try again.' }, { status: 500 });
   }
 }
 // Loaded on use so the lead path keeps its existing imports. Any failure leaves the saved lead untouched.

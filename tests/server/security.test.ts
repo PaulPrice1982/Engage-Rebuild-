@@ -149,3 +149,10 @@ test('rotating the visitor id cannot turn chat summaries into an email relay to 
  assert.deepEqual(results.map(r=>r.sent),[true,true,true,false,false]);
  assert.equal(results[3].reason,'limit');
 });
+
+test('a Detent Action input of . or .. cannot move the request to another endpoint on the business API',async()=>{
+ const {renderUrl}=await import('../../server/shared/detent-actions.ts');
+ const template='https://api.shop.invalid/v1/customers/me/orders/{{order_id}}/status';
+ assert.equal(renderUrl(template,{order_id:'A-100'}),'https://api.shop.invalid/v1/customers/me/orders/A-100/status');
+ for(const value of ['..','.','%2e%2e',' .. ','%2E.'])assert.throws(()=>renderUrl(template,{order_id:value}),(error:any)=>error.status===400,value);
+});
