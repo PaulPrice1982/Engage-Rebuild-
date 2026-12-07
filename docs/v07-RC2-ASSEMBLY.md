@@ -20,22 +20,29 @@ not pushed by its 11:30 deadline is merged at its latest validated push, or left
 final. The bookings stream adds an "Outlook diary" / "enquiry form only" customer setting on claude/v07-e2e-book by about
 10:30 UTC; it reaches RC2 through local-int (to confirm local-int carries it before the real merge).
 
-## Feeder status (last trial: 07/12/2026 22:56 UTC)
+**Timing update (23:00 UTC, from the orchestrator):** the final merge no longer waits for 12:30. It starts as soon as
+every feeder is reported final (the orchestrator forwards each one), expected about 01:30 UTC, target RC2 validated and
+pushed by about 04:00 UTC. Trials continue every 30 minutes until then. 11:30/12:30 are only a backstop: if one feeder
+alone holds up the merge for more than 45 minutes after the others are final, it is left out and listed for RC2.1.
+Conflict resolutions are being worked out ahead in a scratch branch with git rerere recording them, so the final merge
+replays them.
+
+## Feeder status (last trial: 07/12/2026 23:01 UTC)
 
 | Feeder | Head | Last commit (UTC) | Done marker |
 |---|---|---|---|
 | rc2-local | 26ab31b | 2026-12-07 22:41 | n/a |
-| local-int | 31761bc | 2026-12-07 22:40 | no |
+| local-int | 2e636cf | 2026-12-07 23:00 | no |
 | cloud-int | e40e2ca | 2026-12-07 22:55 | no |
-| cloud-int-b | 409f6eb | 2026-12-07 22:37 | no |
-| fix-tests | not pushed | | |
+| cloud-int-b | 7d25530 | 2026-12-07 22:59 | no |
+| fix-tests | f1a1681 | 2026-12-07 23:00 | n/a |
 | fix-gating | not pushed | | |
-| fix-staff | not pushed | | |
-| fix-booking | not pushed | | |
+| fix-staff | 7db35c3 | 2026-12-07 22:56 | n/a |
+| fix-booking | 2039eac | 2026-12-07 22:56 | n/a |
 | fix-limits | not pushed | | |
-| fix-live | not pushed | | |
-| fix-qa | not pushed | | |
-| fix-polish | not pushed | | |
+| fix-live | 0d5f341 | 2026-12-07 22:57 | n/a |
+| fix-qa | 6c01fd2 | 2026-12-07 22:57 | n/a |
+| fix-polish | 850e634 | 2026-12-07 22:59 | n/a |
 
 Fix branches: done at their last push before 11:30 UTC.
 Done rules: cloud-int = docs/v07-CLOUD-INTEGRATION.md; cloud-int-b = docs/v07-CLOUD-INTEGRATION-B.md;
