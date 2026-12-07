@@ -49,3 +49,9 @@ export async function forEachPage(entity:any,filter:any,fn:(rows:any[])=>any,{fi
   last=String(batch[batch.length-1].id);
  }
 }
+
+// v0.7 scale: every row matching `filter`, with only `fields` (plus id and created_date) on the real store, paged with
+// no ceiling. A test double without select() returns whole rows. For lists over every customer that need a few fields.
+export async function readFields(entity:any,filter:any,fields:string[],pageSize=2000):Promise<any[]>{
+ const out:any[]=[];await forEachPage(entity,filter,rows=>{out.push(...rows);},{fields,pageSize});return out;
+}

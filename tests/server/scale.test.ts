@@ -246,3 +246,39 @@ test('the hourly operations run reads the window a page at a time, counts every 
  assert.equal((await store.entity('OperationsSnapshot').count({scope:'workspace:'+a.id})),1,'one snapshot per customer, updated in place');
  assert.equal((await operations.readOperations(service,a.id)).history.length,2);
 });
+
+test('the earlier Customers list summaries and the go-live check cover every customer, past the old 1,000 ceiling',async()=>{
+ const {loadSource}=await import('./helpers/load-source.ts');
+ const {runCustomerCare}=await import('../../server/runtime/customer-care.ts');
+ const service={entities:store.entities()};
+ // 1,100 extra customers, written straight to the table (oldest first) so the test stays quick.
+ const base=Date.UTC(2025,0,1),ids:string[]=[];
+ for(let chunk=0;chunk<1100;chunk+=100){
+  const values:string[]=[],params:any[]=[];
+  for(let i=chunk;i<chunk+100;i++){const id='bulk'+String(i).padStart(6,'0'),at=new Date(base+i*60_000).toISOString();ids.push(id);
+   values.push('(@p'+params.length+',@p'+(params.length+1)+',@p'+(params.length+1)+',@p'+(params.length+2)+',@p'+(params.length+2)+',@p'+(params.length+3)+')');
+   params.push(id,at,'scale-test',JSON.stringify({business_name:'Bulk Customer '+i,owner_email:'bulk'+i+'@scale.invalid',status:'active',customer_state:'active'}));}
+  await store.query('INSERT INTO "Workspace" (id,created_date,updated_date,created_by,created_by_id,data) VALUES '+values.join(','),params);
+ }
+ await store.entity('CustomerProfile').create({workspace_id:ids[0],trading_name:'Oldest Customer Trading',tags:['oldest'],lifecycle_stage:'live',region:'EU'});
+ const total=await store.entity('Workspace').count({});
+ assert.ok(total>1100);
+ const user={role:'admin',email:'owner@detent.invalid',id:'owner'};
+ const mod=await loadSource('server/functions/manageCustomerRecord/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service,auth:{me:async()=>user}})},'../../shared/pilot.ts':{requestUser:async()=>user}});
+ const response=await mod.default(new Request('https://engage.invalid/api/functions/manageCustomerRecord',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'summaries'})}));
+ const data:any=await response.json();
+ assert.equal(response.status,200);
+ assert.equal(data.items.length,total,'a summary for every customer, not only the newest 1,000');
+ const oldest=data.items.find((item:any)=>item.workspace_id===ids[0]);
+ assert.equal(oldest.trading_name,'Oldest Customer Trading');assert.deepEqual(oldest.tags,['oldest']);assert.equal(oldest.region,'EU');
+ // Go-live: one customer has just gone live; the check reads it in full and records it once.
+ const live=await store.entity('Workspace').create({business_name:'Just Live',owner_email:'live@scale.invalid',status:'active',customer_state:'active',onboarding:{status:'complete',completed_at:'2026-12-06T10:00:00.000Z',completed:[]}});
+ const first=await runCustomerCare(service,{now:new Date(),send:async()=>({sent:true}),health:false});
+ assert.ok(first.went_live>=1,'every live customer without a go-live date is recorded, including this one');
+ assert.equal((await store.entity('OnboardingChecklist').filter({workspace_id:live.id}))[0].went_live_at,'2026-12-06T10:00:00.000Z');
+ const before=store.queryStats.total;
+ const second=await runCustomerCare(service,{now:new Date(),send:async()=>({sent:true}),health:false});// the 15-minute run (operations ran in the first)
+ const statements=store.queryStats.total-before;console.log(JSON.stringify({event:'scale_care_run',customers:total+1,statements}));
+ assert.equal(second.went_live,0,'recorded once');assert.equal(second.operations,undefined);
+ assert.ok(statements<60,'the 15-minute care run over '+(total+1)+' customers costs a few dozen statements, not one or more per customer: '+statements);
+});

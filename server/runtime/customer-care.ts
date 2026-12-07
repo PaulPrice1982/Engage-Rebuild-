@@ -12,8 +12,8 @@ import {readCareSettings,readCareRuns,writeCareRuns} from '../shared/customer-ca
 import {tickSupport} from '../shared/support-requests.ts';
 import {runOperations} from '../shared/operations.ts';
 import {runHealth} from '../shared/customer-health.ts';
-import {recordGoLive} from '../shared/onboarding-checklist.ts';
-import {readTelemetryRows} from '../shared/telemetry.ts';
+import {recordGoLive,isLive} from '../shared/onboarding-checklist.ts';
+import {readFields} from '../shared/scan-rows.ts';
 // Emails each staff alert address; every send is written to the communications log as a staff alert.
 export const staffNotifier=(service:any,settings:any,send=integrations.Core.SendEmail)=>async(subject:string,lines:string[],relatedId='')=>{
  for(const to of settings.alert_emails||[])await send({to,subject:(process.env.PUBLIC_ORIGIN?.includes('engage-dev')?'[Dev] ':'')+subject,body:lines.join('\n\n'),log:{template:'staff_alert',category:'staff_alert',related_id:relatedId}}).catch(()=>{});
@@ -23,7 +23,12 @@ export async function runCustomerCare(service:any,{now=new Date(),send=integrati
  result.support=await tickSupport(service,settings,{now,notify});
  if(!runs.operations||now.getTime()-Date.parse(runs.operations)>=55*60000){result.operations=await runOperations(service,settings,{now,notify});await writeCareRuns(service,{operations:now.toISOString()});}
  if(health&&runs.health_day!==now.toISOString().slice(0,10)){result.health=await runHealth(service,{now,settings});await writeCareRuns(service,{health_day:now.toISOString().slice(0,10)});}
- result.went_live=await recordGoLive(service,(await readTelemetryRows(service.entities.Workspace,{})).rows,now);
+ // v0.7 scale: only customers who are live and have no go-live date yet are read in full (usually none); the rest is
+ // two paged reads of a few fields, instead of every whole workspace and one checklist lookup per live customer.
+ const recorded=new Set((await readFields(service.entities.OnboardingChecklist,{},['workspace_id','went_live_at'])).filter((row:any)=>row.went_live_at).map((row:any)=>row.workspace_id));
+ const pending=(await readFields(service.entities.Workspace,{},['status','onboarding'])).filter((ws:any)=>ws.onboarding&&isLive(ws)&&!recorded.has(ws.id));
+ const full=[];for(const ws of pending){const row=await service.entities.Workspace.get(ws.id).catch(()=>null);if(row)full.push(row);}
+ result.went_live=await recordGoLive(service,full,now);
  return result;
 }
 export function startCustomerCare(){
