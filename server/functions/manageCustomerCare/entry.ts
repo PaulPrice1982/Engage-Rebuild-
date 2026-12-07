@@ -35,12 +35,17 @@ export default async function(req:Request){
   if(user.role!=='admin')return fail('Detent staff access required.',403);
   const body:any=await req.json().catch(()=>({})),service=base44.asServiceRole,action=String(body.action||''),now=new Date();
   if(action==='customers'){
-   const [health,checklists,workspaces,support]=await Promise.all([all(service.entities.CustomerHealth),all(service.entities.OnboardingChecklist),all(service.entities.Workspace),all(service.entities.SupportRequest,{status:{$in:['open','answered']}})]);
+   // v0.7 scale: the paged Customers list asks only for its page's customers (indexed reads), not every customer's.
+   const ids=Array.isArray(body.workspaceIds)?[...new Set(body.workspaceIds.map(String))].slice(0,500):null,scoped=ids?{workspace_id:{$in:ids}}:{};
+   if(ids&&!ids.length)return Response.json({customers:[]});
+   const [health,checklists,workspaces,support]=await Promise.all([all(service.entities.CustomerHealth,scoped),all(service.entities.OnboardingChecklist,scoped),all(service.entities.Workspace,ids?{id:{$in:ids}}:{}),all(service.entities.SupportRequest,{...scoped,status:{$in:['open','answered']}})]);
    const byWs=(rows:any[])=>new Map(rows.map(r=>[r.workspace_id,r]));
    const h=byWs(health),c=byWs(checklists);
    return Response.json({customers:workspaces.map((w:any)=>{const open=support.filter(r=>r.workspace_id===w.id);const ob=checklistView(w,c.get(w.id)||null,now);
     return {workspace_id:w.id,health:publicHealth(h.get(w.id)),onboarding:{...ob.progress,live:!!ob.went_live_at||ob.items.find((i:any)=>i.key==='golive')?.status==='done',target_overdue:ob.target_overdue,owner:ob.owner,days_to_go_live:ob.days_to_go_live},
-     support:{open:open.length,breached:open.filter(r=>(r.first_response_breached_at&&!r.first_response_at)||r.resolution_breached_at).length}};})});
+     support:{open:open.length,breached:open.filter(r=>(r.first_response_breached_at&&!r.first_response_at)||r.resolution_breached_at).length},
+     // v0.7 booking reliability: the diary needs reconnecting (shared/calendar-health.ts), read from the workspace already loaded.
+     booking:{reconnect_needed:w.calendar_health?.state==='reconnect_needed'}};})});
   }
   if(action==='settings'){
    return Response.json({settings:await readCareSettings(service),defaults:DEFAULT_CARE_SETTINGS,signals:HEALTH_SIGNALS.map(s=>({key:s.key,label:s.label})),severities:SEVERITY_IDS.map(id=>({id,...SEVERITY_LABELS[id]})),canEdit:canTuneSettings(user)});

@@ -65,8 +65,13 @@ export default async function (req) {
       const requestType = body.requestType === 'enquiry' ? 'enquiry' : 'booking';
       // An unverified address must never attach somebody else's lead or transcript.
       // Repeat submits may only update this authenticated visitor conversation.
-      const existing = conversation.lead_id ? await service.entities.LeadRequest.get(conversation.lead_id).catch(() => null) : null;
-      if (existing && (existing.workspace_id !== ws.id || existing.conversation_id !== conversation.id)) return Response.json({ error: 'Request unavailable.' }, { status: 403 });
+      // v0.7 booking reliability (M5): one lead per conversation. Two submits at once (a double tap, or a voice submit
+      // racing the typed form) are serialised here and the second updates the first one's lead, so the team gets one
+      // lead and one handover email (the handover job is keyed by the lead).
+      const saved = await atomic('lead-submit:' + conversation.id, async () => {
+      const current = await service.entities.Conversation.get(conversation.id).catch(() => conversation);
+      const existing = current.lead_id ? await service.entities.LeadRequest.get(current.lead_id).catch(() => null) : null;
+      if (existing && (existing.workspace_id !== ws.id || existing.conversation_id !== conversation.id)) return { denied: true };
       const fields = {
         conversation_id: conversation.id,
         conversation_ids: [...new Set([...(existing?.conversation_ids || []), existing?.conversation_id, conversation.id].filter(Boolean))],
@@ -110,6 +115,10 @@ export default async function (req) {
       if (extraEntries.length) await log(service, { workspace: ws, leadId: lead.id, actor: email || phone, action: 'Callback form answers recorded', detail: extraEntries.map((entry) => entry.key).join(', ') });
       await service.entities.LeadAnswer.updateMany({ workspace_id: ws.id, conversation_id: conversation.id }, { $set: { lead_id: lead.id } });
       await service.entities.Conversation.update(conversation.id, { bd_state: 'requested', lead_id: lead.id });
+      return { lead, fields };
+      });
+      if (saved.denied) return Response.json({ error: 'Request unavailable.' }, { status: 403 });
+      const { lead, fields } = saved;
       // LEAD-01/02/05: route stored on the lead, confirmed next step for the visitor, expert summary in the background.
       const handoff = await routeLeadHandoff(service, ws, conversation, lead, answers);
       return Response.json({
@@ -212,7 +221,9 @@ export default async function (req) {
     await log(service, { workspace, leadId: lead.id, actor: user.email, action: 'Follow-up status set to ' + body.status });
     return Response.json({ ok: true });
   } catch (error) {
-    return Response.json({ error: 'The request could not be saved. Please try again.', detail: String(error?.message || error) }, { status: 500 });
+    // v0.7 booking reliability (L2): the visitor never sees internal error text; the server log keeps the type only.
+    console.error(JSON.stringify({ event: 'lead_request_failed', type: error?.name || 'Error' }));
+    return Response.json({ error: 'The request could not be saved. Please try again.' }, { status: 500 });
   }
 }
 // Loaded on use so the lead path keeps its existing imports. Any failure leaves the saved lead untouched.

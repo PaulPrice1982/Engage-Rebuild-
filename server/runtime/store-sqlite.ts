@@ -15,7 +15,9 @@ export const sqliteEnabled=()=>String(process.env.DB_ENGINE||'').trim().toLowerC
 export const sqlitePath=()=>resolve(process.env.SQLITE_PATH||'./var/engage.sqlite');
 
 // Fields looked up often enough to deserve an index, where an entity has them.
-const INDEXED=['workspace_id','conversation_id','source_id','embed_key','email','token_digest','owner_email','status','key','session_id','account_id'];
+const INDEXED=['workspace_id','conversation_id','source_id','embed_key','email','token_digest','owner_email','status','key','session_id','account_id',/* v0.7 scale */'name','scope'];
+// v0.7 scale: a customer's rows by creation time (the same composite indexes as database/022 on SQL Server).
+const BY_WORKSPACE_CREATED=['Message','Conversation','AgentUsage'];
 const fieldExpression=(key:string)=>"(CASE json_type([data],'$."+key+"') WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'object' THEN NULL WHEN 'array' THEN NULL WHEN 'null' THEN NULL ELSE CAST(json_extract([data],'$."+key+"') AS TEXT) END)";
 
 let db:DatabaseSync|null=null;
@@ -32,6 +34,7 @@ export function openSqlite(){
   const properties=schemas[name]?.properties||{};
   for(const key of INDEXED)if(properties[key]&&properties[key].type!=='number'&&properties[key].type!=='array'&&properties[key].type!=='object')
    opened.exec('CREATE INDEX IF NOT EXISTS "IX_'+name+'_'+key+'" ON "'+name+'" ('+fieldExpression(key)+')');
+  if(BY_WORKSPACE_CREATED.includes(name))opened.exec('CREATE INDEX IF NOT EXISTS "IX_'+name+'_workspace_created" ON "'+name+'" ('+fieldExpression('workspace_id')+',[created_date])');
  }
  db=opened;
  return db;

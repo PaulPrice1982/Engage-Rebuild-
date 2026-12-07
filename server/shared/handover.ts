@@ -189,12 +189,22 @@ export function transcriptLines(ctx:any){
   return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker,role:m.role==='visitor'?'visitor':m.author_kind==='person'?'person':'assistant',voice,text:redactCardNumbers(String(m.content||'')).slice(0,4000)};
  });
 }
+// v0.7 booking reliability (M2): a time is only called booked when the calendar confirmed the reservation. A time the
+// visitor chose that was not booked (taken in the meantime, the diary could not be reached) or is not yet confirmed is
+// shown as requested, with what the team must do.
+export function bookedTime(ctx:any){
+ const r=ctx.record;if(!r?.start)return null;
+ const when=formatWhen(r.start,ctx.timezone)+' ('+ctx.timezone+')';
+ if(ctx.kind!=='CallbackRequest'||r.reservation_state==='reserved')return {booked:true,label:ctx.type==='appointment'?'Booked slot':'Callback time',value:when};
+ const pending=['unknown','processing'].includes(r.reservation_state);
+ return {booked:false,label:'Requested time (not booked)',value:when+'. '+(pending?'Not yet confirmed in the diary: check Leads before confirming it with the visitor.':'Not booked'+(r.failure_reason?' ('+clean(r.failure_reason,160).replace(/\.$/,'')+')':'')+'. Arrange a time with the visitor.')};
+}
 // The prospect's details: everything on the form. Contact details are included by product owner decision (07/12/2026).
 export function prospectDetails(ctx:any){
  const r=ctx.record,rows:[string,string][]=[];
  const add=(label:string,value:any)=>{const text=valueText(value);if(text)rows.push([label,redactCardNumbers(text)]);};
  add('Name',r.name);add('Email',r.email);add('Phone',r.phone);add('Company',r.company);
- if(r.start)add(ctx.type==='appointment'?'Booked slot':'Callback time',formatWhen(r.start,ctx.timezone)+' ('+ctx.timezone+')');
+ const slot=bookedTime(ctx);if(slot)add(slot.label,slot.value);
  add('Preferred time',r.preferred_time);
  if(Array.isArray(r.preferred_windows))add('Preferred windows',r.preferred_windows);
  add('Service',r.service_label);add('Need',r.need);add('Product',r.product);add('Timeframe',r.timeframe);
@@ -219,7 +229,8 @@ export function structuredBrief(ctx:any){
  lines.push(want?'What they are looking for: '+want+'.':'What they are looking for is not recorded in their saved answers; check the conversation history.');
  if(facts.length)lines.push('','Key details they gave:',...facts.map(([label,value])=>'- '+label+': '+value));
  if(r.details)lines.push('','In their own words: '+clean(r.details,600));
- const time=r.start?'They booked '+formatWhen(r.start,ctx.timezone)+' ('+ctx.timezone+').':r.preferred_time?'They would prefer '+clean(r.preferred_time,120)+'. Agree a time with them.':'No time has been booked. Arrange one with them.';
+ const slot=bookedTime(ctx);
+ const time=slot?(slot.booked?'They booked '+slot.value+'.':'They asked for '+slot.value):r.preferred_time?'They would prefer '+clean(r.preferred_time,120)+'. Agree a time with them.':'No time has been booked. Arrange one with them.';
  lines.push('',time);
  if(ctx.route)lines.push('Agreed next step for the team: '+ctx.route.teamAction);
  const known=Object.keys(ctx.answers).map(key=>labelFor(key,ctx.labels).toLowerCase());
@@ -232,6 +243,7 @@ export function structuredBrief(ctx:any){
 const BRIEF_INSTRUCTIONS=(ctx:any)=>['You write a handover brief for '+clean(ctx.workspace.business_name||'the business',120)+'’s team, as their best salesperson would hand a prospect over to a colleague.',
  'Write in plain UK English, in the business’s tone'+(ctx.workspace.tone?' ('+clean(ctx.workspace.tone,80)+')':'')+', in short paragraphs, '+BRIEF_WORDS.min+' to '+BRIEF_WORDS.max+' words. No headings, no bullet lists, no em dashes.',
  'Cover, where the conversation shows them: who the person is (first name only), what they are looking for and why, the key details (for a bridal shop, for example: wedding date or month, style, budget, size, who is coming, timescales), what was discussed and answered, any concerns or objections and how they were handled, what was promised to them (for example a call tomorrow afternoon), the agreed next step, and what the team must not ask again because it was already answered.',
+ 'Say a time is booked only when the saved details list a Booked slot or Callback time; a Requested time (not booked) is not booked, so say the team must arrange or confirm it.',
  'Use only what is in the conversation and the saved answers. Never invent a detail. If something is unclear or only implied, say it is uncertain. Do not include email addresses, phone numbers or card details.',
  ...(ctx.safeguarding?['This conversation included a safeguarding signal. Be factual and gentle, and say the team should contact them carefully, with no sales follow-up.']:[])].join(' ');
 function briefInput(ctx:any){
