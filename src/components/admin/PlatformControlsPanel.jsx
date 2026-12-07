@@ -7,7 +7,7 @@ import {PlatformSwitchCard} from '@/components/AssistantSwitch';
 // affect speed, and the queue of customer upgrade and credit requests. Read-only: the environment is changed in the
 // deployment settings, and each customer's features are switched on under the customer's AI & voice section.
 const NAMES={guided_handoff:'Guided handoff',voice_forms:'Spoken request forms',live_voice:'Live voice',elevenlabs:'ElevenLabs voices',platform_guardrails:'Platform guardrails',conversation_examples:'Conversation examples',
- conversation_web_v1:'Conversation Web',native_voice_v1:'Continuous voice (pilot)',native_claims_v1:'One voice from start to finish (pilot)',small_talk_v1:'Small talk',streaming_answers_v1:'Streamed answers (reporting only; STREAM_ANSWERS switches streaming)'};
+ conversation_web_v1:'Conversation Web',native_voice_v1:'Continuous voice (pilot)',native_claims_v1:'One voice from start to finish (pilot)',small_talk_v1:'Small talk',streaming_answers_v1:'Streamed answers (reporting only; STREAM_ANSWERS switches streaming)',commerce_v1:'Shop and payments'};
 const on=value=>value?'On':'Off';
 
 export default function PlatformControlsPanel(){
