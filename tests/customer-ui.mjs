@@ -463,6 +463,10 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
  check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
 }
+// v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
+{const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
+ readingPanel.render(props());await flush();const rows=nodes(readingPanel.render(props())).find(node=>node.props['aria-label']==='Knowledge sources');
+ check(words(rows).includes('Still being read')&&!words(rows).includes('Awaiting approval'),'an upload still being read is labelled Still being read, not Awaiting approval');}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.
@@ -596,7 +600,7 @@ console.log('9 small talk staff rule checks passed.');
  ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
  // Release candidate 2: the first free time is called that, and a request awaiting confirmation shows its type, the
  // requested time and links to contact the visitor.
- ok(calWords(panel).includes('Next free time: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
+ ok(calWords(panel).includes('Next free time visitors can book: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
  const pendingRow=calNodes(panel).find(n=>n.props?.['aria-label']==='Awaiting confirmation: Iris Bell');
  ok(pendingRow&&calWords(pendingRow).includes('Fitting · Requested: Saturday morning')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='mailto:iris@example.invalid')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='tel:+447700900222'),'a pending request shows its name, type, requested time and contact links');
  const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
@@ -795,6 +799,7 @@ console.log('9 small talk staff rule checks passed.');
  okWarning.render(props);await hFlush();
  hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
  console.log(hChecks+' handover UI checks passed.');
+}
 // v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in
 // requests (/api/settings, then /api/auth/me) before it could ask for its configuration, adding round trips on a phone
 // connection and printing a 401 error in every visitor's browser console. The chat never uses a console sign-in.

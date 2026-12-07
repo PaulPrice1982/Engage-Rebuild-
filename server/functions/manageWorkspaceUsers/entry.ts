@@ -37,7 +37,7 @@ export default async function(req){
  if(registered&&!(registered.invited&&registered.verified===false))return Response.json({notice:'This email already has an account. Ask them to sign in; their workspace access is ready.'});
  await base44.users.inviteUser(email,'user');
  await audit('customer.user_invited',null,{email,resent:!!registered});
- return Response.json({notice:registered?'Invitation sent again. The earlier invitation link no longer works.':'Invitation sent. The recipient must register or sign in using this email.'});
+ return Response.json({notice:registered?'Invitation sent again. The earlier invitation link no longer works.':'Invitation sent. The recipient follows the link in the email to set their password, then signs in with this email.'});
  }
  if(action==='deactivate'||action==='reactivate'){
  if(!exists)return Response.json({error:'This user no longer has workspace access. Refresh the list.'},{status:404});

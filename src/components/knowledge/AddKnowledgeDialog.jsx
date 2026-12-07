@@ -130,7 +130,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
         const result = await uploadOne(file, files.length === 1 ? (title || file.name) : file.name);
         added += result.added;
         if (result.queued) queued += 1;
-        outcome.push({ file: file.name, ok: true, notes: result.notes });
+        outcome.push({ file: file.name, ok: true, queued: !!result.queued, notes: result.notes });
       } catch (err) {
         outcome.push({ file: file.name, ok: false, message: readError(err) });
       }
@@ -254,7 +254,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                 <ul aria-label="Upload results" className="space-y-1 rounded-lg border p-3 text-sm">
                   {results.map((item, index) => (
                     <li key={item.file + index}>
-                      <span className="font-medium">{item.file}</span>: {item.ok ? 'added for review' : item.message}
+                      <span className="font-medium">{item.file}</span>: {item.ok ? (item.queued ? 'received, still being read (see Uploads)' : 'added for review') : item.message}
                       {item.notes?.map((note, n) => <span key={n} className="block text-xs text-muted-foreground">{note}</span>)}
                     </li>
                   ))}

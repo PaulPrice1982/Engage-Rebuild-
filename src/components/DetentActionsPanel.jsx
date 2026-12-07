@@ -107,6 +107,8 @@ export default function DetentActionsPanel({ workspace, adminMode = false }) {
         </Field>}
 
         <fieldset className="ep-fieldset"><legend>Details to collect from the visitor</legend>
+          {/* v0.7 security review: a visitor can type any value, so an action must never return another customer's data. */}
+          <p className="text-xs text-muted-foreground" role="note">Visitors can type any value here, including someone else's order number. Only set up an action whose answer is safe for whoever asks, or one that also checks a detail only the real customer knows, such as the email address on the order.</p>
           {editing.inputs.map((input, index) => <div key={index} className="ep-input-row" data-testid="detent-action-input">
             <Input aria-label="Detail name" value={input.label} onChange={(e) => setInput(index, { label: e.target.value })} placeholder="Order number" />
             <select aria-label="Type" value={input.type} onChange={(e) => setInput(index, { type: e.target.value })}>{TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>

@@ -11,7 +11,9 @@ import UploadJobs from './UploadJobs';
 import RowMenu from '@/components/portal/RowMenu';
 import {formatDateTime} from '@/lib/format';
 const icons={document:FileText,website:Globe,text:AlignLeft};
-const stateOf=s=>s.archived?'Archived':s.status==='failed'?'Processing failed':s.approved?'Approved':'Awaiting approval';
+// A source still being read (background upload, status 'processing') is not ready to approve, so it never shows as
+// Awaiting approval until reading has finished.
+const stateOf=s=>s.archived?'Archived':s.status==='failed'?'Processing failed':s.status==='processing'?'Still being read':s.approved?'Approved':'Awaiting approval';
 const badgeOf=state=>state==='Approved'?'ep-badge ep-live':state==='Archived'?'ep-badge ep-disabled':state==='Processing failed'?'ep-badge ep-disabled':'ep-badge ep-review';
 export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,suggestionsOpen=false,onSuggestions=undefined}){
  const [loadFailed,setLoadFailed]=useState(false),[uploadsKey,setUploadsKey]=useState(0);
@@ -76,7 +78,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
    {onSuggestions&&<Button aria-expanded={suggestionsOpen} onClick={onSuggestions}><Sparkles className="mr-2 h-4 w-4"/>Suggested improvements</Button>}
    <Button variant={onSuggestions?'outline':'default'} className={onSuggestions?undefined:'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]'} disabled={savingApproval} onClick={()=>setAdd(true)}><Plus className="mr-2 h-4 w-4"/>Add knowledge</Button>
    <label className="ep-search"><span className="sr-only">Search knowledge</span><Search aria-hidden="true"/><input className="ep-field" type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search knowledge…"/></label>
-   <label><span className="sr-only">Status</span><select className="ep-field" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">All statuses</option>{['Approved','Awaiting approval','Processing failed','Archived'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
+   <label><span className="sr-only">Status</span><select className="ep-field" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">All statuses</option>{['Approved','Awaiting approval','Still being read','Processing failed','Archived'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
    <label className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold">Auto approve<select aria-label="Auto approve" disabled={savingApproval} className="ep-field" value={autoApprove?'on':'off'} onChange={event=>changeApproval(event.target.value==='on')}><option value="on">On</option><option value="off">Off</option></select></label>
   </div>
   <UsageFilters month={month} onMonth={setMonth} activity={activity} onActivity={setActivity}/>
@@ -88,14 +90,14 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
    {selectedSources.length>0&&bulkActions.map(operation=><Button key={operation.action} size="sm" variant="outline" disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setDeleteOne(null),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}
    {selectedSources.length>0&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>Clear selection</Button>}
   </div>}
-  <UploadJobs workspace={{...workspace,auto_approve_sources:autoApprove}} onFinished={load} refreshKey={uploadsKey}/>
+  <UploadJobs workspace={{...workspace,auto_approve_sources:autoApprove}} onFinished={load} refreshKey={uploadsKey} approvedIds={new Set(sources.filter(source=>source.approved&&!source.archived).map(source=>source.id))}/>
   {notice&&<p role="status" className="ep-notice">{notice}</p>}
   {error&&!confirmDelete&&<p role="alert" className="ep-error">{error}</p>}
   {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="ep-card"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="ep-empty"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
   !visible.length?<p className="ep-empty">No knowledge matches these filters.</p>:
   <ul aria-label="Knowledge sources" className="ep-rows">{visible.map(s=>{const Icon=icons[s.type]||FileText;const state=stateOf(s);const chosen=selection.has(s.id);return <li key={s.id} className="ep-row" data-selected={chosen}>
    <Checkbox disabled={busy} checked={chosen} onCheckedChange={()=>toggle(s.id)} aria-label={'Select '+s.title}/>
-   <div className="ep-row-copy"><strong><Icon aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px] text-muted-foreground"/>{s.title}</strong><p>{s.last_checked_at?'Checked '+formatDateTime(s.last_checked_at)+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{s.type} · {s.chunk_count||0} {(s.chunk_count||0)===1?'passage':'passages'}{s.source_url?' · '+s.source_url:''}</p><HitsLine count={hits.get(s.id)||0}/></div>
+   <div className="ep-row-copy"><strong><Icon aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px] text-muted-foreground"/>{s.title}</strong><p>{s.last_checked_at?'Checked '+formatDateTime(s.last_checked_at)+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{({text:'Typed text',document:'Document',website:'Website'})[s.type]||s.type} · {s.chunk_count||0} {Number(s.chunk_count)===1?'passage':'passages'}{s.source_url?' · '+s.source_url:''}</p><HitsLine count={hits.get(s.id)||0}/></div>
    <div className="ep-row-actions"><span className={badgeOf(state)}>{state}</span><div className="ep-controls">
     <Button variant="outline" size="sm" disabled={busy} onClick={()=>action(s,'review')}><Eye className="mr-1 h-3.5 w-3.5"/>Review</Button>
     {s.archived?<Button size="sm" variant="outline" disabled={busy} onClick={()=>action(s,'restore')}><Undo2 className="mr-1 h-3.5 w-3.5"/>Restore</Button>:<Button size="sm" variant="outline" disabled={busy} onClick={()=>action(s,'archive')}><Archive className="mr-1 h-3.5 w-3.5"/>Archive</Button>}

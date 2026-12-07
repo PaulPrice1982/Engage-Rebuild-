@@ -29,6 +29,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  panel.render({...props,refreshKey:1});await flush();tree=panel.render({...props,refreshKey:1});
  check(words(tree).includes('Added')&&finished===1,'once the server reports the job finished, the knowledge list reloads');
  check(!nodes(tree).some(n=>n.type==='progress'),'a finished job shows no progress bar');
+ // v0.7 polish: the review line reflects the Knowledge list now, not the live flag saved when the job finished.
+ check(words(panel.render({...props,refreshKey:1,approvedIds:new Set()})).includes('Review and approve the new knowledge'),'a finished upload whose source is not approved asks for review');
+ check(!words(panel.render({...props,refreshKey:1,approvedIds:new Set(['s1'])})).includes('Review and approve the new knowledge'),'once its source is approved, the upload no longer asks for review');
 }
 // 2. Retry of a partly failed upload, and a refused retry, show the server's answer and error.
 {
@@ -962,4 +965,11 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  nodes(tree).find(n=>n.props?.['aria-label']==='Sort customers').props.onChange({target:{value:'health'}});tree=await settle();tree=await settle();
  check(listed().at(-1).sort==='health','the health sort is done on the server, across every customer');
 }
+// e2e-portal: the visitor chat (/widget) asks for no public settings and no signed-in user (no 401 in the visitor's console).
+{const asked=[];const fake={app:{getPublicSettings:async()=>{asked.push('settings');return {};}},auth:{me:async()=>{asked.push('me');throw Object.assign(new Error('401'),{status:401});}},functions:{invoke:async()=>{asked.push('invoke');return {data:{}};}}};
+ const provider=where=>mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>({}),base44:fake,sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},window:{location:{pathname:where,href:'http://localhost'+where}}});
+ const w=provider('/widget');w.render({children:null});await flush();await flush();
+ check(asked.length===0,'the widget route makes no sign-in or settings request');
+ const portal=provider('/portal');portal.render({children:null});await flush();await flush();
+ check(asked.includes('settings')&&asked.includes('me'),'other pages still check who is signed in');}
 console.log(checks+' spec v3.1 console checks passed.');
