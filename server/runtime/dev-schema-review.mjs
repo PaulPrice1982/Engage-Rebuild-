@@ -10,6 +10,7 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/004-spec-v31.sql',lock:'spec-v31-schema-v1',tables:['BackgroundJob','ConversationProposal','GuidanceArchive','IdempotencyRecord','ProcessLease','RateCounter']},
  {file:'database/005-staff-console.sql',lock:'staff-console-schema-v1',tables:['CustomerProfile','StaffAuditEvent','StaffNote']},
  {file:'database/010-provider-costs.sql',lock:'provider-costs-schema-v1',tables:['ProviderCostDaily','ProviderCostImport','ProviderRate']},
+ {file:'database/012-conversation-audit.sql',lock:'conversation-audit-schema-v1',tables:['ConversationAuditEvent']},
  // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.
  {file:'database/013-customer-care.sql',lock:'customer-care-schema-v1',tables:['CommunicationLog','CustomerHealth','OnboardingChecklist','OperationsSnapshot','SupportRequest']},
 ];

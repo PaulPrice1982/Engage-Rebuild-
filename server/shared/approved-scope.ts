@@ -1,4 +1,5 @@
 import {activeSources} from './website-workflow.ts';
+import {personRequested} from './person-request.ts';
 
 export const SCOPE_BOUNDARY = 'I can help with this business’s products and services. What would you like to know about them?';
 export const MISSING_KNOWLEDGE = 'I don’t have that information in the business’s approved knowledge. I’m happy to help with another question about its products or services.';
@@ -24,6 +25,8 @@ export async function hasActiveHandoffScope(service, workspace, conversation) {
 }
 
 export async function hasApprovedHandoff(service, workspace, conversation) {
+  // UX-06: the visitor chose Talk to a person, so the callback route is open without a verified service.
+  if (personRequested(conversation)) return true;
   if (conversation.voice_form?.pausedBusiness ||
       (conversation.bd_handoff !== 'accepted' && conversation.bd_booking_requested !== true)) return false;
   return hasActiveHandoffScope(service,workspace,conversation);

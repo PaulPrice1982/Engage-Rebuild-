@@ -7,6 +7,7 @@ import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
 import UploadAndGoPanel from './UploadAndGoPanel';
+import QualificationCriteria from './QualificationCriteria';
 import {loadBackendCapabilities,workflowAvailable,readinessUnreachable,workspaceHas} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
@@ -43,6 +44,7 @@ export default function BdSetupPanel({workspace}){
    <Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save enquiry settings'}</Button>
   </form>
   <CallbackSettings workspace={workspace}/>
+  <QualificationCriteria workspace={workspace}/>
   {workflowAvailable('conversation_web',workspace,backend)?<><UploadAndGoPanel workspace={workspace}/><ConversationWebPanel workspace={workspace}/></>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>}
  </div>;
 }

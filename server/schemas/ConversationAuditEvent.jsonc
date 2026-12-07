@@ -1,0 +1,88 @@
+{
+  "name": "ConversationAuditEvent",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "at": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "policy",
+        "safeguarding",
+        "user_control",
+        "person_request",
+        "handoff",
+        "qualification",
+        "consent"
+      ]
+    },
+    "action": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string",
+      "description": "Category or code only, never the visitor's words"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "policy_id": {
+      "type": "string"
+    },
+    "policy_version": {
+      "type": "string"
+    },
+    "source_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "consent": {
+      "type": "object"
+    },
+    "actor": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string",
+      "description": "Redacted; no credentials, card numbers or contact details"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "conversation_id",
+    "kind",
+    "action"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

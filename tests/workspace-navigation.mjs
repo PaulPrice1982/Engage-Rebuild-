@@ -113,7 +113,7 @@ check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visi
 nextCleanup();
 
 // v0.7 staff2: SupportPanel and CustomerCarePanel are the new Support and Customer care sections.
-const panels=['SupportPanel','CustomerCarePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton'];
+const panels=['CompliancePanel','SupportPanel','CustomerCarePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton'];
 let query='?section=ai';
 // Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
 let backendReadiness=new Set(['behaviour-updates-retired-v1']);
@@ -125,10 +125,10 @@ const workspace={id:'synthetic',business_name:'Test workspace',status:'active'};
 for(const section of workspaceSections(true)){
  query='?section='+section.id;
  tree=consoleView.render({workspace,adminMode:false});
- check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
+ check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel','CompliancePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
  check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',crm:'CallbackCrm',support:'SupportPanel',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel'}[section.id])),'query renders expected customer panel: '+section.id);
 }
-for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'],['company','CustomerCompany'],['timeline','CustomerTimeline'],['audit','StaffAuditLog'],['data','CustomerExportPanel']]){
+for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'],['company','CustomerCompany'],['timeline','CustomerTimeline'],['audit','StaffAuditLog'],['data','CustomerExportPanel'],['ai','CompliancePanel']]){
  query='?section='+section;tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type===panel),'staff can render '+section);
 }
 tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='SmallTalkStaffSettings'),'staff see the small talk rule');

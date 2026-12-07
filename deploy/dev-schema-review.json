@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "c1eb7e48d0a8396d88bb384eac7c0d268ab4f2abce8067f17630cac484b6e1c3",
+  "sourceSchemaSha256": "a449bfefebec715eec382b3eb2562085d3a2cfda85b0aa5bc2f3a89e5be120f0",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -23,8 +23,8 @@
       "description": "Fresh-install baseline with the spec v3.1 tables (2026.12.07)"
     },
     {
-      "sha256": "c1eb7e48d0a8396d88bb384eac7c0d268ab4f2abce8067f17630cac484b6e1c3",
-      "description": "Fresh-install baseline with the v0.7 staff console tables (2026.12.07)"
+      "sha256": "a449bfefebec715eec382b3eb2562085d3a2cfda85b0aa5bc2f3a89e5be120f0",
+      "description": "Fresh-install baseline with the v0.7 staff console and conversation audit tables (2026.12.07)"
     }
   ],
   "migrations": [
@@ -81,6 +81,13 @@
         "ProviderRate"
       ],
       "rollback": "database/rollback/010-provider-costs.sql (manual; refuses while the tables hold rates or imported costs)"
+    },
+    {
+      "file": "database/012-conversation-audit.sql",
+      "sha256": "d01195ab3202d6f58062cdcdf9f1208c7a3917dee7ee67f98226bcf7ae2cdebe",
+      "tables": [
+        "ConversationAuditEvent"
+      ]
     },
     {
       "file": "database/013-customer-care.sql",

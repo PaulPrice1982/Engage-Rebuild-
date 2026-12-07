@@ -53,6 +53,14 @@ export async function materialiseAssistantBehaviour(service, workspace) {
   return behaviour;
 }
 
+// UX-06 (Master Requirements v1.0): the first thing said in voice always discloses that this is an AI assistant, even
+// when voice starts part-way through a conversation or on a request-form question.
+export function withVoiceDisclosure(line, behaviour) {
+  const text = String(line || '').trim();
+  if (aiMention.test(text)) return text;
+  return [behaviour?.disclosure || disclosure, text].filter(Boolean).join(' ');
+}
+
 export function assistantOpening(behaviour) {
   const alreadyDisclosed = aiMention.test(behaviour.opening);
   const notice = alreadyDisclosed && behaviour.disclosure === disclosure ? '' : behaviour.disclosure;

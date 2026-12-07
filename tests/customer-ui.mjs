@@ -25,7 +25,7 @@ function mount(file,name,globals){
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
-const componentNames=['RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
+const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
@@ -140,6 +140,21 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
+// UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
+// action, and the microphone never starts on its own.
+{
+ let live=0,standard=0;const sent=[];
+ const personChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standard++;},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){live++;},handover:async()=>{}}),base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:body.action==='start'?{conversationId:'c-person',sessionToken:'s-person'}:{message:'You can arrange for a member of the team to contact you.'}};}}}});
+ let view=personChat.render(chatProps);
+ check(live===0&&standard===0,'UX-06: the microphone never starts until the visitor chooses voice');
+ check(words(view).includes('AI assistant'),'UX-06: the widget discloses that it is an AI assistant');
+ const person=nodes(view).find(n=>n.type==='button'&&n.props['aria-label']==='Talk to a person');
+ check(person&&!person.props.disabled,'UX-06: Talk to a person is offered from the first screen');
+ await person.props.onClick();await flush();await flush();view=personChat.render(chatProps);
+ check(sent.map(c=>c.body.action).join(',')==='start,personRequest'&&sent[1].body.conversationId==='c-person','UX-06: Talk to a person starts a conversation and sends one personRequest to the server');
+ check(nodes(view).some(n=>n.type==='BdCallbackForm')&&words(view).includes('Not now, keep chatting'),'UX-06: the callback form opens, not a generic link, and the visitor can decline');
+ check(live===0&&standard===0,'UX-06: asking for a person does not start the microphone');
+}
 // Speed step 1: a typed answer appears as soon as it is checked, and the follow-up arrives after, on the same turn.
 {const calls=[];const sequence=[{data:{answer:'Yes, we do.',partial:true,conversationId:'c-early',sessionToken:'s-early',grounded:true,sources:[]}},'pending',{data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-early',sessionToken:'s-early',messageId:'m-early',bd:null}}];
  const earlyChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});if(name==='recordDisplayTiming')return {data:{ok:true}};const next=sequence.shift();if(next==='pending')throw Object.assign(new Error('Still being answered'),{response:{status:409,data:{pending:true}}});return next;}}}});

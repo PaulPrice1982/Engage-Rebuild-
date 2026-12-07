@@ -45,6 +45,8 @@ import {FORM_DETAILS_LINE,typedName,formPrefill} from '../../shared/form-details
 import {currentContacts} from '../../shared/conversation-state.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
 import {scanAdmission} from '../../shared/chat-admission.ts';
+import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
+import {stopRequest} from '../../shared/visitor-safety.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -146,6 +148,14 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
   if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
+  // Master requirements UX-06, REG-01 and REG-05 (server/shared/visitor-guard.ts): stop requests, sector policy refusals and
+  // safeguarding signals are answered here with fixed wording, before any lookup or model call. Plain text checks only,
+  // so an unguarded turn is not slowed; the previous reply is read only for a bare "no thanks".
+  if(!rehearsal&&!warm){
+   const lastAgentAsked=stopRequest(visitorText)==='decline'&&(conversation.message_count||0)>0?/\?\s*$/.test(String(asList(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent'},{sort:'-created_date',limit:1}))[0]?.content||'').trim()):false;
+   const guard=guardDecision(workspace,conversation,visitorText,{lastAgentAsked});
+   if(guard)return Response.json(await guardTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,decision:guard,channel,lock:conversationLock}));
+  }
   const stillCurrent=async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision);
   let superseded=false;
   // CH02: one record of what the visitor has said, shared with voice and the request form. Each change is

@@ -35,6 +35,27 @@ export function ReferenceForm({reference,onSaved}){
  </details>;
 }
 
+// TECH-03 (Master Requirements v1.0): p95 against the proposed latency budgets, with each miss listed. Measurement only.
+const PARTS={network_p95_ms:'network',model_p95_ms:'model',tool_p95_ms:'tools',server_p95_ms:'server (model and tools)'};
+export function LatencyBudgets({budgets}){
+ if(!budgets?.rows?.length)return null;
+ return <section className="mt-6" aria-label="Latency budgets">
+  <h4 className="text-sm font-semibold">Latency budgets (95% within)</h4>
+  <p className="mt-1 text-xs text-muted-foreground">Proposed targets: acknowledgement 1.0 s, simple answer 1.5 s, grounded answer 3.0 s, stopping when interrupted 0.3 s. A figure needs at least {budgets.minimum} measured replies.</p>
+  <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[640px] text-sm">
+   <thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="py-2 pr-3 font-medium">Budget</th><th className="py-2 pr-3 font-medium">Target</th><th className="py-2 pr-3 font-medium">95% within</th><th className="py-2 pr-3 font-medium">Missed</th><th className="py-2 font-medium">Where the time goes (95%)</th></tr></thead>
+   <tbody>{budgets.rows.map(row=><tr key={row.key} data-status={row.status} className="border-b last:border-0 align-top">
+    <td className="py-2 pr-3"><span className="font-medium">{row.label}</span><span className="block text-xs text-muted-foreground">{row.detail}</span></td>
+    <td className="py-2 pr-3 tabular-nums">{seconds(row.budget_ms)}</td>
+    <td className="py-2 pr-3 tabular-nums">{row.p95_ms===null?<span className="text-muted-foreground">Not enough data</span>:<span className={row.status==='missed'?'font-semibold text-destructive':'text-emerald-700'}>{seconds(row.p95_ms)}</span>}</td>
+    <td className="py-2 pr-3 tabular-nums">{row.samples?row.misses.toLocaleString('en-GB')+' of '+row.samples.toLocaleString('en-GB'):'None'}</td>
+    <td className="py-2 text-xs">{Object.keys(row.breakdown||{}).length?Object.entries(row.breakdown).filter(([,v])=>v!==null).map(([k,v])=>PARTS[k]+' '+seconds(v)).join(' · ')||'Not enough data':<span className="text-muted-foreground">Not recorded for this area</span>}</td>
+   </tr>)}</tbody>
+  </table></div>
+  {budgets.missed.length>0?<div role="status" className="mt-2 text-sm"><p className="font-medium">Budgets missed in this period</p><ul className="list-disc pl-5">{budgets.missed.map(miss=><li key={miss.key}>{miss.label}: {seconds(miss.p95_ms)} against {seconds(miss.budget_ms)} ({miss.misses} of {miss.samples} replies over)</li>)}</ul></div>:<p className="mt-2 text-xs text-muted-foreground">No budget with enough data was missed in this period.</p>}
+ </section>;
+}
+
 export default function ResponsivenessPanel({data,staff=false,onReferenceSaved}){
  if(!data)return null;
  const groups=Object.keys(CHANNELS).map(channel=>[channel,data.rows.filter(row=>row.channel===channel)]).filter(([,rows])=>rows.length);
@@ -52,6 +73,7 @@ export default function ResponsivenessPanel({data,staff=false,onReferenceSaved})
      <td className="py-2"><Comparison row={row}/></td></tr>)}</tbody>)}
   </table></div>
   <p className="mt-3 text-xs text-muted-foreground">{ref?<>ChatGPT reference measured {ref.measured_on||'(date not given)'} by {METHOD_LABELS[ref.method]||'other measurement'}{ref.notes?' · '+ref.notes:''}. 100% means as fast as ChatGPT. ChatGPT answers from general knowledge; Engage also checks every answer against your approved knowledge, which takes a little extra time.</>:'No ChatGPT reference has been entered yet, so the comparison column is empty.'} The typical figure needs at least {data.minimums.median} replies, and the 95% figure at least {data.minimums.p95}.</p>
+  <LatencyBudgets budgets={data.budgets}/>
   {staff&&<ReferenceForm reference={ref} onSaved={onReferenceSaved}/>}
  </article>;
 }

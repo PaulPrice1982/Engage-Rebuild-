@@ -426,4 +426,44 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const exporter=exportFor('owner');tree=exporter.render({workspace:{id:'w1'}});await flush();tree=exporter.render({workspace:{id:'w1'}});
  check(byText(tree,'Start export').props.disabled===true&&byText(tree,'Download')&&words(tree).includes('2.00 KB')&&words(tree).includes('link expires DT(2026-12-08T09:00:00Z)'),'an owner needs a reason to start an export and can download a ready one before it expires');
 }
+// Master Requirements v1.0 (v0.7 masterreq): LEAD-01/02 qualification criteria, REG-01/REG-06 sector policy and audit
+// export, TECH-03 latency budgets.
+{
+ const sent=[];const criteria={version:1,dimensions:{service:{enabled:true,needed_for_ready:true,keys:['need']},urgency:{enabled:true,needed_for_ready:false,keys:['urgency']},location:{enabled:false,needed_for_ready:false,keys:['postcode'],service_area:[]},scope:{enabled:false,needed_for_ready:false,keys:['scope']},timing:{enabled:true,needed_for_ready:true,keys:['timeframe']},budget:{enabled:false,needed_for_ready:false,keys:['budget_range']}}};
+ const dims=['service','urgency','location','scope','timing','budget'].map(key=>({key,label:key[0].toUpperCase()+key.slice(1)}));
+ const routes=[{key:'urgent',label:'Urgent',teamAction:'Contact first.',visitorStep:'Marked as urgent.'},{key:'research',label:'Researching',teamAction:'No pressure.',visitorStep:'No obligation.'}];
+ const invoke=async(name,body)=>{sent.push({name,body});return {data:{criteria:body.criteria||criteria,dimensions:dims,routes}};};
+ const panel=mount('src/components/bd/QualificationCriteria.jsx','QualificationCriteria',{Button:'Button',base44:{functions:{invoke}},structuredClone});
+ const props={workspace:{id:'w1'}};panel.render(props);await flush();let tree=panel.render(props);
+ check(sent[0].name==='manageCompliance'&&sent[0].body.action==='get','LEAD-01: the criteria panel loads the customer’s saved criteria');
+ check(['Service','Urgency','Location','Scope','Timing','Budget'].every(label=>nodes(tree).some(n=>n.type==='fieldset'&&n.props['aria-label']===label)),'LEAD-01: service, urgency, location, scope, timing and budget can each be configured');
+ check(words(tree).includes('a visitor who prefers not to say is never refused'),'LEAD-02: the panel states that declining never refuses an enquiry');
+ nodes(tree).find(n=>n.props['aria-label']==='Use Budget').props.onChange({target:{checked:true}});tree=panel.render(props);
+ nodes(tree).find(n=>n.props['aria-label']==='Budget needed for ready').props.onChange({target:{checked:true}});tree=panel.render(props);
+ await byText(tree,'Save qualification criteria').props.onClick();await flush();tree=panel.render(props);
+ const save=sent.find(c=>c.body.action==='saveCriteria');
+ check(save&&save.body.criteria.dimensions.budget.enabled&&save.body.criteria.dimensions.budget.needed_for_ready,'LEAD-02: the customer’s choice is saved to the server');
+ check(words(tree).includes('Qualification criteria saved.'),'LEAD-02: a confirmed save is shown');
+}
+{
+ const sent=[];let packs=[{id:'general',version:'1.0',key:'general-1.0',label:'General',status:'approved',summary:'Baseline',approvalRequired:false,approved:true,active:true,refuses:[{label:'Card details'}]},
+  {id:'legal-sra',version:'0.1',key:'legal-sra-0.1',label:'Legal services, SRA (DRAFT template)',status:'draft',summary:'Draft',approvalRequired:true,approved:false,active:false,refuses:[{label:'Legal advice'}]}];
+ const invoke=async(name,body)=>{sent.push(body);if(body.action==='exportAudit')return {data:{record:{conversation:{id:'c1'},timeline:[1,2],events:[1]}}};return {data:{packs,activePack:{id:'general',version:'1.0'},approval:null}};};
+ const panel=mount('src/components/admin/CompliancePanel.jsx','CompliancePanel',{Button:'Button',base44:{functions:{invoke}},Blob:class{},URL:{createObjectURL:()=>'blob:x',revokeObjectURL(){}},document:{createElement:()=>({click(){}})},JSON});
+ const props={workspace:{id:'w1'}};panel.render(props);await flush();let tree=panel.render(props);
+ const draft=nodes(tree).find(n=>n.type==='li'&&n.props['data-pack']==='legal-sra');
+ check(draft&&words(draft).includes('needs the customer’s compliance approver')&&byText(draft,'Switch on').props.disabled===true,'REG-01: a draft legal pack cannot be switched on until the approver is recorded');
+ nodes(tree).find(n=>n.props['aria-label']==='Conversation ID').props.onChange({target:{value:'c1'}});tree=panel.render(props);
+ nodes(tree).find(n=>n.props['aria-label']==='Complaint reference').props.onChange({target:{value:'Complaint 12'}});tree=panel.render(props);
+ await byText(tree,'Export audit record').props.onClick();await flush();tree=panel.render(props);
+ check(sent.some(b=>b.action==='exportAudit'&&b.conversationId==='c1'&&b.reason==='Complaint 12'),'REG-06: the audit export sends the conversation and the complaint reference');
+ check(words(tree).includes('Audit record exported: 2 messages and 1 recorded decisions.'),'REG-06: the export result is confirmed');
+}
+{
+ const panel=mount('src/components/ResponsivenessPanel.jsx','LatencyBudgets',{});
+ const tree=panel.render({budgets:{minimum:20,rows:[{key:'voice_grounded',label:'Voice: grounded answer, first substantive audio',detail:'d',budget_ms:3000,samples:25,p95_ms:3600,misses:25,status:'missed',breakdown:{network_p95_ms:700,server_p95_ms:2900}},{key:'text_simple',label:'Typed: simple answer on screen',detail:'d',budget_ms:1500,samples:0,p95_ms:null,misses:0,status:'not_enough_data',breakdown:{}}],missed:[{key:'voice_grounded',label:'Voice: grounded answer, first substantive audio',p95_ms:3600,budget_ms:3000,misses:25,samples:25}]}});
+ check(nodes(tree).some(n=>n.props['data-status']==='missed')&&words(tree).includes('Not enough data'),'TECH-03: each budget shows its p95 or that there is not enough data');
+ check(words(tree).includes('25 of 25'),'TECH-03: misses are counted against the samples');
+ check(words(tree).includes('Budgets missed in this period'),'TECH-03: missed budgets are listed');
+}
 console.log(checks+' spec v3.1 console checks passed.');
