@@ -32,7 +32,10 @@ export async function forEachPage(entity:any,filter:any,fn:(rows:any[])=>any,{fi
  if(typeof entity.select==='function'){// the real store: keyset pages, and only `fields` when given
   let last:any=null;
   for(;;){
-   const after=!last?null:order==='created_date'?{$or:[{created_date:{$gt:last.created_date}},{created_date:last.created_date,id:{$gt:String(last.id)}}]}:{id:{$gt:String(last.id)}};
+   // created_date order: the $gte bound is a plain range on the created_date index, so SQL Server seeks straight to
+   // the last page's final row. The $or alone (later date, or same date and later id) is not a range the optimiser can
+   // seek on, so each page re-read every row from the start of the window before reaching the next page.
+   const after=!last?null:order==='created_date'?{$and:[{created_date:{$gte:last.created_date}},{$or:[{created_date:{$gt:last.created_date}},{created_date:last.created_date,id:{$gt:String(last.id)}}]}]}:{id:{$gt:String(last.id)}};
    const where=after&&base?{$and:[base,after]}:after||base||{},sort=order==='created_date'?'created_date':'id';
    const rows=fields?await entity.select(where,fields,sort,pageSize):list(await entity.filter(where,sort,pageSize));
    pages++;count+=rows.length;if(rows.length)await fn(rows);

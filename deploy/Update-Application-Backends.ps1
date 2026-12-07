@@ -51,7 +51,11 @@ import {database,closeDatabase} from './server/runtime/store.ts';
 const dev=process.argv[2]==='Dev';
 if(process.env.SQL_DATABASE!==(dev?'Detent-Engage-Dev':'Detent-Engage')||process.env.PUBLIC_ORIGIN!==(dev?'https://engage-dev.mialab.co.uk':'https://engage.mialab.co.uk'))throw Error('Migration environment mismatch.');
 const pool=await database(),tx=new sql.Transaction(pool);let begun=false;
-try{const ddl=await readFile(process.argv[1],'utf8');await tx.begin();begun=true;for(const batch of ddl.split(/^GO\s*$/mi))if(batch.trim())await new sql.Request(tx).batch(batch);await tx.commit();begun=false;console.log('Engage SQL schema ready.');}catch(error){if(begun)await tx.rollback().catch(()=>{});throw error;}finally{await closeDatabase();}
+// Tables in one transaction. Then the lookup indexes after the '-- engage:index-batches' marker (database/022's
+// indexes, regenerated into 001), each guarded batch in its own transaction, so building an index on a busy table
+// never holds the table transaction or another index open. A re-run skips what exists. See docs/SQLSERVER-SCHEMA.md.
+const parts=text=>text.split(/^GO\s*$/mi).filter(batch=>batch.replace(/--[^\n]*/g,'').trim());
+try{const ddl=(await readFile(process.argv[1],'utf8')).replaceAll('\r\n','\n'),at=ddl.indexOf('\n-- engage:index-batches'),tables=parts(at<0?ddl:ddl.slice(0,at)),indexes=at<0?[]:parts(ddl.slice(at));await tx.begin();begun=true;for(const batch of tables)await new sql.Request(tx).batch(batch);await tx.commit();begun=false;for(const batch of indexes)await new sql.Request(pool).batch(batch);console.log('Engage SQL schema ready ('+indexes.length+' guarded index batches).');}catch(error){if(begun)await tx.rollback().catch(()=>{});throw error;}finally{await closeDatabase();}
 '@
     Push-Location -LiteralPath $appRoot
     try {
