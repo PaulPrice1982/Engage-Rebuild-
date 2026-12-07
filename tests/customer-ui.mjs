@@ -210,6 +210,15 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const saved=calls.find(c=>c.name==='ingestText');
  check(saved&&saved.body.content.includes('How long is an appointment?')&&saved.body.content.includes('Around two hours'),'an answer becomes knowledge with its question');
  check(calls.some(c=>c.name==='manageKnowledgeSource'&&c.body.action==='approve'&&c.body.sourceId==='new-source')&&calls.some(c=>c.name==='manageConversationWeb'&&c.body.action==='answerItem'&&c.body.itemId==='gap_1')&&done===1,'the answer is approved and recorded against the checklist');}
+// e2e-portal: after publishing, Upload and go says "live" only while the assistant is on the website.
+{const graph={nodes:[{id:'n1'}],routes:[],edges:[]};const published={revision:3,separation:false,live:graph,graph,imports:[{id:'imp-2',conversations:1,merged_items:[],resolved_items:[],answered_items:[],proposal:{items:[]}}]};
+ const globals={...components,AddKnowledgeDialog:'AddKnowledgeDialog',fileToBase64:async()=>'',base44:{functions:{invoke:async(name,body)=>{if(name==='getWorkspaceData')return {data:{items:[{id:'s1',approved:true,status:'ready'}]}};if(name==='manageConversationWeb'&&body.action==='get')return {data:published};return {data:{ok:true}};}}}};
+ const panel=mount('src/components/bd/UploadAndGoPanel.jsx','UploadAndGoPanel',globals);
+ const paused={id:'tenant-p',business_name:'Synthetic Bridal',status:'paused'},active={...paused,status:'active'};
+ let t=panel.render({workspace:paused});await flush();t=panel.render({workspace:paused});
+ check(words(t).includes('switched off on your website')&&!words(t).includes('Your assistant is live'),'a published Conversation Web is not called live while the assistant is switched off');
+ check(words(t).includes('1 conversation added so far, 1 step in your Conversation Web'),'the counts are worded as conversations and steps, singular when one');
+ t=panel.render({workspace:active});check(words(t).includes('Your assistant is live with these conversations'),'with the assistant on, the same screen says it is live');}
 const settingsGlobals={...components,VoiceNoteButton:'VoiceNoteButton',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',base44:{functions:{invoke}},useToast:()=>({toast(){}})};
 failure=false;workspace={id:'tenant-c',agent_instructions:'Existing style',sector_script:'Existing script'};
 const instructions=mount('src/components/agent/AgentInstructionsPanel.jsx','AgentInstructionsPanel',settingsGlobals);
