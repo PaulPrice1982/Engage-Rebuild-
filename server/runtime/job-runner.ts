@@ -4,7 +4,8 @@
 import {entities} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {PROCESS_ID} from './coordination.ts';
-import {claimNextJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob} from '../shared/jobs.ts';
+import {claimNextJob,claimJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob} from '../shared/jobs.ts';
+import {processHandover} from '../shared/handover.ts';
 import {readUpload,noSourceMessage,sourceFields} from '../shared/knowledge-ingest.ts';
 import {indexKnowledge,activateSources,createKnowledgeDraft} from '../shared/knowledge.ts';
 import {archiveWorkspaceGuidance} from '../shared/guidance-retirement.ts';
@@ -31,6 +32,10 @@ registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJo
 registerJobHandler('customer_export',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The data export could not be completed. Try again.',
  work:(workspace,context)=>runCustomerExport(service,workspace,context)}));
 
+// v0.7 handover: the brief and the handover email for one saved request (shared/handover.ts).
+registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The handover could not be prepared. Use Resend in Leads.',
+ work:(workspace)=>processHandover(service,{workspace,...(job.payload||{}),attempt:Number(job.attempts)||1})}));
+
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});
  if(!job)return null;
@@ -41,6 +46,20 @@ export async function runOneJob({owner=PROCESS_ID,service={entities:entities('wo
   console.error(JSON.stringify({event:'job_failed',job:job.id,type:job.type,message:error instanceof Error?error.message.slice(0,200):'unknown'}));
   // Released for another attempt (attempts are capped when it is claimed again).
   await mutateJob(job.id,(row:any)=>row.lease_owner===owner?{status:row.status==='cancel_requested'?'cancel_requested':'processing',lease_owner:'',lease_expires_at:'',event:{kind:'attempt_failed'}}:null).catch(()=>{});
+  return null;
+ }
+}
+
+// Runs one named job now if it is still queued (the process that queued it); otherwise a worker has it or will.
+export async function runJobById(id:string,{owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
+ const job=await claimJob(id,{owner});
+ if(!job)return null;
+ const handler=handlers.get(job.type);
+ if(!handler)return null;
+ try{return await handler(job,{service,owner});}
+ catch(error){
+  if(error instanceof LeaseLost)return null;
+  await mutateJob(job.id,(row:any)=>row.lease_owner===owner?{status:'processing',lease_owner:'',lease_expires_at:'',event:{kind:'attempt_failed'}}:null).catch(()=>{});
   return null;
  }
 }

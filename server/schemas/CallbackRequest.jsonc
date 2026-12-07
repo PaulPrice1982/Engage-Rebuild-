@@ -72,6 +72,10 @@
     },
     "owner_host_name": {
       "type": "string"
+    },
+    "handover": {
+      "type": "object",
+      "description": "v0.7 handover: brief (versioned), email state, recipients and send attempts (shared/handover.ts)"
     }
   }
 }
