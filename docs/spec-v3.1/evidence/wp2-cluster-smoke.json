@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-07",
+  "layout": "scripts/serve-cluster.mjs --web 2 --workers 1 --port 3201 --balancer 3200 (SQLite engine, simulated provider)",
+  "upload_processed_by_worker": {"status":"completed","percent":100,"sources":1,"chunks":400,"seconds":0.603,"events":["queued","claimed:worker0","completed"]},
+  "drain": {"stopping_process_readiness":503,"body":{"status":"draining"},"balancer_during_drain":[200,200,200,200],"child_exit_code":0,"restarted_readiness":200},
+  "worker_restarts": 0
+}

@@ -2,6 +2,7 @@ import {useCallback,useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import AddKnowledgeDialog from '@/components/knowledge/AddKnowledgeDialog';
+import UploadJobs from '@/components/knowledge/UploadJobs';
 import {fileToBase64} from '@/lib/conversationWebView';
 
 // Upload and go: everything a business needs to give the assistant, on one screen, in four steps.
@@ -65,6 +66,7 @@ function ChecklistItem({entry,workspace,businessName,busy,onDone}){
 }
 
 export default function UploadAndGoPanel({workspace}){
+ const [uploadsKey,setUploadsKey]=useState(0);
  const [sources,setSources]=useState(null),[view,setView]=useState(null),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState(''),[adding,setAdding]=useState(false),[live,setLive]=useState('');
  const businessName=String(workspace.business_name||'your business');
  const load=useCallback(async()=>{
@@ -136,6 +138,7 @@ export default function UploadAndGoPanel({workspace}){
   {status&&<p role="status" className="text-sm text-muted-foreground">{status}</p>}
   {live&&!status&&<p role="status" className="text-sm">{live}</p>}
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  <AddKnowledgeDialog workspace={workspace} sources={sources} open={adding} onOpenChange={setAdding} onSaved={load}/>
+  <UploadJobs workspace={workspace} onFinished={load} refreshKey={uploadsKey}/>
+  <AddKnowledgeDialog workspace={workspace} sources={sources} open={adding} onOpenChange={setAdding} onSaved={()=>{load();setUploadsKey(k=>k+1);}}/>
  </section>;
 }

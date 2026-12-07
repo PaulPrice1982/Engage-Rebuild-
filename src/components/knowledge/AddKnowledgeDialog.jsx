@@ -93,8 +93,22 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     form.set('workspaceId', workspace.id);
     form.set('title', fileTitle);
     form.set('file', file);
-    const response = await base44.functions.invoke('ingestDocument', form);
+    // Spec v3.1: the server queues the file and answers at once with a job; the same request id makes a resent
+    // request return that job instead of a second upload.
+    const requestId = (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2)).replace(/-/g, '');
+    form.set('requestId', requestId);
+    let response;
+    try {
+      response = await base44.functions.invoke('ingestDocument', form);
+    } catch (err) {
+      // No answer (connection dropped): the upload may still have been received. Ask the server before reporting.
+      if (err?.response) throw err;
+      const found = await base44.functions.invoke('manageJobs', { action: 'list', workspaceId: workspace.id, type: 'knowledge_upload', limit: 20 }).then(({ data }) => (data?.jobs || []).find((job) => job.request_id === requestId)).catch(() => null);
+      if (!found) throw new Error('The connection dropped before the upload was confirmed. Please upload the file again.');
+      return { queued: true, added: 0, notes: [] };
+    }
     const data = response?.data || {};
+    if (data.job) return { queued: true, added: 0, notes: [] };
     const notes = [...(data.refused || []).map((item) => item.file + ': ' + item.message), ...(data.skipped || []).map((item) => item.file + ': ' + item.reason)];
     return { added: data.sources?.length || 1, notes };
   };
@@ -109,12 +123,13 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     setResults([]);
     setBusy(true);
     const outcome = [];
-    let added = 0;
+    let added = 0, queued = 0;
     for (const [index, file] of files.entries()) {
       setProgress({ done: index, total: files.length, current: file.name });
       try {
         const result = await uploadOne(file, files.length === 1 ? (title || file.name) : file.name);
         added += result.added;
+        if (result.queued) queued += 1;
         outcome.push({ file: file.name, ok: true, notes: result.notes });
       } catch (err) {
         outcome.push({ file: file.name, ok: false, message: readError(err) });
@@ -123,7 +138,9 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     setProgress(null);
     const failed = outcome.filter((item) => !item.ok);
     if (!failed.length && !outcome.some((item) => item.notes?.length)) {
-      finish(added === 1 ? 'Document imported — review and approve it to go live' : added + ' sources imported — review and approve them to go live');
+      finish(queued
+        ? (queued === 1 ? 'Upload received. It is being read now; progress shows under Uploads.' : queued + ' uploads received. They are being read now; progress shows under Uploads.')
+        : added === 1 ? 'Document imported — review and approve it to go live' : added + ' sources imported — review and approve them to go live');
       return;
     }
     // Something needs the owner's attention: keep the dialog open and show what happened to each file.

@@ -5,12 +5,13 @@ import {Button} from '@/components/ui/button';
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '@/components/ui/dialog';
 import {Checkbox} from '@/components/ui/checkbox';
 import AddKnowledgeDialog from './AddKnowledgeDialog';
+import UploadJobs from './UploadJobs';
 import RowMenu from '@/components/portal/RowMenu';
 const icons={document:FileText,website:Globe,text:AlignLeft};
 const stateOf=s=>s.archived?'Archived':s.status==='failed'?'Processing failed':s.approved?'Approved':'Awaiting approval';
 const badgeOf=state=>state==='Approved'?'ep-badge ep-live':state==='Archived'?'ep-badge ep-disabled':state==='Processing failed'?'ep-badge ep-disabled':'ep-badge ep-review';
 export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,suggestionsOpen=false,onSuggestions=undefined}){
- const [loadFailed,setLoadFailed]=useState(false);
+ const [loadFailed,setLoadFailed]=useState(false),[uploadsKey,setUploadsKey]=useState(0);
  const [sources,setSources]=useState([]),[loading,setLoading]=useState(true),[add,setAdd]=useState(false),[review,setReview]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState([]),[confirmDelete,setConfirmDelete]=useState(false),[notice,setNotice]=useState('');
  // v1.3 layout: search and status filter; select all applies to the filtered rows; a row menu can delete one source.
  const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[deleteOne,setDeleteOne]=useState(null),[showInfo,setShowInfo]=useState(true);
@@ -79,6 +80,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
    {bulkActions.map(operation=><Button key={operation.action} size="sm" variant="outline" disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setDeleteOne(null),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}
    {selectedSources.length>0&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>Clear selection</Button>}
   </div>}
+  <UploadJobs workspace={{...workspace,auto_approve_sources:autoApprove}} onFinished={load} refreshKey={uploadsKey}/>
   {notice&&<p role="status" className="ep-notice">{notice}</p>}
   {error&&!confirmDelete&&<p role="alert" className="ep-error">{error}</p>}
   {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="ep-card"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="ep-empty"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
@@ -97,7 +99,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
    <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={()=>{setConfirmDelete(false);setDeleteOne(null);}}>Cancel</Button><Button variant="destructive" disabled={busy||!deleting.length} onClick={()=>bulkUpdate(bulkActions[3],deleting)}>{busy?'Deleting…':'Delete permanently'}</Button></div>
   </DialogContent></Dialog>
-  <AddKnowledgeDialog workspace={{...workspace,auto_approve_sources:autoApprove}} sources={sources} open={add} onOpenChange={setAdd} onSaved={load}/>
+  <AddKnowledgeDialog workspace={{...workspace,auto_approve_sources:autoApprove}} sources={sources} open={add} onOpenChange={setAdd} onSaved={()=>{load();setUploadsKey(k=>k+1);}}/>
   <Dialog open={!!review} onOpenChange={v=>!v&&setReview(null)}><DialogContent className="max-w-3xl"><DialogHeader><DialogTitle>{review?.source?.title}</DialogTitle><DialogDescription>Read the extracted content and check its accuracy. Approved text may be quoted to website visitors.</DialogDescription></DialogHeader>
    {review?.previousContent&&<details className="rounded border p-3"><summary className="cursor-pointer text-sm">Currently approved version — compare with replacement below</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap p-3 text-sm">{review.previousContent}</pre></details>}
    <pre className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted p-5 font-body text-sm leading-relaxed">{review?.content||'No readable text.'}</pre>

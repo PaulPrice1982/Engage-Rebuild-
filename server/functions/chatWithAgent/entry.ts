@@ -39,6 +39,7 @@ import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRou
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack,withoutRecalled,answeredState,recalledFacts} from '../../shared/visitor-memory.ts';
 import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
+import {scanAdmission} from '../../shared/chat-admission.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -63,7 +64,9 @@ const abandonsPendingHandoff=message=>/^(?:no[.! ]*$|(?:no thanks|no thank you|n
 // Both default to direct execution for single-process tests; the API and voice paths pass the SQL lock.
 // answerCache is the answer cache store (server/shared/answer-cache.ts); without one no answer is cached or served
 // from the cache. onAnswerCached(workspace, service) is told when a voice answer has been cached, so its audio can be recorded.
-export default async function(req,{admit=(work,_key=undefined)=>work(),signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined,warm=false}:any={}) {
+// admission(workspace,visitorKey) applies the usage limits (shared/chat-admission.ts); the API passes the shared-counter
+// version, and without one the pre-v3.1 count of recent messages is used.
+export default async function(req,{admit=(work,_key=undefined)=>work(),admission=undefined,signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined,warm=false}:any={}) {
  try {
   const requestStarted=performance.now();let knowledgeFetchMs=0,knowledgeMatchMs=0,answerGenerationMs=0,answerVerificationMs=0,qualificationMs=0,knowledgeMatches=0;
   // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
@@ -89,13 +92,17 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
   const turnId=validTurnId(body.turnId);
   const admitted=await admit(async()=>{
     signal?.throwIfAborted();
-    const recent=asList(await service.entities.Message.filter({workspace_id:workspace.id,role:'visitor'},{sort:'-created_date',limit:1000}));
-    const now=Date.now(), inMinute=recent.filter(m=>Date.parse(m.created_date)>now-60000).length;
-    const today=new Date().toISOString().slice(0,10);
-    const inDay=recent.filter(m=>String(m.created_date).startsWith(today)).length;
-    if(inMinute>=20 || inDay>=Math.min(Number(workspace.daily_message_limit)||500,1000))
-      return Response.json({error:'This assistant has reached its current usage limit. Please contact the team.'},{status:429});
+    const now=Date.now();
     let conversation=null, token=String(body.sessionToken||'');
+    // Spec v3.1: limits are checked once the turn is known to be new (a retry of an accepted turn is not counted again)
+    // and before a new conversation is created, so a refused first message leaves nothing behind.
+    const applyLimits=async()=>{
+      const verdict=await (admission||scanAdmission(service))(workspace,String(conversation?.visitor_id||conversation?.id||body.visitorId||req.headers.get('x-forwarded-for')||'anonymous').slice(0,128));
+      if(verdict.refused==='visitor')return Response.json({error:'You are sending messages very quickly. Please wait a moment and try again.'},{status:429});
+      if(verdict.refused)return Response.json({error:'This assistant has reached its current usage limit. Please contact the team.'},{status:429});
+      return verdict;
+    };
+    let limits=null;
     if(body.conversationId){
       conversation=await service.entities.Conversation.get(String(body.conversationId)).catch(()=>null);
       if(!conversation || conversation.workspace_id!==workspace.id || (conversation.access_version||'')!==(workspace.access_version||'') || !token ||
@@ -104,7 +111,13 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
       // Recommendation 8: consent ticked after the conversation started is recorded on a later turn.
       const consent=forgetRequested(visitorText)?null:await memoryConsentUpdate(conversation,body.memoryToken,now);
       if(consent)conversation=await service.entities.Conversation.update(conversation.id,consent);
+      // A retry of a turn this conversation has already accepted returns its recorded outcome, not a second answer.
+      const replay=replayDecision(conversation.chat_turns,turnId);
+      if(replay)return Response.json(replay.kind==='replay'?{...replay.body,sessionToken:token,replayed:true}:replay.body,{status:replay.status});
+      if((conversation.message_count||0)>=60)return Response.json({error:'This chat has reached its message limit. Start a new conversation.'},{status:429});
+      limits=await applyLimits();if(limits instanceof Response)return limits;
     } else {
+      limits=await applyLimits();if(limits instanceof Response)return limits;
       const initialBd=await activeConfig(service,workspace.id);
       token=newToken();
       // Recommendation 8: only a visitor who opted in sends a memory token; only its digest is stored.
@@ -113,17 +126,17 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),signal=un
         callback_config:await callbackSnapshot(workspace.id),bd_version:initialBd?.version||-1,access_version:workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,
         session_digest:await digestToken(token),expires_at:new Date(now+86400000).toISOString(),preview:visitorText.slice(0,160),message_count:0,...memory.fields});
     }
-    // A retry of a turn this conversation has already accepted returns its recorded outcome, not a second answer.
-    const replay=replayDecision(conversation.chat_turns,turnId);
-    if(replay)return Response.json(replay.kind==='replay'?{...replay.body,sessionToken:token,replayed:true}:replay.body,{status:replay.status});
-    if((conversation.message_count||0)>=60)return Response.json({error:'This chat has reached its message limit. Start a new conversation.'},{status:429});
-    const visitorMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:visitorText,sources:[],grounded:false});
+    let visitorMessage;
+    try{visitorMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:visitorText,sources:[],grounded:false});}
+    catch(error){await limits?.release?.().catch(()=>{});throw error;}
     // Each accepted input advances the revision. Work begun for an older revision cannot commit route or question changes.
     const inputRevision=(Number(conversation.input_revision)||0)+1;
     const turnKey=turnId||visitorMessage.id;
     conversation=await service.entities.Conversation.update(conversation.id,{input_revision:inputRevision,chat_turns:startTurn(conversation.chat_turns,{id:turnKey,revision:inputRevision,channel:body.inputMode==='voice'?'voice':'text'})});
     return {conversation,token,visitorMessage,inputRevision,turnKey};
-  },workspace.id);
+  // Spec v3.1 CAP-01: admission is serialised per conversation (input revisions stay ordered), not per workspace, so one
+  // customer's visitors no longer queue behind each other. Limits are counted in shared counters, not under this lock.
+  },body.conversationId?'conversation:'+String(body.conversationId).slice(0,64):'admit:'+workspace.id+':'+(turnId||String(body.visitorId||'').slice(0,64)||String(Math.random())));
   if(admitted instanceof Response)return admitted;
   const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;
   const conversationLock=work=>lock('conversation:'+conversation.id,work);

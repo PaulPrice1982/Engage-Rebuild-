@@ -13,6 +13,8 @@
     "server": "tsx --env-file=.env server/index.ts",
     "server:dev": "tsx watch --env-file=.env server/index.ts",
     "start": "node --import tsx server/index.ts",
+    "worker": "node --import tsx server/worker.ts",
+    "serve:cluster": "node scripts/serve-cluster.mjs",
     "test": "node --import tsx --test tests/server/*.test.ts",
     "db:migrate": "tsx --env-file=.env scripts/migrate.ts",
     "db:bootstrap": "tsx --env-file=.env scripts/bootstrap.ts",

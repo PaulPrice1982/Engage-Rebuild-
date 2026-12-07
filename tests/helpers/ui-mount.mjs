@@ -1,0 +1,23 @@
+// Minimal hook runtime for rendering a console component to a plain tree in Node (same approach as customer-ui.mjs).
+import fs from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+export const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
+export const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'||typeof tree==='number'?String(tree):'';
+export const flush=()=>new Promise(resolve=>setImmediate(resolve));
+export function mount(file,name,globals){
+ const slots=[];let cursor=0,effects=[];
+ const changed=(old,deps)=>!old||!deps||deps.some((value,i)=>value!==old[i]);
+ const hooks={
+  useState(initial){const i=cursor++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];},
+  useRef(initial){const i=cursor++;return slots[i]||=({current:initial});},
+  useMemo(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,value:fn()};return slots[i].value;},
+  useCallback(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,fn};return slots[i].fn;},
+  useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
+ };
+ const source=fs.readFileSync(file,'utf8').replace(/^import [\s\S]*?;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
+ const context=vm.createContext({...hooks,window:{addEventListener(){},removeEventListener(){}},setInterval:()=>0,clearInterval(){},...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
+ return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
+}
+export const byText=(tree,text)=>nodes(tree).find(n=>n.type==='Button'&&words(n.children).includes(text));

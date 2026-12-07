@@ -19,6 +19,7 @@ import {LIVE_VOICES} from '../../shared/tenant-preferences.mjs';
 import {readSpeedReference,saveSpeedReference} from '../../shared/speed-reference.ts';
 import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
 import {warmEnabled,warmLimit} from '../../shared/answer-warm.ts';
+import {admissionCeilings} from '../../shared/chat-admission.ts';
 
 // Features a customer can be given, what each needs, and what it does, in plain words for the screen.
 export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
@@ -32,7 +33,10 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
 // checkbox that did nothing. A workspace that already carries it keeps it when staff save.
 export const STAFF_FEATURES=(TENANT_CAPABILITIES as readonly string[]).filter(key=>key in FEATURES);
 export const LIMITS={daily_message_limit:[1,1000,500],live_voice_session_limit:[1,10,2],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0]} as const;
-const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode'];
+// Spec v3.1 CAP-01: the message limits' ceilings come from the environment (shared/chat-admission.ts). By default they
+// are the pre-v3.1 values (1,000 a day, 20 a minute); the account owner raises them for a high-volume customer.
+export const limitsFor=(env:any=process.env)=>{const c=admissionCeilings(env);return {...LIMITS,daily_message_limit:[1,c.day,500] as const,minute_message_limit:[1,c.minute,20] as const};};
+const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','minute_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode'];
 
 const clampInt=(value:any,[min,max]:readonly [number,number,number])=>{const n=Math.round(Number(value));return Number.isFinite(n)?Math.min(max,Math.max(min,n)):null;};
 
@@ -70,9 +74,10 @@ export function staffChanges(workspace:any,values:any,env:any=process.env){
  }
  if('native_claims_verify' in values){if(!['audio','transcript'].includes(values.native_claims_verify))return {error:'Choose audio or transcript checking.'};changes.native_claims_verify=values.native_claims_verify;}
  if('realtime_voice_name' in values){if(!LIVE_VOICES.includes(values.realtime_voice_name))return {error:'Choose a supported live voice.'};changes.realtime_voice_name=values.realtime_voice_name;}
- for(const key of Object.keys(LIMITS) as (keyof typeof LIMITS)[]){
+ const limits:any=limitsFor(env);
+ for(const key of Object.keys(limits)){
   if(!(key in values))continue;
-  const n=clampInt(values[key],LIMITS[key]);
+  const n=clampInt(values[key],limits[key]);
   if(n===null)return {error:'Enter a number for '+key.replaceAll('_',' ')+'.'};
   changes[key]=n;
  }
@@ -88,10 +93,10 @@ export function workspaceControls(workspace:any,env:any=process.env){
  return {
   features:STAFF_FEATURES.map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:allowed.has(key)})),
   settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:LIVE_VOICES.includes(workspace?.realtime_voice_name)?workspace.realtime_voice_name:'marin',
-   daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],LIMITS.daily_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
+   daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],limitsFor(env).daily_message_limit),minute_message_limit:clampInt(workspace?.minute_message_limit??20,limitsFor(env).minute_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),
    voice_tuning:workspace?.voice_tuning||null,conversation_web_separation:workspace?.conversation_web_separation===true,small_talk_mode:workspace?.small_talk_mode==='strict'?'strict':'wider'},
-  options:{voices:LIVE_VOICES,tuning_limits:TUNING_LIMITS,eagerness:EAGERNESS,device_classes:DEVICE_CLASSES.filter(cls=>cls!=='default'),limits:LIMITS},
+  options:{voices:LIVE_VOICES,tuning_limits:TUNING_LIMITS,eagerness:EAGERNESS,device_classes:DEVICE_CLASSES.filter(cls=>cls!=='default'),limits:limitsFor(env)},
  };
 }
 

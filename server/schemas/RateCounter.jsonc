@@ -1,0 +1,47 @@
+{
+  "name": "RateCounter",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string"
+    },
+    "key_digest": {
+      "type": "string"
+    },
+    "window": {
+      "type": "string"
+    },
+    "count": {
+      "type": "number"
+    },
+    "expires_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "scope",
+    "count"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

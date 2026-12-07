@@ -278,7 +278,10 @@ export function buildContext(chunks, maxChars = 7000) {
 }
 
 // chunks: optional ready-made chunks, used by spreadsheet and CSV imports so each row stays whole in one chunk.
-export async function indexKnowledge(base44, workspace, { title, type, text, sourceUrl = '', fileUri = '', fileName = '', pageUrls = [], chunks: provided = null }) {
+// Spec v3.1 UP-01c/d (background uploads): activate:false leaves the source in 'processing' (never used by the assistant)
+// so every source from one upload goes live together through activateSources; writeBatch(source, run) wraps each
+// batch of 100 chunks (the worker holds a short per-source lock there) and onBatch reports progress.
+export async function indexKnowledge(base44, workspace, { title, type, text, sourceUrl = '', fileUri = '', fileName = '', pageUrls = [], chunks: provided = null }, { activate = true, writeBatch = null, onBatch = null, onCreated = null }: any = {}) {
   const chunks = Array.isArray(provided) ? provided.map((chunk) => String(chunk || '').trim()).filter(Boolean) : chunkText(text);
   const source = await base44.asServiceRole.entities.KnowledgeSource.create({
     workspace_id: workspace.id,
@@ -297,6 +300,9 @@ export async function indexKnowledge(base44, workspace, { title, type, text, sou
     chunk_count: chunks.length,
   });
 
+  // The worker records the new source in its checkpoint before any chunk is written, so a crash never orphans it.
+  await onCreated?.(source);
+
   const records = chunks.map((content, position) => ({
     workspace_id: workspace.id,
     source_id: source.id,
@@ -309,8 +315,11 @@ export async function indexKnowledge(base44, workspace, { title, type, text, sou
 
   try {
     for (let index = 0; index < records.length; index += 100) {
-      await base44.asServiceRole.entities.KnowledgeChunk.bulkCreate(records.slice(index, index + 100));
+      const batch = () => base44.asServiceRole.entities.KnowledgeChunk.bulkCreate(records.slice(index, index + 100));
+      await (writeBatch ? writeBatch(source, batch) : batch());
+      await onBatch?.(Math.min(records.length, index + 100), records.length, source);
     }
+    if (!activate) return {...source, status: chunks.length ? 'processing' : 'failed'};
     // A workspace admin may allow successfully read imports to go live without a review step.
     const approval = workspace.auto_approve_sources === true && chunks.length > 0
       ? {approved:true, approved_by:'Automatic approval (workspace setting)', approved_at:new Date().toISOString()}
@@ -321,4 +330,15 @@ export async function indexKnowledge(base44, workspace, { title, type, text, sou
     await base44.asServiceRole.entities.KnowledgeSource.update(source.id, {status:'failed', approved:false, error_message:'Indexing failed. Import the source again.'}).catch(() => {});
     throw error;
   }
+}
+
+// Spec v3.1 UP-01d: makes the sources of one background upload live together, after every file has been indexed.
+// Approval is unchanged: a source still needs approval unless the workspace approves imports itself.
+export async function activateSources(base44, workspace, ids: string[]) {
+  const approval = workspace.auto_approve_sources === true
+    ? {approved:true, approved_by:'Automatic approval (workspace setting)', approved_at:new Date().toISOString()}
+    : {};
+  const out = [];
+  for (const id of ids) out.push(await base44.asServiceRole.entities.KnowledgeSource.update(id, {...approval, status:'ready'}));
+  return out;
 }

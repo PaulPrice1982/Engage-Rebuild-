@@ -8,6 +8,7 @@ import {allRows} from '../shared/daily-maintenance.ts';
 import {runDailyMaintenance} from '../shared/daily-maintenance.ts';
 import {analyseWorkspace} from '../functions/manageLearning/entry.ts';
 import {generateSectorDrafts} from '../functions/manageSectorLearning/entry.ts';
+import {onlyOne} from './coordination.ts';
 export function startDailyMaintenance(){
  if(process.env.PUBLIC_ORIGIN!=='https://engage-dev.mialab.co.uk'||process.env.SQL_DATABASE!=='Detent-Engage-Dev'||Number(process.env.PORT)!==3003)return ()=>{};
  const service={entities:entities('daily-maintenance'),integrations},client={asServiceRole:service};
@@ -21,6 +22,7 @@ export function startDailyMaintenance(){
   ['retention',()=>runRetentionMaintenance()],
   ['usage_alerts',async()=>sendUsageAlerts({service,workspaces:await allRows(service.entities.Workspace,{}),lock:atomic,send:integrations.Core.SendEmail})],
  ];
- const stops=jobs.map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{const result=await work();console.log(JSON.stringify({event:'maintenance_complete',job:name,result}));}catch{console.error(JSON.stringify({event:'maintenance_failed',job:name}));}finally{running=false;}};const timer=setInterval(tick,15*60*1000),first=setTimeout(tick,30000);timer.unref();first.unref();return()=>{stopped=true;clearInterval(timer);clearTimeout(first);};});
+ const stops=jobs.map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{// Spec v3.1 SCALE-02: one process runs each job, however many are serving.
+ const {ran,result}=await onlyOne('maintenance:'+name,60*60*1000,work as any);if(!ran)return;console.log(JSON.stringify({event:'maintenance_complete',job:name,result}));}catch{console.error(JSON.stringify({event:'maintenance_failed',job:name}));}finally{running=false;}};const timer=setInterval(tick,15*60*1000),first=setTimeout(tick,30000);timer.unref();first.unref();return()=>{stopped=true;clearInterval(timer);clearTimeout(first);};});
  return()=>stops.forEach(stop=>stop());
 }

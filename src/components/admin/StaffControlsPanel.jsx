@@ -6,7 +6,8 @@ import {Button} from '@/components/ui/button';
 // live voice, one-voice checking, voice tuning, Conversation Web publishing rule, kept answers and pre-recording.
 // The server validates and clamps every value (manageStaffControls).
 const NUMBER_FIELDS=[
- ['daily_message_limit','Visitor messages per day','Default 500, maximum 1,000.'],
+ ['daily_message_limit','Visitor messages per day','Default 500.'],
+ ['minute_message_limit','Visitor messages per minute','Default 20. Each visitor is also limited on their own.'],
  ['live_voice_session_limit','Live voice sessions at once','Default 2, maximum 10.'],
  ['price_max_age_days','Price age limit (days)','0 means no limit. When set, prices older than this are not quoted.'],
  ['credit_tokens','Credit tokens','Extra model tokens on top of the monthly allowance.'],
@@ -21,7 +22,7 @@ export default function StaffControlsPanel({workspace,onChange}){
  if(error&&!data)return <section className="mt-5 rounded-lg border p-4"><p role="alert" className="text-sm text-destructive">{error}</p></section>;
  if(!data||!draft)return <section className="mt-5 rounded-lg border p-4"><p className="text-sm text-muted-foreground">Loading staff controls…</p></section>;
  const run=async(body,done)=>{setBusy(true);setError('');setMessage('');try{const {data:result}=await base44.functions.invoke('manageStaffControls',{workspaceId:workspace.id,...body});done?.(result);}catch(err){setError(err?.response?.data?.error||'The change could not be saved.');}finally{setBusy(false);}};
- const save=()=>run({action:'save',values:{capabilities:draft.capabilities,native_claims_verify:draft.native_claims_verify,realtime_voice_name:draft.realtime_voice_name,daily_message_limit:draft.daily_message_limit,
+ const save=()=>run({action:'save',values:{capabilities:draft.capabilities,native_claims_verify:draft.native_claims_verify,realtime_voice_name:draft.realtime_voice_name,daily_message_limit:draft.daily_message_limit,minute_message_limit:draft.minute_message_limit,
   live_voice_session_limit:draft.live_voice_session_limit,price_max_age_days:draft.price_max_age_days,credit_tokens:draft.credit_tokens,voice_tuning:draft.voice_tuning,conversation_web_separation:draft.conversation_web_separation}},
   result=>{setData(result);setDraft({...result.settings,capabilities:result.features.filter(f=>f.enabled).map(f=>f.key)});onChange?.(result.workspace);setMessage('Saved. The customer sees the change on their next page load.');});
  const toggle=key=>setDraft(d=>({...d,capabilities:d.capabilities.includes(key)?d.capabilities.filter(item=>item!==key&&!(key==='native_voice_v1'&&item==='native_claims_v1')):[...d.capabilities,key]}));
@@ -39,7 +40,7 @@ export default function StaffControlsPanel({workspace,onChange}){
    <label className="grid gap-1 text-sm">Live voice<select aria-label="Live voice" className="rounded-md border bg-background px-3 py-2" value={draft.realtime_voice_name} onChange={e=>setDraft({...draft,realtime_voice_name:e.target.value})}>{data.options.voices.map(voice=><option key={voice} value={voice}>{voice}</option>)}</select></label>
    {has('native_claims_v1')&&<label className="grid gap-1 text-sm">Claim checking<select aria-label="Claim checking" className="rounded-md border bg-background px-3 py-2" value={draft.native_claims_verify} onChange={e=>setDraft({...draft,native_claims_verify:e.target.value})}><option value="audio">Audio and transcript (safest, default)</option><option value="transcript">Transcript only (faster, not yet proven)</option></select></label>}
   </fieldset>}
-  <fieldset className="grid gap-3 sm:grid-cols-2"><legend className="text-sm font-medium">Limits</legend>{NUMBER_FIELDS.map(([key,label,help])=><label key={key} className="grid gap-1 text-sm">{label}<input type="number" min="0" aria-label={label} className="rounded-md border bg-background px-3 py-2" value={draft[key]??''} onChange={e=>setDraft({...draft,[key]:e.target.value})}/><span className="text-xs text-muted-foreground">{help}</span></label>)}
+  <fieldset className="grid gap-3 sm:grid-cols-2"><legend className="text-sm font-medium">Limits</legend>{NUMBER_FIELDS.map(([key,label,help])=><label key={key} className="grid gap-1 text-sm">{label}<input type="number" min="0" aria-label={label} className="rounded-md border bg-background px-3 py-2" value={draft[key]??''} onChange={e=>setDraft({...draft,[key]:e.target.value})}/><span className="text-xs text-muted-foreground">{help}{Array.isArray(data.options?.limits?.[key])?' Maximum '+Number(data.options.limits[key][1]).toLocaleString('en-GB')+'.':''}</span></label>)}
    <p className="text-xs text-muted-foreground sm:col-span-2">Live voice sessions across the whole platform: {data.settings.platform_voice_sessions}.</p></fieldset>
   <fieldset><legend className="text-sm font-medium">Voice tuning</legend><p className="text-xs text-muted-foreground">Blank uses the default. Values are kept within safe limits. Use the Voice tuning report from Dev recordings before changing these.</p>
    <label className="mt-2 flex items-center gap-2 text-sm">Device<select aria-label="Tuning device" className="rounded-md border bg-background px-3 py-2" value={tuningClass} onChange={e=>setTuningClass(e.target.value)}><option value="">All devices</option>{data.options.device_classes.map(cls=><option key={cls} value={cls}>{CLASS_LABELS[cls]||cls}</option>)}</select></label>

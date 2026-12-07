@@ -19,6 +19,9 @@ async function freshDatabase(name:string){
  await query("IF DB_ID(N'"+name+"') IS NOT NULL BEGIN ALTER DATABASE ["+name+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+name+"]; END; CREATE DATABASE ["+name+"];");
  await closeDatabase();process.env.SQL_DATABASE=name;
 }
+// Tables this fixture lacks: TranscriptImport (003) and, since spec v3.1, the migration 004 tables. Updated because the
+// package now carries migration 004 as well; the checks on 003 itself are unchanged.
+const ADDED=REVIEWED_MIGRATIONS.slice(1).flatMap((item:any)=>item.tables);
 const job=(n:number)=>({id:'import-'+'b'.repeat(11)+n+'-1',revision:1,status:'proposed',file_name:'call-'+n+'.txt',format:'txt',purpose:'workflow_design',checksum:String(n).repeat(64),
  created_at:new Date().toISOString(),created_by:'owner@example.invalid',expires_at:expiry(),flags:[],redaction:{counts:{}},turns:[{id:'t1',speaker:'visitor',text:'Synthetic'}],proposal:{items:[{id:'p1',kind:'route'}]},merged_items:[]});
 
@@ -38,10 +41,10 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   const conversation=await entity('Conversation').create({workspace_id:workspace.id,conversation_state:state,action_attempts:[{id:'attempt-1-1',action:'callback_booking',status:'running',idempotency_key:'conversation:synthetic'}]});
   const draft=await entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:'owner@example.invalid',version:0,status:'draft',transcript_imports:[job(1),job(2)],conversation_web:{routes:[],nodes:[],edges:[]},conversation_web_revision:4});
   const before=await columns();
-  assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'Only the new table is missing on the current Dev schema');
+  assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'Only the new tables are missing on the current Dev schema');
 
   await assert.rejects(()=>applyReviewedMigration(migration003+"\nTHROW 51000, 'Synthetic migration failure', 1;",{tables:['TranscriptImport'],lock:'transcript-import-schema-v1'}));
-  assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'A failed migration leaves nothing behind');
+  assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'A failed migration leaves nothing behind');
 
   const applied=await applyReviewedMigrations(review.migrations);
   assert.deepEqual(applied.applied,REVIEWED_MIGRATIONS.map((item:any)=>item.file));
@@ -49,7 +52,7 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,[],'Repeatable');
   const after=await columns();
   for(const column of before)assert.ok(after.some(next=>JSON.stringify(next)===JSON.stringify(column)),'Existing column unchanged: '+column.table_name+'.'+column.column_name);
-  assert.ok(after.filter(column=>column.table_name!=='TranscriptImport').length===before.length,'No column was added to an existing table');
+  assert.ok(after.filter(column=>!ADDED.includes(column.table_name)).length===before.length,'No column was added to an existing table');
   const indexes=(await query("SELECT i.name FROM sys.indexes i JOIN sys.tables t ON t.object_id=i.object_id WHERE t.name='TranscriptImport' AND i.name IS NOT NULL ORDER BY i.name")).recordset.map((row:any)=>row.name);
   assert.ok(indexes.includes('IX_TranscriptImport_workspace_id')&&indexes.includes('IX_TranscriptImport_created'));
 
@@ -73,6 +76,9 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   await entity('TranscriptImport').deleteMany({workspace_id:workspace.id});
   await atomic('rollback-003',()=>batches(rollback));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'An empty table is removed');
+  // Migration 004 is rolled back with its own script, which also refuses tables that hold rows.
+  await atomic('rollback-004',async()=>batches(await read('database/rollback/004-spec-v31.sql')));
+  assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'The empty v3.1 tables are removed');
   assert.deepEqual(await columns(),before,'Rolled back exactly to the earlier schema');
   assert.deepEqual(readState(await entity('Conversation').get(conversation.id)).facts,state.facts,'Conversations survive the rollback');
   await applyReviewedMigrations(review.migrations);

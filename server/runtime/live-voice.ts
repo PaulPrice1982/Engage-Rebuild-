@@ -19,7 +19,7 @@ import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledRespons
 import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
-import {atomic} from './store.ts';
+import {atomic,query} from './store.ts';
 import chatWithAgent from '../functions/chatWithAgent/entry.ts';
 import {memoScope,memoStats} from '../shared/rehearsal.ts';
 import {voiceTuning} from '../shared/voice-tuning.ts';
@@ -45,6 +45,8 @@ import {factsContext} from '../shared/conversation-state.ts';
 import {liveCorePack} from '../shared/live-core.ts';
 
 const sessions=new Map();
+import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
+import {sqliteEnabled} from './store-sqlite.ts';
 export async function closeLiveVoiceSessions(){
  await Promise.all([...sessions.values()].map(entry=>new Promise(resolve=>{
   if(!entry.socket||entry.socket.readyState>=2){entry.close?.();resolve(undefined);return;}
@@ -59,13 +61,44 @@ export function findLiveVoice(id,secret,workspaceId,conversationId){
 }
 export async function startLiveVoice(req,body,auth,conversation,dependencies={}){
  // CH12: explicit limits, and the slot is reserved before any provider setup so simultaneous starts cannot both pass.
- const admission=voiceAdmission([...sessions.values()],auth.workspace);
- if(!admission.ok)throw Error('Voice is busy for this customer. Try again shortly.');
+ // Spec v3.1 SCALE-02/09: with several serving processes the limits count every process's calls (shared voice leases),
+ // and the lease records which process owns the call so later requests for it can be forwarded there.
  const reservation:any={id:leaseToken(),secret:leaseToken(),reserved:true,closed:false,workspaceId:auth.workspace.id,conversationId:conversation.id};
+ const shared=dependencies.sharedAdmission!==false&&!dependencies.Socket;
+ if(shared){
+  const admitted=await reserveSharedVoice(reservation,auth.workspace);
+  if(!admitted.ok)throw Error('Voice is busy for this customer. Try again shortly.');
+ }else{
+  const admission=voiceAdmission([...sessions.values()],auth.workspace);
+  if(!admission.ok)throw Error('Voice is busy for this customer. Try again shortly.');
+ }
  sessions.set(reservation.id,reservation);
  try{return await openLiveVoice(req,body,auth,conversation,dependencies,reservation);}
- catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);throw error;}
+ catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);if(shared)void leaseRelease(VOICE_LEASE+reservation.id);throw error;}
 }
+
+// Shared voice admission: one short lock around counting the live voice leases of every process and taking a new one.
+export const VOICE_LEASE='voice-session:';
+const VOICE_LEASE_MS=45_000;
+async function reserveSharedVoice(reservation:any,workspace:any){
+ return atomic('voice-admission',async()=>{
+  const open=await activeVoiceLeases();
+  const admission=voiceAdmission(open.map((lease:any)=>({workspaceId:lease.meta?.workspace_id,closed:false})),workspace);
+  if(!admission.ok)return admission;
+  await leaseAcquire(VOICE_LEASE+reservation.id,{ttlMs:VOICE_LEASE_MS,meta:{workspace_id:workspace.id,url:internalUrl()}});
+  return admission;
+ });
+}
+export async function activeVoiceLeases(now=Date.now()){
+ const lite=sqliteEnabled(),T=lite?'"ProcessLease"':'[engage].[ProcessLease]';
+ const name=lite?"json_extract([data],'$.name')":"JSON_VALUE([data],'$.name')",exp=lite?"json_extract([data],'$.expires_at')":"JSON_VALUE([data],'$.expires_at')";
+ const rows=(await query('SELECT [data] FROM '+T+' WHERE '+name+' LIKE @p0 AND '+exp+'>@p1',[VOICE_LEASE+'%',new Date(now).toISOString()])).recordset||[];
+ return rows.map((row:any)=>JSON.parse(row.data));
+}
+// The address other serving processes use to reach this one (loopback; set by the launcher).
+export const internalUrl=()=>String(process.env.ENGAGE_INTERNAL_URL||('http://127.0.0.1:'+(process.env.PORT||3001)));
+export async function renewVoiceLease(id:string,workspaceId:string){await leaseAcquire(VOICE_LEASE+id,{ttlMs:VOICE_LEASE_MS,meta:{workspace_id:workspaceId,url:internalUrl()}}).catch(()=>false);}
+export async function voiceOwner(id:string){const lease=await leaseHolder(VOICE_LEASE+id).catch(()=>null);return lease&&lease.owner!==PROCESS_ID?lease:null;}
 async function openLiveVoice(req,body,auth,conversation,dependencies:any,reservation:any){
  // v0.14: every voice conversation runs on ChatGPT Live (LIVE_ENGINE=off returns to the previous voice path).
  if(liveEngineEnabled())return openLiveBrainSession(req,body,auth,conversation,dependencies,reservation);
@@ -128,7 +161,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    entry.speech?.handle(event);sendProvider(event);
   };
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;entry.speech?.close();entry.audio=[];waiter.close();
+   if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);entry.speech?.close();entry.audio=[];waiter.close();
    if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',...deliverySummary(entry.issued,entry.speech?.cacheStats),voice_timing:{...timingSummary(entry.timing.turns),device_class:deviceClassName,...(entry.turnStats?.summary()||{})},device_class:deviceClassName,early_answer_releases:entry.earlyReleases||0,rehearsals:entry.rehearsals||0,rehearsal_reuse:memoStats(memoScope(conversation.id,body.sessionToken)).hits,evidence_prefetches:entry.prefetch.records.length,device_unsupported:entry.deviceUnsupported,...(entry.turnTaking?.semantic?{device_profile:entry.turnTaking.profile,backchannels_ignored:entry.turnTaking.dropped,barge_in_detection_ms:entry.turnTaking.detections.slice(-50)}:{}),...(coordinator?{native_replies:coordinator.decisions.filter((d:any)=>d.renderer==='native').length,exact_replies:coordinator.decisions.filter((d:any)=>d.renderer==='strict').length,native_fallbacks:entry.nativeFallbacks||0,blocked_tool_calls:coordinator.blockedToolCalls,acknowledgements:coordinator.acknowledgements}:{}),...(entry.claimRenderer?{native_claims_validated:entry.nativeClaimStats.validated,native_claims_mismatches:entry.nativeClaimStats.mismatches,native_claims_errors:entry.nativeClaimStats.errors,native_claims_fallbacks:entry.nativeClaimStats.fallbacks,native_claims_exact:entry.nativeClaimStats.exact}:{}),duration_seconds:providerSeconds??(eleven?Math.round((Date.now()-startedAt)/1000):0),duration_reported:providerSeconds!==null||eleven,...providerBreakdown,connected_seconds:Math.round((Date.now()-startedAt)/1000),ended_at:new Date().toISOString()}).catch(()=>console.error('Live usage completion failed.'));entry.controller?.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(realtimeCall){entry.claimRenderer?.close();transcriptRouter?.close();gate?.close();coordinator?.close();realtimeSpeech.close();void realtimeCall.hangup();socket.terminate();}
    else if(socket){send({type:'session.close'});const force=setTimeout(()=>socket.terminate(),15000);force.unref();socket.once('close',()=>clearTimeout(force));}
@@ -230,6 +263,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    entry.timer=setTimeout(()=>entry.close(),LIVE_VOICE_MAX_MS);entry.timer.unref();
    let checking=false;
    entry.heartbeat=setInterval(async()=>{
+    void renewVoiceLease(id,auth.workspace.id);
     if(checking||entry.closed)return;checking=true;
     try{const client=createClientFromRequest(req),current=await voiceAccess(client,req,body);if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}
    },15000);entry.heartbeat.unref();
@@ -283,7 +317,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;brain.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
    if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',duration_seconds:Math.round((Date.now()-startedAt)/1000),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});
    void call.hangup();try{socket.terminate();}catch{}
    entry.notify();entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref?.();
@@ -298,7 +332,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    entry.controller={ready:greet};const fallbackGreet=setTimeout(greet,4000);fallbackGreet.unref?.();
    entry.timer=setTimeout(()=>entry.close(),LIVE_VOICE_MAX_MS);entry.timer.unref?.();
    let checking=false;
-   entry.heartbeat=setInterval(async()=>{if(checking||entry.closed)return;checking=true;
+   entry.heartbeat=setInterval(async()=>{if(checking||entry.closed)return;checking=true;void renewVoiceLease(id,workspace.id);
     try{const client=createClientFromRequest(req),current=await voiceAccess(client,req,body);if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}},15000);entry.heartbeat.unref?.();
    return {id,secret,sdp:call.sdp,maxDurationMs:LIVE_VOICE_MAX_MS,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName};
   }catch(error){entry.close();throw error;}

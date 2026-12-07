@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "4b5a490a8ec1a29ba34098567f9987859fdada87fb4836652c17835f4aed0aec",
+  "sourceSchemaSha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -17,6 +17,10 @@
     {
       "sha256": "4b5a490a8ec1a29ba34098567f9987859fdada87fb4836652c17835f4aed0aec",
       "description": "Fresh-install baseline with the TranscriptImport table (2026.12.01v0.15 CH14)"
+    },
+    {
+      "sha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
+      "description": "Fresh-install baseline with the spec v3.1 tables (2026.12.07)"
     }
   ],
   "migrations": [
@@ -41,6 +45,18 @@
         "TranscriptImport"
       ],
       "rollback": "database/rollback/003-transcript-import.sql (manual; refuses while the table holds imports)"
+    },
+    {
+      "file": "database/004-spec-v31.sql",
+      "sha256": "f5f1692fe89ee1d43c2df1c33ba8f605a3e629a8339e8fd7958b41362cc0344a",
+      "tables": [
+        "BackgroundJob",
+        "ConversationProposal",
+        "GuidanceArchive",
+        "IdempotencyRecord",
+        "ProcessLease",
+        "RateCounter"
+      ]
     }
   ],
   "existingTableChanges": [

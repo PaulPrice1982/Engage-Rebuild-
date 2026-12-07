@@ -1,0 +1,44 @@
+// Spec v3.1 UP-01, SCALE-07: which lock (if any) the API holds around a function call.
+//
+// Before v3.1 almost every function ran inside one SQL transaction holding an exclusive lock on the whole customer
+// workspace for its full duration. A knowledge upload (parsing and indexing on the API process) therefore blocked
+// every settings change, every voice start and, through chat admission, every visitor of that customer.
+//
+// Now each function falls into one of three groups:
+//  - unlocked: the function takes its own short locks where it needs them (chat, uploads, jobs) or only reads.
+//  - scoped: the function still runs in one transaction, but under a lock for its own feature area of the workspace,
+//    so an upload, a Conversation Web edit and an instant-reply decision no longer wait for each other.
+//  - workspace: every other function keeps the original whole-workspace lock (unchanged behaviour).
+export const UNLOCKED=new Set([
+ // Pre-v3.1 direct functions: their own short locks.
+ 'chatWithAgent','switchConversationMode','manageCallbacks','manageInternalCalendar','converseWithAgent','askDetent','manageCustomerOnboarding','manageBridalSpeechEngine',
+ // v3.1: an upload only stages files and queues a job; the worker indexes under per-source locks (shared/jobs.ts).
+ 'ingestDocument','manageJobs',
+ // Reads, or a single self-locking record update.
+ 'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','recordDisplayTiming','recordBookingLinkClick',
+]);
+// Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
+export const SCOPED:Record<string,string>={
+ manageInstantReplies:'instant-replies',manageConversationWeb:'conversation-web',manageLearning:'learning',manageSectorLearning:'sector-learning',
+ importConversationTranscript:'transcript-import',manageKnowledgeSource:'knowledge-source',deleteKnowledgeSource:'knowledge-source',
+ ingestText:'knowledge-ingest',ingestWebsite:'knowledge-ingest',getAIIntegrationStatus:'ai-status',
+ transcribeVoice:'speech',speakAgentReply:'speech',manageLiveVoice:'voice',
+};
+// Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).
+const VOICE_UNLOCKED=['edit','answer','transcript','status'];
+
+// Returns null for no wrapper transaction, or the lock key to hold.
+export function lockKeyFor(name:string,body:any,fallback:string){
+ if(UNLOCKED.has(name))return null;
+ if(name==='manageLiveVoice'&&VOICE_UNLOCKED.includes(body?.action))return null;
+ const workspace=String(body?.workspaceId||body?.key||'');
+ const area=SCOPED[name];
+ if(area){
+  // A source-level call locks only that source (before v3.1 a call with only sourceId fell back to the request path,
+  // a lock shared by every customer on the platform).
+  if(area==='knowledge-source'&&body?.sourceId)return area+':'+String(body.sourceId).slice(0,80);
+  if(area==='speech'&&body?.conversationId)return area+':'+String(body.conversationId).slice(0,80);
+  return area+':'+(workspace||fallback);
+ }
+ return workspace||fallback;
+}

@@ -184,5 +184,58 @@ Columns: **Existing** = what the code does today (verified). **Change** = what t
 | C-01..C-13 | Appendix C source groups S1 §01–§06, S2, images, S3 ×3, S4 ×2 | Mapped to the rows above (see omission audit) |
 | C-interp | Interpretations: deadlines replace p95 gate; voice measured to audible onset; settings are proposals | Departures section |
 
+## Status by work package
+
+Updated as each work package is committed. Rows not listed here are **Planned**.
+
+### WP2: shared coordination, multi-process serving, background uploads (2026.12.07v0.3)
+
+| ID | Status | Evidence |
+|---|---|---|
+| SCALE-01 | Implemented and verified | Findings table above; audio path unchanged |
+| SCALE-02 | Implemented and verified locally; target-environment run unverified | `scripts/serve-cluster.mjs`; tests/server/spec31-serving.test.ts; evidence/wp2-cluster-smoke.json (2 web + 1 worker: worker processed an upload, draining process reported 503 while the balancer kept serving, clean restart) |
+| SCALE-03 | Implemented and verified | Per-conversation admission key replaces the workspace key; existing isolation tests pass |
+| SCALE-04 | Implemented and verified; pool sizing for the target is an action for Tom | `SQL_POOL_MAX`; `/api/metrics` lock wait and hold per lock family (internal requests only) |
+| SCALE-07 | Partly implemented (admission rejects are clear and counted); deadline work lands in WP4 | spec31-coordination admission test |
+| SCALE-08 | Implemented and verified | Draining readiness; job lease expiry reclaim; spec31-jobs crash recovery test |
+| SCALE-09 | Implemented and verified | Shared RateCounter limits across processes (spec31-coordination, spec31-serving); per-visitor chat limit; voice start/stop off the workspace lock |
+| UP-01a | Implemented and verified | 202 with job id after staging; spec31-jobs enqueue test |
+| UP-01b | Implemented and verified | server/worker.ts; per-tenant and global limits; no double claim (spec31-jobs) |
+| UP-01c | Implemented and verified | lock-policy.ts; upload interference test |
+| UP-01d | Implemented and verified | Sources stay invisible until one activation step (spec31-jobs) |
+| UP-01e | Implemented and verified | Per-file checkpoints, lease reclaim, attempt cap (spec31-jobs) |
+| UP-02 | Implemented and verified | publicJob never reports 100% before the end; per-file stages; UI test spec31-ui.mjs |
+| UP-03 | Implemented and verified | manageJobs get/list/cancel/retry; request-id reconciliation after a dropped connection (spec31-ui.mjs) |
+| UP-04 | Implemented and verified | Upload holds no workspace lock (spec31-coordination interference test) |
+| CAP-01 | Not met yet locally (instant answers above 1 s); 3,000-user target run blocked on target environment | evidence/wp2-300-o.json, wp2-300-b.json, wp2-cluster-300-o.json against baseline-300-*.json |
+
+WP2 load comparison (simulated provider, 300 users, 3 turns, 2 tenants; milliseconds):
+
+| Run | Class | p50 | p95 | p99 | Max | Deadline misses | Errors / rejects |
+|---|---|---|---|---|---|---|---|
+| Overlapping, baseline | Verified | 1413 | 1828 | 1922 | 1990 | 0 | 0 / 0 |
+| Overlapping, WP2 | Verified | 1175 | 1379 | 1485 | 1523 | 0 | 0 / 0 |
+| Overlapping, baseline | Instant | 1388 | | 1856 | | 452 of 461 | 0 / 0 |
+| Overlapping, WP2 | Instant | 1173 | | 1471 | | 417 of 444 | 0 / 0 |
+| Burst, baseline | Verified | 4256 | | 6624 | | 445 of 445 | 0 / 0 |
+| Burst, WP2 | Verified | 1903 | 2150 | 2229 | | 129 of 429 | 0 / 0 |
+| Burst, WP2 | Instant | 1869 | | 2234 | | 471 of 471 | 0 / 0 |
+
+Instant answers still miss the 1 s deadline because every turn goes through the full generation path. The
+answer-first path (WP4) is what closes that gap.
+
 ## Departures
-None yet.
+
+1. **Rate limits moved to a shared store.** The per-IP limits (API 300 a minute, sign-in 40 per 15 minutes, each
+   login function 30 per 15 minutes) keep their values but are now counted in the database so several processes share
+   one allowance. If the database is unreachable each process falls back to counting in memory; limits never switch off.
+2. **Per-minute message limit is a setting, not a schema column.** `minute_message_limit` is stored on the workspace
+   record without a new column, because adding a schema property would alter an existing business table, which the
+   migration review forbids. Defaults are unchanged (20 a minute, 500 a day); the account owner can raise the
+   ceilings with `ENGAGE_MAX_MINUTE_MESSAGES` and `ENGAGE_MAX_DAILY_MESSAGES`.
+3. **New per-visitor limit.** 12 messages a minute per visitor (`ENGAGE_VISITOR_MINUTE_LIMIT`), so one visitor cannot
+   use a whole workspace's allowance.
+4. **SQLite is single-process.** The local SQLite engine only locks within one process. Multi-process serving needs
+   SQL Server. Job claims use compare-and-set and stay safe either way.
+5. **STORAGE_PATH must be shared** when workers run on a different machine from the web processes, because uploads
+   are staged there before the worker reads them.

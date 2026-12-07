@@ -1,0 +1,119 @@
+{
+  "name": "BackgroundJob",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "knowledge_upload",
+        "conversation_analysis",
+        "guidance_migration"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "queued",
+        "processing",
+        "partially_failed",
+        "completed",
+        "failed",
+        "cancel_requested",
+        "cancelled"
+      ]
+    },
+    "stage": {
+      "type": "string"
+    },
+    "files": {
+      "type": "array"
+    },
+    "counts": {
+      "type": "object"
+    },
+    "progress": {
+      "type": "object"
+    },
+    "attempts": {
+      "type": "number"
+    },
+    "max_attempts": {
+      "type": "number"
+    },
+    "lease_owner": {
+      "type": "string"
+    },
+    "lease_expires_at": {
+      "type": "string"
+    },
+    "heartbeat_at": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "requested_by": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "finished_at": {
+      "type": "string"
+    },
+    "queued_at": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "result": {
+      "type": "object"
+    },
+    "payload": {
+      "type": "object"
+    },
+    "checkpoint": {
+      "type": "object"
+    },
+    "priority": {
+      "type": "number"
+    },
+    "events": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "type",
+    "status"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

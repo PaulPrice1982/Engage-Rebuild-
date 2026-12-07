@@ -55,7 +55,9 @@ BEGIN
  [adopted_by] AS JSON_VALUE([data], '$.adopted_by'),
  [adopted_at] AS JSON_VALUE([data], '$.adopted_at'),
  [retired_by] AS JSON_VALUE([data], '$.retired_by'),
- [retired_at] AS JSON_VALUE([data], '$.retired_at')
+ [retired_at] AS JSON_VALUE([data], '$.retired_at'),
+ [edited_by] AS JSON_VALUE([data], '$.edited_by'),
+ [edited_at] AS JSON_VALUE([data], '$.edited_at')
  );
  CREATE INDEX [IX_AgentGuidance_created] ON [engage].[AgentGuidance] ([created_date]);
  ALTER TABLE [engage].[AgentGuidance] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -69,12 +71,17 @@ BEGIN
  [provider] AS JSON_VALUE([data], '$.provider'),
  [model] AS JSON_VALUE([data], '$.model'),
  [operation] AS JSON_VALUE([data], '$.operation'),
+ [channel] AS JSON_VALUE([data], '$.channel'),
  [input_tokens] AS TRY_CONVERT(float,JSON_VALUE([data], '$.input_tokens')),
  [output_tokens] AS TRY_CONVERT(float,JSON_VALUE([data], '$.output_tokens')),
  [cached_tokens] AS TRY_CONVERT(float,JSON_VALUE([data], '$.cached_tokens')),
+ [cache_write_tokens] AS TRY_CONVERT(float,JSON_VALUE([data], '$.cache_write_tokens')),
  [total_tokens] AS TRY_CONVERT(float,JSON_VALUE([data], '$.total_tokens')),
  [tokens_reported] AS CASE JSON_VALUE([data], '$.tokens_reported') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [duration_seconds] AS TRY_CONVERT(float,JSON_VALUE([data], '$.duration_seconds')),
+ [active_seconds] AS TRY_CONVERT(float,JSON_VALUE([data], '$.active_seconds')),
+ [paused_seconds] AS TRY_CONVERT(float,JSON_VALUE([data], '$.paused_seconds')),
+ [characters_submitted] AS TRY_CONVERT(float,JSON_VALUE([data], '$.characters_submitted')),
  [ended_at] AS JSON_VALUE([data], '$.ended_at'),
  [status] AS JSON_VALUE([data], '$.status'),
  [duration_reported] AS CASE JSON_VALUE([data], '$.duration_reported') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
@@ -105,15 +112,6 @@ BEGIN
  [owner_email] AS JSON_VALUE([data], '$.owner_email'),
  [version] AS TRY_CONVERT(float,JSON_VALUE([data], '$.version')),
  [status] AS JSON_VALUE([data], '$.status'),
- [goal] AS JSON_VALUE([data], '$.goal'),
- [goal_label] AS JSON_VALUE([data], '$.goal_label'),
- [description] AS JSON_VALUE([data], '$.description'),
- [tone] AS JSON_VALUE([data], '$.tone'),
- [disclosure] AS JSON_VALUE([data], '$.disclosure'),
- [greeting] AS JSON_VALUE([data], '$.greeting'),
- [handoff_offer] AS JSON_VALUE([data], '$.handoff_offer'),
- [unsupported_text] AS JSON_VALUE([data], '$.unsupported_text'),
- [confirmation_text] AS JSON_VALUE([data], '$.confirmation_text'),
  [host_name] AS JSON_VALUE([data], '$.host_name'),
  [host_email] AS JSON_VALUE([data], '$.host_email'),
  [service_label] AS JSON_VALUE([data], '$.service_label'),
@@ -126,6 +124,7 @@ BEGIN
  [rolled_back_from] AS TRY_CONVERT(float,JSON_VALUE([data], '$.rolled_back_from')),
  [team_handover] AS JSON_QUERY([data], '$.team_handover'),
  [question_bank_instructions] AS JSON_VALUE([data], '$.question_bank_instructions'),
+ [bd_instructions] AS JSON_VALUE([data], '$.bd_instructions'),
  [question_bank_source] AS JSON_VALUE([data], '$.question_bank_source')
  );
  CREATE INDEX [IX_BDConfigVersion_created] ON [engage].[BDConfigVersion] ([created_date]);
@@ -171,6 +170,39 @@ BEGIN
  CREATE INDEX [IX_BDQuestion_created] ON [engage].[BDQuestion] ([created_date]);
  ALTER TABLE [engage].[BDQuestion] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
  CREATE INDEX [IX_BDQuestion_workspace_id] ON [engage].[BDQuestion] ([idx_workspace_id]);
+END;
+GO
+IF OBJECT_ID(N'engage.BackgroundJob',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[BackgroundJob] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [type] AS JSON_VALUE([data], '$.type'),
+ [status] AS JSON_VALUE([data], '$.status'),
+ [stage] AS JSON_VALUE([data], '$.stage'),
+ [files] AS JSON_QUERY([data], '$.files'),
+ [counts] AS JSON_QUERY([data], '$.counts'),
+ [progress] AS JSON_QUERY([data], '$.progress'),
+ [attempts] AS TRY_CONVERT(float,JSON_VALUE([data], '$.attempts')),
+ [max_attempts] AS TRY_CONVERT(float,JSON_VALUE([data], '$.max_attempts')),
+ [lease_owner] AS JSON_VALUE([data], '$.lease_owner'),
+ [lease_expires_at] AS JSON_VALUE([data], '$.lease_expires_at'),
+ [heartbeat_at] AS JSON_VALUE([data], '$.heartbeat_at'),
+ [request_id] AS JSON_VALUE([data], '$.request_id'),
+ [idempotency_key] AS JSON_VALUE([data], '$.idempotency_key'),
+ [requested_by] AS JSON_VALUE([data], '$.requested_by'),
+ [started_at] AS JSON_VALUE([data], '$.started_at'),
+ [finished_at] AS JSON_VALUE([data], '$.finished_at'),
+ [queued_at] AS JSON_VALUE([data], '$.queued_at'),
+ [error] AS JSON_VALUE([data], '$.error'),
+ [result] AS JSON_QUERY([data], '$.result'),
+ [payload] AS JSON_QUERY([data], '$.payload'),
+ [checkpoint] AS JSON_QUERY([data], '$.checkpoint'),
+ [priority] AS TRY_CONVERT(float,JSON_VALUE([data], '$.priority')),
+ [events] AS JSON_QUERY([data], '$.events')
+ );
+ CREATE INDEX [IX_BackgroundJob_created] ON [engage].[BackgroundJob] ([created_date]);
+ ALTER TABLE [engage].[BackgroundJob] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_BackgroundJob_workspace_id] ON [engage].[BackgroundJob] ([idx_workspace_id]);
 END;
 GO
 IF OBJECT_ID(N'engage.Booking',N'U') IS NULL
@@ -376,16 +408,21 @@ BEGIN
  [visitor_id] AS JSON_VALUE([data], '$.visitor_id'),
  [page_url] AS JSON_VALUE([data], '$.page_url'),
  [preview] AS JSON_VALUE([data], '$.preview'),
+ [test_harness] AS CASE JSON_VALUE([data], '$.test_harness') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.message_count')),
  [session_digest] AS JSON_VALUE([data], '$.session_digest'),
  [expires_at] AS JSON_VALUE([data], '$.expires_at'),
  [host_origin] AS JSON_VALUE([data], '$.host_origin'),
  [access_version] AS JSON_VALUE([data], '$.access_version'),
+ [approved_handoff_source_id] AS JSON_VALUE([data], '$.approved_handoff_source_id'),
+ [approved_handoff_scope_key] AS JSON_VALUE([data], '$.approved_handoff_scope_key'),
+ [approved_handoff_subject_message_id] AS JSON_VALUE([data], '$.approved_handoff_subject_message_id'),
  [bd_state] AS JSON_VALUE([data], '$.bd_state'),
  [bd_version] AS TRY_CONVERT(float,JSON_VALUE([data], '$.bd_version')),
  [bd_handoff] AS JSON_VALUE([data], '$.bd_handoff'),
  [bd_booking_requested] AS CASE JSON_VALUE([data], '$.bd_booking_requested') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [bd_answered_keys] AS JSON_QUERY([data], '$.bd_answered_keys'),
+ [bd_asked_keys] AS JSON_QUERY([data], '$.bd_asked_keys'),
  [lead_id] AS JSON_VALUE([data], '$.lead_id'),
  [anonymised] AS CASE JSON_VALUE([data], '$.anonymised') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [visitor_message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.visitor_message_count')),
@@ -416,6 +453,54 @@ BEGIN
  CREATE INDEX [IX_ConversationArchive_conversation_id] ON [engage].[ConversationArchive] ([idx_conversation_id]);
 END;
 GO
+IF OBJECT_ID(N'engage.ConversationProposal',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[ConversationProposal] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [agent_id] AS JSON_VALUE([data], '$.agent_id'),
+ [type] AS JSON_VALUE([data], '$.type'),
+ [canonical_intent] AS JSON_VALUE([data], '$.canonical_intent'),
+ [intent_key] AS JSON_VALUE([data], '$.intent_key'),
+ [title] AS JSON_VALUE([data], '$.title'),
+ [aliases] AS JSON_QUERY([data], '$.aliases'),
+ [category] AS JSON_VALUE([data], '$.category'),
+ [evidence_refs] AS JSON_QUERY([data], '$.evidence_refs'),
+ [excerpts] AS JSON_QUERY([data], '$.excerpts'),
+ [distinct_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.distinct_count')),
+ [sample_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.sample_count')),
+ [unanswered_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.unanswered_count')),
+ [date_range] AS JSON_QUERY([data], '$.date_range'),
+ [transitions] AS JSON_QUERY([data], '$.transitions'),
+ [proposed_answer] AS JSON_VALUE([data], '$.proposed_answer'),
+ [answer_origin] AS JSON_VALUE([data], '$.answer_origin'),
+ [graph_patch] AS JSON_QUERY([data], '$.graph_patch'),
+ [knowledge_refs] AS JSON_QUERY([data], '$.knowledge_refs'),
+ [evidence_fingerprint] AS JSON_VALUE([data], '$.evidence_fingerprint'),
+ [missing_facts] AS JSON_QUERY([data], '$.missing_facts'),
+ [supplied_facts] AS JSON_QUERY([data], '$.supplied_facts'),
+ [ambiguities] AS JSON_QUERY([data], '$.ambiguities'),
+ [status] AS JSON_VALUE([data], '$.status'),
+ [base_revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.base_revision')),
+ [revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.revision')),
+ [reviewer] AS JSON_VALUE([data], '$.reviewer'),
+ [reviewed_at] AS JSON_VALUE([data], '$.reviewed_at'),
+ [accepted_reply] AS JSON_QUERY([data], '$.accepted_reply'),
+ [draft_revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.draft_revision')),
+ [idempotency_key] AS JSON_VALUE([data], '$.idempotency_key'),
+ [analysis_run] AS JSON_VALUE([data], '$.analysis_run'),
+ [evidence_hash] AS JSON_VALUE([data], '$.evidence_hash'),
+ [rank] AS TRY_CONVERT(float,JSON_VALUE([data], '$.rank')),
+ [last_seen_at] AS JSON_VALUE([data], '$.last_seen_at'),
+ [first_seen_at] AS JSON_VALUE([data], '$.first_seen_at'),
+ [audit] AS JSON_QUERY([data], '$.audit'),
+ [renewal_reason] AS JSON_VALUE([data], '$.renewal_reason'),
+ [source] AS JSON_VALUE([data], '$.source')
+ );
+ CREATE INDEX [IX_ConversationProposal_created] ON [engage].[ConversationProposal] ([created_date]);
+ ALTER TABLE [engage].[ConversationProposal] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_ConversationProposal_workspace_id] ON [engage].[ConversationProposal] ([idx_workspace_id]);
+END;
+GO
 IF OBJECT_ID(N'engage.CustomerErasure',N'U') IS NULL
 BEGIN
  CREATE TABLE [engage].[CustomerErasure] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
@@ -427,6 +512,42 @@ BEGIN
  [error] AS JSON_VALUE([data], '$.error')
  );
  CREATE INDEX [IX_CustomerErasure_created] ON [engage].[CustomerErasure] ([created_date]);
+END;
+GO
+IF OBJECT_ID(N'engage.GuidanceArchive',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[GuidanceArchive] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [record_type] AS JSON_VALUE([data], '$.record_type'),
+ [record_id] AS JSON_VALUE([data], '$.record_id'),
+ [record] AS JSON_QUERY([data], '$.record'),
+ [classification] AS JSON_VALUE([data], '$.classification'),
+ [classification_reason] AS JSON_VALUE([data], '$.classification_reason'),
+ [replacement] AS JSON_QUERY([data], '$.replacement'),
+ [migration_run] AS JSON_VALUE([data], '$.migration_run'),
+ [archived_at] AS JSON_VALUE([data], '$.archived_at'),
+ [archived_by] AS JSON_VALUE([data], '$.archived_by'),
+ [restored_at] AS JSON_VALUE([data], '$.restored_at')
+ );
+ CREATE INDEX [IX_GuidanceArchive_created] ON [engage].[GuidanceArchive] ([created_date]);
+ ALTER TABLE [engage].[GuidanceArchive] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_GuidanceArchive_workspace_id] ON [engage].[GuidanceArchive] ([idx_workspace_id]);
+END;
+GO
+IF OBJECT_ID(N'engage.IdempotencyRecord',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[IdempotencyRecord] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [operation] AS JSON_VALUE([data], '$.operation'),
+ [key] AS JSON_VALUE([data], '$.key'),
+ [status] AS JSON_VALUE([data], '$.status'),
+ [response] AS JSON_VALUE([data], '$.response'),
+ [http_status] AS TRY_CONVERT(float,JSON_VALUE([data], '$.http_status')),
+ [expires_at] AS JSON_VALUE([data], '$.expires_at')
+ );
+ CREATE INDEX [IX_IdempotencyRecord_created] ON [engage].[IdempotencyRecord] ([created_date]);
+ ALTER TABLE [engage].[IdempotencyRecord] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_IdempotencyRecord_workspace_id] ON [engage].[IdempotencyRecord] ([idx_workspace_id]);
 END;
 GO
 IF OBJECT_ID(N'engage.IntegrationCatalog',N'U') IS NULL
@@ -614,7 +735,10 @@ BEGIN
  [generated_at] AS JSON_VALUE([data], '$.generated_at'),
  [generated_by] AS JSON_VALUE([data], '$.generated_by'),
  [resolved_at] AS JSON_VALUE([data], '$.resolved_at'),
- [resolved_by] AS JSON_VALUE([data], '$.resolved_by')
+ [resolved_by] AS JSON_VALUE([data], '$.resolved_by'),
+ [knowledge_titles] AS JSON_QUERY([data], '$.knowledge_titles'),
+ [knowledge_sources] AS TRY_CONVERT(float,JSON_VALUE([data], '$.knowledge_sources')),
+ [edited] AS CASE JSON_VALUE([data], '$.edited') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END
  );
  CREATE INDEX [IX_LearningInsight_created] ON [engage].[LearningInsight] ([created_date]);
  ALTER TABLE [engage].[LearningInsight] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -630,7 +754,8 @@ BEGIN
  [role] AS JSON_VALUE([data], '$.role'),
  [content] AS JSON_VALUE([data], '$.content'),
  [sources] AS JSON_QUERY([data], '$.sources'),
- [grounded] AS CASE JSON_VALUE([data], '$.grounded') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END
+ [grounded] AS CASE JSON_VALUE([data], '$.grounded') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
+ [test_trace] AS JSON_QUERY([data], '$.test_trace')
  );
  CREATE INDEX [IX_Message_created] ON [engage].[Message] ([created_date]);
  ALTER TABLE [engage].[Message] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -687,6 +812,29 @@ BEGIN
  CREATE INDEX [IX_PilotSettings_created] ON [engage].[PilotSettings] ([created_date]);
 END;
 GO
+IF OBJECT_ID(N'engage.ProcessLease',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[ProcessLease] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [name] AS JSON_VALUE([data], '$.name'),
+ [owner] AS JSON_VALUE([data], '$.owner'),
+ [expires_at] AS JSON_VALUE([data], '$.expires_at'),
+ [meta] AS JSON_QUERY([data], '$.meta')
+ );
+ CREATE INDEX [IX_ProcessLease_created] ON [engage].[ProcessLease] ([created_date]);
+END;
+GO
+IF OBJECT_ID(N'engage.RateCounter',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[RateCounter] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [scope] AS JSON_VALUE([data], '$.scope'),
+ [key_digest] AS JSON_VALUE([data], '$.key_digest'),
+ [window] AS JSON_VALUE([data], '$.window'),
+ [count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.count')),
+ [expires_at] AS JSON_VALUE([data], '$.expires_at')
+ );
+ CREATE INDEX [IX_RateCounter_created] ON [engage].[RateCounter] ([created_date]);
+END;
+GO
 IF OBJECT_ID(N'engage.SectorInsight',N'U') IS NULL
 BEGIN
  CREATE TABLE [engage].[SectorInsight] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
@@ -707,6 +855,32 @@ BEGIN
  [signals_hash] AS JSON_VALUE([data], '$.signals_hash')
  );
  CREATE INDEX [IX_SectorInsight_created] ON [engage].[SectorInsight] ([created_date]);
+END;
+GO
+IF OBJECT_ID(N'engage.TranscriptImport',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[TranscriptImport] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [import_id] AS JSON_VALUE([data], '$.import_id'),
+ [revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.revision')),
+ [status] AS JSON_VALUE([data], '$.status'),
+ [file_name] AS JSON_VALUE([data], '$.file_name'),
+ [format] AS JSON_VALUE([data], '$.format'),
+ [purpose] AS JSON_VALUE([data], '$.purpose'),
+ [checksum] AS JSON_VALUE([data], '$.checksum'),
+ [created_at] AS JSON_VALUE([data], '$.created_at'),
+ [expires_at] AS JSON_VALUE([data], '$.expires_at'),
+ [flags] AS JSON_QUERY([data], '$.flags'),
+ [redaction] AS JSON_QUERY([data], '$.redaction'),
+ [turns] AS JSON_QUERY([data], '$.turns'),
+ [proposal] AS JSON_QUERY([data], '$.proposal'),
+ [merged_items] AS JSON_QUERY([data], '$.merged_items'),
+ [resolved_items] AS JSON_QUERY([data], '$.resolved_items'),
+ [resolved_by] AS JSON_VALUE([data], '$.resolved_by')
+ );
+ CREATE INDEX [IX_TranscriptImport_created] ON [engage].[TranscriptImport] ([created_date]);
+ ALTER TABLE [engage].[TranscriptImport] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_TranscriptImport_workspace_id] ON [engage].[TranscriptImport] ([idx_workspace_id]);
 END;
 GO
 IF OBJECT_ID(N'engage.UsageAlert',N'U') IS NULL
@@ -747,6 +921,7 @@ GO
 IF OBJECT_ID(N'engage.Workspace',N'U') IS NULL
 BEGIN
  CREATE TABLE [engage].[Workspace] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [instant_replies] AS JSON_QUERY([data], '$.instant_replies'),
  [business_name] AS JSON_VALUE([data], '$.business_name'),
  [website_url] AS JSON_VALUE([data], '$.website_url'),
  [contact_email] AS JSON_VALUE([data], '$.contact_email'),
@@ -754,6 +929,7 @@ BEGIN
  [embed_key] AS JSON_VALUE([data], '$.embed_key'),
  [status] AS JSON_VALUE([data], '$.status'),
  [agent_name] AS JSON_VALUE([data], '$.agent_name'),
+ [assistant_behaviour] AS JSON_QUERY([data], '$.assistant_behaviour'),
  [greeting] AS JSON_VALUE([data], '$.greeting'),
  [placeholder] AS JSON_VALUE([data], '$.placeholder'),
  [fallback_message] AS JSON_VALUE([data], '$.fallback_message'),
@@ -802,6 +978,8 @@ BEGIN
  [display_timezone] AS JSON_VALUE([data], '$.display_timezone'),
  [date_format] AS JSON_VALUE([data], '$.date_format'),
  [time_format] AS JSON_VALUE([data], '$.time_format'),
+ [bridal_voice_provider] AS JSON_VALUE([data], '$.bridal_voice_provider'),
+ [realtime_voice_name] AS JSON_VALUE([data], '$.realtime_voice_name'),
  [live_voice_name] AS JSON_VALUE([data], '$.live_voice_name'),
  [live_voice_model] AS JSON_VALUE([data], '$.live_voice_model'),
  [conversation_retention_days] AS TRY_CONVERT(float,JSON_VALUE([data], '$.conversation_retention_days')),
@@ -880,33 +1058,5 @@ BEGIN
  CREATE INDEX [IX_OAuthConnection_created] ON [engage].[OAuthConnection] ([created_date]);
  ALTER TABLE [engage].[OAuthConnection] ADD [idx_account_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.account_id')) PERSISTED;
  CREATE INDEX [IX_OAuthConnection_account_id] ON [engage].[OAuthConnection] ([idx_account_id]);
-END;
-GO
--- 2026.12.01v0.15 CH14: transcript imports move from the draft configuration record to their own table.
--- Appended by hand rather than regenerated so that every earlier table stays byte-identical; see database/003-transcript-import.sql.
-IF OBJECT_ID(N'engage.TranscriptImport',N'U') IS NULL
-BEGIN
- CREATE TABLE [engage].[TranscriptImport] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
- [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
- [import_id] AS JSON_VALUE([data], '$.import_id'),
- [revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.revision')),
- [status] AS JSON_VALUE([data], '$.status'),
- [file_name] AS JSON_VALUE([data], '$.file_name'),
- [format] AS JSON_VALUE([data], '$.format'),
- [purpose] AS JSON_VALUE([data], '$.purpose'),
- [checksum] AS JSON_VALUE([data], '$.checksum'),
- [created_at] AS JSON_VALUE([data], '$.created_at'),
- [expires_at] AS JSON_VALUE([data], '$.expires_at'),
- [flags] AS JSON_QUERY([data], '$.flags'),
- [redaction] AS JSON_QUERY([data], '$.redaction'),
- [turns] AS JSON_QUERY([data], '$.turns'),
- [proposal] AS JSON_QUERY([data], '$.proposal'),
- [merged_items] AS JSON_QUERY([data], '$.merged_items'),
- [resolved_items] AS JSON_QUERY([data], '$.resolved_items'),
- [resolved_by] AS JSON_VALUE([data], '$.resolved_by')
- );
- CREATE INDEX [IX_TranscriptImport_created] ON [engage].[TranscriptImport] ([created_date]);
- ALTER TABLE [engage].[TranscriptImport] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
- CREATE INDEX [IX_TranscriptImport_workspace_id] ON [engage].[TranscriptImport] ([idx_workspace_id]);
 END;
 GO

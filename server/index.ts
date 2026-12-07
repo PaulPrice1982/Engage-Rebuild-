@@ -4,17 +4,29 @@ import {closeDatabase} from './runtime/store.ts';
 import {closeLiveVoiceSessions} from './runtime/live-voice.ts';
 import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
 import {startMemoryAndWarm} from './runtime/memory-and-warm.ts';
+import {startJobRunner} from './runtime/job-runner.ts';
+import {startHousekeeping} from './runtime/housekeeping.ts';
 import {attachSpeechEngine} from './runtime/speech-engine.ts';
 import {configureAnswerCache,defaultAnswerStore} from './shared/answer-cache.ts';
 import {scheduleAnswerPrewarm} from './shared/speech-prewarm.ts';
 if(process.env.NODE_ENV==='production'&&!/^https:\/\/[^/]+$/.test(process.env.PUBLIC_ORIGIN||''))throw new Error('PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash.');
+// Spec v3.1 SCALE-02: ENGAGE_ROLE chooses what this process does.
+//   all (default)  one process serves visitors and also runs background jobs and schedules (the pre-v3.1 layout).
+//   web            serves visitors only; background jobs and schedules run in server/worker.ts.
+const role=String(process.env.ENGAGE_ROLE||'all').toLowerCase();
 // Fast first words: the answer cache is on for the API process (ANSWER_CACHE=off turns it off). A newly cached
 // voice answer schedules a refresh of the workspace's pre-recorded speech.
 configureAnswerCache({store:defaultAnswerStore(),onCached:(workspace,service)=>scheduleAnswerPrewarm(service,workspace)});
-const app=await createApp(),port=Number(process.env.PORT||3001);
-const server=app.listen(port,'127.0.0.1',()=>console.log('Engage API listening on 127.0.0.1:'+port));
+const app=await createApp(),port=Number(process.env.PORT||3001),host=process.env.HOST||'127.0.0.1';
+const server=app.listen(port,host,()=>console.log('Engage API ('+role+') listening on '+host+':'+port));
 const stopSpeechEngine=attachSpeechEngine(server);
-const stopMaintenance=startDailyMaintenance();
-// v0.12: instant replies and Detent Memory are refreshed shortly after start and daily, on every host.
-const stopMemoryAndWarm=startMemoryAndWarm();
-for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{stopMaintenance();stopMemoryAndWarm();stopSpeechEngine();const voices=closeLiveVoiceSessions();server.close(async()=>{await voices;await closeDatabase();process.exit(0);});setTimeout(()=>process.exit(1),15000).unref();});
+const background=role==='web'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping()];
+const stopJobs=role==='web'?async()=>{}:startJobRunner();
+// Spec v3.1 SCALE-01/08: on stop, readiness turns to 503 at once (the proxy stops sending new visitors here), the
+// process waits ENGAGE_DRAIN_MS for that to take effect, then stops accepting connections and lets requests in
+// flight, open voice calls and the job in hand finish before closing the database.
+let stopping=false;
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{if(stopping)return;stopping=true;app.locals.draining=true;
+ const drainMs=Math.max(0,Math.min(60_000,Number(process.env.ENGAGE_DRAIN_MS)||0));
+ setTimeout(()=>{background.forEach(stop=>stop());stopSpeechEngine();const voices=closeLiveVoiceSessions();const jobs=stopJobs();server.close(async()=>{await voices;await jobs;await closeDatabase();process.exit(0);});},drainMs).unref();
+ setTimeout(()=>process.exit(1),drainMs+Math.max(15_000,Number(process.env.ENGAGE_STOP_TIMEOUT_MS)||0)).unref();});

@@ -1,6 +1,7 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {liveEngineEnabled} from '../../shared/live-chat.ts';
-import {findLiveVoice,startLiveVoice} from '../../runtime/live-voice.ts';
+import {findLiveVoice,startLiveVoice,voiceOwner} from '../../runtime/live-voice.ts';
+import {internalHeaders} from '../../runtime/internal.ts';
 import {findSpeechEngine,startSpeechEngine} from '../../runtime/speech-engine.ts';
 import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
 import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.ts';
@@ -25,7 +26,13 @@ export default async function(req){
   if(body.action!=='start'){
    const speech=engine&&conversation&&findSpeechEngine(body.id,body.secret,auth.workspace.id,conversation.id);
    const entry=speech||(conversation&&findLiveVoice(body.id,body.secret,auth.workspace.id,conversation.id));
-   if(!entry)return Response.json({error:'This voice session has ended.'},{status:403});
+   if(!entry){
+    // Spec v3.1 SCALE-02: with several serving processes the call may belong to another one. Forward the request to
+    // the owning process (recorded on the shared voice lease) once; never forward a request that was itself forwarded.
+    const owner=!engine&&req.headers.get('x-engage-forwarded')!=='1'&&typeof body.id==='string'?await voiceOwner(body.id):null;
+    if(owner?.meta?.url)return forwardVoice(owner.meta.url,req,body);
+    return Response.json({error:'This voice session has ended.'},{status:403});
+   }
    if(body.action==='stop')entry.close();
    if(body.action==='ready'&&!entry.closed&&!speech)entry.controller.ready();
    if(body.action==='transcript'){if(entry.closed||typeof body.message!=='string'||!body.message.trim()||body.message.length>1200)return Response.json({error:'This voice turn could not be processed.'},{status:400});if(speech||entry.realtime||auth.workspace.voice_provider!=='elevenlabs')return Response.json({error:'This action is unavailable for the selected voice provider.'},{status:400});await entry.controller.transcript(body.message);}
@@ -56,3 +63,13 @@ export default async function(req){
   return Response.json({...connection,conversationId:conversation.id,sessionToken:body.sessionToken});
  }catch(error){const safe=/^(Live voice is unavailable|Voice is busy for this customer|The live voice control connection could not open)/.test(error.message||'');return Response.json({error:safe?error.message:'Live voice could not start. Please try again or type your question.'},{status:502});}
 }
+
+async function forwardVoice(url:string,req:Request,body:any){
+ try{
+  const response=await fetch(url.replace(/\/$/,'')+'/api/functions/manageLiveVoice',{method:'POST',body:JSON.stringify(body),signal:AbortSignal.timeout(12_000),
+   headers:{'content-type':'application/json','x-engage-forwarded':'1',...internalHeaders(),...passThrough(req)}});
+  return new Response(await response.arrayBuffer(),{status:response.status,headers:{'content-type':'application/json'}});
+ }catch{return Response.json({error:'This voice session could not be reached. Please retry or type your question.'},{status:503});}
+}
+// The owning process repeats every access check, so the visitor's own origin and credentials travel with the request.
+const passThrough=(req:Request)=>Object.fromEntries(['origin','cookie','authorization','x-forwarded-for','user-agent'].map(name=>[name,req.headers.get(name)]).filter(([,value])=>value));

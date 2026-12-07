@@ -1,0 +1,78 @@
+{
+  "name": "GuidanceArchive",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "record_type": {
+      "type": "string",
+      "enum": [
+        "AgentGuidance",
+        "LearningInsight",
+        "SectorInsight"
+      ]
+    },
+    "record_id": {
+      "type": "string"
+    },
+    "record": {
+      "type": "object"
+    },
+    "classification": {
+      "type": "string",
+      "enum": [
+        "journey",
+        "factual",
+        "safety",
+        "style",
+        "obsolete"
+      ]
+    },
+    "classification_reason": {
+      "type": "string"
+    },
+    "replacement": {
+      "type": "object"
+    },
+    "migration_run": {
+      "type": "string"
+    },
+    "archived_at": {
+      "type": "string"
+    },
+    "archived_by": {
+      "type": "string"
+    },
+    "restored_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "record_type",
+    "record_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

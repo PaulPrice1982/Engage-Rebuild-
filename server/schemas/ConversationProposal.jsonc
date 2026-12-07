@@ -1,0 +1,162 @@
+{
+  "name": "ConversationProposal",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "agent_id": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "quick_reply",
+        "flow"
+      ]
+    },
+    "canonical_intent": {
+      "type": "string"
+    },
+    "intent_key": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "aliases": {
+      "type": "array"
+    },
+    "category": {
+      "type": "string"
+    },
+    "evidence_refs": {
+      "type": "array"
+    },
+    "excerpts": {
+      "type": "array"
+    },
+    "distinct_count": {
+      "type": "number"
+    },
+    "sample_count": {
+      "type": "number"
+    },
+    "unanswered_count": {
+      "type": "number"
+    },
+    "date_range": {
+      "type": "object"
+    },
+    "transitions": {
+      "type": "array"
+    },
+    "proposed_answer": {
+      "type": "string"
+    },
+    "answer_origin": {
+      "type": "string"
+    },
+    "graph_patch": {
+      "type": "object"
+    },
+    "knowledge_refs": {
+      "type": "array"
+    },
+    "evidence_fingerprint": {
+      "type": "string"
+    },
+    "missing_facts": {
+      "type": "array"
+    },
+    "supplied_facts": {
+      "type": "array"
+    },
+    "ambiguities": {
+      "type": "array"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "needs_answer",
+        "ready",
+        "accepted",
+        "dismissed",
+        "drafted",
+        "superseded"
+      ]
+    },
+    "base_revision": {
+      "type": "number"
+    },
+    "revision": {
+      "type": "number"
+    },
+    "reviewer": {
+      "type": "string"
+    },
+    "reviewed_at": {
+      "type": "string"
+    },
+    "accepted_reply": {
+      "type": "object"
+    },
+    "draft_revision": {
+      "type": "number"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "analysis_run": {
+      "type": "string"
+    },
+    "evidence_hash": {
+      "type": "string"
+    },
+    "rank": {
+      "type": "number"
+    },
+    "last_seen_at": {
+      "type": "string"
+    },
+    "first_seen_at": {
+      "type": "string"
+    },
+    "audit": {
+      "type": "array"
+    },
+    "renewal_reason": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "type",
+    "status"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

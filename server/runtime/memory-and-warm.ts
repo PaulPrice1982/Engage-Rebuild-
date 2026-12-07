@@ -6,6 +6,7 @@
 import {entities} from './store.ts';
 import {integrations} from './integrations.ts';
 import {allRows} from '../shared/daily-maintenance.ts';
+import {onlyOne} from './coordination.ts';
 
 export const START_DELAY_MS=60_000;
 export const INTERVAL_MS=24*60*60*1000;
@@ -27,8 +28,9 @@ export function startMemoryAndWarm(env:any=process.env){
   if(running)return;running=true;
   try{
    const [{refreshMemory},{activeConfig},{scheduleAnswerWarm}]=await Promise.all([import('../shared/detent-memory.ts'),import('../shared/bd.ts'),import('../shared/speech-prewarm.ts')]);
-   const result=await refreshAll(service,{refresh:refreshMemory,config:activeConfig,warm:scheduleAnswerWarm});
-   console.log(JSON.stringify({event:'memory_and_warm',...result}));
+   // Spec v3.1 SCALE-02: with several serving processes, one of them refreshes for everyone.
+   const {ran,result}=await onlyOne('memory-and-warm',6*60*60*1000,()=>refreshAll(service,{refresh:refreshMemory,config:activeConfig,warm:scheduleAnswerWarm}));
+   if(ran)console.log(JSON.stringify({event:'memory_and_warm',...result}));
   }catch{console.error(JSON.stringify({event:'memory_and_warm_failed'}));}
   finally{running=false;}
  };

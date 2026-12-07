@@ -1,0 +1,58 @@
+{
+  "name": "IdempotencyRecord",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "running",
+        "completed"
+      ]
+    },
+    "response": {
+      "type": "string"
+    },
+    "http_status": {
+      "type": "number"
+    },
+    "expires_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "operation",
+    "key"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -20,6 +20,9 @@ test('live endpoint gates Dev, tenant access, conversation secrets, SDP and sess
  const context=vm.createContext({Response,Date,JSON,Number,String,process,createClientFromRequest:()=>client,voiceAccess,reserveVoiceUse,validVoiceSession,liveVoiceEnabled,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER,
   // v0.14: the harness injects imports by hand; ChatGPT Live is off here so the existing gates are what is tested.
   liveEngineEnabled:()=>false,
+  // Spec v3.1: the entry now imports voiceOwner/internalHeaders for cross-process forwarding; the hand-built harness must
+  // supply them. No other process owns these calls, so the existing 403 expectations are unchanged.
+  voiceOwner:async()=>null,internalHeaders:()=>({}),
   findLiveVoice:(id,secret,tenant,idOfConversation)=>id==='lease'&&secret==='lease-secret'&&tenant===workspace.id&&idOfConversation===conversation.id?{closed:false,error:'',seq:0,turns:[],close(){closed=true;}}:null,
   startLiveVoice:async()=>{starts++;return {id:'lease',secret:'lease-secret',sdp:'synthetic-answer'};},
  });
