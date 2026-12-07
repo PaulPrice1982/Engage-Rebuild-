@@ -225,6 +225,8 @@ test('ENGAGE_CAPABILITIES: production setting is explicit and staff are warned w
 // v0.7 staff e2e follow-ups (orchestrator, after the staff Chrome walk at e2e-staff 0073ab7).
 test('Admin access lists staff who sign in with their own account; only an owner changes their role, audited',async()=>{
  const owner=await signIn('owner-account@detent.invalid','admin');
+ // RC2 (fix-staff): a staff account with no role recorded is an administrator, so the owner fixture records its role.
+ await store.entity('AuthAccount').update((await store.entity('AuthAccount').filter({email:'owner-account@detent.invalid'},undefined,1))[0].id,{staff_role:'owner'});
  const adminEmail='admin-account@detent.invalid';
  const administrator=await signIn(adminEmail,'admin');
  const account=(await store.entity('AuthAccount').filter({email:adminEmail}))[0];
@@ -282,6 +284,8 @@ test('only a platform owner switches Shop and payments; administrators can switc
  assert.equal((await store.entity('Workspace').get(ws.id)).capabilities?.includes('commerce_v1')??false,false);
  assert.equal((await call(adminToken,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','detent_actions_v1']}})).status,200);
  const owner=await signIn('owner6@detent.invalid','admin');
+ // RC2 (fix-staff): a staff account with no role recorded is an administrator, so the owner fixture records its role.
+ await store.entity('AuthAccount').update((await store.entity('AuthAccount').filter({email:'owner6@detent.invalid'},undefined,1))[0].id,{staff_role:'owner'});
  assert.equal((await call(owner,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','detent_actions_v1','commerce_v1']}})).status,200);
  // Once on, an administrator saving other settings keeps it and is not refused; turning it off needs an owner.
  assert.equal((await call(adminToken,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','commerce_v1']}})).status,200);

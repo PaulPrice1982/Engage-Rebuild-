@@ -60,6 +60,7 @@ export default function UsageAllowance({workspace}){
    {plan?<div className="mt-3 space-y-3">
     <AllowanceBar label="Voice minutes" unit="minutes" item={overview.allowance.minutes} places={1}/>
     <AllowanceBar label="Replies" unit="replies" item={overview.allowance.replies} places={2}/>
+    {overview.allowance.part_month&&<p role="note" className="text-sm">{overview.allowance.part_month.text}</p>}
    </div>:<p className="mt-2 text-sm">Detent will set up your plan. Usage is still counted below.</p>}
    <p className="mt-3 text-xs text-muted-foreground">Up to {ukDay(overview.today)} in your time zone. No single conversation uses more than {money(overview.cap?.amount||3,overview.currency)} of your allowance; the rest of it is not counted. <Link className="underline" to={{search:'?section=charges'}}>See your charges</Link></p>
   </article>

@@ -28,22 +28,22 @@ check((await call(manage,{action:'suspend'})).status===401,'Anonymous lifecycle 
 user={role:'user',email:ws.owner_email};check((await call(manage,{action:'delete',confirmName:ws.business_name})).status===403&&updates===0,'Customer admin cannot suspend or delete its account');
 // v0.7: suspending now requires a reason of at least 5 characters (staff console, as in Revenue Office), so the suspend
 // calls below give one. Changed because the requested behaviour changed; the lifecycle checks themselves are unchanged.
-user={role:'admin',email:'platform@example.com'};check((await call(manage,{action:'suspend'})).status===400&&ws.customer_state!=='suspended','Suspension without a reason is refused');
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};check((await call(manage,{action:'suspend'})).status===400&&ws.customer_state!=='suspended','Suspension without a reason is refused');
 let r=await call(manage,{action:'suspend',reason:'Unpaid invoice for November'});
 check(r.status===200&&ws.customer_state==='suspended'&&ws.status==='paused','Suspend stops assistant and marks customer suspended');
 const suspendedVersion=ws.access_version;check(suspendedVersion.length===64,'Suspension rotates access epoch');
 check(!await guards.widgetAccess(client,ws,req({}),''),'Suspended assistant denies even platform-admin preview');
 user={role:'user',email:ws.owner_email};check((await access.authorizeWorkspace(client,user,ws.id)).status===403,'Suspended customer cannot read or manage knowledge');
 check((await call(dataFn,{action:'workspaces'})).data.workspaces.length===0,'Suspended customer is omitted from customer portal');
-user={role:'admin',email:'platform@example.com'};await call(manage,{action:'reactivate'});check(ws.customer_state==='active'&&ws.status==='active','Reactivation restores prior live assistant state');
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};await call(manage,{action:'reactivate'});check(ws.customer_state==='active'&&ws.status==='active','Reactivation restores prior live assistant state');
 check(ws.access_version===suspendedVersion,'Reactivation never restores old access epoch');
 user={role:'admin',staff_role:'administrator',email:'admin@example.com'};check((await call(manage,{action:'delete',confirmName:ws.business_name})).status===403&&ws.customer_state==='active','v0.7: only a platform owner can archive a customer');
-user={role:'admin',email:'platform@example.com'};check((await call(manage,{action:'delete',confirmName:'Wrong customer'})).status===400&&ws.customer_state==='active','Deletion requires exact customer name');
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};check((await call(manage,{action:'delete',confirmName:'Wrong customer'})).status===400&&ws.customer_state==='active','Deletion requires exact customer name');
 await call(manage,{action:'delete',confirmName:ws.business_name});
 check(ws.customer_state==='archived'&&ws.status==='paused'&&ws.embed_key!=='original-embed-key','Archive blocks customer and rotates embed key');
 check(ws.access_version!==suspendedVersion&&deletes===0,'Archive revokes old sessions without irreversible record deletion');
 user={role:'user',email:ws.owner_email};check((await call(dataFn,{action:'sources'})).status===403,'Deleted customer cannot read retained knowledge');
-user={role:'admin',email:'platform@example.com'};const deletedKey=ws.embed_key;await call(manage,{action:'restore'});
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};const deletedKey=ws.embed_key;await call(manage,{action:'restore'});
 check(ws.customer_state==='active'&&ws.status==='paused'&&ws.embed_key===deletedKey,'Restore retains new embed key and leaves assistant paused');
 check((await call(dataFn,{action:'sources'})).data.items[0].id==='retained-source','Restored data is retained');
 check((await call(manage,{action:'restore'})).status===409,'Invalid lifecycle transition rejected');

@@ -8,7 +8,7 @@ export const IDLE_MS=3*60*1000;
 export const TURN_TIMEOUT_MS=20_000;
 export const HISTORY_REPLAY=16;
 
-type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean};
+type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean,onUsage?:(usage:any)=>void};
 const sessions=new Map<string,Session>();
 
 // Opens a Realtime WebSocket in text mode. Socket is injectable for tests.
@@ -16,11 +16,14 @@ const sessions=new Map<string,Session>();
 export async function openTextSession({apiKey,instructions,Socket,model=liveModel(),timeoutMs=8000,toolDefinitions=[]}:{apiKey:string,instructions:string,Socket?:any,model?:string,timeoutMs?:number,toolDefinitions?:any[]}):Promise<Session>{
  const WS=Socket||(await import('ws')).default;
  const socket=new WS('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(model),{headers:{Authorization:'Bearer '+apiKey},handshakeTimeout:timeoutMs,maxPayload:4*1024*1024});
- const done:any[]=[],waiting:{resolve:(v:any)=>void,reject:(e:any)=>void}[]=[];let failure:any=null,closed=false;
+ const done:any[]=[],waiting:{resolve:(v:any)=>void,reject:(e:any)=>void}[]=[];let failure:any=null,closed=false,session:Session|null=null;
  const fail=(error:any)=>{failure=error;for(const w of waiting.splice(0))w.reject(error);};
  socket.on('message',(bytes:any)=>{
   let event:any;try{event=JSON.parse(String(bytes));}catch{return;}
-  if(event.type==='response.done'){const w=waiting.shift();if(w)w.resolve(event);else done.push(event);}
+  if(event.type==='response.done'){
+   // v0.7 fix-staff (scope audit gap 14): each response's provider usage goes to the turn that asked for it.
+   if(event.response?.usage)try{session?.onUsage?.(event.response.usage);}catch{}
+   const w=waiting.shift();if(w)w.resolve(event);else done.push(event);}
   else if(event.type==='error'&&event.error?.type!=='invalid_request_error'){fail(Error('Live error'));}
  });
  socket.on('error',()=>fail(Error('Live connection error')));
@@ -29,9 +32,9 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
   socket.once('open',()=>{clearTimeout(timer);resolve();});socket.once('error',(e:any)=>{clearTimeout(timer);reject(e);});});
  const send=(event:any)=>{if(!closed)socket.send(JSON.stringify(event));};
  send({type:'session.update',session:{type:'realtime',instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['text']}});
- const session:Session={send,closed:false,lastUsed:Date.now(),busy:Promise.resolve(),
+ session={send,closed:false,lastUsed:Date.now(),busy:Promise.resolve(),
   nextDone:()=>{if(failure)return Promise.reject(failure);if(done.length)return Promise.resolve(done.shift());return new Promise((resolve,reject)=>waiting.push({resolve,reject}));},
-  close:()=>{session.closed=true;closed=true;try{socket.close();}catch{}},
+  close:()=>{session!.closed=true;closed=true;try{socket.close();}catch{}},
  };
  return session;
 }
@@ -40,8 +43,8 @@ const timeout=<T>(work:Promise<T>,ms:number)=>new Promise<T>((resolve,reject)=>{
 
 const toolKey=(definitions:any)=>(Array.isArray(definitions)?definitions:[]).map((d:any)=>String(d?.name||'')).join(',');
 // One typed turn. history: earlier messages of THIS conversation only ({role:'visitor'|'agent',content}).
-export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions}:{conversationId:string,apiKey:string,instructions:string,
- history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[]}){
+export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions,onUsage}:{conversationId:string,apiKey:string,instructions:string,
+ history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[],onUsage?:(usage:any)=>void}){
  sweep(now());
  let session=sessions.get(conversationId);
  if(!session||session.closed){
@@ -57,7 +60,7 @@ export async function liveTextTurn({conversationId,apiKey,instructions,history=[
   const key=toolKey(toolDefinitions),changed=key!==((session as any).toolKey??'');(session as any).toolKey=key;
   session.send({type:'session.update',session:{type:'realtime',instructions,...(changed?{tools:[...TOOLS,...(toolDefinitions||[])]}:{})}});
  }
- const current=session;
+ const current=session;current.onUsage=onUsage;
  // One turn at a time per conversation.
  const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:current.nextDone,userText,tools,onHolding}),TURN_TIMEOUT_MS));
  current.busy=result.catch(()=>{});current.lastUsed=now();

@@ -74,7 +74,7 @@ check(nodes(tree).some(n=>n.type==='h1'&&words(n)==='Try assistant'),'the header
 check(nodes(tree).some(n=>n.type==='button'&&words(n)==='Log out'),'the header has a visible Log out button');
 const nextCleanup=register({id:'b',name:'Customer B',adminMode:false});oldCleanup();tree=layout.render();
 check(nodes(tree).some(n=>n.props.title==='Customer B'),'old workspace cleanup cannot clear new workspace');
-location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'};tree=layout.render();
+location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin',staff_role:'owner'};tree=layout.render();
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'stale workspace menu hidden on route change');
 {const off=nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});const staffPlain=nodes(layout.render()).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
  check(staffPlain.length===27&&!staffPlain.some(n=>PLAN_LABELS.includes(n.props['aria-label'])),'day-one gating: staff do not see plan features the customer does not have (27 with Your best seller, v0.7 seller)');off();}

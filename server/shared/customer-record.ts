@@ -85,9 +85,9 @@ export function profileInput(raw:any,staffEmails:Set<string>){
 export async function staffDirectory(service:any){
  const now=Date.now(),out=new Map<string,{email:string,name:string,staff_role:string}>();
  const credentials=rows(await Promise.resolve(service.entities.AdminCredential?.filter?.({scope:'detent_admin'},'-created_date',200)).catch(()=>[])||[]);
- for(const row of credentials)if(row.revoked===false&&Date.parse(row.expires_at)>now)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role)});
+ for(const row of credentials)if(row.revoked===false&&Date.parse(row.expires_at)>now)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role,row.email)});
  const accounts=rows(await Promise.resolve(service.entities.AuthAccount?.filter?.({role:'admin'},undefined,200)).catch(()=>[])||[]);
- for(const row of accounts)if(!row.disabled&&row.email)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role)});
+ for(const row of accounts)if(!row.disabled&&row.email)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role,row.email)});
  return [...out.values()].sort((a,b)=>a.email.localeCompare(b.email));
 }
 

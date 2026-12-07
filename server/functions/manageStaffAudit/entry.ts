@@ -7,7 +7,7 @@
 //  verify  walks the whole hash chain oldest first and reports the first event that does not match
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
-import {verifyStaffAudit} from '../../shared/staff-audit.ts';
+import {verifyStaffAudit,readAnchors,checkAnchors,anchorFile,auditKey} from '../../shared/staff-audit.ts';
 import {requireStaffRole,AUDIT_ACTION_LABELS,auditLabel,chainOrder} from '../../shared/staff-governance.ts';
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
@@ -32,8 +32,10 @@ export default async function(req:Request){
   if(body.action==='verify'){
    const events:any[]=[];
    for(let skip=0;skip<200_000;skip+=1000){const page=rows(await service.entities.StaffAuditEvent.filter({},{sort:'created_date',limit:1000,skip}));events.push(...page);if(page.length<1000)break;}
-   const result=verifyStaffAudit(chainOrder(events));
-   return Response.json({...result,verified_at:new Date().toISOString(),brokenEvent:result.ok?null:events.find(event=>event.id===result.brokenAt)||null});
+   const ordered=chainOrder(events),result=verifyStaffAudit(ordered);
+   // v0.7 fix-staff (review finding 13): the chain is also checked against the checkpoints written outside the database.
+   const anchors=await readAnchors().catch(()=>null),anchorCheck=anchors?checkAnchors(ordered,anchors):{ok:false,checked:0,unreadable:true};
+   return Response.json({...result,ok:result.ok&&anchorCheck.ok,chain_ok:result.ok,anchors:{...anchorCheck,configured:!!anchorFile()},keyed:!!auditKey(),verified_at:new Date().toISOString(),brokenEvent:result.ok?null:events.find(event=>event.id===result.brokenAt)||null});
   }
   if(body.action!=='list')return Response.json({error:'Unknown action.'},{status:400});
   const limit=Math.min(200,Math.max(1,Math.floor(Number(body.limit))||50)),skip=Math.max(0,Math.floor(Number(body.skip))||0);

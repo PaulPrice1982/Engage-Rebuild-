@@ -74,6 +74,11 @@ The settings live in the `.env` file in the application folder. Start from `.env
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_REQUIRE_TLS`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Required | Outgoing email: staff and customer invitations, password resets, callback and booking notifications. |
 | `ENGAGE_CAPABILITIES` | Required: `guided_handoff,voice_forms,live_voice,conversation_examples,conversation_web_v1,platform_guardrails` | The features this environment allows. This list deliberately leaves out `commerce_v1` (Shop and payments), `elevenlabs`, the voice pilots and small talk. Setting it replaces the built-in defaults, so copy it exactly. |
 | `PRIVACY_ERASURE_LEDGER` | Required | Where the record of erased customers is kept, for example `C:\DetentData\engage\privacy-erasure-ledger.jsonl`. Without it the Dev path is used. Back it up with the database. |
+| `ENGAGE_RETENTION` | Required: `on` | Runs the background jobs outside Dev: conversation retention (30-day history, 90-day archive), erasure of archived customers after 30 days, billing upkeep (daily usage summaries, scheduled plan changes, closing voice call records left open by a crash), plan usage alert emails, and the staff audit checkpoint. Needs `PRIVACY_ERASURE_LEDGER`. Without it none of these run: transcripts are never anonymised, archived customers are never erased, scheduled plan changes never apply, customers get no usage alerts and the audit log has no checkpoints. Set it on the worker (or on the API if there is no worker). |
+| `ENGAGE_PLATFORM_OWNERS` | Required | Detent staff emails that are always platform owners, comma separated (at least yours). A staff account with no role recorded is an administrator, so without this the only owner is the account made in section 9; if that account is lost, nobody can manage staff, edit prices, export or archive customers, or lift a legal hold. |
+| `STAFF_AUDIT_KEY` | Required | A secret of at least 32 characters (generate like `TOKEN_ENCRYPTION_KEY`) that signs each staff audit entry. Keep a copy in the password manager; never put it in the database. Without it entries are only hashed, so someone with database access could rewrite the log undetected. If it is lost or changed, Verify chain reports that keyed entries cannot be checked. |
+| `STAFF_AUDIT_ANCHOR_EMAIL` | Required | Who receives the daily staff audit checkpoint email (comma separated, for example the platform owners). Keep these emails: they prove the log has not been changed since. Without it there is no copy of the checkpoint off the server. |
+| `STAFF_AUDIT_ANCHOR_FILE` | Optional | Where checkpoints of the staff audit log are appended every 15 minutes. Default: `staff-audit-anchors.jsonl` next to the erasure ledger. Back it up with the ledger, outside the database backups. Without a ledger or this file, no checkpoints are kept and Verify chain says so. |
 | `ALLOW_REGISTRATION` | Required: `false` | Nobody can sign themselves up. |
 | `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | Temporary only | Used once in section 9, then deleted from `.env`. |
 | `LIVE_MODEL` | Optional | The Realtime model. Leave unset for the default `gpt-realtime-2`. |
@@ -90,6 +95,7 @@ Must not be set in production: `DB_ENGINE`, `SQLITE_PATH` (the local copy only),
 Checks:
 - [ ] Every required name above is in `.env` with a value.
 - [ ] `TOKEN_ENCRYPTION_KEY` is also in the password manager.
+- [ ] `STAFF_AUDIT_KEY` is also in the password manager, and `ENGAGE_PLATFORM_OWNERS` lists your own email.
 - [ ] `.env` is readable only by the API service account and administrators.
 
 ## 3. Backup before go-live (Tuesday morning)
@@ -191,7 +197,7 @@ Repeat these health checks after any restart, and at the start of Wednesday and 
 
 ## 9. Create the first Detent owner account
 
-The first account is a Detent platform owner. It can add other staff later.
+The first account is a Detent platform owner. It can add other staff later. Staff added without a role are administrators; the emails in `ENGAGE_PLATFORM_OWNERS` are always owners.
 
 1. [ ] Add two temporary lines to `.env`: `BOOTSTRAP_ADMIN_EMAIL=` your Detent email, and `BOOTSTRAP_ADMIN_PASSWORD=` a new password of at least 16 characters from the password manager.
 2. [ ] Run `pnpm db:bootstrap` in the application folder. It prints "Administrator created". If it says an administrator already exists, one was made before: sign in with that one instead.

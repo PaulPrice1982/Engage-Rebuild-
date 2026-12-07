@@ -107,6 +107,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
 // Shared voice admission: one short lock around counting the live voice leases of every process and taking a new one.
 export const VOICE_LEASE='voice-session:';
 const VOICE_LEASE_MS=45_000;
+export const VOICE_CHECKPOINT_MS=15_000;
 async function reserveSharedVoice(reservation:any,workspace:any){
  return atomic('voice-admission',async()=>{
   const open=await activeVoiceLeases();
@@ -340,6 +341,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  return dbContext.run(undefined,async()=>{
   let usageRecord:any=null;const startedAt=Date.now();
   if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:workspace.id,provider:'openai',model:liveModel(),operation:'live_voice_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{usageRecord=null;}
+  // v0.7 fix-staff (scope audit gap 14): the call length so far is written every 15 seconds while the call is open, so
+  // a process crash loses at most 15 seconds of billable time. Daily billing maintenance closes records left open
+  // (reconcileOpenVoiceRecords in shared/billing.ts) at their last written length.
+  const checkpoint=usageRecord?setInterval(()=>{if(entry.closed)return;const seconds=Math.round((Date.now()-startedAt)/1000);
+   void entity('AgentUsage').update(usageRecord.id,{duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,last_seen_at:new Date().toISOString()}).catch(()=>{});},VOICE_CHECKPOINT_MS):null;
+  (checkpoint as any)?.unref?.();
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
@@ -374,7 +381,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
-   if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
+   if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
    // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
    if(usageRecord){const seconds=Math.round((Date.now()-startedAt)/1000);void entity('AgentUsage').update(usageRecord.id,{status:'closed',channel:'voice',duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,ended_at:new Date().toISOString(),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});}
    void call.hangup();try{socket.terminate();}catch{}
