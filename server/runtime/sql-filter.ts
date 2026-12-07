@@ -1,7 +1,11 @@
 import {meta} from './schema.ts';
 // Identifiers are validated; every value is a bound SQL parameter.
 // dialect 'sqlite' is the local container copy (DB_ENGINE=sqlite); production is SQL Server ('mssql').
-export function compileFilter(query:any={},fieldTypes:any={},dialect:'mssql'|'sqlite'='mssql'){
+// v0.7 scale: `indexed` names the fields that have an indexed [idx_<field>] lookup column on SQL Server (the persisted
+// CONVERT(nvarchar(254), JSON_VALUE(...)) columns of database/001 and 022). An equality or membership test on such a
+// field also tests that column, so SQL Server seeks the index instead of reading JSON from every row of the table
+// (every customer's rows). The original JSON test stays as well, so a value longer than the column is still exact.
+export function compileFilter(query:any={},fieldTypes:any={},dialect:'mssql'|'sqlite'='mssql',indexed?:Set<string>){
  const lite=dialect==='sqlite';
  const params:any[]=[];
  const bind=(value:any)=>{params.push(value);return '@p'+(params.length-1);};
@@ -15,6 +19,11 @@ export function compileFilter(query:any={},fieldTypes:any={},dialect:'mssql'|'sq
   if(key==='$and'||key==='$or'){if(!Array.isArray(v)||!v.length||v.length>100)throw new Error('Invalid logical filter');return '('+v.map(x=>visit(x,depth+1)).join(key==='$and'?' AND ':' OR ')+')';}
   const col=field(key),ops=v&&typeof v==='object'&&!Array.isArray(v)?v:{$eq:v};
   return '('+Object.entries(ops).filter(([op])=>op!=='$options').map(([op,val]:any)=>{
+   // v0.7 scale START: index seek on SQL Server for an indexed lookup field (see above).
+   const seek=!lite&&indexed?.has(key)&&!meta.includes(key)&&fieldTypes[key]?.type!=='array'&&fieldTypes[key]?.type!=='number';
+   if(seek&&op==='$eq'&&typeof val==='string'){const p=bind(val);return '([idx_'+key+']=CONVERT(nvarchar(254),'+p+') AND '+col+'='+p+')';}
+   if(seek&&op==='$in'&&Array.isArray(val)&&val.length&&val.length<=500&&val.every((x:any)=>typeof x==='string')){const ps=val.map((x:any)=>bind(x));return '([idx_'+key+'] IN ('+ps.map((p:string)=>'CONVERT(nvarchar(254),'+p+')').join(',')+') AND '+col+' IN ('+ps.join(',')+'))';}
+   // v0.7 scale END
    if(op==='$in'||op==='$nin'){if(!Array.isArray(val)||val.length>500)throw new Error('Invalid membership filter');if(!val.length)return op==='$in'?'1=0':'1=1';const ps=val.map(x=>bind(fieldTypes[key]?.type==='array'&&lite?x:typed(key,x))).join(',');const expr=fieldTypes[key]?.type==='array'?(lite?"EXISTS (SELECT 1 FROM json_each([data], '$."+key+"') WHERE [value] IN (":"EXISTS (SELECT 1 FROM OPENJSON([data], '$."+key+"') WHERE [value] IN (")+ps+'))':col+' IN ('+ps+')';return op==='$nin'?(fieldTypes[key]?.type==='array'?'NOT ('+expr+')':'(NOT ('+expr+') OR '+col+' IS NULL)'):expr;}
    if(op==='$exists')return col+(val?' IS NOT NULL':' IS NULL');
    if(op==='$regex'){// Application searches supply escaped literal substrings, never arbitrary regular expressions.

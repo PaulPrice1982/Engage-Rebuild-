@@ -1,4 +1,4 @@
-import {runRetentionMaintenance} from './retention.ts';
+import {runRetentionMaintenance,retentionEnabled} from './retention.ts';
 import {entities,atomic} from './store.ts';
 import {integrations} from './integrations.ts';
 import {fetchWebsite} from '../shared/website.ts';
@@ -12,7 +12,9 @@ import {onlyOne} from './coordination.ts';
 import {guidanceStage} from '../shared/guidance-retirement.ts';
 import {enqueueJob} from '../shared/jobs.ts';
 export function startDailyMaintenance(){
- if(process.env.PUBLIC_ORIGIN!=='https://engage-dev.mialab.co.uk'||process.env.SQL_DATABASE!=='Detent-Engage-Dev'||Number(process.env.PORT)!==3003)return ()=>{};
+ // v0.7 security review: outside Dev only the retention job runs, and only when it is switched on (runtime/retention.ts).
+ const devHost=process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev'&&Number(process.env.PORT)===3003;
+ if(!devHost&&!retentionEnabled())return ()=>{};
  const service={entities:entities('daily-maintenance'),integrations},client={asServiceRole:service};
  const jobs=[
   ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>storeWebsitePage(client,ws,source,page,now),// Spec v3.1 MIG-01: once retirement starts no new behaviour updates or shared sector guidance are generated; the
@@ -29,7 +31,7 @@ export function startDailyMaintenance(){
   ['billing',async()=>{const {maintainBilling}=await import('../shared/billing.ts');return maintainBilling({service,lock:atomic});}],
   ['usage_alerts',async()=>sendUsageAlerts({service,workspaces:await allRows(service.entities.Workspace,{}),lock:atomic,send:integrations.Core.SendEmail})],
  ];
- const stops=jobs.map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{// Spec v3.1 SCALE-02: one process runs each job, however many are serving.
+ const stops=(devHost?jobs:jobs.filter(([name])=>name==='retention')).map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{// Spec v3.1 SCALE-02: one process runs each job, however many are serving.
  const {ran,result}=await onlyOne('maintenance:'+name,60*60*1000,work as any);if(!ran)return;console.log(JSON.stringify({event:'maintenance_complete',job:name,result}));}catch{console.error(JSON.stringify({event:'maintenance_failed',job:name}));}finally{running=false;}};const timer=setInterval(tick,15*60*1000),first=setTimeout(tick,30000);timer.unref();first.unref();return()=>{stopped=true;clearInterval(timer);clearTimeout(first);};});
  return()=>stops.forEach(stop=>stop());
 }

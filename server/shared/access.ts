@@ -15,6 +15,8 @@ export async function authorizeWorkspace(base44, user, workspaceId) {
 export async function findWorkspaceByKey(base44, key) {
   const clean = String(key || '').trim();
   if (clean.length < 8 || clean.length > 80) return null;
+  // v0.7 scale: the real service reads through the cross-process configuration cache (runtime/config-cache.ts).
+  if (typeof base44?.asServiceRole?.workspaceByKey === 'function') return base44.asServiceRole.workspaceByKey(clean);
   const result = await base44.asServiceRole.entities.Workspace.filter({ embed_key: clean }, { limit: 1 });
   const items = Array.isArray(result) ? result : result.items || [];
   return items[0] || null;
