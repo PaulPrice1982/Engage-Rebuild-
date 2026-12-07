@@ -113,7 +113,8 @@ Instant replies are ready-made answers to common questions, such as "What are yo
 Knowledge holds your facts: your website pages, price lists, opening times, alterations policy and so on.
 
 - **Add knowledge** lets you add website pages, upload a file (such as a price list) or paste text.
-- New knowledge may need approving before the assistant uses it. Choose **Review** to check it.
+- A file you upload is read in the background. While that happens it shows **Still being read**, and progress shows under **Uploads**. When it has been read it shows **Awaiting approval** (unless Detent has set your knowledge to be approved automatically).
+- New knowledge may need approving before the assistant uses it. Choose **Review** to check it, then **Approve for agent**.
 - **Archive** stops the assistant using something that is out of date, such as last season's sale.
 
 Each item shows how many answers used it this month. After a change, try a question in **Settings, Try assistant** to check the answer.
