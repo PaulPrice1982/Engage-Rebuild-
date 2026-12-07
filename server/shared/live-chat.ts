@@ -200,7 +200,7 @@ export async function liveChatTurn(ctx:any){
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
  const toolDefinitions=await actionsReady;const tools=live.run;
- const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}

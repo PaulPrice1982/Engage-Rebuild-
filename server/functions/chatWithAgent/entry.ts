@@ -286,7 +286,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    const [engagement,guidanceRows,calendar]=await Promise.all([
     handoffConfig(service,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
     adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
-   return liveChatTurn({service,workspace,behaviour,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
+   return liveChatTurn({service,workspace,behaviour,guardrails,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
