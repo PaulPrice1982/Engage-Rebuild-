@@ -243,3 +243,29 @@ test('B-1 the published behaviour wins over a tone stored on the workspace recor
  assert.match(friendly,/Tone: friendly/);assert.match(friendly,/congratulate them warmly/);
  assert.doesNotMatch(buildInstructions({workspace:{business_name:'Plain'},behaviour:{tone:'friendly'}}),/ASSISTANT SETTINGS START/,'a default tone adds no settings block');
 });
+
+import {createLiveVoiceBrain} from '../../server/runtime/live-brain-voice.ts';
+test('F13 a voice reply that arrives before its transcript waits for it; details said while the visitor talks over Live are kept',async()=>{
+ const order:string[]=[];const sent:any[]=[];const turns:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),
+  tools:async(name:string,args:any)=>{order.push('tool:'+name+':'+JSON.stringify(args?.details?.[0]?.value||''));return {saved:['x']};},
+  saveVisitor:async(text:string)=>{order.push('visitor:'+text);return {id:'m-'+text};},
+  saveAgent:async({text}:any)=>{order.push('agent:'+text);return {messageId:'a'};},
+  onTurn:(turn:any)=>turns.push(turn)});
+ const reply={type:'response.done',response:{status:'completed',output:[{type:'message',content:[{type:'output_audio',transcript:'Lovely, June it is.'}]},{type:'function_call',name:'record_details',call_id:'c1',arguments:JSON.stringify({details:[{detail:'wedding date',value:'June'}]})}]}};
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'input_audio_buffer.committed',item_id:'i1'});
+ const done=brain.handle(reply);
+ await new Promise(resolve=>setTimeout(resolve,30));
+ assert.deepEqual(order,[],'nothing runs before the transcript');
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'i1',transcript:'The wedding is in June'});
+ await done;
+ assert.deepEqual(order,['visitor:The wedding is in June','tool:record_details:"June"','agent:Lovely, June it is.']);
+ assert.equal(turns.at(-1).question,'The wedding is in June');
+ // Talked over: the reply is cancelled, but the detail it was saving is kept.
+ order.length=0;
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'i2',transcript:'Budget is about two thousand'});
+ await brain.handle({type:'response.done',response:{status:'cancelled',output:[{type:'message',content:[{type:'output_audio',transcript:'Great, and'}]},{type:'function_call',name:'record_details',call_id:'c2',arguments:JSON.stringify({details:[{detail:'budget',value:'£2,000'}]})},{type:'function_call',name:'search_knowledge',call_id:'c3',arguments:'{}'}]}});
+ assert.ok(order.includes('tool:record_details:"£2,000"'));assert.ok(!order.some(item=>item.startsWith('tool:search_knowledge')),'no other lookup from a cancelled reply');
+ brain.close();
+});
