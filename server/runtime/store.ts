@@ -37,7 +37,7 @@ export const queryMeter=new AsyncLocalStorage<{count:number}>();
 export const queryStats:any={total:0};
 // ENGAGE_QUERY_TRACE=on (development and load tests only) also counts each statement's shape, to find what a hot path runs.
 const TRACE=String(process.env.ENGAGE_QUERY_TRACE||'').toLowerCase()==='on'&&process.env.NODE_ENV!=='production';
-const shape=(text:string)=>text.replace(/\s+/g,' ').replace(/'[^']*'/g,"'?'").slice(0,160);
+const shape=(text:string)=>text.replace(/\s+/g,' ').replace(/'(?!\$\.[A-Za-z0-9_.]*')[^']*'/g,"'?'").slice(0,160);// JSON paths ('$.field') are kept: field names, never values
 const meter=(text?:string)=>{queryStats.total++;const scope=queryMeter.getStore();if(scope)scope.count++;
  if(TRACE&&text){const shapes=queryStats.shapes??={};const key=shape(text);if(shapes[key]||Object.keys(shapes).length<400)shapes[key]=(shapes[key]||0)+1;}};
 // v0.7 scale END
