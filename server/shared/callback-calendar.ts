@@ -16,6 +16,15 @@ async function call(token:string,url:string,options:any={}){
 }
 const graphTime=(v:any)=>{const raw=String(v?.dateTime||'');const iso=/Z$|[+-]\d\d:\d\d$/.test(raw)?raw:raw+'Z';if(!Number.isFinite(Date.parse(iso)))throw Error('Calendar returned an invalid time.');return new Date(iso).toISOString();};
 export function reservationResult(event:any,provider:string){if(event?.status==='cancelled'||event?.isCancelled)return {...event,cancelled:true};const start=provider==='google-calendar'?event?.start?.dateTime:graphTime(event?.start),end=provider==='google-calendar'?event?.end?.dateTime:graphTime(event?.end);if(!event?.id||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end)))throw Error('Calendar reservation could not be verified.');return {id:event.id,start_utc:new Date(start).toISOString(),end_utc:new Date(end).toISOString()};}
+// What the diary owner sees on the event: the appointment type (or Appointment, or Callback) and the visitor's name, for
+// example "Bridal appointment: Amelia Rose". No email address, phone number or answers are written to the event, which
+// is private, has no attendees and sends no invitation; the full details stay in Engage behind the reference.
+export function eventText(request:any){
+ const type=String(request?.answers?.appointment_type||request?.service_label||(request?.appointment_kind==='appointment'?'Appointment':'Callback')).replace(/\s+/g,' ').trim().slice(0,60)||'Callback';
+ const name=String(request?.name||'').replace(/\s+/g,' ').trim().slice(0,100);
+ const callback=request?.appointment_kind!=='appointment'&&!request?.answers?.appointment_type&&!request?.service_label;
+ return {subject:name?type+': '+name:type,description:'Engage reference '+request.id+'. '+(callback?'This is a callback reservation, not a meeting invitation. ':'')+'Contact details are in Engage.'};
+}
 export function eventIdentity(id:string){return hash('engage-callback:'+id).slice(0,40);}
 export async function calendarClient(config:any){
  if(config.provider==='internal'){
@@ -53,9 +62,9 @@ export async function calendarClient(config:any){
    for(let page=0;url&&page<10;page++){if(!url.startsWith(GRAPH+'/'))throw Error('Invalid calendar page.');const data=await call(token,url);const event=data.value?.find((e:any)=>e.transactionId===identity);if(event)return reservationResult(event,config.provider);url=data['@odata.nextLink'];}if(url)throw Error('Calendar recovery could not finish.');return null;
   },
   reserve:async(request:any)=>{
-   const identity=eventIdentity(request.id),description='Engage callback reference '+request.id+'. This is a callback reservation, not a meeting invitation.';
-   if(config.provider==='google-calendar')return reservationResult(await call(token,GOOGLE+'/calendars/primary/events?sendUpdates=none',{method:'POST',body:JSON.stringify({id:identity,summary:'Callback reservation · Engage',description,start:{dateTime:request.start},end:{dateTime:request.reserved_end},transparency:'opaque',visibility:'private',extendedProperties:{private:{engageCallback:request.id}}})}),config.provider);
-   return reservationResult(await call(token,GRAPH+'/me/events',{method:'POST',body:JSON.stringify({transactionId:identity,subject:'Callback reservation · Engage',body:{contentType:'text',content:description},start:{dateTime:request.start,timeZone:'UTC'},end:{dateTime:request.reserved_end,timeZone:'UTC'},showAs:'busy',sensitivity:'private',isOnlineMeeting:false})}),config.provider);
+   const identity=eventIdentity(request.id),{subject,description}=eventText(request);
+   if(config.provider==='google-calendar')return reservationResult(await call(token,GOOGLE+'/calendars/primary/events?sendUpdates=none',{method:'POST',body:JSON.stringify({id:identity,summary:subject,description,start:{dateTime:request.start},end:{dateTime:request.reserved_end},transparency:'opaque',visibility:'private',extendedProperties:{private:{engageCallback:request.id}}})}),config.provider);
+   return reservationResult(await call(token,GRAPH+'/me/events',{method:'POST',body:JSON.stringify({transactionId:identity,subject,body:{contentType:'text',content:description},start:{dateTime:request.start,timeZone:'UTC'},end:{dateTime:request.reserved_end,timeZone:'UTC'},showAs:'busy',sensitivity:'private',isOnlineMeeting:false})}),config.provider);
   },
   cancel:async(request:any)=>{try{await call(token,config.provider==='google-calendar'?GOOGLE+'/calendars/primary/events/'+encodeURIComponent(request.event_id)+'?sendUpdates=none':GRAPH+'/me/events/'+encodeURIComponent(request.event_id),{method:'DELETE'});}catch(e:any){if(![404,410].includes(e.providerStatus))throw e;}}
  };

@@ -12,8 +12,7 @@ export const BRIDAL_HOURS=['1:09:00-17:30','2:09:00-17:30','3:09:00-17:30','4:09
 export const BRIDAL_OWNER='owner@bridal-e2e.invalid';
 export const BRIDAL_PASSWORD='bridal-e2e-password-1';
 
-export async function seedBridalWorkspace({origin,embedKey='ek_bridal_e2e_'+secret().slice(0,12),duration=90}:{origin:string,embedKey?:string,duration?:number}){
- const owner=BRIDAL_OWNER;
+export async function seedBridalWorkspace({origin,embedKey='ek_bridal_e2e_'+secret().slice(0,12),duration=90,owner=BRIDAL_OWNER}:{origin:string,embedKey?:string,duration?:number,owner?:string}){
  const workspace=await entity('Workspace').create({business_name:'Ivory Lane Bridal',owner_email:owner,contact_email:owner,status:'active',customer_state:'active',agent_name:'Ivy',
   embed_key:embedKey,onboarding:{status:'complete'},daily_message_limit:1000,access_mode:'public',allowed_origins:[origin],access_version:'',
   voice_enabled:true,voice_provider:'openai',display_timezone:'Europe/London',time_format:'24h',
