@@ -969,8 +969,8 @@
     "key": "handover-email-addresses",
     "category": "Leads",
     "title": "Handover email addresses",
-    "body": "Engage does not connect to your CRM, so each conversation handover is kept in Leads and emailed to the addresses you choose. Open Settings, Connections and find Handover email addresses at the top. Type one or more addresses separated by commas (up to 5) and select Add and send confirmation.\nEach address receives an email with a link. Handovers go to an address only after someone opens that link and selects Confirm this address, so a mistyped address never receives a visitor’s details. The list shows each address as Confirmed or Pending confirmation; use Resend confirmation for a new link (links work for 7 days, and a new link replaces the old one) and Remove to stop sending to it.\nUntil at least one address is confirmed, handovers go to the team member chosen by Team routing, or else the account owner, and the card shows No confirmed handover address. Detent staff can see and change the addresses from the staff view; their changes are written to the staff audit log.",
-    "reviewed_at": "2026-12-07"
+    "body": "Engage does not connect to your CRM, so each conversation handover is kept in Leads and emailed to the addresses you choose. Open Settings, Connections and find Handover email addresses at the top. Type one or more addresses separated by commas (up to 5) and select Add and send confirmation.\nEach address receives an email with a link. Handovers go to an address only after someone opens that link and selects Confirm this address, so a mistyped address never receives a visitor’s details. The list shows each address as Confirmed or Pending confirmation; use Resend confirmation for a new link (links work for 7 days, and a new link replaces the old one) and Remove to stop sending to it.\nHandovers are emailed only to confirmed addresses, never to an unconfirmed one, a routed team member or the account owner. Until at least one address is confirmed, each handover is still kept in Leads (shown as Not emailed, no confirmed address), and the account owner’s sign-in address gets a short notice with no visitor details: A new enquiry is waiting in your Command Centre. Set up your confirmed handover address to receive the full brief by email. Leads, the handover and this card show No confirmed handover address. Once an address is confirmed, open a waiting handover and select Resend to email it in full. Detent staff can see and change the addresses from the staff view; their changes are written to the staff audit log.",
+    "reviewed_at": "2026-12-08"
   },
   {
     "key": "handover-emails",
@@ -983,8 +983,8 @@
     "key": "staff-handover-warning",
     "category": "Detent staff",
     "title": "Detent staff: no confirmed handover address",
-    "body": "Detent staff only. Customer care shows No confirmed handover address when a customer has not confirmed any handover email address. Handovers then go to the routed team member or the account owner. Open Settings, Connections in the customer’s workspace to see the addresses and their state, add one, resend its confirmation or remove it. Every change you make there is written to the staff audit log. The customer, or whoever owns the mailbox, still has to click the confirmation link.",
-    "reviewed_at": "2026-12-07"
+    "body": "Detent staff only. Customer care shows No confirmed handover address when a customer has not confirmed any handover email address. Handovers are then not emailed: each one is kept in Leads, and the account owner’s sign-in address gets a short notice with no visitor details. Nothing goes to the routed team member or any unconfirmed address. Open Settings, Connections in the customer’s workspace to see the addresses and their state, add one, resend its confirmation or remove it. Every change you make there is written to the staff audit log. The customer, or whoever owns the mailbox, still has to click the confirmation link.",
+    "reviewed_at": "2026-12-08"
   },
   {
     "key": "booking-not-confirmed",

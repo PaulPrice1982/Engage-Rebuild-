@@ -78,8 +78,10 @@ test('a handover address receives handovers only once confirmed through the link
  const added=await owner('manageHandover',{workspaceId:workspace.id,action:'add',emails:'Pending.Person@IvoryLane.invalid'});
  assert.equal(added.status,200,JSON.stringify(added.data));
  assert.deepEqual(added.data.recipients.map((r:any)=>[r.email,r.state]),[['pending.person@ivorylane.invalid','pending']]);
- assert.equal(added.data.fallback,true,'with nothing confirmed, handovers still go to the existing chain');
- assert.deepEqual(added.data.receivingNow,[BRIDAL_OWNER]);
+ // RC2 blocker (product owner): with nothing confirmed, no handover is emailed in full; the owner's sign-in address
+ // only gets a notice. This asserted the old unverified chain (handovers went to the owner).
+ assert.equal(added.data.fallback,true,'with nothing confirmed, only the owner notice is sent');
+ assert.deepEqual(added.data.receivingNow,[]);assert.equal(added.data.noticeTo,BRIDAL_OWNER);
  const mail=mailsTo('pending.person@ivorylane.invalid',before)[0];
  assert.ok(mail,'a confirmation email is sent');assert.match(mail.subject,/Confirm your handover email address for Ivory Lane Bridal/);
  const token=/handover-confirm\?token=(\S+)/.exec(mail.body)![1];

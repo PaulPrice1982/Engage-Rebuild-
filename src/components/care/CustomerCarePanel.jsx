@@ -87,13 +87,13 @@ export function CommunicationsTable({rows,failures,onFailures,error,showCustomer
   <p className="text-xs text-muted-foreground">Message bodies are not kept: invitation and sign-in emails carry one-time links and codes.</p>
  </div>;
 }
-// v0.7 handover: warns staff when the customer has no confirmed handover address (handovers then go to the team
-// member or owner instead).
+// v0.7 handover: warns staff when the customer has no confirmed handover address (handovers are then not emailed;
+// the owner gets a short notice and every handover stays in Leads).
 export function HandoverAddressWarning({workspace}){
  const [state,setState]=useState(null);
  useEffect(()=>{let live=true;base44.functions.invoke('manageHandover',{workspaceId:workspace.id,action:'settings'}).then(r=>{if(live)setState(r.data);}).catch(()=>{});return()=>{live=false;};},[workspace.id]);
  if(!state||state.recipients.some(r=>r.state==='confirmed'))return null;
- return <p role="status" data-warning="handover-address" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> Handovers go to {state.receivingNow.length?state.receivingNow.join(', '):'nobody'} until the customer confirms one in Settings, Connections{state.recipients.length?' ('+state.recipients.length+' waiting for confirmation)':''}.</p>;
+ return <p role="status" data-warning="handover-address" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> Handovers are not emailed (the owner gets a short notice, every handover stays in Leads) until the customer confirms one in Settings, Connections{state.recipients.length?' ('+state.recipients.length+' waiting for confirmation)':''}.</p>;
 }
 export default function CustomerCarePanel({workspace}){
  const [tab,setTab]=useState('health');
