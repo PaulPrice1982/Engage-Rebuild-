@@ -5,6 +5,7 @@
 //
 // Cost to an ordinary reply: one cached read of the enabled actions (server/shared/detent-actions.ts, 15 s cache). A
 // workspace with no enabled actions adds no tools and no instructions.
+import {featureEntitled} from './entitlements.ts';
 import {enabledDetentActions,toolDefinition,runDetentAction,TOOL_PREFIX,DETENT_ACTIONS_INSTRUCTIONS,guardActionReply} from './detent-actions.ts';
 
 export {DETENT_ACTIONS_INSTRUCTIONS};
@@ -12,6 +13,9 @@ export {DETENT_ACTIONS_INSTRUCTIONS};
 export async function registerDetentActionTools(live:any,{service,workspace,conversation,channel,visitor,onWaiting,deps}:{service:any,workspace:any,conversation:any,
  channel:'text'|'voice',visitor:()=>{id:string,text:string},onWaiting?:(text:string)=>void,deps?:any}){
  live.detentActionTools=[];live.detentActionRuns=[];
+ // v0.7 day-one gating: Live never receives Detent Actions tools unless Detent staff gave the customer the feature,
+ // whatever the customer had switched on before.
+ if(!featureEntitled(workspace,'detent_actions_v1'))return live.detentActionTools;
  const actions=await enabledDetentActions(service,workspace.id).catch(()=>[]);
  if(!actions.length)return live.detentActionTools;
  const byTool=new Map<string,string>(actions.map((a:any)=>[a.tool_name,a.id]));

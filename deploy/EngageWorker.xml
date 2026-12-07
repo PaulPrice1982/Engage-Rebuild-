@@ -1,10 +1,10 @@
 <service>
- <id>DetentEngageWorker</id><name>Detent Engage Worker</name><description>Engage background jobs and schedules (server/worker.ts), no visitor traffic</description>
+ <id>DetentEngageWorker</id><name>Detent Engage worker</name><description>Engage background worker: uploads, conversation analysis and scheduled jobs. Serves no visitors.</description>
  <executable>C:\Program Files\nodejs\node.exe</executable>
  <arguments>--import tsx server/worker.ts</arguments>
  <workingdirectory>%BASE%\..</workingdirectory>
  <env name="NODE_ENV" value="production" />
  <env name="ENGAGE_ROLE" value="worker" />
- <logpath>%BASE%\..\logs</logpath><log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
- <onfailure action="restart" delay="10 sec" /><stoptimeout>45 sec</stoptimeout>
+ <logpath>%BASE%\..\logs\worker</logpath><log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
+ <onfailure action="restart" delay="10 sec" /><stoptimeout>40 sec</stoptimeout>
 </service>

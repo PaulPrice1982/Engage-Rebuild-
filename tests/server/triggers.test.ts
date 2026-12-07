@@ -274,7 +274,7 @@ test('personalisation tokens: page title, business name and a remembered first n
 
 test('returning visitor first name needs the visitor memory token, a usable earlier conversation and a name given there',async()=>{
  const token='a'.repeat(64),digest=await digestToken('visitor-memory\n'+token);
- const workspace={id:'A',status:'active',business_name:'Acme',conversation_retention_days:30};
+ const workspace={id:'A',status:'active',business_name:'Acme',conversation_retention_days:30,capabilities:['proactive_v1']};
  const now=new Date().toISOString();
  const rows=[{id:'m1',workspace_id:'A',enabled:true,priority:1,text_a:'Welcome back, {{first_name|there}}.',conditions:[{type:'visitor',op:'is',value:'returning'}],match:'all'}];
  const {service}=memoryService({ProactiveMessage:rows,Conversation:[{id:'c1',workspace_id:'A',memory_digest:digest,updated_date:now,conversation_state:recordFacts(undefined,[{concept:'contact.name',value:'Sam Jones',raw:'Sam Jones',status:'confirmed'}],{channel:'text',at:now}).state}]});
@@ -339,7 +339,7 @@ test('a linked Conversation Web journey starts only on a conversation with no ro
  assert.deepEqual(journeyRoutes({meta:{conversation_web:graph}}),[{id:'r1',label:'Book'},{id:'r2',label:'Broken'}]);
 });
 
-const WORKSPACE={id:'A',owner_email:'owner@example.invalid',embed_key:'public-key-A',status:'active',business_name:'Acme',website_url:'https://acme.example',allowed_origins:['https://acme.example']};
+const WORKSPACE={id:'A',owner_email:'owner@example.invalid',embed_key:'public-key-A',status:'active',capabilities:['proactive_v1'],business_name:'Acme',website_url:'https://acme.example',allowed_origins:['https://acme.example']};
 async function consoleHarness(){
  const {service,tables}=memoryService({Workspace:[structuredClone(WORKSPACE),{id:'B',owner_email:'b@example.invalid',embed_key:'public-key-B',status:'active'}],ProactiveMessage:[{id:'other',workspace_id:'B',name:'Theirs',enabled:true,text_a:'Hi',conditions:[{type:'idle',op:'gte',value:5}]}],ProactiveStat:[],StaffAuditEvent:[]});
  let user:any={email:'owner@example.invalid',role:'user'};

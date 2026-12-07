@@ -80,9 +80,26 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'customer.export_requested':'Data export requested','customer.export_downloaded':'Data export downloaded',
  'customer.user_added':'Customer user added','customer.user_role_changed':'Customer user role changed','customer.user_removed':'Customer user removed',
  'customer.owner_transferred':'Primary admin transferred','customer.user_invited':'Invitation sent','customer.user_deactivated':'Customer user deactivated','customer.user_reactivated':'Customer user reactivated',
- 'customer.staff_controls_saved':'Staff controls saved','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
+ 'customer.staff_controls_saved':'Staff controls saved','customer.feature_on':'Feature switched on for this customer','customer.feature_off':'Feature switched off for this customer','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
  'customer.ai_settings_saved':'AI and voice settings saved','customer.usage_settings_saved':'Usage and data settings saved','customer.commercial_request_status':'Upgrade or credit request status changed',
  'customer.pilot_issued':'Pilot access issued','customer.pilot_revoked':'Pilot access revoked','customer.settings_saved_by_staff':'Assistant settings saved by staff',
  'platform.pilot_toggled':'Pilot access switched','platform.speed_reference_saved':'Speed reference saved','platform.guardrails_saved':'Guardrails saved',
  'staff.access_issued':'Staff access issued','staff.access_revoked':'Staff access revoked','staff.role_changed':'Staff role changed',
+ // e2e-staff: every action other streams record, so the audit log and timeline never show a raw code.
+ 'customer.created':'Customer created (onboarding started)','customer.onboarding_finished':'Onboarding finished',
+ 'kill_switch.platform.off':'Platform switch: every assistant off','kill_switch.platform.on':'Platform switch: assistants back on',
+ 'kill_switch.detent.off':'Detent switch off for this customer','kill_switch.detent.on':'Detent switch on for this customer',
+ 'kill_switch.customer.off':'Customer switched their assistant off','kill_switch.customer.on':'Customer switched their assistant on',
+ 'plan.assign':'Plan assigned','plan.update':'Plan changed','plan.change_applied':'Scheduled plan change applied','billing.alerts':'Usage alerts changed',
+ 'plan_catalogue.create':'Plan added to the catalogue','plan_catalogue.update':'Catalogue plan changed','plan_catalogue.cap':'Conversation cap changed',
+ 'care.settings_changed':'Health and alert settings changed','onboarding.item_added':'Onboarding checklist item added','onboarding.item_changed':'Onboarding checklist item changed','onboarding.owner_changed':'Onboarding owner changed',
+ 'commerce.settings_saved':'Shop and payments settings saved','commerce.shopify_connected':'Shopify connected','commerce.stripe_connected':'Stripe connected','commerce.exception_resolved':'Order exception resolved','commerce.reconciliation_run':'Order reconciliation run',
+ 'detent_actions.set_policy':'Detent Actions policy changed','proactive_message.create':'Proactive message added','proactive_message.update':'Proactive message changed','proactive_message.delete':'Proactive message removed',
+ 'provider_rate.create':'Provider rate added','provider_rate.update':'Provider rate changed','provider_rate.delete':'Provider rate removed','provider_costs.import':'Provider costs imported',
+ 'logo.upload':'Logo uploaded','logo.remove':'Logo removed','workspace.openai_project':'OpenAI project changed',
 };
+// A readable name for any action, including one recorded by a stream that has not added a label yet.
+export function auditLabel(action:string){
+ if(AUDIT_ACTION_LABELS[action])return AUDIT_ACTION_LABELS[action];
+ const text=String(action||'').replace(/[._]+/g,' ').trim();return text?text[0].toUpperCase()+text.slice(1):'Staff action';
+}

@@ -26,8 +26,8 @@ let A:any,B:any;
 const fetchCalls:any[]=[];let fetchOk=true;
 const realFetch=globalThis.fetch;
 test.before(async()=>{
- A=await entity('Workspace').create({business_name:'Acme Kitchens',owner_email:owner.email,member_emails:[member.email],status:'active',embed_key:'key-a-000001',display_timezone:'Europe/London'});
- B=await entity('Workspace').create({business_name:'Other Ltd',owner_email:outsider.email,status:'active',embed_key:'key-b-000001'});
+ A=await entity('Workspace').create({business_name:'Acme Kitchens',owner_email:owner.email,member_emails:[member.email],status:'active',capabilities:['live_handover_v1'],embed_key:'key-a-000001',display_timezone:'Europe/London'});
+ B=await entity('Workspace').create({business_name:'Other Ltd',owner_email:outsider.email,status:'active',capabilities:['live_handover_v1'],embed_key:'key-b-000001'});
  globalThis.fetch=(async(url:any,options:any)=>{fetchCalls.push({url:String(url),body:options?.body});if(!fetchOk)throw Error('connect ECONNREFUSED '+String(url));return new Response('1',{status:200});}) as any;
 });
 test.after(()=>{globalThis.fetch=realFetch;});

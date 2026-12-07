@@ -8,7 +8,7 @@ import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
 import {requireStaffRole} from '../../shared/staff-governance.ts';
-import {billingOverview,chargesStatement,planCatalogue,validateTier,capSettingsRow,capSettingsOn,validateCapSettings,nextCapSettings,subscriptionFor,applySubscriptionChange,localDay,validTimeZone,monthlyValue,recurringRevenue,round2} from '../../shared/billing.ts';
+import {billingOverview,chargesStatement,planCatalogue,buildTerms,validateTier,capSettingsRow,capSettingsOn,validateCapSettings,nextCapSettings,subscriptionFor,applySubscriptionChange,localDay,validTimeZone,monthlyValue,recurringRevenue,round2} from '../../shared/billing.ts';
 
 const listOf=(result:any)=>Array.isArray(result)?result:result?.items||[];
 const bad=(error:string,status=400)=>Response.json({error},{status});
@@ -22,7 +22,9 @@ export default async function(req:Request,{lock=atomic,now=undefined}:any={}){
    // v0.7 security review: editing plans and prices is owner-only (shared/staff-governance.ts OWNER_ONLY).
    if(action==='saveTier'||action==='saveCap'){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
    const londonDay=localDay(at,'Europe/London');
-   if(action==='catalogue'){const [tiers,capRow]=await Promise.all([planCatalogue(service,{lock}),capSettingsRow(service)]);return Response.json({tiers,cap:{...capSettingsOn(capRow,londonDay),from:londonDay,history:capRow?.cap_history||[]}});}
+   // Editing plans and prices (the catalogue and the conversation cap) is for platform owners only.
+   if(action==='saveTier'||action==='saveCap'){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
+   if(action==='catalogue'){const [tiers,capRow]=await Promise.all([planCatalogue(service,{lock}),capSettingsRow(service)]);return Response.json({tiers,cap:{...capSettingsOn(capRow,londonDay),from:londonDay,history:capRow?.cap_history||[]},canEdit:!requireStaffRole(user,'owner')});}
    if(action==='saveCap'){
     // Conversation cap amounts per currency and the resume gap: a staff-edited platform setting, applied from today.
     const checked=validateCapSettings(body.cap||{});if('error' in checked)return bad(checked.error);
@@ -72,20 +74,23 @@ export default async function(req:Request,{lock=atomic,now=undefined}:any={}){
   if(!staff)return bad('Detent staff manage plans and prices.',403);
   if(action==='subscription'){
    const [subscription,tiers,statement]=await Promise.all([subscriptionFor(service,workspace.id),planCatalogue(service,{lock}),chargesStatement(service,workspace,{now:at,lock})]);
-   return Response.json({subscription,tiers,statement,today,timeZone});
+   return Response.json({subscription,tiers,statement,today,timeZone,canPrice:!requireStaffRole(user,'owner')});
   }
   if(action==='saveSubscription'){
    const denied=requireStaffRole(user,'owner');if(denied)return denied;
    const tiers=await planCatalogue(service,{lock}),input=body.subscription||{},tier=tiers.find((row:any)=>row.key===input.tier_key);
    const reason=String(body.reason||'').trim().slice(0,1000);
+   // An administrator assigns catalogue plans; a discount or a customer-specific price needs a platform owner.
+   const priced=(t:any)=>JSON.stringify({discount_pct:Number(t?.discount_pct)||0,discount_end_date:t?.discount_end_date||'',overrides:t?.overrides||{}});
    const result=await lock('billing:'+workspace.id,async()=>{
     const existing=await subscriptionFor(service,workspace.id);
+    if(requireStaffRole(user,'owner')){const built=buildTerms(input,tier);if(!('error' in built)&&![existing?.terms,existing?.pending_change?.terms].some(t=>t&&priced(t)===priced(built.terms))&&!(!existing&&priced(built.terms)===priced({})))return {error:'Only a platform owner can approve a discount or a customer-specific price. Ask a platform owner.',status:403};}
     const change=applySubscriptionChange(existing,{...input,workspace_id:workspace.id,updated_by:actor},tier,today);
     if('error' in change)return change;
     const saved=existing?await service.entities.CustomerSubscription.update(existing.id,change.record):await service.entities.CustomerSubscription.create(change.record);
     return {saved,existing};
    });
-   if('error' in result)return bad(result.error);
+   if('error' in result)return bad(result.error,(result as any).status||400);
    await recordStaffAudit(service,{workspaceId:workspace.id,actor,action:result.existing?'plan.update':'plan.assign',before:result.existing,after:result.saved,reason});
    return Response.json({subscription:result.saved});
   }

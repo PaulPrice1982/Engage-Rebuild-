@@ -6,7 +6,10 @@ import {formatDateTime} from '@/lib/format';
 // customer (workspaceId) it lists only that customer. Filters: customer, actor, action and dates. Verify chain checks
 // that no event has been changed or removed since it was written.
 const PAGE=50;
-const describe=value=>value===null||value===undefined?'':typeof value==='object'?Object.entries(value).map(([key,item])=>key.replaceAll('_',' ')+': '+(item&&typeof item==='object'?JSON.stringify(item):String(item))).join('; '):String(value);
+// e2e-staff: dates inside a change (expiry, renewal, deletion) read as DD/MM/YYYY like the rest of the page.
+const ISO=/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?$/;
+const shown=item=>typeof item==='string'&&ISO.test(item)?(item.length===10?item.split('-').reverse().join('/'):formatDateTime(item)):item&&typeof item==='object'?JSON.stringify(item).replace(/\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2})?)?/g,match=>shown(match)):String(item);
+const describe=value=>value===null||value===undefined?'':typeof value==='object'?Object.entries(value).map(([key,item])=>key.replaceAll('_',' ')+': '+shown(item)).join('; '):shown(value);
 export default function StaffAuditLog({workspaceId=undefined,customers=[]}){
  const [filters,setFilters]=useState({workspaceId:workspaceId||'',actor:'',actionName:'',from:'',to:''}),[applied,setApplied]=useState(filters);
  const [items,setItems]=useState([]),[actions,setActions]=useState([]),[more,setMore]=useState(false),[skip,setSkip]=useState(0),[loading,setLoading]=useState(true),[error,setError]=useState(''),[verify,setVerify]=useState(null),[verifying,setVerifying]=useState(false);
