@@ -287,6 +287,14 @@ fix-live bfb11ea gate: 1023 tests, 1021 pass, 0 fail, 2 cancelled (Node 22); lin
 | D16 | Not in `docs/v07-QA-JOURNEYS.md` (D1 to D15 only) |
 | CRLF, em dashes, help | PASS |
 
+Orchestrator routing at 23:40 UTC for pre-audit 5:
+- **fix-handover, by 01:15:** confirmed recipients (minimal notice, alerts, LEAD-05, footer, help), the subject rule (fix-handover's `reservation_state` rule is correct; the fixture follows it) and D5.
+- **Assembler:** takes fix-handover's resolution of `handover.ts:204` and verifies the Need, Product and Timeframe lines.
+- **fix-polish:** D6 and D7.
+- **fix-booking-mode:** D2 (legacy setting), D14, the Outlook label and the dead "Check callback times" button.
+- **Not changed:** the internal calendar default stays as it is (the customer's choice).
+- **D16 is fix-qa's own item:** the accessible label mismatch on "Reason for this change". To be checked on the candidate.
+
 ### Pre-audit 6: fix-threads f2cdadd (code read; 07/12/2026, about 00:10 UTC)
 
 | H-25 check | Result |
