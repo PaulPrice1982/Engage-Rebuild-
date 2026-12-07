@@ -18,6 +18,17 @@ test('unified leads enforce tenant access, common filters and hide private reque
  const call=body=>handler(new Request('https://dev.example/api',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));assert.equal((await call({})).status,401);user={email:'other@example.invalid'};assert.equal((await call({})).status,403);user={email:workspace.owner_email};
  let response=await call({type:'Callback',search:'Alex',dateFrom:'2026-11-01'}),data=await response.json();assert.equal(response.status,200);assert.equal(data.items.length,1);assert.equal(data.items[0].preferredTime,'Friday afternoon');assert.equal(data.items[0].config,undefined);assert.equal(data.items[0].idempotency_key,undefined);assert.ok(seen.every(query=>query.created_date.$gte==='2026-11-01T00:00:00.000Z'));assert.equal((await call({dateFrom:'bad'})).status,400);assert.equal((await call({type:'Other tenant'})).status,400);
 });
+test('v0.7 polish D6: a lead carries its appointment type, and a qualified lead awaiting confirmation counts in To follow up',async()=>{
+ assert.equal(normaliseLead({id:'c',appointment_kind:'appointment',answers:{appointment_type:'Bridal try-on'}},'callback').appointmentType,'Bridal try-on');
+ assert.equal(normaliseLead({id:'c',service_label:'specialist callback'},'callback').appointmentType,'','the default service label of a plain callback is not a type');
+ assert.equal(normaliseLead({id:'e',appointment_request:true,appointment_type:'Fitting'},'enquiry').appointmentType,'Fitting');
+ const workspace={id:'A',owner_email:'owner@example.invalid'};
+ const rows={CallbackRequest:[{id:'cb',workspace_id:'A',status:'Pending',created_date:'2026-12-07'}],LeadRequest:[{id:'q',workspace_id:'A',appointment_request:true,stage:'qualified',created_date:'2026-12-07'},{id:'done',workspace_id:'A',request_type:'enquiry',status:'closed',created_date:'2026-12-06'}]};
+ const handler=(await loadSource('server/functions/manageLeads/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:{entities:new Proxy({},{get:(_,name)=>({get:async()=>workspace,filter:async()=>rows[name]||[]})})}})},'../../shared/pilot.ts':{requestUser:async()=>({email:workspace.owner_email})},'../../shared/access.ts':{authorizeWorkspace},'../../shared/lead-workspace.ts':{leadFilters},'../../shared/unified-leads.ts':unified})).default;
+ const data=await (await handler(new Request('https://dev.example/api',{method:'POST',body:JSON.stringify({workspaceId:'A'})}))).json();
+ assert.equal(data.items.find(row=>row.requestId==='q').status,'Qualified');
+ assert.equal(data.counts.followUp,2,'the qualified appointment and the pending callback are to follow up; the closed enquiry is not');
+});
 test('handoff follows discussion value and direct requests',()=>{
  const config={meta:{goal:'qualify_and_book'},questions:defaultBank()},known={need:'A garden office',buying_stage:'ready'};
  assert.equal(handoffQualification(config,false),false);

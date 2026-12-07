@@ -1001,3 +1001,16 @@ console.log('9 small talk staff rule checks passed.');
  hCheck(fine.render(props)===null,'no banner when all is well');
  console.log(hChecks+' handover UI checks passed.');
 }
+// v0.7 polish D6: the Leads list says Time (not Callback time), shows the appointment type, and gives times in the
+// workspace's time zone with GMT or BST, 24-hour by default.
+{
+ let leadChecks=0;const lCheck=(value,label)=>{assert.ok(value,label);leadChecks++;};
+ const data={items:[{id:'callback:1',requestId:'1',source:'callback',type:'Appointment',status:'Qualified',name:'Jane Example',email:'jane@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-07-08T14:30:00.000Z',createdAt:'2026-12-08T14:30:00.000Z',teamHandover:null,handover:null}],counts:{shown:1,callbacks:0,enquiries:0,appointments:1,followUp:1},statuses:['New','Qualified'],limited:false};
+ const list=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data})}},Button:'Button',Badge:'Badge',Input:'Input',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',URLSearchParams,useRegionalFormat:()=>({formatDateTime:value=>'fallback '+value})});
+ const lprops={workspace:{id:'w-leads'}};list.render(lprops);await uiMount.flush();await uiMount.flush();const lt=uiMount.words(list.render(lprops));
+ lCheck(lt.includes('Time')&&!lt.includes('Callback time'),'the time column is headed Time');
+ lCheck(lt.includes('Bridal try-on'),'the appointment type is shown in the Enquiry column');
+ lCheck(lt.includes('08/07/2026 15:30 BST')&&lt.includes('08/12/2026 14:30 GMT'),'times are UK time, 24-hour, with GMT or BST');
+ lCheck(lt.includes('Times are shown in UK time (GMT or BST)')&&!lt.includes('Dates use UTC'),'the footer names the time zone');
+ console.log(leadChecks+' leads list checks passed.');
+}
