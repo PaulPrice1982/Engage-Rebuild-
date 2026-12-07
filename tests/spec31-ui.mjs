@@ -664,5 +664,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(byText(staffTree,'Mark resolved').props.disabled===true,'an exception cannot be resolved without saying what was done');
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
+ // e2e-staff: with commerce off the staff Orders page says so plainly, makes one call and shows no error.
+ const offCalls=[];const offOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{offCalls.push(body.action);throw Object.assign(new Error('off'),{response:{data:{error:'Shop and payments is not switched on for this workspace.',featureOff:true}}});}}}});
+ let offOrdersTree=offOrders.render(props);await flush();await flush();offOrdersTree=offOrders.render(props);
+ check(words(offOrdersTree).includes('not switched on for this customer, so there are no orders')&&!nodes(offOrdersTree).some(n=>n.props?.role==='alert')&&offCalls.length===1,'with commerce off, staff Orders shows a plain notice, not an error');
 }
 console.log(checks+' spec v3.1 console checks passed.');
