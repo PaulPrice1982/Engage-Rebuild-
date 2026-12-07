@@ -1,9 +1,11 @@
 <service>
- <id>DetentEngage</id><name>Detent Engage API</name><description>Loopback Engage API backed by SQL Server</description>
+ <id>DetentEngage</id><name>Detent Engage API</name><description>Engage API (visitors only) backed by SQL Server, behind IIS</description>
  <executable>C:\Program Files\nodejs\node.exe</executable>
  <arguments>--import tsx server/index.ts</arguments>
  <workingdirectory>%BASE%\..</workingdirectory>
  <env name="NODE_ENV" value="production" />
+ <!-- Background jobs and schedules run in the separate EngageWorker service (deploy/EngageWorker.xml). -->
+ <env name="ENGAGE_ROLE" value="web" />
  <logpath>%BASE%\..\logs</logpath><log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
  <onfailure action="restart" delay="10 sec" /><stoptimeout>20 sec</stoptimeout>
 </service>

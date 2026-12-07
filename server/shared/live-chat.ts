@@ -25,6 +25,7 @@ export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
 import {liveEngineEnabled} from './live-switch.ts';
+import {redactCardNumbers,CARD_REMOVED} from './card-data.ts';
 export {liveEngineEnabled};
 
 // Business-confirmed answers from the Instant replies page.
@@ -71,7 +72,10 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    return {step:String(step.purpose||'').slice(0,300),ask_next:allowedFollowUps(step,self.state).map(conceptLabel).slice(0,3),
     example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
   },
-  record:async(entries:any[])=>{
+  record:async(recorded:any[])=>{
+   // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
+   const entries=recorded.map(e=>({...e,value:redactCardNumbers(String(e?.value??''))})).filter(e=>e.value&&e.value!==CARD_REMOVED);
+   if(!entries.length)return;
    const said=visitor();
    apply((s:any)=>recordFacts(s,entries.map(e=>({concept:e.concept,value:e.value,raw:said.text,inputSeq:said.at,reason:'live'})),{messageId:said.id,channel}).state);
    const keyed=entries.filter(e=>e.key);
