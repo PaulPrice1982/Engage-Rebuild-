@@ -7,7 +7,7 @@ export const WORKSPACE_SECTIONS=[
  {id:'agent',label:'Assistant',icon:'Bot'},
  {id:'instant',label:'Instant replies',icon:'Zap'},
  {id:'bd',label:'Enquiry setup',icon:'ListChecks'},
- {id:'flows',label:'Conversation flows',icon:'GitBranch'},
+ {id:'flows',label:'Conversation Web',icon:'GitBranch'},
  {id:'leads',label:'Leads',icon:'Users'},
  {id:'calendar',label:'Calendar',icon:'CalendarDays'},
  {id:'users',label:'Team access',icon:'UserRoundCog',staff:true},
@@ -36,7 +36,7 @@ export const PORTAL_GROUPS=[
 export const SECTION_COPY={
  dashboard:['Dashboard','Here’s how Engage is performing on your website.'],
  instant:['Instant replies','Manage the common questions your assistant answers straight away.'],
- flows:['Conversation flows','Build and test the paths your assistant follows during a conversation.'],
+ flows:['Conversation Web','Build and test the paths your assistant follows during a conversation.'],
  knowledge:['Knowledge','Manage approved sources and review improvements the assistant can use.'],
  bd:['Enquiry setup','Set up callbacks, qualification questions and routing.'],
  leads:['Leads','Find and follow up callback and booking requests.'],
@@ -48,4 +48,13 @@ export const SECTION_COPY={
  preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],
  embed:['Add to website','Install the assistant on your website and check the launcher.'],
  help:['Ask Detent','Ask a question about Engage or browse the help library.'],
+};
+// Staff view of a customer workspace (Command Centre). Staff see the same portal groups as the customer, then a Staff
+// group with the Detent-only sections, so nothing customer-facing moves when staff open a workspace.
+export const STAFF_PORTAL_GROUP={id:'staff',label:'Staff',sections:WORKSPACE_SECTIONS.filter(item=>item.staff).map(item=>item.id)};
+// Header copy for the Staff sections, which customers never see.
+export const STAFF_SECTION_COPY={
+ data:['Usage & data','Set usage alerts, data retention and upgrade or credit requests for this customer.'],
+ users:['Team access','Manage who in this customer’s business can sign in to the workspace.'],
+ ai:['AI & voice','Choose the answer provider, voice and feature switches for this customer.'],
 };

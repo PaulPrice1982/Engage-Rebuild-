@@ -17,7 +17,7 @@ export const UNLOCKED=new Set([
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
  // Reads, or a single self-locking record update.
- 'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','recordDisplayTiming','recordBookingLinkClick',
+ 'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

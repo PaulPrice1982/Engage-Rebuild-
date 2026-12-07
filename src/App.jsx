@@ -76,7 +76,8 @@ const AuthenticatedApp = () => {
             <Route path="/admin/email" element={<SmtpSettings />} />
             <Route path="/admin" element={<AdminHome />} />
             <Route path="/admin/ask-detent" element={<AdminAskDetent />} />
-            {import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'&&<Route path="/admin/guardrails" element={<AdminGuardrails />} />}
+            {/* Always routed: the menu shows Guardrails when the server allows it (platform-guardrails-v1) even in a Live build, and the API refuses it where it is off. */}
+            <Route path="/admin/guardrails" element={<AdminGuardrails />} />
             <Route path="/admin/integrations" element={<AdminIntegrations key="openai" />} />
             <Route path="/admin/integrations/anthropic" element={<AdminIntegrations key="anthropic" provider="anthropic" />} />
             <Route path="/admin/integrations/elevenlabs" element={<AdminIntegrations key="elevenlabs" provider="elevenlabs" />} />

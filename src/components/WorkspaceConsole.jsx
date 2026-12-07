@@ -77,30 +77,26 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
 
   return (
     <RegionalContext.Provider value={ws}><div>
-      {/* Customers see the workspace name and status in the portal header; staff keep this banner and its controls. */}
-      {adminMode&&<div className="flex flex-wrap items-start justify-between gap-5 border-b border-border pb-6">
-        <div>
-          <h1 className="mt-2 break-words font-display text-3xl leading-tight text-foreground md:text-4xl">{ws.business_name}</h1>
-          {adminMode&&<p className="mt-2 text-sm text-muted-foreground">
-            {ws.owner_email}
-            {ws.website_url ? ` · ${ws.website_url}` : ''}
-          </p>}
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <StatusPill status={ws.status} label={ws.customer_state==='deleted'?'Deleted':ws.customer_state==='suspended'?'Suspended':ws.status==='active'?'Live':'Assistant paused'} />
-          {adminMode && <CustomerActions workspace={ws} onChange={update}/>}
-          {adminMode && (
-            <Button variant="outline" size="sm" onClick={toggleStatus} disabled={saving||ws.onboarding?.status==='draft'||(ws.customer_state&&ws.customer_state!=='active')}>
-              {ws.status === 'active' ? 'Pause assistant' : 'Activate assistant'}
-            </Button>
-          )}
-        </div>
-      </div>}
-
-      {adminMode&&<CustomerLearningSettings workspace={ws} onChange={update}/>}
-      {adminMode&&<SmallTalkStaffSettings workspace={ws} onChange={update}/>}
+      {/* Customers see the workspace name and status in the portal header. Staff see the same header in the Command
+          Centre, and their customer controls sit in this collapsible card, which customers never receive. */}
+      {adminMode&&<section className="ep-staff-card" aria-label="Staff controls">
+        <details className="ep-staff-controls">
+          <summary><strong>Staff controls</strong><span>{ws.owner_email}{ws.website_url ? ` · ${ws.website_url}` : ''}</span></summary>
+          <div className="ep-staff-body">
+            <div className="flex flex-wrap items-center gap-3">
+              <StatusPill status={ws.status} label={ws.customer_state==='deleted'?'Deleted':ws.customer_state==='suspended'?'Suspended':ws.status==='active'?'Live':'Assistant paused'} />
+              <CustomerActions workspace={ws} onChange={update}/>
+              <Button variant="outline" size="sm" onClick={toggleStatus} disabled={saving||ws.onboarding?.status==='draft'||(ws.customer_state&&ws.customer_state!=='active')}>
+                {ws.status === 'active' ? 'Pause assistant' : 'Activate assistant'}
+              </Button>
+            </div>
+            <CustomerLearningSettings workspace={ws} onChange={update}/>
+            <SmallTalkStaffSettings workspace={ws} onChange={update}/>
+          </div>
+        </details>
+        {ws.onboarding?.status==='draft'&&<p className="ep-staff-notice">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}
+      </section>}
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
-      {adminMode&&ws.onboarding?.status==='draft'&&<p className="mt-5 text-sm">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}
       <div className={adminMode?'mt-8':''} data-section={section}>
 
         {section==='dashboard'&&<TelemetryDashboard workspace={ws}/>}

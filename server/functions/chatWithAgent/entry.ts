@@ -21,6 +21,7 @@ import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
+import {instantReplyDigest} from '../../shared/usage-hits.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,CATALOGUE_RETRIEVAL,answerRecords,answerSchema,buildAnswerPrompt,catalogueQuestion,promptPassages} from '../../shared/answer-prompt.ts';
@@ -169,7 +170,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
     if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
      const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
      return setWebPosition(s,{version:instant.entry.version,route:instant.entry.route,node:instant.entry.node,stack:kept});},'route');
-    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',match:instant.how,proposal_id:instant.proposal_id,evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
+    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});

@@ -104,7 +104,7 @@ export default function UploadAndGoPanel({workspace}){
  });
  const goLive=()=>step('Going live…',async()=>{
   const {data:current}=await base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action:'get'});
-  if(current.separation)throw new Error('Your account needs a second person to approve before publishing. Ask a colleague to approve and publish in the Conversation Web below.');
+  if(current.separation)throw new Error('Your account needs a second person to approve before publishing. Ask a colleague to approve and publish in the Conversation Web editor.');
   await base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action:'publish',expectedRevision:current.revision});
   setLive('Your assistant is live with your conversations. It is now preparing answers to your most likely questions so they come back straight away.');
  });

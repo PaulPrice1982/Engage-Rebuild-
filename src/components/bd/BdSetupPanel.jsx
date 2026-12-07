@@ -55,11 +55,12 @@ export function ConversationWebUnavailable({workspace,backend}){
  return <section className="mt-8 rounded-lg border p-4" aria-label="Conversation Web"><h2 className="text-xl font-semibold">Conversation Web</h2><p role="status" className="mt-2 text-sm text-muted-foreground">{reason}</p></section>;
 }
 
-// v0.13: Conversation flows as its own page, so a business finds where it designs its flows and uploads its example
-// conversations, without opening Enquiry setup.
+// v0.13: the Conversation Web as its own page, so a business finds where it designs its flows and uploads its example
+// conversations, without opening Enquiry setup. UI prototype 07/12/2026: the page is a list of conversations; the four
+// setup steps (UploadAndGoPanel) open from a Quick action, or by themselves when there are no conversations yet.
 export function ConversationFlowsPage({workspace}){
  const [backend,setBackend]=useState(null);
  useEffect(()=>{let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[]);
- if(!(backend instanceof Set))return <p role="status" className="text-sm text-muted-foreground">Loading conversation flows…</p>;
- return workflowAvailable('conversation_web',workspace,backend)?<div className="space-y-8"><UploadAndGoPanel workspace={workspace}/><ConversationWebPanel workspace={workspace}/></div>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>;
+ if(!(backend instanceof Set))return <p role="status" className="text-sm text-muted-foreground">Loading Conversation Web…</p>;
+ return workflowAvailable('conversation_web',workspace,backend)?<ConversationWebPanel workspace={workspace} page/>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>;
 }

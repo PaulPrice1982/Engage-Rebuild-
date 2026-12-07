@@ -308,8 +308,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};return message;},
    saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
+    // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
+    const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
-     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,timings}});
+     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     const bd=live.bd;
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});

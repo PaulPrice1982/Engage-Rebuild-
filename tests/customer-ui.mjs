@@ -26,8 +26,14 @@ const componentNames=['RowMenu','Search','Info','Sparkles','UploadAndGoPanel','B
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
- 'SuggestionsDrawer','Lightbulb'];
-const components=Object.fromEntries(componentNames.map(name=>[name,name]));
+ 'SuggestionsDrawer','Lightbulb',
+ // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
+ // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
+ 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
+const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
+ // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
+ useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
+ byActivity:(items,activity,hits,keyOf)=>activity==='used'?items.filter(item=>(hits.get(keyOf(item))||0)>0):activity==='unused'?items.filter(item=>!(hits.get(keyOf(item))||0)):items};
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];
 const invoke=async(name,body)=>{calls.push({name,body});if(name==='getWorkspaceData')return {data:{items:[]}};if(failure)throw Error('Save failed');return {data:{workspace:{...workspace,...body.settings}}};};
@@ -297,12 +303,14 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const ip={workspace:{id:'tenant-a'}};
  let view=instant.render(ip);await flush();view=instant.render(ip);
  const list=nodes(view).find(n=>n.props['aria-label']==='Instant replies');
- check(words(list).includes('What are your opening hours?')&&words(list).includes('We are open Tuesday to Saturday.')&&words(list).includes('Answered automatically'),'each question shows its current reply and status');
- check(words(list).includes('Your own reply')&&words(list).includes('Not answered instantly'),'edited and removed questions are labelled');
+ check(words(list).includes('What are your opening hours?')&&words(list).includes('We are open Tuesday to Saturday.')&&words(list).includes('Automatic · live'),'each question shows its current reply and status');
+ check(words(list).includes('Reviewed')&&words(list).includes('Disabled'),'edited and removed questions are labelled');
  check(words(list).includes('is no longer in your approved knowledge'),'a reply whose figure has left approved knowledge is flagged');
  const row=q=>nodes(view).find(n=>n.type==='li'&&words(n).startsWith(q));
- await nodes(row('What are your opening hours?')).find(n=>n.type==='Button'&&words(n).endsWith('Confirm')).props.onClick();
- check(instantCalls.at(-1).body.action==='confirm'&&instantCalls.at(-1).body.question==='What are your opening hours?','Confirm marks the question as confirmed');
+ nodes(row('What are your opening hours?')).find(n=>n.type==='Button'&&words(n).endsWith('Review')).props.onClick();view=instant.render(ip);
+ check(words(row('What are your opening hours?')).includes('Prepared by your assistant from your approved knowledge'),'Review shows the full reply and where it comes from');
+ await nodes(row('What are your opening hours?')).find(n=>n.type==='Button'&&words(n)==='Mark as reviewed').props.onClick();
+ check(instantCalls.at(-1).body.action==='confirm'&&instantCalls.at(-1).body.question==='What are your opening hours?','Mark as reviewed marks the question as confirmed');
  view=instant.render(ip);
  nodes(row('What are your opening hours?')).find(n=>n.type==='Button'&&words(n).endsWith('Edit')).props.onClick();view=instant.render(ip);
  const editor=nodes(view).find(n=>n.props['aria-label']==='Your reply to What are your opening hours?');
@@ -314,14 +322,14 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  await nodes(row('Where are you based?')).find(n=>n.type==='Button'&&words(n).endsWith('Restore')).props.onClick();
  check(instantCalls.at(-1).body.action==='restore','a removed question can be restored');
  view=instant.render(ip);
- await nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Remove')).props.onClick();
- check(instantCalls.at(-1).body.action==='remove'&&instantCalls.at(-1).body.question==='How much does it cost?','Remove stops a question being answered instantly');
+ await nodes(row('How much does it cost?')).find(n=>n.type==='Button'&&words(n).endsWith('Disable')).props.onClick();
+ check(instantCalls.at(-1).body.action==='remove'&&instantCalls.at(-1).body.question==='How much does it cost?','Disable stops a question being answered instantly');
  view=instant.render(ip);
- await nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Refresh')).props.onClick();
- check(instantCalls.some(c=>c.body.action==='refresh'),'Refresh asks the server to pre-answer again');
+ await nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.onClick();
+ check(instantCalls.some(c=>c.body.action==='refresh'),'Regenerate replies asks the server to pre-answer again');
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
- check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Refresh')).props.disabled===true&&words(view).includes('live on your website'),'Refresh waits until the assistant is live');}
+ check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.

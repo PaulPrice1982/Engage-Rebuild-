@@ -1,27 +1,44 @@
 import {useEffect,useState} from 'react';
-import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb} from 'lucide-react';
+import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,ArrowLeft} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import {describeChange,linesToList,listToLines,withNode,fileToBase64} from '@/lib/conversationWebView';
-import {OUTCOME_LABELS,testedPath} from '@/lib/conversationFlow';
+import {OUTCOME_LABELS,testedPath,addRoute} from '@/lib/conversationFlow';
+import {routeRows,hasNoConversations} from '@/lib/conversationWebList';
 import ConversationFlowDesigner from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
+// A one-item-per-line box that keeps the text exactly as typed (spaces, a new empty line) while editing and passes the
+// tidied list up. Rebuilding the text from the trimmed list on every keystroke deleted any space typed at the end of a
+// line, so phrases such as "can I book" could not be typed (bug reported 07/12/2026).
+export function LinesTextarea({list,onList,...props}){
+ const [text,setText]=useState(()=>listToLines(list));
+ const incoming=listToLines(list);
+ useEffect(()=>{setText(current=>listToLines(linesToList(current))===incoming?current:incoming);},[incoming]);
+ return <textarea {...props} value={text} onChange={e=>{setText(e.target.value);onList(linesToList(e.target.value));}}/>;
+}
+import ConversationWebList from './ConversationWebList';
+import UploadAndGoPanel from './UploadAndGoPanel';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
 // version, simulate without side effects, approve, publish and restore. Shown only when the workspace has the
 // conversation_web_v1 capability.
-export default function ConversationWebPanel({workspace}){
+// page: the Conversation Web menu page. It opens on a list of conversations (ConversationWebList); Open shows this
+// editor as a detail view with "Back to Conversation Web", and the four setup steps open from a Quick action, or by
+// themselves when the workspace has no conversations at all. Without page (Enquiry setup) the editor shows as before.
+export default function ConversationWebPanel({workspace,page=false}){
  const {toast}=useToast();
  const [progress,setProgress]=useState(''),[generateCount,setGenerateCount]=useState(10),[tone,setTone]=useState('');
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [suggest,setSuggest]=useState(false),[fromProposals,setFromProposals]=useState([]);
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
+ const [screen,setScreen]=useState('list');
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
- const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');}};
- useEffect(()=>{setView(null);void load();},[workspace.id]);
+ const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});return data;}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');return null;}};
+ // The setup steps open by themselves only when there is nothing in the Conversation Web yet, draft or live.
+ useEffect(()=>{setView(null);setScreen('list');void load().then(data=>{if(page&&data&&hasNoConversations(data))setScreen('setup');});},[workspace.id]);
  const run=async(work,success)=>{setBusy(true);setError('');try{const result=await work();if(success)toast({title:success});await load();return result;}
   catch(err){const data=err?.response?.data;setError([data?.error,...(data?.blockers||data?.errors||[])].filter(Boolean).join(' ')||'That did not work. Please try again.');}finally{setBusy(false);}};
  if(!view)return error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin"/>Loading Conversation Web…</p>;
@@ -51,12 +68,18 @@ export default function ConversationWebPanel({workspace}){
  };
  const selectRoutes=(job,value)=>setChosen(previous=>({...previous,...Object.fromEntries((job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>[job.id+item.id,value]))}));
 
- return <section aria-label="Conversation Web" className="space-y-6 border-t border-border pt-6">
-  <SuggestionsDrawer kind="flow" open={suggest} call={call} listAction="flow_proposals" draftRevision={view.revision} onClose={()=>setSuggest(false)}
-   onDrafted={()=>{void load();}} onPreview={(graph,id)=>{setDraft(graph);setFromProposals(list=>[...new Set([...list,id])]);setSuggest(false);toast({title:'Suggested flow opened in the editor. Save the draft to keep it.'});}}/>
+ // docked: worker A's SuggestionsDrawer docks beside the list instead of overlaying it. Passed by spread so this builds
+ // against the drawer before and after that change.
+ const dockProps={docked:page};
+ const drawer=<SuggestionsDrawer kind="flow" open={suggest} call={call} listAction="flow_proposals" draftRevision={view.revision} onClose={()=>setSuggest(false)}
+   onDrafted={()=>{void load();}} {...dockProps} onPreview={(graph,id)=>{setDraft(graph);setFromProposals(list=>[...new Set([...list,id])]);setSuggest(false);if(page){setMode('map');setScreen('editor');}toast({title:'Suggested flow opened in the editor. Save the draft to keep it.'});}}/>;
+ const routeName=(draft?.routes||[]).find(route=>route.entry===selected)?.label||'';
+ const editor=<section aria-label="Conversation Web" className={page?'space-y-6':'space-y-6 border-t border-border pt-6'}>
+  {!page&&drawer}
+  {page&&<button type="button" className="ep-btn ep-cw-back" onClick={()=>setScreen('list')}><ArrowLeft aria-hidden="true"/>Back to Conversation Web</button>}
   {fromProposals.length>0&&<p role="status" className="rounded-md border border-amber-500 p-3 text-sm">Showing {fromProposals.length} suggested flow{fromProposals.length===1?'':'s'} in the editor. Nothing is saved until you press Save draft.</p>}
   <div className="flex flex-wrap items-start justify-between gap-4">
-   <div><h2 className="text-xl font-semibold">Conversation Web</h2><p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
+   <div><h2 className="text-xl font-semibold">Conversation Web</h2>{page&&routeName&&<p className="mt-1 text-sm font-medium">Editing: {routeName}</p>}<p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
    <div className="flex flex-wrap gap-2">
     <Button type="button" className={AMBER_BUTTON} disabled={busy} onClick={()=>setSuggest(true)}><Lightbulb className="mr-1.5 h-4 w-4"/>Suggested flows</Button>
     <Button type="button" variant="outline" disabled={busy} onClick={async()=>{const out=await run(()=>call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals}),'Draft saved');if(out?.saved)setFromProposals([]);}}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
@@ -75,7 +98,7 @@ export default function ConversationWebPanel({workspace}){
    </div>}
    {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
     <label className="block">Purpose<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
-    <label className="block">What visitors say (one per line)<textarea className="mt-1 w-full rounded border p-2" rows={4} value={listToLines(node.phrases)} onChange={e=>update({phrases:linesToList(e.target.value)})}/></label>
+    <label className="block">What visitors say (one per line)<LinesTextarea className="mt-1 w-full rounded border p-2" rows={4} list={node.phrases} onList={phrases=>update({phrases})}/></label>
     <ConceptPicker label="Then ask for" help="Details this step may ask the visitor for, one at a time and only if not already known." graph={draft} value={node.follow_up_concepts} onChange={value=>update({follow_up_concepts:value})} disabled={busy}/>
     {/* P2-06: a step whose details are already known is passed through instead of being asked as a script. */}
     <ConceptPicker label="Skip this step once we know" help="If the visitor has already given these, the conversation moves straight past this step." graph={draft} value={(node.exit||[]).filter(c=>c.op==='exists').map(c=>c.fact)} onChange={facts=>update({exit:facts.length?facts.map(fact=>({fact,op:'exists'})):undefined})} disabled={busy}/>
@@ -126,4 +149,33 @@ export default function ConversationWebPanel({workspace}){
    {item.hasWeb&&item.status==='published'&&<Button type="button" variant="outline" className="h-7" disabled={busy} onClick={()=>run(()=>call('withdraw'),'Conversation Web withdrawn')}>Withdraw</Button>}
   </li>)}</ul>}
  </section>;
+ if(!page)return editor;
+ const empty={routes:[],nodes:[],edges:[]};
+ const dirty=JSON.stringify(draft)!==JSON.stringify(view.graph||empty);
+ const openEditor=(entry,nextMode)=>{setSelected(entry||'');setMode(nextMode);setScreen('editor');};
+ // Add a conversation: a real draft route through the editor's own addRoute, saved at the revision seen. If the editor
+ // holds unsaved changes the route is added there instead, so saving never happens behind the business's back.
+ const addConversation=async()=>{
+  const label=globalThis.prompt?.('What kind of enquiry is this? For example "Wedding dress appointments"');
+  if(label==null||!String(label).trim())return;
+  const {graph:next,id}=addRoute(draft,String(label).trim());
+  if(dirty){setDraft(next);openEditor(id,'map');toast({title:'Conversation added in the editor. Save the draft to keep it.'});return;}
+  const out=await run(()=>call('save',{graph:next,expectedRevision:view.revision}),'Conversation added to your draft');
+  if(out?.saved)openEditor(id,'map');
+ };
+ const list=<ConversationWebList workspace={workspace} rows={routeRows(draft,liveGraph)} revision={view.revision} liveVersion={live?.version} busy={busy} dirty={dirty}
+  suggestOpen={suggest} onSuggest={()=>setSuggest(open=>!open)} onAdd={addConversation}
+  onOpen={row=>openEditor(row.entry,'map')} onSimulate={row=>{setScript(row.phrase);setSimulation(null);openEditor(row.entry,'simulate');}} onSteps={row=>openEditor(row.entry,'list')}
+  onTranscripts={()=>openEditor(selected,'imports')} onHistory={()=>openEditor(selected,'history')} onSetup={()=>setScreen('setup')} onTest={()=>openEditor(selected,'simulate')}/>;
+ const setup=<div className="space-y-4">
+  <button type="button" className="ep-btn ep-cw-back" onClick={()=>{setScreen('list');void load();}}><ArrowLeft aria-hidden="true"/>Back to Conversation Web</button>
+  <UploadAndGoPanel workspace={workspace}/>
+ </div>;
+ return <div className={'ep-screen'+(suggest?' ep-has-panel':'')}>
+  <div className="min-w-0">
+   {error&&screen!=='editor'&&<p role="alert" className="ep-error">{error}</p>}
+   {screen==='editor'?editor:screen==='setup'?setup:list}
+  </div>
+  {drawer}
+ </div>;
 }

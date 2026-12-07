@@ -20,8 +20,8 @@ test('staff switching the Conversation Web off for a business records it, and sw
  assert.equal(features({capabilities:[]}).native_voice_v1,false,'Pilot features stay off until switched on');
 });
 
-test('Conversation flows has its own page in the console, next to Enquiry setup',()=>{
- assert.ok(WORKSPACE_SECTIONS.some(item=>item.id==='flows'&&item.label==='Conversation flows'));
+test('The Conversation Web has its own page in the console, next to Enquiry setup',()=>{
+ assert.ok(WORKSPACE_SECTIONS.some(item=>item.id==='flows'&&item.label==='Conversation Web'));
  assert.ok(workspaceSections(false).some(item=>item.id==='flows'),'Customers see it, not only staff');
  assert.ok(ADMIN_WORKSPACE_GROUPS.find(group=>group.id==='enquiries')!.sections.includes('flows'));
  assert.equal(workspaceHas({},'conversation_web_v1'),true);

@@ -32,14 +32,14 @@ export const approvedAnswers=(workspace:any)=>(Array.isArray(workspace?.instant_
 // has said; every change is also kept in `ops` so it can be replayed onto the freshly read conversation when saved.
 export function liveTools({service,workspace,conversation,engagement,calendarLive,search,channel,visitor}:{service:any,workspace:any,conversation:any,engagement:any,
  calendarLive:boolean,search:(query:string,limit:number)=>Promise<any[]>,channel:'text'|'voice',visitor:()=>{id:string,text:string,at:number}}){
- const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>()};
+ const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>()};
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
  if(graph)self.position=guardPosition(graph,self.position);
  self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
-  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[])if(chunk?.source_title)self.sources.add(String(chunk.source_title));return chunks;},
+  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title)self.sources.add(String(chunk.source_title));if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
   guidance:(message:string)=>{
    if(!graph)return null;
    const state=self.state,position=self.position;
@@ -98,7 +98,7 @@ export async function liveChatTurn(ctx:any){
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});

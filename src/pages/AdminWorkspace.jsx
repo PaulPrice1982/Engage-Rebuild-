@@ -42,17 +42,9 @@ export default function AdminWorkspace() {
     );
   }
 
+  // The Command Centre sidebar carries "Back to Command Centre", the customer's sections and the Staff group, so the
+  // workspace renders straight into the shared Engage shell.
   return (
-    <div>
-      <Link
-        to="/admin/customers"
-        className="inline-flex items-center gap-2 font-heading text-xs text-muted-foreground transition-colors hover:text-foreground"
-      >
-        <ArrowLeft className="h-3.5 w-3.5" /> All customers
-      </Link>
-      <div className="mt-6">
-        <WorkspaceConsole key={workspace.id} workspace={workspace} adminMode onWorkspaceChange={setWorkspace} />
-      </div>
-    </div>
+    <WorkspaceConsole key={workspace.id} workspace={workspace} adminMode onWorkspaceChange={setWorkspace} />
   );
 }
