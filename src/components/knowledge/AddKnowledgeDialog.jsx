@@ -14,12 +14,12 @@ import WebsiteManager from './WebsiteManager';
 // Plain text files are read in the browser. Everything else (PDF, Word, spreadsheets, CSV and zip files) is read on
 // the server, which also keeps spreadsheet and CSV rows whole and refuses example conversations.
 const TEXT_FILE = /\.(txt|md|markdown|json|html?)$/i;
-const UPLOADABLE = /\.(pdf|docx|xlsx|csv|zip|txt|md|markdown|json|html?)$/i;
-const ACCEPT = '.pdf,.docx,.xlsx,.csv,.zip,.txt,.md,.markdown,.json,.html,.htm';
+const UPLOADABLE = /\.(pdf|docx|xlsx|xls|csv|zip|txt|md|markdown|json|html?)$/i;
+const ACCEPT = '.pdf,.docx,.xlsx,.xls,.csv,.zip,.txt,.md,.markdown,.json,.html,.htm';
 const MB = 1024 * 1024;
 // Largest file accepted for each type, matching the server.
-const uploadLimit = (name) => /\.zip$/i.test(name) ? 60 * MB : /\.(xlsx|csv)$/i.test(name) ? 20 * MB : 10 * MB;
-const limitLabel = (name) => /\.zip$/i.test(name) ? '60 MB' : /\.(xlsx|csv)$/i.test(name) ? '20 MB' : '10 MB';
+const uploadLimit = (name) => /\.zip$/i.test(name) ? 60 * MB : /\.(xlsx|xls|csv)$/i.test(name) ? 20 * MB : 10 * MB;
+const limitLabel = (name) => /\.zip$/i.test(name) ? '60 MB' : /\.(xlsx|xls|csv)$/i.test(name) ? '20 MB' : '10 MB';
 
 const readError = (error) =>
   error?.response?.data?.error || error?.data?.error || error?.message || 'Something went wrong. Please try again.';
@@ -76,7 +76,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
 
   // One file at a time, so a large batch shows its progress and one failure does not stop the rest.
   const uploadOne = async (file, fileTitle) => {
-    if (!UPLOADABLE.test(file.name)) throw new Error('Use a PDF, Word, spreadsheet (.xlsx), CSV, zip, text or HTML file.');
+    if (!UPLOADABLE.test(file.name)) throw new Error('Use a PDF, Word, Excel spreadsheet (.xlsx or .xls), CSV, zip, text or HTML file.');
     if (file.size > uploadLimit(file.name)) throw new Error('Use a file smaller than ' + limitLabel(file.name) + '. Split larger files before uploading.');
     if (TEXT_FILE.test(file.name)) {
       const text = await file.text();
@@ -231,7 +231,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                   onChange={(event) => { setFiles(Array.from(event.target.files || [])); setResults([]); setError(''); }}
                 />
                 <p className="text-xs text-muted-foreground">
-                  PDF, Word, Excel spreadsheet (.xlsx), CSV, text or HTML, or a zip of them. You can choose several files at once.
+                  PDF, Word, Excel spreadsheet (.xlsx or .xls), CSV, text or HTML, or a zip of them. You can choose several files at once.
                   Each spreadsheet sheet becomes its own source and every row is kept together. PDF and Word up to 10 MB,
                   spreadsheets and CSV up to 20 MB, zip files up to 60 MB with at most 50 files. Files are kept private to your workspace.
                 </p>

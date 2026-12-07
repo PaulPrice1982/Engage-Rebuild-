@@ -665,4 +665,64 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
 }
+// v0.7 knowledge stream: Add instant reply, Import replies (CSV preview before saving) and the Knowledge page's Find
+// suggestions panel (questions knowledge does not answer yet, from conversations and uploads).
+{
+ const calls=[];
+ const call=async(action,body)=>{calls.push({action,body});if(action==='add'&&body.question==='Is delivery free?'){const e=new Error('400');e.response={data:{error:'This reply says "free of charge", which is not in your approved knowledge.'}};throw e;}return {ok:true,message:'Your instant reply is live.',items:[]};};
+ let saved=null,cancelled=0;
+ const form=mount('src/components/InstantReplyTools.jsx','InstantReplyForm',{...components});
+ const props={call,onSaved:d=>{saved=d;},onCancel:()=>cancelled++};
+ let tree=form.render(props);
+ check(byText(tree,'Save reply').props.disabled===true,'Save reply waits for a question and an answer');
+ nodes(tree).find(n=>n.props['aria-label']==='Question').props.onChange({target:{value:'Do you do alterations?'}});
+ nodes(tree).find(n=>n.props['aria-label']==='Answer').props.onChange({target:{value:'Yes, in our own workroom.'}});
+ nodes(tree).find(n=>n.props['aria-label']==='Other ways visitors ask this').props.onChange({target:{value:'Can you alter my dress?\n\n'}});
+ tree=form.render(props);
+ await byText(tree,'Save reply').props.onClick();
+ check(calls[0].action==='add'&&calls[0].body.question==='Do you do alterations?'&&calls[0].body.answer==='Yes, in our own workroom.'&&JSON.stringify(calls[0].body.aliases)==='["Can you alter my dress?"]','Add instant reply sends the question, answer and other wordings');
+ check(saved?.message==='Your instant reply is live.','the page is told once the server has saved it');
+ nodes(tree).find(n=>n.props['aria-label']==='Question').props.onChange({target:{value:'Is delivery free?'}});tree=form.render(props);
+ await byText(tree,'Save reply').props.onClick();tree=form.render(props);
+ check(words(tree).includes('not in your approved knowledge'),'the evidence rule message from the server is shown');
+ byText(tree,'Cancel').props.onClick();check(cancelled===1,'Cancel closes the form');
+
+ // Import: the file goes to the server, the job is polled, and the preview is shown before anything is saved.
+ const icalls=[];let status={id:'imp',status:'processing'};const intervals=[];
+ const preview={file_name:'replies.csv',counts:{rows:3,new:1,update:1,merged:1,unchanged:0,needs_knowledge:0,invalid:0,over_limit:0},rows:[
+  {line:2,question:'Do you do alterations?',answer:'Yes.',aliases:['Can you alter my dress?'],status:'new',message:''},
+  {line:3,question:'How long is a fitting?',answer:'About an hour.',aliases:[],status:'update',message:'Replaces your current reply to this question.'},
+  {line:4,question:'Do you do alterations?',answer:'Yes.',aliases:[],status:'merged',message:'Same question as row 2.'}]};
+ const icall=async(action,body)=>{icalls.push({action,body});if(action==='import')return {job:{id:'imp',status:'queued'}};if(action==='import_status')return {job:status};if(action==='import_save')return {ok:true,saved:1,message:'1 instant reply saved.'};throw new Error('unexpected');};
+ let done=null;
+ const imp=mount('src/components/InstantReplyTools.jsx','InstantReplyImport',{...components,btoa:v=>Buffer.from(v,'binary').toString('base64'),setInterval:(fn)=>{intervals.push(fn);return intervals.length;},clearInterval(){}});
+ const iprops={call:icall,onSaved:d=>{done=d;},onCancel(){}};
+ tree=imp.render(iprops);
+ const input=nodes(tree).find(n=>n.type==='input'&&n.props.type==='file');
+ check(input.props.accept.includes('.csv'),'only CSV files are offered');
+ await input.props.onChange({target:{files:[{name:'replies.xlsx',size:10,arrayBuffer:async()=>new ArrayBuffer(1)}],value:''}});tree=imp.render(iprops);
+ check(words(tree).includes('Choose a CSV file')&&!icalls.length,'a file that is not CSV is refused before upload');
+ await input.props.onChange({target:{files:[{name:'replies.csv',size:20,arrayBuffer:async()=>new TextEncoder().encode('Question,Answer\nA?,B.').buffer}],value:''}});await flush();tree=imp.render(iprops);
+ check(icalls[0].action==='import'&&Buffer.from(icalls[0].body.contentBase64,'base64').toString()==='Question,Answer\nA?,B.'&&icalls[0].body.requestId,'the CSV is sent once, with a request id');
+ check(words(tree).includes('Reading and checking your file'),'progress is shown while the background job reads the file');
+ check(!byText(tree,'Save 1 reply')&&!byText(tree,'Save 2 replies'),'there is nothing to save until the preview is ready');
+ status={id:'imp',status:'completed',result:preview};
+ await intervals.at(-1)();await flush();tree=imp.render(iprops);
+ const list=nodes(tree).find(n=>n.props['aria-label']==='Import preview');
+ check(words(list).includes('Duplicate merged')&&words(list).includes('Updates your reply')&&words(list).includes('Also asked as: Can you alter my dress?'),'the preview shows each row with what saving it would do');
+ check(words(tree).includes('1 new, 1 updating a reply you have, 1 duplicates merged'),'a summary counts the rows');
+ nodes(tree).find(n=>n.props['aria-label']==='Save row 3').props.onChange();tree=imp.render(iprops);
+ await byText(tree,'Save 1 reply').props.onClick();
+ check(icalls.at(-1).action==='import_save'&&JSON.stringify(icalls.at(-1).body.skipLines)==='[3]'&&done?.saved===1,'Save applies the preview, leaving out rows the business unticked');
+
+ // Find suggestions on Knowledge: the drawer lists questions knowledge does not answer, with nothing to accept.
+ const kcalls=[];
+ const kcall=async(action,body)=>{kcalls.push({action,body});return {items:[{id:'p1',type:'quick_reply',status:'needs_answer',title:'Do you sell shoes?',distinct_count:2,imported_count:2,sample_count:2,unanswered_count:0,missing_facts:[{question:'Do you sell shoes?',reason:'Your approved knowledge does not answer this yet.'}],aliases:[],excerpts:[],knowledge_refs:[],revision:1}],counts:{total:1,needs_answer:1},page:1,pages:1,matching:1};};
+ const kd=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',{...components,Search:'Search',X:'X',Sparkles:'Sparkles',Pencil:'Pencil',formatDate:v=>String(v)});
+ const kprops={kind:'knowledge',open:true,call:kcall,listAction:'proposals',onClose(){}};
+ kd.render(kprops);await flush();tree=kd.render(kprops);
+ check(kcalls[0].action==='proposals'&&kcalls[0].body.status==='needs_answer','Find suggestions lists the questions that need an answer');
+ check(words(tree).includes('Knowledge suggestions')&&words(tree).includes('uploaded transcripts and spreadsheets')&&words(tree).includes('(2 uploaded)'),'the panel says where the questions came from, including uploads');
+ check(byText(tree,'Supply answer')&&!byText(tree,'Add selected')&&nodes(tree).find(n=>n.props['aria-label']==='Select Do you sell shoes?').props.disabled===true,'knowledge suggestions are answered with Supply answer; there is nothing to accept');
+}
 console.log(checks+' spec v3.1 console checks passed.');

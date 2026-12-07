@@ -34,7 +34,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'CalendarGrid','MiniMonth','CalendarLegend',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
- 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
+ 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
+ // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
+ 'InstantReplyForm','InstantReplyImport'];
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
@@ -418,6 +420,31 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
  check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
+// v0.7 knowledge stream: Instant replies opens Add instant reply and Import replies; Knowledge opens Find suggestions.
+{
+ const page=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async()=>({data:{items:[],live:true}})}}});
+ const ip={workspace:{id:'tenant-a'}};let view=page.render(ip);await flush();view=page.render(ip);
+ check(words(view).includes('Press Add instant reply to write one'),'an empty list explains how to add replies');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Add instant reply')).props.onClick();view=page.render(ip);
+ const form=nodes(view).find(n=>n.type==='InstantReplyForm');
+ check(form&&typeof form.props.call==='function','Add instant reply opens the form');
+ await form.props.onSaved({message:'Your instant reply is live.',items:[{question:'Do you do alterations?',status:'edited',source:'manual',business_answer:'Yes.',kept:false,needs_check:[]}]});view=page.render(ip);
+ check(!nodes(view).some(n=>n.type==='InstantReplyForm')&&words(view).includes('Your instant reply is live.')&&words(nodes(view).find(n=>n.props['aria-label']==='Instant replies')).includes('Do you do alterations?'),'a saved reply is listed at once and the form closes');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Import replies')).props.onClick();view=page.render(ip);
+ check(nodes(view).some(n=>n.type==='InstantReplyImport'),'Import replies opens the CSV import');
+ const row=nodes(view).find(n=>n.type==='li'&&words(n).startsWith('Do you do alterations?'));
+ nodes(row).find(n=>n.type==='Button'&&words(n).endsWith('Review')).props.onClick();view=page.render(ip);
+ check(words(view).includes('Added by you with Add instant reply'),'Review says a reply was added by hand');
+ const kcalls=[];
+ const panel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name,body)=>{kcalls.push({name,body});return {data:name==='getWorkspaceData'?{items:[]}:{items:[]}};}}}});
+ const kp={workspace:{id:'tenant-a'}};let kt=panel.render(kp);await flush();kt=panel.render(kp);
+ const drawer=()=>nodes(kt).find(n=>n.type==='SuggestionsDrawer');
+ check(drawer()?.props.kind==='knowledge'&&drawer().props.open===false,'Knowledge has a Find suggestions panel, closed at first');
+ nodes(kt).find(n=>n.type==='Button'&&words(n).endsWith('Find suggestions')).props.onClick();kt=panel.render(kp);
+ check(drawer().props.open===true&&kt.props.className.includes('ep-has-panel'),'Find suggestions docks the panel beside the list');
+ await drawer().props.call('proposals',{status:'needs_answer'});
+ check(kcalls.at(-1).name==='manageInstantReplies'&&kcalls.at(-1).body.workspaceId==='tenant-a'&&kcalls.at(-1).body.action==='proposals','the panel reads the shared analysis for this workspace');
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.

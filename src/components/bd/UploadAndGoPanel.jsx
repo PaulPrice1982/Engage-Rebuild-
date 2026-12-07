@@ -124,7 +124,7 @@ export default function UploadAndGoPanel({workspace}){
   </div>
   <div className={card}><h3 className="font-medium">2. Example conversations</h3>
    <p className="mt-1 text-sm">{conversations?conversations+' conversations added so far, '+steps+' conversation types in your assistant. ':''}Upload the conversations your customers have, in a spreadsheet, Word or text file, or let Engage write them from your approved knowledge.</p>
-   <div className="mt-2 flex flex-wrap gap-2"><label className={'inline-flex cursor-pointer items-center rounded-md border px-3 py-1.5 text-sm '+(busy?'pointer-events-none opacity-50':'')}>Upload conversations<input type="file" multiple className="sr-only" accept=".xlsx,.docx,.txt,.srt,.vtt" disabled={busy} onChange={e=>{void upload(e.target.files);e.target.value='';}}/></label>
+   <div className="mt-2 flex flex-wrap gap-2"><label className={'inline-flex cursor-pointer items-center rounded-md border px-3 py-1.5 text-sm '+(busy?'pointer-events-none opacity-50':'')}>Upload conversations<input type="file" multiple className="sr-only" accept=".xlsx,.xls,.csv,.docx,.txt,.srt,.vtt" disabled={busy} onChange={e=>{void upload(e.target.files);e.target.value='';}}/></label>
     <Button size="sm" variant="outline" disabled={busy||!approved} onClick={generate}>Create from my knowledge</Button></div>
   </div>
   <div className={card}><h3 className="font-medium">3. Confirm what only you know {checklist.length>0&&<span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{checklist.length} to do</span>}</h3>

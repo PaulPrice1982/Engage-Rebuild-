@@ -13,7 +13,8 @@
         "guidance_migration",
         "journey_import",
         "customer_export",
-        "seller_profile"
+        "seller_profile",
+        "instant_reply_import"
       ]
     },
     "status": {

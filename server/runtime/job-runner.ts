@@ -15,6 +15,7 @@ import {runCustomerExport} from '../shared/customer-export.ts';
 // v0.7 seller START
 import {runSellerJob} from '../shared/seller-import.ts';
 // v0.7 seller END
+import {runInstantReplyImport} from '../shared/instant-reply-import.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -38,6 +39,9 @@ registerJobHandler('customer_export',(job,{service,owner})=>runCheckpointedJob(j
 registerJobHandler('seller_profile',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'Your best seller could not be learned from these files. Nothing was changed; try again.',
  work:(workspace,context)=>runSellerJob(service,workspace,job,context)}));
 // v0.7 seller END
+// v0.7 knowledge stream: a CSV of instant replies is read and checked here, and its preview stored on the job.
+registerJobHandler('instant_reply_import',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The file could not be read. Nothing was changed; check it is a CSV file and try again.',
+ work:(workspace,context)=>runInstantReplyImport(service,workspace,job,context)}));
 
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});

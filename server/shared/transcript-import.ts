@@ -21,7 +21,7 @@ export function splitConversations(text:string){
  flush();
  return parts.length?parts.slice(0,BATCH_LIMITS.conversations):[String(text||'')];
 }
-export const FORMATS=['txt','srt','vtt','docx','xlsx'];
+export const FORMATS=['txt','srt','vtt','docx','xlsx','xls','csv'];
 export const RETENTION_DAYS=30;
 
 export const checksum=(bytes:Uint8Array|string)=>createHash('sha256').update(bytes).digest('hex');
