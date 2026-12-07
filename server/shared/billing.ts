@@ -90,8 +90,8 @@ export function voiceConversationIds({conversations=[],messages=[],usage=[]}:any
 //    message carrying live_handover_id or live_notice for rows written before author_kind existed).
 //  - Live's failure line ("Sorry, I can't reply just now") is never billable: Live now records answer_status
 //    'answer_unavailable', and older Live rows without a status are recognised by that exact line.
-//  - Safeguarding replies stay billable for now behind BILL_SAFEGUARDING_REPLIES (product owner to decide).
-export const BILL_SAFEGUARDING_REPLIES=true;
+//  - Safeguarding replies are not billable (product owner decision, 07/12/2026).
+export const BILL_SAFEGUARDING_REPLIES=false;
 export const NON_BILLABLE_AUTHORS=['person','handover_notice'];
 const LIVE_FAILURE_LINES=['Sorry, I can’t reply just now. Please try again in a moment.',"Sorry, I can't reply just now. Please try again in a moment."];
 export function billableReply(message:any){

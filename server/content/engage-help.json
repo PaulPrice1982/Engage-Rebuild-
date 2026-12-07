@@ -787,7 +787,7 @@
     "key": "safeguarding",
     "category": "Assistant",
     "title": "Visitors who may be vulnerable",
-    "body": "If a visitor says something that suggests distress, that they are under 18, that someone is pressuring them, or that they need an adjustment, the assistant replies straight away with fixed, careful wording. It does not ask qualification questions, make offers or sell. Distress replies give 999 and Samaritans (116 123). Under 18s are asked to involve a parent, guardian or trusted adult. The visitor can always choose Talk to a person.\nOnly the category is recorded, not what the visitor wrote, and any request they make afterwards is routed as Handle with care. These checks are keyword based and do not replace your own safeguarding process.",
+    "body": "If a visitor says something that suggests distress, that they are under 18, that someone is pressuring them, or that they need an adjustment, the assistant replies straight away with fixed, careful wording. It does not ask qualification questions, make offers or sell. Distress replies give 999 and Samaritans (116 123). Under 18s are asked to involve a parent, guardian or trusted adult. The visitor can always choose Talk to a person.\nOnly the category is recorded, not what the visitor wrote, and any request they make afterwards is routed as Handle with care. These checks are keyword based and do not replace your own safeguarding process.\nSafeguarding replies are not counted as billable replies.",
     "reviewed_at": "2026-12-07"
   },
   {

@@ -14,8 +14,8 @@ test('only replies the assistant generated for the visitor are billable: handove
  assert.equal(billableReply({role:'agent',content:'Hi, it is Sam.',live_handover_id:'h1',live_notice:false}),false,'older handover rows without author_kind are recognised by their handover id');
  assert.equal(billableReply(reply({content:'Sorry, I can’t reply just now. Please try again in a moment.',turn_trace:{version:2,engine:'live',channel:'text',answer_status:'answer_unavailable'}})),false,'a Live failure now records answer_unavailable');
  assert.equal(billableReply(reply({content:'Sorry, I can’t reply just now. Please try again in a moment.',turn_trace:{version:2,engine:'live',channel:'text'}})),false,'older Live failure rows without a status are recognised by the line');
- assert.equal(billableReply({role:'agent',content:'If you are in danger call 999.',answer_status:'safe_escalation',turn_trace:{version:2,engine:'guard',channel:'text',guard:{kind:'safeguarding'}}}),billing.BILL_SAFEGUARDING_REPLIES,'safeguarding replies follow the one constant (billed for now)');
- assert.equal(billing.BILL_SAFEGUARDING_REPLIES,true);
+ assert.equal(billableReply({role:'agent',content:'If you are in danger call 999.',answer_status:'safe_escalation',turn_trace:{version:2,engine:'guard',channel:'text',guard:{kind:'safeguarding'}}}),billing.BILL_SAFEGUARDING_REPLIES,'safeguarding replies follow the one constant (not billed)');
+ assert.equal(billing.BILL_SAFEGUARDING_REPLIES,false);
  // Counted end to end: one real reply, one person message, one notice and one Live failure in a text conversation.
  const at='2026-11-10T10:00:00.000Z';
  const days=billing.classifyUsage({conversations:[{id:'c1',workspace_id:'A',created_date:at}],messages:[
