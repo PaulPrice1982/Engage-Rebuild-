@@ -14,6 +14,8 @@ export const UNLOCKED=new Set([
  'chatWithAgent','switchConversationMode','manageCallbacks','manageInternalCalendar','converseWithAgent','askDetent','manageCustomerOnboarding','manageBridalSpeechEngine',
  // v3.1: an upload only stages files and queues a job; the worker indexes under per-source locks (shared/jobs.ts).
  'ingestDocument','manageJobs',
+ // v0.7 seller: Your best seller queues jobs and takes its own 'seller-profile' lock; Before and After samples may call Live.
+ 'manageSellerProfile',
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
  // v0.7 cost: Detent staff provider rates and costs; reads, or writes under its own 'provider-rates' and workspace locks,
@@ -24,6 +26,8 @@ export const UNLOCKED=new Set([
  // v0.7 Detent Actions: test runs and MCP listings make network calls, so the handler takes its own short
  // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
  'manageDetentActions',
+ // v0.7 scale: the paged Customers list only reads.
+ 'listCustomers',
  // Reads, or a single self-locking record update.
  // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
  'manageLiveHandover','visitorLive','managePipeline',

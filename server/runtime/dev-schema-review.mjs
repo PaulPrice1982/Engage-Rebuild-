@@ -22,7 +22,13 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/015-proactive-messages.sql',lock:'proactive-messages-schema-v1',tables:['ProactiveMessage','ProactiveStat']},
  // v0.7 Detent Actions: customer-configured actions, their MCP servers, run history and the plan limit.
  {file:'database/016-detent-actions.sql',lock:'detent-actions-schema-v1',tables:['DetentAction','DetentActionPolicy','DetentActionRun','DetentActionServer']},
+ // v0.7 seller: the draft and published "Your best seller" style profile per workspace (style only, no facts).
+ {file:'database/018-seller-profile.sql',lock:'seller-profile-schema-v1',tables:['SellerProfile']},
+ // v0.7 scale: index-only. Creates no table; may only add indexed idx_ lookup columns and indexes to the tables named.
+ {file:'database/022-scale-indexes.sql',lock:'scale-indexes-v1',tables:[],indexOn:['AgentUsage','BackgroundJob','Conversation','Message','OperationsSnapshot','PilotSettings'],
+  indexes:['IX_BackgroundJob_status','IX_PilotSettings_name','IX_OperationsSnapshot_scope','IX_Message_workspace_created','IX_Conversation_workspace_created','IX_AgentUsage_workspace_created']},
 ];
+export const REVIEWED_INDEXES=REVIEWED_MIGRATIONS.flatMap(item=>item.indexes||[]);
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;
 export const ALL_FEATURE_TABLES=REVIEWED_MIGRATIONS.flatMap(item=>item.tables);
 export const schemaHash=value=>createHash('sha256').update(String(value).replace(/^﻿/,'').replaceAll('\r\n','\n').trim()+'\n').digest('hex');
@@ -36,9 +42,15 @@ function reviewMigration(reviewed,entry,text){
  if(/\b(?:CREATE|ALTER)\s+(?:DATABASE|SCHEMA|LOGIN|USER|PROCEDURE|FUNCTION|TRIGGER|VIEW)\b/i.test(sql))throw Error('The migration cannot change database or security configuration.');
  const created=[...sql.matchAll(/CREATE TABLE \[engage\]\.\[([^\]]+)\]/g)].map(match=>match[1]).sort();
  if(JSON.stringify(created)!==JSON.stringify([...reviewed.tables].sort())||[...sql.matchAll(/\bCREATE\s+TABLE\b/gi)].length!==reviewed.tables.length)throw Error('The migration must create only its reviewed feature tables.');
- for(const match of sql.matchAll(/ALTER TABLE\s+(\S+)/gi))if(!reviewed.tables.some(name=>match[1]==='[engage].['+name+']'))throw Error('The migration cannot alter an unapproved table.');
- for(const match of sql.matchAll(/(?:ALTER TABLE|ON) \[engage\]\.\[([^\]]+)\]/g))if(!reviewed.tables.includes(match[1]))throw Error('The migration cannot alter an existing business table.');
- return {file:reviewed.file,lock:reviewed.lock,tables:reviewed.tables,sha256:entry.sha256,sql:text};
+ // v0.7 scale: an index-only migration may add, to the tables it names, only an indexed lookup column of the
+ // database/001 form and indexes; nothing else may alter those tables.
+ const indexOn=reviewed.indexOn||[];
+ if(JSON.stringify(entry.indexOn||[])!==JSON.stringify(indexOn))throw Error('The migration table list is not approved.');
+ for(const match of sql.matchAll(/ALTER TABLE\s+\[engage\]\.\[([^\]]+)\]([^\n;]*)/gi))if(indexOn.includes(match[1])&&!/^ ADD \[idx_([a-z_]+)\] AS CONVERT\(nvarchar\(254\), JSON_VALUE\(\[data\], '\$\.\1'\)\) PERSISTED$/.test(match[2]))throw Error('The migration cannot alter an existing business table.');
+ for(const match of sql.matchAll(/ALTER TABLE\s+(\S+)/gi))if(![...reviewed.tables,...indexOn].some(name=>match[1]==='[engage].['+name+']'))throw Error('The migration cannot alter an unapproved table.');
+ for(const match of sql.matchAll(/(?:ALTER TABLE|ON) \[engage\]\.\[([^\]]+)\]/g))if(!reviewed.tables.includes(match[1])&&!indexOn.includes(match[1]))throw Error('The migration cannot alter an existing business table.');
+ for(const match of sql.matchAll(/CREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX\s+\[([^\]]+)\]/gi))if(indexOn.length&&!(reviewed.indexes||[]).includes(match[1]))throw Error('The migration cannot create an unreviewed index.');
+ return {file:reviewed.file,lock:reviewed.lock,tables:reviewed.tables,indexes:reviewed.indexes||[],sha256:entry.sha256,sql:text};
 }
 // migrations maps each reviewed file to its text. A lone `migration` is the 002 text, for callers that predate 003.
 export function reviewDevPackage({sourceSchema,migration,migrations={},manifest}){

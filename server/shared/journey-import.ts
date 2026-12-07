@@ -9,6 +9,7 @@
 // mention appear in the Upload and go checklist and an unresolved conflicting figure still blocks publication.
 // The original files are deleted when the job completes; only their checksum and the redacted turns are kept.
 import mammoth from 'mammoth';
+import {checkZipLimits} from './xlsx-lite.ts';
 import {readFile} from 'node:fs/promises';
 import {atomic} from '../runtime/store.ts';
 import {decodeText,checksum,parseConversations,splitConversations,redactTurns,proposeChanges,applyChangeSet,LIMITS,BATCH_LIMITS} from './transcript-import.ts';
@@ -37,16 +38,17 @@ export async function readConversationFiles(decoded:{name:string,format:string,b
  const texts:string[]=[],topics:string[]=[],types:string[]=[],kinds:string[]=[];let subtitle=false;
  const fail=(message:string,status=400)=>({error:message,status});
  for(const item of decoded){
-  if(item.format==='xlsx'){
+  // Spreadsheets: .xlsx, legacy .xls (v0.7) and .csv files with the same columns.
+  if(['xlsx','xls','csv'].includes(item.format)){
    let workbook:any;
-   try{workbook=workbookConversations(item.bytes);}
+   try{workbook=workbookConversations(item.bytes,item.format);}
    catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Save it as .xlsx and try again.',error?.status||400);}
    if(!workbook.report.scripts&&!workbook.report.replies)return fail(item.name.slice(0,60)+' has no sheet of conversation turns (ID, Character, Dialogue columns) or instant replies (example and response columns).');
    texts.push(...workbook.texts);topics.push(...workbook.topics);types.push(...workbook.types);kinds.push(...workbook.kinds);
    continue;
   }
   let text:string;
-  try{text=item.format==='docx'?String((await mammoth.extractRawText({buffer:item.bytes})).value||''):decodeText(new Uint8Array(item.bytes));}
+  try{text=item.format==='docx'?(checkZipLimits(Buffer.from(item.bytes)),String((await mammoth.extractRawText({buffer:item.bytes})).value||'')):decodeText(new Uint8Array(item.bytes));}
   catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Check the file and try again.',error?.status||400);}
   if(['srt','vtt'].includes(item.format)){texts.push(text);topics.push('');types.push('');kinds.push('script');subtitle=true;}
   else for(const part of splitConversations(text)){const typed=typeFromText(part);texts.push(typed.text);topics.push('');types.push(typed.type);kinds.push('script');}

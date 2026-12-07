@@ -118,7 +118,8 @@ test('retry runs only the failed files again; concurrency limits hold per custom
  assert.equal(done.status,'partially_failed','the bad file fails again');
  assert.equal((await sourcesOf(ws.id)).filter((s:any)=>s.title==='Good.csv').length,goodBefore,'the good file is not imported twice');
  // Limits: one job at a time per customer, two overall.
- for(const w of [ws,ws,other,other])await enqueueUpload({workspace:w,user,files:[{name:'L.csv',bytes:Buffer.from(csv(2))}]});
+ // v0.7 uploads: identical files now return the job that already holds them, so each queued job here has its own file.
+ for(const [i,w] of [ws,ws,other,other].entries())await enqueueUpload({workspace:w,user,files:[{name:'L.csv',bytes:Buffer.from(csv(2+i))}]});
  const env={ENGAGE_JOBS_PER_TENANT:'1',ENGAGE_JOBS_GLOBAL:'2'};
  const a=await claimNextJob({owner:'x',env}),b=await claimNextJob({owner:'y',env}),c=await claimNextJob({owner:'z',env});
  assert.ok(a&&b);assert.notEqual(a.workspace_id,b.workspace_id,'a second job for the same customer waits');assert.equal(c,null,'the global limit holds');

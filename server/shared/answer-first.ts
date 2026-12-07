@@ -87,15 +87,19 @@ export async function instantAnswer(service:any,workspace:any,conversation:any,m
  if(!found)return null;
  const approved=await approvedTextFor(service,workspace.id);
  if(!supportedNow(found.reply.answer,approved))return {skipped:'evidence_changed'};
- let entry=null;
+ let entry=null,graph:any=null,questions:any[]=[];
  if(found.reply.proposal_id||(found.reply.aliases||[]).length){
-  const pinned=Number(conversation?.bd_version);
-  const rows=await service.entities.BDConfigVersion.filter(Number.isFinite(pinned)&&pinned>0?{workspace_id:workspace.id,version:pinned}:{workspace_id:workspace.id,status:'published'},'-version',1).catch(()=>[]);
+  const pinned=Number(conversation?.bd_version),isPinned=Number.isFinite(pinned)&&pinned>0;
+  // v0.7 live: the business's questions are read alongside the version (in parallel, so no extra wait), so the linked
+  // step's question can follow the reply in the same turn.
+  const [rows,bank]=await Promise.all([
+   service.entities.BDConfigVersion.filter(isPinned?{workspace_id:workspace.id,version:pinned}:{workspace_id:workspace.id,status:'published'},'-version',1).catch(()=>[]),
+   service.entities.BDQuestion.filter(isPinned?{workspace_id:workspace.id,config_version:pinned}:{workspace_id:workspace.id,status:'published'},'order',200).catch(()=>[])]);
   const version=(Array.isArray(rows)?rows:rows?.items||[])[0];
   const position=flowEntryFor(version?.conversation_web,found.reply);
-  if(position)entry={...position,version:version.version};
+  if(position){entry={...position,version:version.version};graph=version.conversation_web;questions=Array.isArray(bank)?bank:bank?.items||[];}
  }
- return {answer:found.reply.answer,question:found.reply.question,how:found.how,proposal_id:found.reply.proposal_id||'',evidence:found.reply.evidence||[],entry};
+ return {answer:found.reply.answer,question:found.reply.question,how:found.how,proposal_id:found.reply.proposal_id||'',evidence:found.reply.evidence||[],entry,graph,questions};
 }
 
 // ChatGPT Live voice speaks for itself (the browser audio goes straight to the provider), so it cannot be answered by

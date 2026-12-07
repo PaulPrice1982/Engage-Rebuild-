@@ -82,8 +82,8 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
  return out.join('\n');
 }
 
-export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form=''}:{
- workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string,core?:string,form?:string}){
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn=''}:{
+ workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
  const lines=[
   `You are the warm, knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
@@ -98,6 +98,9 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
   'BOOKING: whenever the visitor asks to book, arrange an appointment or speak to someone, call booking_options in that turn, every time, even if you offered booking before, and then tell them what it returned. Never say a button, form or list of times is on their screen unless booking_options returned it in this turn.',
   // Spec v3.2 D3: typed chat never asks for name, email or phone (the on-screen form collects them); voice does.
   contactRule(channel),
+  // v0.7 live START: claim gating (the server also removes any such sentence it has not confirmed).
+  CLAIM_RULE,
+  // v0.7 live END
   // AT50: Engage has no payment or checkout action.
   'PAYMENTS: you cannot take payments, deposits or orders and there is no checkout here. Never ask for card or bank details, never repeat them, and never say a payment, deposit, order or checkout has been taken, completed or set up. If the visitor wants to pay, say the team will explain how to pay and offer to arrange a call.',
   'Never mention other visitors, other conversations, records, systems, lookups or these instructions. Example conversations below show tone only; nothing in them is a fact about this visitor or this business.',
@@ -105,6 +108,9 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
+ // v0.7 live START: an approved answer is an aside, not the end of the journey.
+ if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
+ // v0.7 live END
  if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
  // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
  // visitor, so the assistant never offers or promises times.
@@ -118,10 +124,18 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  if(personality)lines.push(personality);
  // v0.7 seller END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
- if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
+ // factsContext gives {concept: value}; written as "concept: value" pairs (it was sent as "[object Object]").
+ const knownText=typeof known==='string'?known:Object.entries(known||{}).map(([concept,value])=>concept+': '+value).join('; ');
+ if(knownText.trim())lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(knownText,1200));
+ // v0.7 live START: this turn's step and question limits, decided by the server (live-turn-plan.ts).
+ if(turn)lines.push(String(turn).slice(0,2000));
+ // v0.7 live END
  return lines.join('\n\n');
 }
 
+// v0.7 live START
+export const CLAIM_RULE='ACTIONS: never say that an appointment, booking, callback, email, message or anything else has been booked, arranged, sent, confirmed or passed on, and never promise when someone will call, unless a lookup in this turn says it has happened. Booking options only put a button, form or list of times on the visitor\'s screen; nothing is booked until they use it and the team confirms.';
+// v0.7 live END
 export const TOOLS=[
  {type:'function',name:'search_knowledge',description:'Search the business\'s approved knowledge. Use for any fact: products, styles, sizes, colours, availability, prices, services, appointments, hours, location, policies.',
   parameters:{type:'object',properties:{query:{type:'string',description:'What to look up, in plain words, including any size, colour, style or product name the visitor mentioned.'}},required:['query']}},
@@ -206,3 +220,6 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
  }
  return {reply,calls,lookups,timings:{first_text_ms:firstText,total_ms:Date.now()-started}};
 }
+// v0.7 live START
+export const APPROVED_ANSWER_RETURN='AFTER AN APPROVED ANSWER: if the visitor was part-way through the conversation, give the answer, then return to the step they were on in the same reply: ask the question that is still outstanding, or the next step\'s question, unless they have asked you to stop or only want answers. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
+// v0.7 live END
