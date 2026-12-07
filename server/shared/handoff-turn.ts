@@ -8,3 +8,6 @@ const liveModule=once(()=>import('./live-handover.ts')),contentModule=once(()=>i
 liveModule().catch(()=>{});contentModule().catch(()=>{});
 export async function liveTurn(args:any){return (await liveModule()).liveHandoverTurn(args);}
 export async function contentTurn(args:any){return (await contentModule()).contentEmailTurn(args);}
+// v0.7: the widget's Talk to a person option (server/shared/person-request.ts) asks for a live person first.
+export async function liveOffer(args:any){return (await liveModule()).offerLiveHandover(args);}
+export async function liveStart(args:any){return (await liveModule()).startLiveHandover(args);}

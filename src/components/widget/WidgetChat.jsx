@@ -385,8 +385,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       setMemoryNote(token?'This device will remember what you asked about for the business’s retention period.':'This browser does not allow saving, so nothing will be remembered.');
     } else void forgetMe();
   };
-  // UX-06 and LEAD-05: one server decision (manageCallbacks personRequest) opens the callback or booking route for this
-  // conversation; a conversation is started first if the visitor has not typed anything yet.
+  // UX-06 and LEAD-05: one server decision (manageCallbacks personRequest) asks a live team member to join when one is
+  // available in opening hours, and otherwise opens the callback or booking route; a conversation is started first if
+  // the visitor has not typed anything yet.
   const requestPerson = async () => {
     if(busyRef.current)return;
     cancelAppointmentClose();setError('');
@@ -401,7 +402,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       const {data}=await base44.functions.invoke('manageCallbacks',{action:'personRequest',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,channel:'text'});
       if(data?.error)throw new Error(data.error);
       setMessages(prev=>[...prev,{role:'agent',content:data.message}]);
-      setSlot(null);setChanging(false);setPersonOpen(true);
+      // A team member is joining (live handover): show the waiting notice and poll for them instead of the callback form.
+      if(data.route==='live_handover'&&data.handover){setLive(data.handover);setSlot(null);setChanging(false);}
+      else {setSlot(null);setChanging(false);setPersonOpen(true);}
     } catch (err) {
       setError(err?.response?.data?.error||err?.message||'A person could not be requested just now. Please try again.');
     } finally {busyRef.current=false;setBusy(false);}
@@ -492,7 +495,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
       {offerActions?.length>0&&!busy&&<div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2 px-4 pb-2">{offerActions.map(action=><button key={action} type="button" disabled={voiceActive} className="rounded-full border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={()=>{setOfferActions(null);ask(action).catch(()=>{});}}>{action}</button>)}</div>}
       <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setLive(null);setOfferActions(null);liveAfterRef.current='';setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
-      <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested'} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
+      <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
       {personOpen
         ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
         : <>

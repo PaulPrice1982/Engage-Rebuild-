@@ -323,3 +323,27 @@ test('the chat handler entry point loads the real live handover and content modu
  assert.equal(await turn.contentTurn({workspace,conversation,visitorText:'What are your prices?'}),null);
  assert.equal(await turn.liveTurn({workspace,conversation,visitorText:'What are your prices?',channel:'text'}),null);
 });
+
+// v0.7 integration: the widget's Talk to a person option (masterreq's visitorAskedForPerson) asks a live person to join
+// inside opening hours when someone is Available, and otherwise opens the callback form exactly as before.
+test('Talk to a person: a live person when someone is available in opening hours, otherwise the callback route',async()=>{
+ const person=await import('../../server/shared/person-request.ts');
+ const service={entities:store.entities('person-request-test')};
+ await live.setAvailability(A,owner,'available',MONDAY_10);await live.setAvailability(A,member,'available',MONDAY_10);
+ const c=await conversation(A);
+ const asked:any=await person.visitorAskedForPerson(service,A,c,{channel:'text',now:MONDAY_10});
+ assert.equal(asked.route,person.LIVE_PERSON_ROUTE);assert.equal(asked.handover.status,'waiting');assert.match(asked.message,/someone should join this chat shortly/);
+ const row=await entity('LiveHandover').get(asked.handover.id);assert.equal(row.workspace_id,A.id);assert.equal(row.conversation_id,c.id);assert.equal(row.status,'waiting');
+ const stored=await fresh(c.id);assert.equal(stored.live_handover.status,'waiting');assert.ok(stored.person_requested_at);
+ assert.notEqual(stored.bd_state,'details_required','the callback form is not opened while a person is joining');
+ await live.settleAlerts();
+ // Outside opening hours: the callback route as before, and no handover is started.
+ const late=new Date('2027-01-11T19:00:00Z'),d=await conversation(A);
+ const fallback:any=await person.visitorAskedForPerson(service,A,d,{channel:'text',now:late});
+ assert.equal(fallback.route,person.PERSON_REQUEST_ROUTE);assert.equal(fallback.message,person.PERSON_REQUEST_MESSAGE);assert.equal(fallback.handover,undefined);
+ const after=await fresh(d.id);assert.equal(after.bd_state,'details_required');assert.equal(after.bd_handoff,'accepted');assert.ok(!after.live_handover);
+ assert.equal((await entity('LiveHandover').filter({conversation_id:d.id})).length,0);
+ // Live handover switched off (workspace B): the callback route, even in opening hours.
+ const off:any=await person.visitorAskedForPerson(service,B,await conversation(B),{now:MONDAY_10});
+ assert.equal(off.route,person.PERSON_REQUEST_ROUTE);
+});
