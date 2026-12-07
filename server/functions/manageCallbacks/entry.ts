@@ -79,10 +79,11 @@ export default async function(req:Request){try{
  }
  if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  // How appointment requests are handled (Command Centre): read, or change with a test read of the diary. Audited.
- if(body.action==='handling')return Response.json({handling:handlingStatus(ws,await publishedCallback(ws.id))});
+ // A diary marked as needing reconnection is checked again here (as bookingHealth does), so a reconnection shows at once.
+ if(body.action==='handling'){let current=ws;if(calendarNeedsReconnect(ws)){await (await calendarHealth()).checkCalendarHealth(ws,{probe:true}).catch(()=>null);current=await entity('Workspace').get(ws.id).catch(()=>ws);}return Response.json({handling:handlingStatus(current,await publishedCallback(ws.id))});}
  if(body.action==='setHandling'&&user.role==='admin')fail(403,'This is the customer\'s choice. Detent staff can see it but not change it.');
  if(body.action==='setHandling')return Response.json({handling:await atomic('callback-config:'+ws.id,async()=>setAppointmentHandling(client.asServiceRole,{workspace:await entity('Workspace').get(ws.id),published:await publishedCallback(ws.id),value:body.value,actor:String(user.email||user.id),
-  testRead:async(config:any)=>{const calendar=await calendarClient(config);await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}}))});
+  testRead:async(config:any)=>{const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}}))});
  if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
   const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;
   const availabilityKeys=['provider','timezone','duration','appointment_types','buffer','notice_hours','horizon_days','hours'];

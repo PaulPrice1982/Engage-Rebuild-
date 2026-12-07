@@ -3,6 +3,7 @@ import {base44} from '@/api/base44Client';
 
 // How appointment requests are handled: the customer's own choice (one per workspace, audited). "Book into our Outlook
 // diary" is offered only once the diary is connected and Engage can read it; otherwise it says why it is unavailable.
+// Detent staff see it read-only in the staff console (WorkspaceConsole); the server refuses a change from staff.
 export const HANDLING_OPTIONS=[
  {value:'diary',label:'Book into our Outlook diary',help:'Visitors pick a real free time and the appointment is written straight into your connected Outlook diary. Callbacks are booked the same way.'},
  {value:'enquiry',label:'Enquiry form only',help:'No times are ever offered. Visitors fill in the enquiry form, your team gets the handover email and the request appears in the Command Centre, and you arrange the time with them.'},
@@ -26,7 +27,7 @@ export default function AppointmentHandling({workspace,refresh=0,readOnly=false}
  const diaryReady=!!handling.provider;
  return <fieldset className="ep-card space-y-3 md:p-6" aria-label="How appointment requests are handled">
   <legend className="font-display text-2xl">How appointment requests are handled</legend>
-  {handling.unavailable&&<p role="alert" className="text-sm text-destructive">Your {handling.diary||'Outlook'} diary stopped working on {whenText(handling.unavailable.at)} ({handling.unavailable.reason||'its sign-in could not be refreshed'}), so visitors are getting the enquiry form. Reconnect the diary below, then choose Book into our Outlook diary again.</p>}
+  {handling.unavailable&&<p role="alert" className="text-sm text-destructive">Your {handling.diary||'Outlook'} diary has needed reconnecting since {whenText(handling.unavailable.at)}, so visitors are getting the enquiry form and no times are offered. Reconnect it under Calendar connections below; your choice is kept and booking starts again once it is reconnected.</p>}
   {HANDLING_OPTIONS.map(option=>{const disabled=readOnly||busy||(option.value==='diary'&&!diaryReady);return <label key={option.value} className="flex gap-3 text-sm">
    <input type="radio" name={'appointment-handling-'+workspace.id} value={option.value} checked={handling.chosen===option.value} disabled={disabled} onChange={()=>choose(option.value)}/>
    <span><strong>{option.label}</strong><br/><span className="text-muted-foreground">{option.help}</span>{option.value==='diary'&&!diaryReady&&<><br/><span className="text-muted-foreground">Not available yet: {handling.diaryReason}</span></>}</span>

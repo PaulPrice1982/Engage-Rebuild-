@@ -96,6 +96,8 @@ async function outlookShop(name:string){
  const current=(await staff('manageCallbacks',{action:'getConfig'})).data.draft.config;
  assert.equal((await staff('manageCallbacks',{action:'saveDraft',scope:'availability',inherit:false,config:{...current,provider:'outlook'}})).status,200);
  const published=await staff('manageCallbacks',{action:'publish'});assert.equal(published.status,200,JSON.stringify(published.data));
+ // How appointment requests are handled: the shop chooses to book into its Outlook diary (the default is the enquiry form).
+ assert.equal((await staff('manageCallbacks',{action:'setHandling',value:'diary'})).status,200);
  const account=(await store.entity('AuthAccount').filter({email}))[0];
  const connection=(await store.entity('OAuthConnection').filter({account_id:account.id,provider:'outlook'}))[0];
  return {workspace,staff,email,account,connection};

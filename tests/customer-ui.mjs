@@ -370,8 +370,8 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  await radio('diary').props.onChange();await settle();tree=ready.render(props);
  check(calls.at(-1).body.action==='setHandling'&&calls.at(-1).body.value==='diary','choosing the diary asks the server, which reads the diary first');
  check(text(tree).includes('Last changed 07/12/2026 21:05 by owner@example.invalid'),'who changed it and when, as DD/MM/YYYY');
- reply={...reply,unavailable:{at:'2026-12-07T22:00:00Z',reason:'The diary sign-in could not be refreshed.'},effective:'enquiry'};const fallen=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
- fallen.render(props);await settle();tree=fallen.render(props);check(all(tree).some(n=>n.props?.role==='alert'&&/stopped working on 07\/12\/2026 22:00/.test(text(n))),'a diary that stopped working is shown with when it happened');
+ reply={...reply,unavailable:{at:'2026-12-07T22:00:00Z',message:'Your Microsoft 365 Outlook diary needs reconnecting.'},effective:'enquiry'};const fallen=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ fallen.render(props);await settle();tree=fallen.render(props);check(all(tree).some(n=>n.props?.role==='alert'&&/needed reconnecting since 07\/12\/2026 22:00, so visitors are getting the enquiry form/.test(text(n))),'a diary that needs reconnecting is shown with when it started, and that visitors get the enquiry form');
  const staffView=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
  staffView.render({...props,readOnly:true});await settle();tree=staffView.render({...props,readOnly:true});
  check(['diary','enquiry'].every(v=>radio(v).props.disabled===true),'the Detent staff console shows the choice read-only');

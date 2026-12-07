@@ -10,7 +10,7 @@ import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
 import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
-import {appointmentTypes} from './callback-schema.ts';
+import {appointmentTypes,appointmentHandling} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -55,14 +55,20 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  // v0.7 live END
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
  if(graph)self.position=guardPosition(graph,self.position);
- self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});self.channel=channel;
+ // The customer's choice of how appointment requests are handled (Command Centre, callback-schema.ts): under "Enquiry
+ // form only", or while the connected diary needs reconnecting, no times are offered on any channel (typed or voice)
+ // and the BOOKING METHOD rule says so.
+ const appointments=appointmentHandling(workspace,conversation?.callback_config);
+ if(appointments!=='diary')calendarLive=false;
+ self.appointments=appointments;
+ self.graph=graph;self.booking={...bookingMethod(engagement?.meta||{},{calendarLive}),appointments};self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
  // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
  // its own calendar settings: an internal calendar or a connected Microsoft or Google diary. Otherwise the team confirms
  // a time from an appointment request, as before.
  // v0.7 booking reliability (H2): while a connected diary needs reconnecting, appointments fall back to the enquiry form.
- self.bookable=['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0&&!(conversation?.callback_config?.provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed');
+ self.bookable=appointments==='diary'&&['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0&&!(conversation?.callback_config?.provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed');
  self.requestType=conversation?.guided_request_type==='callback'?'callback':'appointment';
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
