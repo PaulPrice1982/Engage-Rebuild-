@@ -15,15 +15,18 @@ const amount=(prompt:string)=>(prompt.split('VISITOR MESSAGE')[1]||'').match(/£
 
 test('P2-07 acceptance: voice to text during retrieval, a typed correction, back to voice: only the current result, nothing repeated',()=>withNonGuidedOrigin(async()=>{
  let release:()=>void=()=>{},calls=1;const held=new Promise<void>(resolve=>{release=resolve;});
+ // The typed correction is sent once the voice turn is provably looking up its answer (was a fixed 20 ms wait: on a
+ // loaded machine the voice turn could still be in admission, so the typed turn reached the held lookup instead).
+ let voiceLooking:()=>void=()=>{};const voiceStarted=new Promise<void>(resolve=>{voiceLooking=resolve;});
  const ctx=await fixture({questions:budget,
   extract:(prompt:string)=>{const value=amount(prompt);return {intent:'need_stated',answers:value?[{key:'budget_range',value,confidence:0.9}]:[]};},
-  beforeAnswer:async()=>{if(calls++===0)await held;}});
+  beforeAnswer:async()=>{if(calls++===0){voiceLooking();await held;}}});
  const first=await (await ctx.post(ctx.chat,{message:'Do you install garden offices?',inputMode:'text'})).json();
  const session={conversationId:first.conversationId,sessionToken:first.sessionToken};
  calls=0;
  // Voice turn: the answer is still being looked up when the visitor switches to typing.
  const voice=ctx.post(ctx.chat,{message:'My budget is £12,000, what sizes do you do?',inputMode:'voice',turnId:'turn-voice-0001',...session});
- await new Promise(resolve=>setTimeout(resolve,20));
+ await voiceStarted;
  const typed=await (await ctx.post(ctx.chat,{message:'Sorry, my budget is £15,000. What sizes do you do?',inputMode:'text',turnId:'turn-text-0002',...session})).json();
  assert.equal(typed.grounded,true,'The typed turn is answered');
  release();
