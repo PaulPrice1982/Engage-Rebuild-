@@ -98,7 +98,10 @@ All three surfaces must agree with the backend: W = visitor widget, C = customer
 | H-18 | Staff 5 | Same as A10 | | |
 | H-19 | Staff 6, Sec accepted | GDPR export misses personal-data tables | Code `customer-export.ts` `EXPORT_PARTS`; accepted in security review with 30-day follow-up, so ACCEPTED unless changed | |
 | H-20 | Security 1 | Zip bomb in spreadsheet/Word upload | `security.test.ts` passes on candidate; code cap 60 MB / 100 sheets still present | |
-| H-21 | a11y, handover, QA | Blockers and Highs from those reviews | Fetch in phase 2 and add rows | |
+| H-21 | a11y review (`origin/claude/v07-review-a11y:docs/reviews/REVIEW-A11Y.md`), feeder `claude/v07-fix-a11y` | H1 widget focus does not move in on open, and Tab leaves; H2 focus is dropped after each message or form step; H3 focus ring about 1.5:1; H4 short screens collapse the chat; H5 designer steps show no focus; H6 designer joins steps by drag only | Browser at 390x844 and 390x600 with keyboard only: Tab order, focus after send, a computed focus ring contrast of at least 3:1; designer keyboard join. Code read of the fixes | |
+| H-22 | Handover review B1 (`origin/claude/v07-review-handover:docs/reviews/REVIEW-HANDOVER.md`) | **Blocker:** "Talk to a person" with nobody free creates no handover (`person-request.ts:23-27`), and safeguarding replies point visitors to that button | Test: press-to-person with live handover off creates one `LiveHandover` (`handover_kind:'person'`) and one email; press then form gives one email. Browser: the button press shows in C | |
+| H-23 | Handover review H1, H2, H3 | H1: an unconfirmed reservation is called "Booked"; H2: subject and Leads type are wrong in 5 of 10 samples; H3: safeguarding disclosures go verbatim to the shop inbox under a lock-screen-visible subject | Code read of `handover.ts` `bookingStatus`/`handoverKind`, `unified-leads.ts:5`; capture the stub emails for a booked, an unconfirmed, an enquiry, a callback and a safeguarding case | |
+| H-24 | Feeders added 23:17 UTC | `claude/v07-fix-booking-mode` (A3 and the "call me" fix, final 01:45); `claude/v07-fix-handover` (confirmed addresses only, owner notice and Command Centre alert when none, LEAD-05 changed); `claude/v07-fix-a11y` (final 01:45) | Verify each against A3, A5, H-4, H-21 to H-23 at the candidate | |
 
 Security Mediums 3 to 10 were fixed on `claude/v07-security`. I will confirm the branch is merged into RC2 by checking `tests/server/security.test.ts` exists and passes, and spot-check fixes 3 (`app.ts` login limit), 4 (`content-send.ts` caps) and 6 (`team-access.ts`).
 
@@ -203,7 +206,7 @@ Security Mediums 3 to 10 were fixed on `claude/v07-security`. I will confirm the
 | Scope 3 injection check before Live; booked-claim rule | fix-live | PASS |
 | Duplicate `import {guardDecision,guardTurn}` in `server/runtime/live-voice.ts` | fix-tests, fix-live | Medium. `pnpm typecheck` and `pnpm lint` both exit 0 on da05a83 (I ran them myself), and tsx tolerates it, but plain Node type-stripping throws. Remove it at the merge |
 
-Sent to the orchestrator at 23:25 UTC: Blockers 1 to 4 (CI secret scan, A3, unconfirmed handover recipients, stale 001) and the Highs above. Addendum at 23:30 UTC: Blocker 5 (A4 on voice), the B-4/B-1 partials and the live-voice.ts merge notes (CRLF, duplicate import).
+Sent to the orchestrator at 23:25 UTC: Blockers 1 to 4 (CI secret scan, A3, unconfirmed handover recipients, stale 001) and the Highs above. Orchestrator reply at 23:17 UTC: Blocker 1 fixed on fix-tests b6f7df1. **I verified it**: `supply-chain-check` passes (1031 files, no credentials). The e2e-voice ordering fix on fix-live 3699d0d passes 8 of 8 isolated runs; a full-suite run is pending. Blockers 2 to 4 and the Highs are assigned to fix-booking-mode, fix-handover, fix-sql, fix-staff and fix-gating. Addendum at 23:30 UTC: Blocker 5 (A4 on voice), the B-4/B-1 partials and the live-voice.ts merge notes (CRLF, duplicate import).
 
 ## Findings
 
