@@ -22,7 +22,7 @@ test('managed live session keeps the provider key server-side, delegates once an
   Socket:FakeSocket,fetch:async(url,options)=>{assert.equal(url,'https://api.openai.com/v1/live/sessions');posted=JSON.parse(options.body);return Response.json({session:{id:'live_synthetic'},transport:{sdp:'synthetic-answer'}});},
   ask:async question=>{questions.push(question);return {answer:'Studios start at £18,500.',conversationId:'conversation-a'};},
  });
- assert.equal(result.maxDurationMs,900000);assert.equal(result.sdp,'synthetic-answer');assert.ok(result.secret);assert.doesNotMatch(JSON.stringify(result),/server-test-key|live_synthetic/);
+ assert.equal(result.maxDurationMs,1200000);// v0.7 limits: the default call length is 20 minutes (voice-capacity.ts), no longer 15assert.equal(result.sdp,'synthetic-answer');assert.ok(result.secret);assert.doesNotMatch(JSON.stringify(result),/server-test-key|live_synthetic/);
  assert.equal(posted.session.store,false);assert.deepEqual(posted.session.client.data_channel.allowed_client_events,['session.close']);
  assert.equal(findLiveVoice(result.id,'wrong','a','conversation-a'),null);assert.equal(findLiveVoice(result.id,result.secret,'b','conversation-a'),null);assert.equal(findLiveVoice(result.id,result.secret,'a','foreign'),null);
  const entry=findLiveVoice(result.id,result.secret,'a','conversation-a');

@@ -114,6 +114,8 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
   headers.delete('transfer-encoding');
   const entry = {
    id:leaseToken(),secret:leaseToken(),workspaceId:auth.workspace.id,conversationId:conversation.id,
+   // The call length is decided here, where the workspace is known; the socket handler below has no auth in scope.
+   callLimitMs:voiceCallLimitMs(auth.workspace),
    providerId,closed:false,error:'',voiceState:'starting',seq:0,turns:[],
    formVersion:conversation.voice_form?.version,socket:null,controller:null,timer:null,close:null,
    audio:[],audioError:'',speech:null,ready:null,
@@ -219,7 +221,7 @@ export function attachSpeechEngine(server) {
      entry.socket = ws;
      entry.voiceState = null;
      clearTimeout(entry.timer);
-     entry.timer = setTimeout(entry.close,voiceCallLimitMs(auth.workspace));
+     entry.timer = setTimeout(entry.close,entry.callLimitMs);
      entry.timer.unref();
      entry.ready();
      return;

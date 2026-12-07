@@ -46,4 +46,12 @@ On Dev, `apply-dev-schema.ts` runs an index-only migration (such as 022) the sam
 
 ## For branches that merge after this
 
-Migration 024 (`IX_ProcessLease_name`, from claude/v07-fix-limits) is already merged here and in 001. A later branch may add 025 or above. Keep the number order in both lists. The RC2 assembler re-runs `node scripts/generate-schema.mjs` after the final merge and updates `deploy/dev-schema-review.json` as in step 3. The guards fail until both are done.
+Migration 024 (`IX_ProcessLease_name`, from claude/v07-fix-limits) is already merged on claude/v07-fix-sql and is in 001. The order is 002, 003, 004, 005, 007, 010, 011, 012, 013, 014, 015, 016, 018, 022, 024 in each of these places:
+
+- `REVIEWED_MIGRATIONS` in `server/runtime/dev-schema-review.mjs`: 024 is the last entry, `{file:'database/024-voice-capacity.sql',lock:'voice-capacity-v1',tables:[],indexOn:['ProcessLease'],indexes:['IX_ProcessLease_name']}`.
+- The `migrations` array in `deploy/dev-schema-review.json`: the last entry is `database/024-voice-capacity.sql`, with `"tables": []`, `"indexOn": ["ProcessLease"]` and its `sha256`.
+- `deploy/Apply-Dev-Voice.ps1`: `'database\024-voice-capacity.sql'` after `'database\022-scale-indexes.sql'` in the package list, and `'024-voice-capacity'` after `'022-scale-indexes'` in the receipt list.
+- `SCHEMA_INDEXES` in `server/runtime/schema-indexes.mjs`: the `IX_ProcessLease_name` entry (`migration:'database/024-voice-capacity.sql'`), so 001 carries it.
+- The test inputs in `tests/server/dev-schema-review.test.ts` and `tests/sql/dev-upgrade.test.ts`.
+
+If a merge brings 024 in a second time, or brings 025 or above, keep one entry per file in number order everywhere listed above. Then run the commands above: regenerate 001, put the new hash in `sourceSchemaSha256` and `compatibleInstalledSchemas` (step 3), and run the guard tests. The RC2 assembler does exactly this after the final merge. The guards fail until it is done.
