@@ -228,6 +228,21 @@ Sent to the orchestrator at 23:25 UTC: Blockers 1 to 4 (CI secret scan, A3, unco
 
 Blocker 4 is closed at feeder level, apart from 024, which must be added after the merge.
 
+### Pre-audit 2: fix-staff FINAL 6f5c887 and fix-gating FINAL ed5c2f2 (07/12/2026, about 23:45 UTC)
+
+| Check | fix-staff 6f5c887 | fix-gating ed5c2f2 |
+|---|---|---|
+| `pnpm test` (Node 22) | 1008 tests: 1006 pass, **0 fail**, 2 cancelled (`answer-streaming` 54/55, Node 22) | 1020 tests: 1015 pass, **3 fail**, 2 cancelled |
+| Failures (each re-run in isolation and confirmed deterministic) | none | (1) `golive.test.ts:110` asserts the last migration is `016-detent-actions.sql`, but it is now 022 (024 after fix-limits): a stale test. (2) `e2e-staff.test.ts` "an administrator assigns catalogue plans..." expects 200 and gets 403, because the security fix makes `saveTier` owner-only. fix-staff's role model passes it, so it must pass on the merged candidate. (3) e2e-voice test 4, fixed on fix-live 3699d0d |
+| `pnpm lint` / `pnpm typecheck` / `test-workflows.mjs` | 0 / 0 / 0 | 0 / 0 / 0 |
+| `tests/server/staff-billing-audit.test.ts` exists | PASS | n/a |
+| Missing `staff_role` | PASS: reads as administrator; owners come from `ENGAGE_PLATFORM_OWNERS` (`staff-governance.ts:6,25`) | n/a |
+| GO-LIVE env rows | PASS: `docs/GO-LIVE.md:76-79` lists `PRIVACY_ERASURE_LEDGER`, `ENGAGE_RETENTION=on`, `ENGAGE_PLATFORM_OWNERS` and `STAFF_AUDIT_KEY` as Required | fix-gating's GO-LIVE.md lacks `ENGAGE_RETENTION`, so **the merge must keep fix-staff's rows** |
+| Commerce switch owner-only | n/a | PASS (`manageStaffControls/entry.ts:150`) |
+| Help naming off features | n/a | PASS: `planHelpBody` drops every sentence that names a feature the customer lacks, and staff guides are hidden. My probe over all 134 articles for a default customer (101 shown) found only false positives ("live conversation provider", "proactive meeting offer"). Low: the Dev-only `bridal-realtime-voice-comparison` and `voice-natural` demo articles are still shown to customers |
+
+Neither branch has a CI run.
+
 ## Findings
 
 _Final audit._
