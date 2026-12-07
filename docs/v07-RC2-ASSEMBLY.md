@@ -39,23 +39,23 @@ orchestrator; it is not final until the independent release auditor says GO.
 only to run CI's SQL Server job on every push. It is never merged, marked ready or commented on. Only states expected
 to pass are pushed here; a red SQL Server job on the validated candidate is a blocker reported to the orchestrator.
 
-## Feeder status (last trial: 07/12/2026 23:19 UTC)
+## Feeder status (last trial: 07/12/2026 23:27 UTC)
 
 | Feeder | Head | Last commit (UTC) | Done marker |
 |---|---|---|---|
 | rc2-local | 26ab31b | 2026-12-07 22:41 | n/a |
-| local-int | c83f13f | 2026-12-07 23:11 | no |
+| local-int | 522a828 | 2026-12-07 23:27 | no |
 | cloud-int | e40e2ca | 2026-12-07 22:55 | no |
-| cloud-int-b | 7d25530 | 2026-12-07 22:59 | no |
+| cloud-int-b | da6e020 | 2026-12-07 23:21 | no |
 | fix-tests | b6f7df1 | 2026-12-07 23:15 | n/a |
 | fix-sql | 94f659b | 2026-12-07 23:18 | n/a |
-| fix-gating | f422b2c | 2026-12-07 23:18 | n/a |
-| fix-staff | de9225d | 2026-12-07 23:13 | n/a |
+| fix-gating | ed5c2f2 | 2026-12-07 23:23 | n/a |
+| fix-staff | bfbd182 | 2026-12-07 23:24 | n/a |
 | fix-booking | d8dc39b | 2026-12-07 23:16 | n/a |
-| fix-limits | e26cb65 | 2026-12-07 23:13 | n/a |
-| fix-live | a783f38 | 2026-12-07 23:19 | n/a |
+| fix-limits | 4d2078b | 2026-12-07 23:27 | n/a |
+| fix-live | e30897f | 2026-12-07 23:26 | n/a |
 | fix-qa | 6c01fd2 | 2026-12-07 22:57 | n/a |
-| fix-polish | 45c18c5 | 2026-12-07 23:10 | n/a |
+| fix-polish | c2485fe | 2026-12-07 23:27 | n/a |
 
 Fix branches: done at their last push before 11:30 UTC.
 Done rules: cloud-int = docs/v07-CLOUD-INTEGRATION.md; cloud-int-b = docs/v07-CLOUD-INTEGRATION-B.md;
@@ -249,6 +249,18 @@ Resolutions and judgement calls in the fix merges:
   order-number safety sentence. fix-polish's `approvedIds` prop on UploadJobs (hide the approve hint once
   every source is approved) is dropped: rc2-local's UploadJobs already shows server-reported "In use" status, and the
   prop no longer exists there (typecheck error otherwise).
+
+Validation of the full scratch tree (4b82e8d + 4 integration + 8 fix feeders, 23:45 UTC): pnpm lint 0, typecheck 0,
+pnpm build OK, full server suite 1145 tests, 1144 pass, 0 cancelled, 1 fail (golive SellerProfile, waits on fix-sql),
+node scripts/test-workflows.mjs exit 0. Merge breakage found and fixed on the way:
+- liveBd lost fix-live's `keptBd` fallback in the request-type conflict (live-review-fixes F8): restored.
+- fix-gating returns before local-int's handover records a "visitor asked for a person" request, so a customer without
+  live_handover_v1 lost the handover email (handover.test.ts): the gated branch now records the request with reason
+  live_handover_off, as the handover help describes. Product call, sent to the orchestrator for confirmation.
+- Two tests asserted different labels for the same upload state: fix-polish "Still being read" vs rc2-local "Uploaded,
+  processing", and fix-polish's "Review and approve the new knowledge" (needs its approvedIds prop) vs rc2-local's
+  server-reported "Approve it to put it in use". rc2-local is the honest-upload owner, so its labels ship and the two
+  fix-polish checks now look for them, with the same conditions (judgement call; no condition removed).
 
 ## Planned resolutions
 
