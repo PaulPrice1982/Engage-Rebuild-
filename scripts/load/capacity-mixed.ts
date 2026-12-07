@@ -73,7 +73,7 @@ const typed=await qualify;
 const holdSamplesFrom=samples.length;if(HOLD>0)await new Promise(r=>setTimeout(r,HOLD*1000));
 // Every admitted call is still open and answers a status request.
 const open=starts.filter(s=>s.status===200);
-const alive=await Promise.all(open.map((s:any)=>post('manageLiveVoice',{key:s.tenant,hostOrigin:ORIGIN,action:'status',id:s.data.id,secret:s.data.secret,conversationId:s.data.conversationId,sessionToken:s.data.sessionToken},'10.201.0.1').then(r=>r.status===200&&r.data.closed===false)));
+const alive=await Promise.all(open.map((s:any)=>post('manageLiveVoice',{key:s.tenant,hostOrigin:ORIGIN,action:'status',id:s.data.id,secret:s.data.secret,conversationId:s.data.conversationId,sessionToken:s.data.sessionToken},'10.201.1.'+(Math.random()*250|0)).then(r=>r.status===200&&r.data.closed===false)));
 // Overload: EXTRA more calls past the platform limit are offered typed chat; the existing calls keep working.
 const extras=await Promise.all(Array.from({length:EXTRA},(_,i)=>post('manageLiveVoice',{key:keys[i%keys.length].key,hostOrigin:ORIGIN,action:'start',sdp:SDP},'10.202.'+(i>>8)+'.'+(i&255))));const extra=extras[0];
 const aliveAfterOverload=(await Promise.all(open.slice(0,50).map((s:any)=>post('manageLiveVoice',{key:s.tenant,hostOrigin:ORIGIN,action:'status',id:s.data.id,secret:s.data.secret,conversationId:s.data.conversationId,sessionToken:s.data.sessionToken},'10.201.0.3').then(r=>r.status===200&&r.data.closed===false)))).filter(Boolean).length;

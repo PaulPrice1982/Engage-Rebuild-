@@ -55,8 +55,14 @@ export async function createApp(){
  // v0.7 scale: the widget configuration (read by every open web page every 20 seconds, and every 2 seconds during a
  // voice call) is answered from the configuration cache; counting it in the shared database counter would make it
  // cost a database write per read. It keeps the same per-address limit, counted in this process.
- const apiLimit=sharedRateLimit({name:'api',windowMs:60000,limit:300}),widgetLimit=sharedRateLimit({name:'widget-config',windowMs:60000,limit:300,hit:async()=>{throw new Error('local');}});
- app.use('/api',(req,res,next)=>req.path==='/widget-config'?widgetLimit(req,res,next):apiLimit(req,res,next));
+ // v0.7 limits: the general per-address API limit was 300 a minute. A Live voice call polls its status about four
+ // times a second (about 240 a minute), so two callers behind one shop wifi or mobile network address were cut off
+ // ("Voice status could not reconnect"). Voice calls are exempt (each needs its own call secret, and starts are
+ // governed by voice capacity); the rest is ENGAGE_API_ADDRESS_LIMIT a minute (default 3,000). Visitor chat has its
+ // own per-visitor and per-address abuse limits (shared/chat-admission.ts); sign-in keeps its own limits below.
+ const apiAddressLimit=Math.max(60,Math.floor(Number(process.env.ENGAGE_API_ADDRESS_LIMIT))||3000);
+ const apiLimit=sharedRateLimit({name:'api',windowMs:60000,limit:apiAddressLimit}),widgetLimit=sharedRateLimit({name:'widget-config',windowMs:60000,limit:apiAddressLimit,hit:async()=>{throw new Error('local');}});
+ app.use('/api',(req,res,next)=>req.path==='/widget-config'?widgetLimit(req,res,next):req.path==='/functions/manageLiveVoice'?next():apiLimit(req,res,next));
  // The sign-in limit counts credential attempts (login, register, codes, resets) only. Checking who is signed in (me)
  // and signing out are not attempts: every portal page load and every widget load on a customer's website asks 'me',
  // so counting them signed people out after 40 page views in 15 minutes from one address (a shop's own network).

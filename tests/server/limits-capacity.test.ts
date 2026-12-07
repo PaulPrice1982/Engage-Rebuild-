@@ -247,4 +247,6 @@ test('per-customer voice is alert-only by default; the platform cap is measured 
  // A provider rate limit or outage at call start offers typed chat (503 voiceBusy), like a full platform.
  assert.match(read('server/functions/manageLiveVoice/entry.ts'),/Live voice is unavailable\/[\s\S]*providerUnavailable:true/);
  assert.match(read('scripts/load/capacity-mixed.ts'),/--fail/);
+ // Two voice callers behind one address (about 240 status polls a minute each) are not cut off by the general API limit.
+ assert.match(read('server/app.ts'),/req\.path==='\/functions\/manageLiveVoice'\?next\(\)/);assert.match(read('server/app.ts'),/ENGAGE_API_ADDRESS_LIMIT\)\)\|\|3000/);
 });
