@@ -394,6 +394,8 @@ fix-threads f2cdadd gate: 1129 tests, 1127 pass, 0 fail, 2 cancelled (Node 22); 
 | Confirmed recipients only | fix-handover da2c6f3 | PASS. `handoverRecipients` (`handover.ts:54-58`) returns no recipients without a confirmed address. The owner gets a notice with no personal data (`NOTICE_FIRST`/`NOTICE_LINE`, `:59-72`), and the `notice_sent` state shows an amber Command Centre warning (`HandoverPanel.jsx:30-31`). The full email footer is only on the confirmed route |
 | D6, D7 | fix-polish cbce911 | Present: Leads shows Time with the shop time zone and appointment type, and Qualified counts in To follow up. Conversations lists calendar bookings and callbacks. Browser walk on the candidate |
 
+**CI on rc2 12da56a (verified by me through the check-run and job log):** every step through "Verify first-time backend setup and repeatability in disposable SQL" succeeds. That covers pnpm test 1165/1165 with 0 cancelled, test:sql 11/11, the schema applied twice, lint, typecheck, build, supply-chain, the evidence pack and package. **The SQL Server Blocker is closed.** The only failing step is `package-static` ("Each commit requires exactly one canonical version tag", `commit-version.mjs:28`). That is expected, because version tags are never pushed. Agreed reading of G10: every step up to `package-static` must be green. The auditor runs `package-static` itself on the candidate with a local-only tag that is never pushed. The GO report must explain why the GitHub check shows red.
+
 ## Findings
 
 _Final audit._
