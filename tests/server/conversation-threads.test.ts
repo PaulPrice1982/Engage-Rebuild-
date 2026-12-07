@@ -3,7 +3,7 @@
 // simulated (useLiveTurn); the real chat handler, state, store and threads logic run as shipped.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {fixture,withNonGuidedOrigin,PASSAGE} from './helpers/chat-fixture.ts';
 import {useLiveTurn} from '../../server/shared/live-chat.ts';
 import {readState} from '../../server/shared/conversation-state.ts';
 import {emptyThreads,readThreads,settleThreads,noteSpokenOffer,threadsInstructions,topicLabel,topicFromSources,topicsSummary,returnOffersEnabled,returnTarget,TOPIC_LIMIT} from '../../server/shared/conversation-threads.ts';
@@ -33,6 +33,14 @@ test('A then B: exactly one offer to go back to A, made once, and B is the curre
  assert.equal(topicsSummary(t),'Aurora gown (paused), Cathedral veils');
  r=turn(t,'Do they come in ivory?',[VEILS],'They do, in ivory and white.');t=r.threads;
  assert.equal(r.offer,'','Never offered twice for the same paused topic');
+});
+
+test('a follow-up about the current topic is not a switch, even when the lookup lands on another page',()=>{
+ let t:any=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?').threads;
+ const r=turn(t,'Does it come in ivory?',['Colour chart | Synthetic Bridal'],'Yes, it comes in ivory.');
+ assert.equal(r.offer,'');assert.deepEqual(r.threads.topics.map((x:any)=>x.label),['Aurora gown']);
+ t=turn(t,'I am a size 12',[VEILS],'Lovely, we have that.').threads;
+ assert.deepEqual(t.topics.map((x:any)=>x.status),['active'],'An answer to the assistant\'s question stays on the topic');
 });
 
 test('"go back" resumes A from the last point reached, with no new offer; Live is told where it had got to',()=>{
@@ -157,7 +165,8 @@ test('Live typed chat: no offer for a visitor under 18 or after "stop", and none
 
 test('answer cache: a kept answer is stored without the offer, and a cached reply gets the offer once, after the cached text',()=>withNonGuidedOrigin(async()=>{
  // No qualification question follows the answer here: a reply that asks one never gets the offer stacked on it.
- const ctx=await fixture({questions:()=>[]}),store=memoryAnswerStore(),QUESTION='Do you install garden offices?';
+ const garden={knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Garden offices',content:PASSAGE}]})};
+ const ctx=await fixture({questions:()=>[],modules:{'../../shared/knowledge-review.ts':garden}}),store=memoryAnswerStore(),QUESTION='Do you install garden offices?';
  const ask=async(body:any)=>{const response=await ctx.post(ctx.chat,body,{answerCache:store});const data=await response.json();await answerCacheIdle();assert.equal(response.status,200,JSON.stringify(data));return data;};
  const first=await ask({message:QUESTION});
  assert.equal(offers(first.answer),0);
@@ -172,7 +181,7 @@ test('answer cache: a kept answer is stored without the offer, and a cached repl
  const cached=await ask({message:QUESTION,conversationId:opener.conversationId,sessionToken:opener.sessionToken});
  assert.equal(ctx.answerPrompts.length,prompts,'Served from the cache');
  assert.ok(cached.answer.startsWith(first.answer.split('\n\n')[0]),'The cached text comes first');
- assert.equal(offers(cached.answer),1,JSON.stringify({answer:cached.answer,bd:cached.bd,status:cached.answerStatus,threads:readState(row).threads}));assert.match(cached.answer,/\n\nHappy to keep going with Services, or shall we go back to Aurora gown\?$/);
+ assert.equal(offers(cached.answer),1,JSON.stringify({answer:cached.answer,bd:cached.bd,status:cached.answerStatus,threads:readState(row).threads}));assert.match(cached.answer,/\n\nHappy to keep going with Garden offices, or shall we go back to Aurora gown\?$/);
  // The kept answer is unchanged by the offer, and a fresh conversation gets it with no offer.
  assert.equal((await store.read('ws-synthetic',file))!.toString(),kept);
  const fresh=await ask({message:QUESTION});

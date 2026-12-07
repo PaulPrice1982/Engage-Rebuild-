@@ -125,7 +125,9 @@ export function settleThreads({threads:input,text,sources,reply,allowOffer=true,
  let now:any=back||(named&&named.status!=='finished'&&named.status!=='declined'?named:null)||fromSources;
  // A reply to the assistant's own question about the current topic stays on it unless the visitor asks something new.
  const question=/\?/.test(String(text||''))||/^(?:what|how|why|where|when|which|who|do|does|is|are|can|could|have|has|tell me|show me|any|price|cost)\b/i.test(String(text||'').trim());
- if(now&&activeBefore&&now.id!==activeBefore.id&&!back&&!named&&!question)now=null;
+ // A move to a new topic needs the visitor's own words to point at it: "does it come in ivory?" stays on the current
+ // topic even when the lookup's first source is another page (a size guide, a colour chart).
+ if(now&&activeBefore&&now.id!==activeBefore.id&&!back&&!named&&(!question||labelOverlap(text,now.label)===0))now=null;
  let switched=false;
  if(now){
   let topic=find(now.id);
