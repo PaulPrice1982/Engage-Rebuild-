@@ -393,6 +393,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(calls.some(c=>c.body.action==='list'&&c.body.actor==='me@'&&c.body.from==='2026-12-01'),'applying filters sends actor and dates');
  await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
  check(words(tree).includes('Chain intact: 3 events checked'),'Verify chain reports an intact chain');
+ // e2e-staff: dates inside a change read as DD/MM/YYYY, never as raw ISO text.
+ {const dated={...event,id:'e2',detail:{after:{expires_at:'2027-01-06T22:48:00.000Z',renewal_date:'2027-01-06'}}};const ui=mount('src/components/admin/StaffAuditLog.jsx','StaffAuditLog',{...staffUi,base44:{functions:{invoke:invoke({'manageStaffAudit:list':{items:[dated],actions:[],more:false}})}}});let t=ui.render({customers:[]});await flush();t=ui.render({customers:[]});
+  check(words(t).includes('renewal date: 06/01/2027')&&words(t).includes('expires at: DT(2027-01-06T22:48:00.000Z)'),'audit detail dates are DD/MM/YYYY');}
  verifyResult={ok:false,checked:1,brokenEvent:{action:'customer.suspended',at:'2026-12-07T10:00:00Z'}};await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
  check(words(tree).includes('Chain broken at event 2'),'Verify chain reports where the chain breaks');
  const tab=auditUi();tree=tab.render({workspaceId:'w1'});await flush();tree=tab.render({workspaceId:'w1'});

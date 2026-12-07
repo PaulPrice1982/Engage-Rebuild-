@@ -116,3 +116,21 @@ test('empty values on staff pages are words, not em dashes',async()=>{
  for(const file of ['src/components/StatCard.jsx','src/components/TelemetryDashboard.jsx','src/pages/SmtpSettings.jsx','src/components/billing/ChargesPage.jsx','src/components/billing/UsageAllowance.jsx','src/components/ResponsivenessPanel.jsx','src/components/leads/LeadsInbox.jsx'])
   assert.doesNotMatch(readFileSync(file,'utf8'),/—/,file);
 });
+
+test('creating a customer through onboarding and finishing it are in the staff audit log, under readable names',async()=>{
+ const owner=await staffSession('owner-onboarding@detent.invalid','owner');
+ const started=await call(owner,'manageCustomerOnboarding',{action:'start',requestId:'e2e-staff-onboarding-0001',values:{business_name:'Audited Bridal',owner_email:'bride@example.invalid',website_url:'bridal.example.invalid',sector:'retail'}});
+ assert.equal(started.status,200,JSON.stringify(started.data));
+ const ws=started.data.workspace;
+ await store.entity('Workspace').update(ws.id,{onboarding:{...ws.onboarding,completed:['business','access','assistant','knowledge','enquiries','team','calendar'],step:'review'}});
+ const finished=await call(owner,'manageCustomerOnboarding',{action:'finish',workspaceId:ws.id,revision:ws.onboarding.revision,activate:false});
+ assert.equal(finished.status,200,JSON.stringify(finished.data));
+ assert.equal(finished.data.workspace.onboarding.status,'complete');
+ const listed=await call(owner,'manageStaffAudit',{action:'list',limit:200});
+ const mine=listed.data.items.filter((e:any)=>e.workspace_id===ws.id).map((e:any)=>e.action);
+ assert.ok(mine.includes('customer.created')&&mine.includes('customer.onboarding_finished'),mine.join(', '));
+ for(const item of listed.data.items)assert.doesNotMatch(item.label,/[._]/,'raw action code shown: '+item.label);
+ const {auditLabel}=await import('../../server/shared/staff-governance.ts');
+ assert.equal(auditLabel('kill_switch.detent.off'),'Detent switch off for this customer');
+ assert.equal(auditLabel('some_stream.thing_done'),'Some stream thing done');
+});
