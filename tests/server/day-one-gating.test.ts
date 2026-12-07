@@ -221,3 +221,35 @@ test('ENGAGE_CAPABILITIES: production setting is explicit and staff are warned w
  assert.equal(platform.status,200);assert.deepEqual(platform.data.production,[...caps.PRODUCTION_CAPABILITIES]);
  assert.equal(platform.data.warnings.length,1,'this test server has no ENGAGE_CAPABILITIES, so staff see the warning');
 });
+
+// v0.7 staff e2e follow-ups (orchestrator, after the staff Chrome walk at e2e-staff 0073ab7).
+test('Admin access lists staff who sign in with their own account; only an owner changes their role, audited',async()=>{
+ const owner=await signIn('owner-account@detent.invalid','admin');
+ const adminEmail='admin-account@detent.invalid';
+ const administrator=await signIn(adminEmail,'admin');
+ const account=(await store.entity('AuthAccount').filter({email:adminEmail}))[0];
+ await store.entity('AuthAccount').update(account.id,{staff_role:'administrator'});
+ const listed=await call(owner,'manageAdminAccess',{action:'list'});
+ assert.equal(listed.status,200);
+ const row=listed.data.accounts.find((a:any)=>a.email===adminEmail);
+ assert.ok(row,'an account-based member of staff is listed');assert.equal(row.staff_role,'administrator');
+ assert.ok(listed.data.accounts.find((a:any)=>a.email==='owner-account@detent.invalid').is_self);
+ // An administrator cannot change roles, and nobody changes their own.
+ assert.equal((await call(administrator,'manageAdminAccess',{action:'setRole',kind:'account',email:'owner-account@detent.invalid',staffRole:'administrator'})).status,403);
+ assert.equal((await call(owner,'manageAdminAccess',{action:'setRole',kind:'account',email:'owner-account@detent.invalid',staffRole:'administrator'})).status,400);
+ const promoted=await call(owner,'manageAdminAccess',{action:'setRole',kind:'account',email:adminEmail,staffRole:'owner'});
+ assert.equal(promoted.status,200,JSON.stringify(promoted.data));
+ assert.equal((await store.entity('AuthAccount').get(account.id)).staff_role,'owner');
+ assert.notEqual((await store.entity('AuthAccount').get(account.id)).session_version,account.session_version,'their sessions end so the new role applies at once');
+ const audit=(await store.entity('StaffAuditEvent').filter({action:'staff.role_changed'})).map(detail);
+ assert.ok(audit.some((d:any)=>d.before.email===adminEmail&&d.before.staff_role==='administrator'&&d.after.staff_role==='owner'));
+ assert.equal((await call(owner,'manageAdminAccess',{action:'setRole',kind:'account',email:'nobody@detent.invalid',staffRole:'owner'})).status,404);
+});
+
+test('the platform kill switch is at the top of the Command Centre Overview, once',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const home=readFileSync(new URL('../../src/pages/AdminHome.jsx',import.meta.url),'utf8');
+ const at=home.indexOf('<PlatformSwitchCard/>');
+ assert.ok(at>0&&at<home.indexOf('<StatCard'),'before the figures');
+ assert.equal(readFileSync(new URL('../../src/components/admin/PlatformControlsPanel.jsx',import.meta.url),'utf8').includes('<PlatformSwitchCard'),false,'not repeated lower down');
+});

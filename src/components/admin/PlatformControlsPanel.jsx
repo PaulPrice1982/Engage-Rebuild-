@@ -1,7 +1,6 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {formatDate} from '@/lib/format';
-import {PlatformSwitchCard} from '@/components/AssistantSwitch';
 
 // Detent only. What this environment allows (ENGAGE_CAPABILITIES), provider readiness, the server switches that
 // affect speed, and the queue of customer upgrade and credit requests. Read-only: the environment is changed in the
@@ -17,11 +16,10 @@ export default function PlatformControlsPanel(){
   base44.functions.invoke('manageStaffControls',{action:'requests'}).then(({data})=>{if(current)setRequests(data.requests||[]);}).catch(()=>{if(current)setRequests([]);});
   return()=>{current=false;};},[]);
  // The platform kill switch loads on its own, so it is there even when the rest of this panel cannot load.
- if(error||!platform)return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings"><PlatformSwitchCard/>{error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p className="text-sm text-muted-foreground">Loading platform settings…</p>}</section>;
+ // v0.7 staff e2e: the platform kill switch is shown at the top of Overview (pages/AdminHome.jsx), not repeated here.
+ if(error||!platform)return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings">{error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p className="text-sm text-muted-foreground">Loading platform settings…</p>}</section>;
  const open=(requests||[]).filter(item=>item.status!=='closed'&&item.status!=='resolved');
  return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings">
-  {/* Spec v3.2 C1: the whole-platform kill switch comes first, so it can be found quickly. */}
-  <PlatformSwitchCard/>
   <article className="rounded-lg border p-5"><h3 className="font-semibold">Features allowed in this environment</h3>
    <p className="mt-1 text-xs text-muted-foreground">{platform.configured?'Set by ENGAGE_CAPABILITIES. Setting it replaces the defaults, so list every feature this environment needs.':'ENGAGE_CAPABILITIES is not set, so the built-in defaults for this address apply.'} Customer features also need switching on for each customer under AI & voice.</p>
    {(platform.warnings||[]).map(text=><p key={text} role="alert" className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{text}</p>)}
