@@ -1,0 +1,175 @@
+{
+  "source": "https://detentgtm.io/pricing",
+  "captured": "2026-12-07",
+  "currency": "GBP",
+  "vat": "Prices exclude VAT",
+  "annual_discount_pct": 5,
+  "annual_terms": "Annual is paid in full upfront; allowances stay monthly; cannot be paid monthly.",
+  "no_setup_fees": true,
+  "invoice_currencies": [
+    "GBP",
+    "EUR",
+    "USD",
+    "AUD"
+  ],
+  "add_ons": [
+    {
+      "key": "signature-voice",
+      "name": "Signature Voice",
+      "price": "quoted per customer"
+    }
+  ],
+  "above_tier_15": "Contact Sales",
+  "tiers": [
+    {
+      "key": "tier-1",
+      "name": "Tier 1",
+      "monthly_fee": 100,
+      "annual_upfront_fee": 1140,
+      "included_replies": 210,
+      "included_voice_minutes": 21,
+      "overage_per_reply": 0.43,
+      "overage_per_voice_minute": 1.71
+    },
+    {
+      "key": "tier-2",
+      "name": "Tier 2",
+      "monthly_fee": 295,
+      "annual_upfront_fee": 3363,
+      "included_replies": 840,
+      "included_voice_minutes": 84,
+      "overage_per_reply": 0.32,
+      "overage_per_voice_minute": 1.26
+    },
+    {
+      "key": "tier-3",
+      "name": "Tier 3",
+      "monthly_fee": 595,
+      "annual_upfront_fee": 6783,
+      "included_replies": 2500,
+      "included_voice_minutes": 250,
+      "overage_per_reply": 0.22,
+      "overage_per_voice_minute": 0.85
+    },
+    {
+      "key": "tier-4",
+      "name": "Tier 4",
+      "monthly_fee": 695,
+      "annual_upfront_fee": 7923,
+      "included_replies": 3470,
+      "included_voice_minutes": 347,
+      "overage_per_reply": 0.18,
+      "overage_per_voice_minute": 0.72
+    },
+    {
+      "key": "tier-5",
+      "name": "Tier 5",
+      "monthly_fee": 895,
+      "annual_upfront_fee": 10203,
+      "included_replies": 5110,
+      "included_voice_minutes": 511,
+      "overage_per_reply": 0.16,
+      "overage_per_voice_minute": 0.63
+    },
+    {
+      "key": "tier-6",
+      "name": "Tier 6",
+      "monthly_fee": 1095,
+      "annual_upfront_fee": 12483,
+      "included_replies": 7030,
+      "included_voice_minutes": 703,
+      "overage_per_reply": 0.14,
+      "overage_per_voice_minute": 0.56
+    },
+    {
+      "key": "tier-7",
+      "name": "Tier 7",
+      "monthly_fee": 1295,
+      "annual_upfront_fee": 14763,
+      "included_replies": 9250,
+      "included_voice_minutes": 925,
+      "overage_per_reply": 0.13,
+      "overage_per_voice_minute": 0.5
+    },
+    {
+      "key": "tier-8",
+      "name": "Tier 8",
+      "monthly_fee": 1495,
+      "annual_upfront_fee": 17043,
+      "included_replies": 11740,
+      "included_voice_minutes": 1174,
+      "overage_per_reply": 0.12,
+      "overage_per_voice_minute": 0.46
+    },
+    {
+      "key": "tier-9",
+      "name": "Tier 9",
+      "monthly_fee": 1695,
+      "annual_upfront_fee": 19323,
+      "included_replies": 14520,
+      "included_voice_minutes": 1452,
+      "overage_per_reply": 0.11,
+      "overage_per_voice_minute": 0.42
+    },
+    {
+      "key": "tier-10",
+      "name": "Tier 10",
+      "monthly_fee": 1895,
+      "annual_upfront_fee": 21603,
+      "included_replies": 17590,
+      "included_voice_minutes": 1759,
+      "overage_per_reply": 0.1,
+      "overage_per_voice_minute": 0.39
+    },
+    {
+      "key": "tier-11",
+      "name": "Tier 11",
+      "monthly_fee": 2095,
+      "annual_upfront_fee": 23883,
+      "included_replies": 20950,
+      "included_voice_minutes": 2095,
+      "overage_per_reply": 0.09,
+      "overage_per_voice_minute": 0.36
+    },
+    {
+      "key": "tier-12",
+      "name": "Tier 12",
+      "monthly_fee": 2295,
+      "annual_upfront_fee": 26163,
+      "included_replies": 24580,
+      "included_voice_minutes": 2458,
+      "overage_per_reply": 0.09,
+      "overage_per_voice_minute": 0.34
+    },
+    {
+      "key": "tier-13",
+      "name": "Tier 13",
+      "monthly_fee": 2495,
+      "annual_upfront_fee": 28443,
+      "included_replies": 28510,
+      "included_voice_minutes": 2851,
+      "overage_per_reply": 0.08,
+      "overage_per_voice_minute": 0.32
+    },
+    {
+      "key": "tier-14",
+      "name": "Tier 14",
+      "monthly_fee": 2695,
+      "annual_upfront_fee": 30723,
+      "included_replies": 34650,
+      "included_voice_minutes": 3465,
+      "overage_per_reply": 0.07,
+      "overage_per_voice_minute": 0.28
+    },
+    {
+      "key": "tier-15",
+      "name": "Tier 15",
+      "monthly_fee": 2895,
+      "annual_upfront_fee": 33003,
+      "included_replies": 41350,
+      "included_voice_minutes": 4135,
+      "overage_per_reply": 0.07,
+      "overage_per_voice_minute": 0.26
+    }
+  ]
+}
