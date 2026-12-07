@@ -62,6 +62,7 @@ const sessions=new Map();
 import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
 import {sqliteEnabled} from './store-sqlite.ts';
 import {PENDING_STATUS,answeredResponse} from '../shared/conversation-turns.ts';
+import {platformGuardrails} from '../shared/platform-guardrails.mjs';
 export async function closeLiveVoiceSessions(){
  await Promise.all([...sessions.values()].map(entry=>new Promise(resolve=>{
   if(!entry.socket||entry.socket.readyState>=2){entry.close?.();resolve(undefined);return;}
@@ -315,7 +316,8 @@ export const useLiveVoiceTransport=(transport:any)=>{liveTransport=transport||nu
 const testTransport=()=>process.env.NODE_ENV==='production'?null:liveTransport;
 async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,dependencies:any,reservation:any){
  const service=createClientFromRequest(req).asServiceRole,workspace=auth.workspace,Socket=dependencies.Socket||testTransport()?.Socket||WebSocket;
- const behaviour=await readAssistantBehaviour(service,workspace);
+ // v0.7 (auditor B-1): the platform guardrails reach Live voice too (read in parallel with the behaviour).
+ const [behaviour,guardrails]=await Promise.all([readAssistantBehaviour(service,workspace),platformGuardrails.active().catch(()=>null)]);
  const [engagement,guidanceRows,calendar]=await Promise.all([
   handoffConfig(service,workspace,conversation,behaviour).then((config:any)=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
   adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
@@ -339,7 +341,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // v0.7 live: one builder for the call's instructions, so an update after a guarded turn keeps its note.
  // v0.7 threads: built from the call's current state every time, so the topics block is never stale after a guard.
  const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:guardNote!==GUARDED_VOICE_NOTE&&!minorVisitor(conversation)&&!live.formShown&&live.form?.status!=='open'});return note?'\n\n'+note:'';};
- const voiceInstructions=()=>buildInstructions({workspace,behaviour,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote+threadsNote();
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote+threadsNote();
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
