@@ -632,8 +632,8 @@
   {
     "key": "usage-hits",
     "category": "Dashboard",
-    "title": "Hits and Most popular sources",
-    "body": "A hit is one visitor message answered using a record: an instant reply, a knowledge source or a Conversation Web conversation. Each record counts once per message. Instant replies, Knowledge and Conversation Web show N hits this month on every row; choose Usage month to look at another month (UK time) and Activity to show only records that were used, or only those that were not.\nOn the Dashboard, Most popular sources lists the ten records used most in the chosen month, with the area each belongs to.\nTest conversations, erased conversations and likely spam are not counted. Counts come from real website conversations only. Months before release 2026.12.07v0.6 may show fewer hits: instant replies were only counted when they came from a suggested quick reply, and voice calls were not counted per reply. A knowledge source that has been deleted no longer shows its hits.",
+    "title": "Answers this month and Most popular sources",
+    "body": "Each visitor message answered using a record (an instant reply, a knowledge source or a Conversation Web conversation) counts as one answer for that record, once per message. Instant replies, Knowledge and Conversation Web show Used in N answers this month on every row; choose Usage month to look at another month (UK time) and Activity to show only records that were used, or only those that were not.\nOn the Dashboard, Most popular sources lists the ten records used most in the chosen month, with the area each belongs to and the number of answers.\nTest conversations, erased conversations and likely spam are not counted. Counts come from real website conversations only. Months before release 2026.12.07v0.6 may show fewer answers: instant replies were only counted when they came from a suggested quick reply, and voice calls were not counted per reply. A knowledge source that has been deleted no longer shows its answers.",
     "reviewed_at": "2026-12-07"
   },
   {
