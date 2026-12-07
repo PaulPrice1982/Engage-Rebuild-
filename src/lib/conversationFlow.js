@@ -38,6 +38,7 @@ export const OUTCOME_LABELS={'':'Use my business-wide booking setting',calendar:
 
 // Plain English for a connection's conditions.
 export function describeConditions(when){
+ if((Array.isArray(when)?when:[]).some(c=>c?.fact===CHOOSE_CONCEPT))return CHOOSE_LABEL+': this branch is not taken until you do';
  const parts=(Array.isArray(when)?when:[]).map(c=>{
   const what=conceptLabel(c.fact);
   if(c.fact==='memory.visitor_asked'&&c.op==='eq')return 'the visitor asks about '+(ASKED_ABOUT[c.value]||String(c.value||'').replace(/_/g,' '));
@@ -206,6 +207,7 @@ export function wrapText(text,perLine,maxLines){
 export function answerLabel(edge){
  const parts=conditionsOf(edge).map(c=>{
   const what=conceptLabel(c.fact),value=Array.isArray(c.value)?c.value.join(' or '):c.value;
+  if(c.fact===CHOOSE_CONCEPT)return CHOOSE_LABEL;
   if(c.fact==='memory.visitor_asked'&&c.op==='eq')return 'Asks about '+(ASKED_ABOUT[c.value]||String(c.value||'').replace(/_/g,' '));
   switch(c.op){case 'exists':return 'Gives '+lowerFirst(what);case 'missing':return what+' not known yet';case 'declined':return 'Would rather not give '+lowerFirst(what);
    case 'unknown':return 'Does not know '+lowerFirst(what);case 'eq':case 'in':return what+' is '+value;case 'neq':return what+' is not '+value;
@@ -215,7 +217,11 @@ export function answerLabel(edge){
 }
 
 // A diamond's caption: the question the step asked, in a few words. "What did they say?" is the fallback.
-export const CONCEPT_QUESTIONS={'service.need':'What are they looking for?','service.product':'Which product or service?','service.intended_use':'What is it for?',
+// A new branch from a step that asks nothing starts on this placeholder detail, read as "Choose what to ask" until the
+// business picks one. It is an ordinary detail code (valid, and never known, so the branch is not taken until then).
+export const CHOOSE_CONCEPT='custom.choose_what_to_ask',CHOOSE_LABEL='Choose what to ask';
+export const branchFact=node=>node?.follow_up_concepts?.[0]||CHOOSE_CONCEPT;
+export const CONCEPT_QUESTIONS={[CHOOSE_CONCEPT]:CHOOSE_LABEL+'?','service.need':'What are they looking for?','service.product':'Which product or service?','service.intended_use':'What is it for?',
  'purchase.stage':'How ready to buy?','purchase.timeframe':'When do they need it?','purchase.budget':'Budget given?','contact.name':'Name given?',
  'contact.email':'Email given?','contact.phone':'Phone given?','contact.company':'Business name given?','booking.preferred_time':'When would they like to come in?',
  'booking.meeting_format':'Which type of appointment?','handoff.notes':'Anything else?','custom.size':'Size given?'};
@@ -227,7 +233,7 @@ export function decisionFor(graph,nodeId){
  if(paths.length<2)return null;
  const conditional=paths.filter(edge=>conditionsOf(edge).length);
  const only=conditional.length===1&&conditionsOf(conditional[0]).length===1?conditionsOf(conditional[0])[0]:null;
- const yesNo=Boolean(only&&['exists','missing'].includes(only.op)&&paths.length===2&&!conditionsOf(paths[1]).length&&only.fact!=='memory.visitor_asked');
+ const yesNo=Boolean(only&&['exists','missing'].includes(only.op)&&paths.length===2&&!conditionsOf(paths[1]).length&&only.fact!=='memory.visitor_asked'&&only.fact!==CHOOSE_CONCEPT);
  const facts=[...new Set(conditional.flatMap(edge=>conditionsOf(edge).map(c=>c.fact)))];
  const asked=(graph.nodes||[]).find(node=>node.id===nodeId)?.follow_up_concepts?.[0];
  const question=yesNo?(CONCEPT_QUESTIONS[only.fact]?.endsWith(' given?')?CONCEPT_QUESTIONS[only.fact]:'Know '+lowerFirst(conceptLabel(only.fact))+'?')
@@ -600,7 +606,7 @@ export function addBranch(graph,from,purpose='New step'){
  const {graph:withStep,id}=addStepAfter(graph,from,purpose);
  const edge=(withStep.edges||[]).find(e=>e.from===from&&e.to===id);
  if(!edge||!hadPaths)return {graph:withStep,id,edgeId:edge?.id||''};
- return {graph:updateConnection(withStep,edge.id,{when:[{fact:node?.follow_up_concepts?.[0]||'service.need',op:'exists'}]}),id,edgeId:edge.id};
+ return {graph:updateConnection(withStep,edge.id,{when:[{fact:branchFact(node),op:'exists'}]}),id,edgeId:edge.id};
 }
 // Connect two steps by dragging. As with a new branch, a step that already has a way out gets the new path with a
 // condition to fill in.
@@ -608,7 +614,7 @@ export function connectSteps(graph,from,to){
  const had=pathsFrom(graph,from).length>0,{graph:next,id}=addConnection(graph,from,to);
  if(!id||next===graph||!had)return {graph:next,id};
  const node=(graph.nodes||[]).find(n=>n.id===from);
- return {graph:updateConnection(next,id,{when:[{fact:node?.follow_up_concepts?.[0]||'service.need',op:'exists'}]}),id};
+ return {graph:updateConnection(next,id,{when:[{fact:branchFact(node),op:'exists'}]}),id};
 }
 // A new first step for a kind of enquiry (added after the Start pill); the old first step follows it.
 export function insertStepAtStart(graph,routeId,purpose='New first step'){

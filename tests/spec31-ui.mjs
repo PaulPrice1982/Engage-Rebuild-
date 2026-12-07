@@ -437,10 +437,14 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  // Decision: branches on the step before, never a step of its own.
  const decided=L.addTypedStep(bridal,{kind:'step',id:'bye'},'decision');
  const added=decided.graph.nodes.filter(n=>!bridal.nodes.some(o=>o.id===n.id));
- check(decided.decision==='bye'&&!decided.id&&L.decisionFor(decided.graph,'bye').branches.map(b=>b.label).join('|')==='Yes|No'&&L.decisionFor(decided.graph,'bye').question==='Know what they are looking for?'&&JSON.stringify(decided.graph.nodes.find(n=>n.id==='bye'))===JSON.stringify(bridal.nodes.find(n=>n.id==='bye')),
-  'Decision on a step with no way out adds an answer to fill in and an Otherwise branch (read as Yes and No, captioned Know what they are looking for?); the step itself is unchanged');
+ check(decided.decision==='bye'&&!decided.id&&L.decisionFor(decided.graph,'bye').branches.map(b=>b.label).join('|')==='Choose what to ask|Otherwise'&&L.decisionFor(decided.graph,'bye').question==='Choose what to ask?'&&JSON.stringify(decided.graph.nodes.find(n=>n.id==='bye'))===JSON.stringify(bridal.nodes.find(n=>n.id==='bye')),
+  'Decision on a step with no way out adds an answer to fill in and an Otherwise branch (a step that asks nothing starts the answer on the Choose what to ask placeholder); the step itself is unchanged');
  check(added.length===2&&added.every(n=>!('decision' in n)&&L.pathsFrom(decided.graph,'bye').some(e=>e.to===n.id))&&validateGraph(decided.graph).valid,'the only new steps are where the branches go: no decision step is stored');
  const more=L.addTypedStep(bridal,{kind:'step',id:'prices'},'decision');
+ check(L.describeConditions(L.pathsFrom(decided.graph,'bye')[0].when).startsWith('Choose what to ask')&&L.addTypedStep(bridal,{kind:'step',id:'open'},'decision').graph.edges.filter(e=>e.from==='open'&&e.when?.[0]?.op==='exists').every(e=>e.when[0].fact==='purchase.timeframe'),
+  'the placeholder says it is not taken until a detail is chosen; a step that asks something starts the answer on what it asks');
+ {const de=mount('src/components/bd/ConversationFlowDesigner.jsx','DecisionEditor',{...icons,...L});const t=de.render({graph:decided.graph,nodeId:'bye',disabled:false,onChange(){},onEditPath(){},onAddStep(){},onClose(){}});
+  check(words(t).includes('Choose what to ask: click Edit answer and pick the detail this branch depends on.'),'the decision editor asks the business to choose what the new branch depends on');}
  check(L.pathsFrom(more.graph,'prices').length===3&&L.pathsFrom(more.graph,'prices').at(-1).id==='p2'&&more.graph.nodes.length===bridal.nodes.length+1,'Decision on a step that already branches adds one more answer, checked first, and Otherwise stays last');
  check(L.addTypedStep(bridal,{kind:'edge',id:'f1'},'decision').decision==='fitting','Decision on a path adds branches at the step the path leaves');
  check(L.addTypedStep(bridal,{kind:'start',id:'gowns'},'decision').error!=='','Decision is not offered straight after Start');
@@ -494,6 +498,8 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  let selected='prices';const dprops=()=>({graph:current,selected,onSelect:id=>{selected=id;},onChange:next=>{current=next;},replies});
  tree=designer.render(dprops());
  const addButton=()=>nodes(tree).find(n=>n.type==='Button'&&n.props['aria-haspopup']==='menu');
+ check(nodes(tree).filter(n=>n.type==='g'&&n.props['data-shape']).every(n=>!n.props.onPointerDown)&&nodes(tree).filter(n=>n.props.onPointerDown).every(n=>n.type==='circle'||n.props.role==='application'),
+  'shapes cannot be dragged to a position (the layout is automatic, saved positions are not used): only the connect handle and panning take a drag');
  check(words(addButton())==='Add a step after this one'&&addButton().props['aria-expanded']===false,'the add button says it opens a menu');
  addButton().props.onClick();tree=designer.render(dprops());
  const shown=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette');
