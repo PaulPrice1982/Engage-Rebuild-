@@ -8,7 +8,6 @@ import {liveTextTurn} from './live-text.ts';
 import {recordFacts,factsContext,readState,contactStatements} from './conversation-state.ts';
 import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
 import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
-import {callbackSnapshot} from './callback-config.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
@@ -109,8 +108,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // change something.
    if(self.form?.status==='sent'&&!CHANGE_WORDS.test(visitor().text))return {method:'already_sent',tell_visitor:'The visitor has already sent their details to the team. Say exactly: "'+ALREADY_SENT_LINE+'" Do not open the form again or ask for those details.'};
    const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
-   // Which form is now on screen and its fields (labels only), recorded on the conversation for every later turn.
-   const callbackConfig=requestType==='callback'?(conversation?.callback_config||await callbackSnapshot(workspace?.id).catch(()=>null)):null;
+   // Which form is now on screen and its fields (labels only), recorded on the conversation for every later turn. The
+   // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
+   const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
    self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
    self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};
    self.formShown=true;
