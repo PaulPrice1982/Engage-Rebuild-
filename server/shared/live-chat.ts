@@ -13,6 +13,10 @@ import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {liveCorePack} from './live-core.ts';
+// v0.7 live START
+import {liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
+import {contactStatements as contactsIn} from './conversation-state.ts';
+// v0.7 live END
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -35,6 +39,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  calendarLive:boolean,search:(query:string,limit:number)=>Promise<any[]>,channel:'text'|'voice',visitor:()=>{id:string,text:string,at:number}}){
  const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>()};
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
+ // v0.7 live START: chatWithAgent's per-turn facts and the server's turn plan are applied through the same path.
+ self.apply=apply;self.plan=null;
+ // v0.7 live END
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
  if(graph)self.position=guardPosition(graph,self.position);
  self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});self.channel=channel;
@@ -54,6 +61,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title)self.sources.add(String(chunk.source_title));if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
   guidance:(message:string)=>{
    if(!graph)return null;
+   // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
+   if(self.plan)return self.plan.guidance;
+   // v0.7 live END
    const state=self.state,position=self.position;
    const entered=selectRoute(graph,{message,intent:classifyIntent(message),intents:classifyIntents(message),state});
    let route=position.route,node=position.node;
@@ -114,17 +124,40 @@ export async function liveChatTurn(ctx:any){
  const live=liveTools({service,workspace,conversation,engagement,calendarLive,search,channel:channel==='voice'?'voice':'text',
   visitor:()=>({id:visitorMessage.id,text:visitorText,at:Date.parse(visitorMessage.created_date)||Date.now()})});
  const tools=live.run,graph=live.graph,booking=live.booking;
- if(channel!=='voice')live.volunteer({id:visitorMessage.id,text:visitorText,at:Date.parse(visitorMessage.created_date)||Date.now()});
- const volunteeredContacts=live.ops.length>0;
+ // v0.7 live START: the facts chatWithAgent took from this message (contacts, "use new, not old", declined contacts,
+ // booking preferences, a typed name) are applied exactly as the previous engine applied them (CH02, AT05, AT08, AT65).
+ // Then the server plans the turn: repeat of the outstanding question, route and next step, what may and may not be
+ // asked (live-turn-plan.ts). Pure work on records already loaded: no database read and no model call is added here.
+ if(Array.isArray(ctx.stateOps)&&ctx.stateOps.length)for(const item of ctx.stateOps)live.apply(typeof item==='function'?item:item.op);
+ else if(channel!=='voice')live.volunteer({id:visitorMessage.id,text:visitorText,at:Date.parse(visitorMessage.created_date)||Date.now()});
+ const volunteeredContacts=channel!=='voice'&&(contactsIn(visitorText).some((c:any)=>c.value)||!!typedName(visitorText));
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text'});
+ for(const op of plan.factOps)live.apply(op);
+ live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
+ const turnOps:any[]=[...plan.turnOps];
+ // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core});
+ const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,turn:plan.instructions});
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
+ // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
+ if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
+ else
+ // v0.7 live END
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=(text:string)=>{if(typeof onAnswerReady!=='function'||!text)return;try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
   result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
+ // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and
+ // may not ask again for a detail the visitor has settled. String work only, before the reply is released.
+ let claimGate:string[]=[],suppressed:string[]=[];
+ if(answerStatus==='answered'){
+  const onScreen=live.bd?.state==='link_offered'?'A booking button is now on your screen.':live.bd?.calendarReady?'Available times are now on your screen to choose from.':undefined;
+  const gated=gateClaims(answer,confirmedActions(conversation,ctx.confirmedActions),onScreen?{fallback:onScreen}:{});answer=gated.text;claimGate=gated.removed;
+  const asked=withoutSettledQuestions(answer,live.state,engagement?.questions||[]);answer=asked.text;suppressed=asked.removed;
+ }
+ // v0.7 live END
  // Spec v3.2 D3: in typed chat with the callback form on screen, a reply never asks for name, email or phone, and
  // says the form line once, on the turn the form appears. String work only: it adds nothing to the reply time.
  if(answerStatus==='answered'&&channel!=='voice'&&live.formShown){
@@ -136,16 +169,21 @@ export async function liveChatTurn(ctx:any){
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:plan.repeat?'repeat_question':'live',
+  ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
-  timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
+  timings:{answer_ready_ms:Math.round(performance.now()-started),total_ms:Math.round(performance.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
- const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{})};
+ const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{})};
+ // v0.7 live START: the question Live asked becomes the outstanding question, with its concept and delivered wording.
+ const asked=questionPatch({conversation,plan,reply:answer,messageId:reply.id,state:live.state,questions:engagement?.questions||[],channel:channel==='voice'?'voice':'text'});
+ turnOps.push(...asked.ops);
+ // v0.7 live END
  const committed=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
   if(!isCurrentRevision(fresh,inputRevision))return false;
   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
-   ...liveConversationPatch(fresh,live),
+   ...liveConversationPatch(fresh,{...live,ops:[...live.ops,...turnOps]}),...asked.fields,
    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response})});
   return true;
  });

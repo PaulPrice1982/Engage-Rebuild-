@@ -208,6 +208,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
    return liveChatTurn({service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
+    // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
+    stateOps,
     search:async(query:string,limit:number)=>{const index=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
   }
   const bridal=guided&&body.key===bridalDemoKey;

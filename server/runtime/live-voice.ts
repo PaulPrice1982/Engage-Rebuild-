@@ -33,6 +33,8 @@ import {createTurnGate,createBargeIn,turnDetection,deviceProfile,expectsReply,no
 import {deviceClass,createTurnTakingStats} from '../shared/turn-taking.ts';
 import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
+// v0.7 live
+import {unconfirmedClaims,VOICE_CLAIM_CORRECTION} from '../shared/live-turn-plan.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
@@ -330,6 +332,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
+     // v0.7 live START: claim gating for Live voice. A spoken claim the server has not confirmed is corrected at once.
+     if(!interrupted&&unconfirmedClaims(text,fresh).length)sendProvider({type:'response.create',response:{instructions:'Say exactly this, and nothing else: "'+VOICE_CLAIM_CORRECTION+'"'}});
+     // v0.7 live END
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});
      const learned=live.ops.length>0;live.ops.length=0;live.bd=null;
      // Live keeps what the visitor has told it up to date for the rest of the call.
