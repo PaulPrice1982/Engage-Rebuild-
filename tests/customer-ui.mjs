@@ -813,3 +813,27 @@ console.log('9 small talk staff rule checks passed.');
  check(uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.disabled===true,'and the chat accepts nothing more');
  console.log(offChecks+' kill switch open chat checks passed.');
 }
+// v0.7 widget e2e (accessibility, keyboard and screen reader): new answers were not announced (no live region on the
+// conversation), the close button was a 16 x 16 px target, Escape did nothing while focus was inside the chat (it only
+// worked on the page), and the chat scrolled smoothly to new messages even when the device asked for reduced motion.
+{
+ let a11yChecks=0;const check=(value,label)=>{assert.ok(value,label);a11yChecks++;};
+ const docListeners={};const posted=[];const parent={postMessage:(m,origin)=>posted.push({m,origin})};
+ const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener:(n,f)=>{(docListeners[n]||=[]).push(f);},removeEventListener(){}},matchMedia:query=>({matches:reduce&&/prefers-reduced-motion: reduce/.test(query)}),localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'We are open until 4pm.',conversationId:'c1',sessionToken:'t1'}})}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
+ const history=uiMount.nodes(tree).find(n=>n.props.role==='log');
+ check(history&&history.props['aria-live']==='polite'&&history.props['aria-label']==='Conversation','the conversation is a polite live log, so new answers are read out');
+ const close=uiMount.nodes(tree).find(n=>n.props['aria-label']==='Close chat');
+ check(/\bh-8\b/.test(close.props.className)&&/\bw-8\b/.test(close.props.className),'the close button is a 32 px target');
+ const scrolls=[];const end=uiMount.nodes(tree).find(n=>n.type==='div'&&n.props.ref&&!n.props.role&&!n.props.className);end.props.ref.current={scrollIntoView:o=>scrolls.push(o.behavior)};
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'When do you close?'}});tree=chat.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();tree=chat.render(props);
+ check(scrolls.length>0&&scrolls.every(b=>b==='auto'),'with reduced motion the chat jumps to the newest message without animating');
+ for(const f of docListeners.keydown||[])f({key:'Escape',defaultPrevented:false});
+ check(posted.some(p=>p.m==='detent:close'&&p.origin==='https://shop.example'),'Escape inside the chat closes it');
+ console.log(a11yChecks+' chat accessibility checks passed.');
+}

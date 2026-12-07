@@ -61,6 +61,8 @@ function framedPage(){const raw=typeof window!=='undefined'&&window.self!==windo
 // Responsiveness dashboard: report when a reply is actually drawn. Never allowed to affect the chat: any missing
 // browser feature or failed request is ignored.
 const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{return Date.now();}};
+// Visitors who ask their device for reduced motion get the newest message without the smooth scrolling animation.
+const scrollMotion=()=>{try{return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth';}catch{return 'smooth';}};
 function reportDisplayed(sentAt,body,shownMs=null){
  try{
   const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
@@ -198,7 +200,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     return ()=>{stopped=true;clearInterval(timer);};
   },[live,workspaceKey,hostOrigin]);
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+    endRef.current?.scrollIntoView?.({ behavior: scrollMotion(), block: 'end' });
   }, [messages, busy, slowReply]);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
@@ -357,6 +359,13 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     window.addEventListener('message',pause);
     return ()=>window.removeEventListener('message',pause);
   },[framed,hostOrigin,testHarness,workspaceKey]);
+  // Keyboard: Escape anywhere in the chat closes it, as it does on the page; the embed script returns focus to the button.
+  useEffect(()=>{
+    if(!framed||testHarness||typeof document==='undefined')return undefined;
+    const escape=event=>{if(event.key==='Escape'&&!event.defaultPrevented)closeChat();};
+    document.addEventListener('keydown',escape);
+    return ()=>document.removeEventListener('keydown',escape);
+  },[framed,hostOrigin,testHarness]);
   askRef.current=ask;
   useEffect(()=>{
     if(testHarness)return undefined;
@@ -454,7 +463,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             type="button"
             aria-label="Close chat"
             onClick={closeChat}
-            className="text-muted-foreground transition-colors hover:text-foreground"
+            className="-mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
@@ -465,7 +474,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           lets it scroll inside the chat window instead of stretching it. On iPad and iPhone the bar shows while
           swiping, and "Back to latest" appears whenever the visitor has scrolled up. */}
       <div className="relative min-h-0 flex-1">
-      <div ref={historyRef} onScroll={event=>{const box=event.currentTarget;setScrolledUp(box.scrollHeight-box.scrollTop-box.clientHeight>80);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
+      <div ref={historyRef} role="log" aria-live="polite" aria-label="Conversation" onScroll={event=>{const box=event.currentTarget;setScrolledUp(box.scrollHeight-box.scrollTop-box.clientHeight>80);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
         {messages.map((message, index) => (
           <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex justify-start'}>
             <div className="max-w-[86%]">
@@ -503,7 +512,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         )}
         <div ref={endRef} />
       </div>
-      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:'smooth',block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
+      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:scrollMotion(),block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
       </div>
 
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
