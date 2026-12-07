@@ -125,6 +125,15 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const hostOrigin = widgetHostOrigin();
   const pageUrl = (()=>{try{return framedPage();}catch{return '';}})();
   const visitorRef = useRef('');
+  // The visitor id is created and saved on first use: when the visitor opens the chat, asks something or starts voice.
+  const visitorId = () => {
+    if (visitorRef.current) return visitorRef.current;
+    let id = '';
+    try { id = localStorage.getItem('kb_visitor_id') || ''; } catch { /* storage blocked */ }
+    if (!id) { id = createVisitorId(); try { localStorage.setItem('kb_visitor_id', id); } catch { /* kept for this page only */ } }
+    visitorRef.current = id;
+    return id;
+  };
   // Recommendation 8: memory is off unless the visitor ticks the option; the token never leaves this device except to this assistant.
   const memoryRef = useRef('');
   const [remember, setRemember] = useState(false);
@@ -162,12 +171,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
   useEffect(()=>{if(typeof document==='undefined')return undefined;const unlock=()=>unlockAudio();document.addEventListener('pointerdown',unlock,{capture:true,once:true});return ()=>document.removeEventListener('pointerdown',unlock,true);},[]);
   useEffect(() => {
-    try {
-      visitorRef.current = localStorage.getItem('kb_visitor_id') || createVisitorId();
-      localStorage.setItem('kb_visitor_id', visitorRef.current);
-    } catch {
-      visitorRef.current = createVisitorId();
-    }
+    // The chat frame loads hidden with every page of the business's website. Nothing is written to the visitor's device
+    // until they open the chat (see visitorId below); an id saved on an earlier visit is read so it can be reused.
+    try { visitorRef.current = localStorage.getItem('kb_visitor_id') || ''; } catch { visitorRef.current = ''; }
     memoryRef.current = readMemoryToken(workspaceKey);
     setRemember(!!memoryRef.current);
     try {
@@ -200,7 +206,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   useEffect(()=>{
     if(testHarness||typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
     let sent=false;
-    const report=()=>{if(sent||!(window.innerWidth>0&&window.innerHeight>0))return;sent=true;try{Promise.resolve(base44.functions.invoke('visitorLive',{action:'open',key:workspaceKey,hostOrigin,visitorId:visitorRef.current,pageUrl})).catch(()=>{});}catch{/* reporting is optional */}};
+    const report=()=>{if(sent||!(window.innerWidth>0&&window.innerHeight>0))return;sent=true;try{Promise.resolve(base44.functions.invoke('visitorLive',{action:'open',key:workspaceKey,hostOrigin,visitorId:visitorId(),pageUrl})).catch(()=>{});}catch{/* reporting is optional */}};
     report();window.addEventListener('resize',report);
     return ()=>window.removeEventListener('resize',report);
   },[workspaceKey,testHarness]);
@@ -251,7 +257,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       const fn=config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent';
       const request={
         key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
-        sessionToken: tokenRef.current, hostOrigin, visitorId: visitorRef.current, inputMode,fieldEdits,pageUrl,
+        sessionToken: tokenRef.current, hostOrigin, visitorId: visitorId(), inputMode,fieldEdits,pageUrl,
         ...(memoryRef.current ? { memoryToken: memoryRef.current } : {}),
         ...(engaged ? { proactive: { id: engaged.id, route: engaged.route || '' } } : {}),
       };
@@ -316,7 +322,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
   };
   const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:showError,onHandover:applyHandover,
-    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
+    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorId(),testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
     onTurn:({question,reply,interrupted})=>{

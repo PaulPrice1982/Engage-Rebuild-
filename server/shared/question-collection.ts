@@ -1,9 +1,11 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {presetQuestions} from './bridal-preset.ts';
 const collection=JSON.parse(readFileSync(import.meta.url.startsWith('file:')?new URL('../content/enquiry-question-bank.json',import.meta.url):resolve('server/content/enquiry-question-bank.json'),'utf8'));
 export const QUESTION_BANK_SCOPE=collection.scope;
 export function sectorName(value=''){const sector=String(value).toLowerCase();return /law|legal|solicitor/.test(sector)?'Law firm':/hotel|hospitality/.test(sector)?'Hotel':/sport|leisure/.test(sector)?'Sports venue':/account/.test(sector)?'Accountancy':/financ|insurance|mortgage/.test(sector)?'Financial services':'All sectors';}
-export function defaultQuestionCollection(sector=''){const name=sectorName(sector);return structuredClone(collection.questions).map(question=>({...question,enabled:question.sector==='All sectors'||question.sector===name}));}
+// v0.7 bridal stream: a sector with a preset (bridal-preset.ts) adds its own qualification questions, enabled.
+export function defaultQuestionCollection(sector=''){const name=sectorName(sector);return [...structuredClone(collection.questions).map(question=>({...question,enabled:question.sector==='All sectors'||question.sector===name})),...presetQuestions(sector)];}
 export function extractionQuestions(config,known,message,history){
  const enabled=config.questions.filter(q=>q.enabled!==false&&!q.collect_in_form),candidates=enabled.filter(q=>q.candidate&&!known[q.key]);
  const context=[message,...history.slice(-4).map(row=>row.content),...Object.values(known)].join(' ').toLowerCase(),words=new Set(context.match(/[a-z]{4,}/g)||[]);
