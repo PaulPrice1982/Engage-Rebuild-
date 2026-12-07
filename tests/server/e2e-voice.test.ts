@@ -462,3 +462,42 @@ test('B5c. a form opened from typed chat during a call reaches the call at once'
  }finally{useLiveTurn(null);}
  await c.stop();
 });
+
+// v0.7 threads (audit 3): a visitor moves from one interest to another and the form opens in that same reply. No offer
+// to go back is allowed in the instructions Live speaks from once the form is up, none is stored with the reply, and
+// none is invited by the next instructions while the form stays on screen.
+test('threads. a form opened mid-reply: no return offer is allowed, stored or invited while the form is up',async()=>{
+ const workspace=await plainWorkspace();
+ for(const [title,content] of [['Aurora gown','The Aurora gown is an ivory lace A-line wedding gown, in sizes 6 to 24.'],['Cathedral veils','Cathedral veils are three metres long, in ivory and white, from £150.']])
+  await store.entity('KnowledgeSource').create({workspace_id:workspace.id,title,approved:true,status:'ready',type:'text',content});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ const updates=()=>c.sent().filter((e:any)=>e.type==='session.update'&&typeof e.session?.instructions==='string').map((e:any)=>e.session.instructions as string);
+ // Turn 1: topic A, left open with a question.
+ await exchange(c,'Tell me about the Aurora gown?',[tool('search_knowledge',{query:'Aurora gown'})],'The Aurora is an ivory lace A-line gown. What size are you?');
+ assert.match(updates().at(-1)!,/TOPICS IN THIS CONVERSATION[\s\S]*Aurora gown: current[\s\S]*ask once, in one short sentence/,'With no form up, the offer rule is in force');
+ // Turn 2: topic B and the form opens in the same reply.
+ const sentBefore=updates().length;
+ c.speak('Can I book an appointment to see the cathedral veils?');
+ c.respond([say('Let me just check that for you.'),tool('search_knowledge',{query:'cathedral veils'}),tool('booking_options')]);
+ const outs=await c.toolOutputs(3);
+ assert.equal(JSON.parse(outs.at(-1).item.output).method,'callback_request');
+ // The form reaches the call before Live speaks again, with no offer rule beside it.
+ const atForm=updates().slice(sentBefore).find(text=>/FORM ON SCREEN/.test(text));
+ assert.ok(atForm,'The form block is sent before the reply');
+ assert.doesNotMatch(atForm!,/ask once|Not yet offered/);
+ assert.match(atForm!,/Do not offer to go back to an earlier topic yourself/,'Live is told not to offer while the form is up');
+ // Live slips an offer in anyway: it is not stored with the reply.
+ c.respond([say('We have cathedral veils from £150. I\'ve put a short form on your screen. Shall we keep going with veils, or go back to the Aurora gown?')]);
+ const turn=await c.turn();
+ assert.doesNotMatch(turn.reply.answer,/go back to/);
+ const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent').at(-1);
+ assert.equal(stored.content,'We have cathedral veils from £150. I\'ve put a short form on your screen.');
+ // The next instructions keep both topics and the form, and invite no offer while the form is up.
+ const after=await until(()=>updates().slice(sentBefore).filter(text=>/Aurora gown: paused/.test(text)).at(-1),3000,'the refreshed topics block');
+ assert.match(after,/Cathedral veils: current/);assert.match(after,/FORM ON SCREEN/);
+ assert.doesNotMatch(after,/ask once|Not yet offered/);
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ assert.deepEqual(conversation.conversation_state.threads.topics.map((t:any)=>[t.label,t.status]),[['Aurora gown','paused'],['Cathedral veils','active']]);
+ await c.stop();
+});

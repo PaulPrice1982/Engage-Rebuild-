@@ -390,8 +390,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // v0.7 threads: this turn's topic is recorded; Live voice makes its own one-sentence offer (from its instructions),
     // and the server notes it so it is not made twice. The change below always refreshes the instructions.
     // A form or booking step opened in this same turn: any return offer is removed from the saved reply (audit 3).
+    let offerRemoved=false;
     if(String(text||'').trim()){const turn=voiceThreadsTurn({threads:readThreads(live.state),text:lastVisitor.text,sources:live.turnSources||[],reply:text,enabled:returnOffersEnabled(behaviour),allowed:voiceOffers(),interrupted});
-     text=turn.reply;live.apply(threadsOp(turn.threads));}
+     offerRemoved=turn.reply!==String(text||'');text=turn.reply;if(offerRemoved)lastAgentText=text;live.apply(threadsOp(turn.threads));}
     live.turnSources=[];
     // v0.7 live (review F13): the reply is always stored after the visitor's words, so history never shows an answer
     // above its question when both are saved within the same millisecond.
@@ -417,7 +418,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      const learned=live.ops.length>0||formSent||live.formDirty;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
-    return {messageId:message.id,sources,grounded,bd,...(formAsks.length?{answer:text}:{})};},
+    return {messageId:message.id,sources,grounded,bd,...(formAsks.length||offerRemoved?{answer:text}:{})};},
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
