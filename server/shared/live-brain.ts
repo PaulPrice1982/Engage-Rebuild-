@@ -16,7 +16,7 @@
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
-import {contactRule} from './form-details.ts';
+import {contactRule,LIVE_VOICE_CONTACT_RULE} from './form-details.ts';
 // v0.7 seller START
 import {personalityBlock} from './seller-style.ts';
 // v0.7 seller END
@@ -103,7 +103,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
   'FLOW: call conversation_guidance at the start of a new topic to learn what this business does at that step and what to ask next. When the visitor gives a detail about themselves (a wedding date or month, budget, style, size, who is coming, name, email, phone), call record_details in the SAME response as your reply, with no holding line, so it costs no time. Never ask for a detail they have already given.',
   'BOOKING: whenever the visitor asks to book, arrange an appointment or speak to someone, call booking_options in that turn, every time, even if you offered booking before, and then tell them what it returned. Never say a button, form or list of times is on their screen unless booking_options returned it in this turn.',
   // Spec v3.2 D3: typed chat never asks for name, email or phone (the on-screen form collects them); voice does.
-  contactRule(channel),
+  channel==='voice'?LIVE_VOICE_CONTACT_RULE:contactRule(channel),
   // v0.7 live START: claim gating (the server also removes any such sentence it has not confirmed).
   CLAIM_RULE,
   // v0.7 live END

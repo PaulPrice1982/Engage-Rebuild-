@@ -41,7 +41,8 @@ import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE} 
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
-import {formInstructions,readLiveForm} from '../shared/live-form.ts';
+import {formInstructions,readLiveForm,formFieldQuestions} from '../shared/live-form.ts';
+import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
@@ -51,10 +52,9 @@ import {handoffConfig} from '../shared/handoff.ts';
 import {applyDetentMemory} from '../shared/detent-memory.ts';
 import {adoptedGuidance} from '../shared/persona.ts';
 import {calendarReadiness} from '../shared/calendar.ts';
-import {factsContext,liveFactsContext,readState} from '../shared/conversation-state.ts';
+import {factsContext,liveFactsContext,readState,recordFacts} from '../shared/conversation-state.ts';
 import {liveCorePack} from '../shared/live-core.ts';
 import {offReason,readPlatformSwitch,SWITCHED_OFF_LINE} from '../shared/kill-switch.ts';
-import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 
 const sessions=new Map();
 import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
@@ -358,6 +358,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      // v0.7 live: Live's instructions for the rest of the call drop selling and qualifying questions.
      if(guardNote!==GUARDED_VOICE_NOTE){guardNote=GUARDED_VOICE_NOTE;sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
     const saved:any=await guardTurn({service,workspace,conversation,token:'',visitorMessage:message,turnKey:'',inputRevision:-1,decision,channel:'voice',lock:(work:any)=>atomic('conversation:'+conversation.id,work)});
+    // v0.7 (auditor B-4): the rest of the call works from what the guard recorded, so "I'm 15" then "book me" cannot
+    // open a form: the safeguarding flag and answer-only mode are read back into this call's conversation and facts.
+    const guarded:any=await entity('Conversation').get(conversation.id).catch(()=>null);
+    if(guarded){for(const field of ['safeguarding','visitor_control'])if(guarded[field])conversation[field]=guarded[field];}
+    live.apply((state:any)=>recordFacts(state,[{concept:'engagement.mode',value:'answer_only',inputSeq:Date.now(),reason:'guard_'+decision.category}],{messageId:message.id,channel:'voice'}).state);
     return {messageId:saved.messageId,answerStatus:saved.answerStatus,stopVoice:saved.stopVoice,offerPerson:saved.offerPerson};},
    saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{if(!interrupted)lastAgentText=String(text||'');
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
@@ -366,8 +371,13 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // v0.7 live (review F13): the reply is always stored after the visitor's words, so history never shows an answer
     // above its question when both are saved within the same millisecond.
     const gap=Number(lastVisitor.at)-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
+    // v0.7 (auditor B5): while a form is on screen, a spoken question asking for one of its fields is corrected at once
+    // ("You can add those details in the form on your screen.") and is not what is stored or shown.
+    const formAsks=!interrupted?formFieldQuestions(text,live.form):[];
+    if(formAsks.length){sendProvider(sayExactly(VOICE_FORM_CORRECTION));
+     text=[String(text||'').split(/(?<=[.?!])\s+|\n+/).map((s:string)=>s.trim()).filter((s:string)=>s&&!formAsks.includes(s)).join(' '),VOICE_FORM_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
-     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
+     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
@@ -382,7 +392,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      const learned=live.ops.length>0||formSent;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
-    return {messageId:message.id,sources,grounded,bd};},
+    return {messageId:message.id,sources,grounded,bd,...(formAsks.length?{answer:text}:{})};},
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
