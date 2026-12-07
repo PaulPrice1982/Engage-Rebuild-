@@ -25,7 +25,7 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
    try{const result=await call(action==='refresh'?{action,sourceId:item.id}:{action,url:item.url});
     setLog(prev=>prev.map(row=>row.key===i?{...row,status:result.status}:row));
     if(action==='refresh'&&result.pages){const known=new Set(sources.filter(s=>!s.archived).map(s=>s.source_url));const discovered=result.pages.filter(p=>!known.has(p.url));setPages(old=>[...new Map([...old,...discovered].map(p=>[p.url,p])).values()].slice(0,200));}
-   }catch(e){setLog(prev=>prev.map(row=>row.key===i?{...row,status:e?.response?.data?.error||'Failed — retry this page'}:row));}
+   }catch(e){setLog(prev=>prev.map(row=>row.key===i?{...row,status:e?.response?.data?.error||'Failed, retry this page'}:row));}
   }}finally{setBusy(false);await onSaved();setSelected([]);}
  };
  const live=sources.filter(s=>s.type==='website'&&!s.archived&&!s.replaces_source_id);
@@ -39,6 +39,6 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
   {!!pages.length&&<><div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex gap-2"><input type="checkbox" disabled={busy} checked={selected.length>0&&selected.length===pages.filter(p=>!p.sitemap).length} onChange={e=>setSelected(e.target.checked?pages.filter(p=>!p.sitemap).map(p=>p.url):[])}/>Select all pages</label><span>{selected.length} selected</span><Button disabled={busy||!selected.length} onClick={()=>run('import',pages.filter(p=>selected.includes(p.url)))}>Import selected</Button></div>
    <ul className="max-h-64 divide-y overflow-auto rounded border px-3">{pages.map(p=><li key={p.url} className="flex items-center gap-3 py-3 text-sm">{!p.sitemap&&<input type="checkbox" aria-label={'Select '+p.title} disabled={busy} checked={selected.includes(p.url)} onChange={e=>setSelected(old=>e.target.checked?[...old,p.url]:old.filter(x=>x!==p.url))}/>}<div className="min-w-0 flex-1"><p>{p.title}</p><p className="break-all text-xs text-muted-foreground">{p.url}</p></div>{p.sitemap&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>discover(p.url,true)}>Expand sitemap</Button>}</li>)}</ul></>}
   {busy&&<p role="status" className="text-sm">Working… Keep this panel open until the selected pages finish.</p>}
-  {!!log.length&&<ul aria-live="polite" className="max-h-56 space-y-2 overflow-auto text-xs">{log.map(row=><li key={row.key} className="break-all">{row.url} — {row.status}</li>)}</ul>}
+  {!!log.length&&<ul aria-live="polite" className="max-h-56 space-y-2 overflow-auto text-xs">{log.map(row=><li key={row.key} className="break-all">{row.url}: {row.status}</li>)}</ul>}
  </section>;
 }

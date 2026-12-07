@@ -369,7 +369,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(engaged&&!engaged.lead&&leadSaved(bd)){engaged.lead=true;recordProactive(workspaceKey,hostOrigin,'lead',engaged);}
   },[bd,hostOrigin,workspaceKey]);
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
-  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
+  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening: speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive||switchedOff)return;
     setInput('');fitQuestion(questionRef.current,true);try {await ask(text);} catch {setInput(text);}
