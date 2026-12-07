@@ -12,7 +12,7 @@ export function formFrom(subscription,today){
  const terms=subscription?.terms||{};
  return {tier_key:subscription?.tier_key||'tier-1',billing_cycle:subscription?.billing_cycle||'monthly',currency:subscription?.currency||'GBP',
   overrides:Object.fromEntries(PRICE_FIELDS.map(([key])=>[key,terms.overrides?.[key]??''])),discount_pct:String(subscription?.discount_pct||0),discount_end_date:subscription?.discount_end_date||'',
-  start_date:subscription?.start_date||today||'',renewal_date:subscription?.renewal_date||'',effective_date:today||'',status:subscription?.status||'active',notes:subscription?.notes||''};
+  start_date:subscription?.start_date||today||'',renewal_date:subscription?.renewal_date||'',effective_date:today||'',restate:false,status:subscription?.status||'active',notes:subscription?.notes||''};
 }
 export default function PlanBillingPanel({workspace}){
  const [data,setData]=useState(null),[form,setForm]=useState(null),[reason,setReason]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[reload,setReload]=useState(0);
@@ -38,6 +38,7 @@ export default function PlanBillingPanel({workspace}){
    {subscription?<p className="mt-2 text-sm">{subscription.tier_name} · {cycleLabel(subscription.billing_cycle)} · {subscription.currency} · from {ukDay(subscription.start_date)}{subscription.renewal_date?' · renews '+ukDay(subscription.renewal_date):''}{subscription.status==='cancelled'?' · ends '+ukDay(subscription.end_date):''}</p>:<p className="mt-2 text-sm">No plan assigned yet.</p>}
    {subscription?.pending_change&&<p role="note" className="mt-2 text-sm">Changes to {subscription.pending_change.terms?.tier_name} on {ukDay(subscription.pending_change.effective_date)}.</p>}
    {subscription?.notes&&<p className="mt-2 text-xs text-muted-foreground">Staff notes: {subscription.notes}</p>}
+   {subscription?.history?.length>0&&<details className="mt-2 text-xs"><summary>Earlier terms ({subscription.history.length})</summary><ul className="mt-1 space-y-1">{subscription.history.slice().reverse().map((entry,index)=><li key={index}>{entry.terms?.tier_name||'Plan'} from {ukDay(entry.from)}{entry.replaced_on?' · replaced on '+ukDay(entry.replaced_on):''}{entry.superseded?' · restated':''}</li>)}</ul></details>}
   </article>
   <article className="ep-card" aria-label="Assign or change plan">
    <h3 className="font-semibold">{subscription?'Change plan':'Assign a plan'}</h3>
@@ -51,6 +52,7 @@ export default function PlanBillingPanel({workspace}){
     <label className="text-sm">Start date<input aria-label="Start date" type="date" className={field} value={form.start_date} onChange={e=>set('start_date',e.target.value)}/></label>
     <label className="text-sm">Renewal date<input aria-label="Renewal date" type="date" className={field} value={form.renewal_date} onChange={e=>set('renewal_date',e.target.value)}/></label>
     {subscription&&<label className="text-sm">Change takes effect<input aria-label="Change takes effect" type="date" className={field} value={form.effective_date} onChange={e=>set('effective_date',e.target.value)}/></label>}
+    {subscription&&data.closedBefore&&form.effective_date&&form.effective_date<data.closedBefore&&<label className="flex items-start gap-2 text-sm md:col-span-3"><input aria-label="Restate closed months" type="checkbox" disabled={fixedPrices} checked={form.restate} onChange={e=>set('restate',e.target.checked)}/><span>Restate closed months. Months before {ukDay(data.closedBefore)} are closed and their statements change. Platform owners only; the reason is recorded and the earlier terms are kept in history.</span></label>}
     <label className="text-sm">Status<select aria-label="Status" className={field} value={form.status} onChange={e=>set('status',e.target.value)}><option value="active">Active</option><option value="cancelled">Cancelled</option></select></label>
    </div>
    <p className="mt-2 text-xs text-muted-foreground">Leave a price empty to use the catalogue price shown. A plan in another currency needs its fee and both overage prices in that currency; charges are never converted. A currency change takes effect from the first day of a month.{fixedPrices?' Only a platform owner can approve a discount or a customer-specific price.':''}</p>

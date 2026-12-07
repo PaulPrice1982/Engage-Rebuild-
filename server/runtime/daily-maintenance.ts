@@ -30,8 +30,15 @@ export function startDailyMaintenance(){
   // v0.7 billing: daily usage summaries (so dashboards never scan raw usage) and plan changes that have come into effect.
   ['billing',async()=>{const {maintainBilling}=await import('../shared/billing.ts');return maintainBilling({service,lock:atomic});}],
   ['usage_alerts',async()=>sendUsageAlerts({service,workspaces:await allRows(service.entities.Workspace,{}),lock:atomic,send:integrations.Core.SendEmail})],
+  // v0.7 fix-staff (review finding 13): checkpoint the staff audit chain head outside the database (file, log, daily email).
+  ['audit_anchor',async()=>{const {anchorStaffAudit}=await import('../shared/staff-audit.ts');const {chainOrder}=await import('../shared/staff-governance.ts');
+   const events:any[]=[];for(let skip=0;skip<200_000;skip+=1000){const page=await service.entities.StaffAuditEvent.filter({},{sort:'created_date',limit:1000,skip});const list=Array.isArray(page)?page:(page as any)?.items||[];events.push(...list);if(list.length<1000)break;}
+   const anchor=await anchorStaffAudit({ordered:chainOrder(events),send:integrations.Core.SendEmail});return {count:anchor.count,chain_ok:anchor.chain_ok,emailed:anchor.emailed};}],
  ];
- const stops=(devHost?jobs:jobs.filter(([name])=>name==='retention')).map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{// Spec v3.1 SCALE-02: one process runs each job, however many are serving.
+ // v0.7 fix-staff: outside Dev, a server with retention switched on also runs billing (daily summaries and pending plan
+ // changes), the plan usage alerts the Charges page promises, and the audit checkpoint. The rest stays Dev-only.
+ const PRODUCTION_JOBS=['retention','billing','usage_alerts','audit_anchor'];
+ const stops=(devHost?jobs:jobs.filter(([name])=>PRODUCTION_JOBS.includes(name as string))).map(([name,work])=>{let running=false,stopped=false;const tick=async()=>{if(running||stopped)return;running=true;try{// Spec v3.1 SCALE-02: one process runs each job, however many are serving.
  const {ran,result}=await onlyOne('maintenance:'+name,60*60*1000,work as any);if(!ran)return;console.log(JSON.stringify({event:'maintenance_complete',job:name,result}));}catch{console.error(JSON.stringify({event:'maintenance_failed',job:name}));}finally{running=false;}};const timer=setInterval(tick,15*60*1000),first=setTimeout(tick,30000);timer.unref();first.unref();return()=>{stopped=true;clearInterval(timer);clearTimeout(first);};});
  return()=>stops.forEach(stop=>stop());
 }
