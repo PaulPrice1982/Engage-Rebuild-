@@ -8,6 +8,7 @@ import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {liveVoiceEnabled} from '../../shared/live-voice.ts';
 import {bridalRealtimeAvailable,bridalLiveProvider,bridalSpeechEngine,nativeVoiceAvailable,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
+import {effectiveLogoUrl} from '../../shared/logo-url.mjs';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req),body=await req.json().catch(()=>({}));
@@ -28,6 +29,6 @@ export default async function(req) {
     voiceEnabled:workspace.voice_enabled===true,voiceReady,voiceProvider,liveVoiceEnabled:live||liveVoiceEnabled(),guidedHandoffEnabled:guidedHandoffEnabled(),voiceFormsEnabled:voiceFormsEnabled(),
     disclosure:behaviour.disclosure,
     collectedFields:(bd?.questions||[]).filter(item=>item.enabled!==false&&item.collect_in_form===true).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type||'text',choices:item.choices||[],required:item.required_mode!=='optional'})),
-    greeting:behaviour.opening,placeholder:workspace.placeholder,accentColour:workspace.accent_colour||'#0E1B2A',logoUrl:workspace.logo_url||''}});
+    greeting:behaviour.opening,placeholder:workspace.placeholder,accentColour:workspace.accent_colour||'#0E1B2A',logoUrl:effectiveLogoUrl(workspace,process.env.PUBLIC_ORIGIN||'')}});
  } catch {return Response.json({error:'This assistant is unavailable.'},{status:500});}
 }

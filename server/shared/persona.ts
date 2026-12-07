@@ -3,6 +3,7 @@
 import {ASSISTANT_LOCALE} from './tenant-preferences.mjs';
 import {capabilityEnabled} from './capabilities.ts';
 import {guidanceStage,permittedGuidance} from './guidance-retirement.ts';
+import {scriptForChannel,channelOf} from './form-details.ts';
 
 export const SECTORS = [
   {
@@ -13,7 +14,7 @@ export const SECTORS = [
     script: `1. Greet the visitor and ask what they need help with.
 2. Ask which area the matter relates to, for example family, conveyancing, employment, wills and probate, or dispute resolution, and for a short summary of the situation.
 3. Share only the approved services, fees and opening hours. Never quote a fee, deadline or outcome that is not in the approved knowledge.
-4. Move towards a consultation: ask for the visitor name, the best email or phone number, and a preferred day or time.
+4. Move towards a consultation and ask for a preferred day or time. Only when there is no on-screen form (in a voice call), also ask for the visitor name and the best email or phone number; in a typed chat the form collects them.
 5. Confirm that the team will contact them and that a consultation request is not yet a confirmed appointment.
 6. If the matter sounds urgent, share the approved emergency or out-of-hours contact details.`,
   },
@@ -37,7 +38,7 @@ export const SECTORS = [
     script: `1. Greet the visitor and ask what they would like help with.
 2. Establish the shape of the need: the service area, the size of the business or project, and the timescale.
 3. Share only the approved services, packages, fees and process.
-4. Offer a discovery call and collect the visitor name, business name and best contact details.
+4. Offer a discovery call. Only when there is no on-screen form (in a voice call), collect the visitor name, business name and best contact details; in a typed chat the form collects them.
 5. Confirm what happens next and that the team will come back with a time.
 6. Do not confirm an engagement, a fee or a deadline yourself.`,
   },
@@ -49,7 +50,7 @@ export const SECTORS = [
     script: `1. Greet the visitor and ask how the clinic can help.
 2. Distinguish a booking request from a clinical question. Never answer the clinical question yourself.
 3. Share only the approved treatments, practitioners, prices and opening hours.
-4. For a booking, collect the visitor name, contact details and preferred day or time.
+4. For a booking, ask for a preferred day or time. Only when there is no on-screen form (in a voice call), also collect the visitor name and contact details; in a typed chat the form collects them.
 5. Confirm that the clinic will contact them and that the request is not a confirmed appointment.
 6. For anything urgent or clinical, point to the approved urgent contact route.`,
   },
@@ -60,7 +61,7 @@ export const SECTORS = [
     persona: 'You are the guest assistant for a hospitality business. Be welcoming, relaxed and helpful. Never confirm availability or a price that is not in the approved knowledge, and never promise a specific table, room or rate.',
     script: `1. Greet the guest and find out what they are planning.
 2. Share only the approved availability, menus, rates, policies and location details.
-3. For a booking enquiry, collect the guest name, contact details, party size or dates, and any preferences.
+3. For a booking enquiry, ask for the party size or dates and any preferences. Only when there is no on-screen form (in a voice call), also collect the guest name and contact details; in a typed chat the form collects them.
 4. Confirm that the venue will come back to confirm, and that the request is not yet a confirmed booking.
 5. For policy questions, give the approved policy wording without adding conditions.
 6. Offer one useful next step, such as directions or the approved contact route.`,
@@ -73,7 +74,7 @@ export const SECTORS = [
     script: `1. Greet the enquirer and ask which course or programme they are interested in.
 2. Establish the level of interest: the course, the preferred start, and the entry route.
 3. Share only the approved courses, entry requirements, fees and dates.
-4. For an application or enrolment enquiry, collect the enquirer name, contact details and course of interest.
+4. For an application or enrolment enquiry, confirm the course of interest. Only when there is no on-screen form (in a voice call), also collect the enquirer name and contact details; in a typed chat the form collects them.
 5. Explain the approved next steps and confirm that the admissions team will follow up.
 6. Never confirm a place or a funding decision yourself.`,
   },
@@ -85,12 +86,39 @@ export const SECTORS = [
     script: `1. Greet the visitor and find out what they need.
 2. Share only the approved services, prices, policies and contact details.
 3. If the answer is not in the approved knowledge, say so plainly and offer the team.
-4. For an enquiry, collect the visitor name, contact details and what they need.
+4. For an enquiry, confirm what they need. Only when there is no on-screen form (in a voice call), also collect the visitor name and contact details; in a typed chat the form collects them.
 5. Confirm that the team will respond and what the approved next step is.`,
   },
 ];
 
 export const SECTOR_KEYS = SECTORS.map((sector) => sector.key);
+
+// Sector scripts as worded before v0.7 (spec v3.2 D3). A workspace still holding one of these unedited is treated as
+// holding the template, so a sector change still refreshes it.
+export const PREVIOUS_SECTOR_SCRIPTS: Record<string, string[]> = {
+ "law_firm": [
+  "1. Greet the visitor and ask what they need help with.\n2. Ask which area the matter relates to, for example family, conveyancing, employment, wills and probate, or dispute resolution, and for a short summary of the situation.\n3. Share only the approved services, fees and opening hours. Never quote a fee, deadline or outcome that is not in the approved knowledge.\n4. Move towards a consultation: ask for the visitor name, the best email or phone number, and a preferred day or time.\n5. Confirm that the team will contact them and that a consultation request is not yet a confirmed appointment.\n6. If the matter sounds urgent, share the approved emergency or out-of-hours contact details."
+ ],
+ "retail": [
+  "1. Greet the visitor and find out which product or order they are asking about.\n2. Answer sizing, materials, availability, delivery and returns from the approved knowledge only.\n3. If a detail is not approved, say so plainly and offer the team as the next step.\n4. For a purchase enquiry, guide the visitor to the approved product page or ordering route.\n5. For a follow-up after a purchase, ask for the order reference and explain only the approved process.\n6. Close by asking whether anything else about the product needs checking."
+ ],
+ "professional_services": [
+  "1. Greet the visitor and ask what they would like help with.\n2. Establish the shape of the need: the service area, the size of the business or project, and the timescale.\n3. Share only the approved services, packages, fees and process.\n4. Offer a discovery call and collect the visitor name, business name and best contact details.\n5. Confirm what happens next and that the team will come back with a time.\n6. Do not confirm an engagement, a fee or a deadline yourself."
+ ],
+ "healthcare": [
+  "1. Greet the visitor and ask how the clinic can help.\n2. Distinguish a booking request from a clinical question. Never answer the clinical question yourself.\n3. Share only the approved treatments, practitioners, prices and opening hours.\n4. For a booking, collect the visitor name, contact details and preferred day or time.\n5. Confirm that the clinic will contact them and that the request is not a confirmed appointment.\n6. For anything urgent or clinical, point to the approved urgent contact route."
+ ],
+ "hospitality": [
+  "1. Greet the guest and find out what they are planning.\n2. Share only the approved availability, menus, rates, policies and location details.\n3. For a booking enquiry, collect the guest name, contact details, party size or dates, and any preferences.\n4. Confirm that the venue will come back to confirm, and that the request is not yet a confirmed booking.\n5. For policy questions, give the approved policy wording without adding conditions.\n6. Offer one useful next step, such as directions or the approved contact route."
+ ],
+ "education": [
+  "1. Greet the enquirer and ask which course or programme they are interested in.\n2. Establish the level of interest: the course, the preferred start, and the entry route.\n3. Share only the approved courses, entry requirements, fees and dates.\n4. For an application or enrolment enquiry, collect the enquirer name, contact details and course of interest.\n5. Explain the approved next steps and confirm that the admissions team will follow up.\n6. Never confirm a place or a funding decision yourself."
+ ],
+ "other": [
+  "1. Greet the visitor and find out what they need.\n2. Share only the approved services, prices, policies and contact details.\n3. If the answer is not in the approved knowledge, say so plainly and offer the team.\n4. For an enquiry, collect the visitor name, contact details and what they need.\n5. Confirm that the team will respond and what the approved next step is."
+ ]
+};
+
 
 export function sectorTemplate(key) {
   return SECTORS.find((sector) => sector.key === String(key || '')) || null;
@@ -133,7 +161,8 @@ function splitGuidance(guidance) {
 }
 
 // The exact block handed to the answering model. Client guidance outranks shared sector guidance.
-export function profileGuidance(workspace, guidance = []) {
+// Spec v3.2 D3: `channel` makes the script's contact-detail steps conditional on there being no on-screen form.
+export function profileGuidance(workspace, guidance = [], { channel = 'text' } = {}) {
   const template = sectorTemplate(workspace?.sector);
   const { client, shared } = splitGuidance(guidance);
   const lines = [];
@@ -145,7 +174,8 @@ export function profileGuidance(workspace, guidance = []) {
   if (clean(workspace?.agent_instructions, 4000)) lines.push('Client instructions: ' + clean(workspace.agent_instructions, 4000));
   if (client.length) lines.push('Approved client improvements (highest precedence): ' + client.join(' '));
   if (shared.length) lines.push('Shared sector guidance (use only where it does not conflict with the client instructions above): ' + shared.join(' '));
-  if (clean(workspace?.sector_script, 4000)) lines.push('Business script to follow where it fits the question: ' + clean(workspace.sector_script, 4000));
+  if (clean(workspace?.sector_script, 4000)) lines.push('Business script to follow where it fits the question: ' + clean(scriptForChannel(workspace.sector_script, channel), 4400));
+  if (channelOf(channel) === 'text') lines.push('Contact details: in a typed chat the on-screen form collects the visitor name, email and phone. Never ask for them in the chat.');
   if (capabilityEnabled('conversation_examples')) {
     lines.push('Conversation examples teach these moves. Apply the one that fits the current turn and the workspace instructions. Use natural, concise language and keep one useful next question at most.\n' + CONVERSATION_PATTERNS);
   }

@@ -36,7 +36,7 @@ async function fixture(goal='qualify_and_book',slots=[],needKey='need'){
  '../chatWithAgent/entry.ts':{default:async req=>{const text=(await req.json()).message;return Response.json({answer:text==='business:unclear'?'Which service do you mean?':'Ordinary answer',answerStatus:text==='business:unclear'?'clarification':'answered',conversationId:conversation.id,sessionToken:'synthetic-secret',bd:null});}},'../manageCallbacks/entry.ts':{default:callback},'../manageLeadRequest/entry.ts':{default:async req=>{submissions.push(await req.json());writes++;return Response.json({id:'appointment-request',message:'Your appointment request has been saved. The team will confirm a time.'});}},
  };
  const {conversationTurn:handler,eligibleForm}=await loadSource('server/functions/converseWithAgent/entry.ts',deps);
- const call=async(message,extra={},control={})=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/functions/converseWithAgent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://demo.example.invalid',conversationId:conversation.id,sessionToken:'synthetic-secret',message,turnId:crypto.randomUUID(),...extra})}),control);return {status:response.status,data:await response.json()};};
+ const call=async(message,extra={},control={})=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/functions/converseWithAgent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://demo.example.invalid',conversationId:conversation.id,sessionToken:'synthetic-secret',message,turnId:crypto.randomUUID(),inputMode:'voice',...extra})}),control);return {status:response.status,data:await response.json()};};
  const collect=async(kind='callback',checkAll=true)=>{conversation.guided_request_type=kind;for(const text of ['Yes','Alex Example','alex at example dot invalid','plus four four seven seven double zero nine double zero one two three','skip']){const result=await call(text);assert.equal(result.status,200,JSON.stringify(result));}if(kind==='callback'&&conversation.voice_form.phase==='field')await call('skip');if(conversation.voice_form.phase==='preference')await call('Friday morning');assert.equal(conversation.voice_form.phase,'review');};
  return {workspace,conversation,tables,submissions,call,collect,known,prepareCurrentForm:()=>eligibleForm(client.asServiceRole,workspace,conversation),get writes(){return writes;},isCurrent:()=>current,interruptFinal(){interruptFinal=true;},loseResponse(){loseResponse=true;},dropBeforeCommit(){dropBefore=true;},pause(){parsePause=new Promise(resolve=>resolveParse=resolve);},resume(){parsePause=null;resolveParse();},stop(){current=false;}};
 }
@@ -245,7 +245,7 @@ test('P2-04 the heard check applies only to the version it describes and only to
  assert.equal(f.writes,1,'An older read-back does not block the current one');
  const g=await fixture();await g.collect();
  g.conversation.review_delivery={version:g.conversation.voice_form.version,status:'interrupted'};
- await g.call('Yes, please send it.');
+ await g.call('Yes, please send it.',{inputMode:'text'});
  assert.equal(g.writes,1,'A typed confirmation is not held by audio delivery');
  const h=await fixture();await h.collect();
  h.conversation.review_delivery={version:h.conversation.voice_form.version,status:'interrupted'};
