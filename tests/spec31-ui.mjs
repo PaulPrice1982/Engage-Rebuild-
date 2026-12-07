@@ -654,6 +654,10 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const off=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(new Error('off'),{response:{data:{error:'off',featureOff:true}}});}}}});
  let offTree=off.render(props);await flush();await flush();offTree=off.render(props);
  check(words(offTree).includes('not switched on for this workspace'),'without the feature flag the page says so and offers nothing to change');
+ // e2e-portal: the server now answers the first read with 200 {featureOff:true} (no failed request in the console).
+ const offCalls=[];const off200=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async(_name,body)=>{offCalls.push(body.action);return {data:{error:'off',featureOff:true}};}}}});
+ let off200Tree=off200.render(props);await flush();await flush();off200Tree=off200.render(props);
+ check(words(off200Tree).includes('not switched on for this workspace')&&offCalls.join()==='get','a 200 feature-off answer shows the same page and asks for nothing more');
  const staffInvoke=async(name,body)=>{calls.push(body);if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'#1001',pending_number:'D1001',state:'complete',state_label:'Complete',total:'£28.95',payment_mode:'stripe_checkout',cancel_reason:'',store_status:'confirmed'}]}};
   if(body.action==='exceptions')return {data:{exceptions:[{id:'x1',kind:'paid_not_confirmed',order_id:'o2',provider_ref:'pi_1',store_ref:'',detail:'Paid, but the store has not confirmed the order.',amount:'£12.50',status:'open',detected_at:'2026-12-07T12:00:00Z'}]}};
   if(body.action==='order')return {data:{order:{id:'o1',order_number:'#1001',pending_number:'D1001',store_order_id:'s1',transaction_id:'pi_1',payment_sessions:[{id:'cs_1',attempt:1,status:'paid'}]},events:[{at:'2026-12-07T12:00:00Z',from:'',to:'draft',event:'consent_given',source:'visitor',detail:'{}'}],trailIntact:true}};
