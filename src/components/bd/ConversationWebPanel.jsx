@@ -6,7 +6,7 @@ import {useToast} from '@/components/ui/use-toast';
 import {describeChange,linesToList,listToLines,withNode,fileToBase64,waitForJob,journeySummary} from '@/lib/conversationWebView';
 import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel,replyLinks,linkReply,unlinkReply,activeReply} from '@/lib/conversationFlow';
 import {routeRows,hasNoConversations} from '@/lib/conversationWebList';
-import ConversationFlowDesigner from './ConversationFlowDesigner';
+import ConversationFlowDesigner,{StepTypeChanger} from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
 // A one-item-per-line box that keeps the text exactly as typed (spaces, a new empty line) while editing and passes the
 // tidied list up. Rebuilding the text from the trimmed list on every keystroke deleted any space typed at the end of a
@@ -101,6 +101,7 @@ export default function ConversationWebPanel({workspace,page=false}){
     <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
    </div>}
    {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
+    <StepTypeChanger graph={draft} node={node} replies={view.replies} disabled={busy} onChange={setDraft}/>
     <label className="block">Step name (what is happening at this step)<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
     <label className="block">What visitors say (one per line)<LinesTextarea className="mt-1 w-full rounded border p-2" rows={4} list={node.phrases} onList={phrases=>update({phrases})}/></label>
     <ConceptPicker label="The assistant asks for" help="Details this step may ask the visitor for, one at a time and only if not already known." graph={draft} value={node.follow_up_concepts} onChange={value=>update({follow_up_concepts:value})} disabled={busy}/>

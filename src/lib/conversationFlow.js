@@ -230,7 +230,7 @@ export function decisionFor(graph,nodeId){
  const yesNo=Boolean(only&&['exists','missing'].includes(only.op)&&paths.length===2&&!conditionsOf(paths[1]).length&&only.fact!=='memory.visitor_asked');
  const facts=[...new Set(conditional.flatMap(edge=>conditionsOf(edge).map(c=>c.fact)))];
  const asked=(graph.nodes||[]).find(node=>node.id===nodeId)?.follow_up_concepts?.[0];
- const question=yesNo?conceptLabel(only.fact)+' given?'
+ const question=yesNo?(CONCEPT_QUESTIONS[only.fact]?.endsWith(' given?')?CONCEPT_QUESTIONS[only.fact]:'Know '+lowerFirst(conceptLabel(only.fact))+'?')
   :conditional.length&&facts.every(fact=>fact==='memory.visitor_asked')?'What did they ask about?'
   :facts.length===1?CONCEPT_QUESTIONS[facts[0]]||conceptLabel(facts[0])+' given?'
   :asked?CONCEPT_QUESTIONS[asked]||conceptLabel(asked)+'?':'What did they say?';
@@ -404,7 +404,8 @@ export function visioLayout(graph,{direction='down',replies=undefined}={}){
   if(t.kind==='end'){shape(t.id,'end',endAt(t.rank),t.c,{id:t.owner,outcome:t.outcome,label:END_LABELS[t.outcome]||END_LABELS[''],lines:[END_LABELS[t.outcome]||END_LABELS['']]});continue;}
   if(t.kind==='note'){const list=links.byNode.get(t.owner)||[];shape(t.id,'note',stepAt(t.rank),t.c,{id:t.owner,replies:list,lines:noteLines(list)});continue;}
   const node=nodes.get(t.id),summary=stepSummary(node);
-  shape(t.id,'step',stepAt(t.rank),t.c,{id:t.id,node,summary,lines:[...wrapText(summary.title,36,1).map(text=>({text,role:'title'})),...wrapText(summary.assistant,34,summary.collects||summary.needs?3:4).map(text=>({text,role:'assistant'})),
+  const typeKey=inferStepType(node,graph);
+  shape(t.id,'step',stepAt(t.rank),t.c,{id:t.id,node,summary,stepType:typeKey,lines:[{text:stepType(typeKey)?.label||'',role:'type'},...wrapText(summary.title,36,1).map(text=>({text,role:'title'})),...wrapText(summary.assistant,34,summary.collects||summary.needs?3:4).map(text=>({text,role:'assistant'})),
    ...(summary.needs||summary.collects?[{text:summary.needs?'Needs a fact':wrapText(summary.collects,40,1)[0],role:summary.needs?'needs':'collects',full:summary.collects}]:[])]});
   const decision=decisionFor(graph,t.id);
   if(decision){decisions.set(t.id,decision);shape('decision:'+t.id,'decision',diamondAt(t.rank),t.c,{id:t.id,decision,lines:wrapText(decision.question,16,3)});}
@@ -506,9 +507,10 @@ export function visioLayout(graph,{direction='down',replies=undefined}={}){
 // Text inside a shape, positioned relative to the shape's top left. Shared by the screen and the exported image.
 export function shapeText(shape){
  if(shape.kind==='step'){
-  const rows=[];let y=18;
+  const rows=[];let y=13;
   for(const line of shape.lines){
-   if(line.role==='title'){rows.push({text:line.text,x:10,y,size:10,weight:400,role:'muted'});y+=18;}
+   if(line.role==='type'){rows.push({text:line.text.toUpperCase(),x:10,y,size:8.5,weight:700,role:'type'});y+=14;}
+   else if(line.role==='title'){rows.push({text:line.text,x:10,y,size:10,weight:400,role:'muted'});y+=16;}
    else if(line.role==='assistant'){rows.push({text:line.text,x:10,y,size:11,weight:600,role:'text'});y+=14;}
    else rows.push({text:line.text,x:10,y:shape.h-10,size:10,weight:line.role==='needs'?600:400,role:line.role==='needs'?'needs':'muted'});
   }
@@ -518,8 +520,13 @@ export function shapeText(shape){
  const lines=shape.lines||[],lineHeight=shape.kind==='decision'?12:13,size=shape.kind==='decision'?10.5:11.5;
  return lines.map((text,i)=>({text,x:shape.w/2,y:shape.h/2-(lines.length-1)*lineHeight/2+i*lineHeight+4,size,weight:600,role:'text',anchor:'middle'}));
 }
-// SVG outlines: rounded rectangle for a step, pill for Start and End, diamond for a decision.
+// SVG outlines: rounded rectangle for a step, pill for Start and End, diamond for a decision. By step type: a page
+// with a turned-down corner for Information, a form with a header rule for Take their details, and rounder corners for
+// the steps that end the conversation.
 export function shapeOutline(shape){
+ if(shape.kind==='step'&&shape.stepType==='information')return {tag:'path',d:`M0,0 H${shape.w-12} L${shape.w},12 V${shape.h} H0 Z M${shape.w-12},0 V12 H${shape.w}`};
+ if(shape.kind==='step'&&shape.stepType==='details')return {tag:'path',d:`M0,0 H${shape.w} V${shape.h} H0 Z M0,19 H${shape.w}`};
+ if(shape.kind==='step'&&stepType(shape.stepType)?.ends)return {tag:'rect',width:shape.w,height:shape.h,rx:16};
  if(shape.kind==='note')return {tag:'path',d:`M0,0 H${shape.w-14} L${shape.w},14 V${shape.h} H0 Z M${shape.w-14},0 V14 H${shape.w}`};
  if(shape.kind==='decision')return {tag:'polygon',points:`${shape.w/2},0 ${shape.w},${shape.h/2} ${shape.w/2},${shape.h} 0,${shape.h/2}`};
  return {tag:'rect',width:shape.w,height:shape.h,rx:shape.kind==='step'?6:shape.h/2};
@@ -558,7 +565,7 @@ export function flowchartSvg(layout,{title='',anytime:withReplies=true}={}){
   const outline=shapeOutline(shape),[bg,border]=fill[shape.kind];const needs=shape.kind==='step'&&shape.summary?.needs;
   const attrs=outline.tag==='polygon'?`points="${outline.points}"`:outline.tag==='path'?`d="${outline.d}"`:`width="${outline.width}" height="${outline.height}" rx="${outline.rx}"`;
   parts.push(`<g transform="translate(${shape.x},${shape.y})"><${outline.tag} ${attrs} fill="${bg}" stroke="${needs?c.needs:border}" stroke-width="1.5"${needs?' stroke-dasharray="5 3"':''}/>`+
-   shapeText(shape).map(row=>`<text x="${row.x}" y="${row.y}" font-size="${row.size}" font-weight="${row.weight}" fill="${row.role==='muted'?c.muted:row.role==='needs'?c.needs:c.text}"${row.anchor?` text-anchor="${row.anchor}"`:''}>${escapeXml(row.text)}</text>`).join('')+'</g>');
+   shapeText(shape).map(row=>`<text x="${row.x}" y="${row.y}" font-size="${row.size}" font-weight="${row.weight}" fill="${row.role==='muted'?c.muted:row.role==='needs'?c.needs:row.role==='type'?c.startLine:c.text}"${row.role==='type'?' letter-spacing="0.6"':''}${row.anchor?` text-anchor="${row.anchor}"`:''}>${escapeXml(row.text)}</text>`).join('')+'</g>');
  }
  parts.push('</g>');
  if(anytime.length){
@@ -612,3 +619,123 @@ export function insertStepAtStart(graph,routeId,purpose='New first step'){
 }
 // The order and conditions the runtime follows, for checking that an edit changed only what it meant to.
 export const routingSignature=graph=>JSON.stringify([...(graph?.nodes||[])].map(node=>node.id).sort().map(id=>[id,pathsFrom(graph,id).map(edge=>[edge.to,edge.on||'visitor_input',conditionsOf(edge)])]));
+
+// ---- Step types (Paul: "where they add a step, there isn't a step type"). A type is a template over the step fields
+// that already exist (purpose, follow-up concepts, wording, outcome, exit conditions, required details, linked instant
+// replies) and a reading of them, so imported journeys get types too. Nothing new is stored: the graph, its validation
+// and the runtime are unchanged. A Decision is not a step: it adds branches to the step before it. ----
+const CONCEPT_CODE=/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/;
+export const CONTACT_CONCEPTS=['contact.name','contact.email','contact.phone'];
+export const STEP_TYPES=[
+ {key:'question',name:'Ask a question',label:'Question',shape:'process',explain:'The assistant asks for one detail and records the answer.'},
+ {key:'information',name:'Give information',label:'Information',shape:'document',explain:'The assistant explains something, in your approved wording.'},
+ {key:'decision',name:'Decision',label:'Decision',shape:'decision',explain:'Sends the conversation different ways, depending on what the visitor says.'},
+ {key:'appointment',name:'Offer an appointment',label:'Appointment',shape:'terminator',outcome:'calendar',ends:true,purpose:'Offer an appointment',explain:'Offers real times from your calendar.'},
+ {key:'callback',name:'Arrange a callback',label:'Callback',shape:'terminator',outcome:'callback_request',ends:true,purpose:'Arrange a callback',explain:'Your team calls the visitor back to arrange a time.'},
+ {key:'booking_link',name:'Send booking link',label:'Booking link',shape:'terminator',outcome:'booking_link',ends:true,purpose:'Send the booking link',explain:'A Book button opens your own booking page.'},
+ {key:'details',name:'Take their details',label:'Details form',shape:'form',outcome:'callback_request',ends:true,purpose:'Take their details',explain:'The form on screen collects name, email and phone for your team.'},
+ {key:'reply',name:'Instant reply',label:'Instant reply',shape:'note',explain:'Links one of your instant replies to this point in the conversation.'},
+ {key:'end',name:'End conversation',label:'End',shape:'terminator',ends:true,purpose:'End the conversation',explain:'The conversation ends here, with no booking.'},
+];
+export const stepType=key=>STEP_TYPES.find(type=>type.key===key)||null;
+export const DETAILS_FORM_HELP='In a typed chat the form on screen collects the visitor’s name, email and phone, so the assistant will not ask for them in the chat. Your team then contacts them.';
+const wordingOf=node=>(node?.variants||[]).some(variant=>String(variant?.text||'').trim());
+const linkedOf=node=>(node?.linked_reply_ids||[]).length>0||(node?.aliases||[]).length>0;
+// The type a step's fields amount to. Outcomes first (they decide how the conversation ends), then a question, then
+// a linked instant reply on a step that says nothing of its own, then wording; a step with no way out ends there.
+export function inferStepType(node,graph){
+ const outcome=node?.outcome||'';
+ if(outcome==='calendar')return 'appointment';
+ if(outcome==='booking_link')return 'booking_link';
+ if(outcome==='callback_request')return (node.required_concepts||[]).some(concept=>CONTACT_CONCEPTS.includes(concept))?'details':'callback';
+ if((node?.follow_up_concepts||[]).length)return 'question';
+ if(linkedOf(node)&&!wordingOf(node))return 'reply';
+ if(wordingOf(node))return 'information';
+ if(graph&&node&&!pathsFrom(graph,node.id).length)return 'end';
+ return 'information';
+}
+export const stepTypeLabel=(node,graph)=>stepType(inferStepType(node,graph))?.label||'';
+const TEMPLATE_PURPOSES=new Set(['','New step','New first step',...STEP_TYPES.map(type=>type.purpose).filter(Boolean)]);
+const purposeFor=(key,{concept,reply,text})=>key==='question'?'Ask for '+lowerFirst(conceptLabel(concept)):key==='information'?wrapText(text,60,1)[0]||'Give information':key==='reply'?('Instant reply: '+String(reply?.question||'').trim()).slice(0,200):stepType(key)?.purpose||'New step';
+// Change a step to a type, keeping its name and wording where they fit. Returns {graph,error}; on an error the graph is
+// unchanged. options: concept (Question), question (what the assistant asks), text and evidence (Information), reply.
+export function setStepType(graph,nodeId,key,options={}){
+ const type=stepType(key),node=(graph?.nodes||[]).find(item=>item.id===nodeId);
+ if(!node)return {graph,error:'Choose a step first.'};
+ if(!type||key==='decision')return {graph,error:'A decision is not a step of its own: it adds branches to the step before it.'};
+ const asked=new Set(node.follow_up_concepts||[]),text=String(options.text||'').trim(),question=String(options.question||'').trim();
+ const concept=key==='question'?String(options.concept||node.follow_up_concepts?.[0]||''):'';
+ if(key==='question'&&!CONCEPT_CODE.test(concept))return {graph,error:'Choose what the answer is recorded as.'};
+ if(key==='information'&&!text&&!wordingOf(node))return {graph,error:'Add what the assistant explains.'};
+ if(key==='reply'&&!options.reply&&!linkedOf(node))return {graph,error:'Choose the instant reply to link.'};
+ let next={...node,outcome:type.outcome||'',follow_up_concepts:[],required_concepts:(node.required_concepts||[]).filter(item=>!CONTACT_CONCEPTS.includes(item)),
+  exit:(node.exit||[]).filter(condition=>!asked.has(condition?.fact))};
+ if(key==='question'){
+  next.follow_up_concepts=[concept];
+  next.exit=[...next.exit,{fact:concept,op:'exists'}];// passed through when the visitor has already said it
+  if(question)next.variants=[{id:'ask',text:question,evidence:[]}];
+ }
+ if(key==='information'&&text)next.variants=[{id:'explain',text,evidence:Array.isArray(options.evidence)?options.evidence:[]}];
+ if(key==='details')next.required_concepts=[...next.required_concepts,...CONTACT_CONCEPTS];
+ if(key==='reply')next.variants=[];// the instant reply's answer is what the visitor sees
+ if(key==='end')next.variants=[];// a step with wording of its own reads as Give information
+ if(!next.required_concepts.length)delete next.required_concepts;
+ if(!next.exit.length)delete next.exit;
+ if(TEMPLATE_PURPOSES.has(String(node.purpose||'').trim())||String(node.purpose||'').startsWith('Ask for ')||String(node.purpose||'').startsWith('Instant reply: '))
+  next.purpose=purposeFor(key,{concept,reply:options.reply,text:text||question});
+ let result={...graph,nodes:(graph.nodes||[]).map(item=>item.id===nodeId?next:item)};
+ // End conversation: no way out and no outcome. Its paths go (the step editor says so before the change).
+ if(key==='end')result={...result,edges:(result.edges||[]).filter(edge=>edge.from!==nodeId)};
+ if(key==='reply'&&options.reply)result=linkReply(result,nodeId,options.reply);
+ return {graph:result,error:''};
+}
+// Shown before a step is added after one that ends the conversation.
+export function followWarning(graph,nodeId){
+ const node=(graph?.nodes||[]).find(item=>item.id===nodeId);if(!node)return '';
+ const key=inferStepType(node,graph),type=stepType(key);
+ if(!type?.ends)return '';
+ const name='“'+(String(node.purpose||'').trim()||'This step')+'”';
+ return key==='end'?name+' ends the conversation. A step after it means the conversation carries on instead of ending there.'
+  :name+' ends the conversation'+(String(node.purpose||'').trim()===type.purpose?'':' ('+type.name+')')+'. A step after it is only reached if the visitor carries on talking afterwards.';
+}
+// A Decision adds branches to a step (never a node of its own): a step with no way out gets an Otherwise path and one
+// answer to fill in; a step with a way out gets one more answer, checked first. The branches go to new steps, which can
+// be pointed at existing ones in the decision editor.
+export function addDecision(graph,from){
+ if(!(graph?.nodes||[]).some(node=>node.id===from))return {graph,from:'',added:[]};
+ let next=graph;const added=[];
+ if(!pathsFrom(next,from).length){const made=addStepAfter(next,from,'Otherwise');next=made.graph;added.push(made.id);}
+ const made=addBranch(next,from,'New step');added.push(made.id);
+ return {graph:made.graph,from,added};
+}
+// Add a step of a type after a shape: after a Start pill it becomes the first step; after a step with a way out it is a
+// new branch with a condition to fill in; otherwise it simply follows. Returns {graph,id,error} or, for a Decision,
+// {graph,decision:from}.
+export function addTypedStep(graph,target,key,options={}){
+ if(!target)return {graph,id:'',error:'Choose a shape first.'};
+ if(key==='decision'){
+  if(target.kind==='start')return {graph,id:'',error:'A decision comes after a step. Add a step first.'};
+  // On a path, the decision is made at the step the path leaves.
+  const source=target.kind==='edge'?(graph.edges||[]).find(item=>item.id===target.id)?.from:target.id;
+  const {graph:next,from}=addDecision(graph,source);return from?{graph:next,id:'',decision:from,error:''}:{graph,id:'',error:'Choose a step first.'};
+ }
+ if(!stepType(key))return {graph,id:'',error:'Choose a step type.'};
+ let made;
+ if(target.kind==='start')made=insertStepAtStart(graph,target.id,'New step');
+ else if(target.kind==='edge'){
+  const edge=(graph.edges||[]).find(item=>item.id===target.id);if(!edge)return {graph,id:'',error:'That path no longer exists.'};
+  const {graph:withStep,id}=addStepAfter(graph,null,'New step'),edgeIds=new Set((withStep.edges||[]).map(item=>item.id));
+  const onward=key==='end'?[]:[{id:uniqueId(edgeIds,'to_'+edge.to),from:id,to:edge.to,priority:0,on:'visitor_input'}];
+  made={graph:{...withStep,edges:[...withStep.edges.map(item=>item.id===edge.id?{...item,to:id}:item),...onward]},id};
+ }
+ else made=pathsFrom(graph,target.id).length?addBranch(graph,target.id,'New step'):addStepAfter(graph,target.id,'New step');
+ const typed=setStepType(made.graph,made.id,key,options);
+ if(typed.error)return {graph,id:'',error:typed.error};
+ return {graph:typed.graph,id:made.id,error:''};
+}
+// A branch can go to a new step as well as an existing one.
+export function pointToNewStep(graph,edgeId,purpose='New step'){
+ const edge=(graph?.edges||[]).find(item=>item.id===edgeId);if(!edge)return {graph,id:''};
+ const {graph:withStep,id}=addStepAfter(graph,null,purpose);
+ return {graph:updateConnection(withStep,edgeId,{to:id}),id};
+}
