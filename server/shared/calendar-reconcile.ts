@@ -96,7 +96,9 @@ export async function sweepHandovers(workspace:any,{now=Date.now(),queue=queueHa
    if(['sent','covered','no_recipient'].includes(state))continue;
    const lastAt=Math.max(Date.parse(row.updated_date||'')||0,...(email.attempts||[]).map((a:any)=>Date.parse(a.at||'')||0));
    let reason='',patch:((h:any)=>any)|null=null;
-   if(!state||state==='queued'){if(lastAt<now-HANDOVER_GRACE_MS&&String(row.created_date||'')>=neverSentSince())reason='never_sent';}
+   // Only requests a visitor sent are handed over (a booking staff add on the Calendar page is not).
+   const visitorSent=kind==='CallbackRequest'?row.source==='widget':['enquiry','bd'].includes(String(row.source||''));
+   if(!state||state==='queued'){if(visitorSent&&lastAt<now-HANDOVER_GRACE_MS&&String(row.created_date||'')>=neverSentSince())reason='never_sent';}
    else if(state==='sending'){if(lastAt<now-HANDOVER_STALL_MS){reason='stalled';patch=h=>({email:{...h.email,state:'retrying',recipients:(h.email?.recipients||[]).map((r:any)=>['sending','unconfirmed'].includes(r.state)?{...r,state:'pending'}:r)}});}}
    else if(state==='retrying'){if(Date.parse(email.next_attempt_at||'')<now-HANDOVER_GRACE_MS)reason='retry_lost';}
    else if(state==='failed'){

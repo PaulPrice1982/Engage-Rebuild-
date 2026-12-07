@@ -28,6 +28,8 @@ function mount(file,name,globals){
 const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
+ // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
+ 'BookingHealthBanner',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
@@ -769,5 +771,17 @@ console.log('9 small talk staff rule checks passed.');
  const okWarning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:{...pending,recipients:[{email:'a@b.invalid',state:'confirmed'}]}})}}});
  okWarning.render(props);await hFlush();
  hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
+ // v0.7 booking reliability: the booking banner for the customer (Command Centre) and for Detent staff (customer care).
+ const broken={calendar:{state:'reconnect_needed',provider:'outlook',since:'2026-12-08T09:00:00.000Z'},unconfirmed:2,handover_failed:1};
+ const banner=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:broken})}}});
+ banner.render(props);await hFlush();tree=banner.render(props);
+ hCheck(hWords(tree).includes('Your Microsoft 365 Outlook diary needs reconnecting.')&&hWords(tree).includes('enquiry form')&&hNodes(tree).some(n=>n.type==='Button'&&hWords(n).includes('Reconnect diary')),'the Command Centre says the diary needs reconnecting, with a Reconnect button');
+ hCheck(hWords(tree).includes('2 bookings are not yet confirmed by the diary.')&&hWords(tree).includes('1 handover email could not be sent.'),'unconfirmed bookings and failed handover emails are shown');
+ hCheck(!/—/.test(hWords(tree)),'no em dashes in the booking banner');
+ tree=banner.render({...props,staff:true});
+ hCheck(hWords(tree).includes('The customer’s Microsoft 365 Outlook diary needs reconnecting.')&&!hNodes(tree).some(n=>n.type==='Button'),'staff see the same state without a Reconnect button');
+ const fine=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:{calendar:{state:'ok'},unconfirmed:0,handover_failed:0}})}}});
+ fine.render(props);await hFlush();
+ hCheck(fine.render(props)===null,'no banner when all is well');
  console.log(hChecks+' handover UI checks passed.');
 }
