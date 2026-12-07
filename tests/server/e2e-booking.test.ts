@@ -416,3 +416,70 @@ test('no calendar connected: the Calendar page lists Outlook and Google as not c
  const {teamCalendarsActive}=await import('../../server/shared/team-calendars.ts');
  assert.equal(await teamCalendarsActive(workspace.id),false,'team calendars are off by default');
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Live voice: the real Live voice session (server/runtime/live-voice.ts) with the provider replaced by a fake Realtime
+// socket. Events are the ones OpenAI Realtime sends; the tools run for real against this workspace.
+test('Live voice: booking_options opens the appointment form, record_details fills it by voice, the visitor picks a time and it is booked',async()=>{
+ const {EventEmitter}=await import('node:events');
+ const {startLiveVoice,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
+ const {workspace}=await edgeWorkspace('ek_voice_book_0001');
+ const v=visitor(workspace.embed_key);await v.say('Hello');
+ let socket:any;const sent:any[]=[];
+ class FakeRealtime extends EventEmitter{readyState=1;constructor(){super();socket=this;queueMicrotask(()=>this.emit('open'));}send(raw:string){sent.push(JSON.parse(raw));}close(){this.readyState=3;this.emit('close');}terminate(){this.close();}}
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ const result:any=await startLiveVoice(new Request(API+'/api/functions/manageLiveVoice'),{sdp:'offer',key:workspace.embed_key,sessionToken:v.session.sessionToken},{apiKey:'stub-key',workspace},conversation,
+  {Socket:FakeRealtime,openLiveCall:async()=>({url:'wss://realtime.invalid/call',sdp:'answer',hangup:async()=>{}})});
+ const entry=findLiveVoice(result.id,result.secret,workspace.id,conversation.id);
+ const emit=async(event:any)=>{socket.emit('message',Buffer.from(JSON.stringify(event)));await new Promise(r=>setTimeout(r,50));};
+ const call=(name:string,args:any,id:string)=>({type:'function_call',name,call_id:id,arguments:JSON.stringify(args)});
+ const say=(text:string)=>({type:'message',role:'assistant',content:[{type:'output_audio',transcript:text}]});
+ const turn=async(heard:string,...responses:any[][])=>{const before=entry.turns.length;await emit({type:'conversation.item.input_audio_transcription.completed',transcript:heard});
+  for(const output of responses)await emit({type:'response.done',response:{status:'completed',output}});
+  for(let i=0;i<50&&entry.turns.length===before;i++)await new Promise(r=>setTimeout(r,50));return entry.turns.at(-1);};
+ // 1. The visitor asks for an appointment: Live looks up how to book; the form opens on screen as a bookable appointment.
+ const first=await turn('I would like to book a bridal appointment please',[call('booking_options',{},'c1')],[say('Lovely. Can I take your name?')]);
+ const output=sent.find(e=>e.item?.type==='function_call_output'&&e.item.call_id==='c1');
+ assert.ok(output,'the tool answered Live');assert.match(output.item.output,/choose a time from the free times/);assert.doesNotMatch(output.item.output,/team will confirm a time/);
+ assert.equal(first.reply.bd?.requestType,'appointment');assert.equal(first.reply.bd?.bookable,true);assert.equal(first.reply.bd?.detailsRequired,true);
+ // 2. Details given by voice are saved and put into the form for the visitor to check.
+ const second=await turn('It is Grace Hill, grace at example dot invalid, and my number is 07700 900654',
+  [call('record_details',{details:[{detail:'name',value:'Grace Hill'},{detail:'email',value:'grace@example.invalid'},{detail:'phone',value:'07700 900654'}]},'c2'),say('Thank you, Grace. Please choose a time in the form on your screen.')]);
+ assert.equal(second.reply.bd?.requestType,'appointment','still the appointment form');
+ assert.equal(second.reply.bd?.prefill?.name,'Grace Hill');assert.equal(second.reply.bd?.prefill?.email,'grace@example.invalid');assert.match(String(second.reply.bd?.prefill?.phone),/7700\s?900654/);
+ const fresh=await store.entity('Conversation').get(conversation.id);
+ assert.ok(fresh.live_booking_at);assert.equal(fresh.guided_request_type,'appointment');
+ // 3. The visitor picks a time in the form and confirms: an appointment, on the calendar, the visitor emailed.
+ const times=await v.call('manageCallbacks',{action:'availability'});assert.ok(times.data.slots?.length>0,JSON.stringify(times.data));
+ const before=outbox().length;
+ const saved=await v.call('manageCallbacks',{action:'submit',name:'Grace Hill',email:'grace@example.invalid',phone:'07700900654',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.data.status,'Scheduled',JSON.stringify(saved.data));
+ assert.equal((await store.entity('CallbackRequest').get(saved.data.requestId)).appointment_kind,'appointment');
+ assert.ok(await mailTo('grace@example.invalid',before),'the visitor is emailed');
+ entry.close();
+});
+
+test('Live voice: "call me back" opens the callback form and keeps it a callback',async()=>{
+ const {EventEmitter}=await import('node:events');
+ const {startLiveVoice,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
+ const {workspace}=await edgeWorkspace('ek_voice_cb_0001');
+ const v=visitor(workspace.embed_key);await v.say('Hello');
+ let socket:any;
+ class FakeRealtime extends EventEmitter{readyState=1;constructor(){super();socket=this;queueMicrotask(()=>this.emit('open'));}send(){}close(){this.readyState=3;this.emit('close');}terminate(){this.close();}}
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ const result:any=await startLiveVoice(new Request(API+'/api/functions/manageLiveVoice'),{sdp:'offer',key:workspace.embed_key,sessionToken:v.session.sessionToken},{apiKey:'stub-key',workspace},conversation,
+  {Socket:FakeRealtime,openLiveCall:async()=>({url:'wss://realtime.invalid/call',sdp:'answer',hangup:async()=>{}})});
+ const entry=findLiveVoice(result.id,result.secret,workspace.id,conversation.id);
+ const emit=async(event:any)=>{socket.emit('message',Buffer.from(JSON.stringify(event)));await new Promise(r=>setTimeout(r,50));};
+ await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Could someone call me back tomorrow?'});
+ await emit({type:'response.done',response:{status:'completed',output:[{type:'function_call',name:'booking_options',call_id:'c1',arguments:'{}'}]}});
+ await emit({type:'response.done',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Of course. What is your name?'}]}]}});
+ for(let i=0;i<50&&!entry.turns.length;i++)await new Promise(r=>setTimeout(r,50));
+ assert.equal(entry.turns[0].reply.bd?.requestType,'callback');assert.notEqual(entry.turns[0].reply.bd?.bookable,true);
+ await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Sam Lee'});
+ await emit({type:'response.done',response:{status:'completed',output:[{type:'function_call',name:'record_details',call_id:'c2',arguments:JSON.stringify({details:[{detail:'name',value:'Sam Lee'}]})},{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Thanks, Sam.'}]}]}});
+ for(let i=0;i<50&&entry.turns.length<2;i++)await new Promise(r=>setTimeout(r,50));
+ assert.equal(entry.turns[1].reply.bd?.requestType,'callback','a later turn keeps the callback form');
+ assert.equal(entry.turns[1].reply.bd?.prefill?.name,'Sam Lee');
+ entry.close();
+});
