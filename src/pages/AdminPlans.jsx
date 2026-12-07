@@ -65,12 +65,13 @@ export default function AdminPlans(){
       <td>{money(tier.overage_per_voice_minute,tier.currency)} a minute · {money(tier.overage_per_reply,tier.currency)} a reply</td>
      </>}
      <td>{tier.active===false?'Not offered':'Offered'}</td>
-     <td>{tier.kind!=='add_on'&&<Button size="sm" variant="outline" onClick={()=>setEditing(tier)}>Edit</Button>}</td>
+     <td>{tier.kind!=='add_on'&&data.canEdit!==false&&<Button size="sm" variant="outline" onClick={()=>setEditing(tier)}>Edit</Button>}</td>
     </tr>)}</tbody>
    </table></div>
+   {data.canEdit===false?<p role="note" className="mt-4 text-sm text-muted-foreground">Only a platform owner can change plans, prices and the conversation cap. Ask a platform owner.</p>:<>
    <div className="mt-3"><Button variant="outline" onClick={()=>setEditing({})}>Add a plan</Button></div>
    {editing&&<TierEditor key={editing.id||'new'} tier={editing.id?editing:null} onSaved={done} onCancel={()=>setEditing(null)}/>}
-   <CapEditor key={JSON.stringify(data.cap)} cap={data.cap} onSaved={()=>setReload(value=>value+1)}/>
+   <CapEditor key={JSON.stringify(data.cap)} cap={data.cap} onSaved={()=>setReload(value=>value+1)}/></>}
   </>}
  </div>;
 }

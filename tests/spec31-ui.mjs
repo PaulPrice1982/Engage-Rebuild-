@@ -393,6 +393,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(calls.some(c=>c.body.action==='list'&&c.body.actor==='me@'&&c.body.from==='2026-12-01'),'applying filters sends actor and dates');
  await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
  check(words(tree).includes('Chain intact: 3 events checked'),'Verify chain reports an intact chain');
+ // e2e-staff: dates inside a change read as DD/MM/YYYY, never as raw ISO text.
+ {const dated={...event,id:'e2',detail:{after:{expires_at:'2027-01-06T22:48:00.000Z',renewal_date:'2027-01-06'}}};const ui=mount('src/components/admin/StaffAuditLog.jsx','StaffAuditLog',{...staffUi,base44:{functions:{invoke:invoke({'manageStaffAudit:list':{items:[dated],actions:[],more:false}})}}});let t=ui.render({customers:[]});await flush();t=ui.render({customers:[]});
+  check(words(t).includes('renewal date: 06/01/2027')&&words(t).includes('expires at: DT(2027-01-06T22:48:00.000Z)'),'audit detail dates are DD/MM/YYYY');}
  verifyResult={ok:false,checked:1,brokenEvent:{action:'customer.suspended',at:'2026-12-07T10:00:00Z'}};await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
  check(words(tree).includes('Chain broken at event 2'),'Verify chain reports where the chain breaks');
  const tab=auditUi();tree=tab.render({workspaceId:'w1'});await flush();tree=tab.render({workspaceId:'w1'});
@@ -664,5 +667,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(byText(staffTree,'Mark resolved').props.disabled===true,'an exception cannot be resolved without saying what was done');
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
+ // e2e-staff: with commerce off the staff Orders page says so plainly, makes one call and shows no error.
+ const offCalls=[];const offOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{offCalls.push(body.action);throw Object.assign(new Error('off'),{response:{data:{error:'Shop and payments is not switched on for this workspace.',featureOff:true}}});}}}});
+ let offOrdersTree=offOrders.render(props);await flush();await flush();offOrdersTree=offOrders.render(props);
+ check(words(offOrdersTree).includes('not switched on for this customer, so there are no orders')&&!nodes(offOrdersTree).some(n=>n.props?.role==='alert')&&offCalls.length===1,'with commerce off, staff Orders shows a plain notice, not an error');
 }
 console.log(checks+' spec v3.1 console checks passed.');

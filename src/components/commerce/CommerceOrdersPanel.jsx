@@ -10,10 +10,12 @@ const when=iso=>{if(!iso)return '';try{return new Intl.DateTimeFormat('en-GB',{d
 export const EXCEPTION_LABELS={provider_only:'Payment with no Engage order',store_only:'Store order with no Engage order',amount_mismatch:'Amounts differ',paid_after_cancel:'Paid after cancellation',paid_not_confirmed:'Paid, store has not confirmed',missing_payment:'Order paid in Engage, not at the provider',duplicate_payment:'Second payment for one order',paid_unexpected_state:'Payment at an unexpected step'};
 
 export default function CommerceOrdersPanel({workspace}){
- const [orders,setOrders]=useState(null),[exceptions,setExceptions]=useState([]),[open,setOpen]=useState(null),[notes,setNotes]=useState({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
- const call=async body=>{setBusy(true);setError('');try{return (await base44.functions.invoke('manageCommerce',{workspaceId:workspace.id,...body})).data;}catch(err){setError(err?.response?.data?.error||'That could not be loaded.');return null;}finally{setBusy(false);}};
- const load=async()=>{const o=await call({action:'orders',limit:100});if(o)setOrders(o.orders||[]);const x=await call({action:'exceptions'});if(x)setExceptions(x.exceptions||[]);};
- useEffect(()=>{setOrders(null);setOpen(null);load();},[workspace.id]);
+ const [orders,setOrders]=useState(null),[exceptions,setExceptions]=useState([]),[open,setOpen]=useState(null),[notes,setNotes]=useState({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[off,setOff]=useState(false);
+ const call=async body=>{setBusy(true);setError('');try{return (await base44.functions.invoke('manageCommerce',{workspaceId:workspace.id,...body})).data;}catch(err){if(err?.response?.data?.featureOff){setOff(true);return null;}setError(err?.response?.data?.error||'That could not be loaded.');return null;}finally{setBusy(false);}};
+ const load=async()=>{const o=await call({action:'orders',limit:100});if(!o)return;setOrders(o.orders||[]);const x=await call({action:'exceptions'});if(x)setExceptions(x.exceptions||[]);};
+ useEffect(()=>{setOrders(null);setOpen(null);setOff(false);load();},[workspace.id]);
+ // e2e-staff: with Shop and payments off for this customer there are no orders; say so plainly rather than as an error.
+ if(off)return <section className="rounded-lg border p-4" aria-label="Orders and reconciliation"><p role="status" className="text-sm text-muted-foreground">Shop and payments is not switched on for this customer, so there are no orders to show.</p></section>;
  if(error&&!orders)return <section className="rounded-lg border p-4"><p role="alert" className="text-sm text-destructive">{error}</p></section>;
  if(!orders)return <section className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Loading orders…</p></section>;
  return <section className="grid gap-4" aria-label="Orders and reconciliation">

@@ -97,7 +97,7 @@ export default function ConversationWebPanel({workspace,page=false}){
   {mode==='map'&&<ConversationFlowDesigner graph={draft} selected={selected} onSelect={setSelected} onChange={setDraft} highlight={testedPath(simulation)} disabled={busy}/>}
   {(mode==='map'||mode==='list')&&<div className={mode==='map'?'grid gap-4':'grid gap-4 md:grid-cols-2'}>
    {mode==='list'&&<div aria-label="Routes" className="space-y-3 text-sm">
-    {(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span> — {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
+    {(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span>: {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
     <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
    </div>}
    {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
