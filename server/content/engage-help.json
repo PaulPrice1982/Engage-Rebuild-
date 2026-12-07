@@ -465,7 +465,7 @@
     "key": "customer-archive-close",
     "category": "Command centre",
     "title": "Archive a customer when the contract ends",
-    "body": "On the customer record choose Archive customer and type the exact customer name. This stops portal and agent access, invalidates old sessions and embed code, and schedules tenant data deletion 30 days later. The record shows the deletion date in Archived. Existing legacy Deleted records are treated as archived for restoration but are not silently assigned a new contract-end date.\nRestore customer before the scheduled date cancels the deletion and leaves the Detent switch for the customer off, so the assistant stays off until Detent switches it on. Review its settings and use the new embed code before reactivation. A legal hold must have a recorded reason and pauses the purge.\nAfter the window, automated deletion removes tenant-scoped database records, the workspace and encrypted conversation archives. Uploaded private files are queued for safe cleanup; failures remain visible for retry. Shared login accounts that may serve other customers are not deleted. The external erasure ledger and minimal erasure status remain for backup reconciliation. Purged data cannot be restored through the portal.",
+    "body": "Only a platform owner can archive a customer. Administrators can suspend, reactivate and restore but do not see Archive customer.\nOn the customer record choose Archive customer, give a reason if you have one and type the exact customer name. This stops portal and agent access, invalidates old sessions and embed code, and schedules tenant data deletion 30 days later. The record shows the deletion date in Archived. Existing legacy Deleted records are treated as archived for restoration but are not silently assigned a new contract-end date.\nRestore customer before the scheduled date cancels the deletion and leaves the Detent switch for the customer off, so the assistant stays off until Detent switches it on. Review its settings and use the new embed code before reactivation. A legal hold must have a recorded reason and pauses the purge.\nSuspend, reactivate, archive and restore are all recorded in the staff audit log with who did it, when and the reason. Suspend needs a reason of at least five characters. If the customer is leaving and wants a copy of their data, a platform owner can export it first from Usage & data, Data export.\nAfter the window, automated deletion removes tenant-scoped database records, the workspace and encrypted conversation archives. Uploaded private files are queued for safe cleanup; failures remain visible for retry. Shared login accounts that may serve other customers are not deleted. The external erasure ledger and minimal erasure status remain for backup reconciliation. Purged data cannot be restored through the portal.",
     "reviewed_at": "2026-12-07"
   },
   {
@@ -612,7 +612,7 @@
     "key": "staff-workspace-view",
     "category": "Detent staff",
     "title": "Detent staff: work in a customer workspace",
-    "body": "Detent staff only. In Command Centre, Customers, open a customer. You see the same pages and menu the customer sees (Workspace, Growth and Settings), plus a Staff group with Usage & data, Team access, AI & voice and Customer care (health, onboarding checklist, operations and emails sent). Back to Command Centre returns to the customer list.\nStaff controls, at the top of each page and closed by default, holds the customer status, Suspend and Archive, the Detent switch for this customer (formerly Pause or Activate assistant), Share anonymised patterns and the Small talk rule. Customers never see Staff controls or the Staff group.\nThe rest of Command Centre uses the same layout: Connections, Overview, Customers and Insights in the menu, a Customer care group (Support queue, Operations and Communications), and Platform settings (Ask Detent, OpenAI, Claude, ElevenLabs, Email, Admin access, Health and alerts and, where enabled, Guardrails) as a group that opens on its own pages.",
+    "body": "Detent staff only. In Command Centre, Customers, open a customer. You see the same pages and menu the customer sees (Workspace, Growth and Settings), plus a Staff group with Usage & data, Team access, AI & voice, Company, Notes & timeline, Audit and Customer care (health, onboarding checklist, operations and emails sent). Back to Command Centre returns to the customer list.\nStaff controls, at the top of each page and closed by default, holds the customer status, Suspend and Archive, the Detent switch for this customer (formerly Pause or Activate assistant), Share anonymised patterns and the Small talk rule. Suspend needs a reason, which is recorded in the audit log. Only a platform owner sees Archive. Customers never see Staff controls or the Staff group.\nThe Customers list shows each customer's lifecycle stage, account manager, tags and region from the Company page. Search covers the business name, owner email, legal and trading names, account manager and tags, and you can filter by lifecycle stage, account manager (including Not assigned), tag and region.\nThe rest of Command Centre uses the same layout: Connections, Overview, Customers and Insights in the menu, a Customer care group (Support queue, Operations and Communications), Platform settings (Ask Detent, OpenAI, Claude, ElevenLabs, Email, Admin access, Health and alerts and, where enabled, Guardrails) and Governance (Audit log), each a group that opens on its own pages.",
     "reviewed_at": "2026-12-07"
   },
   {
@@ -704,6 +704,55 @@
     "category": "Detent staff",
     "title": "Detent staff: health and alert settings",
     "body": "Detent staff only. Platform settings, Health and alerts holds the settings for customer care. Health: the weight of each signal and the scores below which a customer is Watch or At risk. Support: first response and resolution targets in hours for P1 to P4, whether each counts around the clock or UK business hours, and when to warn before a deadline. Operations: the error, voice failure and slow reply thresholds, the minimum sample and the alert email addresses.\nSaving checks every value and writes the before and after to the staff audit log. New targets apply to requests raised after the change; changing a request's severity recalculates its deadlines with the current targets.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-customer-suspend",
+    "category": "Detent staff",
+    "title": "Suspend or reactivate a customer",
+    "body": "Detent staff only. Open the customer, open Staff controls and choose Suspend customer. Type the reason, at least five characters, for example \"Unpaid invoice 0042\" or \"Customer asked to pause\". Suspend cannot be confirmed without a reason.\nSuspending blocks portal access, stops the embedded assistant and ends current pilot credentials and chat sessions. Data is kept. Reactivate customer restores access; a reason is optional. Pilot access must be reissued after reactivation.\nThe reason, who acted and when are recorded in the staff audit log and appear on the customer's Audit and Notes & timeline pages.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-company-record",
+    "category": "Detent staff",
+    "title": "Keep a customer company record",
+    "body": "Detent staff only. Open the customer and choose Company in the Staff group. The record holds legal name, trading name, company number, VAT number, registered and billing addresses (lines, town or city, postcode and country), billing contact (name, email and phone), website, sector, company size, account manager, tags, lifecycle stage (Onboarding, Live, At risk or Churned) and region (UK, EU, US/CA or APAC).\nUntil someone saves it, the record is filled in from the workspace: business name, address, contact name, email and phone, website and sector. Check the details and choose Save company details. Customers never see this page.\nThe account manager is chosen from Detent staff. Separate tags with commas; up to 20. Company numbers, VAT numbers and postcodes are tidied to capitals without spaces where that applies, and a website is saved as its https address.\nWhen you change the lifecycle stage you can give a reason. Each stage change is kept in Lifecycle history and on the Notes & timeline page. If someone else saved the record while you were editing, you are asked to reload so neither change is lost. Every save is recorded in the staff audit log.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-notes-timeline",
+    "category": "Detent staff",
+    "title": "Staff notes and the customer timeline",
+    "body": "Detent staff only. Open the customer and choose Notes & timeline in the Staff group. Add a note to share context with the team, for example a renewal concern or a call summary. Tick Pin this note to keep it at the top. Customers never see notes.\nYou can edit only your own notes; edited notes show when they were changed. Anyone on the team can pin or unpin a note.\nThe timeline lists, newest first, notes, staff actions from the audit log (for example a suspension or a settings change, with the reason) and lifecycle events such as the customer being created, finishing onboarding and lifecycle stage changes. Use Show to see only notes, staff actions or lifecycle events.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-audit-log",
+    "category": "Detent staff",
+    "title": "The staff audit log and Verify chain",
+    "body": "Detent staff only. Command Centre, Governance, Audit log lists every change Detent staff make: suspending, reactivating, archiving and restoring customers, company record and lifecycle changes, notes, customer users, staff controls, AI settings, usage and commercial settings, pilot access, guardrails, staff access and roles, and data exports. Each entry shows when, who, the action, the reason and what changed.\nFilter by customer, actor (email), action and date range, then choose Apply. Older and Newer move through the results. Each customer also has an Audit page in its Staff group listing only that customer.\nPasswords, keys, tokens and card details are never recorded. Only settings that changed are shown.\nVerify chain checks the whole log. Each entry carries a hash of the one before it, so a changed or removed entry breaks the chain. If the check reports a break, tell the platform owner straight away and do not try to fix the log yourself.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-roles",
+    "category": "Detent staff",
+    "title": "Staff roles: platform owner and administrator",
+    "body": "Every Detent staff member has a role. A platform owner manages staff access and roles, archives customers, exports customer data, edits plans and prices and approves discounts. An administrator does everything else, including suspending customers, editing company records, notes and customer users.\nCommand Centre, Platform settings, Admin access shows your role and each staff member's role and last sign-in. Only a platform owner can add staff, choose a new staff member's role (Administrator by default), change a role with Make platform owner or Make administrator, or remove access. Changing a role signs that person out so the new role applies at once.\nNobody can change their own role or access, and the last platform owner cannot be removed or made an administrator. Staff who had access before roles existed are platform owners. Every change is recorded in the staff audit log.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-customer-users",
+    "category": "Detent staff",
+    "title": "Manage a customer’s users: sign-ins, deactivation and invitations",
+    "body": "Detent staff only. Open the customer and choose Team access. Each user shows their role, account status (Registered, Invited, Not registered or Deactivated) and last sign-in, or Never.\nDeactivate blocks sign-in without deleting anything: the user is signed out at once, any pilot access is withdrawn, and their workspace access and history are kept. Reactivate lets them sign in again with their existing password. You can add a reason, which is recorded in the audit log. You cannot deactivate the primary admin, a Detent staff account, or an account that also belongs to another active customer; remove their access to this workspace instead.\nSend invitation emails someone who has no account. Resend invitation, for someone invited who has not finished registering, sends a new email and the earlier link stops working.\nAdding, changing, removing, inviting, deactivating and reactivating users are all recorded in the staff audit log.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-data-export",
+    "category": "Detent staff",
+    "title": "Export a customer’s data",
+    "body": "Platform owners only. Open the customer, choose Usage & data and find Data export. Use it for a subject access request or when a customer leaves.\nType a reason, for example the request reference, and choose Start export. The export runs in the background; choose Refresh to see progress. When it is ready, choose Download to save a zip of JSON files: conversations and messages, leads and contacts, callbacks and bookings, knowledge sources, qualification questions, assistant guidance and settings, plus the company record and a README.\nPasswords, keys and tokens are never included. The download link expires after 24 hours and the file is then deleted; start a new export if you need it again. Starting and downloading an export are both recorded in the staff audit log.",
     "reviewed_at": "2026-12-07"
   }
 ]

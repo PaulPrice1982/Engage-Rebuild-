@@ -20,6 +20,7 @@ import {readSpeedReference,saveSpeedReference} from '../../shared/speed-referenc
 import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
 import {warmEnabled,warmLimit} from '../../shared/answer-warm.ts';
 import {admissionCeilings} from '../../shared/chat-admission.ts';
+import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 
 // Features a customer can be given, what each needs, and what it does, in plain words for the screen.
 export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
@@ -120,7 +121,7 @@ export default async function(req:Request){
   if(user.role!=='admin')return Response.json({error:'Detent staff access required.'},{status:403});
   const body:any=await req.json().catch(()=>({})),service=client.asServiceRole;
   if(body.action==='platform')return Response.json({...platformControls(),speedReference:await readSpeedReference(service).catch(()=>null)});
-  if(body.action==='saveSpeedReference')return Response.json({speedReference:await saveSpeedReference(service,body.reference,user.email)});
+  if(body.action==='saveSpeedReference'){const speedReference=await saveSpeedReference(service,body.reference,user.email);await auditStaff(service,user,{action:'platform.speed_reference_saved',after:speedReference});return Response.json({speedReference});}
   if(body.action==='requests'){
    const rows=list(await service.entities.CommercialRequest.filter({},'-created_date',200));
    const workspaces=new Map(list(await service.entities.Workspace.filter({},'-created_date',1000)).map((ws:any)=>[ws.id,ws.business_name]));
@@ -136,10 +137,13 @@ export default async function(req:Request){
    const result=staffChanges(workspace,body.values||{});
    if(result.error)return Response.json({error:result.error},{status:400});
    const updated=await service.entities.Workspace.update(workspace.id,{...result.changes,controls_updated_by:user.email,controls_updated_at:new Date().toISOString()});
+   const diff=changedFields(workspace,result.changes,Object.keys(result.changes));
+   if(diff.changed.length)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.staff_controls_saved',before:diff.before,after:diff.after});
    return Response.json({workspace:updated,...workspaceControls(updated)});
   }
   if(body.action==='clearAnswers'||body.action==='refresh'){
    if(body.action==='clearAnswers')await purgeAnswerCache(workspace.id).catch(()=>{});
+   await auditStaff(service,user,{workspaceId:workspace.id,action:body.action==='clearAnswers'?'customer.answers_cleared':'customer.answers_refreshed'});
    const {schedulePrewarm}=await import('../../shared/speech-prewarm.ts');
    schedulePrewarm(service,workspace);
    return Response.json({ok:true,message:body.action==='clearAnswers'?'Kept answers cleared. Likely questions are being answered again in the background.':'Pre-recorded wording and likely answers are being refreshed in the background.'});

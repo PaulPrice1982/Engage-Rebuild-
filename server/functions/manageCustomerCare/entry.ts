@@ -16,6 +16,7 @@
 import {requestUser} from '../../shared/pilot.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
+import {staffRole} from '../../shared/staff-governance.ts';
 import {readCareSettings,saveCareSettings,DEFAULT_CARE_SETTINGS,SEVERITY_IDS,SEVERITY_LABELS} from '../../shared/customer-care-settings.ts';
 import {HEALTH_SIGNALS,publicHealth} from '../../shared/customer-health.ts';
 import {addItem,changeItem,checklistView,newChecklist,readChecklist} from '../../shared/onboarding-checklist.ts';
@@ -26,7 +27,7 @@ const fail=(error:string,status=400)=>Response.json({error},{status});
 const all=async(entity:any,filter:any={})=>{const rows:any[]=[];for(let skip=0;skip<20000;skip+=1000){const batch=list(await entity.filter(filter,'id',1000,skip));rows.push(...batch);if(batch.length<1000)break;}return rows;};
 // Staff who may change platform-wide settings. Today every Detent staff member (admin); when owner and administrator
 // roles land (v0.7 staff stream) this is the one place to require the owner.
-export const canTuneSettings=(user:any)=>user?.role==='admin';
+export const canTuneSettings=(user:any)=>staffRole(user)==='owner';// v0.7: owner role from the staff console stream
 export default async function(req:Request){
  try{
   const base44=createClientFromRequest(req),user=await requestUser(base44,req);

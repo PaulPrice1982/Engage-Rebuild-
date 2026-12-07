@@ -19,6 +19,8 @@ export const UNLOCKED=new Set([
  // v0.7 cost: Detent staff provider rates and costs; reads, or writes under its own 'provider-rates' and workspace locks,
  // and the OpenAI cost import must not hold a transaction open while it calls OpenAI.
  'manageProviderCosts',
+ // v0.7 staff console: the audit log only reads; an export queues a job (its own lock) and a download only reads a file.
+ 'manageStaffAudit','manageCustomerExport',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);

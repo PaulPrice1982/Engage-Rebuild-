@@ -29,7 +29,9 @@ globalThis.__client={auth:{me:async()=>nativeUser},asServiceRole:{entities},enti
 const manage=(await load('server/functions/manageAdminAccess/entry.ts')).default,login=(await load('server/functions/adminPasswordLogin/entry.ts')).default;
 const gateway=(await load('server/functions/adminConsole/entry.ts')).default,auth=await load('server/shared/admin-auth.ts'),pilot=await load('server/shared/pilot.ts');
 const call=async(fn,body)=>{const response=await fn(new Request('https://app.example',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}));return {status:response.status,data:await response.json(),cache:response.headers.get('cache-control')};};
-let r=await call(manage,{action:'issue',email:'coadmin@example.com',password:'synthetic-admin-password-123',days:30});
+// Changed by design (v0.7 staff roles): new staff default to Administrator, and only a platform owner manages staff,
+// so the co-admin who later issues another administrator is given the owner role here.
+let r=await call(manage,{action:'issue',email:'coadmin@example.com',password:'synthetic-admin-password-123',days:30,staffRole:'owner'});
 check(r.status===200&&r.cache==='no-store','Verified admin can set a password without sending email');
 const grant=tables.AdminCredential[0];check(grant.password_hash!==r.data.password&&!JSON.stringify(grant).includes('synthetic-admin-password'),'Only salted password hash persists');
 check(grant.scope==='detent_admin'&&grant.revoked===false,'Admin scope requires explicit authorised grant');
@@ -48,6 +50,9 @@ check((await call(gateway,{_adminSession:token,entity:'Workspace',operation:'upd
 check(tables.StaffAuditEvent.some(event=>event.workspace_id==='ws1'&&event.action==='kill_switch.detent.off'&&event.actor==='coadmin@example.com'),'Pausing through the gateway is the audited Detent switch');
 check((await call(gateway,{_adminSession:'bad',entity:'Workspace',operation:'list'})).status===401,'Invalid delegated session cannot access admin data');
 check((await call(manage,{_adminSession:token,action:'issue',email:'secondadmin@example.com',password:'synthetic-new-admin-password-123'})).status===200,'Authorised super admin can issue another scoped administrator');
+{const second=tables.AdminCredential.find(row=>row.email==='secondadmin@example.com');check(second.staff_role==='administrator','new staff default to the administrator role');
+ const login2=await call(login,{email:'secondadmin@example.com',password:'synthetic-new-admin-password-123'});
+ check((await call(manage,{_adminSession:login2.data.token,action:'issue',email:'third@example.com',password:'synthetic-third-password-123'})).status===403,'an administrator cannot issue staff access');}
 nativeUser={role:'user',email:'client@example.com'};
 check((await call(gateway,{entity:'Workspace',operation:'list'})).status===403,'Customer cannot use admin gateway');
 check((await call(manage,{action:'issue',email:'attack@example.com'})).status===403,'Customer cannot issue admin credentials');

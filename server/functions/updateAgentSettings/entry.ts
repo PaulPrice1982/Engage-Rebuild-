@@ -6,6 +6,7 @@ import { SECTOR_KEYS, sectorTemplate, adoptedGuidance, effectiveProfile, PREVIOU
 import {normaliseAssistantBehaviour,readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {capabilityEnabled,tenantCapability} from '../../shared/capabilities.ts';
 import {SMALL_TALK_MODES,smallTalkMode} from '../../shared/small-talk.ts';
+import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
@@ -65,6 +66,8 @@ export default async function(req) {
   if('sector_learning_opt_in' in values){if(user.role!=='admin')return Response.json({error:'Pattern sharing is managed by Detent.'},{status:403});if(typeof values.sector_learning_opt_in!=='boolean')return Response.json({error:'Choose On or Off.'},{status:400});changes.sector_learning_opt_in=values.sector_learning_opt_in;}
   if(changes.member_emails)await revokePilotEmails(base44,auth.workspace.id,(auth.workspace.member_emails||[]).filter(email=>!changes.member_emails.includes(email)));
   await base44.asServiceRole.entities.Workspace.update(auth.workspace.id,changes);
+  // v0.7: a change made by Detent staff on a customer's behalf is in the staff audit log; customers' own edits are not.
+  if(user.role==='admin'){const diff=changedFields(auth.workspace,changes,Object.keys(changes));if(diff.changed.length)await auditStaff(base44.asServiceRole,user,{workspaceId:auth.workspace.id,action:'customer.settings_saved_by_staff',before:diff.before,after:diff.after});}
   const workspace={...auth.workspace,...changes};
   const guidance=await adoptedGuidance(base44.asServiceRole,workspace.id);
   return Response.json({workspace,profile:effectiveProfile(workspace,guidance),smallTalk:{...smallTalk,enabled:workspace.small_talk===true,mode:smallTalkMode(workspace)}});

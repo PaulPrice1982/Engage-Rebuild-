@@ -26,7 +26,10 @@ const req=body=>new Request('https://app.example',{method:'POST',headers:{'Conte
 const call=async(fn,body)=>{const response=await fn(req(body));return {status:response.status,data:await response.json()};};
 check((await call(manage,{action:'suspend'})).status===401,'Anonymous lifecycle control denied');
 user={role:'user',email:ws.owner_email};check((await call(manage,{action:'delete',confirmName:ws.business_name})).status===403&&updates===0,'Customer admin cannot suspend or delete its account');
-user={role:'admin',email:'platform@example.com'};let r=await call(manage,{action:'suspend'});
+// v0.7: suspending now requires a reason of at least 5 characters (staff console, as in Revenue Office), so the suspend
+// calls below give one. Changed because the requested behaviour changed; the lifecycle checks themselves are unchanged.
+user={role:'admin',email:'platform@example.com'};check((await call(manage,{action:'suspend'})).status===400&&ws.customer_state!=='suspended','Suspension without a reason is refused');
+let r=await call(manage,{action:'suspend',reason:'Unpaid invoice for November'});
 check(r.status===200&&ws.customer_state==='suspended'&&ws.status==='paused','Suspend stops assistant and marks customer suspended');
 const suspendedVersion=ws.access_version;check(suspendedVersion.length===64,'Suspension rotates access epoch');
 check(!await guards.widgetAccess(client,ws,req({}),''),'Suspended assistant denies even platform-admin preview');
@@ -34,7 +37,8 @@ user={role:'user',email:ws.owner_email};check((await access.authorizeWorkspace(c
 check((await call(dataFn,{action:'workspaces'})).data.workspaces.length===0,'Suspended customer is omitted from customer portal');
 user={role:'admin',email:'platform@example.com'};await call(manage,{action:'reactivate'});check(ws.customer_state==='active'&&ws.status==='active','Reactivation restores prior live assistant state');
 check(ws.access_version===suspendedVersion,'Reactivation never restores old access epoch');
-check((await call(manage,{action:'delete',confirmName:'Wrong customer'})).status===400&&ws.customer_state==='active','Deletion requires exact customer name');
+user={role:'admin',staff_role:'administrator',email:'admin@example.com'};check((await call(manage,{action:'delete',confirmName:ws.business_name})).status===403&&ws.customer_state==='active','v0.7: only a platform owner can archive a customer');
+user={role:'admin',email:'platform@example.com'};check((await call(manage,{action:'delete',confirmName:'Wrong customer'})).status===400&&ws.customer_state==='active','Deletion requires exact customer name');
 await call(manage,{action:'delete',confirmName:ws.business_name});
 check(ws.customer_state==='archived'&&ws.status==='paused'&&ws.embed_key!=='original-embed-key','Archive blocks customer and rotates embed key');
 check(ws.access_version!==suspendedVersion&&deletes===0,'Archive revokes old sessions without irreversible record deletion');
@@ -43,5 +47,5 @@ user={role:'admin',email:'platform@example.com'};const deletedKey=ws.embed_key;a
 check(ws.customer_state==='active'&&ws.status==='paused'&&ws.embed_key===deletedKey,'Restore retains new embed key and leaves assistant paused');
 check((await call(dataFn,{action:'sources'})).data.items[0].id==='retained-source','Restored data is retained');
 check((await call(manage,{action:'restore'})).status===409,'Invalid lifecycle transition rejected');
-await call(manage,{action:'suspend'});await call(manage,{action:'reactivate'});check(ws.status==='paused','Suspending a paused assistant never activates it on reactivation');
+await call(manage,{action:'suspend',reason:'Contract review'});await call(manage,{action:'reactivate'});check(ws.status==='paused','Suspending a paused assistant never activates it on reactivation');
 console.log(checks+' customer lifecycle and access-blocking checks passed.');

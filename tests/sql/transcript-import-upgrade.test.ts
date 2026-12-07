@@ -78,6 +78,9 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'An empty table is removed');
   // Migration 004 is rolled back with its own script, which also refuses tables that hold rows.
   await atomic('rollback-004',async()=>batches(await read('database/rollback/004-spec-v31.sql')));
+  // v0.7: migration 005 (staff console tables) is rolled back with its own script too. Added because the package now
+  // carries migration 005; without it the earlier schema is not reached.
+  await atomic('rollback-005',async()=>batches(await read('database/rollback/005-staff-console.sql')));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'The empty v3.1 tables are removed');
   assert.deepEqual(await columns(),before,'Rolled back exactly to the earlier schema');
   assert.deepEqual(readState(await entity('Conversation').get(conversation.id)).facts,state.facts,'Conversations survive the rollback');

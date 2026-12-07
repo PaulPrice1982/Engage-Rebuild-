@@ -109,12 +109,12 @@ test('C1 suspend, reactivate, archive and restore still work with the Detent swi
  })).default;
  const lifecycle=async(body:any)=>(await manageCustomer(new Request('https://engage.example.invalid/api/functions/manageCustomer',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({workspaceId:ws.id,...body})}))).status;
  await call({action:'setDetent',workspaceId:ws.id,on:false,confirm:true});
- assert.equal(await lifecycle({action:'suspend'}),200);
+ assert.equal(await lifecycle({action:'suspend',reason:'Unpaid invoice'}),200);
  let r=await call({action:'setDetent',workspaceId:ws.id,on:true});assert.equal(r.status,409,'a suspended customer is reactivated first');
  assert.equal(await lifecycle({action:'reactivate'}),200);
  assert.equal((await store.entity('Workspace').get(ws.id)).status,'paused','reactivation keeps the Detent switch where it was');
  r=await call({action:'setDetent',workspaceId:ws.id,on:true});assert.equal(r.status,200);
- assert.equal(await lifecycle({action:'suspend'}),200);assert.equal(await lifecycle({action:'reactivate'}),200);
+ assert.equal(await lifecycle({action:'suspend',reason:'Unpaid invoice'}),200);assert.equal(await lifecycle({action:'reactivate'}),200);
  assert.equal((await store.entity('Workspace').get(ws.id)).status,'active','and a live assistant comes back live');
  assert.equal(await lifecycle({action:'archive',confirmName:ws.business_name}),200);
  assert.equal(kill.offReason(await store.entity('Workspace').get(ws.id),{on:true}),'account');

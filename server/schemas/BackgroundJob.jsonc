@@ -11,7 +11,8 @@
         "knowledge_upload",
         "conversation_analysis",
         "guidance_migration",
-        "journey_import"
+        "journey_import",
+        "customer_export"
       ]
     },
     "status": {

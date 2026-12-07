@@ -18,7 +18,7 @@ export default async function(req){
  return Response.json({error:'Invalid pilot credentials.'},{status:401});}
  const workspace=await service.entities.Workspace.get(grant.workspace_id).catch(()=>null);
  if(!workspace||(workspace.customer_state&&workspace.customer_state!=='active')||(grant.workspace_version||'')!==(workspace.access_version||'')||!pilotRole(workspace,email))return Response.json({error:'Customer access is unavailable.'},{status:403});
- await service.entities.PilotGrant.update(grant.id,{failures:0,locked_until:''});
+ await service.entities.PilotGrant.update(grant.id,{failures:0,locked_until:'',last_login_at:new Date().toISOString()});
  const token=randomSecret(),expires_at=new Date(Math.min(Date.now()+8*3600000,Date.parse(grant.expires_at))).toISOString();
  await service.entities.PilotSession.create({token_digest:await digest(token),grant_id:grant.id,session_version:grant.session_version,version:settings.version,expires_at});
  return Response.json({token,expires_at},{headers:{'Cache-Control':'no-store'}});

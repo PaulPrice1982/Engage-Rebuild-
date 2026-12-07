@@ -1,0 +1,53 @@
+{
+  "name": "StaffNote",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string",
+      "description": "Email of the staff member who wrote the note"
+    },
+    "body": {
+      "type": "string"
+    },
+    "pinned": {
+      "type": "boolean",
+      "default": false
+    },
+    "pinned_by": {
+      "type": "string"
+    },
+    "edited_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "author",
+    "body"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
