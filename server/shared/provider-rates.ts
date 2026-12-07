@@ -47,7 +47,13 @@ export const SEED_RATES:Omit<RateRow,'valid_from'>[]=[
  {provider:'openai',model:'gpt-live-1',unit:'paused_minute',rate_usd:0.02,min_input_tokens:0},
  // Realtime voice (live brain, bridal comparison): usage records call length only, and OpenAI prices this model by
  // audio and text tokens, so a per-minute estimate must be entered by staff.
- ...needs('openai','gpt-realtime-2',['minute','audio_input_token','audio_output_token','input_token','output_token']),
+ // v0.7 fix-staff (scope audit gap 14): the token rates are OpenAI's published gpt-realtime-2 prices (model page, checked
+ // 08/12/2026); they price Live text turns, which record tokens. Voice calls record call length only, so the per-minute
+ // rate is still entered by staff (an estimate from their own OpenAI bill), never guessed here.
+ ...tokens('openai','gpt-realtime-2',[4,0.4,24],0,'OpenAI published price for gpt-realtime-2 text tokens (checked 08/12/2026).'),
+ {provider:'openai',model:'gpt-realtime-2',unit:'audio_input_token',rate_usd:32,min_input_tokens:0,note:'OpenAI published price for gpt-realtime-2 audio input (checked 08/12/2026).'},
+ {provider:'openai',model:'gpt-realtime-2',unit:'audio_output_token',rate_usd:64,min_input_tokens:0,note:'OpenAI published price for gpt-realtime-2 audio output (checked 08/12/2026).'},
+ ...needs('openai','gpt-realtime-2',['minute'],'Needs a rate: voice calls record call length only. Enter a per-minute estimate from the OpenAI bill.'),
  ...needs('openai','gpt-realtime-2-claims',['minute']),
  // Speech recognition and synthesis.
  {provider:'openai',model:'whisper-1',unit:'minute',rate_usd:0.006,min_input_tokens:0},

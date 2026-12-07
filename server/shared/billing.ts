@@ -660,9 +660,23 @@ export async function sendPlanUsageAlerts({service,workspaces,lock=(_key:string,
 // ---------- maintenance ----------
 // Builds missing daily summaries for every active customer (the last 35 days), settles plan changes that have come
 // into effect, and is safe to repeat.
+// v0.7 fix-staff (scope audit gap 14): a voice call record still open 30 minutes after it started (calls are limited
+// to 15 minutes) belongs to a process that stopped mid-call. It is closed at the length last written (live-voice.ts
+// writes it every 15 seconds), so those minutes are billed and the record no longer looks live. A record that never had
+// a length written (the process stopped in the first 15 seconds) stays at no length: it is never guessed.
+export async function reconcileOpenVoiceRecords({service,now=new Date()}:any){
+ const cutoff=new Date(now.getTime()-30*60_000).toISOString();
+ const open=(await readAll(service.entities.AgentUsage,{operation:{$in:VOICE_SESSION_OPERATIONS},status:'open',created_date:{$lt:cutoff}})).rows;
+ let closed=0;
+ for(const row of open){
+  await service.entities.AgentUsage.update(row.id,{status:'closed',ended_reason:'reconciled',ended_at:row.last_seen_at||row.created_date,reconciled_at:now.toISOString()});closed++;
+ }
+ return closed;
+}
 export async function maintainBilling({service,lock=(_key:string,work:any)=>work(),now=new Date()}:any){
  const workspaces=(await readAll(service.entities.Workspace,{customer_state:{$nin:['deleted','archived']}})).rows;
- const report={summaries:0,settled:0,failed:0};
+ const report={summaries:0,settled:0,failed:0,reconciled:0};
+ try{report.reconciled=await reconcileOpenVoiceRecords({service,now});}catch{report.failed++;}
  for(const ws of workspaces){
   try{
    const timeZone=validTimeZone(ws.display_timezone),today=localDay(now,timeZone),first=localDay(ws.created_date||now,timeZone);
