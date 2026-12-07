@@ -38,30 +38,20 @@ const schema={type:'object',properties:{supported:{type:'boolean'},evidence:{typ
 await ai.generateEvidence({}, {answer_provider:'openai'}, {prompt:'Synthetic test',response_json_schema:schema});
 check(payload.model==='gpt-4.1-mini'&&payload.store===false&&payload.tools.length===0,'Tenant model uses no tools and disables response storage');
 check(payload.text.format.schema.additionalProperties===false&&payload.text.format.schema.properties.evidence.items.additionalProperties===false,'Strict nested output schema');
-// Claude uses a separate credential, model catalogue and structured answer path.
+// v0.7: ChatGPT (OpenAI) is the only answer engine. Claude cannot be selected, and a workspace saved with Claude
+// before this change answers through OpenAI with the default model.
 assert.throws(()=>ai.validateAI({answer_provider:'anthropic',answer_model:'gpt-4.1'}));checks++;
 assert.throws(()=>ai.validateAI({answer_provider:'openai',answer_model:'claude-sonnet-5-5'}));checks++;
-delete env.ANTHROPIC_API_KEY;
+check(JSON.stringify(ai.AI_CATALOG.answer_provider)==='["openai"]'&&!ai.AI_CATALOG.answer_model.some(model=>model.startsWith('claude')),'Only OpenAI answer models are offered');
+env.ANTHROPIC_API_KEY='synthetic-anthropic-key';updated=null;
 response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'anthropic',answer_model:'claude-sonnet-5-5'}}));
-check(response.status===400,'Claude cannot be activated without its own key');
-env.ANTHROPIC_API_KEY='synthetic-anthropic-key';
-response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'anthropic',answer_model:'claude-sonnet-5-5',owner_email:'injected'}}));
-check(response.status===200&&updated.values.answer_provider==='anthropic'&&!('owner_email' in updated.values),'Claude assignment is tenant-bound and allowlisted');
+check(response.status===400&&!updated,'Claude cannot be activated, even with a key');
+check(ai.tenantAI({answer_provider:'anthropic',answer_model:'claude-sonnet-5-5'}).answer_provider==='openai'&&ai.tenantAI({answer_provider:'anthropic',answer_model:'claude-sonnet-5-5'}).answer_model==='gpt-4.1-mini','A workspace saved with Claude is read as OpenAI with the default model');
 let calledUrl,calledHeaders;
-globalThis.fetch=async(url,options)=>{calledUrl=url;calledHeaders=options.headers;payload=options.body?JSON.parse(options.body):null;return url.includes('/models')?Response.json({data:[{id:'claude-sonnet-5-5'},{id:'untrusted-model'}]}):Response.json({stop_reason:'end_turn',content:[{type:'text',text:'{"supported":false,"evidence":[]}'}]});};
-response=await status(request({provider:'anthropic',test:true}));const claudeStatus=await response.json();
-check(claudeStatus.tested&&claudeStatus.availableModels.length===1&&claudeStatus.providers.anthropic.configured&&!JSON.stringify(claudeStatus).includes(env.ANTHROPIC_API_KEY),'Claude connection test filters models and exposes no key');
-check(calledHeaders['x-api-key']===env.ANTHROPIC_API_KEY&&!calledHeaders.Authorization&&calledUrl.startsWith('https://api.anthropic.com/v1/models'),'Claude test uses its own API and credential');
-delete env.OPENAI_API_KEY;
+env.OPENAI_API_KEY='synthetic-test-key';
+globalThis.fetch=async(url,options)=>{calledUrl=url;calledHeaders=options.headers;payload=options.body?JSON.parse(options.body):null;return Response.json({status:'completed',output:[{content:[{type:'output_text',text:'{"supported":false,"evidence":[]}'}]}]});};
 const evidence=await ai.generateEvidence({}, {answer_provider:'anthropic',answer_model:'claude-sonnet-5-5'}, {prompt:'Synthetic approved knowledge',response_json_schema:schema});
-check(evidence.supported===false&&calledUrl==='https://api.anthropic.com/v1/messages'&&payload.model==='claude-sonnet-5-5','Local preview uses Claude when selected even without an OpenAI key');
-check(payload.output_config.format.schema.properties.evidence.items.additionalProperties===false&&!payload.tools,'Claude evidence uses nested structured output without tools');
-for(const stop_reason of ['max_tokens','refusal','tool_use']){
- globalThis.fetch=async()=>Response.json({stop_reason,content:[{type:'text',text:'{"supported":true,"evidence":[]}'}]});
- await assert.rejects(()=>ai.generateEvidence({}, {answer_provider:'anthropic',answer_model:'claude-sonnet-5-5'}, {prompt:'Synthetic',response_json_schema:schema}),/could not complete/);checks++;
-}
-globalThis.fetch=async()=>Response.json({stop_reason:'end_turn',content:[{type:'text',text:'invalid'}]});
-await assert.rejects(()=>ai.generateEvidence({}, {answer_provider:'anthropic',answer_model:'claude-sonnet-5-5'}, {prompt:'Synthetic',response_json_schema:schema}),/invalid answer/);checks++;
+check(evidence.supported===false&&String(calledUrl).startsWith('https://api.openai.com/')&&payload.model==='gpt-4.1-mini'&&!JSON.stringify(calledHeaders).includes(env.ANTHROPIC_API_KEY),'A workspace saved with Claude answers through OpenAI, never Anthropic')
 for(const statusCode of [401,403,429,500]){
  globalThis.fetch=async()=>new Response(env.ANTHROPIC_API_KEY,{status:statusCode});
  await assert.rejects(()=>ai.anthropic('models'),error=>!error.message.includes(env.ANTHROPIC_API_KEY));checks++;
