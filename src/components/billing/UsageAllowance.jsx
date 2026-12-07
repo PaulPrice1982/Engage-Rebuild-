@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {base44} from '@/api/base44Client';
-import {money,count,ukDay,monthName,errorText} from '@/lib/billingFormat';
+import {money,count,ukDay,monthName,errorText,capProtected} from '@/lib/billingFormat';
 
 // v0.7 billing on the customer dashboard (spec v3.2 A1 and A2): allowance bars, the overage card and the expected usage
 // for this month. Figures come from manageBilling (overview) and never include tokens, models or provider cost.
@@ -26,7 +26,7 @@ export function OverageCard({overview}){
     {overage.replies>0&&<li>{count(overage.replies,2)} replies over your allowance: {money(overage.replies_charge,currency)}</li>}
    </ul>
   </>}
-  {overview.cap?.capped_conversations>0&&<p className="mt-2 text-xs text-muted-foreground">Conversations capped at {money(overview.cap.amount,currency)}: {count(overview.cap.capped_conversations)}. Value covered by Detent: {money(overview.cap.absorbed_value,currency)}.</p>}
+  {overview.cap?.capped_conversations>0&&<p className="mt-2 text-xs text-muted-foreground">Conversations capped at {money(overview.cap.amount,currency)}: {count(overview.cap.capped_conversations)}. Allowance protected by the conversation cap: {capProtected({...overview.charges,absorbed_value:overview.cap.absorbed_value},currency)}.</p>}
  </article>;
 }
 export function ExpectedUsage({overview}){
@@ -61,7 +61,7 @@ export default function UsageAllowance({workspace}){
     <AllowanceBar label="Voice minutes" unit="minutes" item={overview.allowance.minutes} places={1}/>
     <AllowanceBar label="Replies" unit="replies" item={overview.allowance.replies} places={2}/>
    </div>:<p className="mt-2 text-sm">Detent will set up your plan. Usage is still counted below.</p>}
-   <p className="mt-3 text-xs text-muted-foreground">Up to {ukDay(overview.today)} in your time zone. You never pay more than {money(overview.cap?.amount||3,overview.currency)} for a single conversation; Detent covers the rest. <Link className="underline" to={{search:'?section=charges'}}>See your charges</Link></p>
+   <p className="mt-3 text-xs text-muted-foreground">Up to {ukDay(overview.today)} in your time zone. No single conversation uses more than {money(overview.cap?.amount||3,overview.currency)} of your allowance; the rest of it is not counted. <Link className="underline" to={{search:'?section=charges'}}>See your charges</Link></p>
   </article>
   <OverageCard overview={overview}/>
   <ExpectedUsage overview={overview}/>

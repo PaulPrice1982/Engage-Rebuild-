@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ChevronRight, Info, X } from 'lucide-react';
 
 // Shared pieces of the Engage list-page layout (UI prototype, 07/12/2026): the usage month and activity row, the
-// "N hits this month" line on a record, the Quick actions grid and the "How answers work together" explainer.
+// "Used in N answers this month" line on a record, the Quick actions grid and the "How answers work together" explainer.
 // Instant replies, Knowledge and Conversation Web all use these so the three pages stay identical in structure.
 
 export const currentMonth = () => new Date().toISOString().slice(0, 7);
@@ -43,7 +43,7 @@ export function UsageFilters({ month, onMonth, activity, onActivity }) {
 
 export function HitsLine({ count }) {
   const n = Number(count) || 0;
-  return <span className="ep-hits">{n} {n === 1 ? 'hit' : 'hits'} this month</span>;
+  return <span className="ep-hits">Used in {n} {n === 1 ? 'answer' : 'answers'} this month</span>;
 }
 
 // Applies the Activity filter to a list, given a key function and a Map of key -> hits.

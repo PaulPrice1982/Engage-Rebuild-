@@ -35,7 +35,7 @@ export function CapEditor({cap,onSaved}){
  const field='mt-1 block w-full rounded-md border bg-background px-3 py-2 text-sm';
  return <section className="ep-card mt-6" aria-label="Conversation cap">
   <h2 className="font-semibold">Conversation cap</h2>
-  <p className="mt-2 text-sm">A customer never pays more than the cap for a single conversation; Detent covers the rest. Replies and voice minutes in one conversation are valued together at the plan’s overage prices. A conversation that resumes after the pause below starts a new cap.</p>
+  <p className="mt-2 text-sm">The cap protects a customer's monthly allowance: once a conversation reaches it, the rest of that conversation is not counted. The assistant keeps going; there is no hard stop. Replies and voice minutes in one conversation are valued together at the plan’s overage prices. A conversation that resumes after the pause below starts a new cap.</p>
   <div className="mt-3 grid gap-3 md:grid-cols-5">
    {CURRENCIES.map(code=><label key={code} className="text-sm">Cap in {code}<input aria-label={'Cap in '+code} type="number" min="0.01" step="0.01" className={field} value={amounts[code]} onChange={e=>setAmounts(current=>({...current,[code]:e.target.value}))}/></label>)}
    <label className="text-sm">New conversation after (minutes)<input aria-label="Resume gap in minutes" type="number" min="1" max="1440" className={field} value={gap} onChange={e=>setGap(e.target.value)}/></label>
