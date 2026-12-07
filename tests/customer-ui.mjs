@@ -779,3 +779,37 @@ console.log('9 small talk staff rule checks passed.');
  check(uiMount.words(tree).includes(client.NETWORK_ERROR)&&uiMount.nodes(tree).some(n=>n.type==='button'&&uiMount.words(n)==='Try again'),'an unreachable server offers Try again');
  console.log(netChecks+' widget network checks passed.');
 }
+// v0.7 widget e2e (kill switch): a visitor with the chat open when the switch went off saw nothing until they typed
+// again; only then was the switched-off line shown. The embed script now tells the open chat, the chat confirms with a
+// fresh check and shows the line straight away. A page cannot switch a working chat off: the chat believes only the check.
+{
+ let offChecks=0;const check=(value,label)=>{assert.ok(value,label);offChecks++;};
+ const {buildSnippet}=await import('../src/components/embed/buildSnippet.js');
+ const made=[],events={};let mounted=null,state='on';const posted=[];
+ const document={body:{appendChild:e=>{mounted=e;},removeChild:e=>{if(mounted===e)mounted=null;}},createElement:tag=>{const e={tag,style:{},children:[],attrs:{},appendChild(c){this.children.push(c);},setAttribute(k,v){this.attrs[k]=v;},focus(){}};if(tag==='iframe')e.contentWindow={postMessage:(m,origin)=>posted.push({m,origin})};made.push(e);return e;},getElementById:()=>null,addEventListener:(n,f)=>{events[n]=f;}};
+ const timers=[];const html=buildSnippet('https://app.example.com','public-demo-key');
+ vm.runInNewContext(html.slice('<script>'.length,-'</script>'.length),{document,window:{addEventListener(){}},encodeURIComponent,fetch:async()=>({ok:true,json:async()=>({status:state})}),setInterval:f=>{timers.push(f);return 1;}});
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,0));await settle();
+ made.find(n=>n.tag==='button').onclick();await settle();
+ state='off';timers[0]();await settle();
+ check(posted.some(p=>p.m==='detent:off'&&p.origin==='https://app.example.com'),'the embed script tells the open chat that the switch is off');
+ check(mounted!==null,'the open chat stays until the visitor closes it');
+ // The chat: told by its page, it checks the switch itself before showing the line.
+ const listeners={};const parent={postMessage(){}};const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener:(n,f)=>{(listeners[n]||=[]).push(f);},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ let configState='on';const asked=[];
+ const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({status:configState})};},useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
+ const tell=async(origin,source)=>{for(const f of listeners.message||[])f({source,origin,data:'detent:off'});await uiMount.flush();await uiMount.flush();tree=chat.render(props);};
+ const line='Sorry, this chat has been switched off.';
+ await tell('https://evil.example',parent);
+ check(asked.length===0&&!uiMount.words(tree).includes(line),'a message from another page is ignored');
+ await tell('https://shop.example',parent);
+ check(asked.length===1&&/\/api\/widget-config\?fresh=1&key=demo-key/.test(asked[0])&&!uiMount.words(tree).includes(line),'the chat checks the switch itself and stays on when it is on');
+ configState='off';await tell('https://shop.example',parent);
+ check(uiMount.words(tree).split(line).length===2,'with the switch off the line is shown once, without the visitor typing');
+ check(uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.disabled===true,'and the chat accepts nothing more');
+ console.log(offChecks+' kill switch open chat checks passed.');
+}

@@ -342,6 +342,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   useEffect(()=>{
     if(!framed||testHarness)return;
     const pause=event=>{
+      // Spec v3.2 C1: the embed script saw the switch go off while this chat is open. The chat confirms it with a fresh
+      // check (a page cannot switch a working chat off) and then shows the switched-off line without waiting for a message.
+      if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:off'&&typeof fetch==='function'){
+        fetch('/api/widget-config?fresh=1&key='+encodeURIComponent(workspaceKey),{cache:'no-store',credentials:'omit'}).then(response=>response.ok?response.json():null).then(data=>{if(data?.status==='off')switchOff();}).catch(()=>{});
+        return;
+      }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
         window.clearTimeout(appointmentCloseTimer.current);
         appointmentCloseTimer.current=0;
