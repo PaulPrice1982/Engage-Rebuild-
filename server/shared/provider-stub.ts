@@ -39,6 +39,11 @@ export function stubActionProposal(conversationId:string,userText:string,definit
 }
 
 export const BOOKING_REQUEST=/\b(?:book|booking|appointment|arrange|call (?:me|back)|callback|ring me|speak to (?:someone|a person)|talk to (?:someone|a person))\b/i;
+// A plain information question that only mentions an appointment ("How long is a bridal appointment?") is looked up, as
+// a real model would answer it, not treated as a request to book. Asking to book, arrange or be called still is.
+const ASKS_ABOUT=/^\s*(?:how|what|when|where|which|why|who|is|are|does|do)\b[^?]*\?\s*$/i;
+const ASKS_TO_BOOK=/\b(?:book|booking|arrange|call (?:me|back)|callback|ring me|speak to (?:someone|a person)|talk to (?:someone|a person))\b/i;
+export const bookingRequest=(text:any)=>{const said=String(text||'');return BOOKING_REQUEST.test(said)&&(ASKS_TO_BOOK.test(said)||!ASKS_ABOUT.test(said));};
 
 export function stubLiveTurn(env:any=process.env){
  const first=Number(env.PROVIDER_STUB_FIRST_MS||450),answer=Number(env.PROVIDER_STUB_ANSWER_MS||650);
@@ -54,7 +59,7 @@ export function stubLiveTurn(env:any=process.env){
   }
   // Booking journeys: like Live, the simulator calls booking_options whenever the visitor asks to book, arrange a call or
   // speak to someone, and tells them what it returned (the exact line, when the tool gives one).
-  if(BOOKING_REQUEST.test(String(userText||''))){
+  if(bookingRequest(userText)){
    const options:any=await tools('booking_options',{});
    await wait(jitter(answer));
    const told=String(options?.tell_visitor||'');
