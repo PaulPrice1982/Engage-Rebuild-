@@ -13,13 +13,16 @@ export default async function(req:Request){try{
  const body=await req.json(),auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const workspace=auth.workspace;
  if(body.action==='list'){
   const from=new Date(body.from),to=new Date(body.to);if(!Number.isFinite(+from)||!Number.isFinite(+to)||+to<=+from||+to-+from>32*86400000)fail(400,'Choose up to 31 days.');
-  const rows=await entity('CallbackRequest').filter({workspace_id:workspace.id,start:{$gte:from.toISOString(),$lt:to.toISOString()},status:{$ne:'Cancelled'}},'start',1000);
+  const rows=await entity('CallbackRequest').filter({workspace_id:workspace.id,start:{$gte:from.toISOString(),$lt:to.toISOString()}},'start',1000);
+  // Spec v3.2 E1: cancelled bookings are drawn faded, so the list includes them; the service label comes from the booking or its lead.
+  const leadIds=[...new Set(rows.filter(r=>r.lead_id&&!r.service_label).map(r=>r.lead_id))].slice(0,500),leads=leadIds.length?await entity('LeadRequest').filter({workspace_id:workspace.id,id:{$in:leadIds}},undefined,leadIds.length):[];
+  const serviceOf=(r:any)=>String(r.service_label||leads.find((l:any)=>l.id===r.lead_id)?.service_label||(r.appointment_kind==='appointment'?'Appointment':'Callback')).slice(0,80);
   const pending=await entity('LeadRequest').filter({workspace_id:workspace.id,appointment_request:true,callback_state:'requested'},'-created_date',100);
   const connections=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);
   const config=await callbackSnapshot(workspace.id);
   let availability;try{availability=await offerSlots(config,{from:from.toISOString(),to:to.toISOString()});}catch{availability={slots:[],reason:'Callback availability could not be checked. Refresh to retry.'};}
   const blocks=(await blockedTimes(workspace.id)).filter(b=>b.start<to.toISOString()&&b.end>from.toISOString());
-  return Response.json({hours:config.hours,blocks,availability:{...availability,provider:config.provider,version:config.version},timezone:config.timezone||'Europe/London',items:rows.map(r=>({id:r.id,start:r.start,end:r.end,name:r.name,email:r.email,phone:r.phone,timezone:r.timezone,provider:r.provider,status:r.status,kind:r.appointment_kind||'callback',emailState:r.confirmation_email_state||'',emailRetryAt:r.confirmation_email_until||'',source:r.source})),pending:pending.map(r=>({id:r.id,name:r.name,email:r.email,phone:r.phone,details:r.details})),connections:['outlook','google-calendar'].map(provider=>({provider,connected:connections.some(c=>c.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}))});
+  return Response.json({hours:config.hours,blocks,availability:{...availability,provider:config.provider,version:config.version},timezone:config.timezone||'Europe/London',displayTimezone:workspace.display_timezone||config.timezone||'Europe/London',items:rows.map(r=>({id:r.id,service:serviceOf(r),reservation:r.reservation_state||'',start:r.start,end:r.end,name:r.name,email:r.email,phone:r.phone,timezone:r.timezone,provider:r.provider,status:r.status,kind:r.appointment_kind||'callback',emailState:r.confirmation_email_state||'',emailRetryAt:r.confirmation_email_until||'',source:r.source})),pending:pending.map(r=>({id:r.id,name:r.name,email:r.email,phone:r.phone,details:r.details})),connections:['outlook','google-calendar'].map(provider=>({provider,connected:connections.some(c=>c.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}))});
  }
  if(body.action==='block')return Response.json(await atomic('callback-create',async()=>{
   const config=await callbackSnapshot(workspace.id),timezone=config.timezone||'Europe/London';
@@ -40,6 +43,7 @@ export default async function(req:Request){try{
  if(body.action==='retryEmail')return Response.json({booking:await sendAppointmentConfirmation(row.id)});
  if(body.action==='cancel'){
   if(row.provider!=='internal')fail(400,'Cancel this third-party booking in Leads.');
+  if(row.status==='Cancelled')fail(409,'This booking is already cancelled.');
   await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:'Cancelled',reservation_state:'none',internal_reserved:false});await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:row.id,actor_id:user.id,action:'Appointment cancelled'});if(row.lead_id)await entity('LeadRequest').update(row.lead_id,{callback_state:'cancelled'});});return Response.json({saved:true});
  }
  fail(400,'Unknown calendar action.');
