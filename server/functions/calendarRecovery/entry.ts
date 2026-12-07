@@ -14,7 +14,7 @@ export default async function (req) {
     const base44 = createClientFromRequest(req);
     const user = await base44.auth.me().catch((error) => (error?.status === 401 ? null : Promise.reject(error)));
     if (!user) return Response.json({ error: 'Please sign in again.' }, { status: 401 });
-    if (user.role !== 'admin') return Response.json({ error: 'Forbidden' }, { status: 403 });
+    if (user.role !== 'admin') return Response.json({ error: 'You do not have access to this.' }, { status: 403 });
     const service = base44.asServiceRole;
     const now = Date.now();
     const summary = { snapshots_retired: 0, hosts_reminded: 0, bookings_flagged: 0, cancellations_pending: 0 };
