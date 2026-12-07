@@ -24,7 +24,7 @@ export const COUNT_FIELDS=['included_replies','included_voice_minutes'];
 export const VOICE_SESSION_OPERATIONS=['live_session','natural_session','live_voice_session'];
 // Reply outcomes that are not billable replies (P1): clarifications and errors.
 export const NON_BILLABLE_STATUSES=['clarification','answer_unavailable','error'];
-export const SUMMARY_VERSION=2;
+export const SUMMARY_VERSION=3;// v0.7 commercial: 3 when handover and Live failure replies stopped counting
 export const DEFAULT_TIME_ZONE='Europe/London';
 
 // ---------- money ----------
@@ -84,11 +84,26 @@ export function voiceConversationIds({conversations=[],messages=[],usage=[]}:any
  for(const row of conversations)if(row?.voice_used===true||(Array.isArray(row?.chat_turns)&&row.chat_turns.some((turn:any)=>turn?.channel==='voice')))ids.add(String(row.id));
  return ids;
 }
+// v0.7 commercial (integrator scope check gap 8): only replies the assistant actually generated for the visitor count.
+//  - A message typed by a person during a live handover, and the handover's own notices ("... has joined the chat"),
+//    are stored with role 'agent' for display but are never billable (author_kind 'person' or 'handover_notice', or any
+//    message carrying live_handover_id or live_notice for rows written before author_kind existed).
+//  - Live's failure line ("Sorry, I can't reply just now") is never billable: Live now records answer_status
+//    'answer_unavailable', and older Live rows without a status are recognised by that exact line.
+//  - Safeguarding replies are not billable (product owner decision, 07/12/2026).
+export const BILL_SAFEGUARDING_REPLIES=false;
+export const NON_BILLABLE_AUTHORS=['person','handover_notice'];
+const LIVE_FAILURE_LINES=['Sorry, I can’t reply just now. Please try again in a moment.',"Sorry, I can't reply just now. Please try again in a moment."];
 export function billableReply(message:any){
  if(message?.role!=='agent'||message.callback_request_id||message.clarification===true||message.error)return false;
+ if(NON_BILLABLE_AUTHORS.includes(String(message.author_kind||''))||message.live_handover_id||message.live_notice===true)return false;
  const trace=message.turn_trace||{};
  if(trace.channel==='voice')return false;
- return !NON_BILLABLE_STATUSES.includes(String(trace.answer_status||''));
+ const status=String(trace.answer_status||message.answer_status||'');
+ if(NON_BILLABLE_STATUSES.includes(status))return false;
+ if(trace.engine==='live'&&!trace.answer_status&&LIVE_FAILURE_LINES.includes(String(message.content||'').trim()))return false;
+ if(!BILL_SAFEGUARDING_REPLIES&&(status==='safe_escalation'||trace.guard?.kind==='safeguarding'))return false;
+ return true;
 }
 const emptyDay=(date:string)=>({date,voice_conversations:0,text_conversations:0,voice_calls:0,voice_seconds:0,voice_minutes:0,replies:0,
  raw_voice_minutes:0,raw_replies:0,billing_conversations:0,capped_conversations:0,currency:'',cap_amount:0,uncapped_value:0,capped_value:0,absorbed_value:0,conversation_values:[] as any[]});

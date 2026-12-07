@@ -161,7 +161,7 @@ export const MISSED_MESSAGE='Sorry, nobody from the team was able to join just n
 const pending=new Set<Promise<any>>();
 // Tests and graceful shutdown can wait for alerts that were sent in the background.
 export const settleAlerts=async()=>{while(pending.size)await Promise.allSettled([...pending]);};
-const notice=(workspace:any,conversation:any,handover:any,content:string,extra:any={})=>entity('Message').create({workspace_id:workspace.id,owner_email:workspace.owner_email,conversation_id:conversation.id||conversation,role:'agent',content,sources:[],grounded:false,live_handover_id:handover.id,live_notice:true,...extra});
+const notice=(workspace:any,conversation:any,handover:any,content:string,extra:any={})=>entity('Message').create({workspace_id:workspace.id,owner_email:workspace.owner_email,conversation_id:conversation.id||conversation,role:'agent',content,sources:[],grounded:false,live_handover_id:handover.id,live_notice:true,author_kind:'handover_notice',...extra});// author_kind: not an assistant reply, never billed (shared/billing.ts)
 
 export async function offerLiveHandover({workspace,conversation,channel='text',now=new Date()}:any){
  const decision=await handoverDecision(workspace,{now});
@@ -244,7 +244,7 @@ async function controlled(workspace:any,handoverId:string,user:any){
 export async function personMessage({workspace,handoverId,user,text,now=new Date()}:any){
  const content=clean(text,2000);if(content.length<1)fail(400,'Write a message first.');
  const row=await controlled(workspace,handoverId,user);
- const message=await notice(workspace,row.conversation_id,row,content,{live_author:row.accepted_by_name,live_notice:false});
+ const message=await notice(workspace,row.conversation_id,row,content,{live_author:row.accepted_by_name,live_notice:false,author_kind:'person'});
  await entity('LiveHandover').update(row.id,{last_person_at:now.toISOString(),person_message_count:(Number(row.person_message_count)||0)+1});
  return message;
 }

@@ -3,7 +3,7 @@
 //
 //   node scripts/serve-cluster.mjs --web 2 --workers 1 --port 3101 [--balancer 3001]
 //
-// - Web process k listens on 127.0.0.1:(port+k) with ENGAGE_ROLE=web. Put every one of them in the IIS ARR server
+// - Web process k listens on HOST (default 0.0.0.0, every interface):(port+k) with ENGAGE_ROLE=web. Put every one of them in the IIS ARR server
 //   farm (or any reverse proxy) with health test /api/health/ready: a process that is stopping reports 503 there
 //   first, so the proxy stops sending it visitors before it closes (ENGAGE_DRAIN_MS, default here 5000).
 // - Workers run server/worker.ts: uploads, conversation analysis and the scheduled jobs.
@@ -59,7 +59,7 @@ if(balancer){
   upstream.on('error',()=>{if(!res.headersSent){res.writeHead(502,{'content-type':'application/json'});res.end('{"error":"The serving process did not answer."}');}});
   req.pipe(upstream);
  });
- server.listen(Number(balancer),'127.0.0.1',()=>console.log(JSON.stringify({event:'cluster_balancer',port:Number(balancer),backends:backends.map(b=>b.port)})));
+ server.listen(Number(balancer),process.env.HOST||'0.0.0.0',()=>console.log(JSON.stringify({event:'cluster_balancer',port:Number(balancer),backends:backends.map(b=>b.port)})));
 }
 console.log(JSON.stringify({event:'cluster_started',web,workers,ports:backends.map(b=>b.port)}));
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{if(stopping)return;stopping=true;for(const child of children.values())child.kill('SIGTERM');

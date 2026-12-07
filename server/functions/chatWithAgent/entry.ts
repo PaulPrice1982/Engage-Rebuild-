@@ -51,6 +51,7 @@ import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import {commerceTurnApplies} from '../../shared/commerce/gate.ts';
+import {redactCardNumbers} from '../../shared/card-data.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 import {proactiveRouteEntry} from '../../shared/proactive.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -86,7 +87,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
   // Lag fix: a warm-up answers a likely question the same way, writing nothing but the kept answer.
   const client0=createClientFromRequest(req),base44=(rehearsal||warm)?rehearsalClient(client0):client0, service=base44.asServiceRole, body=await req.json().catch(()=>({}));
-  const visitorText=String(body.message||'').trim();
+  // AT50: a card number is never stored, captured or sent to a model (card-data.ts).
+  const visitorText=redactCardNumbers(String(body.message||'')).trim();
+  // The guard (visitor-guard.ts) still sees whether a card number was typed, so a payment-by-card turn is refused with
+  // its policy category. The raw text is only read here in memory: it is never stored, logged or sent to a model.
+  const cardTyped=visitorText!==String(body.message||'').trim();
   if(visitorText.length<2 || visitorText.length>1200)return Response.json({error:'Enter a question between 2 and 1,200 characters.'},{status:400});
   const workspace=await findWorkspaceByKey(base44,body.key);
   if(!workspace)return Response.json({error:'This assistant is unavailable.'},{status:404});
@@ -160,7 +165,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // so an unguarded turn is not slowed; the previous reply is read only for a bare "no thanks".
   if(!rehearsal&&!warm){
    const lastAgentAsked=stopRequest(visitorText)==='decline'&&(conversation.message_count||0)>0?/\?\s*$/.test(String(asList(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent'},{sort:'-created_date',limit:1}))[0]?.content||'').trim()):false;
-   const guard=guardDecision(workspace,conversation,visitorText,{lastAgentAsked});
+   const guard=guardDecision(workspace,conversation,cardTyped?String(body.message||'').trim():visitorText,{lastAgentAsked});
    if(guard)return Response.json(await guardTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,decision:guard,channel,lock:conversationLock}));
   }
   const stillCurrent=async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision);

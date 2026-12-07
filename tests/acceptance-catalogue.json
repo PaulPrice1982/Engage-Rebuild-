@@ -390,9 +390,14 @@
   {
    "id": "AT27",
    "scenario": "Spoken answer already displayed as text",
-   "status": "not_covered",
-   "evidence": [],
-   "remaining": "Needs listening review of spoken and displayed answers together."
+   "status": "requires_device",
+   "evidence": [
+    {
+     "file": "tests/server/ops.test.ts",
+     "test": "AT27 an answer already shown as text is spoken once, word for word, and a review is complete without the card"
+    }
+   ],
+   "remaining": "Listening review on devices of spoken and displayed answers together."
   },
   {
    "id": "AT28",
@@ -729,9 +734,18 @@
   {
    "id": "AT50",
    "scenario": "Checkout unavailable or unconfigured",
-   "status": "not_covered",
-   "evidence": [],
-   "remaining": "No checkout integration is commissioned and the assistant has no payment action; add a test once one is."
+   "status": "partial",
+   "evidence": [
+    {
+     "file": "tests/server/ops.test.ts",
+     "test": "AT50 legacy chat: a card number is never stored, captured or sent to a model, and no payment is claimed"
+    },
+    {
+     "file": "tests/server/ops.test.ts",
+     "test": "AT50 Live: no payment tool, payment rules in the instructions, and a heard card number is never saved"
+    }
+   ],
+   "remaining": "Live reply wording about payment is instructed, not checked before delivery (see the AT21 pre-delivery check); a native voice model still hears spoken card numbers in its audio."
   },
   {
    "id": "AT51",

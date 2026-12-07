@@ -1,0 +1,199 @@
+// v0.7 ops stream: server bind address, the background worker as its own Windows service, the release label, the
+// production capability list, the staff audit chain under concurrent writers, the Dev installer's migration list,
+// and acceptance scenarios AT27 (spoken answer already shown as text) and AT50 (no checkout, no card data).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const dir=mkdtempSync(join(tmpdir(),'engage-ops-'));
+Object.assign(process.env,{DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage')});
+const store=await import('../../server/runtime/store.ts');
+const {recordStaffAudit,verifyStaffAudit,chainHead,STAFF_AUDIT_LOCK}=await import('../../server/shared/staff-audit.ts');
+const {chainOrder}=await import('../../server/shared/staff-governance.ts');
+const {buildInfo,deploymentJson}=await import('../../scripts/build-info.mjs');
+const {environmentCapabilities}=await import('../../server/shared/capabilities.ts');
+const {redactCardNumbers,CARD_REMOVED}=await import('../../server/shared/card-data.ts');
+const {createApplicationVoiceOutput,elevenReviewText}=await import('../../server/shared/eleven-voice-output.ts');
+const {sameWords}=await import('../../server/shared/speech-segments.ts');
+const {buildInstructions,TOOLS}=await import('../../server/shared/live-brain.ts');
+const {useLiveTurn}=await import('../../server/shared/live-chat.ts');
+const {fixture,withNonGuidedOrigin}=await import('./helpers/chat-fixture.ts');
+test.after(async()=>{await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
+
+const read=(file:string)=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
+const tick=()=>new Promise(resolve=>setTimeout(resolve,Math.floor(Math.random()*3)));
+
+test('the API binds 0.0.0.0 by default, in the container too, and HOST still overrides it',()=>{
+ const index=read('server/index.ts');
+ assert.match(index,/host=process\.env\.HOST\|\|'0\.0\.0\.0'/);
+ assert.doesNotMatch(index,/HOST\|\|'127\.0\.0\.1'/,'no loopback default');
+ assert.match(read('Dockerfile'),/^\s+HOST=0\.0\.0\.0 \\$/m);
+ assert.match(read('scripts/serve-cluster.mjs'),/listen\(Number\(balancer\),process\.env\.HOST\|\|'0\.0\.0\.0'/);
+ assert.match(JSON.parse(read('package.json')).scripts.dev,/--host 0\.0\.0\.0/);
+});
+
+test('the IIS install runs server/worker.ts as its own Windows service and the API as web only',()=>{
+ const install=read('deploy/Install-Application-Backends.ps1');
+ assert.match(install,/<arguments>--import tsx server\/worker\.ts<\/arguments>/);
+ assert.match(install,/<env name="ENGAGE_ROLE" value="worker"\/>/);
+ assert.match(install,/\$roleEnv = if \(\$app -eq 'engage'\) \{ '<env name="ENGAGE_ROLE" value="web"\/>' \}/);
+ assert.match(install,/"Detent\$\(\$displayName\)DevWorker"/);assert.match(install,/"Detent\$\(\$displayName\)Worker"/);
+ // The worker is stopped with the API before code is replaced, and started only once the API is ready.
+ assert.ok(install.indexOf('Stop-Service -Name $workerName')<install.indexOf('Copy-Item -LiteralPath (Join-Path $source $name)'));
+ assert.ok(install.indexOf('Start-Service -Name $workerName')>install.indexOf('API did not become ready'));
+ // The worker gets its own access next to the API's, never by replacing the API's grants.
+ assert.match(install,/icacls\.exe \$appRoot \/grant "\*\$\{workerSid\}:\(OI\)\(CI\)RX"/);
+ assert.match(install,/icacls\.exe \$dataRoot \/grant "\*\$\{workerSid\}:\(OI\)\(CI\)M"/);
+ for(const file of ['deploy/Update-Application-Backends.ps1','deploy/Apply-Dev-Voice.ps1']){
+  const script=read(file);
+  assert.ok(script.indexOf('Stop-Service -Name $workerName')>0&&script.indexOf('Stop-Service -Name $workerName')<script.lastIndexOf('Start-Service -Name $serviceName'),file+' stops the worker before the update');
+  assert.ok(script.indexOf('Start-Service -Name $workerName; (Get-Service')>script.indexOf('$ready = $false'),file+' starts the worker after the API is ready');
+ }
+ const manual=read('deploy/EngageWorker.xml');assert.match(manual,/server\/worker\.ts/);assert.match(manual,/ENGAGE_ROLE" value="worker"/);
+ assert.match(read('deploy/EngageService.xml'),/ENGAGE_ROLE" value="web"/);
+ assert.match(read('docs/IIS-DEPLOYMENT.md'),/DetentEngageWorker/);
+ // Every script keeps its Windows line endings.
+ for(const file of ['deploy/Install-Application-Backends.ps1','deploy/Update-Application-Backends.ps1','deploy/Apply-Dev-Voice.ps1','deploy/EngageService.xml','deploy/EngageWorker.xml'])assert.doesNotMatch(read(file),/[^\r]\n/,file);
+});
+
+test('every build carries a release label: the version tag when there is one, otherwise Local build and the commit',async()=>{
+ const sha='12719cf0123456789abcdef0123456789abcdef0';
+ const git=(tags:string)=>(...args:string[])=>args[0]==='rev-parse'?sha:args[0]==='tag'?tags:'';
+ const now=new Date('2026-12-07T12:00:00Z');
+ assert.deepEqual(buildInfo({env:{},git:git('2026.12.07v0.7\nunrelated'),now}),{commit:sha,commitVersion:'2026.12.07v0.7',version:'2026.12.07v0.7',label:'2026.12.07v0.7',builtAt:now.toISOString()});
+ assert.equal(buildInfo({env:{},git:git(''),now}).label,'Local build 12719cf');
+ assert.equal(buildInfo({env:{},git:git(''),now}).version,undefined,'an untagged build claims no version');
+ assert.equal(buildInfo({env:{},git:git('2026.12.07v0.6\n2026.12.07v0.7'),now}).version,undefined,'two tags on one commit are ambiguous');
+ assert.equal(buildInfo({env:{ENGAGE_RELEASE_VERSION:'2026.12.07v0.7'},git:git(''),now}).version,'2026.12.07v0.7');
+ assert.equal(buildInfo({env:{ENGAGE_RELEASE_VERSION:'v0.7'},git:git(''),now}).label,'Local build 12719cf','an invalid requested version is ignored');
+ assert.deepEqual(buildInfo({env:{},git:()=>'',now}),{commit:'unknown',label:'Local build',builtAt:now.toISOString()},'no Git (the container build) is still labelled');
+ const emitted:any[]=[];(deploymentJson({env:{},git:git('2026.12.07v0.7'),now}) as any).generateBundle.call({emitFile:(file:any)=>emitted.push(file)});
+ assert.equal(emitted[0].fileName,'deployment.json');assert.equal(JSON.parse(emitted[0].source).version,'2026.12.07v0.7');
+ assert.match(read('vite.config.js'),/plugins:\[react\(\),deploymentJson\(\)\]/);
+ const {releaseLabel}=await import('../../src/components/ReleaseVersion.jsx');
+ assert.equal(releaseLabel({version:'2026.12.07v0.7',commitVersion:'2026.12.07v0.6'}),'2026.12.07v0.7','the published number wins');
+ assert.equal(releaseLabel({commitVersion:'2026.12.07v0.7'}),'2026.12.07v0.7');
+ assert.equal(releaseLabel({label:'Local build 12719cf'}),'Local build 12719cf');
+ assert.equal(releaseLabel({label:'<b>anything</b>'}),'Unavailable');assert.equal(releaseLabel(null),'Unavailable');
+});
+
+test('production documentation lists conversation_web_v1 in ENGAGE_CAPABILITIES, and that list turns it on',()=>{
+ const docs=read('docs/IIS-DEPLOYMENT.md'),example=read('.env.example');
+ const line=docs.match(/ENGAGE_CAPABILITIES=([a-z0-9_,]+)/)?.[1]||'';
+ assert.ok(line.split(',').includes('conversation_web_v1'),'the IIS guide names the capability');
+ assert.match(example,/# ENGAGE_CAPABILITIES=[a-z_,]*conversation_web_v1/);
+ assert.ok(environmentCapabilities({ENGAGE_CAPABILITIES:line,PUBLIC_ORIGIN:'https://engage.example.invalid'}).has('conversation_web_v1'));
+ assert.equal(environmentCapabilities({PUBLIC_ORIGIN:'https://engage.example.invalid'}).has('conversation_web_v1'),false,'without the variable production has none, which is why it must be documented');
+});
+
+// Two "processes" share one audit table; reads and writes take a little time, so unlocked writers interleave.
+function sharedAuditTable(){
+ const rows:any[]=[];let serial=0;let held:Promise<unknown>=Promise.resolve();
+ const lock=<T>(work:()=>Promise<T>)=>{const run=held.then(work,work);held=run.catch(()=>undefined);return run;};
+ const processService=(locking:boolean,locks:string[])=>({entities:{StaffAuditEvent:{
+  list:async(sort:string,limit:number)=>{await tick();const dir=sort.startsWith('-')?-1:1;return structuredClone(rows.toSorted((a,b)=>(a.created_date>b.created_date?1:a.created_date<b.created_date?-1:0)*dir).slice(0,limit));},
+  // Three rows share each millisecond: the head must come from the chain, not from the timestamp alone.
+  create:async(input:any)=>{await tick();const row={...input,id:'audit-'+(++serial),created_date:new Date(Date.parse('2026-12-07T09:00:00.000Z')+Math.floor(serial/3)).toISOString()};rows.push(row);return structuredClone(row);},
+  exclusive:<T>(key:string,work:()=>Promise<T>)=>{locks.push(key);return locking?lock(work):work();},
+ }}});
+ return {rows,processService};
+}
+const forks=(rows:any[])=>rows.length-new Set(rows.map(row=>row.prev_hash)).size;
+
+test('concurrent staff audit writers in two processes keep one unbroken chain under the global lock',async()=>{
+ const locks:string[]=[];const {rows,processService}=sharedAuditTable();
+ const a=processService(true,locks),b=processService(true,locks);
+ await Promise.all(Array.from({length:24},(_,i)=>recordStaffAudit(i%2?a:b,{workspaceId:'ws'+(i%3),actor:'staff'+(i%2)+'@detent.invalid',action:'customer.note_added',after:{n:i}})));
+ assert.equal(rows.length,24);
+ assert.equal(forks(rows),0,'no two events name the same previous event');
+ assert.equal(verifyStaffAudit(chainOrder(rows)).ok,true);
+ assert.ok(locks.length===24&&locks.every(key=>key===STAFF_AUDIT_LOCK),'every write takes the shared lock');
+ // Control: the same writers without a lock fork the chain, which is the failure the lock prevents.
+ const control=sharedAuditTable(),x=control.processService(false,[]),y=control.processService(false,[]);
+ await Promise.all(Array.from({length:24},(_,i)=>recordStaffAudit(i%2?x:y,{actor:'staff@detent.invalid',action:'customer.note_added',after:{n:i}})));
+ assert.ok(forks(control.rows)>0,'unlocked concurrent writers fork');
+ assert.equal(verifyStaffAudit(chainOrder(control.rows)).ok,false);
+});
+
+test('a store without a lock of its own is serialised in this process, and the head survives equal timestamps',async()=>{
+ const {rows,processService}=sharedAuditTable(),service:any=processService(false,[]);delete service.entities.StaffAuditEvent.exclusive;
+ await Promise.all(Array.from({length:16},(_,i)=>recordStaffAudit(service,{actor:'staff@detent.invalid',action:'customer.note_added',after:{n:i}})));
+ assert.equal(forks(rows),0);assert.equal(verifyStaffAudit(chainOrder(rows)).ok,true);
+ assert.equal(chainHead([{hash:'b',prev_hash:'a'},{hash:'c',prev_hash:'b'},{hash:'a',prev_hash:''}]).hash,'c');
+ assert.equal(chainHead([]),undefined);
+});
+
+test('concurrent staff audit writers on the real store keep one chain, and verification still finds an edit',async()=>{
+ const service={entities:store.entities()};
+ await Promise.all(Array.from({length:20},(_,i)=>recordStaffAudit(service,{workspaceId:'ws1',actor:'staff@detent.invalid',action:'customer.profile_updated',before:{n:i},after:{n:i+1},reason:'Concurrent '+i})));
+ const events=await store.entity('StaffAuditEvent').list('created_date',100);
+ assert.equal(events.length,20);assert.equal(forks(events),0);
+ assert.equal(verifyStaffAudit(chainOrder(events)).ok,true);
+ const edited=chainOrder(events).map((row:any,i:number)=>i===5?{...row,reason:'changed'}:row);
+ assert.equal(verifyStaffAudit(edited).ok,false,'an edited event still breaks the chain');
+ assert.equal(typeof store.entity('StaffAuditEvent').exclusive,'function','the real store offers the cross-process lock');
+});
+
+test('AT27 an answer already shown as text is spoken once, word for word, and a review is complete without the card',async()=>{
+ const answer='Garden offices start from £18,000. Prices exclude VAT and groundworks. Installation usually takes two weeks once the base is ready.';
+ const followUp='Would you like to know about sizes?';
+ const clips:any[]=[];
+ const output=createApplicationVoiceOutput({speak:async(text:string)=>({audio:'AAA',mimeType:'audio/mpeg',text}),onAudio:(clip:any)=>clips.push(clip),onError:assert.fail});
+ const event=(type:string,data:any)=>output.handle({type,content:JSON.stringify(data)});
+ // The first sentence is shown and spoken early; then the whole checked reply, which starts with it, arrives.
+ output.release('Garden offices start from £18,000. Prices exclude VAT and groundworks.');
+ output.reply({bd:{question:{key:'size'}}});
+ event('session.thinking.append',{answerParts:1,followUp});
+ event('session.commentary.append',{approvedAnswer:answer});
+ await output.drain();
+ const spoken=clips.map(clip=>clip.text).join(' ');
+ assert.ok(sameWords(spoken,answer+' '+followUp),'everything shown is spoken exactly once: '+spoken);
+ assert.equal(spoken.split('£18,000').length,2,'the released sentence is not repeated');
+ assert.equal(clips.at(-1).question,'size','the follow-up question is marked as heard only when its clip plays');
+ // A booking review card is read out in full, so a listener who cannot see the card loses nothing.
+ const review={bd:{voiceForm:{phase:'review',kind:'callback',version:3,timeLabel:'Tuesday 08/12/2026 at 10:00',fields:[{key:'name',value:'Jane Example'},{key:'email',value:'jane@example.invalid'},{key:'phone',value:'07700900123'},{key:'details',label:'Details',value:'A 3 by 4 metre office'}]}}};
+ const read=elevenReviewText(review);
+ for(const part of ['Jane Example','jane@example.invalid','0 7 7 0 0 9 0 0 1 2 3','A 3 by 4 metre office','Tuesday 08/12/2026 at 10:00'])assert.ok(read.includes(part),part);
+ assert.doesNotMatch(read,/\b(?:on (?:your|the) screen|below|above|card|click|tap)\b/i,'the spoken review never depends on the card');
+});
+
+test('AT50 legacy chat: a card number is never stored, captured or sent to a model, and no payment is claimed',()=>withNonGuidedOrigin(async()=>{
+ const ctx=await fixture();
+ const data=await (await ctx.post(ctx.chat,{message:'Can I pay for a garden office now? My card number is 4111 1111 1111 1111, expiry 12/28.'})).json();
+ assert.ok(data.answer);
+ assert.doesNotMatch(data.answer,/\b(?:payment|deposit|order|checkout)\b[^.]*\b(?:taken|processed|complete|completed|confirmed|received|successful)\b|\bcharged\b/i);
+ const everything=JSON.stringify(ctx.tables);
+ assert.doesNotMatch(everything,/4111[ -]?1111[ -]?1111[ -]?1111/,'no stored record holds the card number');
+ assert.ok(everything.includes(CARD_REMOVED),'the stored message says a card number was removed');
+ assert.ok(ctx.answerPrompts.every(prompt=>!/4111[ -]?1111/.test(prompt)),'no model prompt holds the card number');
+ // Merge with masterreq: a typed card number is refused by the policy guard before any capture, so LeadAnswer may not exist.
+ assert.equal((ctx.tables.LeadAnswer||[]).some((row:any)=>/\d{13}/.test(String(row.value||row.raw||'').replace(/\D/g,''))),false);
+ // Phone numbers and references are left alone; only Luhn-valid card numbers are removed.
+ assert.equal(redactCardNumbers('Call 07700 900123 about order 1234567890123'),'Call 07700 900123 about order 1234567890123');
+ assert.equal(redactCardNumbers('5500-0000-0000-0004 please'),CARD_REMOVED+' please');
+}));
+
+test('AT50 Live: no payment tool, payment rules in the instructions, and a heard card number is never saved',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  assert.equal(TOOLS.some((tool:any)=>/pay|checkout|card|order|charge/i.test(tool.name+' '+tool.description.replace(/order to/g,''))),false,'the Live model has no way to take a payment');
+  for(const channel of ['text','voice'] as const)assert.match(buildInstructions({workspace:{business_name:'Synthetic'},channel}),/PAYMENTS: you cannot take payments[^\n]*Never ask for card or bank details/);
+  const ctx=await fixture();const seen:any[]=[];
+  useLiveTurn(async(args:any)=>{seen.push(args);
+   await args.tools('record_details',{details:[{detail:'card number',value:'4111 1111 1111 1111'},{detail:'budget',value:'£12,000'}]});
+   return {reply:'I can’t take payments here, but the team will explain how to pay. Shall I arrange a call?',calls:[{name:'record_details'}],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+  // Merge with masterreq: a typed card number is refused by the policy guard (payment_details_in_chat) with a fixed reply
+  // and no model call, so the Live model never sees it. The heard-card path is then checked on a turn Live does answer.
+  const typed=await (await ctx.post(ctx.chat,{message:'Can I pay a deposit now? Card 4111 1111 1111 1111.'})).json();
+  assert.equal(seen.length,0,'a typed card number never reaches the Live model');
+  assert.equal(typed.answerStatus,'policy_refused');
+  const data=await (await ctx.post(ctx.chat,{message:'Can I pay a deposit now?',conversationId:typed.conversationId,sessionToken:typed.sessionToken})).json();
+  assert.equal(seen.length,1,'the Live engine answered');
+  assert.doesNotMatch(seen[0].userText,/4111/,'the model never receives the card number');
+  assert.match(seen[0].instructions,/PAYMENTS:/);
+  assert.doesNotMatch(JSON.stringify(ctx.tables),/4111[ -]?1111[ -]?1111[ -]?1111/,'nothing the model recorded holds the card number');
+  assert.doesNotMatch(data.answer,/\b(?:payment|deposit)\b[^.]*\b(?:taken|processed|received)\b/i);
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
