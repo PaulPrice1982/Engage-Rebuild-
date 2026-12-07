@@ -1,14 +1,25 @@
 import {recordModelUsage} from './usage.ts';
 export const AI_CATALOG={
- answer_provider:['openai','anthropic'],answer_model:['gpt-4.1-mini','gpt-4.1','claude-sonnet-5-5','claude-haiku-5-5','claude-opus-5-5'],
- answer_models:{openai:['gpt-4.1-mini','gpt-4.1'],anthropic:['claude-sonnet-5-5','claude-haiku-5-5','claude-opus-5-5']},
+ // v0.7 live: ChatGPT (OpenAI) is the only answer engine. Claude models are no longer offered or used.
+ answer_provider:['openai'],answer_model:['gpt-4.1-mini','gpt-4.1'],
+ answer_models:{openai:['gpt-4.1-mini','gpt-4.1']},
  transcription_model:['whisper-1','gpt-transcribe'],speech_model:['gpt-4o-mini-tts','tts-1','tts-1-hd'],
  voices:{'gpt-4o-mini-tts':['coral','marin','cedar','alloy','sage','echo','fable','onyx','nova','shimmer'],'tts-1':['alloy','echo','fable','onyx','nova','shimmer'],'tts-1-hd':['alloy','echo','fable','onyx','nova','shimmer']}
 };
 export const AI_DEFAULTS={answer_provider:'openai',answer_model:'gpt-4.1-mini',transcription_model:'whisper-1',speech_model:'gpt-4o-mini-tts',voice_name:'coral',voice_enabled:false};
-export function tenantAI(workspace){return Object.fromEntries(Object.entries(AI_DEFAULTS).map(([key,value])=>[key,(key==='answer_provider'&&workspace[key]==='base44')?value:(workspace[key]??value)]));}
+// v0.7 live START: every workspace answers with OpenAI. A workspace saved with another provider (or a Claude model)
+// before this change is read as OpenAI with the default model, so nothing is ever sent to another provider.
+export function tenantAI(workspace){
+ const values:any=Object.fromEntries(Object.entries(AI_DEFAULTS).map(([key,value])=>[key,workspace?.[key]??value]));
+ values.answer_provider='openai';
+ if(!AI_CATALOG.answer_models.openai.includes(values.answer_model))values.answer_model=AI_DEFAULTS.answer_model;
+ return values;
+}
 export function validateAI(settings){
+ if(settings?.answer_provider!=null&&!['openai','base44'].includes(settings.answer_provider))throw new Error('ChatGPT (OpenAI) is the only supported answer provider.');
+ if(settings?.answer_model!=null&&!AI_CATALOG.answer_model.includes(settings.answer_model))throw new Error('Choose a supported answer model.');
  const values=tenantAI(settings);
+ // v0.7 live END
  for(const key of ['answer_provider','answer_model','transcription_model','speech_model'])if(!AI_CATALOG[key].includes(values[key]))throw new Error('Choose a supported '+key.replaceAll('_',' ')+'.');
  if(!AI_CATALOG.answer_models[values.answer_provider].includes(values.answer_model))throw new Error('Choose an answer model supported by the selected provider.');
  if(typeof values.voice_enabled!=='boolean'||!AI_CATALOG.voices[values.speech_model].includes(values.voice_name))throw new Error('Choose a voice supported by the speech model.');
