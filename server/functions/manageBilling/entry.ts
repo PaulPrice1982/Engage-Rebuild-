@@ -19,6 +19,8 @@ export default async function(req:Request,{lock=atomic,now=undefined}:any={}){
   const staff=user.role==='admin',actor=String(user.email||'staff');
   if(['catalogue','saveTier','saveCap','platform'].includes(action)){
    if(!staff)return bad('Detent staff access required.',403);
+   // v0.7 security review: editing plans and prices is owner-only (shared/staff-governance.ts OWNER_ONLY).
+   if(action==='saveTier'||action==='saveCap'){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
    const londonDay=localDay(at,'Europe/London');
    // Editing plans and prices (the catalogue and the conversation cap) is for platform owners only.
    if(action==='saveTier'||action==='saveCap'){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
@@ -75,6 +77,7 @@ export default async function(req:Request,{lock=atomic,now=undefined}:any={}){
    return Response.json({subscription,tiers,statement,today,timeZone,canPrice:!requireStaffRole(user,'owner')});
   }
   if(action==='saveSubscription'){
+   const denied=requireStaffRole(user,'owner');if(denied)return denied;
    const tiers=await planCatalogue(service,{lock}),input=body.subscription||{},tier=tiers.find((row:any)=>row.key===input.tier_key);
    const reason=String(body.reason||'').trim().slice(0,1000);
    // An administrator assigns catalogue plans; a discount or a customer-specific price needs a platform owner.

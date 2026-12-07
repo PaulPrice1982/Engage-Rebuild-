@@ -35,7 +35,10 @@ export default async function(req:Request){
   if(user.role!=='admin')return fail('Detent staff access required.',403);
   const body:any=await req.json().catch(()=>({})),service=base44.asServiceRole,action=String(body.action||''),now=new Date();
   if(action==='customers'){
-   const [health,checklists,workspaces,support]=await Promise.all([all(service.entities.CustomerHealth),all(service.entities.OnboardingChecklist),all(service.entities.Workspace),all(service.entities.SupportRequest,{status:{$in:['open','answered']}})]);
+   // v0.7 scale: the paged Customers list asks only for its page's customers (indexed reads), not every customer's.
+   const ids=Array.isArray(body.workspaceIds)?[...new Set(body.workspaceIds.map(String))].slice(0,500):null,scoped=ids?{workspace_id:{$in:ids}}:{};
+   if(ids&&!ids.length)return Response.json({customers:[]});
+   const [health,checklists,workspaces,support]=await Promise.all([all(service.entities.CustomerHealth,scoped),all(service.entities.OnboardingChecklist,scoped),all(service.entities.Workspace,ids?{id:{$in:ids}}:{}),all(service.entities.SupportRequest,{...scoped,status:{$in:['open','answered']}})]);
    const byWs=(rows:any[])=>new Map(rows.map(r=>[r.workspace_id,r]));
    const h=byWs(health),c=byWs(checklists);
    return Response.json({customers:workspaces.map((w:any)=>{const open=support.filter(r=>r.workspace_id===w.id);const ob=checklistView(w,c.get(w.id)||null,now);
