@@ -14,8 +14,10 @@ import {conceptLabel} from './live-labels.ts';
 import {liveCorePack} from './live-core.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
-let turnImpl:any=liveTextTurn;
-export const useLiveTurn=(fn:any)=>{turnImpl=fn||liveTextTurn;};
+import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
+const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
+let turnImpl:any=null;
+export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
 export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again in a moment.';
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
@@ -88,7 +90,7 @@ export async function liveChatTurn(ctx:any){
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=(text:string)=>{if(typeof onAnswerReady!=='function'||!text)return;try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
-  result=await turnImpl({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding});
+  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
@@ -99,7 +101,7 @@ export async function liveChatTurn(ctx:any){
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
- const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:live.bd,questionMessageId:'',answerVersion:'live-v1'};
+ const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:live.bd,questionMessageId:'',answerVersion:'live-v1',...(result?.simulated?{simulated:true}:{})};
  const committed=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
   if(!isCurrentRevision(fresh,inputRevision))return false;

@@ -1,0 +1,70 @@
+{
+ "label": "baseline-300",
+ "base": "http://127.0.0.1:3101",
+ "users": 300,
+ "turns": 3,
+ "burst": false,
+ "spread": false,
+ "tenants": 2,
+ "think_ms": [
+  2000,
+  6000
+ ],
+ "started_at": "2026-12-07T17:00:02.907Z",
+ "duration_s": 16.6,
+ "offered_turns": 900,
+ "served_turns": 0,
+ "turns_per_second": 54.21,
+ "max_in_flight_turns": 21,
+ "max_active_sessions": 300,
+ "simulated_provider": false,
+ "summary": {
+  "text/verified": {
+   "turns": 456,
+   "answered": 0,
+   "deadline_ms": 2000,
+   "onset": {
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "full": {
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "deadline_misses": 0,
+   "miss_rate": 0,
+   "rejected": 456,
+   "errors": 0,
+   "holding_lines": 11,
+   "class_from_server": 0
+  },
+  "text/instant": {
+   "turns": 444,
+   "answered": 0,
+   "deadline_ms": 1000,
+   "onset": {
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "full": {
+    "p50": null,
+    "p95": null,
+    "p99": null,
+    "max": null
+   },
+   "deadline_misses": 0,
+   "miss_rate": 0,
+   "rejected": 444,
+   "errors": 0,
+   "holding_lines": 8,
+   "class_from_server": 0
+  }
+ },
+ "note": "Client-side text measurements. Voice onset is not measured by this harness. A simulated provider run measures Engage overhead plus an assumed model time, not provider latency."
+}
