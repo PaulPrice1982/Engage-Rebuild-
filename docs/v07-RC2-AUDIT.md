@@ -10,6 +10,19 @@
 
 Rules for this audit: an assembler's report or a commit message is not evidence. Every Blocker and High below is checked against the candidate by a test run, a code read at a named line, or a browser step. Provider stub only, never a real key. Results go in the "Result" column as PASS, FAIL, ACCEPTED (with the reason and who accepted it) or NOT CHECKED (with why).
 
+## Release bar (Paul, relayed by the orchestrator 07/12/2026 23:49 to 23:53 UTC)
+
+The build must be production ready for live use by a paying customer and give the shop and its visitors a world-class service. Grade to that bar, not to "tests pass". **GO only with zero open findings**, except items already on the agreed RC2.1 list. Every finding, however small, is reported with file:line, severity and owning feeder; it is fixed, re-merged and re-audited. Deadline: RC2 production ready by 07:00 UTC on 08/12/2026.
+
+GO requires all of these:
+1. CI green, including the SQL Server job.
+2. 0 failed and 0 cancelled tests on the candidate.
+3. Capacity load tests meet 1,000 voice and 5,000 typed per customer, or a stated, evidenced ceiling with the server count needed to reach it.
+4. Every day-one journey walked end to end: typed chat; Live voice, including the speech-engine voice start path (`speech-engine.ts`, fixed on fix-sql dac4263); appointments and callbacks in both booking modes; the enquiry form; handover emails.
+5. No customer-visible rough edges: wording, empty states, errors, time zones, accessibility.
+
+Agreed RC2.1 list so far: voice turns do not count toward the daily and per-conversation alerts (fix-limits); post-audio correction of a voice form question (fix-live), to be put to the product owner.
+
 ## Sources
 
 | Source | Where | Fetched |
@@ -359,6 +372,15 @@ fix-threads f2cdadd gate: 1129 tests, 1127 pass, 0 fail, 2 cancelled (Node 22); 
 | Lead time zone | The server prefers the published or workspace time zone (`manageLeadRequest/entry.ts:50`) |
 | "Check callback times" | No longer in `src` |
 | Still open (this round) | The A label still hard-codes "Outlook" (`AppointmentHandling.jsx:8`). The per-flow outcome label "Collect details for my team" remains in `conversationFlow.js:37`: verify on the candidate that it cannot contradict the Calendar setting. Under B, the booking link is suppressed (due 01:15) |
+
+### Pre-audit 9 (08/12/2026, about 00:00 UTC; gates running)
+
+| Item | Head | Result (code read) |
+|---|---|---|
+| SQL test invariant | rc2 8006fe8 / 12da56a | `transcript-import-upgrade.test.ts` now excuses `idx_` columns only on tables a reviewed migration names in `indexOn`; any other added column still fails. 12da56a rolls back 022 and 018 before 016. Low: the allowance is per table, not per named column. CI 8006fe8 failed later in the same test (rollback order). **CI on 12da56a is running** |
+| fix-threads answer-only, keptBd | 3cc5e9d | PASS. `offersAllowed` (`conversation-threads.ts:191-197`) refuses on answer_only, guard, safeguarding, visitor_control, bd, keptBd and an open or shown form. It is used by typed chat (`live-chat.ts:215`) and voice (`live-voice.ts:345`). The legacy path checks `holdQualification` (`chatWithAgent:854`). Help `conversation-topics` reviewed 2026-12-07. Voice form-turn stripping is unit-tested only |
+| Confirmed recipients only | fix-handover da2c6f3 | PASS. `handoverRecipients` (`handover.ts:54-58`) returns no recipients without a confirmed address. The owner gets a notice with no personal data (`NOTICE_FIRST`/`NOTICE_LINE`, `:59-72`), and the `notice_sent` state shows an amber Command Centre warning (`HandoverPanel.jsx:30-31`). The full email footer is only on the confirmed route |
+| D6, D7 | fix-polish cbce911 | Present: Leads shows Time with the shop time zone and appointment type, and Qualified counts in To follow up. Conversations lists calendar bookings and callbacks. Browser walk on the candidate |
 
 ## Findings
 
