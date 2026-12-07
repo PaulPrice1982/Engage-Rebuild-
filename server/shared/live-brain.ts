@@ -17,6 +17,9 @@
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
 import {contactRule} from './form-details.ts';
+// v0.7 seller START
+import {personalityBlock} from './seller-style.ts';
+// v0.7 seller END
 
 export const LIVE_MODEL_DEFAULT='gpt-realtime-2';
 export const liveModel=(env:any=process.env)=>String(env.LIVE_MODEL||'').trim()||LIVE_MODEL_DEFAULT;
@@ -100,6 +103,12 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
+ // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
+ // and its published best-seller style, from the workspace record already loaded (no extra read). Placed below every
+ // safety, facts, policy, form and booking rule above, and it says those rules win: it shapes how things are said.
+ const personality=personalityBlock(workspace,channel);
+ if(personality)lines.push(personality);
+ // v0.7 seller END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
  if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
  if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
