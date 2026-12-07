@@ -51,3 +51,19 @@ export const notEntitledResponse=(key:EntitledFeature)=>Response.json(notEntitle
 export function hiddenHelpKey(workspace:any,key:string,env:any=process.env){
  return ENTITLED_FEATURES.some(feature=>ENTITLEMENT_INFO[feature].helpPrefixes.some(prefix=>key.startsWith(prefix))&&!featureEntitled(workspace,feature,env));
 }
+
+// RC2 audit: guides that are not about a gated feature can still name one in passing (navigation, embed, visitor memory,
+// conversations, charges). For a customer, every sentence that names a feature they do not have is left out, and the
+// Detent staff guides (they describe the switches) are not shown at all. Detent staff see every guide unchanged.
+const HELP_TERMS:Record<EntitledFeature,RegExp>={
+ proactive_v1:/proactive message/i,
+ live_handover_v1:/live conversations|live handover|live chat|takes? over a chat/i,
+ detent_actions_v1:/detent actions?\b/i,
+ commerce_v1:/shop and payments|basket|secure payment page|buy through the assistant/i,
+};
+export const staffOnlyGuide=(article:{category?:string,body?:string})=>article?.category==='Detent staff'||/^Detent staff only\b/.test(String(article?.body||''));
+export function planHelpBody(workspace:any,body:string,env:any=process.env){
+ const off=ENTITLED_FEATURES.filter(key=>!featureEntitled(workspace,key,env)).map(key=>HELP_TERMS[key]);
+ if(!off.length)return body;
+ return String(body||'').split('\n').map(line=>line.split(/(?<=[.!?])\s+(?=[A-Z"(\d])/).filter(sentence=>!off.some(term=>term.test(sentence))).join(' ')).filter(line=>line.trim()).join('\n');
+}

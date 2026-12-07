@@ -253,3 +253,39 @@ test('the platform kill switch is at the top of the Command Centre Overview, onc
  assert.ok(at>0&&at<home.indexOf('<StatCard'),'before the figures');
  assert.equal(readFileSync(new URL('../../src/components/admin/PlatformControlsPanel.jsx',import.meta.url),'utf8').includes('<PlatformSwitchCard'),false,'not repeated lower down');
 });
+
+// RC2 audit follow-ups.
+test('customers never read about a feature they do not have, in any guide; staff guides stay with staff',async()=>{
+ const {ws,token}=await customer();
+ const list=(await call(token,'askDetent',{action:'list',workspaceId:ws.id})).data.articles;
+ const text=list.map((a:any)=>a.published.title+' '+a.published.body).join('\n');
+ for(const term of [/proactive message/i,/live conversations/i,/live handover/i,/detent action/i,/shop and payments/i])assert.doesNotMatch(text,term,String(term));
+ assert.equal(list.some((a:any)=>['staff-controls','staff-workspace-view','detent-kill-switch','staff-roles'].includes(a.key)),false,'Detent staff guides are not shown to customers');
+ const navigation=list.find((a:any)=>a.key==='navigation').published.body;
+ assert.match(navigation,/Growth: Enquiry setup, Leads/);assert.match(navigation,/Some pages appear only when they are part of your plan/);
+ for(const key of ['website-embed','visitor-memory','conversations','charges'])assert.ok(list.some((a:any)=>a.key===key&&a.published.body.trim()),key+' still shown, without the gated sentences');
+ const {ws:live,token:liveToken}=await customer({capabilities:['live_handover_v1']});
+ const liveNav=(await call(liveToken,'askDetent',{action:'list',workspaceId:live.id})).data.articles.find((a:any)=>a.key==='navigation').published.body;
+ assert.match(liveNav,/Live conversations is in Growth/);assert.doesNotMatch(liveNav,/Proactive messages/);
+ const staff=await signIn('staff5@detent.invalid','admin');
+ const staffNav=(await call(staff,'askDetent',{action:'list',workspaceId:ws.id})).data.articles.find((a:any)=>a.key==='navigation').published.body;
+ assert.match(staffNav,/Proactive messages is in Growth/,'staff read every guide unchanged');
+});
+
+test('only a platform owner switches Shop and payments; administrators can switch the other plan features',async()=>{
+ const {ws}=await customer();
+ const adminToken=await signIn('administrator6@detent.invalid','admin');
+ const acct=(await store.entity('AuthAccount').filter({email:'administrator6@detent.invalid'}))[0];
+ await store.entity('AuthAccount').update(acct.id,{staff_role:'administrator'});
+ const refused=await call(adminToken,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','commerce_v1']}});
+ assert.equal(refused.status,403);assert.match(refused.data.error,/platform owner/);
+ assert.equal((await store.entity('Workspace').get(ws.id)).capabilities?.includes('commerce_v1')??false,false);
+ assert.equal((await call(adminToken,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','detent_actions_v1']}})).status,200);
+ const owner=await signIn('owner6@detent.invalid','admin');
+ assert.equal((await call(owner,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','detent_actions_v1','commerce_v1']}})).status,200);
+ // Once on, an administrator saving other settings keeps it and is not refused; turning it off needs an owner.
+ assert.equal((await call(adminToken,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','commerce_v1']}})).status,200);
+ assert.equal((await call(adminToken,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1']}})).status,403);
+ const events=(await store.entity('StaffAuditEvent').filter({workspace_id:ws.id})).filter((e:any)=>e.action==='customer.feature_on').map((e:any)=>[e.actor,detail(e).after.feature]);
+ assert.ok(events.some(([actor,feature]:any)=>actor==='owner6@detent.invalid'&&feature==='Shop and payments'));
+});

@@ -20,7 +20,7 @@ import {readSpeedReference,saveSpeedReference} from '../../shared/speed-referenc
 import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
 import {warmEnabled,warmLimit} from '../../shared/answer-warm.ts';
 import {admissionCeilings} from '../../shared/chat-admission.ts';
-import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
+import {auditStaff,changedFields,requireStaffRole} from '../../shared/staff-governance.ts';
 import {ENTITLED_FEATURES} from '../../shared/entitlements.ts';
 // Per-customer entitlements that need no environment capability: the staff switch alone turns them on.
 const ENTITLEMENT_ONLY=(ENTITLED_FEATURES as readonly string[]).filter(key=>!(ENVIRONMENT_CAPABILITIES as readonly string[]).includes(key));
@@ -31,7 +31,7 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
  native_voice_v1:{label:'Continuous voice (pilot)',detail:'Natural, always-listening voice with interruptions and short acknowledgements.'},
  native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
  small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
- commerce_v1:{label:'Shop and payments',detail:'The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
+ commerce_v1:{label:'Shop and payments',detail:'Platform owner only. The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
  // v0.7 day-one gating (shared/entitlements.ts): off for every customer until ticked here. Only Detent staff can change
  // them, each change is in the staff audit log, and while one is off the customer never sees it anywhere.
  proactive_v1:{label:'Proactive messages',detail:'The customer can add messages that greet website visitors at the right moment. Off: hidden from the customer, and the website never shows them.'},
@@ -147,6 +147,9 @@ export default async function(req:Request){
   if(body.action==='save'){
    const result=staffChanges(workspace,body.values||{});
    if(result.error)return Response.json({error:result.error},{status:400});
+   // RC2 audit: Shop and payments takes payments for the customer, so only a platform owner switches it on or off. The
+   // other plan features stay with any Detent administrator; every change is audited below.
+   if('capabilities' in result.changes&&workspaceHasCapability(workspace,'commerce_v1')!==workspaceHasCapability({...workspace,...result.changes},'commerce_v1')){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
    const updated=await service.entities.Workspace.update(workspace.id,{...result.changes,controls_updated_by:user.email,controls_updated_at:new Date().toISOString()});
    const diff=changedFields(workspace,result.changes,Object.keys(result.changes));
    if(diff.changed.length)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.staff_controls_saved',before:diff.before,after:diff.after});
