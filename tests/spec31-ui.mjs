@@ -654,6 +654,10 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const off=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(new Error('off'),{response:{data:{error:'off',featureOff:true}}});}}}});
  let offTree=off.render(props);await flush();await flush();offTree=off.render(props);
  check(words(offTree).includes('not switched on for this workspace'),'without the feature flag the page says so and offers nothing to change');
+ // e2e-portal: the server now answers the first read with 200 {featureOff:true} (no failed request in the console).
+ const offCalls=[];const off200=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async(_name,body)=>{offCalls.push(body.action);return {data:{error:'off',featureOff:true}};}}}});
+ let off200Tree=off200.render(props);await flush();await flush();off200Tree=off200.render(props);
+ check(words(off200Tree).includes('not switched on for this workspace')&&offCalls.join()==='get','a 200 feature-off answer shows the same page and asks for nothing more');
  const staffInvoke=async(name,body)=>{calls.push(body);if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'#1001',pending_number:'D1001',state:'complete',state_label:'Complete',total:'£28.95',payment_mode:'stripe_checkout',cancel_reason:'',store_status:'confirmed'}]}};
   if(body.action==='exceptions')return {data:{exceptions:[{id:'x1',kind:'paid_not_confirmed',order_id:'o2',provider_ref:'pi_1',store_ref:'',detail:'Paid, but the store has not confirmed the order.',amount:'£12.50',status:'open',detected_at:'2026-12-07T12:00:00Z'}]}};
   if(body.action==='order')return {data:{order:{id:'o1',order_number:'#1001',pending_number:'D1001',store_order_id:'s1',transaction_id:'pi_1',payment_sessions:[{id:'cs_1',attempt:1,status:'paid'}]},events:[{at:'2026-12-07T12:00:00Z',from:'',to:'draft',event:'consent_given',source:'visitor',detail:'{}'}],trailIntact:true}};
@@ -665,4 +669,17 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
 }
+// e2e-portal: Add to website makes installation code for the local copy (http://localhost), not only for https.
+{const embed=origin=>mount('src/components/embed/EmbedPanel.jsx','EmbedPanel',{...components,FloatingWidgetPreview:'FloatingWidgetPreview',buildSnippet:(o,k)=>'SNIPPET '+o+' '+k,effectiveLogoUrl:()=>'',base44:{functions:{invoke:async()=>({data:{}})}},window:{location:{origin}},URL});
+ const ws={id:'tenant-e',embed_key:'kb_e2e',allowed_origins:[]};
+ check(words(embed('http://localhost:8080').render({workspace:ws})).includes('SNIPPET http://localhost:8080 kb_e2e'),'the local copy at http://localhost gets installation code');
+ check(words(embed('https://engage.example.invalid').render({workspace:ws})).includes('SNIPPET https://engage.example.invalid kb_e2e'),'an https app address gets installation code');
+ check(words(embed('http://engage.example.invalid').render({workspace:ws})).includes('Enter the published app URL'),'any other plain-http address still gets no code');}
+// e2e-portal: the visitor chat (/widget) asks for no public settings and no signed-in user (no 401 in the visitor's console).
+{const asked=[];const fake={app:{getPublicSettings:async()=>{asked.push('settings');return {};}},auth:{me:async()=>{asked.push('me');throw Object.assign(new Error('401'),{status:401});}},functions:{invoke:async()=>{asked.push('invoke');return {data:{}};}}};
+ const provider=where=>mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>({}),base44:fake,sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},window:{location:{pathname:where,href:'http://localhost'+where}}});
+ const w=provider('/widget');w.render({children:null});await flush();await flush();
+ check(asked.length===0,'the widget route makes no sign-in or settings request');
+ const portal=provider('/portal');portal.render({children:null});await flush();await flush();
+ check(asked.includes('settings')&&asked.includes('me'),'other pages still check who is signed in');}
 console.log(checks+' spec v3.1 console checks passed.');
