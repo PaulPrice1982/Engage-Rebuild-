@@ -167,3 +167,16 @@ test('end to end on SQLite: upload, background job, review, publish gating, staf
   assert.ok(!actions.includes('seller_profile_publish')&&!actions.includes('seller_profile_upload'),'the customer\'s own actions are not staff audit events');
  }finally{server.close();}
 });
+
+test('the evaluation script scores the synthetic cases the same way every time without a model call, and refuses --live without a key',async()=>{
+ const {sellerEvaluation}=await import('../../scripts/seller-eval.mjs');
+ const now=()=>new Date('2026-12-07T10:00:00Z');
+ const a:any=await sellerEvaluation({now}),b:any=await sellerEvaluation({now});
+ assert.equal(a.engine,'simulated');assert.ok(a.cases>=5,'held-back cases '+a.cases);
+ assert.deepEqual([a.before.style,a.after.style,a.after.facts,a.after.repeats],[b.before.style,b.after.style,b.after.facts,b.after.repeats],'deterministic');
+ assert.ok(a.after.style>a.before.style,'the seller style moves the assistant towards the seller ('+a.before.style+' to '+a.after.style+')');
+ assert.equal(a.after.facts,100);assert.equal(a.after.repeats,100);
+ assert.ok(a.block.length<=SELLER_BLOCK_BUDGET&&!/£|\d/.test(a.block),'the compiled block has no price or figure');
+ assert.ok(!JSON.stringify(a).includes('OPENAI'),'the report never holds a key');
+ await assert.rejects(sellerEvaluation({live:true,env:{}}),/ChatGPT Live is not available/);
+});
