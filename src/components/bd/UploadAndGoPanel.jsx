@@ -95,7 +95,8 @@ export default function UploadAndGoPanel({workspace}){
   setStatus('Building step-by-step journeys in the background. You can leave this page; they will appear in your Conversation Web list…');
   const done=await waitForJob((name,args)=>base44.functions.invoke(name,args),workspace.id,data.job.id,{onProgress:job=>setStatus('Building step-by-step journeys: '+String(job.stage||'waiting to start')+' ('+(job.progress?.percent||0)+'%)…')});
   if(done&&done.status!=='completed')throw new Error(journeySummary(done));
-  setLive(journeySummary(done)+' Personal details were removed.');
+  // done is null when polling stopped before the job finished: nothing is finished yet, so claim nothing about it.
+  setLive(journeySummary(done)+(done?' Personal details were removed.':''));
  });
  const generate=()=>step('Writing example conversations from your approved knowledge. This can take a minute…',async()=>{
   const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'generate',count:20});
