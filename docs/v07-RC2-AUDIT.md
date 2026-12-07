@@ -21,7 +21,19 @@ GO requires all of these:
 4. Every day-one journey walked end to end: typed chat; Live voice, including the speech-engine voice start path (`speech-engine.ts`, fixed on fix-sql dac4263); appointments and callbacks in both booking modes; the enquiry form; handover emails.
 5. No customer-visible rough edges: wording, empty states, errors, time zones, accessibility.
 
-Agreed RC2.1 list so far: voice turns do not count toward the daily and per-conversation alerts (fix-limits); post-audio correction of a voice form question (fix-live), to be put to the product owner.
+Agreed RC2.1 list (orchestrator 23:55 UTC), with the auditor's judgement against the bar:
+
+| Item | Judgement |
+|---|---|
+| Voice turns do not count toward the daily and per-conversation alerts (fix-limits) | Accept; tell the product owner |
+| Post-audio correction of a voice form question (fix-live) | Accept; tell the product owner |
+| Rollback voice path (`LIVE_ENGINE=off`) and the form rule | Accept: GO-LIVE.md:93 forbids `LIVE_ENGINE=off` in production |
+| F14 remainder, F17 (context growth, resent instructions, DB round trips) | **Conditional** on the capacity load test meeting targets with recorded p95 latency |
+| "call me" part of scope gap 9 | Verify on the candidate (booking-mode 1092dec): typed and voice, under A and B |
+| Handover M5 (returning visitors), widget "callback" choice | Accept; tell the product owner (M5) |
+| Handover L5, a11y L2/L3/L7/L8, voice injection check | Pulled back into RC2, deadline 03:30; audit then |
+| Real-device accessibility pass (VoiceOver, TalkBack, keyboards); real-key checks D12/D15 | **Pre-launch human gate**: cannot be cleared by the auditor. Listed in the GO report as product-owner conditions before customer testing on 10/12 |
+| Handover M6 (urgency signal) | Not on the list; status asked |
 
 ## Sources
 
