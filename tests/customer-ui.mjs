@@ -699,3 +699,45 @@ console.log('9 small talk staff rule checks passed.');
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
 }
+
+// v0.7 handover: the handover address card (Settings, Connections), a lead's Handover panel and the Customer care warning.
+{
+ let hChecks=0;const hCheck=(value,label)=>{assert.ok(value,label);hChecks++;};
+ const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
+ const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
+ const hCalls=[];
+ const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:['owner@ivorylane.invalid'],fallback:true,staff:false};
+ const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
+  base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
+ const props={workspace:{id:'tenant-h'}};
+ settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
+ hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
+ hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the fallback recipient are shown');
+ hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
+ await hButton(tree,'Resend confirmation').props.onClick();
+ hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');
+ const input=hNodes(tree).find(n=>n.type==='Input');input.props.onChange({target:{value:'team@ivorylane.invalid'}});tree=settingsUi.render(props);
+ await hNodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await hFlush();await hFlush();tree=settingsUi.render(props);
+ hCheck(hCalls.at(-1).body.action==='add'&&hCalls.at(-1).body.emails==='team@ivorylane.invalid'&&hWords(tree).includes('emailed a confirmation link'),'adding an address sends its confirmation');
+ const record={source:'enquiry',id:'lead-1',kind:'appointment',label:'New appointment request',safeguarding:'',brief:{text:'Sarah is getting married in June 2027 and wants an ivory lace gown.',source:'ai',version:1},versions:1,
+  details:[{label:'Name',value:'Sarah Example'},{label:'Phone',value:'07700 900000'}],transcript:[{when:'07/12/2026 10:00',speaker:'Visitor',role:'visitor',text:'Hello, I would like a fitting'}],
+  email:{state:'failed',recipients:[{email:'bookings@ivorylane.invalid',state:'failed',at:'2026-12-07T10:05:00Z'}],attempts:[],sent_at:'',next_attempt_at:'',fallback:false},would_send_to:['bookings@ivorylane.invalid']};
+ const copied=[];const panelCalls=[];
+ const panel=hMount('src/components/handover/HandoverPanel.jsx','HandoverPanel',{Button:'Button',Badge:'Badge',navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
+  base44:{functions:{invoke:async(name,body)=>{panelCalls.push(body);return {data:body.action==='resend'?{handover:{...record,email:{...record.email,state:'sending'}},notice:'Handover queued to send again.'}:{handover:record}};}}}});
+ const panelProps={workspace:{id:'tenant-h'},source:'enquiry',id:'lead-1'};
+ panel.render(panelProps);await hFlush();tree=panel.render(panelProps);
+ hCheck(hWords(tree).includes('Sarah is getting married in June 2027')&&hWords(tree).includes('07700 900000')&&hWords(tree).includes('Hello, I would like a fitting'),'the brief, the prospect’s details and the conversation are shown');
+ hCheck(hWords(tree).includes('Failed')&&hNodes(tree).some(n=>n.props?.['data-handover-state']==='failed'),'a failed email is shown as failed');
+ await hButton(tree,'Copy brief').props.onClick();
+ hCheck(copied[0]===record.brief.text,'Copy brief copies the brief');
+ await hButton(tree,'Resend').props.onClick();tree=panel.render(panelProps);
+ hCheck(panelCalls.at(-1).action==='resend'&&panelCalls.at(-1).source==='enquiry'&&panelCalls.at(-1).id==='lead-1'&&hWords(tree).includes('Handover queued to send again'),'Resend queues the handover again');
+ const warning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:pending})}}});
+ warning.render(props);await hFlush();tree=warning.render(props);
+ hCheck(hWords(tree).includes('No confirmed handover address'),'Customer care warns when no handover address is confirmed');
+ const okWarning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:{...pending,recipients:[{email:'a@b.invalid',state:'confirmed'}]}})}}});
+ okWarning.render(props);await hFlush();
+ hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
+ console.log(hChecks+' handover UI checks passed.');
+}
