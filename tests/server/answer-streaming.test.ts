@@ -236,20 +236,17 @@ test('OpenAI stream reports growing fields, records usage once and returns the p
  }finally{fake.restore();}
 });
 
-test('Anthropic stream merges usage from start and delta events and records it once', async () => {
- const fake=installFetch(anthropicEvents(ANSWER),{byteSize:7});
+// v0.7: ChatGPT (OpenAI) is the only answer engine; a workspace saved with Claude streams from OpenAI with the default model.
+test('a workspace saved with Claude streams its answer from OpenAI with the default model, never Anthropic', async () => {
+ const fake=installFetch(openAIEvents(ANSWER),{byteSize:7});
  const {rows,service}=fakeService();
- const briefs:string[]=[];
  try{
-  const result=await streamEvidence(service,{id:'w1',answer_provider:'anthropic',answer_model:'claude-haiku-5-5'},REQUEST,{onField:(name,text)=>{if(name==='brief_answer')briefs.push(text);},fallback:async()=>assert.fail('no fallback')});
+  const result=await streamEvidence(service,{id:'w1',answer_provider:'anthropic',answer_model:'claude-haiku-5-5'},REQUEST,{fallback:async()=>assert.fail('no fallback')});
   assert.deepEqual(result,ANSWER);
-  assert.equal(fake.calls[0].url,'https://api.anthropic.com/v1/messages');
-  assert.equal(fake.calls[0].body.stream,true);
-  assert.equal(briefs.at(-1),ANSWER.brief_answer);
+  assert.equal(fake.calls.length,1);
+  assert.equal(fake.calls[0].url,'https://api.openai.com/v1/responses');
+  assert.equal(fake.calls[0].body.model,'gpt-4.1-mini');
   assert.equal(rows.length,1);
-  assert.equal(rows[0].status,'end_turn');
-  assert.equal(rows[0].input_tokens,100);
-  assert.equal(rows[0].output_tokens,70);
  }finally{fake.restore();}
 });
 
