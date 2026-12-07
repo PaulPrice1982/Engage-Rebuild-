@@ -16,6 +16,9 @@ export const UNLOCKED=new Set([
  'ingestDocument','manageJobs',
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
+ // v0.7 cost: Detent staff provider rates and costs; reads, or writes under its own 'provider-rates' and workspace locks,
+ // and the OpenAI cost import must not hold a transaction open while it calls OpenAI.
+ 'manageProviderCosts',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);

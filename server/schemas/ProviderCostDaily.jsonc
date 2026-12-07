@@ -1,0 +1,59 @@
+{
+  "name": "ProviderCostDaily",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "description": "provider|date|project_id|line_item"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string",
+      "description": "UTC day YYYY-MM-DD of the provider bucket"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "line_item": {
+      "type": "string"
+    },
+    "amount": {
+      "type": "number"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "imported_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider",
+    "date",
+    "amount"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -324,6 +324,10 @@
     },
     "legal_hold_reason": {
       "type": "string"
+    },
+    "openai_project_id": {
+      "type": "string",
+      "description": "v0.7 cost: the customer's own OpenAI project (proj_...), so the OpenAI Costs API gives its exact actual cost. Staff-edited, audited."
     }
   },
   "required": [

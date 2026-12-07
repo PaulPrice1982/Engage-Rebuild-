@@ -6,6 +6,7 @@ import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
 import {startMemoryAndWarm} from './runtime/memory-and-warm.ts';
 import {startJobRunner} from './runtime/job-runner.ts';
 import {startHousekeeping} from './runtime/housekeeping.ts';
+import {startProviderCostImport} from './runtime/provider-cost-import.ts';
 import {attachSpeechEngine} from './runtime/speech-engine.ts';
 import {configureAnswerCache,defaultAnswerStore} from './shared/answer-cache.ts';
 import {scheduleAnswerPrewarm} from './shared/speech-prewarm.ts';
@@ -20,7 +21,7 @@ configureAnswerCache({store:defaultAnswerStore(),onCached:(workspace,service)=>s
 const app=await createApp(),port=Number(process.env.PORT||3001),host=process.env.HOST||'127.0.0.1';
 const server=app.listen(port,host,()=>console.log('Engage API ('+role+') listening on '+host+':'+port));
 const stopSpeechEngine=attachSpeechEngine(server);
-const background=role==='web'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping()];
+const background=role==='web'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping(),startProviderCostImport()];
 const stopJobs=role==='web'?async()=>{}:startJobRunner();
 // Spec v3.1 SCALE-01/08: on stop, readiness turns to 503 at once (the proxy stops sending new visitors here), the
 // process waits ENGAGE_DRAIN_MS for that to take effect, then stops accepting connections and lets requests in

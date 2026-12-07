@@ -213,4 +213,50 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// v0.7 cost: Provider rates and Provider costs pages (Command Centre, Platform settings).
+{
+ const rates=[{id:'r1',provider:'openai',model:'gpt-4.1-mini',unit:'input_token',rate_usd:0.4,valid_from:'2025-01-01',min_input_tokens:0,source:'Engage v0.6 code rates',note:''},
+  {id:'r2',provider:'openai',model:'gpt-realtime-2',unit:'minute',rate_usd:null,valid_from:'2025-01-01',min_input_tokens:0,source:'Engage v0.6 code rates',note:'Needs a rate'}];
+ const units={input_token:{label:'Input tokens',perLabel:'per 1M tokens'},minute:{label:'Per minute',perLabel:'per minute'}};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='rates')return {data:{rates,units,needsRate:1}};if(body.action==='saveRate')return {data:{rate:{...body.rate,id:'r3'}}};if(body.action==='deleteRate')return {data:{deleted:body.id}};throw new Error('unexpected');};
+ const page=mount('src/pages/AdminProviderRates.jsx','AdminProviderRates',{Button:'Button',base44:{functions:{invoke}}});
+ page.render({});await flush();let tree=page.render({});
+ check(calls[0].name==='manageProviderCosts'&&calls[0].body.action==='rates','the rates page reads the rate table from the server');
+ check(words(tree).includes('Needs a rate')&&words(tree).includes('$0.40')&&words(tree).includes('01/01/2025'),'rates show in US dollars with two decimals, start dates as DD/MM/YYYY, and missing rates are flagged');
+ check(words(tree).includes('1 rate needs a figure'),'the page says how many rates are missing');
+ check(!/—/.test(words(tree)),'no em dashes on the rates page');
+ const row=nodes(tree).filter(n=>n.type==='Button'&&words(n.children)==='Edit')[1];row.props.onClick();tree=page.render({});
+ const field=label=>nodes(tree).find(n=>n.type==='label'&&words(n.children).startsWith(label)).children.find(c=>c&&(c.type==='input'||c.type==='select'));
+ field('Rate in US dollars').props.onChange({target:{value:'0.1'}});tree=page.render({});
+ nodes(tree).find(n=>n.type==='input'&&n.props.maxLength===1000).props.onChange({target:{value:'Published price'}});tree=page.render({});
+ await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();tree=page.render({});
+ const saved=calls.find(c=>c.body.action==='saveRate');
+ check(saved&&saved.body.rate.id==='r2'&&saved.body.rate.rate_usd===0.1&&saved.body.rate.unit==='minute'&&saved.body.reason==='Published price','editing a rate sends the row, the new rate and the audit reason');
+ check(words(tree).includes('Rate updated.'),'the save is confirmed');
+}
+{
+ const report=(patch={})=>({month:'2026-12',currency:'GBP',currencyAvailable:true,rateDate:'2026-12-04',exchangeRate:0.8,
+  days:[{date:'2026-12-01',estimatedUsd:0.5,estimated:0.4,actualUsd:2.4845,actual:1.9876,imported:true,gapPercent:-79.875,unpriced:0},{date:'2026-12-02',estimatedUsd:0.12,estimated:0.096,actualUsd:0,actual:null,imported:false,gapPercent:null,unpriced:0}],
+  totals:{estimatedUsd:1.12,estimated:0.896,importedDays:4,comparedEstimated:0.896,actual:6.5876,gapPercent:-86.4,unpriced:1,unattributedActual:0.32},
+  unpricedByModel:[{provider:'openai',model:'gpt-realtime-2',operation:'live_voice_session',count:1}],
+  customers:[{id:'w1',name:'Alpha Bridal',openaiProjectId:'',total:0.976,voice:0.576,text:0.4,unpricedCount:1,actual:null}],
+  importStatus:{keyConfigured:false,last:null,lastSuccessAt:''},...patch});
+ let current=report();const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='costs')return {data:current};if(body.action==='saveProject')return {data:{workspaceId:body.workspaceId,openaiProjectId:body.openaiProjectId}};throw new Error('unexpected');};
+ const page=mount('src/pages/AdminProviderCosts.jsx','AdminProviderCosts',{Button:'Button',base44:{functions:{invoke}}});
+ page.render({});await flush();let tree=page.render({});const text=words(tree);
+ check(calls[0].body.action==='costs'&&calls[0].body.currency==='GBP','the costs page asks for the month in GBP by default');
+ check(text.includes('Live check pending')&&text.includes('OPENAI_ADMIN_KEY')&&!byText(tree,'Import now'),'without the admin key the page says the live check is pending and offers no import');
+ check(text.includes('£1.99')&&text.includes('£0.40')&&text.includes('-79.9%')&&text.includes('-86.4%'),'actual, estimate and the gap percentage are shown per day and for the month, in pounds with two decimals');
+ check(text.includes('Not imported')&&text.includes('01/12/2026'),'a day without imported cost says so; dates are DD/MM/YYYY');
+ check(text.includes('ECB reference rate dated 04/12/2026'),'the ECB rate date is shown');
+ check(text.includes('gpt-realtime-2 (1)')&&text.includes('Estimate only'),'unpriced usage is listed by model, and a customer without its own project shows its estimate only');
+ check(!/—/.test(text),'no em dashes on the costs page');
+ const input=nodes(tree).find(n=>n.type==='input'&&n.props.id==='project-w1');input.props.onChange({target:{value:'proj_alpha01'}});tree=page.render({});
+ current=report({customers:[{...report().customers[0],openaiProjectId:'proj_alpha01',actual:2.9876}],importStatus:{keyConfigured:true,last:{status:'failed',error:'The OpenAI Costs API returned HTTP 401.'},lastSuccessAt:''}});
+ await nodes(tree).filter(n=>n.type==='Button'&&words(n.children)==='Save').at(-1).props.onClick();await flush();tree=page.render({});
+ check(calls.some(c=>c.body.action==='saveProject'&&c.body.workspaceId==='w1'&&c.body.openaiProjectId==='proj_alpha01'),'staff set a customer\'s own OpenAI project');
+ check(words(tree).includes('£2.99')&&byText(tree,'Import now')&&words(tree).includes('HTTP 401'),'with the key set, Import now appears and a failed import says why');
+}
 console.log(checks+' spec v3.1 console checks passed.');

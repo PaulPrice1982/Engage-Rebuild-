@@ -1,0 +1,76 @@
+{
+  "name": "ProviderRate",
+  "type": "object",
+  "properties": {
+    "provider": {
+      "type": "string",
+      "description": "openai, anthropic or elevenlabs"
+    },
+    "model": {
+      "type": "string",
+      "description": "Model name as recorded on usage, without a date suffix"
+    },
+    "unit": {
+      "type": "string",
+      "enum": [
+        "input_token",
+        "cached_input_token",
+        "output_token",
+        "audio_input_token",
+        "audio_output_token",
+        "minute",
+        "paused_minute",
+        "character"
+      ]
+    },
+    "rate_usd": {
+      "type": "number",
+      "description": "USD per 1,000,000 tokens or characters, or per minute. Null means the model needs a rate."
+    },
+    "valid_from": {
+      "type": "string",
+      "description": "YYYY-MM-DD (UTC). The rate applies to usage on or after this day until a later row replaces it."
+    },
+    "min_input_tokens": {
+      "type": "number",
+      "description": "Long-context tier: applies only to requests with more input tokens than this. 0 for the standard rate."
+    },
+    "source": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "provider",
+    "model",
+    "unit",
+    "valid_from"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

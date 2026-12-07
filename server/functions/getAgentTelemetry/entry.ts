@@ -3,6 +3,7 @@ import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {telemetryWindow,summariseTelemetry,periodChanges,readTelemetryRows} from '../../shared/telemetry.ts';
 import {usageExchangeRate} from '../../shared/usage-cost.ts';
+import {loadRateTable} from '../../shared/provider-rates.ts';
 import {responsiveness} from '../../shared/responsiveness.ts';
 import {readSpeedReference} from '../../shared/speed-reference.ts';
 export default async function(req){try{
@@ -15,6 +16,8 @@ export default async function(req){try{
  const names={conversations:'Conversation',messages:'Message',leads:'LeadRequest',callbacks:'CallbackRequest',usage:'AgentUsage',voice:'VoiceUsage'};
  const results=await Promise.all(Object.entries(names).map(async([key,name])=>[key,await readTelemetryRows(service.entities[name],filter)]));
  const data=Object.fromEntries(results.map(([key,result]:any)=>[key,result.rows]));
+ // v0.7 cost: price usage with the staff-maintained rate table (cached; seed rates if it cannot be read).
+ await loadRateTable(service);
  const timeZone=workspace?.display_timezone||'Europe/London',current=summariseTelemetry(data,window.from,window.to,timeZone),previous=summariseTelemetry(data,window.previousFrom,window.from,timeZone);
  let customers=[];
  if(body.platform===true){const workspaces=await readTelemetryRows(service.entities.Workspace,{});customers=workspaces.rows.map(ws=>{const own=Object.fromEntries(Object.entries(data).map(([key,rows]:any)=>[key,rows.filter(row=>row.workspace_id===ws.id)]));return {id:ws.id,name:ws.business_name,state:ws.customer_state||'active',...summariseTelemetry(own,window.from,window.to,timeZone).summary};});}

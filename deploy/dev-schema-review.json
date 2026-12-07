@@ -57,6 +57,16 @@
         "ProcessLease",
         "RateCounter"
       ]
+    },
+    {
+      "file": "database/010-provider-costs.sql",
+      "sha256": "ecf155b464e21ced753b9109986de51ae2cf0eb26c9b7b730723d82b34bfec07",
+      "tables": [
+        "ProviderCostDaily",
+        "ProviderCostImport",
+        "ProviderRate"
+      ],
+      "rollback": "database/rollback/010-provider-costs.sql (manual; refuses while the tables hold rates or imported costs)"
     }
   ],
   "existingTableChanges": [
