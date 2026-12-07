@@ -23,7 +23,7 @@ const {seedBridalWorkspace}=await import('../../scripts/e2e-booking-seed.ts');
 const {useLiveTurn,liveTools,liveBd,ALREADY_SENT_LINE}=await import('../../server/shared/live-chat.ts');
 const {stubLiveTurn}=await import('../../server/shared/provider-stub.ts');
 const {buildInstructions}=await import('../../server/shared/live-brain.ts');
-const {contactRule,FORM_DETAILS_LINE}=await import('../../server/shared/form-details.ts');
+const {contactRule,FORM_DETAILS_LINE,LIVE_VOICE_CONTACT_RULE}=await import('../../server/shared/form-details.ts');
 const {formInstructions,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS}=await import('../../server/shared/live-form.ts');
 
 const app=await createApp();
@@ -140,16 +140,16 @@ test('a flow step that would ask for a form field is suppressed while the form i
  assert.equal(closed.form_collects,undefined);
 });
 
-test('voice keeps asking one question at a time; a form already on screen from typed chat is pointed to',async()=>{
+test('voice points to the form on screen, whether it was opened in the call or in typed chat (auditor B5)',async()=>{
  const spoken=graphTools({},'voice');
  const options:any=await spoken.run('booking_options',{});
- assert.match(options.tell_visitor,/voice call: ask for their name, then the best email address and phone number, one question at a time/);
+ assert.match(options.tell_visitor,/Do not ask for their name, email address, phone number or anything else the form asks/);
  assert.equal(spoken.form.channel,'voice');
- assert.equal(formInstructions(spoken.form,'voice'),'','a form opened during the call: voice behaviour unchanged');
+ assert.match(formInstructions(spoken.form,'voice'),/Point to the form; do not ask for any of its fields aloud/,'auditor B5: a form opened during the call is pointed to too');
  const voice=buildInstructions({workspace:{business_name:'Synthetic'},channel:'voice',form:formInstructions(spoken.form,'voice')});
- assert.ok(voice.includes(contactRule('voice'))&&!voice.includes('FORM ON SCREEN'));
+ assert.ok(voice.includes(LIVE_VOICE_CONTACT_RULE)&&voice.includes('FORM ON SCREEN'));
  const fromChat=formInstructions(openForm({kind:'appointment',channel:'text',fields:APPOINTMENT_FORM_FIELDS}),'voice');
- assert.match(fromChat,/already on the visitor's screen, with: Name, Email address, Phone number, Preferred day or time, What they need\. Say their details can go in the form on screen rather than asking for them aloud\./);
+ assert.match(fromChat,/is on the visitor's screen, with: Name, Email address, Phone number, Preferred day or time, What they need\. Point to the form; do not ask for any of its fields aloud/);
  // The voice form still carries what was said.
  spoken.bd=null;spoken.volunteer({id:'m2',text:'It is jane@example.invalid',at:2});
  assert.deepEqual(liveBd(spoken).prefill,{email:'jane@example.invalid'});

@@ -21,6 +21,7 @@ import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import chatWithAgent from '../chatWithAgent/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
 import manageLeadRequest from '../manageLeadRequest/entry.ts';
+import {answeredResponse} from '../../shared/conversation-turns.ts';
 
 const chatTurns=new Map();
 async function runChatTurn(key,work){
@@ -99,7 +100,7 @@ export async function conversationTurn(req:Request,control:any={}){
   })();
   if(bookingTurn)return bookingTurn;
   const businessReply=async(form:any)=>{
-   await assertAccess();const response=await answerConversation();if(!response.ok)return response;const data=await response.json(),paused=data.answerStatus==='clarification';
+   await assertAccess();const response=await answerConversation();if(!answeredResponse(response))return response;const data=await response.json(),paused=data.answerStatus==='clarification';
    await atomic('voice-form:'+conversation.id,async()=>{await assertAccess();const fresh=await entity('Conversation').get(conversation.id);if(fresh.voice_form?.version!==form.version)fail(409,'The request changed. Please repeat your latest answer.');form=fresh.approved_handoff_scope_key===form.scopeKey?{...fresh.voice_form,pausedBusiness:paused,version:fresh.voice_form.version+1}:null;await entity('Conversation').update(conversation.id,{voice_form:form});});
    if(!form)return Response.json(data);
    const bd=responseFor(form,data.answer,conversation,body.sessionToken).bd;if(paused)bd.voiceForm={...bd.voiceForm,question:data.answer,choices:[]};return Response.json({...data,bd});
@@ -128,7 +129,7 @@ export async function conversationTurn(req:Request,control:any={}){
   if(spoken&&conversation&&!conversation.voice_form){const initial=await eligibleForm(service,workspace,conversation,false,channel);if(initial){await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form)await entity('Conversation').update(conversation.id,{voice_form:initial});});conversation=await entity('Conversation').get(conversation.id);}}
   if(!conversation?.voice_form||conversation.voice_form.phase==='cancelled'||conversation.voice_form.phase==='complete'){
    // Completed requests return to ordinary questions; they never submit again on another yes.
-   const result=await answerConversation();if(!result.ok)return result;const data=await result.json();
+   const result=await answerConversation();if(!answeredResponse(result))return result;const data=await result.json();
    if(spoken&&data.bd?.detailsRequired&&data.bd.qualifiedForHandoff){
     body.sessionToken=data.sessionToken||body.sessionToken;conversation=await validVoiceSession(client,workspace,data.conversationId,body.sessionToken);if(conversation)setUsageConversation(conversation.id);
     const initial=conversation&&await eligibleForm(service,workspace,conversation,false,channel);
@@ -172,7 +173,7 @@ export async function conversationTurn(req:Request,control:any={}){
   let {form,answer,effect}=operation;
   if(effect==='business'&&operation.continueForm){
    // P2-06: answer the question, then continue the request from its next step with the preferences already kept.
-   await assertAccess();const response=await answerConversation();if(!response.ok)return response;const data=await response.json();
+   await assertAccess();const response=await answerConversation();if(!answeredResponse(response))return response;const data=await response.json();
    let next=form,followUp=formQuestion(form);
    if(form.phase==='availability')({form:next,answer:followUp}=await checkAvailability(form));
    const message=await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:followUp,sources:[],grounded:false});
