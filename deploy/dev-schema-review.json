@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
+  "sourceSchemaSha256": "c1eb7e48d0a8396d88bb384eac7c0d268ab4f2abce8067f17630cac484b6e1c3",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -21,6 +21,10 @@
     {
       "sha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
       "description": "Fresh-install baseline with the spec v3.1 tables (2026.12.07)"
+    },
+    {
+      "sha256": "c1eb7e48d0a8396d88bb384eac7c0d268ab4f2abce8067f17630cac484b6e1c3",
+      "description": "Fresh-install baseline with the v0.7 staff console tables (2026.12.07)"
     }
   ],
   "migrations": [
@@ -57,6 +61,16 @@
         "ProcessLease",
         "RateCounter"
       ]
+    },
+    {
+      "file": "database/005-staff-console.sql",
+      "sha256": "311407362c1883177b0157d78295fcf400c5803d6c40738a1a49c199cef9ebe5",
+      "tables": [
+        "CustomerProfile",
+        "StaffAuditEvent",
+        "StaffNote"
+      ],
+      "rollback": "database/rollback/005-staff-console.sql (manual; refuses while any of the tables holds rows)"
     }
   ],
   "existingTableChanges": [

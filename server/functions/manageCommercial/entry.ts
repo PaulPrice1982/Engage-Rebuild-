@@ -1,6 +1,7 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
+import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 export default async function(req){try{
  const client=createClientFromRequest(req),user=await requestUser(client,req);if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),service=client.asServiceRole;
@@ -16,7 +17,9 @@ export default async function(req){try{
  if(body.action==='requestStatus'){
   const item=await service.entities.CommercialRequest.get(String(body.id));if(item.workspace_id!==ws.id)return Response.json({error:'Request not found.'},{status:404});
   if(!['new','contacted','completed','closed'].includes(body.status))return Response.json({error:'Choose a valid status.'},{status:400});
-  return Response.json({item:await service.entities.CommercialRequest.update(item.id,{status:body.status})});
+  const updated=await service.entities.CommercialRequest.update(item.id,{status:body.status});
+  await auditStaff(service,user,{workspaceId:ws.id,action:'customer.commercial_request_status',before:{request:item.id,kind:item.kind,status:item.status||'new'},after:{request:item.id,kind:item.kind,status:body.status}});
+  return Response.json({item:updated});
  }
  if(body.action==='save'){
   const raw=body.settings||{},allowance=Number(raw.monthly_token_allowance||0),days=Number(raw.conversation_retention_days||30);
@@ -25,7 +28,9 @@ export default async function(req){try{
   if(changes.legal_hold&&!changes.legal_hold_reason)return Response.json({error:'Record a reason for the legal hold.'},{status:400});
   for(const key of ['upgrade_url','credits_url']){const value=String(raw[key]||'').trim();if(value){try{const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password)throw Error();}catch{return Response.json({error:'Checkout links must use HTTPS without credentials.'},{status:400});}}changes[key]=value;}
   if(raw.pre_agent_baseline){const baseline=raw.pre_agent_baseline,from=Date.parse(baseline.from),to=Date.parse(baseline.to);if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to>Date.now())return Response.json({error:'Use a completed baseline period with a start before its end.'},{status:400});const result:any={from:new Date(from).toISOString(),to:new Date(to).toISOString(),source:String(baseline.source||'').trim().slice(0,500)};if(!result.source)return Response.json({error:'Record where the verified baseline figures came from.'},{status:400});for(const key of ['conversations','leads','bookings']){const value=Number(baseline[key]);if(!Number.isSafeInteger(value)||value<0)return Response.json({error:'Baseline counts must be non-negative whole numbers.'},{status:400});result[key]=value;}changes.pre_agent_baseline=result;}
-  const workspace=await service.entities.Workspace.update(ws.id,changes);return Response.json({workspace});
+  const workspace=await service.entities.Workspace.update(ws.id,changes);
+  const diff=changedFields(ws,changes,Object.keys(changes));if(diff.changed.length)await auditStaff(service,user,{workspaceId:ws.id,action:'customer.usage_settings_saved',before:diff.before,after:diff.after,reason:changes.legal_hold?changes.legal_hold_reason:''});
+  return Response.json({workspace});
  }
  return Response.json({error:'Unknown action.'},{status:400});
 }catch{return Response.json({error:'Usage settings could not be updated.'},{status:500});}}

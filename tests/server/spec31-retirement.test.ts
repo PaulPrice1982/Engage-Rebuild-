@@ -89,8 +89,10 @@ test('before sign-off adopted guidance still applies; after it only safety rules
 test('no hidden injection path: only the gated persona module reads guidance for the assistant',()=>{
  const files:string[]=[];const walk=(d:string)=>{for(const name of readdirSync(d)){const p=join(d,name);if(statSync(p).isDirectory())walk(p);else if(/\.(ts|mjs|js)$/.test(name))files.push(p);}};
  walk(new URL('../../server',import.meta.url).pathname);
+ // v0.7: shared/customer-export.ts was reviewed and added. It copies guidance into an owner-only GDPR export zip and
+ // never feeds the assistant.
  const readers=files.filter(file=>/\b(?:AgentGuidance|SectorInsight|LearningInsight)\b/.test(readFileSync(file,'utf8'))).map(file=>file.split('/server/')[1]).sort();
- assert.deepEqual(readers,['functions/manageLearning/entry.ts','functions/manageSectorLearning/entry.ts','shared/guidance-retirement.ts','shared/persona.ts','shared/retention.ts'],
+ assert.deepEqual(readers,['functions/manageLearning/entry.ts','functions/manageSectorLearning/entry.ts','shared/customer-export.ts','shared/guidance-retirement.ts','shared/persona.ts','shared/retention.ts'],
   'a new reader of behaviour-update records must be reviewed against the retirement gate');
  const persona=readFileSync(new URL('../../server/shared/persona.ts',import.meta.url),'utf8');
  assert.match(persona,/return permittedGuidance\(allowed, await guidanceStage\(service\)\);/);

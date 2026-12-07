@@ -10,6 +10,7 @@ import {indexKnowledge,activateSources,createKnowledgeDraft} from '../shared/kno
 import {archiveWorkspaceGuidance} from '../shared/guidance-retirement.ts';
 import {runConversationAnalysis} from '../shared/conversation-analysis.ts';
 import {analysisSources} from '../shared/proposals.ts';
+import {runCustomerExport} from '../shared/customer-export.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -21,6 +22,10 @@ registerJobHandler('conversation_analysis',(job,{service,owner})=>runCheckpointe
  work:(workspace,context)=>runConversationAnalysis(service,workspace,{...context,payload:{...context.payload,run:job.queued_at}},analysisSources(service,workspace))}));
 registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The behaviour updates could not be archived. Try again.',
  work:async(workspace,context)=>{await context.step('archiving',{done:0,total:1});const report=await archiveWorkspaceGuidance(service,workspace,{actor:job.requested_by||'guidance-migration',run:job.queued_at,createKnowledgeDraft});return {...report,counts:{archived:report.archived}};}}));
+
+// v0.7 staff console: a platform owner's data export for one customer (shared/customer-export.ts).
+registerJobHandler('customer_export',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The data export could not be completed. Try again.',
+ work:(workspace,context)=>runCustomerExport(service,workspace,context)}));
 
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});

@@ -213,4 +213,98 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// v0.7 staff console: suspend reason and owner-only archive, the Customers list filters, the company record, notes,
+// the audit log with Verify chain, staff roles on Admin access, customer users and the owner-only data export.
+{
+ const staffUi={...components,formatDateTime:value=>value?'DT('+value+')':'',formatDate:value=>value||'',crypto:{randomUUID:()=>'req-1'},sessionStorage:{getItem:()=>null}};
+ const calls=[];const invoke=answers=>async(name,body)=>{calls.push({name,body});const answer=answers[name+':'+body.action]??answers[name];if(answer instanceof Error)throw answer;return {data:typeof answer==='function'?answer(body):answer||{}};};
+ const submitForm=tree=>nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ // Suspend needs a reason; only a platform owner sees Archive.
+ const actionsFor=role=>mount('src/components/admin/CustomerActions.jsx','CustomerActions',{...staffUi,useAuth:()=>({user:{role:'admin',staff_role:role}}),useToast:()=>({toast(){}}),base44:{functions:{invoke:invoke({manageCustomer:{workspace:{id:'w1'},notice:'Suspended.'}})}}});
+ const props={workspace:{id:'w1',business_name:'Synthetic Bakery',customer_state:'active'},onChange(){}};
+ const admin=actionsFor('administrator');let tree=admin.render(props);
+ check(!byText(tree,'Archive customer')&&byText(tree,'Suspend customer'),'an administrator can suspend but not archive a customer');
+ const owner=actionsFor('owner');tree=owner.render(props);check(byText(tree,'Archive customer'),'a platform owner can archive a customer');
+ byText(tree,'Suspend customer').props.onClick();tree=owner.render(props);
+ const submitButton=()=>nodes(tree).filter(n=>n.type==='Button').find(n=>words(n).includes('Suspend customer')&&n.props.variant==='default');
+ check(words(tree).includes('Reason (required, recorded in the audit log)')&&submitButton().props.disabled===true,'suspending cannot be confirmed without a reason');
+ nodes(tree).find(n=>n.props['aria-label']==='Reason').props.onChange({target:{value:'Unpaid invoice 0042'}});tree=owner.render(props);
+ check(submitButton().props.disabled===false,'a reason of five or more characters enables Suspend');
+ calls.length=0;await submitForm(tree);check(calls[0]?.name==='manageCustomer'&&calls[0].body.action==='suspend'&&calls[0].body.reason==='Unpaid invoice 0042','the reason is sent with the suspension');
+
+ // Customers list: lifecycle, account manager, tag and region filters, and search across the company record.
+ const match=mount('src/pages/AdminCustomers.jsx','(p=>matchesRecord(p.ws,p.record,p.filters))',{...staffUi});
+ const ws={business_name:'Synthetic Bakery',owner_email:'owner@bakery.invalid'},record={lifecycle_stage:'at_risk',account_manager:'am@detent.invalid',tags:['Priority','bakery'],region:'UK',trading_name:'Bakes & Co'};
+ const m=filters=>match.render({ws,record,filters});
+ check(m({stage:'at_risk'})&&!m({stage:'live'}),'the lifecycle filter matches the stage');
+ check(m({manager:'am@detent.invalid'})&&!m({manager:'none'})&&match.render({ws,record:{},filters:{manager:'none'}}),'the account manager filter includes Not assigned');
+ check(m({tag:'priority'})&&!m({tag:'florist'}),'the tag filter ignores case');
+ check(m({region:'UK'})&&!m({region:'EU'}),'the region filter matches the region');
+ check(m({search:'bakes & co'})&&m({search:'am@detent'})&&m({search:'priority'})&&!m({search:'florist'}),'search covers trading name, account manager and tags');
+
+ // Company record: prefilled until saved; saving sends the revision.
+ const profile={legal_name:'Synthetic Bakery Ltd',trading_name:'Synthetic Bakery',lifecycle_stage:'onboarding',tags:['priority'],saved:false,revision:0,registered_address:{line1:'1 High Street'},billing_contact:{email:'billing@bakery.invalid'},lifecycle_history:[]};
+ calls.length=0;
+ const company=mount('src/components/admin/CustomerCompany.jsx','CustomerCompany',{...staffUi,base44:{functions:{invoke:invoke({'manageCustomerRecord:get':{profile,staff:[{email:'am@detent.invalid',name:'Account Manager'}],options:{sizes:['1-9'],regions:[{value:'UK',label:'UK'}],lifecycle:[{value:'onboarding',label:'Onboarding'},{value:'at_risk',label:'At risk'}]}},'manageCustomerRecord:save':body=>({profile:{...body.values,tags:['priority'],saved:true,revision:1,updated_date:'2026-12-07T10:00:00Z',updated_by:'am@detent.invalid'},notice:'Company details saved.'})})}}});
+ tree=company.render({workspace:{id:'w1'}});await flush();tree=company.render({workspace:{id:'w1'}});
+ check(words(tree).includes('Not saved yet. These details are filled in from the workspace')&&nodes(tree).some(n=>n.type==='input'&&n.props.value==='Synthetic Bakery Ltd')&&nodes(tree).some(n=>n.props['aria-label']==='Registered address Address line 1'&&n.props.value==='1 High Street'),'the company record shows prefilled workspace details until saved');
+ check(nodes(tree).some(n=>n.type==='option'&&n.props.value==='am@detent.invalid'),'the account manager is chosen from Detent staff');
+ await submitForm(tree);tree=company.render({workspace:{id:'w1'}});
+ const saved=calls.find(c=>c.body.action==='save');check(saved&&saved.body.revision===0&&saved.body.values.legal_name==='Synthetic Bakery Ltd'&&words(tree).includes('Company details saved.'),'saving sends the revision it was based on and confirms');
+
+ // Notes: only the author can edit; anyone can pin. The timeline merges kinds and filters them.
+ const notes=[{id:'n1',author:'me@detent.invalid',body:'Mine',pinned:true,created_date:'2026-12-01T09:00:00Z'},{id:'n2',author:'other@detent.invalid',body:'Theirs',pinned:false,created_date:'2026-12-02T09:00:00Z'}];
+ const timeline=mount('src/components/admin/CustomerTimeline.jsx','CustomerTimeline',{...staffUi,base44:{functions:{invoke:invoke({'manageCustomerRecord:notes':{notes,me:'me@detent.invalid'},'manageCustomerRecord:timeline':{items:[{id:'t1',kind:'audit',title:'Customer suspended',at:'2026-12-03T09:00:00Z',actor:'me@detent.invalid'},{id:'t2',kind:'lifecycle',title:'Customer created',at:'2026-11-01T09:00:00Z'}]}})}}});
+ tree=timeline.render({workspace:{id:'w1'}});await flush();tree=timeline.render({workspace:{id:'w1'}});
+ const allNotes=nodes(tree).find(n=>n.props['aria-label']==='Staff notes');
+ check(nodes(allNotes).filter(n=>n.type==='Button'&&words(n)==='Edit').length===1&&nodes(allNotes).filter(n=>n.type==='Button'&&['Pin','Unpin'].includes(words(n))).length===2,'staff edit only their own notes but can pin any');
+ check(nodes(tree).some(n=>n.props['aria-label']==='Pinned notes'&&words(n).includes('Mine')),'pinned notes are shown at the top');
+ nodes(tree).find(n=>n.props['aria-label']==='Timeline filter').props.onChange({target:{value:'lifecycle'}});tree=timeline.render({workspace:{id:'w1'}});
+ const shownTimeline=words(nodes(tree).find(n=>n.props['aria-label']==='Timeline'));
+ check(shownTimeline.includes('Customer created')&&!shownTimeline.includes('Customer suspended'),'the timeline filters by kind');
+
+ // Audit log: platform view has Verify chain and a customer filter; a customer's Audit tab has neither.
+ const event={id:'e1',at:'2026-12-07T10:00:00Z',actor:'me@detent.invalid',label:'Customer suspended',reason:'Unpaid invoice',customer:'Synthetic Bakery',workspace_id:'w1',detail:{before:{customer_state:'active'},after:{customer_state:'suspended'}}};
+ let verifyResult={ok:true,checked:3,verified_at:'2026-12-07T10:05:00Z'};
+ const auditUi=()=>mount('src/components/admin/StaffAuditLog.jsx','StaffAuditLog',{...staffUi,base44:{functions:{invoke:invoke({'manageStaffAudit:list':{items:[event],actions:[{value:'customer.suspended',label:'Customer suspended'}],more:false},'manageStaffAudit:verify':()=>verifyResult})}}});
+ const platform=auditUi();tree=platform.render({customers:[{id:'w1',business_name:'Synthetic Bakery'}]});await flush();tree=platform.render({customers:[{id:'w1',business_name:'Synthetic Bakery'}]});
+ check(words(tree).includes('Customer suspended')&&words(tree).includes('Unpaid invoice')&&words(tree).includes('customer state: suspended')&&nodes(tree).some(n=>n.props['aria-label']==='Customer'),'the audit log shows who, what, why and the change, with a customer filter');
+ calls.length=0;nodes(tree).find(n=>n.props['aria-label']==='Actor').props.onChange({target:{value:'me@'}});nodes(tree).find(n=>n.props['aria-label']==='From date').props.onChange({target:{value:'2026-12-01'}});
+ tree=platform.render({customers:[]});nodes(tree).find(n=>n.props['aria-label']==='Audit log filters').props.onSubmit({preventDefault(){}});tree=platform.render({customers:[]});await flush();
+ check(calls.some(c=>c.body.action==='list'&&c.body.actor==='me@'&&c.body.from==='2026-12-01'),'applying filters sends actor and dates');
+ await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
+ check(words(tree).includes('Chain intact: 3 events checked'),'Verify chain reports an intact chain');
+ verifyResult={ok:false,checked:1,brokenEvent:{action:'customer.suspended',at:'2026-12-07T10:00:00Z'}};await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
+ check(words(tree).includes('Chain broken at event 2'),'Verify chain reports where the chain breaks');
+ const tab=auditUi();tree=tab.render({workspaceId:'w1'});await flush();tree=tab.render({workspaceId:'w1'});
+ check(!byText(tree,'Verify chain')&&!nodes(tree).some(n=>n.props['aria-label']==='Customer')&&calls.some(c=>c.body.workspaceId==='w1'),'the customer Audit tab lists only that customer');
+
+ // Admin access: roles shown; only an owner can add staff or change roles.
+ const staffList={items:[{email:'admin2@detent.invalid',full_name:'Second',staff_role:'administrator',expires_at:'2027-01-01T00:00:00Z',last_login_at:'2026-12-06T09:00:00Z'}]};
+ const accessFor=role=>mount('src/components/admin/SuperAdminsPanel.jsx','SuperAdminsPanel',{...staffUi,useAuth:()=>({user:{role:'admin',email:'me@detent.invalid',staff_role:role}}),SuperAdminCredentials:'SuperAdminCredentials',base44:{functions:{invoke:invoke({manageAdminAccess:staffList})}}});
+ const asAdmin=accessFor('administrator');tree=asAdmin.render({});await flush();tree=asAdmin.render({});
+ check(words(tree).includes('Your role: Administrator')&&words(tree).includes('admin2@detent.invalid · Administrator')&&!words(tree).includes('Add a super admin')&&!byText(tree,'Make platform owner'),'an administrator sees roles but cannot change access');
+ const asOwner=accessFor('owner');tree=asOwner.render({});await flush();tree=asOwner.render({});
+ check(words(tree).includes('Your role: Platform owner')&&words(tree).includes('Add a super admin')&&byText(tree,'Make platform owner')&&nodes(tree).some(n=>n.props.id==='super-admin-role'),'a platform owner can add staff with a role and change roles');
+
+ // Customer users: last sign-in, deactivate, reactivate and resend invitation.
+ const users=[{email:'a@bakery.invalid',role:'customer_admin',account_status:'Registered',last_login_at:'2026-12-05T08:00:00Z'},{email:'b@bakery.invalid',role:'agent_user',account_status:'Invited'},{email:'c@bakery.invalid',role:'agent_user',account_status:'Deactivated',deactivated:true}];
+ calls.length=0;
+ const usersUi=mount('src/components/admin/WorkspaceUsers.jsx','WorkspaceUsers',{...staffUi,PilotAccessPanel:'PilotAccessPanel',base44:{functions:{invoke:invoke({'manageWorkspaceUsers:list':{users},'manageWorkspaceUsers:deactivate':{notice:'User deactivated.'}})}}});
+ const usersProps={workspace:{id:'w1',owner_email:'owner@bakery.invalid'},onWorkspaceChange(){}};
+ tree=usersUi.render(usersProps);await flush();tree=usersUi.render(usersProps);
+ const row=email=>nodes(tree).find(n=>n.type==='tr'&&words(n).includes(email));
+ check(words(row('a@bakery.invalid')).includes('DT(2026-12-05T08:00:00Z)')&&words(row('b@bakery.invalid')).includes('Never'),'last sign-in is shown, or Never');
+ check(byText(row('a@bakery.invalid'),'Deactivate')&&byText(row('c@bakery.invalid'),'Reactivate')&&!byText(row('c@bakery.invalid'),'Deactivate')&&byText(row('b@bakery.invalid'),'Resend invitation'),'deactivate, reactivate and resend invitation are offered where they apply');
+ byText(row('a@bakery.invalid'),'Deactivate').props.onClick();tree=usersUi.render(usersProps);
+ check(words(tree).includes('Deactivate this user?')&&words(tree).includes('cannot sign in until reactivated'),'deactivation is confirmed and explained');
+ await byText(tree,'Confirm deactivation').props.onClick();
+ check(calls.some(c=>c.body.action==='deactivate'&&c.body.email==='a@bakery.invalid'),'confirming deactivates the user');
+
+ // Data export: platform owners only.
+ const exportFor=role=>mount('src/components/admin/CustomerExportPanel.jsx','CustomerExportPanel',{...staffUi,useAuth:()=>({user:{role:'admin',staff_role:role}}),base44:{functions:{invoke:invoke({'manageCustomerExport:list':{items:[{id:'j1',status:'completed',queued_at:'2026-12-07T09:00:00Z',requested_by:'me@detent.invalid',size:2048,expires_at:'2026-12-08T09:00:00Z',downloadable:true}],hours:24}})}}});
+ tree=exportFor('administrator').render({workspace:{id:'w1'}});check(words(tree).includes('Only a platform owner can export customer data.')&&!byText(tree,'Start export'),'an administrator cannot export customer data');
+ const exporter=exportFor('owner');tree=exporter.render({workspace:{id:'w1'}});await flush();tree=exporter.render({workspace:{id:'w1'}});
+ check(byText(tree,'Start export').props.disabled===true&&byText(tree,'Download')&&words(tree).includes('2.00 KB')&&words(tree).includes('link expires DT(2026-12-08T09:00:00Z)'),'an owner needs a reason to start an export and can download a ready one before it expires');
+}
 console.log(checks+' spec v3.1 console checks passed.');

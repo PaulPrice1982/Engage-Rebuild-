@@ -12,6 +12,10 @@ export const WORKSPACE_SECTIONS=[
  {id:'calendar',label:'Calendar',icon:'CalendarDays'},
  {id:'users',label:'Team access',icon:'UserRoundCog',staff:true},
  {id:'ai',label:'AI & voice',icon:'AudioLines',staff:true},
+ // v0.7 staff console: the customer record, notes and timeline, and this customer's part of the staff audit log.
+ {id:'company',label:'Company',icon:'Building2',staff:true},
+ {id:'timeline',label:'Notes & timeline',icon:'NotebookPen',staff:true},
+ {id:'audit',label:'Audit',icon:'ShieldCheck',staff:true},
  {id:'preview',label:'Try assistant',icon:'MessagesSquare'},
  {id:'embed',label:'Add to website',icon:'Code2'},
  {id:'conversations',label:'Conversations',icon:'History'},
@@ -21,7 +25,7 @@ export const ADMIN_WORKSPACE_GROUPS=[
  {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['leads','bd','flows','calendar']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations']},
- {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','data']},
+ {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','data','company','timeline','audit']},
 ];
 export function currentWorkspaceSection(value,adminMode){if(value==='crm')value='leads';return workspaceSections(adminMode).some(item=>item.id===value)?value:'dashboard';}
 // Customer portal layout (Engage v1.3 design): three groups, with Settings expandable. Conversations, Try assistant and
@@ -57,4 +61,7 @@ export const STAFF_SECTION_COPY={
  data:['Usage & data','Set usage alerts, data retention and upgrade or credit requests for this customer.'],
  users:['Team access','Manage who in this customer’s business can sign in to the workspace.'],
  ai:['AI & voice','Choose the answer provider, voice and feature switches for this customer.'],
+ company:['Company','Company details, contacts, account manager, tags and lifecycle stage for this customer.'],
+ timeline:['Notes & timeline','Staff-only notes and everything that has happened on this account, newest first.'],
+ audit:['Audit','Every staff change made to this customer, from the staff audit log.'],
 };

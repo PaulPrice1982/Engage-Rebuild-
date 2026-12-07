@@ -27,6 +27,7 @@ import AdminHome from '@/pages/AdminHome';
 import AdminCustomers from '@/pages/AdminCustomers';
 import AdminWorkspace from '@/pages/AdminWorkspace';
 import AdminSectorLearning from '@/pages/AdminSectorLearning';
+import AdminAuditLog from '@/pages/AdminAuditLog';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import RequireAdmin from '@/components/RequireAdmin';
 import ConsoleLayout from '@/components/ConsoleLayout';
@@ -84,6 +85,7 @@ const AuthenticatedApp = () => {
             <Route path="/admin/customers" element={<AdminCustomers />} />
             <Route path="/admin/customers/:workspaceId" element={<AdminWorkspace />} />
             <Route path="/admin/sector-learning" element={<AdminSectorLearning />} />
+            <Route path="/admin/audit" element={<AdminAuditLog />} />
           </Route>
         </Route>
       </Route>

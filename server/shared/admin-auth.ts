@@ -20,5 +20,6 @@ export async function adminPrincipal(base44,token){
  const credential=await service.entities.AdminCredential.get(session.credential_id).catch(()=>null);
  if(!activeCredential(credential)||credential.session_version!==session.session_version)return null;
  return {id:'detent-admin:'+credential.id,email:credential.email,full_name:credential.full_name||credential.email,
-  role:'admin',auth_method:'detent_admin_password',admin_credential_id:credential.id,admin_session_id:session.id,expires_at:session.expires_at};
+  // v0.7: a credential issued before staff roles has no staff_role and is a platform owner.
+  role:'admin',staff_role:credential.staff_role==='administrator'?'administrator':'owner',auth_method:'detent_admin_password',admin_credential_id:credential.id,admin_session_id:session.id,expires_at:session.expires_at};
 }

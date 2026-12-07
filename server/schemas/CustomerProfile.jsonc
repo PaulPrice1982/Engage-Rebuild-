@@ -1,0 +1,113 @@
+{
+  "name": "CustomerProfile",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "legal_name": {
+      "type": "string"
+    },
+    "trading_name": {
+      "type": "string"
+    },
+    "company_number": {
+      "type": "string"
+    },
+    "vat_number": {
+      "type": "string"
+    },
+    "registered_address": {
+      "type": "object",
+      "description": "{line1, line2, city, postcode, country}"
+    },
+    "billing_address": {
+      "type": "object",
+      "description": "{line1, line2, city, postcode, country}"
+    },
+    "billing_contact": {
+      "type": "object",
+      "description": "{name, email, phone}"
+    },
+    "website": {
+      "type": "string"
+    },
+    "sector": {
+      "type": "string"
+    },
+    "company_size": {
+      "type": "string",
+      "enum": [
+        "",
+        "1-9",
+        "10-49",
+        "50-249",
+        "250-999",
+        "1000+"
+      ]
+    },
+    "account_manager": {
+      "type": "string",
+      "description": "Email of the Detent staff member who manages this customer"
+    },
+    "tags": {
+      "type": "array",
+      "default": []
+    },
+    "lifecycle_stage": {
+      "type": "string",
+      "enum": [
+        "onboarding",
+        "live",
+        "at_risk",
+        "churned"
+      ]
+    },
+    "lifecycle_history": {
+      "type": "array",
+      "default": [],
+      "description": "[{from, to, at, by, reason}] lifecycle stage changes, newest last"
+    },
+    "region": {
+      "type": "string",
+      "enum": [
+        "",
+        "UK",
+        "EU",
+        "US_CA",
+        "APAC"
+      ]
+    },
+    "revision": {
+      "type": "number"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

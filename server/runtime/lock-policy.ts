@@ -16,6 +16,8 @@ export const UNLOCKED=new Set([
  'ingestDocument','manageJobs',
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
+ // v0.7 staff console: the audit log only reads; an export queues a job (its own lock) and a download only reads a file.
+ 'manageStaffAudit','manageCustomerExport',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);

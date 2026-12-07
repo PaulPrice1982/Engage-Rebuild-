@@ -18,6 +18,10 @@ import StatusPill from '@/components/StatusPill';
 import CustomerActions from '@/components/admin/CustomerActions';
 import WorkspaceUsers from '@/components/admin/WorkspaceUsers';
 import TenantAISettings from '@/components/admin/TenantAISettings';
+import CustomerCompany from '@/components/admin/CustomerCompany';
+import CustomerTimeline from '@/components/admin/CustomerTimeline';
+import StaffAuditLog from '@/components/admin/StaffAuditLog';
+import CustomerExportPanel from '@/components/admin/CustomerExportPanel';
 import KnowledgePanel from '@/components/knowledge/KnowledgePanel';
 import AgentPlayground from '@/components/agent/AgentPlayground';
 import AgentPanel from '@/components/agent/AgentPanel';
@@ -103,6 +107,10 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
+        {section==='data'&&adminMode&&<CustomerExportPanel workspace={ws}/>}
+        {section==='company'&&adminMode&&<CustomerCompany workspace={ws}/>}
+        {section==='timeline'&&adminMode&&<CustomerTimeline workspace={ws}/>}
+        {section==='audit'&&adminMode&&<StaffAuditLog workspaceId={ws.id}/>}
         {section==='knowledge'&&<div className={'ep-screen'+(suggestionsOpen&&behaviourUpdates?' ep-has-panel':'')}>
           <div><KnowledgePanel key={ws.id} workspace={ws} onWorkspaceChange={update} suggestionsOpen={suggestionsOpen} onSuggestions={behaviourUpdates?()=>setSuggestionsOpen(open=>!open):undefined} /></div>
           {behaviourUpdates&&<div hidden={!suggestionsOpen}><LearningPanel key={ws.id+':'+ws.sector_learning_opt_in} workspace={ws} asPanel onClose={()=>setSuggestionsOpen(false)} /></div>}
