@@ -259,3 +259,27 @@ test('the visitor’s reply path never waits for the brief',async()=>{
   assert.equal((await lead(id)).handover.brief.source,'ai');
  }finally{process.env.PROVIDER_STUB_BRIEF_MS='5';}
 });
+
+test('a failed send is recorded, retried with backoff and then shown as failed for a manual Resend',async()=>{
+ const workspace=await confirmedWorkspace();
+ const {id}=await bookAppointment(workspace,{name:'Hana Lee',email:'hana@example.invalid'});
+ await waitFor(async()=>(await lead(id)).handover?.email?.state==='sent');
+ const ws=await store.entity('Workspace').get(workspace.id);
+ const failing=async()=>{throw new Error('SMTP down');};
+ const service={entities:store.entities()};
+ let result:any=await handover.processHandover(service,{workspace:ws,kind:'LeadRequest',id,resend:true,send:failing});
+ assert.equal(result.email.state,'retrying');assert.ok(Date.parse(result.email.next_attempt_at)>Date.now()+50_000,'the first retry waits about a minute');
+ assert.deepEqual(result.email.attempts.slice(-2).map((a:any)=>a.result),['failed','retrying']);
+ await handover.settleHandovers();
+ const retry=(await store.entity('BackgroundJob').filter({workspace_id:workspace.id,type:'handover',status:'queued'},'-created_date',5))[0];
+ assert.ok(retry&&Date.parse(retry.available_at)>Date.now(),'a retry job is queued for later');
+ const {claimNextJob}=await import('../../server/shared/jobs.ts');
+ assert.equal(await claimNextJob({owner:'test-worker',types:['handover']}),null,'it is not claimed before it is due');
+ for(let i=0;i<4;i++)result=await handover.processHandover(service,{workspace:ws,kind:'LeadRequest',id,send:failing});
+ assert.equal(result.email.state,'failed','after the retries it is shown as failed');
+ await handover.settleHandovers();
+ const owner=await signIn(BRIDAL_OWNER,BRIDAL_PASSWORD);
+ const view=await owner('manageHandover',{workspaceId:workspace.id,action:'record',source:'enquiry',id});
+ assert.equal(view.data.handover.email.state,'failed');assert.equal(view.data.handover.can_resend,true);
+ await store.entity('BackgroundJob').updateMany({workspace_id:workspace.id,type:'handover',status:'queued'},{status:'cancelled'});
+});
