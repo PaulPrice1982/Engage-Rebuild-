@@ -61,3 +61,40 @@ test('conversation retention can run outside Dev when switched on, and stays off
   assert.equal(await store.entity('Conversation').get(conversation.id).then((row:any)=>row.anonymised,()=>'removed'),'removed');
  }finally{delete process.env.ENGAGE_RETENTION;}
 });
+
+async function staffToken(email:string,staff_role:'owner'|'administrator'){
+ const admin=await import('../../server/shared/admin-auth.ts');
+ const salt=admin.secret(),adminPassword='staff-'+randomBytes(16).toString('hex');
+ await store.entity('AdminCredential').create({email,scope:'detent_admin',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString(),salt,password_hash:await admin.passwordHash(adminPassword,salt),session_version:admin.secret(),staff_role});
+ const result=await call('','adminPasswordLogin',{email,password:adminPassword});assert.equal(result.status,200,JSON.stringify(result.data));return result.data.token as string;
+}
+const staffCall=async(token:string,name:string,body:any)=>{const response=await fetch(await start()+'/api/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json','x-detent-admin':token},body:JSON.stringify(body)});return {status:response.status,data:await response.json().catch(()=>({}))};};
+
+test('only a platform owner can edit plans, prices and the conversation cap',async()=>{
+ const administrator=await staffToken('administrator@detent.invalid','administrator'),owner=await staffToken('owner@detent.invalid','owner');
+ const tier={key:'sec-review',name:'Security review plan',kind:'add_on',currency:'GBP'};
+ for(const body of [{action:'saveTier',tier},{action:'saveCap',cap:{}},{action:'saveSubscription',workspaceId:(await workspace('Billing Bridal','billing-owner@a.invalid')).id,subscription:{}}]){
+  const denied=await staffCall(administrator,'manageBilling',body);
+  assert.equal(denied.status,403,body.action+' '+JSON.stringify(denied.data));
+  assert.match(String(denied.data.error),/platform owner/);
+ }
+ const allowed=await staffCall(owner,'manageBilling',{action:'saveTier',tier});
+ assert.notEqual(allowed.status,403,JSON.stringify(allowed.data));
+});
+
+test('a pilot session pinned to one workspace cannot use the members path into another',async()=>{
+ await start();
+ const email='pilot-member@a.invalid';
+ const home=await store.entity('Workspace').create({name:'Pilot home',owner_email:'pilot-owner@a.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active'});
+ const other=await store.entity('Workspace').create({name:'Other bridal',owner_email:'other-owner@b.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active'});
+ const existing=(await store.entity('PilotSettings').filter({name:'pilot'},undefined,1))[0];
+ const settings=existing?await store.entity('PilotSettings').update(existing.id,{enabled:true,version:'pilot-v1'}):await store.entity('PilotSettings').create({name:'pilot',enabled:true,version:'pilot-v1'});
+ const grant=await store.entity('PilotGrant').create({workspace_id:home.id,email,version:settings.version,session_version:'grant-s1',workspace_version:'',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString()});
+ const token=randomBytes(32).toString('hex');
+ await store.entity('PilotSession').create({token_digest:auth.digest(token),grant_id:grant.id,version:settings.version,session_version:'grant-s1',expires_at:new Date(Date.now()+3600000).toISOString()});
+ const pilotCall=async(body:any)=>{const response=await fetch(await start()+'/api/functions/manageLiveHandover',{method:'POST',headers:{'Content-Type':'application/json','x-detent-pilot':token},body:JSON.stringify(body)});return {status:response.status,data:await response.json().catch(()=>({}))};};
+ const own=await pilotCall({workspaceId:home.id,action:'inbox'});
+ assert.equal(own.status,200,JSON.stringify(own.data));
+ const crossed=await pilotCall({workspaceId:other.id,action:'inbox'});
+ assert.equal(crossed.status,403,JSON.stringify(crossed.data));
+});
