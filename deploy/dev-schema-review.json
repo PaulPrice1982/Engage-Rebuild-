@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
+  "sourceSchemaSha256": "0e1c7e883f811460a993fbca037b5db172606a39ef729a33035c133e592b5fcb",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -21,6 +21,10 @@
     {
       "sha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
       "description": "Fresh-install baseline with the spec v3.1 tables (2026.12.07)"
+    },
+    {
+      "sha256": "0e1c7e883f811460a993fbca037b5db172606a39ef729a33035c133e592b5fcb",
+      "description": "Fresh-install baseline with the ConversationAuditEvent table (v0.7 masterreq, 07/12/2026)"
     }
   ],
   "migrations": [
@@ -56,6 +60,13 @@
         "IdempotencyRecord",
         "ProcessLease",
         "RateCounter"
+      ]
+    },
+    {
+      "file": "database/012-conversation-audit.sql",
+      "sha256": "d01195ab3202d6f58062cdcdf9f1208c7a3917dee7ee67f98226bcf7ae2cdebe",
+      "tables": [
+        "ConversationAuditEvent"
       ]
     }
   ],

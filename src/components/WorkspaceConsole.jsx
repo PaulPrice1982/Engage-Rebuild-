@@ -18,6 +18,7 @@ import StatusPill from '@/components/StatusPill';
 import CustomerActions from '@/components/admin/CustomerActions';
 import WorkspaceUsers from '@/components/admin/WorkspaceUsers';
 import TenantAISettings from '@/components/admin/TenantAISettings';
+import CompliancePanel from '@/components/admin/CompliancePanel';
 import KnowledgePanel from '@/components/knowledge/KnowledgePanel';
 import AgentPlayground from '@/components/agent/AgentPlayground';
 import AgentPanel from '@/components/agent/AgentPanel';
@@ -117,7 +118,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
-        {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
+        {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}{adminMode&&<div className="mt-8"><CompliancePanel workspace={ws}/></div>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}
         {section==='embed'&&<div>
           <EmbedPanel workspace={ws} />

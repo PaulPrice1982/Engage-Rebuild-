@@ -14,11 +14,13 @@ import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-s
 
 export default async function(req:Request){try{
  const body=await req.json(),client=createClientFromRequest(req);
- if(['start','context','availability','submit'].includes(body.action)){
+ if(['start','context','availability','submit','personRequest'].includes(body.action)){
   const ws=await findWorkspaceByKey(client,body.key);if(!ws||ws.status!=='active'||!await widgetAccess(client,ws,req,body.hostOrigin,body._pilotSession))fail(403,'Assistant unavailable.');
   if(body.action==='start'){const token=newToken(),config=await callbackSnapshot(ws.id);const conversation=await entity('Conversation').create({workspace_id:ws.id,owner_email:ws.owner_email,callback_config:config,bd_version:-1,access_version:ws.access_version||'',session_digest:await digestToken(token),host_origin:normaliseOrigin(body.hostOrigin),expires_at:new Date(Date.now()+86400000).toISOString(),preview:'Callback request',message_count:0});return Response.json({conversationId:conversation.id,sessionToken:token});}
   let conversation=await entity('Conversation').get(String(body.conversationId||'')).catch(()=>null);
   if(!conversation||conversation.workspace_id!==ws.id||!body.sessionToken||conversation.session_digest!==await digestToken(String(body.sessionToken))||(conversation.access_version||'')!==(ws.access_version||'')||!(Date.parse(conversation.expires_at)>Date.now()))fail(403,'Start a new conversation to request a callback.');
+  // UX-06: the widget's Talk to a person option. One decision point (server/shared/person-request.ts), loaded on use.
+  if(body.action==='personRequest'){const {visitorAskedForPerson}=await import('../../shared/person-request.ts');const result=await visitorAskedForPerson(client.asServiceRole,ws,conversation,{channel:body.channel==='voice'?'voice':'text'});return Response.json({route:result.route,message:result.message});}
   if(body.action!=='context'&&!await hasApprovedHandoff(client.asServiceRole,ws,conversation))fail(403,HANDOFF_SCOPE_REQUIRED);
   const baseConfig=await atomic('callback-session:'+conversation.id,async()=>{const row=await entity('Conversation').get(conversation.id);if(row.callback_config)return row.callback_config;const snapshot=await callbackSnapshot(ws.id);await entity('Conversation').update(row.id,{callback_config:snapshot});return snapshot;});
   const bank=await handoffConfig(client.asServiceRole,ws,conversation),team=teamHandover(conversation.voice_form?.config?.team_handover||bank?.meta?.team_handover);
@@ -31,7 +33,11 @@ export default async function(req:Request){try{
    await entity('Conversation').update(conversation.id,{callback_offers:result.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});return Response.json({...result,timezone:config.timezone});
   }
   config.fields=scopedHandoverFields(config.fields,team,body.answers||{});
-  const result=await createCallback(ws,conversation,config,body);if(result.errors)return Response.json({error:'Check the highlighted details.',fields:result.errors},{status:400});return Response.json(publicResult(result.row));
+  const result=await createCallback(ws,conversation,config,body);if(result.errors)return Response.json({error:'Check the highlighted details.',fields:result.errors},{status:400});
+  // LEAD-01/02/05: store the route on the request and tell the visitor the confirmed next step; the expert's summary is
+  // sent in the background so the confirmation is not delayed.
+  const handoff=await routeHandoff(client.asServiceRole,ws,conversation,result.row);
+  return Response.json(handoff?{...publicResult(handoff.row),nextStep:handoff.route.visitorStep}:publicResult(result.row));
  }
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
  const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};
@@ -97,3 +103,13 @@ export default async function(req:Request){try{
  }
  fail(400,'Unknown callback action.');
 }catch(error){const status=error instanceof HttpError?error.status:500;if(status>=500)console.error(JSON.stringify({event:'callback_request_failed',status}));return Response.json({error:status<500?(error as Error).message:'The callback request could not be completed. Please retry.'},{status});}}
+// Loaded on use so the callback path keeps its existing imports. Any failure leaves the saved request untouched.
+async function routeHandoff(service:any,workspace:any,conversation:any,row:any){
+ try{
+  const [{qualifyHandoff,sendHandoffSummary},{knownAnswers:known},{sendEmail}]=await Promise.all([import('../../shared/handoff-summary.ts'),import('../../shared/bd.ts'),import('../../runtime/integrations.ts')]);
+  const answers=(await known(service,workspace.id,conversation.id)).map;
+  const prepared=await qualifyHandoff(service,{workspace,conversation,kind:'CallbackRequest',row,answers});
+  if(prepared)void sendHandoffSummary(service,{workspace,conversation,kind:'CallbackRequest',row:prepared.row,outcome:prepared.outcome,send:sendEmail}).catch(()=>{});
+  return prepared;
+ }catch{return null;}
+}

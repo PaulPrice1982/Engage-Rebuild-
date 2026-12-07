@@ -19,7 +19,7 @@ async function freshDatabase(name:string){
  await query("IF DB_ID(N'"+name+"') IS NOT NULL BEGIN ALTER DATABASE ["+name+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+name+"]; END; CREATE DATABASE ["+name+"];");
  await closeDatabase();process.env.SQL_DATABASE=name;
 }
-// Tables this fixture lacks: TranscriptImport (003) and, since spec v3.1, the migration 004 tables. Updated because the
+// Tables this fixture lacks: TranscriptImport (003) and, since spec v3.1, the migration 004 tables (and since v0.7, 012). Updated because the
 // package now carries migration 004 as well; the checks on 003 itself are unchanged.
 const ADDED=REVIEWED_MIGRATIONS.slice(1).flatMap((item:any)=>item.tables);
 const job=(n:number)=>({id:'import-'+'b'.repeat(11)+n+'-1',revision:1,status:'proposed',file_name:'call-'+n+'.txt',format:'txt',purpose:'workflow_design',checksum:String(n).repeat(64),
@@ -76,6 +76,8 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   await entity('TranscriptImport').deleteMany({workspace_id:workspace.id});
   await atomic('rollback-003',()=>batches(rollback));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'An empty table is removed');
+  // v0.7 masterreq: migration 012 is rolled back first (newest first), with its own script that refuses a table holding rows.
+  await atomic('rollback-012',async()=>batches(await read('database/rollback/012-conversation-audit.sql')));
   // Migration 004 is rolled back with its own script, which also refuses tables that hold rows.
   await atomic('rollback-004',async()=>batches(await read('database/rollback/004-spec-v31.sql')));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'The empty v3.1 tables are removed');

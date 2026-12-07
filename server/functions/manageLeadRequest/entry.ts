@@ -110,9 +110,12 @@ export default async function (req) {
       if (extraEntries.length) await log(service, { workspace: ws, leadId: lead.id, actor: email || phone, action: 'Callback form answers recorded', detail: extraEntries.map((entry) => entry.key).join(', ') });
       await service.entities.LeadAnswer.updateMany({ workspace_id: ws.id, conversation_id: conversation.id }, { $set: { lead_id: lead.id } });
       await service.entities.Conversation.update(conversation.id, { bd_state: 'requested', lead_id: lead.id });
+      // LEAD-01/02/05: route stored on the lead, confirmed next step for the visitor, expert summary in the background.
+      const handoff = await routeLeadHandoff(service, ws, conversation, lead, answers);
       return Response.json({
         id: lead.id, stage: fields.stage, score, reasons,
         message: confirmation,
+        ...(handoff ? { nextStep: handoff.route.visitorStep, route: handoff.outcome.route } : {}),
       });
     }
 
@@ -211,4 +214,13 @@ export default async function (req) {
   } catch (error) {
     return Response.json({ error: 'The request could not be saved. Please try again.', detail: String(error?.message || error) }, { status: 500 });
   }
+}
+// Loaded on use so the lead path keeps its existing imports. Any failure leaves the saved lead untouched.
+async function routeLeadHandoff(service, workspace, conversation, lead, answers) {
+  try {
+    const [{ qualifyHandoff, sendHandoffSummary }, { sendEmail }] = await Promise.all([import('../../shared/handoff-summary.ts'), import('../../runtime/integrations.ts')]);
+    const prepared = await qualifyHandoff(service, { workspace, conversation, kind: 'LeadRequest', row: lead, answers });
+    if (prepared) void sendHandoffSummary(service, { workspace, conversation, kind: 'LeadRequest', row: prepared.row, outcome: prepared.outcome, send: sendEmail }).catch(() => {});
+    return prepared;
+  } catch { return null; }
 }

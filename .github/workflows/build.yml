@@ -44,6 +44,24 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
+      # DEV-04: secrets, licences, dependency audit (required here, so an unreachable registry fails) and a CycloneDX SBOM.
+      - name: Supply-chain checks and SBOM
+        env:
+          SUPPLY_CHAIN_REQUIRE_AUDIT: '1'
+        run: node scripts/supply-chain-check.mjs --out dist-sbom/engage-sbom.cdx.json
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: engage-sbom
+          path: dist-sbom/engage-sbom.cdx.json
+      # DEV-06: release evidence pack for this commit.
+      - name: Release evidence pack
+        run: node scripts/release-evidence.mjs --out dist-release
+      - name: Upload release evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: engage-release-evidence
+          path: dist-release/
       - name: Wait for SQL Server and create disposable database
         shell: bash
         run: |

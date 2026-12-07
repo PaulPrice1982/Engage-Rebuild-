@@ -73,6 +73,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [slot, setSlot] = useState(null);
   const [changing, setChanging] = useState(false);
   const [appointmentClosePending, setAppointmentClosePending] = useState(false);
+  // UX-06: Talk to a person is always available. It opens the callback or booking form, never a generic link.
+  const [personOpen, setPersonOpen] = useState(false);
   const appointmentCloseTimer = useRef(0);
   const voiceStopRef = useRef(null);
   const busyRef = useRef(false);
@@ -190,6 +192,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       tokenRef.current = data.sessionToken || tokenRef.current;
       try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
       setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[]}]);
+      // UX-06: a request to stop also ends voice; the microphone is released and typing still works.
+      if(data.stopVoice)voiceStopRef.current?.();
       // Responsiveness dashboard: report when the reply is actually drawn (two frames after it is added). Typed turns
       // only; milliseconds only; a failure is ignored.
       if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
@@ -227,6 +231,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
       setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,sources:reply.sources||[]}]:receipt?[{role:'agent',content:receipt}]:[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
+      // UX-06: after the spoken "I'll stop here", voice ends and the conversation carries on in text.
+      if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
         setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
         if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
@@ -286,6 +292,27 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       memoryRef.current=token;setRemember(!!token);
       setMemoryNote(token?'This device will remember what you asked about for the business’s retention period.':'This browser does not allow saving, so nothing will be remembered.');
     } else void forgetMe();
+  };
+  // UX-06 and LEAD-05: one server decision (manageCallbacks personRequest) opens the callback or booking route for this
+  // conversation; a conversation is started first if the visitor has not typed anything yet.
+  const requestPerson = async () => {
+    if(busyRef.current)return;
+    cancelAppointmentClose();setError('');
+    if(voiceActive){if(naturalVoice)await liveVoice.handover().catch(()=>{});else voice.stop();}
+    busyRef.current=true;setBusy(true);
+    try {
+      if(!conversationRef.current){
+        const {data}=await base44.functions.invoke('manageCallbacks',{action:'start',key:workspaceKey,hostOrigin});
+        conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;
+        try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}
+      }
+      const {data}=await base44.functions.invoke('manageCallbacks',{action:'personRequest',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,channel:'text'});
+      if(data?.error)throw new Error(data.error);
+      setMessages(prev=>[...prev,{role:'agent',content:data.message}]);
+      setSlot(null);setChanging(false);setPersonOpen(true);
+    } catch (err) {
+      setError(err?.response?.data?.error||err?.message||'A person could not be requested just now. Please try again.');
+    } finally {busyRef.current=false;setBusy(false);}
   };
   const cancelAppointment = async () => {
     const booking = bd?.booking;
@@ -369,7 +396,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:'smooth',block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
       </div>
 
-      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setSlot(null);setChanging(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      <button type="button" disabled={busy || personOpen || bd?.state==='requested'} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
+      {personOpen
+        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
+        : <>
       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
         <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
       )}
@@ -386,6 +417,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           : handoffReady
             ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
+        </>}
       {config.voiceEnabled && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
         {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
