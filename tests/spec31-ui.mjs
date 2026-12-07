@@ -669,4 +669,10 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
 }
+// e2e-portal: Add to website makes installation code for the local copy (http://localhost), not only for https.
+{const embed=origin=>mount('src/components/embed/EmbedPanel.jsx','EmbedPanel',{...components,FloatingWidgetPreview:'FloatingWidgetPreview',buildSnippet:(o,k)=>'SNIPPET '+o+' '+k,effectiveLogoUrl:()=>'',base44:{functions:{invoke:async()=>({data:{}})}},window:{location:{origin}},URL});
+ const ws={id:'tenant-e',embed_key:'kb_e2e',allowed_origins:[]};
+ check(words(embed('http://localhost:8080').render({workspace:ws})).includes('SNIPPET http://localhost:8080 kb_e2e'),'the local copy at http://localhost gets installation code');
+ check(words(embed('https://engage.example.invalid').render({workspace:ws})).includes('SNIPPET https://engage.example.invalid kb_e2e'),'an https app address gets installation code');
+ check(words(embed('http://engage.example.invalid').render({workspace:ws})).includes('Enter the published app URL'),'any other plain-http address still gets no code');}
 console.log(checks+' spec v3.1 console checks passed.');
