@@ -4,6 +4,7 @@
 // show the visitor any booking button or form. The visitor can talk over Live at any time: Live stops and listens.
 // Nothing else speaks: there is no separate text-to-speech voice, pre-recorded clip or second engine.
 import {liveModel,auditReply,messageText,TOOLS} from '../shared/live-brain.ts';
+import {redactCardNumbers} from '../shared/card-data.ts';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
 
@@ -38,12 +39,15 @@ export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream
 }
 
 // The side-connection logic: lookups, saving and turns for the widget. Pure enough to test with a fake session.
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify}:{
+// screen and saveGuard: the same visitor guards as typed chat (visitor-guard.ts). A spoken card number is removed before
+// the transcript is saved or shown; a guarded turn (card details, safeguarding, a stop request, a sector refusal) cancels
+// Live's own reply and its lookups, Live says the fixed approved wording instead, and that wording is what is saved.
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[]})=>Promise<any>,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
- classify?:(question:string,lookups:number)=>string}){
- let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false;
+ classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>}){
+ let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false;
  // Lookups from earlier in this call: a figure found then is not new when Live repeats it.
  const earlier:string[]=[];
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
@@ -64,11 +68,26 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
     case 'input_audio_buffer.speech_started':onState('listening');break;
     case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;onState('thinking');break;
     case 'conversation.item.input_audio_transcription.completed':{
-     const text=String(event.transcript||'').trim();if(!text)break;
-     question=text;visitorSaved=saveVisitor(text).catch(()=>null);break;}
+     const raw=String(event.transcript||'').trim();if(!raw)break;
+     // The raw words are only read here, in memory, by the guard; a card number is never saved, shown or sent on.
+     const text=redactCardNumbers(raw);
+     question=text;visitorSaved=saveVisitor(text).catch(()=>null);
+     const decision=screen?.(raw)||null;guarded=!!decision;
+     if(decision){
+      lookups=[];
+      send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
+      send({type:'response.create',response:{tool_choice:'none',instructions:'Say exactly the following, word for word, and nothing else: '+JSON.stringify(String(decision.reply||''))}});
+      const saved=visitorSaved;
+      void saved.then(async message=>{const reply=await (saveGuard?saveGuard({decision,text,message}):Promise.resolve(null)).catch(()=>null);
+       if(!closed)onTurn({question:text,reply:{answer:decision.reply,grounded:false,sources:[],bd:null,...(reply||{})},interrupted:false});});
+     }
+     break;}
     case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
     case 'response.done':{
+     // A guarded turn: Live's own reply (and any lookups it asked for) and the fixed line it was told to say are
+     // neither run nor saved; the guard already saved and showed the approved wording.
+     if(guarded){lookups=[];firstAudio=0;break;}
      const output=Array.isArray(event.response?.output)?event.response.output:[];
      const said=output.filter((item:any)=>item?.type==='message').map(messageText).filter(Boolean).join(' ').trim();
      const calls=output.filter((item:any)=>item?.type==='function_call');
