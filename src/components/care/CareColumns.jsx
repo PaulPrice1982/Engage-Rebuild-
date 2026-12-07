@@ -9,6 +9,7 @@ export default function CareColumns({care}){
   <span className={'rounded-full border px-2 py-0.5 font-medium '+RATING_CLASSES[rating]} title={(health?.reasons||[]).join('\n')} data-health={rating}>{healthLabel(health)}</span>
   {health?.at_risk_suggested&&<span className="text-red-800">Suggested: mark as At risk</span>}
   {ob&&<span className={obLate?'font-medium text-red-800':'text-muted-foreground'} data-onboarding-overdue={obLate?'true':'false'}>{onboardingLabel(ob)}{ob.target_overdue?' · go-live date passed':''}</span>}
+  {care.booking?.reconnect_needed&&<span className="font-medium text-red-800" data-booking-reconnect="true">Diary needs reconnecting</span>}
   {care.support?.open>0&&<span className={care.support.breached?'font-medium text-red-800':'text-muted-foreground'}>{care.support.open} open support{care.support.breached?' · '+care.support.breached+' past SLA':''}</span>}
  </div>;
 }

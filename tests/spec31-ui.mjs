@@ -5,6 +5,8 @@ import {mount,nodes,words,flush,byText} from './helpers/ui-mount.mjs';
 import {routeRows,filterRows,hasNoConversations} from '../src/lib/conversationWebList.js';
 import * as flowLib from '../src/lib/conversationFlow.js';
 import * as webView from '../src/lib/conversationWebView.js';
+// v0.7 uploads: UploadJobs now reads through the shared per-page jobs feed; the harness strips imports, so it is passed in.
+import * as jobsLib from '../src/lib/workspaceJobs.js';
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 const components=Object.fromEntries(['Button','Loader2','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','WebsiteManager'].map(n=>[n,n]));
 const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',files:[{index:0,name:'Prices.csv',size:10,stage:'indexing',error:'',sources:[{id:'s1',title:'Prices.csv',chunk_count:300,live:false}],refused:[],skipped:[],chunks_done:100,chunks_total:300}],
@@ -14,7 +16,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
 {
  let server=[job()],calls=[],finished=0;
  const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='list')return {data:{jobs:server}};if(body.action==='cancel'){server=[job({status:'cancel_requested',can_cancel:false})];return {data:{job:server[0]}};}throw new Error('unexpected');};
- const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,base44:{functions:{invoke}}});
+ const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,...jobsLib,base44:{functions:{invoke}}});
  const props={workspace:{id:'w1'},onFinished:()=>finished++};
  panel.render(props);await flush();let tree=panel.render(props);
  check(calls[0].name==='manageJobs'&&calls[0].body.action==='list'&&calls[0].body.workspaceId==='w1','the panel reads its jobs from the server, so a reload or second tab sees the same uploads');
@@ -29,13 +31,17 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  panel.render({...props,refreshKey:1});await flush();tree=panel.render({...props,refreshKey:1});
  check(words(tree).includes('Added')&&finished===1,'once the server reports the job finished, the knowledge list reloads');
  check(!nodes(tree).some(n=>n.type==='progress'),'a finished job shows no progress bar');
+ // v0.7 polish: the review line reflects the Knowledge list now, not the live flag saved when the job finished.
+ // RC2: rc2-local's server-reported upload status replaces approvedIds; a finished, not-yet-approved upload still asks for approval.
+ check(words(panel.render({...props,refreshKey:1})).includes('Approve it to put it in use'),'a finished upload whose source is not approved asks for review');
+ check(!words(panel.render({...props,refreshKey:1,approvedIds:new Set(['s1'])})).includes('Review and approve the new knowledge'),'once its source is approved, the upload no longer asks for review');
 }
 // 2. Retry of a partly failed upload, and a refused retry, show the server's answer and error.
 {
  let server=[job({status:'partially_failed',can_cancel:false,can_retry:true,files:[{index:0,name:'Bad.zip',size:3,stage:'failed',error:'The zip could not be read.',sources:[],refused:[],skipped:[],chunks_done:0,chunks_total:0}],finished_at:new Date().toISOString()})];
  let refuse=true;
  const invoke=async(name,body)=>{if(body.action==='list')return {data:{jobs:server}};if(body.action==='retry'){if(refuse){const e=new Error('409');e.response={data:{error:'Only a failed job can be retried.',job:server[0]}};throw e;}server=[job({status:'queued',can_retry:false,progress:{done:0,total:2,percent:0}})];return {data:{job:server[0]}};}};
- const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,base44:{functions:{invoke}}});
+ const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,...jobsLib,base44:{functions:{invoke}}});
  const props={workspace:{id:'w1'}};panel.render(props);await flush();let tree=panel.render(props);
  check(words(tree).includes('The zip could not be read.')&&words(tree).includes('Partly added'),'a partly failed upload shows which file failed and why');
  byText(tree,'Retry failed files').props.onClick();await flush();tree=panel.render(props);
@@ -164,7 +170,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(hasNoConversations({graph:null,live:null})&&!hasNoConversations({graph:draft,live:null})&&!hasNoConversations({graph:null,live}),'the workspace counts as having no conversations only when the draft and the live version are both empty');
 
  const stub=Object.fromEntries(['Button','Loader2','Save','Upload','PlayCircle','CheckCircle2','Rocket','RotateCcw','Lightbulb','ArrowLeft','ConversationFlowDesigner','ConceptPicker','SuggestionsDrawer','UploadAndGoPanel','ConversationWebList',
-  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions'].map(n=>[n,n]));
+  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs'].map(n=>[n,n]));
  const list=mount('src/components/bd/ConversationWebList.jsx','ConversationWebList',{...stub,AMBER_BUTTON:'amber',currentMonth:()=>'2026-12',byActivity:(items)=>items,useUsageHits:()=>({hits:new Map([['r1',4]])}),ROUTE_STATUSES:['Live','Draft','Not published'],filterRows});
  const opened=[];
  const lprops={workspace:{id:'w1'},rows,revision:7,liveVersion:3,busy:false,dirty:false,suggestOpen:false,onSuggest(){},onAdd(){},onOpen:r=>opened.push(['open',r.id]),onSimulate:r=>opened.push(['simulate',r.id]),onSteps(){},onTranscripts(){},onHistory(){},onSetup(){},onTest(){}};
@@ -393,6 +399,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(calls.some(c=>c.body.action==='list'&&c.body.actor==='me@'&&c.body.from==='2026-12-01'),'applying filters sends actor and dates');
  await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
  check(words(tree).includes('Chain intact: 3 events checked'),'Verify chain reports an intact chain');
+ // e2e-staff: dates inside a change read as DD/MM/YYYY, never as raw ISO text.
+ {const dated={...event,id:'e2',detail:{after:{expires_at:'2027-01-06T22:48:00.000Z',renewal_date:'2027-01-06'}}};const ui=mount('src/components/admin/StaffAuditLog.jsx','StaffAuditLog',{...staffUi,base44:{functions:{invoke:invoke({'manageStaffAudit:list':{items:[dated],actions:[],more:false}})}}});let t=ui.render({customers:[]});await flush();t=ui.render({customers:[]});
+  check(words(t).includes('renewal date: 06/01/2027')&&words(t).includes('expires at: DT(2027-01-06T22:48:00.000Z)'),'audit detail dates are DD/MM/YYYY');}
  verifyResult={ok:false,checked:1,brokenEvent:{action:'customer.suspended',at:'2026-12-07T10:00:00Z'}};await byText(tree,'Verify chain').props.onClick();tree=platform.render({customers:[]});
  check(words(tree).includes('Chain broken at event 2'),'Verify chain reports where the chain breaks');
  const tab=auditUi();tree=tab.render({workspaceId:'w1'});await flush();tree=tab.render({workspaceId:'w1'});
@@ -514,14 +523,14 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const billingGlobals={...components,...fmt,Link:'Link'};
  const overview={month:'2026-12',timeZone:'Europe/London',today:'2026-12-10',currency:'GBP',plan:{tier_name:'Tier 1',currency:'GBP'},
   allowance:{minutes:{used:21.1,included:21,percent:100.2},replies:{used:209.3,included:210,percent:99.7}},
-  overage:{minutes:0.1,replies:0,minutes_charge:0.09,replies_charge:0,total:0.09},cap:{amount:3,capped_conversations:42,absorbed_value:88.5},charges:{plan_fee:100},
+  overage:{minutes:0.1,replies:0,minutes_charge:0.09,replies_charge:0,total:0.09},cap:{amount:3,capped_conversations:42,absorbed_value:88.5},charges:{plan_fee:100,raw_replies:400,used_replies:209.3,raw_minutes:30,used_minutes:21.1},
   forecast:[{key:'yesterday',label:'Based on yesterday',enough:true,average_minutes:3,average_replies:25,projected_minutes:93,projected_replies:775,projected_overage_minutes:72,projected_overage_replies:565,projected_overage_charge:366.07},{key:'21',label:'Based on the last 21 days',enough:false}]};
  const expected=mount('src/components/billing/UsageAllowance.jsx','ExpectedUsage',billingGlobals);let tree=expected.render({overview});
  check(words(tree).includes('Not enough history yet')&&words(tree).includes('£466.07')&&words(tree).includes('£366.07'),'expected usage rows show the projected charge (plan fee plus overage) and say when history is short');
  check(/estimate[^.]*not a bill/.test(words(tree)),'the expected usage table says it is an estimate, not a bill');
  const overage=mount('src/components/billing/UsageAllowance.jsx','OverageCard',billingGlobals);
  check(words(overage.render({overview:{...overview,overage:{...overview.overage,total:0},cap:{amount:3,capped_conversations:0}}})).includes('No overage this month'),'no overage says so');
- tree=overage.render({overview});check(words(tree).includes('£0.09')&&words(tree).includes('Conversations capped at £3.00: 42')&&words(tree).includes('Value covered by Detent: £88.50'),'overage card shows the charge and the conversation cap figures');
+ tree=overage.render({overview});check(words(tree).includes('£0.09')&&words(tree).includes('Conversations capped at £3.00: 42')&&words(tree).includes('Allowance protected by the conversation cap: £88.50 (190.7 replies and 8.9 voice minutes)'),'overage card shows the charge and the conversation cap figures, in money, replies and minutes');
  const bar=mount('src/components/billing/UsageAllowance.jsx','AllowanceBar',billingGlobals);tree=bar.render({label:'Replies',unit:'replies',item:{used:209.3,included:210,percent:99.7},places:2});
  check(words(tree).includes('209.3 of 210 replies')&&nodes(tree).some(n=>n.props.role==='progressbar'&&n.props['aria-valuenow']===100),'allowance bars show fractional use after the cap and a progress bar');
  // Customer dashboard: new tiles; tokens, models and provider cost never shown. Staff keep the technical view.
@@ -535,13 +544,13 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
   if(staff)check(text.includes('Measured tokens')&&text.includes('Token usage and estimated cost'),'staff keep the technical view');
   else check(!/token|synthetic-model|Consumption|Estimated cost/i.test(text),'customers never see tokens, model names, consumption or provider cost');}
  // Customer Charges page: this month and earlier months, the cap figures, a mid-month plan change and alert settings.
- const month=(m,extra={})=>({month:m,currency:'GBP',current:false,has_plan:true,plan_fee:100,used_minutes:21.1,included_minutes:21,used_replies:209.3,included_replies:210,overage_charge:0.09,overage_minutes:0.1,overage_minutes_charge:0.09,overage_replies:0,overage_replies_charge:0,total:100.09,cap_amount:3,capped_conversations:42,absorbed_value:88.5,notes:[],...extra});
+ const month=(m,extra={})=>({month:m,currency:'GBP',current:false,has_plan:true,plan_fee:100,used_minutes:21.1,included_minutes:21,used_replies:209.3,included_replies:210,overage_charge:0.09,overage_minutes:0.1,overage_minutes_charge:0.09,overage_replies:0,overage_replies_charge:0,total:100.09,cap_amount:3,capped_conversations:42,absorbed_value:88.5,raw_replies:400,raw_minutes:30,notes:[],...extra});
  const calls=[];const charges=mount('src/components/billing/ChargesPage.jsx','ChargesPage',{...billingGlobals,base44:{functions:{invoke:async(name,body)=>{calls.push(body);return {data:{timeZone:'Europe/London',today:'2026-12-10',plan:{tier_name:'Tier 1',billing_cycle:'monthly',currency:'GBP',monthly_fee:100,discount_pct:0,included_voice_minutes:21,included_replies:210,overage_per_voice_minute:1.71,overage_per_reply:0.43,renewal_date:'2027-01-01'},months:[month('2026-12',{current:true})],alerts:{enabled:true,overage_spend_amount:0}}};}}}});
  charges.render({workspace:{id:'w'}});await flush();tree=charges.render({workspace:{id:'w'}});
- check(calls[0].action==='charges'&&words(tree).includes('not an invoice')&&words(tree).includes('You never pay more than £3.00 for a single conversation; Detent covers the rest.')&&nodes(tree).some(n=>n.type?.name==='StatementTable')&&nodes(tree).some(n=>n.type?.name==='AlertSettings'),'Charges is a statement with the cap explained and alert settings');
+ check(calls[0].action==='charges'&&words(tree).includes('not an invoice')&&words(tree).includes('The conversation cap protects your allowance: no single conversation uses more than £3.00 of it')&&!/Detent covers|never pay more/.test(words(tree))&&nodes(tree).some(n=>n.type?.name==='StatementTable')&&nodes(tree).some(n=>n.type?.name==='AlertSettings'),'Charges is a statement with the cap explained and alert settings');
  const statement=mount('src/components/billing/ChargesPage.jsx','StatementTable',billingGlobals);
  tree=statement.render({months:[month('2026-12',{current:true}),month('2026-11',{notes:['Plan changed to Tier 2 from 16/11/2026. The new plan applies from that date, with its fee and allowance shared by days.']})]});
- check(words(tree).includes('December 2026 (so far)')&&words(tree).includes('£100.09')&&words(tree).includes('Conversations capped at £3.00: 42')&&words(tree).includes('Value covered by Detent: £88.50'),'statement months show totals and the cap figures');
+ check(words(tree).includes('December 2026 (so far)')&&words(tree).includes('£100.09')&&words(tree).includes('Conversations capped at £3.00: 42')&&words(tree).includes('Allowance protected by the conversation cap: £88.50 (190.7 replies and 8.9 voice minutes)')&&!words(tree).includes('Value covered by Detent'),'statement months show totals and the cap figures, in money, replies and minutes');
  check(nodes(tree).some(n=>n.props.role==='note'&&words(n).includes('Plan changed to Tier 2 from 16/11/2026')),'a mid-month plan change is noted');
  const saved=[];const alerts=mount('src/components/billing/ChargesPage.jsx','AlertSettings',{...billingGlobals,base44:{functions:{invoke:async(name,body)=>{saved.push(body);return {data:{alerts:{enabled:true,overage_spend_amount:25}}};}}}});
  tree=alerts.render({workspace:{id:'w'},alerts:{enabled:true,overage_spend_amount:0},currency:'GBP'});check(words(tree).includes('80%, 95% and 100%'),'alerts at 80, 95 and 100% are explained');
@@ -654,6 +663,10 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const off=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(new Error('off'),{response:{data:{error:'off',featureOff:true}}});}}}});
  let offTree=off.render(props);await flush();await flush();offTree=off.render(props);
  check(words(offTree).includes('not switched on for this workspace'),'without the feature flag the page says so and offers nothing to change');
+ // e2e-portal: the server now answers the first read with 200 {featureOff:true} (no failed request in the console).
+ const offCalls=[];const off200=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async(_name,body)=>{offCalls.push(body.action);return {data:{error:'off',featureOff:true}};}}}});
+ let off200Tree=off200.render(props);await flush();await flush();off200Tree=off200.render(props);
+ check(words(off200Tree).includes('not switched on for this workspace')&&offCalls.join()==='get','a 200 feature-off answer shows the same page and asks for nothing more');
  const staffInvoke=async(name,body)=>{calls.push(body);if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'#1001',pending_number:'D1001',state:'complete',state_label:'Complete',total:'£28.95',payment_mode:'stripe_checkout',cancel_reason:'',store_status:'confirmed'}]}};
   if(body.action==='exceptions')return {data:{exceptions:[{id:'x1',kind:'paid_not_confirmed',order_id:'o2',provider_ref:'pi_1',store_ref:'',detail:'Paid, but the store has not confirmed the order.',amount:'£12.50',status:'open',detected_at:'2026-12-07T12:00:00Z'}]}};
   if(body.action==='order')return {data:{order:{id:'o1',order_number:'#1001',pending_number:'D1001',store_order_id:'s1',transaction_id:'pi_1',payment_sessions:[{id:'cs_1',attempt:1,status:'paid'}]},events:[{at:'2026-12-07T12:00:00Z',from:'',to:'draft',event:'consent_given',source:'visitor',detail:'{}'}],trailIntact:true}};
@@ -664,5 +677,153 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(byText(staffTree,'Mark resolved').props.disabled===true,'an exception cannot be resolved without saying what was done');
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
+ // e2e-staff: with commerce off the staff Orders page says so plainly, makes one call and shows no error.
+ const offOrderCalls=[];const offOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{offOrderCalls.push(body.action);throw Object.assign(new Error('off'),{response:{data:{error:'Shop and payments is not switched on for this workspace.',featureOff:true}}});}}}});
+ let offOrdersTree=offOrders.render(props);await flush();await flush();offOrdersTree=offOrders.render(props);
+ check(words(offOrdersTree).includes('not switched on for this customer, so there are no orders')&&!nodes(offOrdersTree).some(n=>n.props?.role==='alert')&&offOrderCalls.length===1,'with commerce off, staff Orders shows a plain notice, not an error');
+}
+// v0.7 knowledge stream: Add instant reply, Import replies (CSV preview before saving) and the Knowledge page's Find
+// suggestions panel (questions knowledge does not answer yet, from conversations and uploads).
+{
+ const calls=[];
+ const call=async(action,body)=>{calls.push({action,body});if(action==='add'&&body.question==='Is delivery free?'){const e=new Error('400');e.response={data:{error:'This reply says "free of charge", which is not in your approved knowledge.'}};throw e;}return {ok:true,message:'Your instant reply is live.',items:[]};};
+ let saved=null,cancelled=0;
+ const form=mount('src/components/InstantReplyTools.jsx','InstantReplyForm',{...components});
+ const props={call,onSaved:d=>{saved=d;},onCancel:()=>cancelled++};
+ let tree=form.render(props);
+ check(byText(tree,'Save reply').props.disabled===true,'Save reply waits for a question and an answer');
+ nodes(tree).find(n=>n.props['aria-label']==='Question').props.onChange({target:{value:'Do you do alterations?'}});
+ nodes(tree).find(n=>n.props['aria-label']==='Answer').props.onChange({target:{value:'Yes, in our own workroom.'}});
+ nodes(tree).find(n=>n.props['aria-label']==='Other ways visitors ask this').props.onChange({target:{value:'Can you alter my dress?\n\n'}});
+ tree=form.render(props);
+ await byText(tree,'Save reply').props.onClick();
+ check(calls[0].action==='add'&&calls[0].body.question==='Do you do alterations?'&&calls[0].body.answer==='Yes, in our own workroom.'&&JSON.stringify(calls[0].body.aliases)==='["Can you alter my dress?"]','Add instant reply sends the question, answer and other wordings');
+ check(saved?.message==='Your instant reply is live.','the page is told once the server has saved it');
+ nodes(tree).find(n=>n.props['aria-label']==='Question').props.onChange({target:{value:'Is delivery free?'}});tree=form.render(props);
+ await byText(tree,'Save reply').props.onClick();tree=form.render(props);
+ check(words(tree).includes('not in your approved knowledge'),'the evidence rule message from the server is shown');
+ byText(tree,'Cancel').props.onClick();check(cancelled===1,'Cancel closes the form');
+
+ // Import: the file goes to the server, the job is polled, and the preview is shown before anything is saved.
+ const icalls=[];let status={id:'imp',status:'processing'};const intervals=[];
+ const preview={file_name:'replies.csv',counts:{rows:3,new:1,update:1,merged:1,unchanged:0,needs_knowledge:0,invalid:0,over_limit:0},rows:[
+  {line:2,question:'Do you do alterations?',answer:'Yes.',aliases:['Can you alter my dress?'],status:'new',message:''},
+  {line:3,question:'How long is a fitting?',answer:'About an hour.',aliases:[],status:'update',message:'Replaces your current reply to this question.'},
+  {line:4,question:'Do you do alterations?',answer:'Yes.',aliases:[],status:'merged',message:'Same question as row 2.'}]};
+ const icall=async(action,body)=>{icalls.push({action,body});if(action==='import')return {job:{id:'imp',status:'queued'}};if(action==='import_status')return {job:status};if(action==='import_save')return {ok:true,saved:1,message:'1 instant reply saved.'};throw new Error('unexpected');};
+ let done=null;
+ const imp=mount('src/components/InstantReplyTools.jsx','InstantReplyImport',{...components,btoa:v=>Buffer.from(v,'binary').toString('base64'),setInterval:(fn)=>{intervals.push(fn);return intervals.length;},clearInterval(){}});
+ const iprops={call:icall,onSaved:d=>{done=d;},onCancel(){}};
+ tree=imp.render(iprops);
+ const input=nodes(tree).find(n=>n.type==='input'&&n.props.type==='file');
+ check(input.props.accept.includes('.csv'),'only CSV files are offered');
+ await input.props.onChange({target:{files:[{name:'replies.xlsx',size:10,arrayBuffer:async()=>new ArrayBuffer(1)}],value:''}});tree=imp.render(iprops);
+ check(words(tree).includes('Choose a CSV file')&&!icalls.length,'a file that is not CSV is refused before upload');
+ await input.props.onChange({target:{files:[{name:'replies.csv',size:20,arrayBuffer:async()=>new TextEncoder().encode('Question,Answer\nA?,B.').buffer}],value:''}});await flush();tree=imp.render(iprops);
+ check(icalls[0].action==='import'&&Buffer.from(icalls[0].body.contentBase64,'base64').toString()==='Question,Answer\nA?,B.'&&icalls[0].body.requestId,'the CSV is sent once, with a request id');
+ check(words(tree).includes('Reading and checking your file'),'progress is shown while the background job reads the file');
+ check(!byText(tree,'Save 1 reply')&&!byText(tree,'Save 2 replies'),'there is nothing to save until the preview is ready');
+ status={id:'imp',status:'completed',result:preview};
+ await intervals.at(-1)();await flush();tree=imp.render(iprops);
+ const list=nodes(tree).find(n=>n.props['aria-label']==='Import preview');
+ check(words(list).includes('Duplicate merged')&&words(list).includes('Updates your reply')&&words(list).includes('Also asked as: Can you alter my dress?'),'the preview shows each row with what saving it would do');
+ check(words(tree).includes('1 new, 1 updating a reply you have, 1 duplicates merged'),'a summary counts the rows');
+ nodes(tree).find(n=>n.props['aria-label']==='Save row 3').props.onChange();tree=imp.render(iprops);
+ await byText(tree,'Save 1 reply').props.onClick();
+ check(icalls.at(-1).action==='import_save'&&JSON.stringify(icalls.at(-1).body.skipLines)==='[3]'&&done?.saved===1,'Save applies the preview, leaving out rows the business unticked');
+
+ // Find suggestions on Knowledge: the drawer lists questions knowledge does not answer, with nothing to accept.
+ const kcalls=[];
+ const kcall=async(action,body)=>{kcalls.push({action,body});return {items:[{id:'p1',type:'quick_reply',status:'needs_answer',title:'Do you sell shoes?',distinct_count:2,imported_count:2,sample_count:2,unanswered_count:0,missing_facts:[{question:'Do you sell shoes?',reason:'Your approved knowledge does not answer this yet.'}],aliases:[],excerpts:[],knowledge_refs:[],revision:1}],counts:{total:1,needs_answer:1},page:1,pages:1,matching:1};};
+ const kd=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',{...components,Search:'Search',X:'X',Sparkles:'Sparkles',Pencil:'Pencil',formatDate:v=>String(v)});
+ const kprops={kind:'knowledge',open:true,call:kcall,listAction:'proposals',onClose(){}};
+ kd.render(kprops);await flush();tree=kd.render(kprops);
+ check(kcalls[0].action==='proposals'&&kcalls[0].body.status==='needs_answer','Find suggestions lists the questions that need an answer');
+ check(words(tree).includes('Knowledge suggestions')&&words(tree).includes('uploaded transcripts and spreadsheets')&&words(tree).includes('(2 uploaded)'),'the panel says where the questions came from, including uploads');
+ check(byText(tree,'Supply answer')&&!byText(tree,'Add selected')&&nodes(tree).find(n=>n.props['aria-label']==='Select Do you sell shoes?').props.disabled===true,'knowledge suggestions are answered with Supply answer; there is nothing to accept');
+}
+// 12. v0.7 uploads: the page never says ready, added or in use before the server does, one request serves every panel
+// on a page, polling backs off and stops when nothing is active, and a stopped job can be removed.
+{
+ const base={type:'knowledge_upload',can_cancel:false,can_retry:false,can_remove:false,progress:{done:0,total:2,percent:0},files:[{index:0,name:'Menu.csv',size:5,stage:'queued',error:'',sources:[],refused:[],skipped:[],chunks_done:0,chunks_total:0}]};
+ let server=[{...base,id:'k1',status:'queued',state:'queued',can_cancel:true}],calls=[];
+ const functions={invoke:async(name,body)=>{calls.push(body);if(body.action==='list')return {data:{jobs:server,poll_after_ms:server.some(j=>['queued','processing'].includes(j.status))?2000:null}};
+  if(body.action==='remove'){server=[];return {data:{job:{id:body.jobId,dismissed:true,status:'failed'}}};}throw new Error('unexpected');}};
+ const globals={...components,...jobsLib,base44:{functions}};
+ const first=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',globals),second=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',globals);
+ const props={workspace:{id:'w-up'}},journeys={workspace:{id:'w-up'},types:['journey_import']};
+ first.render(props);second.render(journeys);await flush();
+ check(calls.filter(c=>c.action==='list').length===1&&calls[0].recent===true,'two panels on one page make one request for all of the workspace’s jobs');
+ const show=async(jobs,p=props,panel=first)=>{server=jobs;await panel.render({...p,refreshKey:Math.random()});await flush();return panel.render(p);};
+ const forbidden=tree=>['In use','Added','Saved','Ready'].filter(word=>words(tree).includes(word));
+ let tree=await show(server);
+ check(words(tree).includes('Uploaded. Waiting to start')&&!forbidden(tree).length,'queued: uploaded and waiting, nothing called added or in use');
+ tree=await show([{...base,id:'k1',status:'processing',state:'processing',stage:'reading Menu.csv',progress:{done:1,total:3,percent:33},files:[base.files[0],{...base.files[0],index:1,name:'Prices.csv',stage:'indexed',sources:[{id:'s1',title:'Prices.csv',live:false}]}]}]);
+ check(words(tree).includes('Uploaded, processing')&&words(tree).includes('Step: Reading Menu.csv')&&words(tree).includes('33%')&&!forbidden(tree).length,'processing: percent and step, and a file already read is not called added before the whole upload is');
+ tree=await show([{...base,id:'k1',status:'processing',state:'processing',stalled:true,deadline_at:'2026-12-07T10:30:00',progress:{done:1,total:2,percent:50}}]);
+ check(words(tree).includes('stopped as failed')&&words(tree).includes('10:30'),'a job no server is working on shows its deadline instead of spinning silently');
+ const done={...base,id:'k1',status:'completed',state:'ready',can_remove:true,progress:{done:2,total:2,percent:100},files:[{...base.files[0],stage:'indexed',sources:[{id:'s1',title:'Menu.csv',live:true,in_use:false}]}]};
+ tree=await show([{...done,ready_detail:'awaiting_approval'}]);
+ check(words(tree).includes('Approve it to put it in use')&&!words(tree).includes('In use by your assistant'),'finished but not approved: it says so and does not claim to be in use');
+ tree=await show([{...done,ready_detail:'in_use',files:[{...done.files[0],sources:[{id:'s1',title:'Menu.csv',live:true,in_use:true}]}]}]);
+ check(words(tree).includes('In use by your assistant'),'in use only when the server reports the assistant uses it');
+ const journey={type:'journey_import',id:'j1',files:[{index:0,name:'Chats.xlsx',stage:'queued',sources:[]}],can_remove:false};
+ let jtree=await show([{...journey,status:'processing',state:'processing',stage:'grouping',progress:{percent:40}}],journeys,second);
+ check(words(jtree).includes('Uploaded, processing')&&!words(jtree).includes('Added to your draft'),'journeys being built are not reported as added');
+ jtree=await show([{...journey,status:'completed',state:'ready',ready_detail:'draft_unpublished',result:{counts:{conversations:4},journeys:[{steps:3}],skipped:[]}}],journeys,second);
+ check(words(jtree).includes('Added to your draft. Not published yet')&&words(jtree).includes('4 conversations read.'),'a finished journey upload says it is in the draft and not published');
+ tree=await show([{...base,id:'k2',status:'failed',state:'failed',can_retry:true,can_remove:true,error:'This stopped responding and was stopped after 10 minutes without progress. Retry it, or remove it.'}]);
+ check(words(tree).includes('Not added')&&words(tree).includes('stopped responding')&&byText(tree,'Retry failed files')&&byText(tree,'Remove'),'a stopped upload says why, with Retry and Remove');
+ await byText(tree,'Remove').props.onClick();await flush();tree=first.render(props);
+ check(calls.some(c=>c.action==='remove'&&c.jobId==='k2')&&!words(tree).includes('Not added'),'Remove is sent to the server and the job leaves the list');
+ // Polling: backoff while nothing changes, the server's hint while it does, stop when nothing is active.
+ check(jobsLib.nextPollDelay({previous:2000,changed:false})===3000&&jobsLib.nextPollDelay({previous:12000,changed:false})===15000&&jobsLib.nextPollDelay({previous:9000,changed:true,hint:5000})===5000&&jobsLib.nextPollDelay({previous:4000,failed:true})===8000,'polling backs off to at most 15 seconds and follows the server’s hint');
+ const timers=[];let list=[{id:'p',status:'processing',state:'processing',type:'knowledge_upload',files:[]}];
+ const feed=jobsLib.jobsFeed({invoke:async()=>({data:{jobs:list}})},'w-poll',{schedule:(fn,ms)=>{timers.push({fn,ms});return timers.length;},cancel(){}});
+ feed.subscribe(()=>{});await feed.refresh();
+ check(timers.length===1&&timers[0].ms===2000,'while a job is active the feed asks again');
+ await timers[0].fn();await flush();
+ check(timers.length===2&&timers[1].ms===3000,'nothing changed: it waits longer');
+ list=[{...list[0],status:'completed',state:'ready'}];await timers[1].fn();await flush();
+ check(timers.length===2,'nothing active: it stops asking');
+}
+// e2e-portal: Add to website makes installation code for the local copy (http://localhost), not only for https.
+{const embed=origin=>mount('src/components/embed/EmbedPanel.jsx','EmbedPanel',{...components,FloatingWidgetPreview:'FloatingWidgetPreview',buildSnippet:(o,k)=>'SNIPPET '+o+' '+k,effectiveLogoUrl:()=>'',base44:{functions:{invoke:async()=>({data:{}})}},window:{location:{origin}},URL});
+ const ws={id:'tenant-e',embed_key:'kb_e2e',allowed_origins:[]};
+ check(words(embed('http://localhost:8080').render({workspace:ws})).includes('SNIPPET http://localhost:8080 kb_e2e'),'the local copy at http://localhost gets installation code');
+ check(words(embed('https://engage.example.invalid').render({workspace:ws})).includes('SNIPPET https://engage.example.invalid kb_e2e'),'an https app address gets installation code');
+ check(words(embed('http://engage.example.invalid').render({workspace:ws})).includes('Enter the published app URL'),'any other plain-http address still gets no code');}
+// e2e-portal: the visitor chat (/widget) asks for no public settings and no signed-in user (no 401 in the visitor's console).
+{const asked=[];const fake={app:{getPublicSettings:async()=>{asked.push('settings');return {};}},auth:{me:async()=>{asked.push('me');throw Object.assign(new Error('401'),{status:401});}},functions:{invoke:async()=>{asked.push('invoke');return {data:{}};}}};
+ const provider=where=>mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>({}),base44:fake,sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},window:{location:{pathname:where,href:'http://localhost'+where}}});
+ const w=provider('/widget');w.render({children:null});await flush();await flush();
+ check(asked.length===0,'the widget route makes no sign-in or settings request');
+ const portal=provider('/portal');portal.render({children:null});await flush();await flush();
+ check(asked.includes('settings')&&asked.includes('me'),'other pages still check who is signed in');}
+// v0.7 scale: the Customers list is searched, filtered, sorted and paged on the server (listCustomers), so every
+// customer can be found however many there are; the care figures are asked for the page's customers only.
+{
+ const care=await import('../src/lib/customerCare.js');
+ const page=n=>({items:[{id:'p'+n,business_name:'Paged customer '+n,owner_email:'p'+n+'@example.invalid',status:'active',created_date:'2026-12-0'+n+'T10:00:00Z'}],
+  records:[{workspace_id:'p'+n,lifecycle_stage:'live',account_manager:'',tags:['far-away-tag'],region:'UK'}],total:120,page:n,pages:3,pageSize:50,tags:['far-away-tag','priority'],staff:[]});
+ const sent=[];const invoke=async(name,body)=>{sent.push({name,body});return {data:name==='listCustomers'?page(Math.min(3,body.page)):{customers:[]}};};
+ const list=mount('src/pages/AdminCustomers.jsx','AdminCustomers',{...components,...care,useSearchParams:()=>[new URLSearchParams(''),()=>{}],consoleEntities:{Workspace:{list:async()=>{throw new Error('the earlier list is not used');}}},base44:{functions:{invoke}},
+  Link:'Link',Plus:'Plus',CreateCustomerDialog:'CreateCustomerDialog',CustomerActions:'CustomerActions',DetentSwitchButton:'DetentSwitchButton',CareColumns:'CareColumns',formatDate:value=>String(value).slice(0,10)});
+ const settle=async()=>{list.render();await flush();await flush();return list.render();};
+ let tree=await settle();
+ const listed=()=>sent.filter(c=>c.name==='listCustomers').map(c=>c.body);
+ check(listed()[0]?.page===1&&listed()[0].pageSize===50&&listed()[0].state==='current'&&listed()[0].sort==='newest'&&listed()[0].search==='','the list asks the server for the first page of 50 current customers, newest first');
+ let nav=nodes(tree).find(n=>n.props?.['aria-label']==='Customer pages');
+ check(nav&&words(nav).includes('120 customers, page 1 of 3'),'the total and the page count come from the server');
+ check(byText(nav,'Previous').props.disabled===true&&byText(nav,'Next').props.disabled===false,'Previous is off on the first page');
+ check(words(tree).includes('Paged customer 1')&&nodes(tree).some(n=>n.type==='option'&&words(n)==='far-away-tag'),'the page shows the server’s customers and the tag filter offers every customer’s tags');
+ check(sent.some(c=>c.name==='manageCustomerCare'&&c.body.action==='customers'&&JSON.stringify(c.body.workspaceIds)==='["p1"]'),'care figures are asked for the page’s customers only');
+ byText(nav,'Next').props.onClick();tree=await settle();
+ nav=nodes(tree).find(n=>n.props?.['aria-label']==='Customer pages');
+ check(listed().at(-1).page===2&&words(tree).includes('Paged customer 2')&&words(nav).includes('page 2 of 3'),'Next loads the next page from the server');
+ nodes(tree).find(n=>n.props?.['aria-label']==='Region').props.onChange({target:{value:'EU'}});tree=await settle();tree=await settle();
+ check(listed().at(-1).region==='EU'&&listed().at(-1).page===1,'a new filter is applied on the server and starts again at page 1');
+ nodes(tree).find(n=>n.props?.['aria-label']==='Sort customers').props.onChange({target:{value:'health'}});tree=await settle();tree=await settle();
+ check(listed().at(-1).sort==='health','the health sort is done on the server, across every customer');
 }
 console.log(checks+' spec v3.1 console checks passed.');

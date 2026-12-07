@@ -5,11 +5,13 @@
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
 import {liveTextTurn} from './live-text.ts';
+import {recordModelUsage,realtimeTokens} from './usage.ts';
 import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
 import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
 import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
+import {appointmentTypes} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -57,6 +59,12 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
+ // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
+ // its own calendar settings: an internal calendar or a connected Microsoft or Google diary. Otherwise the team confirms
+ // a time from an appointment request, as before.
+ // v0.7 booking reliability (H2): while a connected diary needs reconnecting, appointments fall back to the enquiry form.
+ self.bookable=['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0&&!(conversation?.callback_config?.provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed');
+ self.requestType=conversation?.guided_request_type==='callback'?'callback':'appointment';
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
  // already has. A form the visitor has since sent is marked sent, so the assistant knows the team has their details.
@@ -119,7 +127,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    if(keyed.length&&engagement)await recordAnswers(service,{workspace,config:engagement,conversationId:conversation.id,messageId:said.id,
     entries:keyed.map(e=>({key:e.key,raw:e.value,rawEvidence:said.text,confidence:0.9,source:'visitor',confirmed:true}))}).catch(()=>[]);
   },
-  booking:async()=>{
+  booking:async(args:any={})=>{
    // v0.7 live (review F10): booking options respect answer-only mode and safeguarding. A visitor who said they are under
    // 18 is never given a form or times; one who only wants answers is given them only when they ask in their own words.
    if(minorVisitor(conversation))return {method:'not_available',tell_visitor:'This visitor has said they are under 18. Do not open a form, offer times or take any details. Say kindly that a parent, guardian or another adult they trust can contact the business with them.'};
@@ -141,11 +149,14 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
    const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
    self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};self.requestType=requestType;
+   self.requestType=requestType;
+   // Appointment types: the type Live inferred, or the one the visitor named, is chosen in the form for them to check.
+   if(requestType==='appointment'&&self.bookable)self.appointmentType=inferType(appointmentTypes(conversation?.callback_config),args?.appointment_type,visitor().text)||self.appointmentType||'';
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[]};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
-    ?{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+VOICE_FORM_LINE+'" Do not ask for their name, email address, phone number or anything else the form asks. If they say one anyway, save it with record_details.'}
+    ?{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+VOICE_FORM_LINE+'" Do not ask for their name, email address, phone number or anything else the form asks. If they say one anyway, save it with record_details. '+(self.bookable?'They choose a time from the free times in that form and confirm it there. Never say a time is booked until they have confirmed it.':'The team will confirm a time.')}
     :{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+FORM_DETAILS_LINE+'" Do not ask for their name, email address or phone number.'};
   },
  });
@@ -155,10 +166,19 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // The booking state the widget receives after a turn: a new booking step, or the callback form kept on screen, with
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:live.form?.status==='open'&&['callback','appointment'].includes(live.form.kind)?live.form.kind:(live.requestType||'appointment'),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
+ const requestType=live.form?.status==='open'&&['callback','appointment'].includes(live.form.kind)?live.form.kind:(live.requestType||'appointment');
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
+}
+// The appointment type the visitor asked for: the label Live passed, else a type named in the visitor's own words.
+// Matches whole words, so "fitting" finds "Fitting" and "try-on" finds "Bridal try-on". Nothing found: no choice is made.
+export function inferType(types:{label:string}[],said:any,visitorText:any){
+ const words=(text:any)=>String(text||'').toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g)||[];
+ const find=(text:any)=>{const heard=words(text);if(!heard.length)return '';const exact=types.find(t=>t.label.toLowerCase()===String(text).trim().toLowerCase());if(exact)return exact.label;
+  const hits=types.filter(t=>words(t.label).some(w=>w.length>3&&!['appointment','bridal','visit'].includes(w)&&heard.includes(w)));return hits.length===1?hits[0].label:'';};
+ return find(said)||find(visitorText);
 }
 export const NO_FORM_CONTACT_LINE='I can arrange that with the team. Would you like me to?';
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
@@ -213,7 +233,9 @@ export async function liveChatTurn(ctx:any){
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=holding;
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions});
+  // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
+  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,
+   onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
  // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and

@@ -1,6 +1,7 @@
 import { CircleCheck, History, RotateCcw, Send, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import {formatDateTime} from '@/lib/format';
 
 export default function BdPublishPanel({ data, busy, onPublish, onRollback }) {
   const { validation, published, history, draftChanged } = data;
@@ -17,7 +18,7 @@ export default function BdPublishPanel({ data, busy, onPublish, onRollback }) {
             <p className="font-medium">{published ? 'Published version ' + published.meta.version : 'Nothing published yet'}</p>
             <p className="mt-1 text-sm text-muted-foreground">
               {published
-                ? 'Published by ' + (published.meta.published_by || 'a customer admin') + (published.meta.published_at ? ' on ' + new Date(published.meta.published_at).toLocaleString() : '')
+                ? 'Published by ' + (published.meta.published_by || 'a customer admin') + (published.meta.published_at ? ' on ' + formatDateTime(published.meta.published_at) : '')
                 : 'The assistant asks no qualification questions until a version is published.'}
             </p>
           </div>
@@ -51,7 +52,7 @@ export default function BdPublishPanel({ data, busy, onPublish, onRollback }) {
                 <div>
                   <p className="text-sm font-medium">Version {version.version} {version.status === 'published' ? '· live' : '· retired'}</p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {version.published_by || 'customer admin'}{version.published_at ? ' · ' + new Date(version.published_at).toLocaleString() : ''}
+                    {version.published_by || 'customer admin'}{version.published_at ? ' · ' + formatDateTime(version.published_at) : ''}
                     {version.rolled_back_from ? ' · restored from version ' + version.rolled_back_from : ''}
                   </p>
                   {version.warnings?.length > 0 && <p className="mt-1 text-xs text-muted-foreground">Published with {version.warnings.length} warning{version.warnings.length === 1 ? '' : 's'}.</p>}

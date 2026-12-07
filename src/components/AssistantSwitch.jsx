@@ -42,11 +42,14 @@ export default function AssistantSwitch({workspace,adminMode=false,onChange=unde
   <div className="flex flex-wrap items-start justify-between gap-3">
    <div>
     <h3 className="font-semibold">Assistant on website: <span className={switches.on?'text-emerald-700':'text-amber-700'}>{headline}</span></h3>
-    <p className="mt-1 text-sm text-muted-foreground">{switches.on?'Visitors can chat, call and send forms from your website.':byDetent?'Switched off by Detent.':switches.account==='onboarding'?'Not live yet: Detent is finishing the set-up.':switches.account?'The customer account is '+switches.account+'.':'You have switched the assistant off. Visitors see nothing on your website.'}</p>
+    <p className="mt-1 text-sm text-muted-foreground">{switches.on?'Visitors can chat, call and send forms from your website.':byDetent?'Switched off by Detent.':switches.account==='onboarding'?'Not live yet: Detent is finishing the set-up.':switches.account?'The customer account is '+switches.account+'.':adminMode?'The customer has switched the assistant off. Visitors see nothing on their website.':'You have switched the assistant off. Visitors see nothing on your website.'}</p>
     {byDetent&&<p className="mt-1 text-sm">{switches.contact}</p>}
     {!byDetent&&!switches.account&&!customer.on&&<p className="mt-1 text-xs text-muted-foreground">{changed(customer)}</p>}
    </div>
-   {!switches.account&&(customer.on
+   {/* While Detent's switch is off the headline is Off even if the customer's own switch is on, so the customer is
+       never offered Turn off next to Off: they see a disabled Turn on, and staff use the Detent controls below. */}
+   {!switches.account&&byDetent&&customer.on&&!adminMode&&<Button disabled>Turn on</Button>}
+   {!switches.account&&!(byDetent&&customer.on)&&(customer.on
     ?<Button variant="outline" disabled={busy||confirm==='customer'} onClick={()=>setConfirm('customer')}>Turn off</Button>
     :<Button disabled={busy||(byDetent&&!adminMode)} onClick={()=>change('setCustomer',true)}>{busy?'Turning on…':'Turn on'}</Button>)}
   </div>

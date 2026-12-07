@@ -11,13 +11,18 @@ import {deflateRawSync} from 'node:zlib';
 import * as zlib from 'node:zlib';
 import {randomBytes} from 'node:crypto';
 import {redact} from './staff-governance.ts';
+import {schemas} from '../runtime/schema.ts';
 
 export const EXPORT_HOURS=24;
 export const exportRoot=()=>path.resolve(process.env.STORAGE_PATH||'var/uploads','exports');
 const PAGE=500,MAX_ROWS=200_000;
 
 // What goes in the archive: file name, entity and a label for the screen. Settings come from the workspace itself.
-export const EXPORT_PARTS=[
+// v0.7 fix-staff (review finding 6): the curated parts below come first with friendly names; every other table that
+// holds a workspace_id follows automatically (EXPORT_PARTS is built from the schemas), so a new table holding visitor
+// or user data is exported unless it is listed in EXPORT_EXCLUDED with a reason. tests/server/staff-billing-audit.test.ts
+// fails when a table with personal-data columns is neither exported nor deliberately excluded.
+const CURATED_PARTS=[
  {file:'conversations.json',entity:'Conversation',label:'Conversations'},
  {file:'messages.json',entity:'Message',label:'Conversation messages'},
  {file:'leads.json',entity:'LeadRequest',label:'Leads'},
@@ -25,14 +30,32 @@ export const EXPORT_PARTS=[
  {file:'lead-activity.json',entity:'LeadActivity',label:'Lead activity'},
  {file:'contacts.json',entity:'Contact',label:'Contacts'},
  {file:'callback-requests.json',entity:'CallbackRequest',label:'Callback requests'},
+ {file:'callback-activity.json',entity:'CallbackActivity',label:'Callback activity'},
  {file:'bookings.json',entity:'Booking',label:'Bookings'},
- {file:'knowledge-sources.json',entity:'KnowledgeSource',label:'Knowledge sources'},
+ {file:'live-handovers.json',entity:'LiveHandover',label:'Live handovers'},
+ {file:'knowledge-sources.json',entity:'KnowledgeSource',label:'Knowledge sources (uploads)'},
  {file:'knowledge-content.json',entity:'KnowledgeChunk',label:'Knowledge content'},
  {file:'enquiry-questions.json',entity:'BDQuestion',label:'Enquiry questions'},
  {file:'enquiry-setup.json',entity:'BDConfigVersion',label:'Enquiry setup'},
  {file:'callback-settings.json',entity:'CallbackConfig',label:'Callback settings'},
  {file:'assistant-guidance.json',entity:'AgentGuidance',label:'Assistant guidance'},
-] as const;
+];
+// Tables with a workspace_id that are deliberately left out, and why. Anything not listed here is exported.
+export const EXPORT_EXCLUDED:Record<string,string>={
+ ConversationArchive:'Encrypted conversation archive (ciphertext only); the README says to ask Detent for it.',
+ CommerceSettings:'Shop and payment provider credentials only (encrypted keys and webhook secrets).',
+ IdempotencyRecord:'Short-lived duplicate-request guard, kept for 24 hours.',
+ BackgroundJob:'Technical job queue, including the export jobs themselves.',
+ StaffNote:'Detent staff notes about the account (Detent\'s own record, not the customer\'s data).',
+ StaffAuditEvent:'Detent staff audit log (Detent\'s own record; hash chained and kept for audit).',
+ ArchiveAccessAudit:'Detent record of staff access to encrypted archives.',
+};
+const fileFor=(name:string)=>name.replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase()+'.json';
+const labelFor=(name:string)=>{const text=name.replace(/([a-z0-9])([A-Z])/g,'$1 $2').toLowerCase();return text[0].toUpperCase()+text.slice(1);};
+export const EXPORT_PARTS:ReadonlyArray<{file:string,entity:string,label:string}>=[
+ ...CURATED_PARTS,
+ ...Object.keys(schemas).filter(name=>schemas[name]?.properties?.workspace_id&&!(name in EXPORT_EXCLUDED)&&!CURATED_PARTS.some(part=>part.entity===name)).sort().map(name=>({file:fileFor(name),entity:name,label:labelFor(name)})),
+];
 
 // CRC-32 for the zip headers. zlib.crc32 exists from Node 22.2; the table version covers older runtimes.
 let table:Uint32Array|null=null;
@@ -71,9 +94,20 @@ export function exportSettings(workspace:any){
  return redact(rest);
 }
 
+// The customer's own users (primary admin, admins and team members) with their sign-in details, never credentials.
+async function customerUsers(service:any,workspace:any){
+ const owner=String(workspace.owner_email||'').toLowerCase(),admins=(workspace.admin_emails||[]).map((e:any)=>String(e).toLowerCase()),members=(workspace.member_emails||[]).map((e:any)=>String(e).toLowerCase());
+ const emails=[...new Set([owner,...admins,...members].filter(Boolean))];
+ const source=service.entities.AuthAccount?.filter?service.entities.AuthAccount:service.entities.User;
+ const accounts=emails.length&&source?.filter?await source.filter({email:{$in:emails}},undefined,500).catch(()=>[]):[];
+ const list=Array.isArray(accounts)?accounts:accounts?.items||[];
+ return emails.map(email=>{const account=list.find((row:any)=>String(row.email||'').toLowerCase()===email)||{};
+  return redact({email,role:email===owner?'primary_admin':admins.includes(email)?'customer_admin':'agent_user',full_name:account.full_name||'',created_date:account.created_date||'',last_login_at:account.last_login_at||'',disabled:account.disabled===true});});
+}
 async function allRows(service:any,name:string,workspaceId:string){
  const out:any[]=[];
  for(let skip=0;skip<MAX_ROWS;skip+=PAGE){
+  if(typeof service.entities[name]?.filter!=='function')break;
   const rows=await service.entities[name].filter({workspace_id:workspaceId},{sort:'created_date',limit:PAGE,skip});
   const list=Array.isArray(rows)?rows:rows?.items||[];out.push(...list.map((row:any)=>redact(row)));
   if(list.length<PAGE)break;
@@ -85,10 +119,11 @@ async function allRows(service:any,name:string,workspaceId:string){
 export async function runCustomerExport(service:any,workspace:any,context:any){
  await mkdir(exportRoot(),{recursive:true});
  const token=randomBytes(16).toString('hex'),file=path.join(exportRoot(),token+'.zip'),zip=await createZipWriter(file);
- const counts:Record<string,number>={},total=EXPORT_PARTS.length+2;
+ const counts:Record<string,number>={},total=EXPORT_PARTS.length+3;
  try{
   const profile=(await service.entities.CustomerProfile?.filter({workspace_id:workspace.id},'-created_date',1).catch(()=>[]))?.[0]||null;
   await zip.add('settings.json',JSON.stringify({workspace:exportSettings(workspace),company:profile?redact(profile):null},null,2));
+  await zip.add('users.json',JSON.stringify(await customerUsers(service,workspace),null,2));
   await context.step('settings',{done:1,total});
   for(const [index,part] of EXPORT_PARTS.entries()){
    if(context.cancelled())break;
@@ -98,7 +133,8 @@ export async function runCustomerExport(service:any,workspace:any,context:any){
   }
   const generated=new Date().toISOString();
   await zip.add('README.txt',['Detent Engage data export','Customer: '+(workspace.business_name||workspace.id),'Created: '+generated+' (UTC)','',
-   'Each JSON file holds one kind of record for this customer only. settings.json holds the workspace settings and company record.',
+   'Each JSON file holds one kind of record for this customer only. settings.json holds the workspace settings and company record; users.json lists the customer\'s users.',
+   'Every table that holds this customer\'s visitor or user data is included. Left out: '+Object.keys(EXPORT_EXCLUDED).join(', ')+' (Detent\'s own records, credentials or encrypted archives).',
    'Passwords, keys, tokens and other credentials are never included. Encrypted conversation archives are not included; ask Detent if you need them.',
    '',...EXPORT_PARTS.map(part=>part.file+': '+(counts[part.entity]??0)+' records')].join('\r\n'));
   const size=await zip.close();

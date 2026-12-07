@@ -12,7 +12,7 @@ import {runCustomerExport,crc32,publicExport} from '../../server/shared/customer
 import {publicAccount} from '../../server/runtime/auth.ts';
 import {lockKeyFor} from '../../server/runtime/lock-policy.ts';
 
-const OWNER={role:'admin',email:'owner@detent.example',id:'owner'};
+const OWNER={role:'admin',staff_role:'owner',email:'owner@detent.example',id:'owner'};
 const ADMIN={role:'admin',staff_role:'administrator',email:'admin@detent.example',id:'admin'};
 const CUSTOMER={role:'user',email:'boss@customer.example',id:'customer'};
 
@@ -49,12 +49,14 @@ async function fn(file:string,db:any,state:{user:any},extra:any={}){
 const workspace=(extra:any={})=>({id:'ws1',business_name:'Synthetic Bakery Ltd',owner_email:'boss@customer.example',contact_email:'Accounts@Customer.example',contact_phone:'01632 960000',business_address:'1 Synthetic Street',website_url:'https://bakery.example',sector:'retail',admin_emails:[],member_emails:['helper@customer.example'],status:'active',created_date:'2026-11-01T10:00:00.000Z',...extra});
 const audit=(db:any)=>db.table('StaffAuditEvent');
 
-test('roles: owners and administrators, legacy super admins read as owners, requireStaffRole refuses others',async()=>{
- assert.equal(staffRole({role:'admin'}),'owner','a super admin from before roles is an owner');
+// RC2 audit decision (08/12/2026): a staff account with no role is an administrator, so a missing role never grants
+// owner powers; owners are explicit, or listed in ENGAGE_PLATFORM_OWNERS. The legacy-owner expectation changed with it.
+test('roles: owners and administrators, a missing role reads as administrator, requireStaffRole refuses others',async()=>{
+ assert.equal(staffRole({role:'admin'}),'administrator','a staff account with no role is an administrator');
  assert.equal(staffRole(ADMIN),'administrator');assert.equal(staffRole(CUSTOMER),null);assert.equal(staffRole({role:'admin',pilot_workspace_id:'ws1'}),null);
  assert.equal(requireStaffRole(OWNER,'owner'),null);assert.equal(requireStaffRole(ADMIN),null);
  assert.equal(requireStaffRole(ADMIN,'owner')?.status,403);assert.equal(requireStaffRole(CUSTOMER)?.status,403);assert.equal(requireStaffRole(null)?.status,401);
- assert.equal(publicAccount({id:'a',email:'a@x.example',role:'admin'}).staff_role,'owner');
+ assert.equal(publicAccount({id:'a',email:'a@x.example',role:'admin'}).staff_role,'administrator');assert.equal(publicAccount({id:'a',email:'a@x.example',role:'admin',staff_role:'owner'}).staff_role,'owner');
  assert.equal(publicAccount({id:'a',email:'a@x.example',role:'admin',staff_role:'administrator'}).staff_role,'administrator');
  assert.equal('staff_role' in publicAccount({id:'b',email:'b@x.example',role:'user'}),false,'customers carry no staff role');
 });
@@ -156,9 +158,9 @@ test('chain order checks events that share a timestamp in the order they were wr
 });
 
 test('admin access: only owners manage staff, new staff are administrators, the last owner is protected, all audited',async()=>{
- const db=store({AdminCredential:[{id:'cred-owner',email:'owner@detent.example',scope:'detent_admin',revoked:false,expires_at:'2099-01-01T00:00:00.000Z',password_hash:'x',salt:'y'}]});
+ const db=store({AdminCredential:[{id:'cred-owner',email:'owner@detent.example',staff_role:'owner',scope:'detent_admin',revoked:false,expires_at:'2099-01-01T00:00:00.000Z',password_hash:'x',salt:'y'}]});
  const state:any={user:{...ADMIN,admin_credential_id:'none'}},call=await fn('server/functions/manageAdminAccess/entry.ts',db,state);
- let r=await call({action:'list'});assert.equal(r.status,200,'administrators can see who has access');assert.equal(r.data.items[0].staff_role,'owner','a credential from before roles is an owner');
+ let r=await call({action:'list'});assert.equal(r.status,200,'administrators can see who has access');assert.equal(r.data.items[0].staff_role,'owner','an explicit owner credential');
  assert.equal((await call({action:'issue',email:'new@detent.example'})).status,403,'administrators cannot issue access');
  state.user={...OWNER,admin_credential_id:'cred-owner'};
  assert.equal((await call({action:'setRole',email:'owner@detent.example',staffRole:'administrator'})).status,400,'nobody changes their own role');
@@ -173,7 +175,7 @@ test('admin access: only owners manage staff, new staff are administrators, the 
  assert.ok(events.every((e:any)=>!/password|hunter|"salt"/.test(e.detail)),'no password or salt in the audit detail');
  // Owners are counted by distinct email, and the acting owner always counts, so another owner can remove an owner
  // credential while at least one owner remains; a credential and a native account for one person count once.
- const db2=store({AdminCredential:[{id:'o',email:'only@detent.example',scope:'detent_admin',revoked:false,expires_at:'2099-01-01T00:00:00.000Z'},{id:'o2',email:'native@detent.example',scope:'detent_admin',revoked:false,expires_at:'2099-01-01T00:00:00.000Z'}],AuthAccount:[{id:'n',email:'native@detent.example',role:'admin',verified:true}]});
+ const db2=store({AdminCredential:[{id:'o',email:'only@detent.example',staff_role:'owner',scope:'detent_admin',revoked:false,expires_at:'2099-01-01T00:00:00.000Z'},{id:'o2',email:'native@detent.example',staff_role:'owner',scope:'detent_admin',revoked:false,expires_at:'2099-01-01T00:00:00.000Z'}],AuthAccount:[{id:'n',email:'native@detent.example',role:'admin',verified:true}]});
  const call2=await fn('server/functions/manageAdminAccess/entry.ts',db2,{user:{...OWNER,email:'native@detent.example',admin_credential_id:'x'}});
  assert.equal((await call2({action:'revoke',email:'only@detent.example'})).status,200,'the acting owner remains, so this is not the last owner');
  assert.equal((await call2({action:'revoke',email:'native@detent.example'})).status,409,'the last owner cannot be revoked, even through a second credential');

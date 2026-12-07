@@ -153,7 +153,7 @@ export default function LearningPanel({ workspace, asPanel = false, onClose = un
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" disabled={!!busy || !wording(item).title.trim() || !wording(item).guidance.trim()} onClick={() => run('adopt', { insightId: item.id, title: wording(item).title, guidance: wording(item).guidance }, 'Improvement adopted — it now guides your assistant.')}>Adopt</Button>
+                  <Button size="sm" disabled={!!busy || !wording(item).title.trim() || !wording(item).guidance.trim()} onClick={() => run('adopt', { insightId: item.id, title: wording(item).title, guidance: wording(item).guidance }, 'Improvement adopted. It now guides your assistant.')}>Adopt</Button>
                   <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => run('dismiss', { insightId: item.id }, 'Suggestion dismissed.')}><X className="mr-1.5 h-4 w-4" />Dismiss</Button>
                 </div>
               </div>
@@ -175,7 +175,7 @@ export default function LearningPanel({ workspace, asPanel = false, onClose = un
                   <Input aria-label="Guidance title" maxLength={TITLE_LIMIT} value={wording(item).title} onChange={(event) => change(item, 'title', event.target.value)} />
                   <Textarea aria-label="Guidance wording" rows={3} maxLength={GUIDANCE_LIMIT} value={wording(item).guidance} onChange={(event) => change(item, 'guidance', event.target.value)} />
                   <div className="flex gap-2">
-                    <Button size="sm" disabled={!!busy || !wording(item).title.trim() || !wording(item).guidance.trim()} onClick={async () => { if (await run('edit_guidance', { guidanceId: item.id, title: wording(item).title, guidance: wording(item).guidance }, 'Guidance saved — your assistant now uses the new wording.')) setEditingGuidance(''); }}>Save</Button>
+                    <Button size="sm" disabled={!!busy || !wording(item).title.trim() || !wording(item).guidance.trim()} onClick={async () => { if (await run('edit_guidance', { guidanceId: item.id, title: wording(item).title, guidance: wording(item).guidance }, 'Guidance saved. Your assistant now uses the new wording.')) setEditingGuidance(''); }}>Save</Button>
                     <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => { setEditingGuidance(''); setEdits((current) => { const next = { ...current }; delete next[item.id]; return next; }); }}>Cancel</Button>
                   </div>
                 </div>

@@ -95,7 +95,7 @@ check(JSON.stringify(learning.clientTopics({visitorTexts:['Alicia SECRET-MATTER 
 check(learning.aggregateTopics([['booking']])[0].clients===1,'A single participating business can contribute a shared pattern');
  const mixedLearning=learning.aggregateTopics([[],['booking']]);check(mixedLearning.length===1&&mixedLearning[0].term==='booking'&&mixedLearning[0].clients===1,'An empty client adds no pattern while one participating business contributes its category');
 for(const id of ['A','B','C'])stores.Message.push({id:'question-'+id,workspace_id:id,conversation_id:'thread-'+id,role:'visitor',content:'SECRET-'+id+' confidential matter fees and consultation booking',created_date:new Date().toISOString()});
-user={email:'admin@example.com',role:'admin'};
+user={email:'admin@example.com',role:'admin',staff_role:'owner'};
 r=await call(manageSector,{action:'generate',sector:'law_firm'});
 check(r.status===200&&r.data.items.length===1,'Sector draft generated from participating businesses');
 check(!prompts.at(-1).includes('SECRET-')&&!prompts.at(-1).includes('confidential matter')&&prompts.at(-1).includes('booking'),'Raw visitor text and private matter details never reach sector model');

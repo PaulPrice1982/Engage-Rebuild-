@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useToast } from '@/components/ui/use-toast';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import LeadAnswers from './LeadAnswers';
+import HandoverPanel from '@/components/handover/HandoverPanel';
 
 const STAGES = [['new', 'New'], ['qualifying', 'Qualifying'], ['qualified', 'Qualified'], ['follow_up', 'Follow up'], ['converted', 'Converted'], ['closed', 'Closed']];
 const CALLBACKS = [['none', 'No callback'], ['requested', 'Requested'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['cancelled', 'Cancelled'], ['completed', 'Completed'], ['no_show', 'No show']];
@@ -94,6 +95,9 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
 
       {error && <p role="alert" className="rounded-sm border border-destructive p-3 text-sm text-destructive">{error}</p>}
 
+      {/* v0.7 handover: the brief, email status, Resend and Copy brief at the top of the lead. */}
+      <HandoverPanel workspace={workspace} source="enquiry" id={lead.id} compact />
+
       <div className="grid gap-10 lg:grid-cols-[1.4fr_1fr]">
         <div className="space-y-10">
           {lead.team_handover&&<Section title="Team handover"><p className="text-sm">{[lead.team_handover.location,lead.team_handover.department,lead.owner_host_name||lead.team_handover.memberName||'Unassigned'].filter(Boolean).join(' · ')}</p></Section>}
@@ -150,7 +154,7 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>{CALLBACKS.map(([key, text]) => <SelectItem key={key} value={key} disabled={key==='confirmed'}>{text}</SelectItem>)}</SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground">Confirmed is set only after a calendar provider confirms the appointment. A completed calendar event never counts as a completed call on its own.</p>
+                <p className="text-xs text-muted-foreground">Confirmed is set only after the connected calendar confirms the appointment. A completed calendar event never counts as a completed call on its own.</p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="lead-owner">Lead owner</Label>

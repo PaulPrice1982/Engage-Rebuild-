@@ -85,8 +85,8 @@ test('only a platform owner can edit plans, prices and the conversation cap',asy
 test('a pilot session pinned to one workspace cannot use the members path into another',async()=>{
  await start();
  const email='pilot-member@a.invalid';
- const home=await store.entity('Workspace').create({name:'Pilot home',owner_email:'pilot-owner@a.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active'});
- const other=await store.entity('Workspace').create({name:'Other bridal',owner_email:'other-owner@b.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active'});
+ const home=await store.entity('Workspace').create({name:'Pilot home',owner_email:'pilot-owner@a.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active',capabilities:['live_handover_v1']});
+ const other=await store.entity('Workspace').create({name:'Other bridal',owner_email:'other-owner@b.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active',capabilities:['live_handover_v1']});
  const existing=(await store.entity('PilotSettings').filter({name:'pilot'},undefined,1))[0];
  const settings=existing?await store.entity('PilotSettings').update(existing.id,{enabled:true,version:'pilot-v1'}):await store.entity('PilotSettings').create({name:'pilot',enabled:true,version:'pilot-v1'});
  const grant=await store.entity('PilotGrant').create({workspace_id:home.id,email,version:settings.version,session_version:'grant-s1',workspace_version:'',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString()});
@@ -135,4 +135,24 @@ test('a cross-site GET cannot sign a user out',async()=>{
  assert.equal(response.status,405);
  const me=await fetch(await start()+'/api/auth/me',{headers:{Cookie:'engage_session='+token}});
  assert.equal(me.status,200);
+});
+
+test('rotating the visitor id cannot turn chat summaries into an email relay to one address',async()=>{
+ await start();
+ const {sendToVisitor}=await import('../../server/shared/content-send.ts');
+ const ws=await workspace('Relay Bridal','relay-owner@a.invalid');
+ const results:any[]=[];
+ for(let i=0;i<5;i++){
+  const conversation=await store.entity('Conversation').create({workspace_id:ws.id,visitor_id:'rotated-'+i});
+  results.push(await sendToVisitor({workspace:ws,conversation,offer:{kind:'summary',consent_text:'Yes, email me.'},email:'target@victim.invalid'}));
+ }
+ assert.deepEqual(results.map(r=>r.sent),[true,true,true,false,false]);
+ assert.equal(results[3].reason,'limit');
+});
+
+test('a Detent Action input of . or .. cannot move the request to another endpoint on the business API',async()=>{
+ const {renderUrl}=await import('../../server/shared/detent-actions.ts');
+ const template='https://api.shop.invalid/v1/customers/me/orders/{{order_id}}/status';
+ assert.equal(renderUrl(template,{order_id:'A-100'}),'https://api.shop.invalid/v1/customers/me/orders/A-100/status');
+ for(const value of ['..','.','%2e%2e',' .. ','%2E.'])assert.throws(()=>renderUrl(template,{order_id:value}),(error:any)=>error.status===400,value);
 });

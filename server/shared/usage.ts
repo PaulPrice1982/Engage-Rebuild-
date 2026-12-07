@@ -17,6 +17,8 @@ export function providerTokens(provider,usage){
  return {tokens_reported:true,input_tokens:input,output_tokens:usage.output_tokens,cached_tokens:cached,total_tokens:input+usage.output_tokens,
   ...(provider==='anthropic'?{cache_write_tokens:usage.cache_creation_input_tokens||0}:{})};
 }
+// Realtime (ChatGPT Live) usage names its cached tokens input_token_details; map it to the shape providerTokens reads.
+export const realtimeTokens=(usage:any)=>usage?{input_tokens:usage.input_tokens,output_tokens:usage.output_tokens,input_tokens_details:{cached_tokens:usage.input_token_details?.cached_tokens||0}}:usage;
 export async function recordModelUsage(service,workspace,provider,model,data,channel?:'text'|'voice'){
  if(!service?.entities?.AgentUsage?.create||!workspace?.id)return;
  try{await service.entities.AgentUsage.create({workspace_id:workspace.id,provider,model,operation:'model',...(channel?{channel}:{}),...usageLinks(),status:data.status||data.stop_reason||'returned',...providerTokens(provider,data.usage)});}catch{console.error(JSON.stringify({event:'usage_record_failed',workspaceId:workspace.id}));}

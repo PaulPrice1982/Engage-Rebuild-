@@ -1,4 +1,4 @@
-// Knowledge uploads beyond PDF and Word: spreadsheets (.xlsx), CSV files and zip files holding several documents.
+// Knowledge uploads beyond PDF and Word: spreadsheets (.xlsx and legacy .xls), CSV files and zip files holding several documents.
 //
 // Spreadsheets and CSV files are made row-aware. Each row becomes one line, "Heading: value; Heading: value", and the
 // knowledge chunks are packed from whole lines, so a catalogue row (a gown, its price and its sizes) is never split
@@ -15,13 +15,14 @@
 // Nothing here logs file content.
 import {inflateRawSync} from 'node:zlib';
 import {readWorkbook,table} from './xlsx-lite.ts';
+import {readXls} from './xls-lite.ts';
 import {stripHtml} from './knowledge.ts';
 
-export const CONVERSATION_REFUSAL='This looks like example conversations. Upload it in Conversation flows, step 2, so it shapes how the assistant talks instead of being treated as facts.';
+export const CONVERSATION_REFUSAL='This looks like example conversations. Upload it in Conversation Web, on the Transcripts tab, so it shapes how the assistant talks instead of being treated as facts.';
 export const UPLOAD_LIMITS={documentBytes:10*1024*1024,spreadsheetBytes:20*1024*1024,zipBytes:60*1024*1024,zipFiles:50,zipFileBytes:20*1024*1024,zipTotalBytes:60*1024*1024,textChars:400_000};
 // Types accepted inside a zip, and on their own.
-export const INNER_FILE=/\.(pdf|docx|xlsx|csv|txt|md|markdown|html?)$/i;
-export const UPLOAD_FILE=/\.(pdf|docx|xlsx|csv|txt|md|markdown|html?|zip)$/i;
+export const INNER_FILE=/\.(pdf|docx|xlsx|xls|csv|txt|md|markdown|html?)$/i;
+export const UPLOAD_FILE=/\.(pdf|docx|xlsx|xls|csv|txt|md|markdown|html?|zip)$/i;
 
 const fail=(message:string,status=400)=>Object.assign(new Error(message),{status});
 const cleanCell=(value:any)=>String(value??'').replace(/\s+/g,' ').trim();
@@ -207,9 +208,9 @@ function textSource(file:string,title:string,text:string,outcome:FileOutcome,fil
 export async function knowledgeFromFile(name:string,bytes:Buffer,{extract,title='',outcome={sources:[],refused:[],skipped:[]}}:{extract:Extract,title?:string,outcome?:FileOutcome}):Promise<FileOutcome>{
  const file=baseName(name).slice(0,180);
  const single=(String(title||'').trim()||file).slice(0,160);
- if(/\.xlsx$/i.test(file)){
+ if(/\.xlsx?$/i.test(file)){
   let sheets:{name:string,rows:string[][]}[];
-  try{sheets=readWorkbook(bytes);}catch(error:any){outcome.skipped.push({file,reason:error?.message||'The spreadsheet could not be read.'});return outcome;}
+  try{sheets=/\.xls$/i.test(file)?readXls(bytes):readWorkbook(bytes);}catch(error:any){outcome.skipped.push({file,reason:error?.message||'The spreadsheet could not be read.'});return outcome;}
   const used=sheets.filter(sheet=>sheet.rows.some(row=>row.some(cell=>cleanCell(cell))));
   if(!used.length)outcome.skipped.push({file,reason:'There was no readable text in it.'});
   for(const sheet of used)tableSource(file,sheetTitle(file,sheet.name),sheet.rows,outcome,file+' ('+sheet.name+')');

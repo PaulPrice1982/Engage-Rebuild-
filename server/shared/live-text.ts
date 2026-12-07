@@ -8,7 +8,7 @@ export const IDLE_MS=3*60*1000;
 export const TURN_TIMEOUT_MS=20_000;
 export const HISTORY_REPLAY=16;
 
-type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean,responses?:number,seen?:Set<string>};
+type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean,responses?:number,seen?:Set<string>,onUsage?:(usage:any)=>void};
 const sessions=new Map<string,Session>();
 // v0.7 live: a session being opened, so a second message (a widget retry, or text overlapping voice) waits for the same
 // connection instead of opening another that would never be closed.
@@ -25,7 +25,10 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
  const fail=(error:any)=>{failure=error;for(const w of waiting.splice(0))w.reject(error);};
  socket.on('message',(bytes:any)=>{
   let event:any;try{event=JSON.parse(String(bytes));}catch{return;}
-  if(event.type==='response.done'){responses++;if(holder.session)holder.session.responses=responses;const w=waiting.shift();if(w)w.resolve(event);else done.push(event);}
+  if(event.type==='response.done'){responses++;if(holder.session)holder.session.responses=responses;
+   // v0.7 fix-staff (scope audit gap 14): each response's provider usage goes to the turn that asked for it.
+   if(event.response?.usage)try{holder.session?.onUsage?.(event.response.usage);}catch{}
+   const w=waiting.shift();if(w)w.resolve(event);else done.push(event);}
   else if(event.type==='error'&&event.error?.type!=='invalid_request_error'){fail(Error('Live error'));}
  });
  socket.on('error',()=>{if(holder.session)holder.session.closed=true;fail(Error('Live connection error'));});
@@ -36,7 +39,7 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
  send({type:'session.update',session:{type:'realtime',instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['text']}});
  const session:Session={send,closed,lastUsed:Date.now(),busy:Promise.resolve(),responses,seen:new Set<string>(),
   nextDone:()=>{if(failure)return Promise.reject(failure);if(done.length)return Promise.resolve(done.shift());return new Promise((resolve,reject)=>waiting.push({resolve,reject}));},
-  close:()=>{session.closed=true;closed=true;try{socket.close();}catch{}},
+  close:()=>{session!.closed=true;closed=true;try{socket.close();}catch{}},
  };
  holder.session=session;
  return session;
@@ -66,8 +69,8 @@ const connectionLost=(error:any)=>/Live connection (?:closed|error)/.test(String
 
 // One typed turn. history: earlier messages of THIS conversation only ({id?,role:'visitor'|'agent',content}).
 // userMessageId: the stored visitor message this turn answers, so a later turn knows Live already has it.
-export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,userMessageId='',tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions}:{conversationId:string,apiKey:string,instructions:string,
- history?:{id?:string,role:string,content:string}[],userText:string,userMessageId?:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[]}){
+export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,userMessageId='',tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions,onUsage}:{conversationId:string,apiKey:string,instructions:string,
+ history?:{id?:string,role:string,content:string}[],userText:string,userMessageId?:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[],onUsage?:(usage:any)=>void}){
  sweep(now());
  const recent=history.slice(-HISTORY_REPLAY);
  const connect=async()=>{
@@ -98,7 +101,7 @@ export async function liveTextTurn({conversationId,apiKey,instructions,history=[
   await pending;return connect();
  };
  const attempt=async(retry:boolean):Promise<any>=>{
-  const current=await connect();
+  const current=await connect();current.onUsage=onUsage;
   const before=current.responses||0;
   // One turn at a time per conversation.
   const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:current.nextDone,userText,tools,onHolding}),TURN_TIMEOUT_MS));

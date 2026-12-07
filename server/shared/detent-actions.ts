@@ -13,6 +13,7 @@
 // saved record. Credentials are sealed with AES-256-GCM per workspace and are never logged, returned or shown again.
 // Runs are recorded on the conversation (DetentActionRun) with personal-data inputs redacted.
 import {createCipheriv,createDecipheriv,createHash,hkdfSync,randomBytes} from 'node:crypto';
+import {featureEntitled} from './entitlements.ts';
 import {secureRequest,mcpCall,clampTimeout,clampBytes,ActionNetworkError} from './detent-actions-net.ts';
 
 export const TOOL_PREFIX='detent_action_';
@@ -186,7 +187,9 @@ export function mapResponse(mapping:any[],parsed:any){
 }
 const fill=(template:string,data:Record<string,string>)=>clean(String(template||'').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g,(_m,k)=>data[k]??''),600);
 // URL placeholders are URL-encoded; the host is checked again afterwards by secureRequest.
-export const renderUrl=(url:string,values:Record<string,any>)=>String(url).replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g,(_m,k)=>encodeURIComponent(String(values[k]??'')));
+// v0.7 security review: a value of . or .. would be read as a path step (even percent-encoded) and move the request to
+// another endpoint on the business's API, so such values are refused.
+export const renderUrl=(url:string,values:Record<string,any>)=>String(url).replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g,(_m,k)=>{const value=String(values[k]??'');if(/^\s*(?:\.|%2e){1,2}\s*$/i.test(value))throw Object.assign(Error('Enter a real value for '+k+'.'),{status:400});return encodeURIComponent(value);});
 // The body is rendered as JSON values, never by pasting text into JSON, so a visitor's quote cannot change its shape.
 export function renderBody(template:string,values:Record<string,any>){
  if(!template)return undefined;
@@ -298,6 +301,8 @@ export async function runDetentAction(service:any,workspace:any,actionId:string,
  try{action=await service.entities.DetentAction.get(String(actionId));}catch{action=null;}
  // Tenant binding and the on/off switch come only from the saved record.
  if(!action||action.workspace_id!==workspace?.id)return outcome('refused',fallback,{code:'not_available'});
+ // v0.7 day-one gating: refused for a customer without the Detent Actions entitlement (shared/entitlements.ts).
+ if(!featureEntitled(workspace,'detent_actions_v1'))return outcome('refused',fallback,{code:'not_entitled'});
  if(!ctx.test&&action.enabled!==true)return outcome('refused',fallback,{code:'not_available'});
  const checked=validateArgs(action.inputs,args);
  if(!checked.ok)return outcome('needs_input',checked.missing.length?'I need a little more information first: '+checked.missing.join(', ')+'.':checked.errors.join(' '),{missing:checked.missing,errors:checked.errors});

@@ -13,7 +13,7 @@ export default function LeadAnswers({ answers }) {
             <Badge variant={answer.source === 'visitor' ? 'default' : 'secondary'}>{answer.source}</Badge>
             {answer.confirmed === true
               ? <Badge variant="outline">Confirmed</Badge>
-              : <Badge variant="secondary">Not confirmed — check before acting</Badge>}
+              : <Badge variant="secondary">Not confirmed: check before acting</Badge>}
           </div>
           <p className="mt-1 text-xs text-muted-foreground">Question version {answer.questionVersion||"not recorded"} · extraction confidence {typeof answer.confidence==="number"?Math.round(answer.confidence*100)+"%":"not recorded"}</p>
           <p className="mt-2 text-sm">{answer.value}</p>

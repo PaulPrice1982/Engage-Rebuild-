@@ -13,7 +13,10 @@ export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voic
 // with streaming_answers_off (see streamed-answer.ts). The capability remains for reporting only: it has no staff switch.
 // v0.7 commerce_v1 (Shop and payments, assisted purchases): off unless ENGAGE_CAPABILITIES lists it and Detent staff switch
 // it on for the workspace. It is never default-on. Purchases then have their own switch in the customer's settings.
-export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1','commerce_v1'] as const;
+// v0.7 day-one gating: proactive_v1, live_handover_v1 and detent_actions_v1 are per-customer entitlements with no
+// environment capability (they are not in ENVIRONMENT_CAPABILITIES, so tenantCapability is always false for them). Read
+// them with featureEntitled in shared/entitlements.ts, never with tenantCapability.
+export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1','commerce_v1','proactive_v1','live_handover_v1','detent_actions_v1'] as const;
 
 const LEGACY_DEV=['guided_handoff','voice_forms','live_voice','elevenlabs','conversation_examples','conversation_web_v1'];
 
@@ -24,6 +27,22 @@ export function environmentCapabilities(env:any=process.env){
  return new Set([...LEGACY_DEV,...(env.SQL_DATABASE==='Detent-Engage-Dev'?['platform_guardrails']:[])]);
 }
 export const capabilityEnabled=(name:string,env:any=process.env)=>environmentCapabilities(env).has(name);
+
+// v0.7 day-one gating: the production setting documented in docs/GO-LIVE.md (section 2) and docs/DAY-ONE-GATING.md.
+// Without ENGAGE_CAPABILITIES a non-Dev address has no features at all, so ChatGPT Live voice, spoken forms, guided
+// handoff and the Conversation Web are hidden by accident. The staff console shows these warnings on Platform settings.
+// commerce_v1, elevenlabs, the voice pilots and small talk are deliberately not in the production list.
+export const PRODUCTION_CAPABILITIES=['guided_handoff','voice_forms','live_voice','conversation_examples','conversation_web_v1','platform_guardrails'] as const;
+export function capabilityWarnings(env:any=process.env){
+ const warnings:string[]=[];
+ if(typeof env.ENGAGE_CAPABILITIES!=='string'){
+  if(env.PUBLIC_ORIGIN!==DEV_ORIGIN)warnings.push('ENGAGE_CAPABILITIES is not set, so this environment has no features: voice and the Conversation Web are hidden from every customer. Set it to '+PRODUCTION_CAPABILITIES.join(',')+' and restart Engage.');
+  return warnings;
+ }
+ const allowed=environmentCapabilities(env),missing=PRODUCTION_CAPABILITIES.filter(item=>!allowed.has(item));
+ if(missing.length&&env.PUBLIC_ORIGIN!==DEV_ORIGIN)warnings.push('ENGAGE_CAPABILITIES leaves out '+missing.join(', ')+'. The production setting is '+PRODUCTION_CAPABILITIES.join(',')+'.');
+ return warnings;
+}
 
 // A tenant feature is on only when the environment allows it and the workspace has opted in.
 // v0.13: features every business should have are on by default, so no one has to switch them on per customer (the

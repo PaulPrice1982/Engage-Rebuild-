@@ -4,12 +4,14 @@ import { createClientFromRequest } from '../../runtime/client.ts';
 import { authorizeWorkspace } from '../../shared/access.ts';
 import { indexKnowledge, stripHtml } from '../../shared/knowledge.ts';
 import { looksLikeConversationText, CONVERSATION_REFUSAL } from '../../shared/knowledge-files.ts';
+import { idempotentSave } from '../../shared/idempotent-save.ts';
+import { recordStaffAudit } from '../../shared/staff-audit.ts';
 
 export default async function (req) {
   try {
     const base44 = createClientFromRequest(req);
     const user = await requestUser(base44,req);
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    if (!user) return Response.json({ error: 'Please sign in again.' }, { status: 401 });
 
     const body = await req.json().catch(() => ({}));
     const title = String(body.title || '').trim();
@@ -26,17 +28,22 @@ export default async function (req) {
     const auth = await authorizeWorkspace(base44, user, body.workspaceId);
     if (auth.error) return Response.json({ error: auth.error }, { status: auth.status });
 
-    const source = await indexKnowledge(base44, auth.workspace, {
-      title: title.slice(0, 160),
-      type,
-      text: content,
-      fileUri: String(body.fileUri || ''),
-      fileName: String(body.fileName || ''),
+    // v0.7 uploads: the save finishes in this request (the answer says ready only once the text is indexed), and a
+    // resent request with the same request id (double click, dropped connection) returns the first source.
+    const {response, repeated} = await idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_text', body.requestId, async () => {
+      const source = await indexKnowledge(base44, auth.workspace, {
+        title: title.slice(0, 160),
+        type,
+        text: content,
+        fileUri: String(body.fileUri || ''),
+        fileName: String(body.fileName || ''),
+      });
+      return { source: { id: source.id, title: source.title, chunk_count: source.chunk_count, char_count: source.char_count, status: source.status, approved: source.approved === true } };
     });
+    // Detent staff adding knowledge for a customer is recorded in the staff audit log.
+    if (user?.role === 'admin' && !repeated) await recordStaffAudit(base44.asServiceRole, { workspaceId: auth.workspace.id, actor: String(user.email || ''), action: 'knowledge.add_text', after: { source: response.source.id, title: response.source.title }, reason: 'Knowledge text added on the customer\'s behalf' }).catch(() => {});
 
-    return Response.json({
-      source: { id: source.id, title: source.title, chunk_count: source.chunk_count, char_count: source.char_count },
-    });
+    return Response.json({ ...response, repeated });
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });
   }

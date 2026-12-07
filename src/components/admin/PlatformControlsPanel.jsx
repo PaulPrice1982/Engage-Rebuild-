@@ -1,13 +1,12 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {formatDate} from '@/lib/format';
-import {PlatformSwitchCard} from '@/components/AssistantSwitch';
 
 // Detent only. What this environment allows (ENGAGE_CAPABILITIES), provider readiness, the server switches that
 // affect speed, and the queue of customer upgrade and credit requests. Read-only: the environment is changed in the
 // deployment settings, and each customer's features are switched on under the customer's AI & voice section.
 const NAMES={guided_handoff:'Guided handoff',voice_forms:'Spoken request forms',live_voice:'Live voice',elevenlabs:'ElevenLabs voices',platform_guardrails:'Platform guardrails',conversation_examples:'Conversation examples',
- conversation_web_v1:'Conversation Web',native_voice_v1:'Continuous voice (pilot)',native_claims_v1:'One voice from start to finish (pilot)',small_talk_v1:'Small talk',streaming_answers_v1:'Streamed answers (reporting only; STREAM_ANSWERS switches streaming)'};
+ conversation_web_v1:'Conversation Web',native_voice_v1:'Continuous voice (pilot)',native_claims_v1:'One voice from start to finish (pilot)',small_talk_v1:'Small talk',streaming_answers_v1:'Streamed answers (reporting only; STREAM_ANSWERS switches streaming)',commerce_v1:'Shop and payments'};
 const on=value=>value?'On':'Off';
 
 export default function PlatformControlsPanel(){
@@ -17,13 +16,14 @@ export default function PlatformControlsPanel(){
   base44.functions.invoke('manageStaffControls',{action:'requests'}).then(({data})=>{if(current)setRequests(data.requests||[]);}).catch(()=>{if(current)setRequests([]);});
   return()=>{current=false;};},[]);
  // The platform kill switch loads on its own, so it is there even when the rest of this panel cannot load.
- if(error||!platform)return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings"><PlatformSwitchCard/>{error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p className="text-sm text-muted-foreground">Loading platform settings…</p>}</section>;
+ // v0.7 staff e2e: the platform kill switch is shown at the top of Overview (pages/AdminHome.jsx), not repeated here.
+ if(error||!platform)return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings">{error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p className="text-sm text-muted-foreground">Loading platform settings…</p>}</section>;
  const open=(requests||[]).filter(item=>item.status!=='closed'&&item.status!=='resolved');
  return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings">
-  {/* Spec v3.2 C1: the whole-platform kill switch comes first, so it can be found quickly. */}
-  <PlatformSwitchCard/>
   <article className="rounded-lg border p-5"><h3 className="font-semibold">Features allowed in this environment</h3>
    <p className="mt-1 text-xs text-muted-foreground">{platform.configured?'Set by ENGAGE_CAPABILITIES. Setting it replaces the defaults, so list every feature this environment needs.':'ENGAGE_CAPABILITIES is not set, so the built-in defaults for this address apply.'} Customer features also need switching on for each customer under AI & voice.</p>
+   {(platform.warnings||[]).map(text=><p key={text} role="alert" className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{text}</p>)}
+   {platform.production&&<p className="mt-2 text-xs text-muted-foreground">Production setting: <code className="break-all">ENGAGE_CAPABILITIES={platform.production.join(',')}</code>. Proactive messages, Live conversations and Detent Actions are not environment features: they are off for every customer until switched on for that customer under AI &amp; voice.</p>}
    <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">{platform.capabilities.map(item=><li key={item.key} className="flex items-center justify-between gap-2 rounded border px-3 py-1.5"><span>{NAMES[item.key]||item.key}{item.tenant?<span className="text-xs text-muted-foreground"> · per customer</span>:''}</span><span className={item.enabled?'text-emerald-700':'text-muted-foreground'}>{on(item.enabled)}</span></li>)}</ul>
   </article>
   <article className="rounded-lg border p-5"><h3 className="font-semibold">Speed and providers</h3>

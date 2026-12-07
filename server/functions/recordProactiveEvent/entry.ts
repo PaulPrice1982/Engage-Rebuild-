@@ -7,7 +7,9 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {atomic} from '../../runtime/store.ts';
 import {findWorkspaceByKey} from '../../shared/access.ts';
 import {widgetAccess} from '../../shared/guardrails.ts';
-import {EVENTS,VARIANTS,assistantSwitchedOff,recordProactiveEvent} from '../../shared/proactive.ts';
+import {EVENTS,VARIANTS,recordProactiveEvent} from '../../shared/proactive.ts';
+import {assistantOffReason} from '../../shared/kill-switch.ts';
+import {featureEntitled} from '../../shared/entitlements.ts';
 
 export default async function(req:Request,{lock=(key:string,work:any)=>atomic(key,work)}:any={}){
  try{
@@ -15,7 +17,8 @@ export default async function(req:Request,{lock=(key:string,work:any)=>atomic(ke
   const event=String(body.event||''),variant=String(body.variant||'a'),messageId=String(body.messageId||'').slice(0,80);
   if(!(EVENTS as readonly string[]).includes(event)||!(VARIANTS as readonly string[]).includes(variant)||!messageId)return Response.json({error:'Unknown event.'},{status:400});
   const workspace=await findWorkspaceByKey(client,body.key);
-  if(!workspace||assistantSwitchedOff(workspace))return Response.json({error:'Unavailable.'},{status:403});
+  // REVIEW-STAFF 14: every switch (platform, Detent, the customer's own) and the customer's Proactive messages entitlement.
+  if(!workspace||await assistantOffReason(service,workspace)||!featureEntitled(workspace,'proactive_v1'))return Response.json({error:'Unavailable.'},{status:403});
   if(!await widgetAccess(client,workspace,req,body.hostOrigin,body._pilotSession))return Response.json({error:'Unavailable.'},{status:403});
   const message=await service.entities.ProactiveMessage.get(messageId).catch(()=>null);
   if(!message||message.workspace_id!==workspace.id)return Response.json({error:'Unavailable.'},{status:404});

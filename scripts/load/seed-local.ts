@@ -1,11 +1,13 @@
 // Seeds synthetic load-test businesses into the LOCAL SQLite copy (DB_ENGINE=sqlite) for scripts/load/qualify.mjs.
 // Never run against production: it refuses unless DB_ENGINE=sqlite. Every business, fact and answer here is invented
 // for load testing (spec v3.1 TEST-01) and is not taken from any customer or from the specification's illustrations.
-// Usage: DB_ENGINE=sqlite SQLITE_PATH=... node --import tsx scripts/load/seed-local.ts [businesses=2] > keys.json
+// Usage: DB_ENGINE=sqlite SQLITE_PATH=... node --import tsx scripts/load/seed-local.ts [businesses=2] [facts=8] > keys.json
+// v0.7 scale: up to 5,000 businesses (scripts/load/scale-run.mjs seeds hundreds or thousands); fewer facts each keeps a
+// large seed quick. An existing business is reused, so a seed can be grown by running it again with a larger count.
 import {entity,closeDatabase} from '../../server/runtime/store.ts';
 import {randomBytes} from 'node:crypto';
 if(String(process.env.DB_ENGINE||'').toLowerCase()!=='sqlite'){console.error('seed-local only runs against the local SQLite copy.');process.exit(1);}
-const count=Math.max(1,Math.min(20,Number(process.argv[2]||2)));
+const count=Math.max(1,Math.min(5000,Number(process.argv[2]||2))),factCount=Math.max(1,Math.min(8,Number(process.argv[3]||8)));
 const FACTS=[
  ['Opening hours','Our showroom is open Monday to Saturday, 9am to 5pm. We are closed on Sundays and bank holidays.'],
  ['Design visits','A design visit lasts about one hour. A designer measures the space and talks through layouts with you.'],
@@ -30,7 +32,7 @@ for(let n=1;n<=count;n++){
   ws=await entity('Workspace').create({business_name:name,owner_email:owner,status:'active',customer_state:'active',agent_name:'Sam',embed_key:'ek_load_'+randomBytes(8).toString('hex'),
    onboarding:{status:'complete'},daily_message_limit:1000,access_mode:'public',allowed_origins:['https://loadtest.invalid'],access_version:'',voice_enabled:true,
    instant_replies:REPLIES.map(([question,answer])=>({question,answer,status:'confirmed',updated_at:new Date().toISOString(),updated_by:'load-seed'}))});
-  for(const [title,text] of FACTS){
+  for(const [title,text] of FACTS.slice(0,factCount)){
    const source=await entity('KnowledgeSource').create({workspace_id:ws.id,owner_email:owner,title,type:'text',status:'ready',approved:true,archived:false,char_count:text.length,chunk_count:1,approved_by:'load-seed',approved_at:new Date().toISOString()});
    await entity('KnowledgeChunk').create({workspace_id:ws.id,source_id:source.id,source_title:title,owner_email:owner,content:text,search_text:text.toLowerCase(),position:0});
   }

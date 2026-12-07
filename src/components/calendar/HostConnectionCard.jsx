@@ -4,6 +4,7 @@ import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/components/ui/use-toast';
+import {formatDateTime} from '@/lib/format';
 
 const statusLabel = (connection, provider) => {
   if (!provider?.configured) return 'Not set up for this assistant';
@@ -41,7 +42,7 @@ export default function HostConnectionCard({ provider, connection, busy, onReloa
           <p className="mt-1 text-xs text-muted-foreground">
             {connected && connection.account_email
               ? 'Availability and appointments stay inside ' + connection.account_email + '.'
-              : 'Each host authorizes their own calendar. One host calendar is never shared with another tenant.'}
+              : 'Each person connects their own calendar. A calendar is never shared with another business.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -57,7 +58,7 @@ export default function HostConnectionCard({ provider, connection, busy, onReloa
       {(connection.last_error || connection.test_detail) && (
         <p className="mt-4 text-xs text-muted-foreground">
           {connection.last_error || connection.test_detail}
-          {connection.tested_at ? ' · last checked ' + new Date(connection.tested_at).toLocaleString() : ''}
+          {connection.tested_at ? ' · last checked ' + formatDateTime(connection.tested_at) : ''}
         </p>
       )}
 
@@ -66,10 +67,10 @@ export default function HostConnectionCard({ provider, connection, busy, onReloa
           {connecting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <CalendarCheck className="mr-1.5 h-4 w-4" />}
           {connected ? 'Reconnect Microsoft 365' : 'Connect Microsoft 365'}
         </Button>
-        <Button size="sm" variant="outline" disabled={!connected || !!busy} onClick={onTest}>{busy === 'test' ? 'Testing…' : 'Run provider test'}</Button>
+        <Button size="sm" variant="outline" disabled={!connected || !!busy} onClick={onTest}>{busy === 'test' ? 'Testing…' : 'Test the connection'}</Button>
         <Button size="sm" variant="ghost" disabled={!connected || !!busy} onClick={onDisconnect}><Link2Off className="mr-1.5 h-4 w-4" />Disconnect</Button>
       </div>
-      <p className="mt-3 text-xs text-muted-foreground">The provider test reads existing appointments and creates, updates and removes a test appointment, so booking can be trusted before visitors use it.</p>
+      <p className="mt-3 text-xs text-muted-foreground">The test reads existing appointments and creates, changes and removes a test appointment, so you know booking works before visitors use it.</p>
     </section>
   );
 }

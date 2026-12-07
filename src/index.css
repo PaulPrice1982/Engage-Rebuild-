@@ -162,3 +162,6 @@ h1,h2,h3{letter-spacing:-.035em}
 ::selection{background:#F4A23B;color:#0E1B2A}
 
 body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;line-height:40px} .bg-emerald-50{background:#E4F3EA}.text-emerald-800{color:#1F7A4D} .text-rose-600{color:#A32B1F}
+/* Visitor chat (/widget) on phones and tablets: iOS Safari zooms the whole page when a text box under 16px is focused,
+   so every box in the chat is 16px on touch screens. Desktop keeps the smaller size. */
+@media (pointer: coarse){.kb-widget input:not([type=checkbox]):not([type=radio]),.kb-widget textarea,.kb-widget select{font-size:16px}}

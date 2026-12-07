@@ -6,6 +6,7 @@
 // key-paged), applies the same rules as the page did (src/pages/AdminCustomers.jsx matchesRecord), and returns one
 // page of whole workspaces with their company-record summaries.
 import {customerSummary} from './customer-record.ts';
+import {readFields} from './scan-rows.ts';
 
 export const PAGE_SIZES=[25,50,100];
 export const LIST_SORTS=['newest','oldest','name','health'];
@@ -13,11 +14,8 @@ const WORKSPACE_FIELDS=['business_name','owner_email','contact_email','customer_
 const PROFILE_FIELDS=['workspace_id','legal_name','trading_name','account_manager','tags','lifecycle_stage','region'];
 const RANK:Record<string,number>={red:0,amber:1,green:2,unknown:3};
 
-// Every row matching `filter`, a page of `size` at a time by id (no OFFSET), with only `fields`.
-export async function selectAll(entity:any,filter:any,fields:string[],size=2000){
- const out:any[]=[];let last='';
- for(;;){const rows=await entity.select(last?{...filter,id:{$gt:last}}:filter,fields,'id',size);out.push(...rows);if(rows.length<size)return out;last=String(rows[rows.length-1].id);}
-}
+// Every row matching `filter`, a page at a time by id (no OFFSET), with only `fields` (shared/scan-rows.ts).
+export const selectAll=(entity:any,filter:any,fields:string[],size=2000)=>readFields(entity,filter,fields,size);
 export const stateFilter=(state:string)=>state==='archived'?{customer_state:{$in:['archived','deleted']}}:state==='suspended'?{customer_state:'suspended'}:{customer_state:{$nin:['archived','deleted']}};
 
 export type ListQuery={search?:string,state?:string,stage?:string,manager?:string,tag?:string,region?:string,riskOnly?:boolean,sort?:string,page?:number,pageSize?:number};
