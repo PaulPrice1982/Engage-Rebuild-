@@ -58,3 +58,35 @@ test('an internal calendar still refuses bookings while its workspace is paused'
  await store.entity('Workspace').update(ws.id,{customer_state:'suspended'});
  await assert.rejects(()=>calendarClient(config,{probe:true}),/Calendar is unavailable/,'a suspended customer is never probed as available');
 });
+
+test('opening Shop and payments with commerce off is a normal answer, and changes are still refused',async()=>{
+ // Break: the page showed "not switched on" correctly but its first read was a 403, which the browser logs as a
+ // console error on every visit for every customer without commerce (the default).
+ const email='shop-off@e2e.invalid';
+ await store.entity('Workspace').create({business_name:'No shop',owner_email:email,status:'active',customer_state:'active',embed_key:'kb_e2eportal'+randomBytes(6).toString('hex')});
+ const token=await signIn(email);
+ const ws=(await store.entity('Workspace').filter({owner_email:email}))[0];
+ const read=await call(token,'manageCommerce',{workspaceId:ws.id,action:'get'});
+ assert.equal(read.status,200);assert.equal(read.data.featureOff,true);assert.equal(read.data.settings,undefined,'no settings are returned while the feature is off');
+ const save=await call(token,'manageCommerce',{workspaceId:ws.id,action:'save',settings:{purchases_enabled:true}});
+ assert.equal(save.status,403);assert.equal(save.data.featureOff,true);
+});
+
+test('no em dash in text the portal or the widget can show',async()=>{
+ // Break: toasts such as "Document imported — review and approve it to go live", the widget's callback choice "None of
+ // these suit me — ask the team…" and empty-value placeholders used em dashes. Comment lines are ignored.
+ const {readdirSync,readFileSync,statSync}=await import('node:fs');
+ const walk=(folder:string):string[]=>readdirSync(folder).flatMap(name=>{const path=join(folder,name);return statSync(path).isDirectory()?walk(path):/\.(jsx?|tsx?)$/.test(name)?[path]:[];});
+ const found=walk(join(process.cwd(),'src')).flatMap(path=>readFileSync(path,'utf8').split(/\r?\n/).map((line,index)=>({path,index,line})))
+  .filter(({line})=>line.includes('—')&&!/^\s*(\/\/|\*|\/\*)/.test(line)).map(({path,index,line})=>path.slice(process.cwd().length+1)+':'+(index+1)+' '+line.trim().slice(0,80));
+ assert.deepEqual(found,[]);
+});
+
+test('portal dates never follow the browser locale (DD/MM/YYYY, not MM/DD/YYYY on a US machine)',async()=>{
+ // Break: Knowledge ("Checked …"), Enquiry setup publish times, Calendar bookings and connection checks used
+ // new Date(x).toLocaleString(), which shows 12/7/2026 in a US-English browser. They now use formatDateTime.
+ const {readdirSync,readFileSync,statSync}=await import('node:fs');
+ const walk=(folder:string):string[]=>readdirSync(folder).flatMap(name=>{const path=join(folder,name);return statSync(path).isDirectory()?walk(path):/\.jsx?$/.test(name)?[path]:[];});
+ const found=walk(join(process.cwd(),'src')).filter(path=>/new Date\([^\n]*?\)\.toLocale(?:Date|Time)?String\(\s*\)/.test(readFileSync(path,'utf8'))).map(path=>path.slice(process.cwd().length+1));
+ assert.deepEqual(found,[]);
+});
