@@ -1,9 +1,11 @@
 import {list,activeSources} from './website-workflow.ts';
 import {clientTopics,scanConversations} from './learning.ts';
 import {contentHash} from './website-workflow.ts';
+import {scanRows} from './scan-rows.ts';
 export const DAY_MS=86400000;
 export const dueDaily=(stamp,now)=>!Number.isFinite(Date.parse(stamp||''))||Date.parse(stamp)<=now.getTime()-DAY_MS;
 export async function allRows(entity,filter,sort='id'){
+ if(sort==='id')return scanRows(entity,filter,{pageSize:500});// v0.7 scale: key paging (shared/scan-rows.ts)
  const rows=[];for(let skip=0;;skip+=500){const batch=list(await entity.filter(filter,sort,500,skip));rows.push(...batch);if(batch.length<500)return rows;}
 }
 export function refreshCandidates(sources){

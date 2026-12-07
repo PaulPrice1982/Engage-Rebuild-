@@ -20,6 +20,7 @@ import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic,query} from './store.ts';
+import {workspaceById} from './config-cache.ts';// v0.7 scale
 import chatWithAgent from '../functions/chatWithAgent/entry.ts';
 import {memoScope,memoStats} from '../shared/rehearsal.ts';
 import {voiceTuning} from '../shared/voice-tuning.ts';
@@ -65,7 +66,9 @@ const leaseToken=()=>randomBytes(24).toString('hex');
 export const VOICE_SWEEP_MS=2000;
 function endSwitchedOff(entry:any){if(entry.closed||typeof entry.close!=='function')return false;entry.error=SWITCHED_OFF_LINE;entry.switchedOff=true;entry.close();return true;}
 export function endVoiceCalls(match:(workspaceId:string)=>boolean,calls:Iterable<any>=sessions.values()){let ended=0;for(const entry of calls)if(!entry.closed&&match(entry.workspaceId)&&endSwitchedOff(entry))ended++;return ended;}
-export async function sweepSwitchedOffVoice(calls:Iterable<any>=sessions.values(),service:any={entities:{PilotSettings:entity('PilotSettings'),Workspace:entity('Workspace')}}){
+// v0.7 scale: the sweep reads each open call's workspace through the configuration cache (runtime/config-cache.ts), so
+// hundreds of open calls cost about one epoch read a second instead of one workspace read per customer every 2 seconds.
+export async function sweepSwitchedOffVoice(calls:Iterable<any>=sessions.values(),service:any={entities:{PilotSettings:entity('PilotSettings'),Workspace:{get:async(id:string)=>{const ws=await workspaceById(id);if(!ws)throw new Error('Record not found');return ws;}}}}){
  const open=[...calls].filter((entry:any)=>!entry.closed&&typeof entry.close==='function');if(!open.length)return 0;
  const platform=await readPlatformSwitch(service),off=new Set<string>();
  for(const id of new Set(open.map((entry:any)=>String(entry.workspaceId)))){const ws=await service.entities.Workspace.get(id).catch(()=>null);if(ws&&offReason(ws,platform))off.add(id);}

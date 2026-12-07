@@ -1,13 +1,20 @@
-import {readDevSchemaReview,FEATURE_TABLES,ALL_FEATURE_TABLES,REVIEWED_MIGRATIONS} from './dev-schema-review.mjs';
+import {readDevSchemaReview,FEATURE_TABLES,ALL_FEATURE_TABLES,REVIEWED_MIGRATIONS,REVIEWED_INDEXES} from './dev-schema-review.mjs';
 import {atomic,query,closeDatabase} from './store.ts';
 import {pathToFileURL} from 'node:url';
 // tables defaults to the 002 feature tables so existing callers keep their meaning; startup and the installer
 // pass ALL_FEATURE_TABLES to cover every reviewed migration.
 export async function featureSchemaState(tables:string[]=FEATURE_TABLES){
+ if(!tables.length)return {missing:[] as string[]};// v0.7 scale: an index-only migration names no table
  const rows=(await query("SELECT t.name AS table_name,c.name AS column_name,ty.name AS type_name FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.columns c ON c.object_id=t.object_id JOIN sys.types ty ON ty.user_type_id=c.user_type_id WHERE s.name='engage' AND t.name IN ("+tables.map((_,i)=>'@p'+i).join(',')+")",tables)).recordset;
  const missing=tables.filter(name=>!rows.some(row=>row.table_name===name));
  for(const name of tables.filter(name=>!missing.includes(name)))for(const [column,type] of [['id','nvarchar'],['data','nvarchar'],['created_date','nvarchar'],['updated_date','nvarchar'],['created_by','nvarchar'],['created_by_id','nvarchar']])if(!rows.some(row=>row.table_name===name&&row.column_name===column&&row.type_name===type))throw Error('An existing feature table has an incompatible shape.');
  return {missing};
+}
+// v0.7 scale: the reviewed indexes (index-only migrations such as 022) that are not yet installed.
+export async function missingReviewedIndexes(names:string[]=REVIEWED_INDEXES){
+ if(!names.length)return [];
+ const rows=(await query("SELECT i.name AS name FROM sys.indexes i JOIN sys.tables t ON t.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name='engage' AND i.name IN ("+names.map((_,i)=>'@p'+i).join(',')+")",names)).recordset;
+ return names.filter(name=>!rows.some((row:any)=>row.name===name));
 }
 // One reviewed migration in one transaction: a failure rolls back every statement in it.
 export async function applyReviewedMigration(sql:string,{tables=FEATURE_TABLES,lock=REVIEWED_MIGRATIONS[0].lock}:{tables?:string[],lock?:string}={}){
@@ -29,11 +36,11 @@ async function main(){
  if(!['--check','--apply'].includes(mode))throw Error('Choose --check or --apply.');
  // One-time SQL credentials are supplied by the local PowerShell credential prompt, never saved.
  if(process.env.DETENT_MIGRATION_SQL_USER&&process.env.DETENT_MIGRATION_SQL_PASSWORD){process.env.SQL_USER=process.env.DETENT_MIGRATION_SQL_USER;process.env.SQL_PASSWORD=process.env.DETENT_MIGRATION_SQL_PASSWORD;}
- const state=await featureSchemaState(ALL_FEATURE_TABLES);
- if(!state.missing.length){console.log('Reviewed Dev feature tables are already present.');return;}
+ const state=await featureSchemaState(ALL_FEATURE_TABLES),indexes=await missingReviewedIndexes();
+ if(!state.missing.length&&!indexes.length){console.log('Reviewed Dev feature tables and indexes are already present.');return;}
  if(mode==='--check'){
   const permissions=(await query("SELECT HAS_PERMS_BY_NAME(DB_NAME(),'DATABASE','CREATE TABLE') AS create_table,HAS_PERMS_BY_NAME('engage','SCHEMA','ALTER') AS alter_schema")).recordset[0];
-  console.log('Reviewed additive Dev migration required for '+state.missing.length+' feature tables.');
+  console.log('Reviewed additive Dev migration required for '+state.missing.length+' feature tables and '+indexes.length+' indexes.');
   process.exitCode=permissions.create_table===1&&permissions.alter_schema===1?10:20;return;
  }
  const result=await applyReviewedMigrations(review.migrations);
