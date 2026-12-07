@@ -117,7 +117,7 @@ test('a booking enquiry produces one handover email with the brief, the prospect
  const mail:any=await waitFor(()=>mailsTo(TEAM,before)[0]);
  assert.ok(mail,'the confirmed address is emailed');
  assert.equal(mailsTo(BRIDAL_OWNER,before).filter((m:any)=>/New appointment request/.test(m.subject)).length,0,'not the fallback chain once an address is confirmed');
- assert.match(mail.subject,/^New appointment request: Amelia, .*\(Ivory Lane Bridal, ref [A-Z0-9-]+\)$/);
+ assert.match(mail.subject,/^New appointment request: Amelia(?:, [^(]+)? \(Ivory Lane Bridal, ref [A-Z0-9-]+\)$/);assert.doesNotMatch(mail.subject,/callback/i,'the default callback service label never names an appointment (v0.7 QA)');
  assert.match(mail.body,/HANDOVER BRIEF/);assert.match(mail.body,/PROSPECT DETAILS/);assert.match(mail.body,/CONVERSATION HISTORY/);
  assert.match(mail.body,/Name: Amelia Rose/);assert.match(mail.body,/Email: amelia@example\.invalid/);assert.match(mail.body,/Phone: 07700 900123/);
  assert.match(mail.body,/Preferred time: Saturday morning/);
@@ -214,7 +214,9 @@ test('a safeguarding conversation is sent with a handle with care note',async()=
  const mail:any=await waitFor(()=>mailsTo(TEAM,before).find((m:any)=>/Handle with care/.test(m.subject)));
  assert.ok(mail,'resent with the note');
  assert.match(mail.body,/^Handle with care: this conversation included a safeguarding signal \(the visitor may be in distress\)\. Contact the visitor carefully, with no sales follow-up\./);
- assert.match(mail.body,/HANDOVER BRIEF/);
+ // Review H3: the email no longer carries the brief or the transcript for a safeguarding handover (this asserted the
+ // brief was emailed); both stay in the Command Centre.
+ assert.doesNotMatch(mail.body,/HANDOVER BRIEF|CONVERSATION HISTORY/);assert.match(mail.body,/not included in this email/);
 });
 
 test('everything from the visitor is escaped in the HTML email, and card numbers stay redacted',async()=>{

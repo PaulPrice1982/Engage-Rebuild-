@@ -182,7 +182,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
 
  let server={graph:draft,revision:7,live,history:[{version:3,status:'published'}],blockers:[],imports:[],sources:[],separation:false};const sent=[];
  const invoke=async(name,body)=>{sent.push(body);if(body.action==='get')return {data:server};if(body.action==='save'){server={...server,graph:body.graph,revision:8};return {data:{saved:true,revision:8}};}throw new Error('unexpected '+body.action);};
- const globals={...stub,base44:{functions:{invoke}},useToast:()=>({toast(){}}),OUTCOME_LABELS:{},testedPath:flowLib.testedPath,addRoute:flowLib.addRoute,routeRows,hasNoConversations,...webView,AMBER_BUTTON:'amber',
+ const globals={...stub,base44:{functions:{invoke}},useToast:()=>({toast(){}}),OUTCOME_LABELS:{},testedPath:flowLib.testedPath,addRoute:flowLib.addRoute,routeRows,hasNoConversations,...webView,AMBER_BUTTON:'amber',StepTypeChanger:'StepTypeChanger',
   globalThis:{prompt:()=>'Wedding dresses'}};
  const panel=mount('src/components/bd/ConversationWebPanel.jsx','ConversationWebPanel',globals);
  const props={workspace:{id:'w1'},page:true};
@@ -272,12 +272,14 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
    {id:'dresses-ask-pricing',purpose:'Asks about prices',phrases:['How much are your dresses?'],needs_facts:['A price or figure that is not in your approved knowledge']}],
   edges:[{id:'e1',from:'dresses-opening',to:'dresses-timeframe',priority:0,on:'visitor_input'},{id:'e2',from:'dresses-opening',to:'dresses-ask-pricing',priority:99,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]},
    {id:'e3',from:'dresses-timeframe',to:'dresses-budget',priority:0,on:'visitor_input'}]};
- const icons=Object.fromEntries(['AlertTriangle','ArrowDown','ArrowUp','CalendarClock','ExternalLink','MessageSquare','PhoneCall','Plus','Trash2','GitBranch','X','Button'].map(n=>[n,n]));
+ const icons=Object.fromEntries(['AlertTriangle','ArrowDown','ArrowUp','CalendarClock','CircleStop','ClipboardList','ExternalLink','FileText','HelpCircle','MessageSquare','PhoneCall','Plus','StickyNote','Trash2','GitBranch','X','Button'].map(n=>[n,n]));
  const designer=mount('src/components/bd/ConversationFlowDesigner.jsx','ConversationFlowDesigner',{...icons,...flowLib});
  const tree=designer.render({graph,selected:'',onSelect(){},onChange(){}});
  const boxes=nodes(tree).filter(n=>n.type==='g'&&String(n.props['aria-label']||'').startsWith('Step: '));
- const x=label=>Number(/translate\((\d+)/.exec(boxes.find(b=>b.props['aria-label']==='Step: '+label).props.transform)[1]);
- check(boxes.length===4&&x('Opens an enquiry about dress appointments')<x('Says when they need it')&&x('Says when they need it')<x('Says what they want to spend'),'journey steps are drawn left to right in conversation order');
+ // v0.7 Visio view: the flowchart now runs top to bottom by default (Paul's brief), so conversation order is read
+ // down the page; this check was left to right before. Left to right is still one click away (tested below).
+ const y=label=>Number(/translate\(\d+,(\d+)/.exec(boxes.find(b=>b.props['aria-label']==='Step: '+label).props.transform)[1]);
+ check(boxes.length===4&&y('Opens an enquiry about dress appointments')<y('Says when they need it')&&y('Says when they need it')<y('Says what they want to spend'),'journey steps are drawn top to bottom in conversation order');
  check(words(tree).includes('If the visitor asks about prices'),'the branch shows its condition from what visitors said');
  check(words(tree).includes('Needs a fact')&&nodes(tree).some(n=>n.type==='AlertTriangle'),'a step that needs a fact from approved knowledge is marked');
  check(words(tree).includes('Dress appointments'),'the journey is its own band, named after the conversation type');
@@ -285,6 +287,243 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(summary==='30 conversations read. 2 journeys with 12 steps added to your draft as Not published. Review each one on the Flow tab, then publish.','the finished upload says what was added and that it is not published');
  let polls=0;const done=await webView.waitForJob(async()=>({data:{job:{id:'j',status:++polls<3?'processing':'completed',progress:{percent:50}}}}),'w1','j',{sleep:async()=>{}});
  check(done.status==='completed'&&polls===3,'the screen follows the background job until it finishes');
+}
+// 9b. v0.7 Visio view: Start and End pills, "Assistant:" rectangles, a decision diamond only where a step has two or more
+// ways out (captioned with the step's question), plain-English answers on each branch with Otherwise last, top to bottom
+// with the most common path straight down the middle, orthogonal connectors, loops dashed round the outside, instant
+// replies as notes, export, and edits that change only what they mean to.
+{
+ const L=flowLib;
+ const graph={routes:[{id:'r',label:'Dress appointments',entry:'a'}],
+  nodes:[{id:'a',purpose:'Opens an enquiry',follow_up_concepts:['purchase.budget'],linked_reply_ids:['p1','gone']},{id:'b',purpose:'Says when they need it',variants:[{id:'v1',text:'Lovely, when is the wedding?',evidence:[]}]},
+   {id:'c',purpose:'Gives a budget',follow_up_concepts:['contact.email']},{id:'d',purpose:'Ready to book',outcome:'calendar'},{id:'e',purpose:'Asks about prices',aliases:['Do you sell veils?']}],
+  edges:[{id:'ab',from:'a',to:'b',priority:0,on:'visitor_input',journey:{conversations:8,of:10}},{id:'ac',from:'a',to:'c',priority:20,on:'visitor_input',when:[{fact:'purchase.budget',op:'exists'}],journey:{conversations:1,of:10}},
+   {id:'ae',from:'a',to:'e',priority:10,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}],journey:{conversations:1,of:10}},
+   {id:'bd',from:'b',to:'d',priority:0,on:'visitor_input'},{id:'ca',from:'c',to:'a',priority:0,on:'visitor_input'}]};
+ const replies=[{question:'Do you do alterations?',answer:'Yes, in house.',status:'confirmed',proposal_id:'p1'},{question:'Do you sell veils?',answer:'Yes, from our own range.',status:'edited'},
+  {question:'Where do I park?',answer:'Behind the shop.',status:'confirmed'},{question:'Old question',answer:'Gone',status:'removed',proposal_id:'gone'}];
+ const layout=L.visioLayout(graph,{replies}),kinds=kind=>layout.shapes.filter(s=>s.kind===kind),at=id=>layout.shapes.find(s=>s.kind==='step'&&s.id===id);
+ check(kinds('start').length===1&&kinds('start')[0].label==='Start: Dress appointments'&&kinds('step').length===5,'a Start pill per kind of enquiry and a rectangle per step');
+ check(kinds('decision').length===1&&kinds('decision')[0].id==='a','a diamond only where a step has two or more ways out');
+ check(kinds('end').map(s=>s.label).sort().join()==='Book appointment,Ends','End pills show the outcome (Book appointment) or Ends; a step that loops back has no End');
+ check(at('b').lines.some(l=>l.text.startsWith('Assistant: Says “Lovely'))&&at('a').lines.some(l=>l.text==='Assistant: Asks for budget')&&at('c').lines.some(l=>l.text==='Collects: Email address'),'each rectangle reads Assistant: what it says or asks, with the details it collects');
+ const decision=kinds('decision')[0].decision;
+ check(decision.question==='Budget given?'&&decision.branches.map(b=>b.label).join('|')==='Gives budget|Asks about prices|Otherwise','the diamond is captioned with the step\'s question and its branches read in plain English, Otherwise last');
+ check(L.decisionFor({...graph,edges:graph.edges.filter(e=>e.id!=='ae')},'a').branches.map(b=>b.label).join()==='Yes,No'&&L.decisionFor({...graph,edges:graph.edges.filter(e=>e.id!=='ae')},'a').question==='Budget given?','a single "is it known" check reads as Yes and No');
+ const dia=kinds('decision')[0],start=kinds('start')[0];
+ check(start.cy<at('a').cy&&at('a').cy<dia.cy&&dia.cy<at('b').cy&&at('b').cy<kinds('end').find(s=>s.label==='Book appointment').cy,'top to bottom: Start, step, diamond, next step, End');
+ check(at('b').cx===at('a').cx&&dia.cx===at('a').cx&&at('c').cx!==at('a').cx&&at('e').cx!==at('a').cx,'the most common path runs straight down the middle; other branches go to the sides');
+ const orthogonal=layout.connectors.every(c=>c.points.every((p,i)=>!i||p[0]===c.points[i-1][0]||p[1]===c.points[i-1][1]));
+ check(orthogonal&&layout.connectors.filter(c=>c.kind==='edge').length===graph.edges.length,'every connection is drawn with right-angled connectors');
+ check(layout.connectors.find(c=>c.key==='ca').loop===true&&layout.connectors.filter(c=>c.loop).length===1,'a branch back to an earlier step is marked as a loop (drawn dashed, round the outside)');
+ const exits=layout.connectors.filter(c=>c.from==='a'&&c.kind==='edge'&&!c.main).map(c=>c.points[0].join());
+ check(new Set(exits).size===exits.length,'each side branch leaves the diamond at its own point');
+ const overlap=(p,q)=>p.x<q.x+q.w&&q.x<p.x+p.w&&p.y<q.y+q.h&&q.y<p.y+p.h;
+ check(layout.shapes.every((p,i)=>layout.shapes.every((q,j)=>j<=i||!overlap(p,q))),'no two shapes overlap');
+ const right=L.visioLayout(graph,{direction:'right'}),rAt=id=>right.shapes.find(s=>s.kind==='step'&&s.id===id);
+ check(right.direction==='right'&&rAt('a').cx<rAt('b').cx&&rAt('a').cy===rAt('b').cy,'left to right puts the main path across the page');
+ check(L.wrapText('one two three four five',9,2).join('|')==='one two|three…','text wraps inside shapes with an ellipsis');
+ // Instant replies: notes beside linked steps (by suggestion or by alias), the inactive link flagged, the rest any point.
+ const notes=kinds('note');
+ check(notes.map(n=>n.id).sort().join()==='a,e'&&notes.find(n=>n.id==='a').cy===at('a').cy,'a step linked to an instant reply has a note level with it');
+ check(notes.find(n=>n.id==='a').lines.some(l=>l.text==='Visitor asks: “Do you do alterations?”')&&notes.find(n=>n.id==='a').lines.some(l=>l.text==='→ Instant reply no longer active'),'the note reads Visitor asks: question → Instant reply, and flags a reply that is no longer active');
+ check(layout.anytime.map(r=>r.question).join()==='Where do I park?','an active reply linked to no step can be asked at any point');
+ const svg=L.flowchartSvg(layout,{title:'Dress appointments'});
+ check(svg.startsWith('<svg')&&(svg.match(/<polygon/g)||[]).length===1&&svg.includes('Can be asked at any point')&&svg.includes('Where do I park?')&&!svg.includes('Behind the shop.')&&svg.includes('stroke-dasharray="6 4"')&&svg.includes(L.LEGEND.loop),'the export is a standalone SVG with the diamond, the key, the any-point questions (not answers) and dashed loops');
+ check(!L.flowchartSvg(layout,{anytime:false}).includes('Where do I park?'),'print leaves the any-point list off the flowchart page');
+ // Edits in flowchart terms change only what they mean to.
+ const sig=L.routingSignature(graph);
+ check(L.routingSignature(L.movePath(L.movePath(graph,'ae',-1),'ae',1))===sig&&L.routingSignature(L.setPathOrder(graph,'a',['ac','ae','ab']))===sig,'reordering a branch and back, or restating the order, leaves the routing unchanged');
+ const shadow={...graph,edges:graph.edges.map(e=>e.id==='ab'?{...e,priority:30}:e)};
+ check(L.decisionFor(shadow,'a').branches[0].label==='Always'&&L.decisionFor(shadow,'a').branches[0].shadows,'a branch with no condition before others is flagged: the ones after it are never used');
+ const fixed=L.makeLastPath(shadow,'ab');
+ check(L.decisionFor(fixed,'a').branches.map(b=>b.label).join('|')==='Gives budget|Asks about prices|Otherwise'&&L.routingSignature(fixed)===sig,'Make it the Otherwise branch moves it last, exactly as the original');
+ const branched=L.addBranch(graph,'a');
+ const order=L.pathsFrom(branched.graph,'a');
+ check(order[0].to===branched.id&&order[0].when[0].fact==='purchase.budget'&&order.at(-1).id==='ab','Add a branch makes a new step checked first, with a condition, and Otherwise stays last');
+ const linked=L.connectSteps(graph,'b','e');
+ check(L.pathsFrom(linked.graph,'b').some(e=>e.id===linked.id&&e.when?.length===1)&&L.connectSteps(graph,'d','e').graph.edges.find(e=>e.from==='d').when===undefined,'connecting by dragging adds a condition only when the step already has a way out');
+ const first=L.insertStepAtStart(graph,'r');
+ check(first.graph.routes[0].entry===first.id&&first.graph.edges.some(e=>e.from===first.id&&e.to==='a'),'a step added after Start becomes the first step and leads to the old one');
+ const withReply=L.linkReply(graph,'b',replies[2]),noId=withReply.nodes.find(n=>n.id==='b');
+ check(noId.aliases.join()==='Where do I park?'&&JSON.stringify(L.unlinkReply(withReply,'b',L.replyLinks(withReply,replies).byNode.get('b')[0]))===JSON.stringify(graph),'linking and unlinking an instant reply round-trips to the same graph');
+ check(L.linkReply(graph,'b',replies[0]).nodes.find(n=>n.id==='b').linked_reply_ids.join()==='p1','a reply from a Suggested quick reply is linked by its suggestion');
+
+ // The component: shapes, labels, toggle, zoom, diamond editing.
+ const icons=Object.fromEntries(['AlertTriangle','ArrowDown','ArrowUp','CalendarClock','CircleStop','ClipboardList','ExternalLink','FileText','HelpCircle','MessageSquare','PhoneCall','Plus','StickyNote','Trash2','GitBranch','X','Button'].map(n=>[n,n]));
+ let current=graph;const designer=mount('src/components/bd/ConversationFlowDesigner.jsx','ConversationFlowDesigner',{...icons,...L});
+ const props={graph,selected:'',onSelect(){},onChange:next=>{current=next;},replies};
+ let tree=designer.render(props);
+ const shapes=kind=>nodes(tree).filter(n=>n.type==='g'&&n.props['data-shape']===kind);
+ check(shapes('start').length===1&&shapes('step').length===5&&shapes('decision').length===1&&shapes('end').length===2&&shapes('note').length===2,'the flowchart shows Start, step, decision, End and note shapes');
+ check(nodes(tree).find(n=>n.type==='svg'&&n.props.role==='application').props['data-direction']==='down','the flowchart runs top to bottom by default');
+ const answers=nodes(tree).filter(n=>n.props['data-label']==='answer').map(words);
+ check(['Gives budget','Asks about prices','Otherwise'].every(text=>answers.includes(text)),'connectors are labelled with the visitor\'s answer');
+ check(words(tree).includes(L.LEGEND.needs)&&words(tree).includes('Can be asked at any point (1 instant reply)')===false,'the key explains Needs a fact; the any-point list is its own closed panel');
+ byText(tree,'Left to right').props.onClick();tree=designer.render(props);
+ check(nodes(tree).find(n=>n.type==='svg'&&n.props.role==='application').props['data-direction']==='right'&&byText(tree,'Top to bottom'),'Left to right switches the layout and offers Top to bottom');
+ byText(tree,'Zoom in').props.onClick();tree=designer.render(props);
+ check(words(tree).includes('125%'),'zoom in steps up the scale');
+ shapes('decision')[0].props.onClick({stopPropagation(){}});tree=designer.render(props);
+ check(nodes(tree).some(n=>typeof n.type==='function'&&n.type.name==='DecisionEditor'&&n.props.nodeId==='a'),'clicking a diamond opens its branch editor');
+ shapes('decision')[0].props.onKeyDown({key:'Enter',preventDefault(){}});tree=designer.render(props);
+ check(nodes(tree).some(n=>typeof n.type==='function'&&n.type.name==='DecisionEditor'),'the diamond opens from the keyboard too');
+ // The diamond editor: answers in order, reorder and back leaves the graph's routing unchanged, Add a branch.
+ const editor=mount('src/components/bd/ConversationFlowDesigner.jsx','DecisionEditor',{...icons,...L});
+ const changes=[];const eprops={graph,nodeId:'a',disabled:false,onChange:next=>changes.push(next),onEditPath(){},onClose(){}};
+ tree=editor.render(eprops);
+ check(nodes(tree).filter(n=>n.props['data-branch']).map(n=>n.props['data-branch']).join('|')==='Gives budget|Asks about prices|Otherwise','the diamond editor lists the answers in the order they are checked, Otherwise last');
+ nodes(tree).find(n=>n.props['aria-label']==='Check “Asks about prices” later').props.onClick();
+ const moved=changes.at(-1);tree=editor.render({...eprops,graph:moved});
+ nodes(tree).find(n=>n.props['aria-label']==='Check “Asks about prices” earlier').props.onClick();
+ check(L.routingSignature(moved)!==sig&&L.routingSignature(changes.at(-1))===sig,'moving a branch later then earlier returns exactly the original routing');
+ byText(editor.render(eprops),'Add a branch').props.onClick();
+ check(L.pathsFrom(changes.at(-1),'a').length===4&&L.pathsFrom(changes.at(-1),'a').at(-1).id==='ab','Add a branch from the diamond keeps Otherwise last');
+ // Step editor: instant replies linked to a step, the inactive link explained, unlink and link.
+ const stepReplies=mount('src/components/bd/ConversationWebPanel.jsx','StepReplies',{...icons,...L});
+ const linkedChanges=[];tree=stepReplies.render({graph,node:graph.nodes[0],replies,disabled:false,onChange:next=>linkedChanges.push(next)});
+ check(words(tree).includes('Visitor asks: Do you do alterations?')&&words(tree).includes('no longer active, so the flow cannot be published'),'the step editor lists linked replies and explains an inactive one in plain English');
+ byText(tree,'Unlink').props.onClick();
+ check(linkedChanges.at(-1).nodes[0].linked_reply_ids.join()==='gone','Unlink removes that reply from the step');
+ nodes(tree).find(n=>n.props['aria-label']==='Link an instant reply').props.onChange({target:{value:'0'}});
+ check(linkedChanges.at(-1).nodes[0].aliases?.join()==='Where do I park?','Link an instant reply adds it to the step');
+ // Any point list: closed with a count, search, ten at a time.
+ const many=Array.from({length:23},(_,i)=>({question:'Question '+(i+1),answer:'Answer '+(i+1),status:'confirmed'}));
+ const anytime=mount('src/components/bd/ConversationFlowDesigner.jsx','AnytimeReplies',{...icons,...L});
+ tree=anytime.render({replies:many});
+ check(words(tree).includes('Can be asked at any point (23 instant replies)')&&!words(tree).includes('Question 1'),'the any-point list is closed by default and shows the count');
+ nodes(tree).find(n=>n.props['aria-expanded']===false).props.onClick();tree=anytime.render({replies:many});
+ check(nodes(tree).filter(n=>n.type==='li').length===10&&words(tree).includes('returns to the step the visitor was on'),'opened, it shows ten at a time and explains what happens after one');
+ byText(tree,'Show more').props.onClick();tree=anytime.render({replies:many});
+ check(nodes(tree).filter(n=>n.type==='li').length===20,'Show more adds ten more');
+ nodes(tree).find(n=>n.props['aria-label']==='Search instant replies').props.onChange({target:{value:'question 2'}});tree=anytime.render({replies:many});
+ check(nodes(tree).filter(n=>n.type==='li').length===5,'search narrows the list');
+}
+// 9c. v0.7 Visio step types (Paul: "where they add a step, there isn't a step type"). Each type is a template over the
+// existing step fields: every one creates a step the real validation accepts and reads back as its own type; Decision
+// adds branches to the step before rather than a step of its own; imported journeys get their types from their fields;
+// adding after a step that ends the conversation warns first. The palette is a keyboard menu.
+{
+ const L=flowLib,{validateGraph}=await import('../server/shared/conversation-web.ts');
+ const icons=Object.fromEntries(['AlertTriangle','ArrowDown','ArrowUp','CalendarClock','CircleStop','ClipboardList','ExternalLink','FileText','HelpCircle','MessageSquare','PhoneCall','Plus','StickyNote','Trash2','GitBranch','X','Button'].map(n=>[n,n]));
+ // A bridal journey of the kind an import produces (our own wording, not a customer's).
+ const bridal={routes:[{id:'gowns',label:'Wedding dress appointments',entry:'open'},{id:'veil-questions',label:'Veils',entry:'veils'}],
+  nodes:[{id:'open',purpose:'Opens an enquiry about wedding dresses',follow_up_concepts:['purchase.timeframe']},
+   {id:'prices',purpose:'Asks about prices',variants:[{id:'v1',text:'Our gowns are priced individually, and we will go through options that suit your budget at your appointment.',evidence:[]}]},
+   {id:'fitting',purpose:'Ready to book a fitting',outcome:'calendar'},{id:'callme',purpose:'Would like a call',outcome:'callback_request'},
+   {id:'form',purpose:'Leaves their details',outcome:'callback_request',required_concepts:['contact.name','contact.email','contact.phone']},
+   {id:'online',purpose:'Books online',outcome:'booking_link'},{id:'veils',purpose:'Asks about veils',linked_reply_ids:['p-veils']},{id:'bye',purpose:'Says thank you'}],
+  edges:[{id:'o1',from:'open',to:'prices',priority:20,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]},{id:'o2',from:'open',to:'fitting',priority:0,on:'visitor_input'},
+   {id:'p1',from:'prices',to:'callme',priority:10,on:'visitor_input',when:[{fact:'contact.phone',op:'exists'}]},{id:'p2',from:'prices',to:'form',priority:0,on:'visitor_input'},
+   {id:'f1',from:'fitting',to:'online',priority:0,on:'visitor_input'},{id:'v1',from:'veils',to:'bye',priority:0,on:'visitor_input'}]};
+ const replies=[{question:'Do you sell veils?',answer:'Yes, from our own range.',status:'confirmed',proposal_id:'p-veils'},{question:'Do you do alterations?',answer:'Yes, in house.',status:'confirmed',proposal_id:'p-alt'}];
+ check(validateGraph(bridal).valid,'the bridal sample journey is valid to start with');
+ const typeOf=id=>L.inferStepType(bridal.nodes.find(n=>n.id===id),bridal);
+ check(['open','prices','fitting','callme','form','online','veils','bye'].map(typeOf).join()==='question,information,appointment,callback,details,booking_link,reply,end','each imported bridal step reads as its type from its fields');
+ const layout=L.visioLayout(bridal,{replies}),label=id=>layout.shapes.find(s=>s.kind==='step'&&s.id===id).lines.find(l=>l.role==='type').text;
+ check(['open','prices','fitting','callme','form','online','veils','bye'].map(label).join()==='Question,Information,Appointment,Callback,Details form,Booking link,Instant reply,End','each rectangle carries its type label');
+ check(L.shapeText(layout.shapes.find(s=>s.id==='open'&&s.kind==='step'))[0].text==='QUESTION'&&L.flowchartSvg(layout).includes('>APPOINTMENT<'),'the type label sits at the top of the shape, on screen and in the export');
+ check(L.shapeOutline(layout.shapes.find(s=>s.id==='prices'&&s.kind==='step')).d.includes('V12')&&L.shapeOutline(layout.shapes.find(s=>s.id==='form'&&s.kind==='step')).d.includes('M0,19')&&L.shapeOutline(layout.shapes.find(s=>s.id==='fitting'&&s.kind==='step')).rx===16,
+  'Information is drawn as a page with a turned corner, Take their details as a form, and steps that end the conversation with rounder corners');
+ // Every type, added after a step, makes a step that passes the real validation and reads back as that type.
+ const options={concept:'custom.wedding_date',question:'When is the wedding?',text:'Appointments last about an hour and you are welcome to bring guests.',reply:replies[1]};
+ for(const type of L.STEP_TYPES.filter(t=>t.key!=='decision')){
+  const made=L.addTypedStep(bridal,{kind:'step',id:'open'},type.key,options),node=made.graph.nodes.find(n=>n.id===made.id);
+  const result=validateGraph(made.graph);
+  check(!made.error&&node&&result.valid&&L.inferStepType(node,made.graph)===type.key&&made.graph.nodes.length===bridal.nodes.length+1,type.name+' creates one step that passes validation and reads as '+type.label+(result.valid?'':': '+result.errors.join('; ')));
+ }
+ const asked=L.addTypedStep(bridal,{kind:'step',id:'bye'},'question',options),askNode=asked.graph.nodes.find(n=>n.id===asked.id);
+ check(askNode.follow_up_concepts.join()==='custom.wedding_date'&&askNode.exit[0].fact==='custom.wedding_date'&&askNode.variants[0].text==='When is the wedding?'&&askNode.purpose==='Ask for wedding date','Ask a question records the answer as the chosen detail, skips when it is already known and keeps the wording');
+ check(L.addTypedStep(bridal,{kind:'step',id:'bye'},'details').graph.nodes.at(-1).required_concepts.join()==='contact.name,contact.email,contact.phone'&&L.DETAILS_FORM_HELP.includes('form on screen collects'),'Take their details is the callback form route, and says the form collects name, email and phone');
+ check(L.addTypedStep(bridal,{kind:'step',id:'bye'},'question',{concept:'nonsense'}).error==='Choose what the answer is recorded as.'&&L.addTypedStep(bridal,{kind:'step',id:'bye'},'information',{}).error==='Add what the assistant explains.'&&L.addTypedStep(bridal,{kind:'step',id:'bye'},'reply',{}).error==='Choose the instant reply to link.','a type that needs a detail says which, and changes nothing');
+ check(L.addTypedStep(bridal,{kind:'step',id:'bye'},'information',{text:'Gowns start at £900.'}).graph===bridal||!validateGraph(L.addTypedStep(bridal,{kind:'step',id:'bye'},'information',{text:'Gowns start at £900.'}).graph).valid,'a figure without approved evidence is still refused by the existing validation');
+ // Decision: branches on the step before, never a step of its own.
+ const decided=L.addTypedStep(bridal,{kind:'step',id:'bye'},'decision');
+ const added=decided.graph.nodes.filter(n=>!bridal.nodes.some(o=>o.id===n.id));
+ check(decided.decision==='bye'&&!decided.id&&L.decisionFor(decided.graph,'bye').branches.map(b=>b.label).join('|')==='Yes|No'&&L.decisionFor(decided.graph,'bye').question==='Know what they are looking for?'&&JSON.stringify(decided.graph.nodes.find(n=>n.id==='bye'))===JSON.stringify(bridal.nodes.find(n=>n.id==='bye')),
+  'Decision on a step with no way out adds an answer to fill in and an Otherwise branch (read as Yes and No, captioned Know what they are looking for?); the step itself is unchanged');
+ check(added.length===2&&added.every(n=>!('decision' in n)&&L.pathsFrom(decided.graph,'bye').some(e=>e.to===n.id))&&validateGraph(decided.graph).valid,'the only new steps are where the branches go: no decision step is stored');
+ const more=L.addTypedStep(bridal,{kind:'step',id:'prices'},'decision');
+ check(L.pathsFrom(more.graph,'prices').length===3&&L.pathsFrom(more.graph,'prices').at(-1).id==='p2'&&more.graph.nodes.length===bridal.nodes.length+1,'Decision on a step that already branches adds one more answer, checked first, and Otherwise stays last');
+ check(L.addTypedStep(bridal,{kind:'edge',id:'f1'},'decision').decision==='fitting','Decision on a path adds branches at the step the path leaves');
+ check(L.addTypedStep(bridal,{kind:'start',id:'gowns'},'decision').error!=='','Decision is not offered straight after Start');
+ // Add a step on a path: it goes between the two steps.
+ const between=L.addTypedStep(bridal,{kind:'edge',id:'f1'},'information',options);
+ check(between.graph.edges.find(e=>e.id==='f1').to===between.id&&L.pathsFrom(between.graph,between.id)[0].to==='online'&&validateGraph(between.graph).valid,'a step added on a path sits between the two steps it joined');
+ // End types warn before another step follows; other types do not.
+ for(const id of ['fitting','callme','form','online','bye'])check(L.followWarning(bridal,id).includes('ends the conversation'),'adding after “'+bridal.nodes.find(n=>n.id===id).purpose+'” ('+typeOf(id)+') warns that it ends the conversation');
+ check(L.followWarning(bridal,'open')===''&&L.followWarning(bridal,'prices')==='','no warning after a question or information step');
+ // Changing type keeps the wording where it fits.
+ const toBooking=L.setStepType(bridal,'prices','appointment').graph.nodes.find(n=>n.id==='prices');
+ check(toBooking.outcome==='calendar'&&toBooking.variants[0].text.startsWith('Our gowns')&&toBooking.purpose==='Asks about prices','changing Information to Offer an appointment keeps the name and the wording');
+ const fromQuestion=L.setStepType(L.setStepType(bridal,'bye','question',{concept:'purchase.budget'}).graph,'bye','callback').graph.nodes.find(n=>n.id==='bye');
+ check(!fromQuestion.exit&&!fromQuestion.follow_up_concepts.length&&fromQuestion.outcome==='callback_request','changing a question to another type drops its skip-if-known condition, so the new step is not skipped');
+ const ended=L.setStepType(bridal,'prices','end');
+ check(L.pathsFrom(ended.graph,'prices').length===0&&L.inferStepType(ended.graph.nodes.find(n=>n.id==='prices'),ended.graph)==='end'&&validateGraph(ended.graph).errors.join('|')==='Node callme cannot be reached from any route.|Node form cannot be reached from any route.',
+  'End conversation is a step with no way out and no outcome (the model already supports it); steps only it led to are reported by the existing validation');
+ check(L.setStepType(bridal,'form','callback').graph.nodes.find(n=>n.id==='form').required_concepts===undefined,'Take their details to Arrange a callback removes only the form markers');
+ // The palette: a menu with arrow keys, the warning, and the two kinds of choice.
+ const palette=mount('src/components/bd/ConversationFlowDesigner.jsx','StepPalette',{...icons,...L});
+ const picks=[];let closed=0;const pprops={graph:bridal,target:{kind:'step',id:'fitting'},replies,onAdd:(key,opts)=>{picks.push([key,opts]);return {error:''};},onClose:()=>closed++};
+ let tree=palette.render(pprops);
+ const menu=nodes(tree).find(n=>n.props.role==='menu'),items=()=>nodes(tree).filter(n=>n.props.role==='menuitem');
+ check(menu&&items().length===9&&items().map(n=>n.props['data-step-type']).join()==='question,information,decision,appointment,callback,booking_link,details,reply,end','Add a step opens a menu of the nine step types');
+ check(['Ask a question','Give information','Decision','Offer an appointment','Arrange a callback','Send booking link','Take their details','Instant reply','End conversation'].every(name=>words(tree).includes(name))&&words(tree).includes('Offers real times from your calendar.'),'each type has its name and a one-line explanation');
+ check(nodes(tree).some(n=>n.props.role==='alert'&&words(n).includes('“Ready to book a fitting” ends the conversation (Offer an appointment).')),'adding after an appointment step shows the warning first');
+ check(items()[0].props.tabIndex===0&&items()[1].props.tabIndex===-1,'one menu item is in the tab order at a time');
+ menu.props.onKeyDown({key:'ArrowDown',preventDefault(){}});tree=palette.render(pprops);
+ check(items()[1].props.tabIndex===0,'the down arrow moves to the next type');
+ for(let i=0;i<2;i++){nodes(tree).find(n=>n.props.role==='menu').props.onKeyDown({key:'ArrowUp',preventDefault(){}});tree=palette.render(pprops);}
+ check(items()[8].props.tabIndex===0,'the up arrow wraps round to the last type');
+ nodes(tree).find(n=>n.props.role==='menu').props.onKeyDown({key:'Escape',preventDefault(){}});
+ check(closed===1,'Escape closes the palette');
+ items().find(n=>n.props['data-step-type']==='appointment').props.onClick();
+ check(picks.at(-1)[0]==='appointment','choosing Offer an appointment adds it straight away');
+ items().find(n=>n.props['data-step-type']==='question').props.onClick();tree=palette.render(pprops);
+ const fields=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepTypeFields');
+ check(fields&&fields.props.typeKey==='question'&&!nodes(tree).some(n=>n.props.role==='menu'),'choosing Ask a question asks what to record before adding');
+ check(!nodes(palette.render({...pprops,target:{kind:'step',id:'open'}})).some(n=>n.props.role==='alert'),'no warning after a question step');
+ const fieldsView=mount('src/components/bd/ConversationFlowDesigner.jsx','StepTypeFields',{...icons,...L});
+ const sent=[];tree=fieldsView.render({graph:bridal,typeKey:'question',replies,submitLabel:'Add this step',onSubmit:o=>sent.push(o)});
+ nodes(tree).find(n=>n.props['aria-label']==='What the answer is recorded as').props.onChange({target:{value:'purchase.budget'}});
+ nodes(tree).find(n=>n.props['aria-label']==='What the assistant asks').props.onChange({target:{value:'Do you have a budget in mind?'}});
+ tree=fieldsView.render({graph:bridal,typeKey:'question',replies,submitLabel:'Add this step',onSubmit:o=>sent.push(o)});
+ nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(sent[0].concept==='purchase.budget'&&sent[0].question==='Do you have a budget in mind?','the question form sends the detail chosen from the existing list and the wording');
+ tree=mount('src/components/bd/ConversationFlowDesigner.jsx','StepTypeFields',{...icons,...L}).render({graph:bridal,typeKey:'reply',replies,submitLabel:'Add',onSubmit(){}});
+ check(nodes(tree).find(n=>n.props['aria-label']==='Instant reply to link').children.flat().filter(n=>n.type==='option').map(words).join('|')==='Choose an instant reply|Do you do alterations?','Instant reply offers only active replies not already linked to a step');
+ // The designer opens the palette from Add a step after this one; Decision from the palette opens the branch editor.
+ let current=bridal;const designer=mount('src/components/bd/ConversationFlowDesigner.jsx','ConversationFlowDesigner',{...icons,...L});
+ let selected='prices';const dprops=()=>({graph:current,selected,onSelect:id=>{selected=id;},onChange:next=>{current=next;},replies});
+ tree=designer.render(dprops());
+ const addButton=()=>nodes(tree).find(n=>n.type==='Button'&&n.props['aria-haspopup']==='menu');
+ check(words(addButton())==='Add a step after this one'&&addButton().props['aria-expanded']===false,'the add button says it opens a menu');
+ addButton().props.onClick();tree=designer.render(dprops());
+ const shown=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette');
+ check(shown&&shown.props.target.id==='prices'&&addButton().props['aria-expanded']===true,'Add a step after this one opens the palette for the chosen step');
+ shown.props.onAdd('decision',{});tree=designer.render(dprops());
+ check(nodes(tree).some(n=>typeof n.type==='function'&&n.type.name==='DecisionEditor'&&n.props.nodeId==='prices')&&L.pathsFrom(current,'prices').length===3,'choosing Decision adds a branch and opens the branch editor on the step before');
+ const editor=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='DecisionEditor');
+ editor.props.onAddStep('p2');tree=designer.render(dprops());
+ check(nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette').props.target.kind==='edge','Add a step on a branch opens the palette for that branch');
+ const before=current.nodes.length;nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette').props.onAdd('details',{});
+ check(current.nodes.length===before+1&&L.pathsFrom(current,'prices').some(e=>e.id==='p2'&&e.to===selected)&&L.inferStepType(current.nodes.find(n=>n.id===selected),current)==='details','the new step goes on that branch and is selected for editing');
+ // The decision editor reads "If the visitor says" and can send a branch to a new step.
+ const de=mount('src/components/bd/ConversationFlowDesigner.jsx','DecisionEditor',{...icons,...L}),dchanges=[];
+ tree=de.render({graph:bridal,nodeId:'prices',disabled:false,onChange:g=>dchanges.push(g),onEditPath(){},onAddStep(){},onClose(){}});
+ check(words(tree).includes('If the visitor says')&&words(tree).includes('If none of the answers above applies'),'the branch editor reads If the visitor says, then Otherwise');
+ nodes(tree).find(n=>n.props['aria-label']==='Where “Yes” goes').props.onChange({target:{value:'+new'}});
+ check(dchanges[0].nodes.length===bridal.nodes.length+1&&dchanges[0].edges.find(e=>e.id==='p1').to===dchanges[0].nodes.at(-1).id,'a branch can go to a new step as well as an existing one');
+ // The step editor shows the type and changes it.
+ const changer=mount('src/components/bd/ConversationFlowDesigner.jsx','StepTypeChanger',{...icons,...L}),cchanges=[];
+ const cprops={graph:bridal,node:bridal.nodes.find(n=>n.id==='form'),replies,disabled:false,onChange:g=>cchanges.push(g)};
+ tree=changer.render(cprops);
+ check(words(tree).includes('Step type: Take their details')&&words(tree).includes('form on screen collects the visitor’s name, email and phone, so the assistant will not ask for them'),'the step editor shows the type and, for Take their details, that the form collects the details');
+ nodes(tree).find(n=>n.props['aria-label']==='Change the step type').props.onChange({target:{value:'booking_link'}});tree=changer.render(cprops);
+ nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepTypeFields').props.onSubmit({});
+ check(cchanges[0].nodes.find(n=>n.id==='form').outcome==='booking_link'&&validateGraph(cchanges[0]).valid,'changing the type in the step editor goes through the same template and validation');
+ tree=changer.render({...cprops,node:bridal.nodes.find(n=>n.id==='fitting')});
+ check(words(tree).includes('This step ends the conversation, but it still has 1 path after it'),'a step that ends the conversation but has a step after it is flagged in the step editor');
 }
 // 10. v0.7 staff2: customer care. Customers list health and onboarding columns with the At risk filter and sorting,
 // the support panel for customers and staff (SLA breach highlighting, staff-only controls), and the Customer care

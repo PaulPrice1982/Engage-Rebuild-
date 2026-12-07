@@ -145,7 +145,8 @@ test('output is capped at 1,500 tokens for the answer call and unchanged for eve
   globalThis.fetch=previous.fetch;
   for(const [name,value] of [['OPENAI_API_KEY',previous.openai],['ANTHROPIC_API_KEY',previous.anthropic]] as const){if(value===undefined)delete process.env[name];else process.env[name]=value;}
  }
- assert.deepEqual(bodies.map(body=>body.max_output_tokens??body.max_tokens),[1500,1600,3500,1500,4096]);
+ // v0.7: a workspace saved with Claude now answers through OpenAI, so its calls keep the OpenAI caps (3500, not Anthropic's 4096).
+ assert.deepEqual(bodies.map(body=>body.max_output_tokens??body.max_tokens),[1500,1600,3500,1500,3500]);
 });
 
 test('chatWithAgent sends the lean prompt, the lean schema and the output cap',()=>{

@@ -23,7 +23,7 @@ export function leadFilters(body, stages, callbacks) {
   return query;
 }
 
-export function callbackFieldErrors(config, values, extra, normalise) {
+export function callbackFieldErrors(config, values, extra, normalise, { phoneOptionalWithEmail = false } = {}) {
   const fields = {};
   if (!String(values.name||'').trim()) fields.name='Enter your name.';
   if (!values.email && !values.phone) fields.email='Enter an email address or callback number.';
@@ -32,6 +32,9 @@ export function callbackFieldErrors(config, values, extra, normalise) {
   if (values.timezone && !normalise({answer_type:'timezone'},values.timezone)) fields.timezone='Choose a valid time zone, for example Europe/London.';
   for (const question of config?.questions || []) {
     if (question.enabled===false || !question.collect_in_form || question.required_mode!=='required_booking' || question.answer_type==='confirmation' || question.key==='confirmation') continue;
+    // v0.7 handover review H4 (product decision): the enquiry form passes phoneOptionalWithEmail, so an email address is
+    // enough there even when the published bank marks the callback number as required for booking.
+    if (phoneOptionalWithEmail && question.key==='phone' && values.email && !String(values.phone||'').trim()) continue;
     const raw = Object.prototype.hasOwnProperty.call(values,question.key) ? values[question.key] : extra?.[question.key];
     if (!normalise(question,raw)) fields[question.key]='Enter a valid answer for '+(question.label||question.key)+'.';
   }

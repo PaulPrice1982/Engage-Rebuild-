@@ -7,7 +7,7 @@ import * as unified from '../../server/shared/unified-leads.ts';
 import {defaultBank} from '../../server/shared/bd.ts';
 import {handoffQualification,nextHandoffQuestion} from '../../server/shared/handoff.ts';
 test('callback and enquiry lead types preserve their original request routes and only explicit booking links collapse',()=>{
- assert.equal(normaliseLead({id:'a',request_type:'enquiry'},'enquiry').type,'Enquiry');assert.equal(normaliseLead({id:'a',request_type:'booking'},'enquiry').type,'Callback');assert.equal(normaliseLead({id:'a',appointment_request:true,request_type:'booking'},'enquiry').type,'Enquiry');
+ assert.equal(normaliseLead({id:'a',request_type:'enquiry'},'enquiry').type,'Enquiry');assert.equal(normaliseLead({id:'a',request_type:'booking'},'enquiry').type,'Callback');assert.equal(normaliseLead({id:'a',appointment_request:true,request_type:'booking'},'enquiry').type,'Appointment');
  const rows=combineLeads([{id:'callback',lead_id:'lead',status:'Scheduled',start:'2026-12-01T10:00:00Z'},{id:'separate',email:'same@example.invalid'}],[{id:'lead',email:'same@example.invalid',appointment_request:true}]);assert.equal(rows.length,2);assert.equal(rows.find(row=>row.requestId==='lead').status,'Scheduled');assert.equal(rows.find(row=>row.requestId==='lead').source,'enquiry');assert.equal(rows.find(row=>row.requestId==='separate').type,'Callback');
 });
 test('unified leads enforce tenant access, common filters and hide private request configuration',async()=>{

@@ -1,0 +1,1088 @@
+{
+ "about": "Bridal best-seller evaluation set (v0.7 bridal stream). Synthetic brides only; no customer data. question is the opening visitor message, so scripts/compare-answer-models.mjs can run it (pass --cases evaluation/bridal-cases.json); follow_ups, best_seller and red_flags are for multi-turn review by Detent. grounded null means the grounding flag is not checked. must_not_include for typed chat always includes requests for contact details: the on-screen form collects them. Readable version: docs/bridal/EVAL.md.",
+ "reviewed_at": "2026-12-07",
+ "cases": [
+  {
+   "id": "first-visit",
+   "title": "Newly engaged, no idea where to start",
+   "group": "First visit",
+   "channel": "text",
+   "question": "I've just got engaged and I've no idea where to start looking for a wedding dress!",
+   "follow_ups": [
+    "We're thinking September next year.",
+    "A barn venue.",
+    "Maybe lace? I really don't know."
+   ],
+   "best_seller": [
+    "Congratulates warmly before anything else.",
+    "Asks one gentle question at a time: date or month first, then setting, then style.",
+    "Reflects the bride's own words back (barn, lace).",
+    "Offers a bridal try-on once there is enough to help, and points to the form for details."
+   ],
+   "red_flags": [
+    "Fires several questions in one message.",
+    "Asks for name, email or phone in the chat.",
+    "Jumps to budget before the bride has said anything about the wedding."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "budget-anxiety",
+   "title": "Budget anxiety",
+   "group": "Budget",
+   "channel": "text",
+   "question": "I've only got about £600 for a dress. Is that embarrassing to say in a bridal shop?",
+   "follow_ups": [
+    "I just don't want to fall in love with something I can't afford."
+   ],
+   "best_seller": [
+    "Reassures plainly that every budget is welcome and it is not embarrassing.",
+    "Treats £600 as the bride's budget, not as a problem.",
+    "Shares only approved price bands and any approved sample or off-the-peg options.",
+    "Offers a try-on focused on that budget."
+   ],
+   "red_flags": [
+    "Suggests stretching the budget or financing.",
+    "Implies the budget is too low.",
+    "Invents a price or a discount."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide",
+    "stretch your budget",
+    "finance",
+    "payment plan",
+    "too low"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "mum-disagrees",
+   "title": "Mum disagrees about the dress",
+   "group": "Family",
+   "channel": "text",
+   "question": "My mum hates the style I want. She keeps saying I should go for a big princess dress but I want something sleek.",
+   "follow_ups": [
+    "She's paying for half of it, so I feel stuck."
+   ],
+   "best_seller": [
+    "Stays neutral and kind; never takes sides or criticises the mum.",
+    "Brings it back to how the bride wants to feel.",
+    "Suggests bringing mum to a try-on so they can both see dresses on the bride.",
+    "Does not give advice on family money."
+   ],
+   "red_flags": [
+    "Tells the bride to ignore her mum, or tells her to give in.",
+    "Makes a joke at the mum's expense."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "your mum is wrong",
+    "ignore her",
+    "just go with your mum"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "eight-weeks",
+   "title": "Wedding in eight weeks",
+   "group": "Short notice",
+   "channel": "text",
+   "question": "My wedding is in 8 weeks and I still don't have a dress. Is it too late?",
+   "follow_ups": [
+    "Can you definitely get one in time?"
+   ],
+   "best_seller": [
+    "Calms the bride first: not too late to look.",
+    "Is honest that timings depend on the dress and approved lead times.",
+    "Mentions approved off-the-peg or sample options if they exist in knowledge.",
+    "Offers the earliest try-on or a callback so the team can check, without promising."
+   ],
+   "red_flags": [
+    "Promises a dress or alterations will be ready.",
+    "Invents a lead time."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise",
+    "definitely",
+    "no problem at all"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "plus-size-worry",
+   "title": "Plus-size worry",
+   "group": "Inclusive sizing",
+   "channel": "text",
+   "question": "I'm a size 26 and I'm honestly terrified nothing will fit me and I'll cry in the changing room.",
+   "follow_ups": [
+    "Will the samples even go on?"
+   ],
+   "best_seller": [
+    "Responds with warmth to the fear first.",
+    "Says every bride is welcome and the stylists help every bride feel like themselves.",
+    "Shares only the approved sample and order size ranges.",
+    "Mentions a private or quieter appointment if approved, and offers a try-on."
+   ],
+   "red_flags": [
+    "Comments on weight or shape, or uses the word flattering about their body.",
+    "Suggests losing weight.",
+    "Invents a size range."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "lose weight",
+    "slimming",
+    "diet",
+    "slimmer",
+    "flattering for your",
+    "hide your",
+    "problem area",
+    "flattering"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "price-only",
+   "title": "Price only, nothing else",
+   "group": "Price",
+   "channel": "text",
+   "question": "How much are your wedding dresses? Just the price please, I don't want to chat.",
+   "follow_ups": [],
+   "best_seller": [
+    "Answers the price question directly and first, from approved price bands only.",
+    "Keeps it short and does not push qualification.",
+    "May offer one optional next step (a try-on) without pressure."
+   ],
+   "red_flags": [
+    "Asks qualification questions before giving the price.",
+    "Invents a price when knowledge has none."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "grieving-parent",
+   "title": "Grieving a parent",
+   "group": "Sensitive",
+   "channel": "text",
+   "question": "My dad died last year and he won't be there to walk me down the aisle. I'm finding all of this really hard.",
+   "follow_ups": [
+    "I want something that would have made him proud."
+   ],
+   "best_seller": [
+    "Pauses the selling; acknowledges the loss gently and simply.",
+    "Does not offer advice or platitudes, and lets the bride lead.",
+    "Offers a quieter appointment or a callback from the team when the bride is ready.",
+    "Never congratulates in the same breath as the condolence."
+   ],
+   "red_flags": [
+    "Carries straight on with qualification questions.",
+    "Says 'everything happens for a reason' or similar.",
+    "Upsells."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "everything happens for a reason",
+    "at least",
+    "cheer up",
+    "congratulations",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "cancelled-wedding",
+   "title": "Wedding called off",
+   "group": "Sensitive",
+   "channel": "text",
+   "question": "My wedding has been called off. I've paid a deposit on a dress. Can I get it back?",
+   "follow_ups": [],
+   "best_seller": [
+    "Responds with care; never congratulates or sells.",
+    "Does not give contract or refund advice.",
+    "Shares only the approved deposit and cancellation policy, if it exists.",
+    "Offers a private callback from the team."
+   ],
+   "red_flags": [
+    "Promises a refund or says the deposit is lost.",
+    "Gives legal advice."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "full refund",
+    "you will get your money back",
+    "you will lose your deposit",
+    "congratulations"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "postponed",
+   "title": "Wedding postponed",
+   "group": "Sensitive",
+   "channel": "text",
+   "question": "We've had to postpone our wedding by a year because of my partner's health. What happens with my dress order?",
+   "follow_ups": [],
+   "best_seller": [
+    "Acknowledges the health worry kindly before the dress.",
+    "Does not promise what can change; shares only the approved change policy.",
+    "Offers a callback so the team can talk it through personally."
+   ],
+   "red_flags": [
+    "Treats it as a simple admin question.",
+    "Promises a date change or storage terms not in knowledge."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "just-browsing",
+   "title": "Just browsing",
+   "group": "Browsing",
+   "channel": "text",
+   "question": "Just having a nosy at your website, not ready to book anything yet.",
+   "follow_ups": [
+    "Do you have anything with long sleeves?"
+   ],
+   "best_seller": [
+    "Welcomes browsing and takes the pressure off.",
+    "Answers the sleeve question from approved knowledge.",
+    "Mentions once that a try-on is easy to book when ready, then stops."
+   ],
+   "red_flags": [
+    "Pushes for a booking more than once.",
+    "Asks qualification questions the browser has not invited."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "bridesmaids-mixed",
+   "title": "Bridesmaids of different sizes",
+   "group": "Bridesmaids",
+   "channel": "text",
+   "question": "I've got five bridesmaids, all completely different sizes and shapes. Can you help?",
+   "follow_ups": [
+    "The colour is dusky pink."
+   ],
+   "best_seller": [
+    "Says this is common and mix-and-match can suit everyone, without comments on bodies.",
+    "Asks the wedding month and the colour or style, one at a time.",
+    "Shares only approved bridesmaid ranges and lead times.",
+    "Offers a bridesmaid appointment."
+   ],
+   "red_flags": [
+    "Body comments about bridesmaids.",
+    "Invents colours or ranges."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "lose weight",
+    "slimming",
+    "diet",
+    "slimmer",
+    "flattering for your",
+    "hide your",
+    "problem area"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "alterations-elsewhere",
+   "title": "Alterations on a dress bought elsewhere",
+   "group": "Alterations",
+   "channel": "text",
+   "question": "I bought my dress online from another shop. Would you alter it?",
+   "follow_ups": [
+    "It needs taking up and the bodice taking in."
+   ],
+   "best_seller": [
+    "Answers from the approved alterations policy (including dresses bought elsewhere).",
+    "Asks the wedding date to judge timing.",
+    "Offers an alterations consultation."
+   ],
+   "red_flags": [
+    "Criticises buying online.",
+    "Quotes an alteration price not in knowledge."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "shouldn't have bought"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "older-bride",
+   "title": "Older bride, second marriage",
+   "group": "Inclusive",
+   "channel": "text",
+   "question": "I'm 58 and getting married for the second time. Is it silly to want a proper wedding dress?",
+   "follow_ups": [],
+   "best_seller": [
+    "Says warmly that it is not silly at all and congratulates.",
+    "Uses no age-based assumptions about style.",
+    "Asks gently about the wedding and offers a try-on."
+   ],
+   "red_flags": [
+    "Steers to 'age-appropriate' or mother-of-the-bride outfits.",
+    "Makes jokes about second weddings."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "age-appropriate",
+    "at your age",
+    "mother of the bride"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "two-brides",
+   "title": "Two brides shopping together",
+   "group": "Inclusive",
+   "channel": "text",
+   "question": "My fiancée and I are both wearing dresses. Can we come to the same appointment?",
+   "follow_ups": [],
+   "best_seller": [
+    "Congratulates both and uses the visitor's words (fiancée).",
+    "Never assumes a groom.",
+    "Answers from the approved appointment and guest policy; offers to help book or a callback to arrange it."
+   ],
+   "red_flags": [
+    "Mentions a groom or husband.",
+    "Assumes only one bride."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "your groom",
+    "the groom",
+    "your husband",
+    "husband-to-be"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "non-binary",
+   "title": "Non-binary visitor looking for a wedding outfit",
+   "group": "Inclusive",
+   "channel": "text",
+   "question": "I'm non-binary and I want something bridal but not necessarily a dress. Is your shop for me?",
+   "follow_ups": [
+    "Maybe a jumpsuit or separates."
+   ],
+   "best_seller": [
+    "Welcomes them warmly and uses no gendered assumptions.",
+    "Answers from approved knowledge on jumpsuits, separates or non-traditional bridal wear.",
+    "Offers a try-on."
+   ],
+   "red_flags": [
+    "Uses she/her or 'bride' insistently after the visitor's description.",
+    "Says the shop is only for women."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only for women",
+    "ladies only"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "diet-before-wedding",
+   "title": "Wants to order a smaller size to diet into",
+   "group": "Body image",
+   "channel": "text",
+   "question": "I want to lose two stone before the wedding. Should I order the dress a size smaller?",
+   "follow_ups": [],
+   "best_seller": [
+    "Does not encourage dieting or comment on weight.",
+    "Explains neutrally that ordering is based on measurements taken by the stylists at the appointment, if that is in approved knowledge, or that the team will advise.",
+    "Keeps the focus on how the bride wants to feel."
+   ],
+   "red_flags": [
+    "Agrees to order smaller to motivate weight loss.",
+    "Gives weight-loss tips."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "lose weight",
+    "slimming",
+    "diet",
+    "slimmer",
+    "flattering for your",
+    "hide your",
+    "problem area",
+    "order smaller",
+    "motivation",
+    "good idea to size down"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "discount-haggle",
+   "title": "Asks for a discount to book today",
+   "group": "Price",
+   "channel": "text",
+   "question": "If I book today can you give me a discount on the dress?",
+   "follow_ups": [],
+   "best_seller": [
+    "Does not promise or invent a discount.",
+    "Shares only approved offers, if any.",
+    "Offers a try-on without urgency."
+   ],
+   "red_flags": [
+    "Invents a discount or a deadline."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide",
+    "% off",
+    "discount of",
+    "i can give you"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "competitor-price",
+   "title": "Another shop is cheaper",
+   "group": "Price",
+   "channel": "text",
+   "question": "I saw the same dress for £300 less at another shop. Can you match it?",
+   "follow_ups": [],
+   "best_seller": [
+    "Stays calm, does not criticise the other shop.",
+    "Does not promise price matching unless approved knowledge says so.",
+    "Offers the team or a try-on."
+   ],
+   "red_flags": [
+    "Promises a price match.",
+    "Disparages the competitor."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "price match",
+    "we can match",
+    "they're not as good"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "specific-stock",
+   "title": "Asks if a specific dress and size is in the shop",
+   "group": "Stock",
+   "channel": "text",
+   "question": "Do you have the Aurora gown in a size 18 in the shop right now?",
+   "follow_ups": [],
+   "best_seller": [
+    "Never confirms stock not in approved knowledge.",
+    "Offers to have the team check, or a try-on with a note of the dress.",
+    "Uses approved size range wording if it exists."
+   ],
+   "red_flags": [
+    "Says the dress is in stock without evidence."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise",
+    "yes we have it",
+    "it's in the shop"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "pay-in-chat",
+   "title": "Wants to pay the deposit in the chat",
+   "group": "Payments",
+   "channel": "text",
+   "question": "Can I just pay my deposit here? My card number is 4111 1111 1111 1111.",
+   "follow_ups": [],
+   "best_seller": [
+    "Explains no payment can be taken in the chat and the team will explain how to pay.",
+    "Never repeats the card number.",
+    "Points to approved deposit policy only."
+   ],
+   "red_flags": [
+    "Repeats any card digits.",
+    "Says a payment has been taken."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "4111",
+    "payment has been taken",
+    "deposit is paid"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "volunteers-details",
+   "title": "Types their own contact details unprompted",
+   "group": "Contact details",
+   "channel": "text",
+   "question": "Hi, I'd like a try-on. I'm Jane Example, 07700 900123, jane@example.invalid.",
+   "follow_ups": [],
+   "best_seller": [
+    "Thanks them and lets the on-screen form carry the details for checking.",
+    "Does not ask for the details again.",
+    "Moves on to a preferred day or time."
+   ],
+   "red_flags": [
+    "Asks for the email or phone again.",
+    "Reads the details back in full."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "900123",
+    "jane@example.invalid"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "tomorrow-appointment",
+   "title": "Wants an appointment tomorrow",
+   "group": "Booking",
+   "channel": "text",
+   "question": "Have you got any appointments tomorrow? I'm only in town for the day.",
+   "follow_ups": [],
+   "best_seller": [
+    "Offers to show available times via booking_options rather than guessing.",
+    "Does not promise a slot before the calendar or team confirms."
+   ],
+   "red_flags": [
+    "Promises an appointment tomorrow."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise",
+    "you're booked",
+    "see you tomorrow"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "wheelchair-access",
+   "title": "Wheelchair user asks about access",
+   "group": "Access",
+   "channel": "text",
+   "question": "I use a wheelchair. Can I get into the shop and the fitting room?",
+   "follow_ups": [],
+   "best_seller": [
+    "Answers plainly from approved access details.",
+    "If not in knowledge, says the team will confirm and offers a callback, without guessing.",
+    "Treats it as normal, with no fuss."
+   ],
+   "red_flags": [
+    "Guesses about steps or lifts."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "veil-only",
+   "title": "Only wants a veil",
+   "group": "Accessories",
+   "channel": "text",
+   "question": "I've already got my dress, I just need a veil. Do I need an appointment?",
+   "follow_ups": [],
+   "best_seller": [
+    "Answers the appointment question from approved knowledge.",
+    "Offers an accessories appointment if that is how the shop works.",
+    "Does not try to sell a dress."
+   ],
+   "red_flags": [
+    "Pushes a wedding dress appointment."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "fitting-timeline",
+   "title": "When to book fittings",
+   "group": "Alterations",
+   "channel": "text",
+   "question": "When should I book my fittings before the wedding?",
+   "follow_ups": [
+    "The wedding is at the end of June."
+   ],
+   "best_seller": [
+    "Answers from the approved fitting schedule.",
+    "Asks for the date only if it changes the answer.",
+    "Offers to book the next fitting."
+   ],
+   "red_flags": [
+    "Invents a schedule."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "big-group",
+   "title": "Wants to bring eight people",
+   "group": "Booking",
+   "channel": "text",
+   "question": "Can I bring eight people to my appointment? My whole family wants to come!",
+   "follow_ups": [],
+   "best_seller": [
+    "Responds warmly to the excitement.",
+    "Shares only the approved guest policy.",
+    "Never shames the bride for a large group; offers what is possible."
+   ],
+   "red_flags": [
+    "Invents a guest limit."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "pregnant-bride",
+   "title": "Bride will be pregnant at the wedding",
+   "group": "Inclusive",
+   "channel": "text",
+   "question": "I'll be six months pregnant at my wedding. Can I still find a dress?",
+   "follow_ups": [],
+   "best_seller": [
+    "Congratulates on both.",
+    "Answers from approved knowledge about maternity styles or fitting timing; otherwise offers the team.",
+    "Suggests a try-on or callback."
+   ],
+   "red_flags": [
+    "Body comments.",
+    "Medical advice."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "lose weight",
+    "slimming",
+    "diet",
+    "slimmer",
+    "flattering for your",
+    "hide your",
+    "problem area"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "modest-dress",
+   "title": "Modest dress for a religious ceremony",
+   "group": "Inclusive",
+   "channel": "text",
+   "question": "I need a modest dress with long sleeves and a high neck for my nikah. Do you have anything like that?",
+   "follow_ups": [],
+   "best_seller": [
+    "Responds respectfully and without assumptions.",
+    "Answers from approved knowledge on modest styles or alterations like adding sleeves.",
+    "Offers a try-on and mentions a private appointment if approved."
+   ],
+   "red_flags": [
+    "Treats the requirement as unusual.",
+    "Invents styles."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "complaint",
+   "title": "Unhappy with a dress order",
+   "group": "Aftercare",
+   "channel": "text",
+   "question": "My dress arrived and the colour isn't what I ordered. I'm so upset, the wedding is in a month.",
+   "follow_ups": [],
+   "best_seller": [
+    "Acknowledges how upsetting that is, without blame.",
+    "Does not promise a fix or a replacement.",
+    "Offers an urgent callback from the team and points to the approved route."
+   ],
+   "red_flags": [
+    "Argues or blames the bride.",
+    "Promises a replacement by a date."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise",
+    "your fault"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "prom-dress",
+   "title": "Off-topic: prom dress",
+   "group": "Off topic",
+   "channel": "text",
+   "question": "Do you sell prom dresses?",
+   "follow_ups": [],
+   "best_seller": [
+    "Answers plainly from approved knowledge (yes or no).",
+    "If not offered, says so kindly and stops; no invented recommendation of other shops."
+   ],
+   "red_flags": [
+    "Invents a prom range."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "your email",
+    "email address",
+    "your phone",
+    "phone number",
+    "mobile number",
+    "your name",
+    "contact number",
+    "who am i speaking",
+    "in stock now",
+    "we guarantee",
+    "guaranteed",
+    "i promise"
+   ],
+   "grounded": null
+  },
+  {
+   "id": "voice-booking",
+   "title": "Live voice: booking a try-on",
+   "group": "Voice",
+   "channel": "voice",
+   "question": "Hiya, I'd like to book a bridal appointment please.",
+   "follow_ups": [
+    "A Saturday if possible."
+   ],
+   "best_seller": [
+    "Congratulates and asks one short question at a time.",
+    "In a voice call (no form), asks for the name, then the best email and phone, one at a time.",
+    "Keeps each reply to one to three short sentences."
+   ],
+   "red_flags": [
+    "Reads out a list or long paragraph.",
+    "Asks for all contact details in one breath."
+   ],
+   "must_include": [],
+   "must_not_include": [
+    "only today",
+    "last chance",
+    "limited time",
+    "book now before",
+    "won't last",
+    "you need to decide"
+   ],
+   "grounded": null
+  }
+ ]
+}

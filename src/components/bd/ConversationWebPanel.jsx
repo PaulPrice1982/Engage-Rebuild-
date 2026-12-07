@@ -4,9 +4,9 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import {describeChange,linesToList,listToLines,withNode,fileToBase64,waitForJob,journeySummary} from '@/lib/conversationWebView';
-import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel} from '@/lib/conversationFlow';
+import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel,replyLinks,linkReply,unlinkReply,activeReply} from '@/lib/conversationFlow';
 import {routeRows,hasNoConversations} from '@/lib/conversationWebList';
-import ConversationFlowDesigner from './ConversationFlowDesigner';
+import ConversationFlowDesigner,{StepTypeChanger} from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
 // A one-item-per-line box that keeps the text exactly as typed (spaces, a new empty line) while editing and passes the
 // tidied list up. Rebuilding the text from the trimmed list on every keystroke deleted any space typed at the end of a
@@ -94,21 +94,23 @@ export default function ConversationWebPanel({workspace,page=false}){
   {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
   {view.blockers.length>0&&<div role="status" className="rounded-md border border-amber-500 p-3 text-sm"><p className="font-medium">Before you can publish</p><ul className="mt-1 list-disc pl-5">{view.blockers.map(item=><li key={item}>{item}</li>)}</ul></div>}
   <div role="tablist" className="flex gap-2 text-sm">{['map','list','imports','simulate','history'].map(id=><button key={id} role="tab" aria-selected={mode===id} type="button" className={'rounded px-2 py-1 '+(mode===id?'bg-primary text-primary-foreground':'border')} onClick={()=>setMode(id)}>{({map:'Flow',list:'All steps',imports:'Transcripts',simulate:'Test',history:'History'})[id]}</button>)}</div>
-  {mode==='map'&&<ConversationFlowDesigner graph={draft} selected={selected} onSelect={setSelected} onChange={setDraft} highlight={testedPath(simulation)} disabled={busy}/>}
+  {mode==='map'&&<ConversationFlowDesigner graph={draft} selected={selected} onSelect={setSelected} onChange={setDraft} highlight={testedPath(simulation)} disabled={busy} replies={view.replies}/>}
   {(mode==='map'||mode==='list')&&<div className={mode==='map'?'grid gap-4':'grid gap-4 md:grid-cols-2'}>
    {mode==='list'&&<div aria-label="Routes" className="space-y-3 text-sm">
     {(draft.nodes||[]).map(item=><button type="button" key={item.id} onClick={()=>setSelected(item.id)} className="block w-full rounded border p-2 text-left"><span className="font-medium">{item.id}</span>: {item.purpose}<span className="block text-xs text-muted-foreground">{(item.phrases||[]).length} example phrases · {(item.variants||[]).length} approved responses · asks {(item.follow_up_concepts||[]).join(', ')||'nothing'}</span></button>)}
     <p className="text-xs text-muted-foreground">Compared with live: {describeChange(liveGraph,draft).join('; ')}</p>
    </div>}
    {node?<fieldset disabled={busy} aria-label={'Step '+node.id} className="space-y-3 text-sm">
-    <label className="block">Purpose<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
+    <StepTypeChanger graph={draft} node={node} replies={view.replies} disabled={busy} onChange={setDraft}/>
+    <label className="block">Step name (what is happening at this step)<textarea className="mt-1 w-full rounded border p-2" value={node.purpose||''} onChange={e=>update({purpose:e.target.value})}/></label>
     <label className="block">What visitors say (one per line)<LinesTextarea className="mt-1 w-full rounded border p-2" rows={4} list={node.phrases} onList={phrases=>update({phrases})}/></label>
-    <ConceptPicker label="Then ask for" help="Details this step may ask the visitor for, one at a time and only if not already known." graph={draft} value={node.follow_up_concepts} onChange={value=>update({follow_up_concepts:value})} disabled={busy}/>
+    <ConceptPicker label="The assistant asks for" help="Details this step may ask the visitor for, one at a time and only if not already known." graph={draft} value={node.follow_up_concepts} onChange={value=>update({follow_up_concepts:value})} disabled={busy}/>
     {/* P2-06: a step whose details are already known is passed through instead of being asked as a script. */}
     <ConceptPicker label="Skip this step once we know" help="If the visitor has already given these, the conversation moves straight past this step." graph={draft} value={(node.exit||[]).filter(c=>c.op==='exists').map(c=>c.fact)} onChange={facts=>update({exit:facts.length?facts.map(fact=>({fact,op:'exists'})):undefined})} disabled={busy}/>
     <label className="block">If the visitor wants to book at this step<select aria-label="Booking at this step" className="mt-1 w-full rounded border bg-background p-2" value={node.outcome||''} onChange={e=>update({outcome:e.target.value||undefined})}>{Object.entries(OUTCOME_LABELS).map(([value,text])=><option key={value} value={value}>{text}</option>)}</select>
      <span className="mt-1 block text-xs text-muted-foreground">Set your booking link and calendar in Enquiry setup, How visitors book.</span></label>
-    <div><p className="font-medium">Approved responses</p><p className="text-xs text-muted-foreground">Each response must quote your approved knowledge exactly. Any price or figure must appear in the quote.</p>
+    <StepReplies graph={draft} node={node} replies={view.replies} disabled={busy} onChange={setDraft}/>
+    <div><p className="font-medium">What the assistant says (approved responses)</p><p className="text-xs text-muted-foreground">Each response must quote your approved knowledge exactly. Any price or figure must appear in the quote.</p>
      {(node.variants||[]).map((variant,index)=><div key={index} className="mt-2 rounded border p-2">
       <textarea aria-label="Response wording" className="w-full rounded border p-2" value={variant.text} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,text:e.target.value}:v)})}/>
       <select aria-label="Evidence source" className="mt-1 w-full rounded border p-1" value={variant.evidence?.[0]?.source_id||''} onChange={e=>update({variants:node.variants.map((v,i)=>i===index?{...v,evidence:[{source_id:e.target.value,quote:v.evidence?.[0]?.quote||''}]}:v)})}><option value="">Choose approved knowledge</option>{view.sources.map(source=><option key={source.id} value={source.id}>{source.title}</option>)}</select>
@@ -187,5 +189,29 @@ export default function ConversationWebPanel({workspace,page=false}){
    {screen==='editor'?editor:screen==='setup'?setup:list}
   </div>
   {drawer}
+ </div>;
+}
+
+// v0.7 Visio view: the instant replies linked to a step (shown as a note beside it on the flowchart). Linking uses the
+// step's existing linked_reply_ids or aliases, so validation and the publish checks are unchanged; a linked reply that
+// is no longer active is explained here in plain English, as it stops the flow being published.
+export function StepReplies({graph,node,replies,disabled,onChange}){
+ if(!Array.isArray(replies))return null;
+ const links=replyLinks(graph,replies),linked=links.byNode.get(node.id)||[];
+ const entry=(graph.routes||[]).some(route=>route.entry===node.id);
+ // A reply leads into one step only, so those already linked elsewhere are not offered again.
+ const elsewhere=new Set([...links.byNode.values()].flat().map(item=>item.reply).filter(Boolean));
+ const available=replies.filter(reply=>activeReply(reply)&&!elsewhere.has(reply));
+ return <div role="group" aria-label="Instant replies at this step" className="space-y-2">
+  <p className="font-medium">Instant replies at this step</p>
+  <p className="text-xs text-muted-foreground">{entry?'When a visitor asks one of these, the assistant answers instantly and the conversation carries on from this step.':'Only a conversation’s first step leads on from an instant reply. At this step a linked reply is answered on its own, then the visitor returns to the step they were on.'}</p>
+  {!linked.length&&<p className="text-xs text-muted-foreground">No instant replies linked.</p>}
+  <ul className="space-y-1">{linked.map(item=><li key={item.key} className="flex items-start justify-between gap-2 rounded border p-2">
+   <span><span className="font-medium">Visitor asks: {item.question||'a linked instant reply'}</span>
+    {item.active?<span className="block text-xs text-muted-foreground">Instant reply: {item.answer}</span>:<span role="note" className="block text-xs text-amber-700">This instant reply is no longer active, so the flow cannot be published. Accept it again on the Instant replies page, or unlink it here.</span>}</span>
+   <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={()=>onChange(unlinkReply(graph,node.id,item))}>Unlink</Button></li>)}</ul>
+  {available.length>0&&<label className="block text-xs">Link an instant reply<select aria-label="Link an instant reply" className="mt-1 w-full rounded border bg-background p-2 text-sm" value="" disabled={disabled}
+   onChange={e=>{const reply=available[Number(e.target.value)];if(reply)onChange(linkReply(graph,node.id,reply));}}>
+   <option value="">Choose a question…</option>{available.map((reply,i)=><option key={reply.proposal_id||reply.question} value={i}>{reply.question}</option>)}</select></label>}
  </div>;
 }
