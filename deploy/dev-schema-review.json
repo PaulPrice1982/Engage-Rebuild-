@@ -176,6 +176,19 @@
         "SellerProfile"
       ],
       "rollback": "database/rollback/018-seller-profile.sql (manual; refuses while any table holds rows)"
+    },
+    {
+      "file": "database/022-scale-indexes.sql",
+      "sha256": "186e62d5dd6b87ad34b74dd7315db53bcf0bc9c5942507ed3a3547b86e5c79f8",
+      "tables": [],
+      "indexOn": [
+        "AgentUsage",
+        "BackgroundJob",
+        "Conversation",
+        "Message",
+        "OperationsSnapshot",
+        "PilotSettings"
+      ]
     }
   ],
   "existingTableChanges": [

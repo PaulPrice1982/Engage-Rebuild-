@@ -5,9 +5,15 @@ export const DEFAULT_PLATFORM_SESSIONS=30;
 export const DEFAULT_TENANT_SESSIONS=2;
 const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
 
+// v0.7 scale START: the bounds (200 calls on the platform, 10 per customer) stay the defaults, but a deployment sized for
+// thousands of simultaneous calls raises them with ENGAGE_VOICE_PLATFORM_CEILING and ENGAGE_VOICE_TENANT_CEILING
+// (docs/SCALING.md). The limits themselves are still LIVE_VOICE_MAX_SESSIONS and each customer's live_voice_session_limit.
+const ceiling=(value:any,fallback:number,max:number)=>clamp(Math.floor(Number(value))||fallback,fallback,max);
 export function voiceLimits(workspace:any,env:any=process.env){
- return {platform:clamp(Number(env.LIVE_VOICE_MAX_SESSIONS)||DEFAULT_PLATFORM_SESSIONS,1,200),tenant:clamp(Number(workspace?.live_voice_session_limit)||DEFAULT_TENANT_SESSIONS,1,10)};
+ const platformMax=ceiling(env.ENGAGE_VOICE_PLATFORM_CEILING,200,100_000),tenantMax=ceiling(env.ENGAGE_VOICE_TENANT_CEILING,10,10_000);
+ return {platform:clamp(Number(env.LIVE_VOICE_MAX_SESSIONS)||DEFAULT_PLATFORM_SESSIONS,1,platformMax),tenant:clamp(Number(workspace?.live_voice_session_limit)||DEFAULT_TENANT_SESSIONS,1,tenantMax)};
 }
+// v0.7 scale END
 
 export function voiceAdmission(entries:any[],workspace:any,env:any=process.env){
  const limits=voiceLimits(workspace,env),open=entries.filter(entry=>!entry.closed),tenantOpen=open.filter(entry=>entry.workspaceId===workspace?.id).length;

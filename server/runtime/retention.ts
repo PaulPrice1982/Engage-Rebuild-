@@ -9,16 +9,19 @@ import {purgeSpeechCache} from '../shared/speech-cache.ts';
 import {purgeAnswerCache} from '../shared/answer-cache.ts';
 import {purgeWorkspaceLogos} from '../shared/workspace-logo.ts';
 const dev=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev'&&Number(process.env.PORT)===3003;
+// v0.7 security review: production runs retention only when ENGAGE_RETENTION=on and PRIVACY_ERASURE_LEDGER names the
+// ledger file (so Dev's default ledger path is never used elsewhere). Dev keeps running it as before.
+export const retentionEnabled=()=>dev()||(process.env.ENGAGE_RETENTION==='on'&&!!String(process.env.PRIVACY_ERASURE_LEDGER||'').trim());
 const ledger=()=>path.resolve(process.env.PRIVACY_ERASURE_LEDGER||'C:/DetentData/engage-dev/privacy-erasure-ledger.jsonl');
 export async function runRetentionMaintenance(processTranscripts=true){
- if(!dev())return {};
+ if(!retentionEnabled())return {};
  const service={entities:entities('retention-maintenance')};
  return applyRetention({service,lock:atomic,processTranscripts,eraseSpeech:workspaceId=>purgeSpeechCache(workspaceId),eraseAnswers:async workspaceId=>{await purgeAnswerCache(workspaceId);await purgeWorkspaceLogos(workspaceId);},tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseFiles:async keys=>{
   const root=path.resolve(process.env.STORAGE_PATH||'var/uploads');for(const key of keys){if(!/^[a-f0-9]{48}\.(docx|pdf)$/i.test(key))throw Error('Invalid private-file key.');const target=path.resolve(root,key);if(path.dirname(target)!==root)throw Error('Invalid private-file path.');await unlink(target).catch(error=>{if(error.code!=='ENOENT')throw error;});}
  }});
 }
 export async function reconcileErasureLedger(){
- if(!dev())return;
+ if(!retentionEnabled())return;
  let lines;try{lines=(await readFile(ledger(),'utf8')).trim().split('\n').filter(Boolean);}catch(error){if(error.code==='ENOENT')return;throw error;}
  const erased=new Set(lines.map(line=>{const item=JSON.parse(line);if(!/^[a-f0-9]{64}$/.test(item.tenantKey))throw Error('Invalid privacy erasure ledger.');return item.tenantKey;}));
  for(const ws of await allRows(entities().Workspace,{}))if(erased.has(createHash('sha256').update(ws.id).digest('hex')))await entities().Workspace.update(ws.id,{customer_state:'archived',status:'paused',legal_hold:false,purge_after:new Date(0).toISOString()});

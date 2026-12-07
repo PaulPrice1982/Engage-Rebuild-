@@ -26,6 +26,8 @@ export const UNLOCKED=new Set([
  // v0.7 Detent Actions: test runs and MCP listings make network calls, so the handler takes its own short
  // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
  'manageDetentActions',
+ // v0.7 scale: the paged Customers list only reads.
+ 'listCustomers',
  // Reads, or a single self-locking record update.
  // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
  'manageLiveHandover','visitorLive','managePipeline',
