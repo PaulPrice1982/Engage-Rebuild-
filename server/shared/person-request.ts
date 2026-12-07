@@ -24,6 +24,11 @@ export async function visitorAskedForPerson(service:any,workspace:any,conversati
   bd_handoff:'accepted',bd_state:conversation.bd_state==='requested'?'requested':'details_required'});
  await recordConversationAudit(service,{workspaceId:workspace.id,conversationId:conversation.id,kind:'person_request',action:'person_requested',reason:'visitor_choice',
   outcome:'Callback or booking route offered ('+PERSON_REQUEST_ROUTE+').',actor:'visitor'}).catch(()=>null);
+ // v0.7 handover (review B1): nobody could join, so the request is handed over to the team even if the visitor never
+ // completes the form (safeguarding replies point visitors at this button). Recorded and emailed in the background
+ // after the person-request delay; a form sent in the meantime covers it, so the team gets one email, not two.
+ await import('./handover.ts').then(({recordPersonRequest})=>{void recordPersonRequest({workspace,conversationId:conversation.id,channel,
+  reason:live?.decision?.reason||(live?'nobody_available':'person_request_button')});}).catch(()=>null);
  return {conversation:updated,route:PERSON_REQUEST_ROUTE,message:PERSON_REQUEST_MESSAGE};
 }
 

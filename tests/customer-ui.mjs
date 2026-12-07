@@ -21,13 +21,16 @@ function mount(file,name,globals){
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
  const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
- const context=vm.createContext({...hooks,useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
+ const context=vm.createContext({...hooks,Fragment:'Fragment',useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
 const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
+ // v0.7 fix-booking: Calendar and Leads show the diary health banner; stubbed like every other child.
+ 'BookingHealthBanner',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).

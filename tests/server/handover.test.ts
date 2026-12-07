@@ -214,7 +214,9 @@ test('a safeguarding conversation is sent with a handle with care note',async()=
  const mail:any=await waitFor(()=>mailsTo(TEAM,before).find((m:any)=>/Handle with care/.test(m.subject)));
  assert.ok(mail,'resent with the note');
  assert.match(mail.body,/^Handle with care: this conversation included a safeguarding signal \(the visitor may be in distress\)\. Contact the visitor carefully, with no sales follow-up\./);
- assert.match(mail.body,/HANDOVER BRIEF/);
+ // Review H3: the email no longer carries the brief or the transcript for a safeguarding handover (this asserted the
+ // brief was emailed); both stay in the Command Centre.
+ assert.doesNotMatch(mail.body,/HANDOVER BRIEF|CONVERSATION HISTORY/);assert.match(mail.body,/not included in this email/);
 });
 
 test('everything from the visitor is escaped in the HTML email, and card numbers stay redacted',async()=>{
