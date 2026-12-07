@@ -5,6 +5,8 @@ import {mount,nodes,words,flush,byText} from './helpers/ui-mount.mjs';
 import {routeRows,filterRows,hasNoConversations} from '../src/lib/conversationWebList.js';
 import * as flowLib from '../src/lib/conversationFlow.js';
 import * as webView from '../src/lib/conversationWebView.js';
+// v0.7 uploads: UploadJobs now reads through the shared per-page jobs feed; the harness strips imports, so it is passed in.
+import * as jobsLib from '../src/lib/workspaceJobs.js';
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 const components=Object.fromEntries(['Button','Loader2','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','WebsiteManager'].map(n=>[n,n]));
 const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',files:[{index:0,name:'Prices.csv',size:10,stage:'indexing',error:'',sources:[{id:'s1',title:'Prices.csv',chunk_count:300,live:false}],refused:[],skipped:[],chunks_done:100,chunks_total:300}],
@@ -14,7 +16,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
 {
  let server=[job()],calls=[],finished=0;
  const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='list')return {data:{jobs:server}};if(body.action==='cancel'){server=[job({status:'cancel_requested',can_cancel:false})];return {data:{job:server[0]}};}throw new Error('unexpected');};
- const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,base44:{functions:{invoke}}});
+ const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,...jobsLib,base44:{functions:{invoke}}});
  const props={workspace:{id:'w1'},onFinished:()=>finished++};
  panel.render(props);await flush();let tree=panel.render(props);
  check(calls[0].name==='manageJobs'&&calls[0].body.action==='list'&&calls[0].body.workspaceId==='w1','the panel reads its jobs from the server, so a reload or second tab sees the same uploads');
@@ -35,7 +37,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  let server=[job({status:'partially_failed',can_cancel:false,can_retry:true,files:[{index:0,name:'Bad.zip',size:3,stage:'failed',error:'The zip could not be read.',sources:[],refused:[],skipped:[],chunks_done:0,chunks_total:0}],finished_at:new Date().toISOString()})];
  let refuse=true;
  const invoke=async(name,body)=>{if(body.action==='list')return {data:{jobs:server}};if(body.action==='retry'){if(refuse){const e=new Error('409');e.response={data:{error:'Only a failed job can be retried.',job:server[0]}};throw e;}server=[job({status:'queued',can_retry:false,progress:{done:0,total:2,percent:0}})];return {data:{job:server[0]}};}};
- const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,base44:{functions:{invoke}}});
+ const panel=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',{...components,...jobsLib,base44:{functions:{invoke}}});
  const props={workspace:{id:'w1'}};panel.render(props);await flush();let tree=panel.render(props);
  check(words(tree).includes('The zip could not be read.')&&words(tree).includes('Partly added'),'a partly failed upload shows which file failed and why');
  byText(tree,'Retry failed files').props.onClick();await flush();tree=panel.render(props);
@@ -164,7 +166,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(hasNoConversations({graph:null,live:null})&&!hasNoConversations({graph:draft,live:null})&&!hasNoConversations({graph:null,live}),'the workspace counts as having no conversations only when the draft and the live version are both empty');
 
  const stub=Object.fromEntries(['Button','Loader2','Save','Upload','PlayCircle','CheckCircle2','Rocket','RotateCcw','Lightbulb','ArrowLeft','ConversationFlowDesigner','ConceptPicker','SuggestionsDrawer','UploadAndGoPanel','ConversationWebList',
-  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions'].map(n=>[n,n]));
+  'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs'].map(n=>[n,n]));
  const list=mount('src/components/bd/ConversationWebList.jsx','ConversationWebList',{...stub,AMBER_BUTTON:'amber',currentMonth:()=>'2026-12',byActivity:(items)=>items,useUsageHits:()=>({hits:new Map([['r1',4]])}),ROUTE_STATUSES:['Live','Draft','Not published'],filterRows});
  const opened=[];
  const lprops={workspace:{id:'w1'},rows,revision:7,liveVersion:3,busy:false,dirty:false,suggestOpen:false,onSuggest(){},onAdd(){},onOpen:r=>opened.push(['open',r.id]),onSimulate:r=>opened.push(['simulate',r.id]),onSteps(){},onTranscripts(){},onHistory(){},onSetup(){},onTest(){}};
@@ -724,5 +726,50 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(kcalls[0].action==='proposals'&&kcalls[0].body.status==='needs_answer','Find suggestions lists the questions that need an answer');
  check(words(tree).includes('Knowledge suggestions')&&words(tree).includes('uploaded transcripts and spreadsheets')&&words(tree).includes('(2 uploaded)'),'the panel says where the questions came from, including uploads');
  check(byText(tree,'Supply answer')&&!byText(tree,'Add selected')&&nodes(tree).find(n=>n.props['aria-label']==='Select Do you sell shoes?').props.disabled===true,'knowledge suggestions are answered with Supply answer; there is nothing to accept');
+}
+// 12. v0.7 uploads: the page never says ready, added or in use before the server does, one request serves every panel
+// on a page, polling backs off and stops when nothing is active, and a stopped job can be removed.
+{
+ const base={type:'knowledge_upload',can_cancel:false,can_retry:false,can_remove:false,progress:{done:0,total:2,percent:0},files:[{index:0,name:'Menu.csv',size:5,stage:'queued',error:'',sources:[],refused:[],skipped:[],chunks_done:0,chunks_total:0}]};
+ let server=[{...base,id:'k1',status:'queued',state:'queued',can_cancel:true}],calls=[];
+ const functions={invoke:async(name,body)=>{calls.push(body);if(body.action==='list')return {data:{jobs:server,poll_after_ms:server.some(j=>['queued','processing'].includes(j.status))?2000:null}};
+  if(body.action==='remove'){server=[];return {data:{job:{id:body.jobId,dismissed:true,status:'failed'}}};}throw new Error('unexpected');}};
+ const globals={...components,...jobsLib,base44:{functions}};
+ const first=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',globals),second=mount('src/components/knowledge/UploadJobs.jsx','UploadJobs',globals);
+ const props={workspace:{id:'w-up'}},journeys={workspace:{id:'w-up'},types:['journey_import']};
+ first.render(props);second.render(journeys);await flush();
+ check(calls.filter(c=>c.action==='list').length===1&&calls[0].recent===true,'two panels on one page make one request for all of the workspace’s jobs');
+ const show=async(jobs,p=props,panel=first)=>{server=jobs;await panel.render({...p,refreshKey:Math.random()});await flush();return panel.render(p);};
+ const forbidden=tree=>['In use','Added','Saved','Ready'].filter(word=>words(tree).includes(word));
+ let tree=await show(server);
+ check(words(tree).includes('Uploaded. Waiting to start')&&!forbidden(tree).length,'queued: uploaded and waiting, nothing called added or in use');
+ tree=await show([{...base,id:'k1',status:'processing',state:'processing',stage:'reading Menu.csv',progress:{done:1,total:3,percent:33},files:[base.files[0],{...base.files[0],index:1,name:'Prices.csv',stage:'indexed',sources:[{id:'s1',title:'Prices.csv',live:false}]}]}]);
+ check(words(tree).includes('Uploaded, processing')&&words(tree).includes('Step: Reading Menu.csv')&&words(tree).includes('33%')&&!forbidden(tree).length,'processing: percent and step, and a file already read is not called added before the whole upload is');
+ tree=await show([{...base,id:'k1',status:'processing',state:'processing',stalled:true,deadline_at:'2026-12-07T10:30:00',progress:{done:1,total:2,percent:50}}]);
+ check(words(tree).includes('stopped as failed')&&words(tree).includes('10:30'),'a job no server is working on shows its deadline instead of spinning silently');
+ const done={...base,id:'k1',status:'completed',state:'ready',can_remove:true,progress:{done:2,total:2,percent:100},files:[{...base.files[0],stage:'indexed',sources:[{id:'s1',title:'Menu.csv',live:true,in_use:false}]}]};
+ tree=await show([{...done,ready_detail:'awaiting_approval'}]);
+ check(words(tree).includes('Approve it to put it in use')&&!words(tree).includes('In use by your assistant'),'finished but not approved: it says so and does not claim to be in use');
+ tree=await show([{...done,ready_detail:'in_use',files:[{...done.files[0],sources:[{id:'s1',title:'Menu.csv',live:true,in_use:true}]}]}]);
+ check(words(tree).includes('In use by your assistant'),'in use only when the server reports the assistant uses it');
+ const journey={type:'journey_import',id:'j1',files:[{index:0,name:'Chats.xlsx',stage:'queued',sources:[]}],can_remove:false};
+ let jtree=await show([{...journey,status:'processing',state:'processing',stage:'grouping',progress:{percent:40}}],journeys,second);
+ check(words(jtree).includes('Uploaded, processing')&&!words(jtree).includes('Added to your draft'),'journeys being built are not reported as added');
+ jtree=await show([{...journey,status:'completed',state:'ready',ready_detail:'draft_unpublished',result:{counts:{conversations:4},journeys:[{steps:3}],skipped:[]}}],journeys,second);
+ check(words(jtree).includes('Added to your draft. Not published yet')&&words(jtree).includes('4 conversations read.'),'a finished journey upload says it is in the draft and not published');
+ tree=await show([{...base,id:'k2',status:'failed',state:'failed',can_retry:true,can_remove:true,error:'This stopped responding and was stopped after 10 minutes without progress. Retry it, or remove it.'}]);
+ check(words(tree).includes('Not added')&&words(tree).includes('stopped responding')&&byText(tree,'Retry failed files')&&byText(tree,'Remove'),'a stopped upload says why, with Retry and Remove');
+ await byText(tree,'Remove').props.onClick();await flush();tree=first.render(props);
+ check(calls.some(c=>c.action==='remove'&&c.jobId==='k2')&&!words(tree).includes('Not added'),'Remove is sent to the server and the job leaves the list');
+ // Polling: backoff while nothing changes, the server's hint while it does, stop when nothing is active.
+ check(jobsLib.nextPollDelay({previous:2000,changed:false})===3000&&jobsLib.nextPollDelay({previous:12000,changed:false})===15000&&jobsLib.nextPollDelay({previous:9000,changed:true,hint:5000})===5000&&jobsLib.nextPollDelay({previous:4000,failed:true})===8000,'polling backs off to at most 15 seconds and follows the server’s hint');
+ const timers=[];let list=[{id:'p',status:'processing',state:'processing',type:'knowledge_upload',files:[]}];
+ const feed=jobsLib.jobsFeed({invoke:async()=>({data:{jobs:list}})},'w-poll',{schedule:(fn,ms)=>{timers.push({fn,ms});return timers.length;},cancel(){}});
+ feed.subscribe(()=>{});await feed.refresh();
+ check(timers.length===1&&timers[0].ms===2000,'while a job is active the feed asks again');
+ await timers[0].fn();await flush();
+ check(timers.length===2&&timers[1].ms===3000,'nothing changed: it waits longer');
+ list=[{...list[0],status:'completed',state:'ready'}];await timers[1].fn();await flush();
+ check(timers.length===2,'nothing active: it stops asking');
 }
 console.log(checks+' spec v3.1 console checks passed.');

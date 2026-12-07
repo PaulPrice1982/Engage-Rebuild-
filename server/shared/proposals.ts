@@ -20,7 +20,7 @@ import {createHash} from 'node:crypto';
 import {collectWarmQuestions} from './answer-warm.ts';
 import {approvedWorkspaceSources,workspaceKnowledgeChunks} from './knowledge-review.ts';
 import {normaliseQuestion,readEvidence} from './answer-cache.ts';
-import {instantReplies,setInstantReply,unsupportedFigures,removedQuestion,INSTANT_REPLY_LIMITS} from './instant-replies.ts';
+import {instantReplies,setInstantReply,unsupportedFigures,removedQuestion,withInstantRepliesLock,INSTANT_REPLY_LIMITS} from './instant-replies.ts';
 import {applyChangeSet,UNCONFIRMED_CLAIM} from './transcript-import.ts';
 import {validateGraph} from './conversation-web.ts';
 import {simulate} from './conversation-web-authoring.ts';
@@ -143,10 +143,16 @@ export async function acceptQuickReplies(service:any,workspace:any,{ids,revision
  const previous=await readIdempotent(service,workspace.id,'accept_quick_replies',key);
  if(previous)return {...previous,repeated:true};
  const wanted=[...new Set((Array.isArray(ids)?ids:[]).map(String))].slice(0,100);
- const all=await allProposals(service,workspace.id,'quick_reply');const byId=new Map(all.map((p:any)=>[p.id,p]));
  const known=await approvedKnowledge(service,workspace);
  const evidence=await readEvidence(service,workspace.id);
- let replies=instantReplies(workspace);const at=nowIso();
+ // The same locked save as every other instant-replies writer (withInstantRepliesLock): the reply list, the
+ // suggestions and the idempotency record are read again under the workspace's instant-replies lock, so a colleague's
+ // edit made at the same moment is kept and the same suggestion cannot be accepted twice.
+ return withInstantRepliesLock(service,workspace,async(current:any)=>{
+ const again=await readIdempotent(service,workspace.id,'accept_quick_replies',key);
+ if(again)return {...again,repeated:true};
+ const all=await allProposals(service,workspace.id,'quick_reply');const byId=new Map(all.map((p:any)=>[p.id,p]));
+ let replies=instantReplies(current);const at=nowIso();
  const results:any[]=[];const accepted:any[]=[];const taken=new Set<string>();
  for(const id of wanted){
   const p:any=byId.get(id);
@@ -170,10 +176,10 @@ export async function acceptQuickReplies(service:any,workspace:any,{ids,revision
    proposal_id:p.id,evidence:refs.map((r:any)=>({source_id:r.source_id,quote:String(r.quote||'').slice(0,300)})),fingerprint:evidence.fingerprint});
   taken.add(norm);accepted.push({p,question});out({outcome:'accepted',message:'Accepted. Visitors get this reply straight away.'});
  }
- let version=Number(workspace.instant_reply_version)||0;
+ let version=Number(current.instant_reply_version)||0;
  if(accepted.length){
-  // One write for the reply list, then the proposals; the caller holds the instant-replies transaction, so a failure
-  // part-way rolls back both and nothing is shown as accepted.
+  // One write for the reply list, then the proposals, under the instant-replies lock (a transaction on the SQL store),
+  // so a failure part-way rolls back both and nothing is shown as accepted.
   version++;
   await service.entities.Workspace.update(workspace.id,{instant_replies:replies,instant_reply_version:version});
   for(const {p,question} of accepted)await service.entities.ConversationProposal.update(p.id,{status:'accepted',accepted_reply:{question,answer:p.proposed_answer,at},reviewer:actor,reviewed_at:at,
@@ -182,6 +188,7 @@ export async function acceptQuickReplies(service:any,workspace:any,{ids,revision
  const response={results,accepted:accepted.length,failed:results.length-accepted.length,instant_reply_version:version};
  await writeIdempotent(service,workspace.id,'accept_quick_replies',key,response);
  return response;
+ });
 }
 
 async function ownProposal(service:any,workspace:any,id:string){

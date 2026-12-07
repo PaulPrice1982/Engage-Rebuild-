@@ -13,7 +13,7 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import { collectWarmQuestions, warmEnabled, warmOrigin } from '../../shared/answer-warm.ts';
 import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, readEvidence } from '../../shared/answer-cache.ts';
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
-import { instantReplies, setInstantReply, unsupportedFigures, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
+import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, withInstantRepliesLock, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
 import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
 import { enqueueJob, enqueueUpload, publicJob } from '../../shared/jobs.ts';
 import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck } from '../../shared/proposals.ts';
@@ -129,14 +129,20 @@ export default async function (req) {
       const aliases = [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases || '').split(/\r?\n/)).map((a) => String(a || '').replace(/\s+/g, ' ').trim().slice(0, INSTANT_REPLY_LIMITS.question)).filter((a) => normaliseQuestion(a) && normaliseQuestion(a) !== normaliseQuestion(question)))].slice(0, 10);
       const check = claimCheck(answer, await approvedText(service, workspace));
       if (!check.ok) return Response.json({ error: evidenceMessage(check), unsupported: [...check.figures, ...check.claims] }, { status: 400 });
-      const current = instantReplies(workspace);
-      const existing = current.find((row) => normaliseQuestion(row.question) === normaliseQuestion(question));
-      if (existing && existing.status !== 'removed' && body.replace !== true) return Response.json({ error: 'You already have an instant reply for this question. Edit that reply instead.', existing: existing.question }, { status: 409 });
-      if (!existing && current.length >= INSTANT_REPLY_LIMITS.entries) return Response.json({ error: 'You can have up to ' + INSTANT_REPLY_LIMITS.entries + ' instant replies. Disable or remove some first.' }, { status: 400 });
-      const instant_replies = setInstantReply(workspace, question, { status: 'edited', answer, aliases, actor: String(user.email || ''), now, source: 'manual' });
-      await service.entities.Workspace.update(workspace.id, { instant_replies, instant_reply_version: (Number(workspace.instant_reply_version) || 0) + 1 });
+      // Checked and written under the instant-replies lock against the list as it is now (withInstantRepliesLock).
+      const added = await withInstantRepliesLock(service, workspace, async (latest) => {
+        const current = instantReplies(latest);
+        const existing = current.find((row) => normaliseQuestion(row.question) === normaliseQuestion(question));
+        if (existing && existing.status !== 'removed' && body.replace !== true) return { refused: Response.json({ error: 'You already have an instant reply for this question. Edit that reply instead.', existing: existing.question }, { status: 409 }) };
+        if (!existing && current.length >= INSTANT_REPLY_LIMITS.entries) return { refused: Response.json({ error: 'You can have up to ' + INSTANT_REPLY_LIMITS.entries + ' instant replies. Disable or remove some first.' }, { status: 400 }) };
+        const instant_replies = setInstantReply(latest, question, { status: 'edited', answer, aliases, actor: String(user.email || ''), now, source: 'manual' });
+        await service.entities.Workspace.update(workspace.id, { instant_replies, instant_reply_version: (Number(latest.instant_reply_version) || 0) + 1 });
+        return { instant_replies, latest };
+      });
+      if (added.refused) return added.refused;
+      const { instant_replies } = added;
       if (user.role === 'admin') await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_add', after: { question }, reason: 'Instant reply added for the customer' }).catch(() => {});
-      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.', items: await listItems(service, { ...workspace, instant_replies }) });
+      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.', items: await listItems(service, { ...added.latest, instant_replies }) });
     }
 
     // v0.7: a CSV of questions and answers. The file is checked here for type and size only, then read in a background
@@ -167,12 +173,22 @@ export default async function (req) {
       if (job.result.saved_at) return Response.json({ error: 'This file has already been saved.' }, { status: 409 });
       const skip = new Set((Array.isArray(body.skipLines) ? body.skipLines : []).map(Number));
       const rows = job.result.rows.filter((row) => !skip.has(Number(row.line)));
-      const applied = applyImport(workspace, rows, { approvedText: await approvedText(service, workspace), actor: String(user.email || ''), now });
-      if (applied.saved) await service.entities.Workspace.update(workspace.id, { instant_replies: applied.replies, instant_reply_version: (Number(workspace.instant_reply_version) || 0) + 1 });
-      await service.entities.BackgroundJob.update(job.id, { result: { ...job.result, saved_at: now, saved: applied.saved, held: applied.held }, events: [...(job.events || []).slice(-30), { at: now, kind: 'saved', saved: applied.saved }] });
+      const known = await approvedText(service, workspace);
+      // Applied under the instant-replies lock to the list as it is now; the job is re-read there so a second Save
+      // pressed at the same time cannot save the file twice.
+      const outcome = await withInstantRepliesLock(service, workspace, async (latest) => {
+        const fresh = await service.entities.BackgroundJob.get(job.id).catch(() => job);
+        if (fresh?.result?.saved_at) return { already: true };
+        const result = applyImport(latest, rows, { approvedText: known, actor: String(user.email || ''), now });
+        if (result.saved) await service.entities.Workspace.update(workspace.id, { instant_replies: result.replies, instant_reply_version: (Number(latest.instant_reply_version) || 0) + 1 });
+        await service.entities.BackgroundJob.update(job.id, { result: { ...job.result, saved_at: now, saved: result.saved, held: result.held }, events: [...(job.events || []).slice(-30), { at: now, kind: 'saved', saved: result.saved }] });
+        return { applied: result, latest };
+      });
+      if (outcome.already) return Response.json({ error: 'This file has already been saved.' }, { status: 409 });
+      const applied = outcome.applied;
       if (user.role === 'admin' && applied.saved) await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_import', after: { saved: applied.saved, job: job.id }, reason: 'Instant replies imported for the customer from a CSV file' }).catch(() => {});
       const message = applied.saved === 1 ? '1 instant reply saved. It is live for visitors now.' : applied.saved + ' instant replies saved. They are live for visitors now.';
-      return Response.json({ ok: true, saved: applied.saved, held: applied.held, message: message + (applied.held.length ? ' ' + applied.held.length + ' could not be saved; the reason is shown on each.' : ''), items: await listItems(service, { ...workspace, instant_replies: applied.saved ? applied.replies : instantReplies(workspace) }) });
+      return Response.json({ ok: true, saved: applied.saved, held: applied.held, message: message + (applied.held.length ? ' ' + applied.held.length + ' could not be saved; the reason is shown on each.' : ''), items: await listItems(service, { ...outcome.latest, instant_replies: applied.saved ? applied.replies : instantReplies(outcome.latest) }) });
     }
 
     if (body.action === 'refresh') {
@@ -211,10 +227,20 @@ export default async function (req) {
       change = { status: null };
     }
 
-    const instant_replies = setInstantReply(workspace, item.question, { ...change, actor: String(user.email || ''), now });
-    await service.entities.Workspace.update(workspace.id, { instant_replies });
-    const updated = { ...workspace, instant_replies };
-    return Response.json({ ok: true, items: await listItems(service, updated) });
+    // v0.7 uploads: two people editing at once. The decision is written into the workspace as it is now (read again
+    // under the workspace's instant-replies lock), so a colleague's change to another question is never lost. When
+    // the page sends expectedUpdatedAt (the question's updated_at it showed) and someone has changed that same
+    // question since, nothing is written and the page is told to reload.
+    const outcome = await withInstantRepliesLock(service, workspace, async (current) => {
+      if (typeof body.expectedUpdatedAt === 'string' && String(instantReplyFor(current, item.question)?.updated_at || '') !== body.expectedUpdatedAt) {
+        return { conflict: current };
+      }
+      const instant_replies = setInstantReply(current, item.question, { ...change, actor: String(user.email || ''), now });
+      await service.entities.Workspace.update(workspace.id, { instant_replies });
+      return { updated: { ...current, instant_replies } };
+    });
+    if (outcome.conflict) return Response.json({ error: 'Someone else changed this reply while you were editing. Your change was not saved. The list now shows their version; make your change again if it is still needed.', items: await listItems(service, outcome.conflict) }, { status: 409 });
+    return Response.json({ ok: true, items: await listItems(service, outcome.updated) });
   } catch {
     return Response.json({ error: 'Instant replies could not be updated. Please try again.' }, { status: 500 });
   }

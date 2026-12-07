@@ -62,11 +62,13 @@ export default async function(req:Request){
   if(body.action==='buildJourneys'){
    const files=decodeFiles(body);if('error' in files)return fail(String(files.error),Number(files.status));
    const percent=Number(body.rarePercent);
-   const {job,duplicate}=await enqueueUpload({workspace,user,type:'journey_import',requestId:String(body.requestId||'').slice(0,80),
+   // v0.7 uploads: the page sends a request id, so a double click or a resend returns the same job; the same files
+   // while a job holding them is still running also return that job.
+   const {job,duplicate,same_content}=await enqueueUpload({workspace,user,type:'journey_import',requestId:String(body.requestId||'').slice(0,80),repeat:body.repeat===true,
     files:files.decoded.map(file=>({name:file.name,format:file.format,bytes:file.bytes})),payload:{rare_percent:Number.isFinite(percent)&&percent>=1&&percent<=50?Math.round(percent):10}});
    // Detent staff uploading for a customer is recorded in the staff audit log.
    if(user?.role==='admin'&&!duplicate)await recordStaffAudit(service,{workspaceId:workspace.id,actor:email,action:'conversation_journeys_upload',after:{job:job.id,files:files.decoded.length},reason:'Conversations uploaded to build draft journeys'}).catch(()=>{});
-   return Response.json({job,duplicate},{status:202});
+   return Response.json({job,duplicate,same_content:!!same_content},{status:202});
   }
   let generatedTexts:string[]|null=null,generatedReport:any=null;
   if(body.action==='generate'){

@@ -77,3 +77,14 @@ export function setInstantReply(workspace:any,question:string,change:{status:Ins
   ...(change.aliases?.length?{aliases:change.aliases.slice(0,10)}:{}),...(change.proposal_id?{proposal_id:change.proposal_id}:{}),...(change.evidence?{evidence:change.evidence.slice(0,5)}:{}),...(change.fingerprint?{fingerprint:change.fingerprint}:{}),...(change.source?{source:change.source}:{})});
  return rows.slice(0,INSTANT_REPLY_LIMITS.entries);
 }
+
+// v0.7 uploads + knowledge: the one locked save for instant_replies. Every writer (a decision on one question, a reply
+// added by hand, a CSV import and accepted suggestions) re-reads the workspace under the workspace's instant-replies
+// lock (service.atomic: the store's exclusive per-key lock, held across processes) and applies its change to that
+// current list, so two saves at once never lose each other's change. A service without a lock (a test double) runs
+// the work directly.
+export const instantRepliesLockKey=(workspaceId:string)=>'instant-replies:'+workspaceId;
+export async function withInstantRepliesLock<T>(service:any,workspace:any,work:(current:any)=>Promise<T>):Promise<T>{
+ const lock=typeof service?.atomic==='function'?service.atomic:(_key:string,run:()=>Promise<T>)=>run();
+ return lock(instantRepliesLockKey(workspace.id),async()=>work({...workspace,...((await service.entities.Workspace.get(workspace.id).catch(()=>null))||{})}));
+}

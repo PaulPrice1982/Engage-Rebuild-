@@ -3,7 +3,7 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import AddKnowledgeDialog from '@/components/knowledge/AddKnowledgeDialog';
 import UploadJobs from '@/components/knowledge/UploadJobs';
-import {fileToBase64,waitForJob,journeySummary} from '@/lib/conversationWebView';
+import {fileToBase64,newRequestId} from '@/lib/conversationWebView';
 
 // Upload and go: everything a business needs to give the assistant, on one screen, in four steps.
 // 1. Knowledge: add the website, documents and answers, and approve them.
@@ -89,11 +89,11 @@ export default function UploadAndGoPanel({workspace}){
  const upload=files=>step('Reading and checking your conversations…',async()=>{
   const list=[...(files||[])];if(!list.length)return;
   const payload=[];for(const file of list)payload.push({fileName:file.name,contentBase64:await fileToBase64(file)});
-  const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload});
-  setStatus('Building step-by-step journeys in the background. You can leave this page; they will appear in your Conversation Web list…');
-  const done=await waitForJob((name,args)=>base44.functions.invoke(name,args),workspace.id,data.job.id,{onProgress:job=>setStatus('Building step-by-step journeys: '+String(job.stage||'waiting to start')+' ('+(job.progress?.percent||0)+'%)…')});
-  if(done&&done.status!=='completed')throw new Error(journeySummary(done));
-  setLive(journeySummary(done)+' Personal details were removed.');
+  // v0.7 uploads: stored and queued is all this answer means. The Uploads list below follows the server's job (also
+  // after leaving the page) and says the journeys are added only when the server has finished.
+  const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload,requestId:newRequestId()});
+  setLive(data?.same_content?'These conversations are already being turned into journeys. Progress shows under Uploads below.':'Uploaded, processing. Step-by-step journeys are being built on the server; progress shows under Uploads below. You can leave this page.');
+  setUploadsKey(k=>k+1);
  });
  const generate=()=>step('Writing example conversations from your approved knowledge. This can take a minute…',async()=>{
   const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'generate',count:20});
@@ -111,7 +111,7 @@ export default function UploadAndGoPanel({workspace}){
   setLive('Your assistant is live with your conversations. It is now preparing answers to your most likely questions so they come back straight away.');
  });
  if(!sources||!view)return <section className="rounded-lg border p-5" aria-label="Upload and go">{error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p className="text-sm text-muted-foreground">Loading setup…</p>}</section>;
- const approved=sources.filter(s=>s.approved&&!s.archived).length,waiting=sources.filter(s=>!s.archived&&s.status==='ready'&&!s.approved).length;
+ const approved=sources.filter(s=>s.approved&&s.status==='ready'&&!s.archived).length,waiting=sources.filter(s=>!s.archived&&s.status==='ready'&&!s.approved).length;
  const checklist=checklistFrom(view),blocking=checklist.filter(entry=>entry.type!=='fact').length;
  const steps=(view.graph?.nodes||[]).length,conversations=(view.imports||[]).reduce((n,job)=>n+(job.conversations||1),0);
  const published=!!view.live,changed=published&&JSON.stringify(view.live)!==JSON.stringify(view.graph);
@@ -140,7 +140,7 @@ export default function UploadAndGoPanel({workspace}){
   {status&&<p role="status" className="text-sm text-muted-foreground">{status}</p>}
   {live&&!status&&<p role="status" className="text-sm">{live}</p>}
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  <UploadJobs workspace={workspace} onFinished={load} refreshKey={uploadsKey}/>
+  <UploadJobs workspace={workspace} types={['knowledge_upload','journey_import']} onFinished={load} refreshKey={uploadsKey}/>
   <AddKnowledgeDialog workspace={workspace} sources={sources} open={adding} onOpenChange={setAdding} onSaved={()=>{load();setUploadsKey(k=>k+1);}}/>
  </section>;
 }

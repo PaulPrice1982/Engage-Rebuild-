@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import RowMenu from '@/components/portal/RowMenu';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 import { InstantReplyForm, InstantReplyImport } from '@/components/InstantReplyTools';
+import UploadJobs from '@/components/knowledge/UploadJobs';
 import { UsageFilters, HitsLine, byActivity, QuickActions, currentMonth } from '@/components/portal/ListParts';
 import useUsageHits, { usageKey } from '@/lib/useUsageHits';
 
@@ -92,6 +93,9 @@ export default function InstantRepliesPanel({ workspace }) {
       return true;
     } catch (err) {
       setError(readError(err));
+      // Someone else changed this reply (409): the server sends the list as it is now, so the page shows their version.
+      const latest = err?.response?.data?.items;
+      if (Array.isArray(latest)) setState((current) => ({ ...current, items: latest }));
       return false;
     } finally {
       setBusy('');
@@ -103,7 +107,9 @@ export default function InstantRepliesPanel({ workspace }) {
   };
 
   const save = async (question) => {
-    if (await act('edit', { question, answer: draft }, 'Your reply is saved. Visitors who ask this now get your wording.')) setEditing(null);
+    // expectedUpdatedAt: the version this page showed, so a colleague's edit to the same reply is never overwritten.
+    const shown = (state?.items || []).find((item) => item.question === question);
+    if (await act('edit', { question, answer: draft, expectedUpdatedAt: String(shown?.updated_at || '') }, 'Your reply is saved. Visitors who ask this now get your wording.')) setEditing(null);
   };
 
   if (error && !state) return <p role="alert" className="ep-error">{error}</p>;
@@ -182,6 +188,8 @@ export default function InstantRepliesPanel({ workspace }) {
 
           {tool === 'add' && <InstantReplyForm call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant reply is live.'); }} />}
           {tool === 'import' && <InstantReplyImport call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant replies are saved.'); }} />}
+          {/* RC2: CSV imports in the shared uploads feed, with the same honest states as every other upload. */}
+          <UploadJobs workspace={workspace} types={['instant_reply_import']} title="Instant reply imports" onFinished={undefined} />
           {state.message && <p className="ep-info">{state.message}</p>}
           {notice && <p role="status" className="ep-notice">{notice}</p>}
           {error && <p role="alert" className="ep-error">{error}</p>}
