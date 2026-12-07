@@ -318,6 +318,18 @@ The 2 cancellations everywhere are `answer-streaming` 54 and 55 (Node 22), fixed
 | Overlap with fix-live | `live-turn-plan.ts:132-133` route-resume wording is a second go-back mechanism; two go-back prompts are possible in one typed reply |
 | Hygiene | PASS (CRLF, JSON, no schema change, no em dashes) |
 
+fix-threads f2cdadd gate: 1129 tests, 1127 pass, 0 fail, 2 cancelled (Node 22); lint, typecheck, workflows and build exit 0.
+
+### Pre-audit 7: fix-live 63229cf (Blocker 5 / A4 follow-up; 07/12/2026, about 00:20 UTC)
+
+| Check | Result |
+|---|---|
+| Mid-call form reaches voice instructions | PASS. `live-voice.ts:356`: `booking_options` with `formDirty` sends `session.update` before the tool output returns. `:404` counts `formDirty` in `learned`. A typed form opened during a call is picked up (`formFromChat`, `:358`) |
+| Tests | e2e-voice B5b and B5c. **Mutation check (mine):** with the refresh at `:356` and the `formDirty` term at `:404` removed, B5b fails; with them restored, e2e-voice passes 15 of 15, three times |
+| Post-audio correction | Accepted for RC2 by the orchestrator, to be put to the product owner |
+| Tone (B-1) | Orchestrator ruling: `workspace.assistant_behaviour` is what Assistant settings saves, so it is the current published behaviour and wins. The inversion where `workspace.tone` beat the published `BDConfigVersion` with nothing saved is fixed and tested through the chat handler. B-1 is graded against this rule |
+| Gate | 1027 tests: 1017 pass, **0 fail**, 10 cancelled; lint, typecheck, workflows and build exit 0. The 10 are the Node 22 voice-client and `mode-switch` cancellations seen at base. bfb11ea showed only 2 on an earlier run and neither commit contains fix-tests da05a83, so they vary with load. They must be zero on the candidate |
+
 ## Findings
 
 _Final audit._
