@@ -131,7 +131,7 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
  // How appointment requests are handled (the customer's choice in the Command Centre): under "Enquiry form only" no time
  // is ever offered, whatever booking_options returns, and nothing the form collects is asked for in the chat.
- if(booking?.appointments==='enquiry'&&booking?.method!=='booking_link')lines.push(ENQUIRY_ONLY_RULE);
+ if(booking?.appointments==='enquiry'&&booking?.method==='callback_request')lines.push(ENQUIRY_ONLY_RULE);
  // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
  if(form)lines.push(form);
  // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
