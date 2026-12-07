@@ -391,6 +391,15 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     window.addEventListener('message',pause);
     return ()=>window.removeEventListener('message',pause);
   },[framed,hostOrigin,testHarness,workspaceKey]);
+  // H1: if the page opened the chat while it was still loading, the focus request came too early; the frame has focus,
+  // so the open form's heading or the question box takes it once the chat is ready (and whenever focus lands on nothing).
+  useEffect(()=>{
+    if(!framed||testHarness||typeof document==='undefined')return undefined;
+    const take=()=>{const active=document.activeElement;if(!active||active===document.body)(document.querySelector('[data-step-heading]')||questionRef.current)?.focus?.({preventScroll:true});};
+    if(document.hasFocus?.())take();
+    window.addEventListener('focus',take);
+    return ()=>window.removeEventListener('focus',take);
+  },[framed,testHarness]);
   // Keyboard: Escape anywhere in the chat closes it, as it does on the page; the embed script returns focus to the button.
   useEffect(()=>{
     if(!framed||testHarness||typeof document==='undefined')return undefined;
