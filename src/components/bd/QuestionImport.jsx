@@ -19,7 +19,7 @@ export default function QuestionImport({ questions, onChange, answerTypes }) {
     const type=String(row[mapping.answer_type]||'text').trim();
     let error='';
     if(!/^[a-z][a-z0-9_]{1,40}$/.test(key))error='Invalid answer key';
-    else if(seen.has(key))error='Duplicate key — excluded';
+    else if(seen.has(key))error='Duplicate key, excluded';
     else if(!wording||wording.length>300)error='Wording must be 1–300 characters';
     else if(!answerTypes.includes(type))error='Unsupported answer type';
     else if(['single_choice','multi_choice'].includes(type)&&(!Array.isArray(row.choices)||row.choices.length<2))error='Choice questions need choices';

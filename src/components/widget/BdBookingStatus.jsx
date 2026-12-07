@@ -1,8 +1,8 @@
 import { CalendarClock } from 'lucide-react';
 
 const STATE_TEXT = {
-  pending: 'Reserved — waiting for the host calendar',
-  rescheduled: 'Move requested — waiting for the host calendar',
+  pending: 'Reserved, waiting for the host calendar',
+  rescheduled: 'Move requested, waiting for the host calendar',
   booked: 'Confirmed in the host calendar',
 };
 

@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {Button} from '@/components/ui/button';
+import {formatDateTime} from '@/lib/format';
 
 export default function SuperAdminCredentials({issued,onDismiss}){
  const [copied,setCopied]=useState(false);
@@ -15,7 +16,7 @@ export default function SuperAdminCredentials({issued,onDismiss}){
    <div className="space-y-2"><p className="text-xs uppercase tracking-wide text-muted-foreground">Sign-in page</p><input aria-label="Super admin sign-in page" className="w-full rounded-sm border bg-background p-2 text-xs" readOnly value={link}/></div>
    <div className="space-y-2"><p className="text-xs uppercase tracking-wide text-muted-foreground">Password for {issued.email}</p><input aria-label="Super admin password" autoComplete="off" className="w-full rounded-sm border bg-background p-2 font-mono text-xs" readOnly value={issued.password}/></div>
   </div>
-  <p className="text-xs leading-relaxed text-muted-foreground">{issued.full_name?issued.full_name+' · ':''}Access expires {new Date(issued.expires_at).toLocaleString()}. Share it privately. Reissuing or revoking ends their existing sessions.</p>
+  <p className="text-xs leading-relaxed text-muted-foreground">{issued.full_name?issued.full_name+' · ':''}Access expires {formatDateTime(issued.expires_at)}. Share it privately. Reissuing or revoking ends their existing sessions.</p>
   <div className="flex flex-wrap gap-3"><Button variant="outline" onClick={copy}>{copied?'Password copied':'Copy password'}</Button><Button variant="outline" onClick={onDismiss}>Hide now</Button></div>
  </section>;
 }

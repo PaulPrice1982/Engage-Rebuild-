@@ -50,7 +50,7 @@ export default function CalendarExceptions({ exceptions = [], busy, onAdd, onDel
         <ul className="space-y-2 border-t border-border pt-4 text-sm">
           {exceptions.map((row) => (
             <li key={row.id} className="flex items-center justify-between gap-3">
-              <span>{row.date} · {KIND_LABEL[row.kind] || row.kind}{row.start || row.end ? ' ' + (row.start || '—') + '–' + (row.end || '—') : ''}{row.note ? ' · ' + row.note : ''}</span>
+              <span>{row.date} · {KIND_LABEL[row.kind] || row.kind}{row.start || row.end ? ' ' + (row.start || '–') + '–' + (row.end || '–') : ''}{row.note ? ' · ' + row.note : ''}</span>
               <Button size="sm" variant="ghost" aria-label="Remove exception" disabled={!!busy} onClick={() => onDelete(row.id)}><Trash2 className="h-4 w-4" /></Button>
             </li>
           ))}

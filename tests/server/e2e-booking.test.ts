@@ -12,7 +12,8 @@ const dir=mkdtempSync(join(tmpdir(),'engage-e2e-booking-'));
 const ORIGIN='https://bridal-e2e.example.invalid';
 Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
  PUBLIC_ORIGIN:ORIGIN,ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'sk-stub-not-a-key',PROVIDER_STUB_FIRST_MS:'5',PROVIDER_STUB_ANSWER_MS:'5',ANSWER_CACHE:'off',ANSWER_WARM:'off',
- ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',ENGAGE_INTERNAL_SECRET:'e'.repeat(48)});
+ ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',ENGAGE_INTERNAL_SECRET:'e'.repeat(48),
+ MICROSOFT_CLIENT_ID:'e2e-client',MICROSOFT_CLIENT_SECRET:'e2e-secret-not-real',MICROSOFT_TENANT_ID:'organizations',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,7).toString('base64')});
 
 const store=await import('../../server/runtime/store.ts');
 const {createApp}=await import('../../server/app.ts');
@@ -35,21 +36,28 @@ function visitor(key:string){
  const call=async(name:string,body:any)=>{const result=await post(name,{key,hostOrigin:ORIGIN,...session,...body});if(result.data?.conversationId){session.conversationId=result.data.conversationId;session.sessionToken=result.data.sessionToken||session.sessionToken;}return result;};
  return {session,call,say:(message:string)=>call('converseWithAgent',{message,turnId:randomUUID(),inputMode:'text'})};
 }
-async function owner(workspaceId:string){
- const login=await fetch(API+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN},body:JSON.stringify({email:BRIDAL_OWNER,password:BRIDAL_PASSWORD})});
- const {access_token:token}=await login.json() as any;assert.ok(token,'the owner can sign in');
- return (name:string,body:any)=>post(name,{workspaceId,...body},{authorization:'Bearer '+token});
+async function signIn(email:string){
+ const login=await fetch(API+'/api/auth/login',{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN},body:JSON.stringify({email,password:BRIDAL_PASSWORD})});
+ const {access_token:token}=await login.json() as any;assert.ok(token,'the owner can sign in');return token as string;
+}
+async function owner(workspaceId:string,email=BRIDAL_OWNER){
+ const token=await signIn(email);
+ return Object.assign((name:string,body:any)=>post(name,{workspaceId,...body},{authorization:'Bearer '+token}),{token});
 }
 let seeded:any=null;
 const bridal=async()=>seeded||(seeded=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_test_0001'}));
 
-test('typed appointment request: the form Live opens is accepted, saved as an appointment request, the team is emailed and the calendar lists it',async()=>{
- const {workspace}=await bridal();
+// A business that has not published calendar settings: appointments arrive as requests for the team to confirm.
+// (This test first ran against the calendar workspace; it moved here when a published calendar began letting the visitor
+// pick the time, which the next test covers.)
+test('typed appointment request, no published calendar: the request form is accepted, saved as an appointment request, the team is emailed and the calendar lists it',async()=>{
+ const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_request_0001',calendar:false});
  const v=visitor(workspace.embed_key);
  const turn=await v.say('Hello, can I book a bridal appointment please?');
  assert.equal(turn.status,200);
  assert.equal(turn.data.bd?.detailsRequired,true,'the appointment form is on screen');
  assert.equal(turn.data.bd?.requestType,'appointment');
+ assert.notEqual(turn.data.bd?.bookable,true,'no calendar times without a published calendar');
  assert.doesNotMatch(turn.data.answer,/\b(?:your|what(?:'s| is))\b.{0,20}\b(?:name|email|phone)\b\?/i,'typed chat never asks for contact details');
  const before=outbox().length;
  // Before the fix this was refused with "Tell the assistant which service you'd like to discuss before arranging a call."
@@ -67,6 +75,28 @@ test('typed appointment request: the form Live opens is accepted, saved as an ap
  assert.ok(listed.data.pending.some((row:any)=>row.id===lead.id),'awaiting confirmation on the Calendar page');
 });
 
+test('typed appointment request, published calendar: the visitor picks a time, it is booked as an appointment, emailed and shown on the Calendar page',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const turn=await v.say('Hello, can I book a bridal appointment please?');
+ assert.equal(turn.data.bd?.requestType,'appointment');assert.equal(turn.data.bd?.bookable,true,'the appointment form offers calendar times');
+ const again=await v.say('It is for my wedding in June');
+ assert.equal(again.data.bd?.requestType,'appointment','a later turn keeps the appointment form, it does not turn into a callback');
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.equal(times.status,200,JSON.stringify(times.data));assert.ok(times.data.slots.length>0);
+ const before=outbox().length;
+ const saved=await v.call('manageCallbacks',{action:'submit',name:'Cara Lane',email:'cara@example.invalid',phone:'07700900789',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
+ assert.match(saved.data.message,/appointment is booked/i);
+ const row=await store.entity('CallbackRequest').get(saved.data.requestId);
+ assert.equal(row.appointment_kind,'appointment');assert.equal(row.reservation_state,'reserved');
+ assert.ok(await mailTo('cara@example.invalid',before),'the visitor is emailed');
+ const staff=await owner(workspace.id);
+ const listed=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+21*86400000).toISOString()});
+ const item=listed.data.items.find((i:any)=>i.id===row.id);
+ assert.ok(item,'on the Calendar page');assert.equal(item.kind,'appointment');
+});
+
 test('typed callback request: the callback form offers calendar times, reserves one and emails the visitor and the team',async()=>{
  const {workspace}=await bridal();
  const v=visitor(workspace.embed_key);
@@ -79,4 +109,377 @@ test('typed callback request: the callback form offers calendar times, reserves 
  assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
  assert.ok(await mailTo('beth@example.invalid',before),'the visitor is emailed');
  assert.ok(await mailTo(BRIDAL_OWNER,before),'the team is emailed');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Microsoft 365 Outlook as the diary (the bridal retailer's calendar). Graph and the Microsoft identity platform are a
+// stub inside this process: every other request goes to the real network stack unchanged. The stub keeps the diary's
+// events, pages /me/calendarView two events at a time over @odata.nextLink, accepts only the current access token, and
+// can fail the next matching request with a chosen status or "lose" the response to an event it did create.
+const GRAPH='https://graph.microsoft.com/v1.0';
+const graph:any={events:[],failNext:[],loseNextPost:false,me:'',token:'',issued:0,refreshes:0,posts:0,deletes:0,pages:0,codes:[]};
+const realFetch=globalThis.fetch;
+const graphTime=(iso:string)=>({dateTime:new Date(iso).toISOString().replace('Z','').replace(/\.(\d{3})$/,'.$10000'),timeZone:'UTC'});
+const json=(status:number,body:any)=>new Response(status===204?null:JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
+globalThis.fetch=(async(input:any,init:any={})=>{
+ const url=new URL(String(input instanceof Request?input.url:input));
+ if(url.hostname==='login.microsoftonline.com'){
+  const form=new URLSearchParams(String(init.body||''));
+  assert.match(url.pathname,/^\/organizations\/oauth2\/v2\.0\/token$/);assert.equal(form.get('client_id'),'e2e-client');
+  if(form.get('grant_type')==='authorization_code'){graph.codes.push(form.get('code'));assert.ok(form.get('code_verifier'),'PKCE verifier sent');}
+  else{assert.equal(form.get('grant_type'),'refresh_token');assert.equal(form.get('refresh_token'),'refresh-1');graph.refreshes++;}
+  graph.token='graph-access-'+(++graph.issued);
+  return json(200,{token_type:'Bearer',access_token:graph.token,refresh_token:'refresh-1',expires_in:3600,scope:'Calendars.ReadWrite User.Read offline_access'});
+ }
+ if(url.hostname!=='graph.microsoft.com')return realFetch(input,init);
+ const method=String(init.method||'GET').toUpperCase(),path=url.pathname.replace(/^\/v1\.0/,'');
+ if(String(init.headers?.Authorization||'')!=='Bearer '+graph.token)return json(401,{error:{code:'InvalidAuthenticationToken'}});
+ const fault=graph.failNext.findIndex((f:any)=>f.method===method&&path.startsWith(f.path));
+ if(fault>=0){const [{status}]=graph.failNext.splice(fault,1);return json(status,{error:{code:status===429?'TooManyRequests':'ServiceUnavailable'}});}
+ if(path==='/me')return json(200,{mail:graph.me,userPrincipalName:graph.me});
+ if(path==='/me/calendarView'&&method==='GET'){
+  const start=Date.parse(url.searchParams.get('startDateTime')||''),end=Date.parse(url.searchParams.get('endDateTime')||'');
+  if(url.searchParams.has('$skiptoken'))graph.pages++;
+  const skip=Number(url.searchParams.get('$skiptoken')||0);
+  const inRange=graph.events.filter((e:any)=>Date.parse(e.start_utc)<end&&start<Date.parse(e.end_utc));
+  const page=inRange.slice(skip,skip+2).map((e:any)=>({id:e.id,transactionId:e.transactionId,isCancelled:false,showAs:e.showAs||'busy',start:graphTime(e.start_utc),end:graphTime(e.end_utc)}));
+  const next=skip+2<inRange.length?(()=>{const link=new URL(url);link.searchParams.set('$skiptoken',String(skip+2));return link.href;})():undefined;
+  return json(200,{value:page,...(next?{'@odata.nextLink':next}:{})});
+ }
+ if(path==='/me/events'&&method==='POST'){
+  graph.posts++;const body=JSON.parse(String(init.body));
+  assert.equal(body.start.timeZone,'UTC');assert.equal(body.sensitivity,'private');assert.equal(body.attendees,undefined,'no invitation is sent');
+  const event={id:'evt-'+graph.posts,transactionId:body.transactionId,subject:body.subject,body:body.body.content,start_utc:new Date(body.start.dateTime).toISOString(),end_utc:new Date(body.end.dateTime).toISOString()};
+  graph.events.push(event);
+  if(graph.loseNextPost){graph.loseNextPost=false;return json(503,{error:{code:'ServiceUnavailable'}});}
+  return json(201,{id:event.id,transactionId:event.transactionId,start:graphTime(event.start_utc),end:graphTime(event.end_utc)});
+ }
+ const del=/^\/me\/events\/(.+)$/.exec(path);
+ if(del&&method==='DELETE'){graph.deletes++;graph.events=graph.events.filter((e:any)=>e.id!==decodeURIComponent(del[1]));return json(204,{});}
+ return json(404,{error:{code:'ErrorItemNotFound'}});
+}) as any;
+
+const DIARY='diary@ivorylane-e2e.invalid';
+let outlookSeed:any=null;
+async function connectOutlook(staff:any,microsoftAccount:string){
+ graph.me=microsoftAccount;
+ const start=await realFetch(API+'/api/oauth/outlook/start',{headers:{authorization:'Bearer '+staff.token}});
+ assert.equal(start.status,200);
+ const {url}=await start.json() as any,authorize=new URL(url);
+ assert.equal(authorize.hostname,'login.microsoftonline.com');assert.match(authorize.searchParams.get('scope')||'',/Calendars\.ReadWrite/);assert.equal(authorize.searchParams.get('code_challenge_method'),'S256');
+ const state=authorize.searchParams.get('state');
+ return realFetch(API+'/api/oauth/outlook/callback?code=code-'+Math.random().toString(36).slice(2)+'&state='+state,{redirect:'manual',headers:{cookie:'engage_oauth='+state,authorization:'Bearer '+staff.token}});
+}
+async function outlookBridal(){
+ if(outlookSeed)return outlookSeed;
+ const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_outlook_0001',owner:DIARY,duration:45});
+ const staff=await owner(workspace.id,DIARY);
+ // 1. Connecting: the Microsoft account must be the signed-in Engage user's own.
+ const wrong=await connectOutlook(staff,'someone.else@ivorylane-e2e.invalid');
+ assert.equal(wrong.status,403,'a different Microsoft account is refused');
+ assert.equal((await store.entity('OAuthConnection').filter({provider:'outlook'})).length,0);
+ const connected=await connectOutlook(staff,DIARY);
+ assert.equal(connected.status,302);
+ const [connection]=await store.entity('OAuthConnection').filter({provider:'outlook'});
+ assert.ok(connection,'the connection is stored');assert.doesNotMatch(JSON.stringify(connection),/graph-access-|refresh-1/,'tokens are stored encrypted');
+ // Publish Outlook as the diary: publishing reads free/busy once.
+ const current=(await staff('manageCallbacks',{action:'getConfig'})).data.draft.config;
+ const saved=await staff('manageCallbacks',{action:'saveDraft',scope:'availability',inherit:false,config:{...current,provider:'outlook'}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const published=await staff('manageCallbacks',{action:'publish'});
+ assert.equal(published.status,200,JSON.stringify(published.data));
+ assert.equal(published.data.published.config.provider,'outlook');
+ outlookSeed={workspace,staff};return outlookSeed;
+}
+
+test('Outlook: connect, read free/busy over pages, book with a transactionId, the event names the type and visitor only',async()=>{
+ const {workspace}=await outlookBridal();
+ const v=visitor(workspace.embed_key);
+ await v.say('Please can you call me back about a fitting?');
+ // Three busy events in the diary: more than one calendarView page.
+ const first=await v.call('manageCallbacks',{action:'availability'});
+ assert.equal(first.status,200,JSON.stringify(first.data));
+ const [a,b,c]=first.data.slots;
+ graph.events.push(...[a,b,c].map((slot:any,i:number)=>({id:'busy-'+i,transactionId:'',subject:'Private',start_utc:slot.start,end_utc:new Date(Date.parse(slot.start)+30*60000).toISOString()})));
+ await new Promise(r=>setTimeout(r,10_100));// the widget may refresh times once every ten seconds
+ const pagesBefore=graph.pages;
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.ok(graph.pages>pagesBefore,'free/busy followed @odata.nextLink');
+ for(const slot of [a,b,c])assert.ok(!times.data.slots.some((s:any)=>s.start===slot.start),'busy time in Outlook is not offered');
+ const before=outbox().length;
+ const booked=await v.call('manageCallbacks',{action:'submit',name:'Beth Green',email:'beth@example.invalid',phone:'07700900456',answers:{appointment_type:'Fitting'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(booked.status,200,JSON.stringify(booked.data));assert.equal(booked.data.status,'Scheduled');
+ const row=await store.entity('CallbackRequest').get(booked.data.requestId);
+ const {eventIdentity}=await import('../../server/shared/callback-calendar.ts');
+ const event=graph.events.find((e:any)=>e.transactionId===eventIdentity(row.id));
+ assert.ok(event,'the diary event carries the transactionId');
+ assert.equal(event.subject,'Fitting: Beth Green');
+ assert.doesNotMatch(event.subject+' '+event.body,/beth@example|07700/,'no email or phone in the diary event');
+ assert.equal(event.start_utc,row.start);
+ assert.ok(await mailTo('beth@example.invalid',before),'the visitor is emailed');
+});
+
+test('Outlook: a lost Graph response is recovered by transactionId without a second event; cancel and rebook release and reserve',async()=>{
+ const {workspace,staff}=await outlookBridal();
+ const v=visitor(workspace.embed_key);
+ await v.say('Could you call me back please?');
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ graph.loseNextPost=true;const postsBefore=graph.posts;
+ const saved=await v.call('manageCallbacks',{action:'submit',name:'Cara Lane',email:'cara@example.invalid',phone:'07700900789',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[5].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.status,200,'the visitor gets a saved request, not an error');
+ assert.equal(saved.data.pending,true);assert.match(saved.data.message,/saved, but the calendar reservation is not yet confirmed/);
+ assert.doesNotMatch(saved.data.message,/(?:callback|appointment) is (?:scheduled|booked)/,'never claims a booking that is not verified');
+ let row=await store.entity('CallbackRequest').get(saved.data.requestId);
+ assert.equal(row.reservation_state,'unknown');
+ // The recovery window opens (it normally waits three minutes), then staff (or scripts/recover-callbacks.ts) recover.
+ await store.entity('CallbackRequest').update(row.id,{next_attempt_at:new Date(Date.now()-1000).toISOString(),processing_until:''});
+ const recovered=await staff('manageCallbacks',{action:'recover',requestId:row.id});
+ assert.equal(recovered.status,200,JSON.stringify(recovered.data));
+ row=await store.entity('CallbackRequest').get(row.id);
+ assert.equal(row.reservation_state,'reserved');assert.equal(row.status,'Scheduled');
+ assert.equal(graph.posts,postsBefore+1,'found by transactionId: no second POST');
+ assert.equal(graph.events.filter((e:any)=>e.start_utc===row.start&&e.transactionId).length,1,'not double-booked');
+ assert.equal(graph.events.find((e:any)=>e.id===row.event_id)?.subject,'Bridal appointment: Cara Lane');
+ // The visitor cancels in the same chat (asked, then confirmed): the Outlook event is deleted.
+ const ask=await v.say('Please cancel my callback');
+ assert.match(ask.data.answer,/Do you want me to cancel/);
+ const done=await v.say('yes');
+ assert.match(done.data.answer,/has been cancelled/,done.data.answer);
+ assert.ok(!graph.events.some((e:any)=>e.id===row.event_id),'the diary event is removed');
+ // Rebooking another offered time in the same chat (there is no one-step move for a callback request).
+ const again=await v.call('manageCallbacks',{action:'submit',name:'Cara Lane',email:'cara@example.invalid',phone:'07700900789',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[6].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(again.data.status,'Scheduled',JSON.stringify(again.data));
+ // Staff cancel from the console also deletes the event.
+ const second=await store.entity('CallbackRequest').get(again.data.requestId);
+ const deletes=graph.deletes;
+ const cancelled=await staff('manageCallbacks',{action:'status',requestId:second.id,status:'Cancelled'});
+ assert.equal(cancelled.status,200,JSON.stringify(cancelled.data));assert.equal(graph.deletes,deletes+1);
+});
+
+test('Outlook: an expired access token is refreshed before Graph is called',async()=>{
+ const {workspace}=await outlookBridal();
+ const [connection]=await store.entity('OAuthConnection').filter({provider:'outlook'});
+ await store.entity('OAuthConnection').update(connection.id,{expires_at:new Date(Date.now()-60_000).toISOString()});
+ const old=graph.token,refreshes=graph.refreshes;
+ const v=visitor(workspace.embed_key);await v.say('Call me back please');
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.equal(times.status,200);assert.ok(times.data.slots.length>0,'times offered with the refreshed token');
+ assert.equal(graph.refreshes,refreshes+1);assert.notEqual(graph.token,old);
+ const fresh=(await store.entity('OAuthConnection').filter({provider:'outlook'}))[0];
+ assert.ok(Date.parse(fresh.expires_at)>Date.now()+3000_000,'the new expiry is stored');
+});
+
+for(const status of [401,429,503]){
+ test('Outlook: Graph '+status+' on free/busy or on booking ends in a saved callback request, never an error',async()=>{
+  const {workspace}=await outlookBridal();
+  // Free/busy fails: no times are shown, the visitor can still send a request for the team to arrange.
+  const v=visitor(workspace.embed_key);await v.say('Can you call me back?');
+  graph.failNext.push({method:'GET',path:'/me/calendarView',status});
+  const times=await v.call('manageCallbacks',{action:'availability'});
+  assert.equal(times.status,200);assert.deepEqual(times.data.slots,[]);assert.match(times.data.reason,/manual follow-up/);
+  const manual=await v.call('manageCallbacks',{action:'submit',name:'Dana Fox',email:'dana@example.invalid',phone:'07700900111',answers:{appointment_type:'Fitting'},preferredTime:'Weekday afternoon',idempotencyKey:randomUUID(),consent:true,confirmed:true});
+  assert.equal(manual.status,200,JSON.stringify(manual.data));assert.match(manual.data.message,/callback request has been saved/);
+  // Booking write fails: the request is saved for the team to check and the visitor is told it is not yet confirmed.
+  const w=visitor(workspace.embed_key);await w.say('Please call me back');
+  const offered=await w.call('manageCallbacks',{action:'availability'});
+  assert.ok(offered.data.slots.length>0);
+  graph.failNext.push({method:'POST',path:'/me/events',status});
+  const saved=await w.call('manageCallbacks',{action:'submit',name:'Eve Hart',email:'eve@example.invalid',phone:'07700900222',answers:{appointment_type:'Fitting'},start:offered.data.slots.at(-1).start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  assert.doesNotMatch(saved.data.message,/(?:callback|appointment) is (?:scheduled|booked)/);
+  const row=await store.entity('CallbackRequest').get(saved.data.requestId);
+  assert.equal(row.status,'Needs follow-up');
+ });
+}
+
+test('Europe/London across both clock changes: offered times and the Graph event times are true local hours',async()=>{
+ const {candidateSlots}=await import('../../server/shared/callback-calendar.ts');
+ const config={timezone:'Europe/London',duration:45,buffer:0,notice_hours:1,horizon_days:7,hours:['1:09:00-17:30','6:10:00-16:00'],time_format:'24h'};
+ // Spring forward, Sunday 28/03/2027: Saturday is GMT (10:00 = 10:00Z), Monday is BST (09:00 = 08:00Z).
+ const spring=candidateSlots(config,Date.parse('2027-03-26T12:00:00Z'));
+ assert.equal(spring.find((s:any)=>s.start.startsWith('2027-03-27'))?.start,'2027-03-27T10:00:00.000Z');
+ assert.equal(spring.find((s:any)=>s.start.startsWith('2027-03-29'))?.start,'2027-03-29T08:00:00.000Z');
+ // Fall back, Sunday 25/10/2026: Saturday is BST (10:00 = 09:00Z), Monday is GMT (09:00 = 09:00Z).
+ const autumn=candidateSlots(config,Date.parse('2026-10-23T12:00:00Z'));
+ assert.equal(autumn.find((s:any)=>s.start.startsWith('2026-10-24'))?.start,'2026-10-24T09:00:00.000Z');
+ assert.equal(autumn.find((s:any)=>s.start.startsWith('2026-10-26'))?.start,'2026-10-26T09:00:00.000Z');
+ // Last slot of a BST Saturday ends at 16:00 local (15:00Z) and never runs past closing.
+ const saturday=autumn.filter((s:any)=>s.start.startsWith('2026-10-24'));
+ assert.equal(saturday.at(-1).end,'2026-10-24T15:00:00.000Z');
+ // Graph busy times come back in UTC without an offset (Prefer: outlook.timezone="UTC") and are read as UTC.
+ const {reservationResult}=await import('../../server/shared/callback-calendar.ts');
+ assert.equal(reservationResult({id:'x',start:graphTime('2027-03-29T08:00:00Z'),end:graphTime('2027-03-29T08:45:00Z')},'outlook').start_utc,'2027-03-29T08:00:00.000Z');
+});
+
+test('the diary event text: appointment type and name, a plain callback label, never contact details',async()=>{
+ const {eventText}=await import('../../server/shared/callback-calendar.ts');
+ assert.equal(eventText({id:'r1',name:'Amelia Rose',email:'a@example.invalid',phone:'07700900123',answers:{appointment_type:'Bridal appointment'}}).subject,'Bridal appointment: Amelia Rose');
+ assert.equal(eventText({id:'r2',name:'Amelia Rose',appointment_kind:'appointment'}).subject,'Appointment: Amelia Rose');
+ const callback=eventText({id:'r3',name:'Sam Lee',phone:'07700900999',answers:{}});
+ assert.equal(callback.subject,'Callback: Sam Lee');assert.match(callback.description,/callback reservation, not a meeting invitation/);
+ assert.doesNotMatch(JSON.stringify(eventText({id:'r4',name:'X',email:'x@example.invalid',phone:'07700900000',answers:{appointment_type:'Fitting'}})),/example\.invalid|07700/);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Edge cases on the internal calendar (no Outlook, no team calendars), each in its own workspace so they cannot meet.
+const LONDON=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const londonParts=(iso:string)=>Object.fromEntries(LONDON.formatToParts(new Date(iso)).map(p=>[p.type,p.value]));
+const minutes=(hhmm:string)=>Number(hhmm.slice(0,2))*60+Number(hhmm.slice(3,5));
+async function edgeWorkspace(key:string){const seededEdge=await seedBridalWorkspace({origin:ORIGIN,embedKey:key,owner:key+'@bridal-e2e.invalid'});return {...seededEdge,staff:await owner(seededEdge.workspace.id,key+'@bridal-e2e.invalid')};}
+async function callbackVisitor(key:string){const v=visitor(key);await v.say('Could you call me back please?');const times=await v.call('manageCallbacks',{action:'availability'});assert.equal(times.status,200,JSON.stringify(times.data));return {v,slots:times.data.slots as any[]};}
+const submitTo=(v:any,start:string,idempotencyKey=randomUUID(),name='Dana Hart')=>v.call('manageCallbacks',{action:'submit',name,email:'dana@example.invalid',phone:'07700900321',answers:{appointment_type:'Fitting'},start,idempotencyKey,consent:true,confirmed:true});
+
+test('closed day and outside hours: no Sunday time, nothing before opening, after closing or inside the notice period',async()=>{
+ const {workspace}=await edgeWorkspace('ek_edge_hours_0001');
+ const {slots}=await callbackVisitor(workspace.embed_key);
+ assert.ok(slots.length>0);
+ const open:any={Mon:[540,1050],Tue:[540,1050],Wed:[540,1050],Thu:[540,1050],Fri:[540,1050],Sat:[600,960]};
+ for(const slot of slots){
+  const start=londonParts(slot.start),end=londonParts(slot.end||new Date(Date.parse(slot.start)+90*60000).toISOString());
+  assert.notEqual(start.weekday,'Sun','closed on Sunday: '+slot.start);
+  const [opens,closes]=open[start.weekday];
+  assert.ok(minutes(start.hour+':'+start.minute)>=opens,'not before opening: '+slot.start);
+  assert.ok(minutes(end.hour+':'+end.minute)<=closes&&end.weekday===start.weekday,'ends by closing: '+slot.start);
+  assert.ok(Date.parse(slot.start)>=Date.now()+2*3600000-60000,'two hours notice: '+slot.start);
+ }
+});
+
+test('a time taken between offer and confirm is refused for the second visitor, and double submit makes one booking',async()=>{
+ const {workspace}=await edgeWorkspace('ek_edge_race_0001');
+ const first=await callbackVisitor(workspace.embed_key),second=await callbackVisitor(workspace.embed_key);
+ const start=first.slots[0].start;assert.equal(second.slots[0].start,start,'both were offered the same time');
+ // The same visitor presses Confirm twice at once: one booking, the same answer both times.
+ const key=randomUUID();
+ const [a,b]=await Promise.all([submitTo(first.v,start,key),submitTo(first.v,start,key)]);
+ assert.equal(a.status,200,JSON.stringify(a.data));assert.equal(b.status,200,JSON.stringify(b.data));
+ assert.equal(a.data.requestId,b.data.requestId,'double submit returns the same request');
+ const rows=await store.entity('CallbackRequest').filter({workspace_id:workspace.id});
+ assert.equal(rows.length,1,'one booking');assert.equal(rows[0].status,'Scheduled');
+ // Team calendars are off by default: the booking stays on the business's own calendar.
+ assert.equal(rows[0].host_account_id,'internal:'+workspace.id);
+ // The second visitor confirms the time that has just gone.
+ const late=await submitTo(second.v,start,randomUUID(),'Eve Long');
+ assert.notEqual(late.data?.status,'Scheduled','the taken time is never booked twice');
+ assert.match(JSON.stringify(late.data),/taken|no longer available|choose another/i,JSON.stringify(late.data));
+ const reserved=(await store.entity('CallbackRequest').filter({workspace_id:workspace.id})).filter((r:any)=>r.start===start&&r.reservation_state==='reserved');
+ assert.equal(reserved.length,1,'still one reservation at that time');
+ const again=await callbackVisitor(workspace.embed_key);
+ assert.ok(!again.slots.some((s:any)=>s.start===start),'the taken time is no longer offered');
+});
+
+test('blocked time is not offered and cannot be booked; cancelling from the console frees the time',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_edge_block_0001');
+ const {v,slots}=await callbackVisitor(workspace.embed_key);
+ const target=slots[0].start,local=new Date(target).toLocaleString('sv-SE',{timeZone:'Europe/London'}).replace(' ','T').slice(0,16);
+ const endLocal=new Date(Date.parse(target)+90*60000).toLocaleString('sv-SE',{timeZone:'Europe/London'}).replace(' ','T').slice(0,16);
+ const blocked=await staff('manageInternalCalendar',{action:'block',localStart:local,localEnd:endLocal,note:'Staff training'});
+ assert.equal(blocked.status,200,JSON.stringify(blocked.data));
+ // Availability can be refreshed only every few seconds per conversation, so a fresh visitor checks it.
+ const after={data:{slots:(await callbackVisitor(workspace.embed_key)).slots}};
+ assert.ok(!after.data.slots.some((s:any)=>s.start===target),'the blocked time is not offered');
+ const refused=await submitTo(v,target);
+ assert.notEqual(refused.data?.status,'Scheduled','the blocked time is not booked from an old offer');
+ // A booking at another time, cancelled by staff in the console, frees its time again.
+ const booked=await submitTo(v,after.data.slots[0].start,randomUUID(),'Fay Moss');
+ assert.equal(booked.data.status,'Scheduled',JSON.stringify(booked.data));
+ const freed=after.data.slots[0].start;
+ assert.ok(!(await callbackVisitor(workspace.embed_key)).slots.some((s:any)=>s.start===freed));
+ const cancelled=await staff('manageCallbacks',{action:'status',requestId:booked.data.requestId,status:'Cancelled'});
+ assert.equal(cancelled.status,200,JSON.stringify(cancelled.data));
+ const row=await store.entity('CallbackRequest').get(booked.data.requestId);
+ assert.equal(row.status,'Cancelled');assert.notEqual(row.reservation_state,'reserved');
+ const v2=await callbackVisitor(workspace.embed_key);
+ assert.ok(v2.slots.some((s:any)=>s.start===freed),'the cancelled time is offered again');
+});
+
+test('kill switch turned off mid-booking: the confirm is refused, nothing is booked or claimed; back on, booking works',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_edge_kill_0001');
+ const {v,slots}=await callbackVisitor(workspace.embed_key);
+ const off=await staff('manageAssistantSwitch',{action:'setCustomer',on:false,confirm:true,reason:'e2e'});
+ assert.equal(off.status,200,JSON.stringify(off.data));
+ const refused=await submitTo(v,slots[0].start);
+ assert.equal(refused.status,403);assert.equal(refused.data.switchedOff,true);
+ assert.doesNotMatch(JSON.stringify(refused.data),/booked|scheduled/i,'never claims a booking');
+ assert.equal((await store.entity('CallbackRequest').filter({workspace_id:workspace.id})).length,0,'nothing saved');
+ const turn=await v.say('Hello?');assert.equal(turn.status,403);
+ await staff('manageAssistantSwitch',{action:'setCustomer',on:true});
+ const saved=await submitTo(v,slots[0].start);
+ assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
+});
+
+test('no calendar connected: the Calendar page lists Outlook and Google as not connected and internal times still work',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_edge_noconn_0001');
+ const listed=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+14*86400000).toISOString()});
+ assert.equal(listed.status,200,JSON.stringify(listed.data));
+ assert.deepEqual(listed.data.connections.map((c:any)=>[c.provider,c.connected]),[['outlook',false],['google-calendar',false]]);
+ assert.equal(listed.data.availability.provider,'internal');assert.ok(listed.data.availability.slots.length>0);
+ const {teamCalendarsActive}=await import('../../server/shared/team-calendars.ts');
+ assert.equal(await teamCalendarsActive(workspace.id),false,'team calendars are off by default');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Live voice: the real Live voice session (server/runtime/live-voice.ts) with the provider replaced by a fake Realtime
+// socket. Events are the ones OpenAI Realtime sends; the tools run for real against this workspace.
+test('Live voice: booking_options opens the appointment form, record_details fills it by voice, the visitor picks a time and it is booked',async()=>{
+ const {EventEmitter}=await import('node:events');
+ const {startLiveVoice,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
+ const {workspace}=await edgeWorkspace('ek_voice_book_0001');
+ const v=visitor(workspace.embed_key);await v.say('Hello');
+ let socket:any;const sent:any[]=[];
+ class FakeRealtime extends EventEmitter{readyState=1;constructor(){super();socket=this;queueMicrotask(()=>this.emit('open'));}send(raw:string){sent.push(JSON.parse(raw));}close(){this.readyState=3;this.emit('close');}terminate(){this.close();}}
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ const result:any=await startLiveVoice(new Request(API+'/api/functions/manageLiveVoice'),{sdp:'offer',key:workspace.embed_key,sessionToken:v.session.sessionToken},{apiKey:'stub-key',workspace},conversation,
+  {Socket:FakeRealtime,openLiveCall:async()=>({url:'wss://realtime.invalid/call',sdp:'answer',hangup:async()=>{}})});
+ const entry=findLiveVoice(result.id,result.secret,workspace.id,conversation.id);
+ const emit=async(event:any)=>{socket.emit('message',Buffer.from(JSON.stringify(event)));await new Promise(r=>setTimeout(r,50));};
+ const call=(name:string,args:any,id:string)=>({type:'function_call',name,call_id:id,arguments:JSON.stringify(args)});
+ const say=(text:string)=>({type:'message',role:'assistant',content:[{type:'output_audio',transcript:text}]});
+ const turn=async(heard:string,...responses:any[][])=>{const before=entry.turns.length;await emit({type:'conversation.item.input_audio_transcription.completed',transcript:heard});
+  for(const output of responses)await emit({type:'response.done',response:{status:'completed',output}});
+  for(let i=0;i<50&&entry.turns.length===before;i++)await new Promise(r=>setTimeout(r,50));return entry.turns.at(-1);};
+ // 1. The visitor asks for an appointment: Live looks up how to book; the form opens on screen as a bookable appointment.
+ const first=await turn('I would like to book a bridal appointment please',[call('booking_options',{},'c1')],[say('Lovely. Can I take your name?')]);
+ const output=sent.find(e=>e.item?.type==='function_call_output'&&e.item.call_id==='c1');
+ assert.ok(output,'the tool answered Live');assert.match(output.item.output,/choose a time from the free times/);assert.doesNotMatch(output.item.output,/team will confirm a time/);
+ assert.equal(first.reply.bd?.requestType,'appointment');assert.equal(first.reply.bd?.bookable,true);assert.equal(first.reply.bd?.detailsRequired,true);
+ // 2. Details given by voice are saved and put into the form for the visitor to check.
+ const second=await turn('It is Grace Hill, grace at example dot invalid, and my number is 07700 900654',
+  [call('record_details',{details:[{detail:'name',value:'Grace Hill'},{detail:'email',value:'grace@example.invalid'},{detail:'phone',value:'07700 900654'}]},'c2'),say('Thank you, Grace. Please choose a time in the form on your screen.')]);
+ assert.equal(second.reply.bd?.requestType,'appointment','still the appointment form');
+ assert.equal(second.reply.bd?.prefill?.name,'Grace Hill');assert.equal(second.reply.bd?.prefill?.email,'grace@example.invalid');assert.match(String(second.reply.bd?.prefill?.phone),/7700\s?900654/);
+ const fresh=await store.entity('Conversation').get(conversation.id);
+ assert.ok(fresh.live_booking_at);assert.equal(fresh.guided_request_type,'appointment');
+ // 3. The visitor picks a time in the form and confirms: an appointment, on the calendar, the visitor emailed.
+ const times=await v.call('manageCallbacks',{action:'availability'});assert.ok(times.data.slots?.length>0,JSON.stringify(times.data));
+ const before=outbox().length;
+ const saved=await v.call('manageCallbacks',{action:'submit',name:'Grace Hill',email:'grace@example.invalid',phone:'07700900654',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.data.status,'Scheduled',JSON.stringify(saved.data));
+ assert.equal((await store.entity('CallbackRequest').get(saved.data.requestId)).appointment_kind,'appointment');
+ assert.ok(await mailTo('grace@example.invalid',before),'the visitor is emailed');
+ entry.close();
+});
+
+test('Live voice: "call me back" opens the callback form and keeps it a callback',async()=>{
+ const {EventEmitter}=await import('node:events');
+ const {startLiveVoice,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
+ const {workspace}=await edgeWorkspace('ek_voice_cb_0001');
+ const v=visitor(workspace.embed_key);await v.say('Hello');
+ let socket:any;
+ class FakeRealtime extends EventEmitter{readyState=1;constructor(){super();socket=this;queueMicrotask(()=>this.emit('open'));}send(){}close(){this.readyState=3;this.emit('close');}terminate(){this.close();}}
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ const result:any=await startLiveVoice(new Request(API+'/api/functions/manageLiveVoice'),{sdp:'offer',key:workspace.embed_key,sessionToken:v.session.sessionToken},{apiKey:'stub-key',workspace},conversation,
+  {Socket:FakeRealtime,openLiveCall:async()=>({url:'wss://realtime.invalid/call',sdp:'answer',hangup:async()=>{}})});
+ const entry=findLiveVoice(result.id,result.secret,workspace.id,conversation.id);
+ const emit=async(event:any)=>{socket.emit('message',Buffer.from(JSON.stringify(event)));await new Promise(r=>setTimeout(r,50));};
+ await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Could someone call me back tomorrow?'});
+ await emit({type:'response.done',response:{status:'completed',output:[{type:'function_call',name:'booking_options',call_id:'c1',arguments:'{}'}]}});
+ await emit({type:'response.done',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Of course. What is your name?'}]}]}});
+ for(let i=0;i<50&&!entry.turns.length;i++)await new Promise(r=>setTimeout(r,50));
+ assert.equal(entry.turns[0].reply.bd?.requestType,'callback');assert.notEqual(entry.turns[0].reply.bd?.bookable,true);
+ await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Sam Lee'});
+ await emit({type:'response.done',response:{status:'completed',output:[{type:'function_call',name:'record_details',call_id:'c2',arguments:JSON.stringify({details:[{detail:'name',value:'Sam Lee'}]})},{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Thanks, Sam.'}]}]}});
+ for(let i=0;i<50&&entry.turns.length<2;i++)await new Promise(r=>setTimeout(r,50));
+ assert.equal(entry.turns[1].reply.bd?.requestType,'callback','a later turn keeps the callback form');
+ assert.equal(entry.turns[1].reply.bd?.prefill?.name,'Sam Lee');
+ entry.close();
 });

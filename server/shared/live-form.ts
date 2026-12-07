@@ -65,6 +65,17 @@ export function formAwareFollowUps(form:LiveForm|null,concepts:string[]){
  return {ask,collected};
 }
 
+// A value captured from the visitor's message by the server (v0.7 live turn plan) can be lower-cased; the form shows it
+// as the visitor typed it, taken from the message it came from when that message contains it. A value that already has
+// capitals is left exactly as recorded.
+function visitorCasing(state:any,concept:string,value:any){
+ const text=String(value??''),raw=String(state?.facts?.[concept]?.raw||'');
+ if(text!==text.toLowerCase())return text;
+ const at=text?raw.toLowerCase().indexOf(text.toLowerCase()):-1;
+ const original=at>=0?raw.slice(at,at+text.length):'';
+ return original&&original.toLowerCase()===text.toLowerCase()?original:text;
+}
+
 // What the open form starts with: contact details and any other field the visitor has already told the assistant, for
 // them to check. Values go to the widget only, never into the model's instructions.
 export function formPrefillFor(form:LiveForm|null,state:any){
@@ -73,7 +84,8 @@ export function formPrefillFor(form:LiveForm|null,state:any){
  const answers:Record<string,string>={};
  for(const field of form.fields){
   if(field.concept.startsWith('contact.'))continue;
-  const value=clean(currentFact(state,field.concept)||currentFact(state,'form.'+field.key.toLowerCase().replace(/[^a-z0-9_]/g,'_')),field.key==='details'?2000:300);
+  const concept=currentFact(state,field.concept)?field.concept:'form.'+field.key.toLowerCase().replace(/[^a-z0-9_]/g,'_');
+  const value=clean(visitorCasing(state,concept,currentFact(state,concept)),field.key==='details'?2000:300);
   if(!value)continue;
   if(field.key==='details'||field.key==='preferredTime'){prefill[field.key]=value.slice(0,field.key==='preferredTime'?150:2000);continue;}
   if(field.type==='date'){if(/^\d{4}-\d{2}-\d{2}$/.test(value))answers[field.key]=value;continue;}

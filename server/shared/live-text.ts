@@ -38,6 +38,7 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
 
 const timeout=<T>(work:Promise<T>,ms:number)=>new Promise<T>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Live reply timed out')),ms);(timer as any).unref?.();work.then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});});
 
+const toolKey=(definitions:any)=>(Array.isArray(definitions)?definitions:[]).map((d:any)=>String(d?.name||'')).join(',');
 // One typed turn. history: earlier messages of THIS conversation only ({role:'visitor'|'agent',content}).
 export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions}:{conversationId:string,apiKey:string,instructions:string,
  history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[]}){
@@ -50,7 +51,12 @@ export async function liveTextTurn({conversationId,apiKey,instructions,history=[
    const text=String(message.content||'').trim();if(!text)continue;
    session.send({type:'conversation.item.create',item:message.role==='visitor'?{type:'message',role:'user',content:[{type:'input_text',text}]}:{type:'message',role:'assistant',content:[{type:'output_text',text}]}});
   }
- }else session.send({type:'session.update',session:{type:'realtime',instructions,...(toolDefinitions?{tools:[...TOOLS,...toolDefinitions]}:{})}});
+  (session as any).toolKey=toolKey(toolDefinitions);
+ }else{
+  // v0.7 live: the tools list is sent again only when this workspace's extra tools changed, not on every turn.
+  const key=toolKey(toolDefinitions),changed=key!==((session as any).toolKey??'');(session as any).toolKey=key;
+  session.send({type:'session.update',session:{type:'realtime',instructions,...(changed?{tools:[...TOOLS,...(toolDefinitions||[])]}:{})}});
+ }
  const current=session;
  // One turn at a time per conversation.
  const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:current.nextDone,userText,tools,onHolding}),TURN_TIMEOUT_MS));

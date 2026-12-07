@@ -369,7 +369,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(engaged&&!engaged.lead&&leadSaved(bd)){engaged.lead=true;recordProactive(workspaceKey,hostOrigin,'lead',engaged);}
   },[bd,hostOrigin,workspaceKey]);
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
-  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
+  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening: speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking: AI-generated voice'};
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive||switchedOff)return;
     setInput('');fitQuestion(questionRef.current,true);try {await ask(text);} catch {setInput(text);}
@@ -519,10 +519,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         ? <BdBookingReview bd={bd} slot={slot} collectedFields={bd?.collectedFields||config.collectedFields||[]} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onBack={()=>setSlot(null)} onDone={confirmation=>{setSlot(null);setBd(null);setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/>
         : (changing || (bd?.calendar?.live && bd?.state==='finding_time'))
           ? <BdAvailability bd={bd} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} busy={busy||voiceActive} onPick={picked=>{setChanging(false);setSlot({...picked,timezone:bd?.booking?.timezone||picked.timezone||''});}} onCancelBooking={cancelAppointment}/>
-          : handoffReady&&bd.requestType==='appointment'
+          : handoffReady&&bd.requestType==='appointment'&&!bd.bookable
             ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><EnquiryForm autoOpen requestType="booking" prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={message=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(previous=>[...previous,{role:'agent',content:message}]);}}/></div>
           : handoffReady
-            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
+            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm appointment={bd.requestType==='appointment'} prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
         </>}
       {config.voiceEnabled && !switchedOff && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
