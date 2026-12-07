@@ -105,7 +105,7 @@ export default function LeadsPanel({ workspace, embedded = false }) {
         <Button variant="outline" onClick={load} disabled={loading}><Filter className="mr-1.5 h-4 w-4" />Refresh</Button>
       </div>
 
-      <p className="text-xs text-muted-foreground">Totals reflect the current filters. Date filters use UTC dates. {limited?"Showing the latest 200 matches; narrow the filters to see older leads.":""}</p>
+      <p className="text-xs text-muted-foreground">Totals reflect the current filters. Date filters use GMT, so in summer they run one hour behind UK time. {limited?"Showing the latest 200 matches; narrow the filters to see older leads.":""}</p>
       {error && <p role="alert" className="rounded-sm border border-destructive p-3 text-sm text-destructive">{error}</p>}
       {loading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading leads…</p>}
 

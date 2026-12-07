@@ -150,7 +150,7 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>{CALLBACKS.map(([key, text]) => <SelectItem key={key} value={key} disabled={key==='confirmed'}>{text}</SelectItem>)}</SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground">Confirmed is set only after a calendar provider confirms the appointment. A completed calendar event never counts as a completed call on its own.</p>
+                <p className="text-xs text-muted-foreground">Confirmed is set only after the connected calendar confirms the appointment. A completed calendar event never counts as a completed call on its own.</p>
               </div>
               <div className="space-y-2">
                 <Label htmlFor="lead-owner">Lead owner</Label>

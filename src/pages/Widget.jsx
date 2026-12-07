@@ -23,7 +23,7 @@ export default function Widget() {
 
   useEffect(() => {
     if (!key) {
-      setError('This chat is missing its embed key.');
+      setError('This chat is not set up correctly yet. Please contact the business another way.');
       return;
     }
     setConfig(null); setError(''); setSignInRequired(false); setOff(false); setRetryable(false);

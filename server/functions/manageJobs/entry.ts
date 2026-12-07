@@ -14,7 +14,7 @@ import {publicJob,cancelJob,retryJob,ACTIVE} from '../../shared/jobs.ts';
 export default async function(req:Request,{store=()=>entity('BackgroundJob'),cancel=cancelJob,retry=retryJob}:any={}){
  try{
   const base44=createClientFromRequest(req),user=await requestUser(base44,req);
-  if(!user)return Response.json({error:'Unauthorized'},{status:401});
+  if(!user)return Response.json({error:'Please sign in again.'},{status:401});
   const body:any=await req.json().catch(()=>({}));
   const auth=await authorizeWorkspace(base44,user,body.workspaceId);
   if(auth.error)return Response.json({error:auth.error},{status:auth.status});

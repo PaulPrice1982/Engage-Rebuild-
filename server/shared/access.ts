@@ -1,5 +1,5 @@
 export async function authorizeWorkspace(base44, user, workspaceId) {
-  if (!user) return { error: 'Unauthorized', status: 401 };
+  if (!user) return { error: 'Please sign in again.', status: 401 };
   if (!workspaceId) return { error: 'No workspace selected.', status: 400 };
   const workspace = await base44.asServiceRole.entities.Workspace.get(String(workspaceId)).catch(() => null);
   if (!workspace) return { error: 'Workspace not found.', status: 404 };
