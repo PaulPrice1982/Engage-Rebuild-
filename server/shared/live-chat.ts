@@ -10,6 +10,7 @@ import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
 import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
+import {appointmentTypes} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -111,7 +112,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    if(keyed.length&&engagement)await recordAnswers(service,{workspace,config:engagement,conversationId:conversation.id,messageId:said.id,
     entries:keyed.map(e=>({key:e.key,raw:e.value,rawEvidence:said.text,confidence:0.9,source:'visitor',confirmed:true}))}).catch(()=>[]);
   },
-  booking:async()=>{
+  booking:async(args:any={})=>{
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
    const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
@@ -128,7 +129,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
    const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
    self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true}:{}),handoff:'accepted',collectedFields:[]};
+   // Appointment types: the type Live inferred, or the one the visitor named, is chosen in the form for them to check.
+   if(requestType==='appointment'&&self.bookable)self.appointmentType=inferType(appointmentTypes(conversation?.callback_config),args?.appointment_type,visitor().text)||self.appointmentType||'';
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[]};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
@@ -144,10 +147,18 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 export function liveBd(live:any){
  // The form recorded on the conversation names its kind; otherwise the request type this conversation already has.
  const requestType=live.form?.status==='open'?live.form.kind:(live.requestType||'appointment');
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
+}
+// The appointment type the visitor asked for: the label Live passed, else a type named in the visitor's own words.
+// Matches whole words, so "fitting" finds "Fitting" and "try-on" finds "Bridal try-on". Nothing found: no choice is made.
+export function inferType(types:{label:string}[],said:any,visitorText:any){
+ const words=(text:any)=>String(text||'').toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g)||[];
+ const find=(text:any)=>{const heard=words(text);if(!heard.length)return '';const exact=types.find(t=>t.label.toLowerCase()===String(text).trim().toLowerCase());if(exact)return exact.label;
+  const hits=types.filter(t=>words(t.label).some(w=>w.length>3&&!['appointment','bridal','visit'].includes(w)&&heard.includes(w)));return hits.length===1?hits[0].label:'';};
+ return find(said)||find(visitorText);
 }
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
 

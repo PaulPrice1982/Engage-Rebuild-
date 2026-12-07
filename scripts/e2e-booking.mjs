@@ -129,7 +129,7 @@ try{
  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
  const stamp=Date.now().toString(36);
  const appointment=await journey(browser,seeded.key,{ask:'Hello, can I book a bridal appointment please?',heading:'Book an appointment',name:'E2E Amelia Rose',email:'e2e-amelia-'+stamp+'@example.invalid',phone:'07700 900123',type:'Bridal appointment'});
- if(appointment.confirmed)check(/appointment is booked/i.test(appointment.text),'appointment: the chat says it is booked only after it is saved');
+ if(appointment.confirmed)check(/You're booked in for/.test(appointment.text),'appointment: the chat says it is booked only after it is saved');
  const callback=await journey(browser,seeded.key,{ask:'Could you call me back about my dress please?',heading:'Arrange a callback',name:'E2E Beth Green',email:'e2e-beth-'+stamp+'@example.invalid',phone:'07700 900456',type:'Fitting'});
  if(callback.confirmed)check(/callback is (?:booked|scheduled)|we will call/i.test(callback.text),'callback: the chat confirms the saved callback');
  if(!remote){

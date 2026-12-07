@@ -17,7 +17,7 @@ Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH
 
 const store=await import('../../server/runtime/store.ts');
 const {createApp}=await import('../../server/app.ts');
-const {seedBridalWorkspace,BRIDAL_OWNER,BRIDAL_PASSWORD}=await import('../../scripts/e2e-booking-seed.ts');
+const {seedBridalWorkspace,BRIDAL_OWNER,BRIDAL_PASSWORD,BRIDAL_TYPES}=await import('../../scripts/e2e-booking-seed.ts');
 const app=await createApp();
 const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('listening',resolve));
 const API='http://127.0.0.1:'+(server.address() as any).port;
@@ -87,7 +87,8 @@ test('typed appointment request, published calendar: the visitor picks a time, i
  const before=outbox().length;
  const saved=await v.call('manageCallbacks',{action:'submit',name:'Cara Lane',email:'cara@example.invalid',phone:'07700900789',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
  assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
- assert.match(saved.data.message,/appointment is booked/i);
+ assert.match(saved.data.message,/^You're booked in for .+\. We'll send a confirmation by email\.$/);
+ assert.equal(saved.data.nextStep,undefined,'a booked appointment ends on its confirmation line');
  const row=await store.entity('CallbackRequest').get(saved.data.requestId);
  assert.equal(row.appointment_kind,'appointment');assert.equal(row.reservation_state,'reserved');
  assert.ok(await mailTo('cara@example.invalid',before),'the visitor is emailed');
@@ -482,4 +483,72 @@ test('Live voice: "call me back" opens the callback form and keeps it a callback
  assert.equal(entry.turns[1].reply.bd?.requestType,'callback','a later turn keeps the callback form');
  assert.equal(entry.turns[1].reply.bd?.prefill?.name,'Sam Lee');
  entry.close();
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Release candidate 2: appointment types with their own lengths (try-on 90, fitting 45, accessories 30, callback 15).
+const minutesBetween=(a:string,b:string)=>(Date.parse(b)-Date.parse(a))/60000;
+test('appointment types: the visitor chooses a type, times fit its length, the booking and the Calendar use it; callbacks stay 15 minutes',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_types_0001');
+ await store.entity('CallbackConfig').filter({workspace_id:workspace.id,kind:'published'}).then(async([row]:any)=>store.entity('CallbackConfig').update(row.id,{config:{...row.config,duration:15,appointment_types:BRIDAL_TYPES,fields:[]}}));
+ const open=async(ask:string)=>{const v=visitor(workspace.embed_key);const turn=await v.say(ask);return {v,turn};};
+ // Live inferred the type from the visitor's words: the form opens with Fitting chosen.
+ const {v,turn}=await open('Hello, can I book a fitting please?');
+ assert.equal(turn.data.bd?.bookable,true);assert.equal(turn.data.bd?.appointmentType,'Fitting');
+ const context=await v.call('manageCallbacks',{action:'context'});
+ assert.equal(context.data.config.fields[0].key,'appointment_type');assert.deepEqual(context.data.config.fields[0].options,['Bridal try-on','Fitting','Accessories visit']);
+ assert.deepEqual(context.data.config.appointment_types,BRIDAL_TYPES);
+ const missing=await v.call('manageCallbacks',{action:'availability',answers:{}});
+ assert.equal(missing.status,400);assert.match(missing.data.fields.appointment_type,/Choose the appointment type/);
+ const fitting=await v.call('manageCallbacks',{action:'availability',answers:{appointment_type:'Fitting'}});
+ assert.equal(fitting.status,200,JSON.stringify(fitting.data));assert.equal(fitting.data.duration,45);
+ assert.ok(fitting.data.slots.length>0&&fitting.data.slots.every((s:any)=>minutesBetween(s.start,s.end)===45&&s.appointment_type==='Fitting'),'every time is a 45 minute fitting');
+ // Times offered for a fitting cannot be used for a try-on: a different length needs its own times.
+ const wrongType=await v.call('manageCallbacks',{action:'submit',name:'Hana Lee',email:'hana@example.invalid',phone:'07700900111',answers:{appointment_type:'Bridal try-on'},start:fitting.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(wrongType.status,409);assert.match(wrongType.data.error,/different appointment type/);
+ const booked=await v.call('manageCallbacks',{action:'submit',name:'Hana Lee',email:'hana@example.invalid',phone:'07700900111',answers:{appointment_type:'Fitting'},start:fitting.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(booked.data.status,'Scheduled',JSON.stringify(booked.data));
+ const row=await store.entity('CallbackRequest').get(booked.data.requestId);
+ assert.equal(minutesBetween(row.start,row.end),45);assert.equal(row.reserved_end,row.end,'no buffer: the reservation ends with the fitting');assert.equal(row.answers.appointment_type,'Fitting');
+ const listed=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+21*86400000).toISOString()});
+ const item=listed.data.items.find((i:any)=>i.id===row.id);assert.equal(minutesBetween(item.start,item.end),45,'the Calendar shows 45 minutes');
+ // A 90 minute try-on: every time ends by closing, so the last Saturday time is 14:30.
+ const tryOn=await (await open('I would like to book an appointment')).v.call('manageCallbacks',{action:'availability',answers:{appointment_type:'Bridal try-on'}});
+ assert.ok(tryOn.data.slots.every((s:any)=>minutesBetween(s.start,s.end)===90));
+ const accessories=await (await open('I would like to book an appointment')).v.call('manageCallbacks',{action:'availability',answers:{appointment_type:'Accessories visit'}});
+ assert.ok(accessories.data.slots.every((s:any)=>minutesBetween(s.start,s.end)===30));
+ // The fitting's time is taken for any type that would overlap it.
+ assert.ok(!tryOn.data.slots.some((s:any)=>Date.parse(s.start)<Date.parse(row.end)&&Date.parse(row.start)<Date.parse(s.end)),'no try-on overlaps the booked fitting');
+ // A callback asks no type and lasts the calendar's 15 minutes.
+ const caller=await open('Could you call me back please?');
+ const cbContext=await caller.v.call('manageCallbacks',{action:'context'});
+ assert.ok(!cbContext.data.config.fields.some((f:any)=>f.key==='appointment_type'));assert.deepEqual(cbContext.data.config.appointment_types,[]);
+ const cb=await caller.v.call('manageCallbacks',{action:'availability'});
+ assert.ok(cb.data.slots.length&&cb.data.slots.every((s:any)=>minutesBetween(s.start,s.end)===15),'callbacks are 15 minutes');
+});
+
+test('appointment types: a business without types is unchanged (one length, no type question)',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);await v.say('Hello, can I book a bridal appointment please?');
+ const context=await v.call('manageCallbacks',{action:'context'});
+ assert.deepEqual(context.data.config.appointment_types,[]);assert.equal(context.data.config.duration,90);
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.ok(times.data.slots.every((s:any)=>minutesBetween(s.start,s.end)===90&&!s.appointment_type));
+});
+
+test('appointment types: the config shape is validated and plain',async()=>{
+ const {validateConfig,forAppointmentType,withAppointmentTypes}=await import('../../server/shared/callback-schema.ts');
+ const config=validateConfig({appointment_types:BRIDAL_TYPES});
+ assert.deepEqual(config.appointment_types,BRIDAL_TYPES);
+ assert.equal(forAppointmentType(config,'fitting').duration,45,'type names match without case');
+ assert.equal(forAppointmentType(config,'Unknown').appointment_type,'');
+ assert.equal(forAppointmentType(validateConfig({appointment_types:[{label:'Consultation',duration:60}]}),'').duration,60,'one type is used without asking');
+ assert.equal(withAppointmentTypes(validateConfig({appointment_types:[{label:'Consultation',duration:60}]})).fields.length,0,'one type: no question');
+ assert.deepEqual(validateConfig({}).appointment_types,[],'the default has no types');
+ assert.throws(()=>validateConfig({appointment_types:[{label:'A',duration:300}]}),/5 to 240/);
+ assert.throws(()=>validateConfig({appointment_types:[{label:'Fitting',duration:45},{label:'fitting',duration:30}]}),/different/);
+ const {inferType}=await import('../../server/shared/live-chat.ts');
+ assert.equal(inferType(BRIDAL_TYPES,'','Can I book a try-on next week?'),'Bridal try-on');
+ assert.equal(inferType(BRIDAL_TYPES,'fitting',''),'Fitting');
+ assert.equal(inferType(BRIDAL_TYPES,'','Can I book a bridal appointment?'),'','no guess when the words do not name one type');
 });
