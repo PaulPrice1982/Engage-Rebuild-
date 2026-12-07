@@ -105,6 +105,12 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
+ if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
+ // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
+ // visitor, so the assistant never offers or promises times.
+ if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
+ // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
+ if(form)lines.push(form);
  // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
  // and its published best-seller style, from the workspace record already loaded (no extra read). Placed below every
  // safety, facts, policy, form and booking rule above, and it says those rules win: it shapes how things are said.
@@ -112,12 +118,6 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  if(personality)lines.push(personality);
  // v0.7 seller END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
- if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
- // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
- // visitor, so the assistant never offers or promises times.
- if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
- // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
- if(form)lines.push(form);
  if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
  return lines.join('\n\n');
 }

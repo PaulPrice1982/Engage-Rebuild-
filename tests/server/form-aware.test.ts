@@ -163,3 +163,12 @@ test('help explains that the assistant does not ask for what the form collects',
  assert.match(book.body,/never offers or talks about appointment times/);
  assert.equal(book.reviewed_at,'2026-12-07');
 });
+
+test('the form and booking-off rules sit above the business\'s Assistant settings block',async()=>{
+ const {SETTINGS_BLOCK_START}=await import('../../server/shared/seller-style.ts');
+ const form=formInstructions(openForm({kind:'appointment',channel:'text',fields:APPOINTMENT_FORM_FIELDS}),'text');
+ const text=buildInstructions({workspace:{business_name:'Synthetic',agent_instructions:'You are Bea. Ask for the wedding date early.'},channel:'text',booking:{method:'callback_request'},form});
+ const at=text.indexOf(SETTINGS_BLOCK_START);
+ assert.ok(at>-1,'the settings block is present');
+ for(const rule of ['BOOKING METHOD:','FORM ON SCREEN:'])assert.ok(text.indexOf(rule)>-1&&text.indexOf(rule)<at,rule+' comes before the settings');
+});
