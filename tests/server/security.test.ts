@@ -122,3 +122,17 @@ test('a small workbook or Word file that unpacks to gigabytes is refused before 
  const {extractDocument}=await import('../../server/runtime/integrations.ts');
  await assert.rejects(extractDocument(new File([docx],'bomb.docx')),(error:any)=>error.status===413);
 });
+
+test('the login rate limit cannot be skipped by percent-encoding the function name',async()=>{
+ const statuses:number[]=[];
+ for(let i=0;i<32;i++){const response=await fetch(await start()+'/api/functions/pilotLogi%6E',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'203.0.113.77'},body:JSON.stringify({email:'nobody'+i+'@x.invalid',password:'wrong-password-value'})});statuses.push(response.status);}
+ assert.ok(statuses.includes(429),statuses.join(','));
+});
+
+test('a cross-site GET cannot sign a user out',async()=>{
+ const token=await signIn('logout-user@a.invalid');
+ const response=await fetch(await start()+'/api/auth/logout',{headers:{Cookie:'engage_session='+token}});
+ assert.equal(response.status,405);
+ const me=await fetch(await start()+'/api/auth/me',{headers:{Cookie:'engage_session='+token}});
+ assert.equal(me.status,200);
+});

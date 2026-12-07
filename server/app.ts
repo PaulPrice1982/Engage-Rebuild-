@@ -47,15 +47,17 @@ export async function createApp(){
  // Spec v3.1 SCALE-09: the same limits as before, counted across every serving process (runtime/shared-rate-limit.ts).
  app.use('/api',sharedRateLimit({name:'api',windowMs:60000,limit:300}));
  app.use('/api/auth',sharedRateLimit({name:'auth',windowMs:900000,limit:40}));
- for(const name of ['adminPasswordLogin','unifiedLogin','pilotLogin'])app.use('/api/functions/'+name,sharedRateLimit({name,windowMs:900000,limit:30}));
+ // v0.7 security review: per-function limits are chosen by the decoded function name, the one the handler runs, so a
+ // percent-encoded name (unifiedLogi%6E) cannot skip them. v0.7: proactive-message counts are public; at most 120 events
+ // a minute per client address.
+ const functionLimits=new Map<string,any>([...['adminPasswordLogin','unifiedLogin','pilotLogin'].map(name=>[name,sharedRateLimit({name,windowMs:900000,limit:30})] as [string,any]),['recordProactiveEvent',sharedRateLimit({name:'recordProactiveEvent',windowMs:60000,limit:120})]]);
+ app.all('/api/functions/:name',(req,res,next)=>{const limit=functionLimits.get(String(req.params.name));return limit?limit(req,res,next):next();});
  // Spec v3.2 E2: a workspace's uploaded logo, public (it is shown on the business's website) and cached for a year
  // at an address that contains its content hash. Only the workspace's current logo is served.
  app.get('/api/logo/:workspace/:file',async(req,res)=>{try{const result=await logoResponse({workspaceId:String(req.params.workspace),file:String(req.params.file),getWorkspace:id=>entity('Workspace').get(id)});
   if(result.status===302){res.setHeader('Cache-Control','no-store');return res.redirect(302,String(result.location));}
   if(result.status!==200){res.setHeader('Cache-Control','no-store');return res.status(404).json({error:'Logo not found.'});}
   for(const [key,value] of Object.entries(result.headers||{}))res.setHeader(key,String(value));res.status(200).end(result.bytes);}catch{res.setHeader('Cache-Control','no-store');res.status(404).json({error:'Logo not found.'});}});
- // v0.7: proactive-message counts are public; at most 120 events a minute per client address.
- app.use('/api/functions/recordProactiveEvent',sharedRateLimit({name:'recordProactiveEvent',windowMs:60000,limit:120}));
  // Spec v3.1 SCALE-07: process metrics for the operator (lock waits, in-flight requests). Internal callers only.
  app.get('/api/metrics',(req,res)=>{if(!isInternalRequest(req.get('x-engage-internal'),req.socket.remoteAddress))return res.status(404).json({error:'Unknown API route.'});const memory=process.memoryUsage();res.json({process:PROCESS_ID,uptime_s:Math.round(process.uptime()),draining:app.locals.draining,inflight:app.locals.inflight,rss_mb:Math.round(memory.rss/1048576),heap_mb:Math.round(memory.heapUsed/1048576),locks:lockStats});});
  // Spec v3.2 C1: the public widget configuration the embed script reads before it draws the launcher. It says only
@@ -90,7 +92,7 @@ export async function createApp(){
  // Speed step 1: a typed turn can reply with its checked answer first (server/shared/early-answer.ts).
  const work=['chatWithAgent','converseWithAgent'].includes(req.params.name)?async(request:Request)=>{const body:any=await request.clone().json().catch(()=>({}));return body?.earlyAnswer===true&&body?.inputMode!=='voice'?withEarlyAnswer(onAnswerReady=>base(request,{onAnswerReady})):base(request);}:name==='ingestDocument'&&backgroundUploads?(request:Request)=>handler(request,{enqueue:enqueueUpload}):handler;
  return execute(req,res,work,transactional);});
- app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
+ app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method)||(req.method==='GET'&&req.params.action!=='me'))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
  app.get('/api/oauth/:provider/start',(req,res)=>execute(req,res,r=>oauthStart(String(req.params.provider),r)));
  app.get('/api/oauth/:provider/callback',(req,res)=>execute(req,res,r=>oauthCallback(String(req.params.provider),r)));
  // v0.7 commerce: signed provider webhooks, the payment return page and the built-in test payment pages.
