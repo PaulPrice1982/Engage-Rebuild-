@@ -39,6 +39,10 @@
     "distinct_count": {
       "type": "number"
     },
+    "imported_count": {
+      "type": "number",
+      "description": "How many of the distinct conversations were uploaded by the business (transcripts or spreadsheets) rather than real visitor conversations"
+    },
     "sample_count": {
       "type": "number"
     },

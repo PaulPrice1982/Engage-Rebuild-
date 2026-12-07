@@ -45,6 +45,8 @@ import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabil
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
 import CustomerCarePanel from '@/components/care/CustomerCarePanel';
+// v0.7 seller: Your best seller (customer and staff)
+import BestSellerPanel from '@/components/seller/BestSellerPanel';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
   const [ws, setWs] = useState(workspace);
@@ -116,6 +118,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         </div>}
         {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
+        {section==='seller'&&<div><BestSellerPanel key={ws.id} workspace={ws} adminMode={adminMode}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='proactive'&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}

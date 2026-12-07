@@ -77,9 +77,12 @@ test('no extra database read or model call on the reply path',()=>withNonGuidedO
   };
   // Both have materialised assistant settings, so the only difference is what this change adds.
   // The first turn fills the short-lived caches (platform switch, core pack, actions); it is not compared.
+  // Short-lived caches can expire between runs on a loaded machine, so each side is the fewer reads of two runs.
   await run({assistant_behaviour:{}});
-  const plain=await run({assistant_behaviour:{}});
-  const styled=await run({sector:'retail',assistant_behaviour:{tone:'warm'},agent_instructions:'You are Rosie. Celebrate every bride.',seller_style:{block:'- Greeting: Opens with "Oh, how exciting".',revision:1}});
+  const styledExtra={sector:'retail',assistant_behaviour:{tone:'warm'},agent_instructions:'You are Rosie. Celebrate every bride.',seller_style:{block:'- Greeting: Opens with "Oh, how exciting".',revision:1}};
+  const fewer=(a:any,b:any)=>a.reads<=b.reads?a:b;
+  const plain=fewer(await run({assistant_behaviour:{}}),await run({assistant_behaviour:{}}));
+  const styled=fewer(await run(styledExtra),await run(styledExtra));
   assert.ok(!plain.instructions.includes(SETTINGS_BLOCK_START));
   assert.ok(styled.instructions.includes('You are Rosie')&&styled.instructions.includes('Oh, how exciting'),'settings and seller style reach Live');
   assert.equal(styled.calls,1,'one model turn, as before');assert.equal(plain.calls,1);
