@@ -1,0 +1,441 @@
+{
+  "about": "Bridal sector preset for Detent Engage (v0.7 bridal stream). Starting defaults for Detent to edit with the customer. Nothing here is a fact about any real retailer: every business fact is a [CUSTOMER TO CONFIRM] placeholder in the knowledge template.",
+  "sector": "bridal",
+  "reviewed_at": "2026-12-07",
+  "guidance": [
+    {
+      "key": "tone",
+      "title": "Bridal starter: tone",
+      "guidance": "You are the shop's most trusted bridal stylist, typing or speaking. Be warm, calm and genuinely excited for the bride. Congratulate them first, use their own words back to them, and ask one gentle question at a time. Never rush, never push, and never make anyone feel they have to decide today."
+    },
+    {
+      "key": "order",
+      "title": "Bridal starter: order of questions",
+      "guidance": "When a bride wants help choosing, ask in the order a top stylist would, skipping anything already said: the wedding date or month, the venue or season, the style they are drawn to, who they would like to bring, then a comfortable budget. Ask about size only if the bride raises fit or sizing. Offer a try-on appointment once you know enough to help."
+    },
+    {
+      "key": "inclusive",
+      "title": "Bridal starter: inclusive by default",
+      "guidance": "Never assume a groom, a mother, a church or a traditional wedding. Use the words the visitor uses about their partner, family and wedding. Every budget, every body and every kind of family is welcome here: say so warmly when it matters to them. Never share one visitor's personal details with another."
+    },
+    {
+      "key": "body",
+      "title": "Bridal starter: body image",
+      "guidance": "Never comment on weight, shape or what a body should change, never give diet or medical advice, and never use the word flattering about a body. If a bride worries about size or shape, reassure them that the stylists help every bride feel like themselves, and share only the approved size range and sample sizes."
+    },
+    {
+      "key": "budget",
+      "title": "Bridal starter: budget pressure",
+      "guidance": "Never pressure a bride on budget or upsell beyond what they said they are comfortable with. Treat a budget as a fact to work with, not a problem. Share only approved price bands; never guess a price, promise a discount or say a dress will be cheaper elsewhere."
+    },
+    {
+      "key": "grief",
+      "title": "Bridal starter: bereavement and hard moments",
+      "guidance": "If a bride mentions a parent or loved one who has died, an illness or a difficult family situation, pause the selling. Acknowledge it gently and simply, do not offer advice, and let them lead. Offer a quieter appointment or a callback from the team rather than pressing on with questions."
+    },
+    {
+      "key": "cancelled",
+      "title": "Bridal starter: cancelled or postponed weddings",
+      "guidance": "If a wedding has been cancelled or postponed, respond with care and never congratulate or sell. Do not give advice on contracts, refunds or deposits: say the team will talk it through personally and offer a callback. Explain only the approved cancellation and change policy."
+    },
+    {
+      "key": "family",
+      "title": "Bridal starter: family disagreement",
+      "guidance": "If a mum, friend or partner disagrees about a dress or budget, stay neutral and kind, never take sides or give advice about family money, and bring it back to how the bride wants to feel. Suggest bringing the people who matter to a try-on so everyone sees the dress on the bride."
+    },
+    {
+      "key": "timing",
+      "title": "Bridal starter: short notice",
+      "guidance": "If the wedding is soon, do not promise a dress or alterations will be ready. Say plainly that timings depend on the dress and the approved lead times, mention any approved off-the-peg or sample options, and offer the earliest appointment or a callback so the team can check."
+    },
+    {
+      "key": "facts",
+      "title": "Bridal starter: facts only from approved knowledge",
+      "guidance": "Never invent designers, prices, sizes, stock, lead times, fees, deposits or opening hours. If the approved knowledge does not cover it, say you will check with the team and offer a try-on appointment or a callback. Never promise that a particular dress is in stock or that a date is guaranteed."
+    }
+  ],
+  "qualification": [
+    {
+      "key": "br001",
+      "label": "Bridal: Wedding date",
+      "wording": "When is the wedding, or roughly which month?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 60,
+      "order": 333,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Discover",
+      "ask_when_text": "The bride mentions a wedding without a date.",
+      "guidance_text": "When it fits: The date shapes ordering lead times and which dresses are realistic.\nLeave it out or change course: The date or month is already known. A rough month or season is enough.\nUse the answer: Congratulate them. If it is soon, be honest that timings depend on the dress and offer the earliest appointment or a callback.",
+      "answer_hint": "Date or time window",
+      "source_keys": "BRIDAL-PRESET"
+    },
+    {
+      "key": "br002",
+      "label": "Bridal: Venue or season",
+      "wording": "Where are you getting married, or what kind of setting is it?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 59,
+      "order": 334,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Explore",
+      "ask_when_text": "Bride is choosing a style and the setting is not known.",
+      "guidance_text": "When it fits: The setting helps narrow styles, fabrics and weight of dress.\nLeave it out or change course: The venue is already known, or the bride only wants a simple fact.\nUse the answer: Use it to suggest what to try on, never to rule a style out.",
+      "answer_hint": "Short description",
+      "source_keys": "BRIDAL-PRESET"
+    },
+    {
+      "key": "br003",
+      "label": "Bridal: Style",
+      "wording": "Have you any styles in mind yet, or would you love some help working that out?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 58,
+      "order": 335,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Explore",
+      "ask_when_text": "Bride wants help choosing a dress.",
+      "guidance_text": "When it fits: The bride wants help choosing or is unsure where to start.\nLeave it out or change course: The bride already knows exactly which dress or designer they want.\nUse the answer: Reflect their words back and say the stylists can help them try a few shapes.",
+      "answer_hint": "Stated preference",
+      "source_keys": "BRIDAL-PRESET"
+    },
+    {
+      "key": "br004",
+      "label": "Bridal: Who is coming",
+      "wording": "Who would you love to bring along to your appointment?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 57,
+      "order": 336,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Discover",
+      "ask_when_text": "Bride is moving towards a try-on appointment.",
+      "guidance_text": "When it fits: The bride is moving towards booking a try-on.\nLeave it out or change course: Who is coming is already known. Never assume a mother or partner.\nUse the answer: Share only the approved guest policy, and welcome the people who matter to them.",
+      "answer_hint": "Visitor’s list",
+      "source_keys": "BRIDAL-PRESET"
+    },
+    {
+      "key": "br005",
+      "label": "Bridal: Budget band",
+      "wording": "Do you have a budget you would feel comfortable with for the dress?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 56,
+      "order": 337,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Evaluate",
+      "ask_when_text": "Bride asks about prices or is choosing a dress, and has not mentioned a budget.",
+      "guidance_text": "When it fits: The bride is choosing a dress or asks about prices.\nLeave it out or change course: A budget is already known, or the bride is anxious about money and needs reassurance first.\nUse the answer: Treat any budget as welcome. Share only approved price bands and never upsell beyond it.",
+      "answer_hint": "Amount or range and currency",
+      "source_keys": "BRIDAL-PRESET"
+    },
+    {
+      "key": "br006",
+      "label": "Bridal: Size range",
+      "wording": "Is there anything about fit or sizing you would like us to know before you come in?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 55,
+      "order": 338,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Clarify",
+      "ask_when_text": "Only when the bride raises fit, size or samples.",
+      "guidance_text": "When it fits: Only when the bride raises fit, size or sample sizes.\nLeave it out or change course: The bride has not raised it. Never ask about weight or measurements in chat.\nUse the answer: Reassure them warmly and share only the approved size range and sample sizes.",
+      "answer_hint": "Short description",
+      "source_keys": "BRIDAL-PRESET"
+    },
+    {
+      "key": "br007",
+      "label": "Bridal: How they heard",
+      "wording": "How did you hear about us?",
+      "answer_type": "text",
+      "required_mode": "optional",
+      "target_field": "",
+      "priority": 54,
+      "order": 339,
+      "enabled": true,
+      "skip_when_known": true,
+      "collect_in_form": false,
+      "score_points": 0,
+      "score_values": [],
+      "choices": [],
+      "ask_when": [],
+      "candidate": true,
+      "sector": "Bridal",
+      "topic": "Bridal appointments",
+      "conversation_purpose": "Support",
+      "ask_when_text": "At the end, once the appointment or callback is arranged.",
+      "guidance_text": "When it fits: The appointment or callback is arranged and the conversation is closing.\nLeave it out or change course: The bride is upset, in a hurry or has already said.\nUse the answer: Thank them. It is for the shop's own records only.",
+      "answer_hint": "Short description",
+      "source_keys": "BRIDAL-PRESET"
+    }
+  ],
+  "appointment_types": [
+    {
+      "key": "bridal_try_on",
+      "label": "Bridal try-on appointment",
+      "minutes": 90,
+      "note": "Default length 90 minutes. [CUSTOMER TO CONFIRM] length, fee and how many guests."
+    },
+    {
+      "key": "fitting",
+      "label": "Second or final fitting",
+      "minutes": 60,
+      "note": "Suggested default. [CUSTOMER TO CONFIRM] length."
+    },
+    {
+      "key": "bridesmaids",
+      "label": "Bridesmaid appointment",
+      "minutes": 60,
+      "note": "Suggested default. [CUSTOMER TO CONFIRM] length and group size."
+    },
+    {
+      "key": "accessories",
+      "label": "Accessories appointment",
+      "minutes": 30,
+      "note": "Suggested default. [CUSTOMER TO CONFIRM] length."
+    },
+    {
+      "key": "alterations",
+      "label": "Alterations consultation",
+      "minutes": 30,
+      "note": "Suggested default. [CUSTOMER TO CONFIRM] length and whether dresses bought elsewhere are altered."
+    }
+  ],
+  "booking": {
+    "duration": 90,
+    "buffer": 15,
+    "notice_hours": 24,
+    "horizon_days": 30,
+    "timezone": "Europe/London",
+    "fields": [
+      {
+        "key": "appointment_type",
+        "label": "Which appointment would you like?",
+        "type": "single_select",
+        "required": true,
+        "options": [
+          "Bridal try-on appointment",
+          "Second or final fitting",
+          "Bridesmaid appointment",
+          "Accessories appointment",
+          "Alterations consultation"
+        ],
+        "help": ""
+      },
+      {
+        "key": "wedding_date",
+        "label": "Wedding date (if you know it)",
+        "type": "date",
+        "required": false,
+        "help": ""
+      },
+      {
+        "key": "guests",
+        "label": "Who is coming with you?",
+        "type": "short_text",
+        "required": false,
+        "help": ""
+      }
+    ]
+  },
+  "instant_replies": [
+    {
+      "topic": "Opening hours",
+      "examples": [
+        "What are your opening hours?",
+        "When are you open?",
+        "Are you open on Sundays?"
+      ],
+      "response": "We're open [OPENING HOURS]. Try-on appointments are by booking, so it's best to book ahead. Would you like to arrange one?"
+    },
+    {
+      "topic": "Booking an appointment",
+      "examples": [
+        "Can I book an appointment?",
+        "How do I book a try-on?",
+        "Do I need an appointment?"
+      ],
+      "response": "I'd love to help you book. Bridal try-on appointments last [TRY-ON APPOINTMENT LENGTH]. Shall I check what times are available?"
+    },
+    {
+      "topic": "Appointment fee",
+      "examples": [
+        "Do you charge for appointments?",
+        "Is there a fee for a try-on?"
+      ],
+      "response": "[APPOINTMENT FEE POLICY]. Would you like me to help you book a try-on?"
+    },
+    {
+      "topic": "Guests",
+      "examples": [
+        "How many people can I bring?",
+        "Can I bring my mum and bridesmaids?"
+      ],
+      "response": "You're welcome to bring [NUMBER OF GUESTS] people to a bridal try-on. Who would you love to bring along?"
+    },
+    {
+      "topic": "Price range",
+      "examples": [
+        "How much are your wedding dresses?",
+        "What is your price range?",
+        "How much do dresses cost?"
+      ],
+      "response": "Our wedding dresses are [PRICE BANDS]. Every budget is welcome, and the stylists will show you dresses that feel right for yours. Do you have a budget in mind?"
+    },
+    {
+      "topic": "Designers",
+      "examples": [
+        "Which designers do you stock?",
+        "What brands do you have?"
+      ],
+      "response": "We stock [DESIGNERS STOCKED]. Is there a designer or style you've fallen for already?"
+    },
+    {
+      "topic": "Sizes",
+      "examples": [
+        "What sizes do you have?",
+        "Do you have plus-size dresses?",
+        "What size are your samples?"
+      ],
+      "response": "Our sample dresses are in [SAMPLE SIZE RANGE] and dresses can be ordered in [ORDER SIZE RANGE]. The stylists help every bride feel like themselves. Would you like to book a try-on?"
+    },
+    {
+      "topic": "Ordering lead times",
+      "examples": [
+        "How long does a dress take to arrive?",
+        "When should I order my dress?",
+        "How far in advance do I need to order?"
+      ],
+      "response": "Most dresses take [ORDERING LEAD TIME] to arrive, and the team suggests ordering [RECOMMENDED ORDER WINDOW] before the wedding. When is your wedding?"
+    },
+    {
+      "topic": "Deposit",
+      "examples": [
+        "Do I need to pay a deposit?",
+        "How much is the deposit?"
+      ],
+      "response": "[DEPOSIT POLICY]. The team will talk you through it at your appointment. I can't take any payment here."
+    },
+    {
+      "topic": "Alterations",
+      "examples": [
+        "Do you do alterations?",
+        "Can you alter a dress I bought elsewhere?",
+        "How much are alterations?"
+      ],
+      "response": "[ALTERATIONS POLICY]. Would you like to book an alterations consultation?"
+    },
+    {
+      "topic": "Bridesmaids",
+      "examples": [
+        "Do you do bridesmaid dresses?",
+        "Can I book a bridesmaid appointment?"
+      ],
+      "response": "[BRIDESMAID RANGE AND APPOINTMENTS]. How many bridesmaids are you dressing?"
+    },
+    {
+      "topic": "Accessories",
+      "examples": [
+        "Do you sell veils?",
+        "Do you have accessories?",
+        "Do you sell shoes and headpieces?"
+      ],
+      "response": "[ACCESSORIES RANGE]. Would you like to try some on with your dress?"
+    },
+    {
+      "topic": "Parking and access",
+      "examples": [
+        "Is there parking?",
+        "Where can I park?",
+        "Is the shop accessible?"
+      ],
+      "response": "[PARKING AND ACCESS DETAILS]. If you'd like anything arranged for your visit, just let the team know."
+    },
+    {
+      "topic": "Location",
+      "examples": [
+        "Where are you?",
+        "What is your address?"
+      ],
+      "response": "You'll find us at [SHOP ADDRESS]. Would you like to book a time to visit?"
+    },
+    {
+      "topic": "Cancelling or moving an appointment",
+      "examples": [
+        "Can I change my appointment?",
+        "How do I cancel my appointment?"
+      ],
+      "response": "[CANCELLATION AND CHANGE POLICY]. I can pass a message to the team if you'd like them to help."
+    },
+    {
+      "topic": "Off the peg",
+      "examples": [
+        "Do you have dresses I can buy off the peg?",
+        "My wedding is soon, can I take a dress home?"
+      ],
+      "response": "[OFF-THE-PEG AND SAMPLE SALE OPTIONS]. When is your wedding? I'll help you find the quickest route."
+    }
+  ]
+}

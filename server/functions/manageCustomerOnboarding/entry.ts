@@ -5,6 +5,7 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser,randomSecret} from '../../shared/pilot.ts';
 import {OnboardingInputError,ONBOARDING_STEPS,newCustomer,businessInput,accessInput,assistantInput,calendarInput,nextProgress,onboardingChecklist} from '../../shared/customer-onboarding.ts';
 import {SECTORS} from '../../shared/persona.ts';
+import {applySectorPreset} from '../../shared/sector-preset.ts';
 import {AI_CATALOG,AI_DEFAULTS} from '../../shared/ai.ts';
 import {ensureDraft,validateBank,list,ANSWER_TYPES,TARGET_FIELDS} from '../../shared/bd.ts';
 import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
@@ -29,7 +30,7 @@ export default async function(req){try{
  if(body.action==='start'){
   if(!/^[a-zA-Z0-9-]{16,80}$/.test(String(body.requestId||'')))throw new OnboardingInputError('Reopen onboarding and try again.');
   let workspace=list(await service.entities.Workspace.filter({onboarding_request_id:body.requestId},undefined,1))[0];
-  if(!workspace){const input=newCustomer(body.values||{},body.requestId,user.email);const duplicate=list(await service.entities.Workspace.filter({business_name:input.business_name,owner_email:input.owner_email,website_url:input.website_url,customer_state:{$ne:'deleted'}},undefined,1))[0];if(duplicate)return Response.json({error:'This customer already exists. Open their workspace or resume onboarding.',existingWorkspaceId:duplicate.id},{status:409});workspace=await service.entities.Workspace.create(input);const draft=await ensureDraft(service,workspace,user.email);await service.entities.BDConfigVersion.update(draft.meta.id,{team_handover:{locations:[],departments:[{id:'general',name:'General enquiries'}],members:[{id:'primary',name:workspace.primary_contact_name||'Customer team',email:workspace.contact_email,active:true,locations:[],departments:[]}]}});}
+  if(!workspace){const input=newCustomer(body.values||{},body.requestId,user.email);const duplicate=list(await service.entities.Workspace.filter({business_name:input.business_name,owner_email:input.owner_email,website_url:input.website_url,customer_state:{$ne:'deleted'}},undefined,1))[0];if(duplicate)return Response.json({error:'This customer already exists. Open their workspace or resume onboarding.',existingWorkspaceId:duplicate.id},{status:409});workspace=await service.entities.Workspace.create(input);const draft=await ensureDraft(service,workspace,user.email);await applySectorPreset(service,workspace,user.email);await service.entities.BDConfigVersion.update(draft.meta.id,{team_handover:{locations:[],departments:[{id:'general',name:'General enquiries'}],members:[{id:'primary',name:workspace.primary_contact_name||'Customer team',email:workspace.contact_email,active:true,locations:[],departments:[]}]}});}
   return Response.json(await state(service,workspace,user));
  }
  let workspace=await service.entities.Workspace.get(String(body.workspaceId||'')).catch(()=>null);if(!workspace?.onboarding)return Response.json({error:'Onboarding record not found.'},{status:404});
@@ -51,7 +52,8 @@ export default async function(req){try{
   if(step==='team'){const bank=await ensureDraft(service,workspace,user.email);const validation=validateBank(bank.questions,{...bank.meta,team_handover:raw});if(validation.errors.length)throw new OnboardingInputError(validation.errors.join(' '));await run(req,manageBdSetup,{action:'saveDraft',workspaceId:workspace.id,meta:{team_handover:raw}});}
   if(step==='calendar'){const current=await callbackDraft(workspace.id);await run(req,manageCallbacks,{action:'saveDraft',workspaceId:workspace.id,scope:'availability',inherit:current.draft.inherit,config:calendarInput({...current.draft.config,...raw})});}
   const progress=nextProgress(workspace,step);if(step==='business'&&Object.keys(changes).some(key=>JSON.stringify(changes[key])!==JSON.stringify(workspace[key])))progress.completed=['business'];
-  workspace=await service.entities.Workspace.update(workspace.id,{...changes,status:'paused',onboarding:{...progress,...(ONBOARDING_STEPS.includes(body.nextStep)?{step:body.nextStep}:{})}});return Response.json(await state(service,workspace,user));
+  const sectorChanged=step==='business'&&changes.sector!==workspace.sector;
+  workspace=await service.entities.Workspace.update(workspace.id,{...changes,status:'paused',onboarding:{...progress,...(ONBOARDING_STEPS.includes(body.nextStep)?{step:body.nextStep}:{})}});if(sectorChanged)await applySectorPreset(service,workspace,user.email);return Response.json(await state(service,workspace,user));
  }
  if(body.action==='finish'){
   const saved=await state(service,workspace,user);if(!saved.checklist.find(check=>check.key==='review').ready)throw new OnboardingInputError('Review and save each setup step before finishing.');if(saved.bank.validation.errors.length)throw new OnboardingInputError(saved.bank.validation.errors.join(' '));
