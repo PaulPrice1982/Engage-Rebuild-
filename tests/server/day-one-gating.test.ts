@@ -1,0 +1,223 @@
+// v0.7 fix-gating: features that are off on day one are off everywhere (REVIEW-STAFF 5, 10 and 14; scope audit gap 10).
+// Proactive messages, Live conversations, Detent Actions and Shop and payments are per-customer entitlements that only
+// Detent staff switch on (server/shared/entitlements.ts). Runs the real API on a throwaway SQLite database.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomBytes} from 'node:crypto';
+
+const dir=mkdtempSync(join(tmpdir(),'engage-day-one-gating-'));
+Object.assign(process.env,{DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:join(dir,'local'),
+ TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),PUBLIC_ORIGIN:'https://engage.example.invalid',ENGAGE_CUSTOMER_CARE:'off'});
+delete process.env.ENGAGE_CAPABILITIES;
+const {createApp}=await import('../../server/app.ts');
+const store=await import('../../server/runtime/store.ts');
+const auth=await import('../../server/runtime/auth.ts');
+const ent=await import('../../server/shared/entitlements.ts');
+const caps=await import('../../server/shared/capabilities.ts');
+const nav=await import('../../src/lib/workspaceNavigation.js');
+const servers:any[]=[];
+test.after(async()=>{for(const s of servers)await new Promise(r=>s.close(r));await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
+let base='';
+const password='gate-'+randomBytes(12).toString('hex');
+async function start(){if(base)return base;const app=await createApp();const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));servers.push(server);base='http://127.0.0.1:'+(server.address() as any).port;return base;}
+async function signIn(email:string,role='user'){
+ await store.entity('AuthAccount').create({email,password_hash:await auth.passwordHash(password),role,verified:true,session_version:auth.secret()});
+ const response=await fetch(await start()+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+ assert.equal(response.status,200);return (await response.json()).access_token as string;
+}
+const call=async(token:string,name:string,body:any)=>{const response=await fetch(await start()+'/api/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});return {status:response.status,data:await response.json().catch(()=>({}))};};
+const visitor=async(name:string,body:any)=>{const response=await fetch(await start()+'/api/functions/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hostOrigin:'https://shop.example.invalid',...body})});return {status:response.status,data:await response.json().catch(()=>({}))};};
+let n=0;
+async function customer(extra:any={}){
+ n++;const email='owner'+n+'@gating.invalid';
+ const ws=await store.entity('Workspace').create({business_name:'Gated Bridal '+n,owner_email:email,status:'active',customer_state:'active',access_mode:'public',allowed_origins:['https://shop.example.invalid'],
+  embed_key:'kb_gate'+randomBytes(8).toString('hex'),...extra});
+ return {ws,email,token:await signIn(email)};
+}
+const detail=(e:any)=>JSON.parse(e.detail||'{}');
+const DAY_ONE_OFF=['commerce_v1','proactive_v1','live_handover_v1','detent_actions_v1'];
+
+test('every day-one-off feature is off for a new customer and only the staff switch turns one on',()=>{
+ for(const key of DAY_ONE_OFF)assert.equal(ent.featureEntitled({id:'w'},key),false,key+' is off by default');
+ assert.deepEqual(ent.workspaceEntitlements({id:'w',capabilities:[]}),[]);
+ for(const key of ['proactive_v1','live_handover_v1','detent_actions_v1'])assert.equal(ent.featureEntitled({id:'w',capabilities:[key]},key),true,key+' needs only the staff switch');
+ assert.equal(ent.featureEntitled({id:'w',capabilities:['proactive_v1'],capabilities_off:['proactive_v1']},'proactive_v1'),false,'switched off wins');
+ // Commerce keeps its double lock: the environment must allow it too.
+ assert.equal(ent.featureEntitled({id:'w',capabilities:['commerce_v1']},'commerce_v1',{PUBLIC_ORIGIN:'https://x.invalid',ENGAGE_CAPABILITIES:'live_voice'}),false);
+ assert.equal(ent.featureEntitled({id:'w',capabilities:['commerce_v1']},'commerce_v1',{PUBLIC_ORIGIN:'https://x.invalid',ENGAGE_CAPABILITIES:'commerce_v1'}),true);
+ assert.equal(ent.featureEntitled({id:'w',capabilities:['unknown_v1']},'unknown_v1'),false);
+ assert.match(ent.notEntitledMessage('detent_actions_v1'),/^Detent Actions is not part of your plan\./);
+ assert.doesNotMatch(Object.values(ent.ENTITLEMENT_INFO).map(i=>i.label).join(' ')+ent.NOT_ENTITLED_SUFFIX,/—/);
+});
+
+test('the customer menu hides off features in the portal and the staff view; the page says not part of the plan',()=>{
+ const shown=(entitlements:any)=>nav.PORTAL_GROUPS.flatMap((g:any)=>g.sections).filter((id:string)=>nav.sectionEntitled(entitlements,id));
+ const none=shown([]);
+ for(const id of ['proactive','live','actions','shop'])assert.equal(none.includes(id),false,id+' hidden by default');
+ for(const id of ['dashboard','leads','calendar','bd','embed','preview'])assert.ok(none.includes(id),id+' always shown');
+ assert.ok(shown(['live_handover_v1']).includes('live'));
+ // A workspace record without the server's list falls back to the staff switches saved on it.
+ assert.deepEqual(nav.workspaceEntitlements({capabilities:['proactive_v1','small_talk_v1']}),['proactive_v1']);
+ assert.deepEqual(nav.workspaceEntitlements({capabilities:['proactive_v1'],capabilities_off:['proactive_v1']}),[]);
+ assert.deepEqual(nav.workspaceEntitlements({entitlements:['detent_actions_v1']}),['detent_actions_v1']);
+ assert.equal(nav.sectionEntitled(undefined,'actions'),false,'unknown means off');
+ // The server and the portal agree on which section each feature owns.
+ for(const key of DAY_ONE_OFF)assert.equal((nav.ENTITLED_SECTIONS as any)[(ent.ENTITLEMENT_INFO as any)[key].section],key);
+});
+
+test('APIs refuse with 403 while a feature is off, and work once Detent staff switch it on (audited)',async()=>{
+ const {ws,token}=await customer();
+ const staff=await signIn('staff1@detent.invalid','admin');
+ const portal=await call(token,'getWorkspaceData',{action:'workspaces'});
+ assert.equal(portal.status,200);assert.deepEqual(portal.data.workspaces[0].workspace.entitlements,[],'the portal is told nothing is on');
+ const calls:[string,any][]=[['manageProactiveMessages',{action:'list'}],['manageLiveHandover',{action:'inbox'}],['manageDetentActions',{action:'list'}]];
+ for(const [name,body] of calls){
+  const refused=await call(token,name,{workspaceId:ws.id,...body});
+  assert.equal(refused.status,403,name);assert.ok(refused.data.notEntitled,name);assert.match(refused.data.error,/not part of your plan/);
+ }
+ const save=await call(token,'manageProactiveMessages',{workspaceId:ws.id,action:'save',message:{name:'Hi',text_a:'Hello',conditions:[{type:'time_on_page',op:'gte',value:5}]}});
+ assert.equal(save.status,403,'a customer cannot add a proactive message');
+ const shop=await call(token,'manageCommerce',{workspaceId:ws.id,action:'save',settings:{purchases_enabled:true}});
+ assert.equal(shop.status,403);
+ // The customer cannot switch a feature on: the staff controls refuse anyone who is not Detent staff.
+ const self=await call(token,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['proactive_v1']}});
+ assert.equal(self.status,403);
+ // Detent staff switch two on through the audited path.
+ const before=await call(staff,'manageStaffControls',{action:'get',workspaceId:ws.id});
+ const listed=before.data.features.filter((f:any)=>f.entitlement).map((f:any)=>f.key).sort();
+ assert.deepEqual(listed,[...DAY_ONE_OFF].sort(),'staff see all four plan features');
+ for(const f of before.data.features.filter((f:any)=>f.entitlement))assert.equal(f.enabled,false,f.key+' starts off');
+ const saved=await call(staff,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','proactive_v1','live_handover_v1']}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const events=await store.entity('StaffAuditEvent').filter({workspace_id:ws.id});
+ const on=events.filter((e:any)=>e.action==='customer.feature_on').map((e:any)=>detail(e).after?.feature).sort();
+ assert.deepEqual(on,['Live conversations','Proactive messages']);
+ assert.ok(events.some((e:any)=>e.action==='customer.staff_controls_saved'));
+ for(const e of events.filter((e:any)=>e.action==='customer.feature_on'))assert.equal(e.actor,'staff1@detent.invalid');
+ assert.equal((await call(token,'manageProactiveMessages',{workspaceId:ws.id,action:'list'})).status,200);
+ assert.equal((await call(token,'manageLiveHandover',{workspaceId:ws.id,action:'inbox'})).status,200);
+ assert.equal((await call(token,'manageDetentActions',{workspaceId:ws.id,action:'list'})).status,403,'Detent Actions is still off');
+ const after=await call(token,'getWorkspaceData',{action:'workspaces'});
+ assert.deepEqual(after.data.workspaces[0].workspace.entitlements.sort(),['live_handover_v1','proactive_v1']);
+ // Switching one off again is audited by name too.
+ await call(staff,'manageStaffControls',{action:'save',workspaceId:ws.id,values:{capabilities:['conversation_web_v1','live_handover_v1']}});
+ const off=(await store.entity('StaffAuditEvent').filter({workspace_id:ws.id})).filter((e:any)=>e.action==='customer.feature_off');
+ assert.equal(off.length,1);assert.equal(detail(off[0]).after.feature,'Proactive messages');
+ assert.equal((await call(token,'manageProactiveMessages',{workspaceId:ws.id,action:'list'})).status,403);
+});
+
+test('the website never receives an off feature: no proactive messages, no counts, no handover messages',async()=>{
+ const {proactiveForWidget,clearProactiveCache}=await import('../../server/shared/proactive.ts');
+ const service={entities:store.entities('day-one-gating')};
+ const {ws}=await customer();
+ const message=await store.entity('ProactiveMessage').create({workspace_id:ws.id,name:'Welcome',enabled:true,priority:1,text_a:'Hello',conditions:[{type:'time_on_page',op:'gte',value:5}],match:'all'});
+ clearProactiveCache(ws.id);
+ assert.equal(await proactiveForWidget(service,ws),null,'customer enabled a message, but the feature is off');
+ const counted=await visitor('recordProactiveEvent',{key:ws.embed_key,messageId:message.id,event:'impression',variant:'a'});
+ assert.equal(counted.status,403);
+ const on=await store.entity('Workspace').update(ws.id,{capabilities:['proactive_v1']});
+ clearProactiveCache(ws.id);
+ assert.ok(await proactiveForWidget(service,on),'shown once Detent switches it on');
+ // REVIEW-STAFF 14: the customer's own switch stops proactive messages and their counts.
+ const offByCustomer=await store.entity('Workspace').update(ws.id,{assistant_on_website:false});
+ clearProactiveCache(ws.id);
+ assert.equal(await proactiveForWidget(service,offByCustomer),null);
+ assert.equal((await visitor('recordProactiveEvent',{key:ws.embed_key,messageId:message.id,event:'impression',variant:'a'})).status,403);
+ // Handover poll with Live conversations off returns nothing, whatever is stored.
+ const {ws:other}=await customer();
+ const poll=await visitor('visitorLive',{key:other.embed_key,action:'poll',conversationId:'none',sessionToken:'x'});
+ assert.equal(poll.status,200);assert.deepEqual(poll.data,{handover:null,messages:[]});
+});
+
+test('REVIEW-STAFF 14: handover polling obeys the customer and platform switches',async()=>{
+ const {ws}=await customer({capabilities:['live_handover_v1']});
+ const before=await visitor('visitorLive',{key:ws.embed_key,action:'poll',conversationId:'none',sessionToken:'x'});
+ assert.equal(before.status,403,'on: an unknown conversation is refused on its own terms');
+ assert.match(before.data.error,/session has expired/);
+ await store.entity('Workspace').update(ws.id,{assistant_on_website:false});
+ const customerOff=await visitor('visitorLive',{key:ws.embed_key,action:'poll',conversationId:'none',sessionToken:'x'});
+ assert.equal(customerOff.status,403);assert.match(customerOff.data.error,/Assistant unavailable/);
+ await store.entity('Workspace').update(ws.id,{assistant_on_website:true});
+ const {setPlatformSwitch}=await import('../../server/shared/kill-switch-admin.ts');
+ const service={entities:store.entities('day-one-gating')};
+ await setPlatformSwitch(service,{actor:'owner@detent.invalid',on:false,confirm:true});
+ try{
+  const platformOff=await visitor('visitorLive',{key:ws.embed_key,action:'open',visitorId:'v1',pageUrl:'https://shop.example.invalid/'});
+  assert.equal(platformOff.status,403);assert.match(platformOff.data.error,/Assistant unavailable/);
+ }finally{await setPlatformSwitch(service,{actor:'owner@detent.invalid',on:true});}
+});
+
+test('Live never receives Detent Actions tools, and handover is never offered, while the feature is off',async()=>{
+ const {registerDetentActionTools}=await import('../../server/shared/detent-actions-live.ts');
+ const {invalidateDetentActions,runDetentAction}=await import('../../server/shared/detent-actions.ts');
+ const service={entities:store.entities('day-one-gating')};
+ const {ws}=await customer();
+ const action=await store.entity('DetentAction').create({workspace_id:ws.id,name:'Order status',enabled:true,kind:'builtin',builtin:'notify_team',tool_name:'detent_action_order_status',when_to_use:'Order questions',fields:[],revision:1});
+ invalidateDetentActions(ws.id);
+ const live:any={run:async()=>({})};
+ assert.deepEqual(await registerDetentActionTools(live,{service,workspace:ws,conversation:{id:'c1'},channel:'voice',visitor:()=>({id:'',text:''})}),[]);
+ assert.deepEqual(live.detentActionTools,[],'no tools for voice');
+ const text:any={run:async()=>({})};
+ assert.deepEqual(await registerDetentActionTools(text,{service,workspace:ws,conversation:{id:'c1'},channel:'text',visitor:()=>({id:'',text:''})}),[],'no tools for typed chat');
+ const refused:any=await runDetentAction(service,ws,action.id,{},{conversationId:'c1'});
+ assert.equal(refused.status,'refused');assert.equal(refused.code,'not_entitled');
+ const {handoverDecision,liveHandoverTurn}=await import('../../server/shared/live-handover.ts');
+ await store.entity('LiveHandoverSettings').create({workspace_id:ws.id,enabled:true}).catch(()=>null);
+ const decision=await handoverDecision(ws);
+ assert.equal(decision.possible,false);assert.equal(decision.reason,'not_entitled');
+ const conversation=await store.entity('Conversation').create({workspace_id:ws.id,live_handover:{status:'live',id:'gone'}});
+ assert.equal(await liveHandoverTurn({workspace:ws,conversation,visitorText:'Can I speak to a person?'}),null);
+ assert.equal((await store.entity('Conversation').get(conversation.id)).live_handover,null,'a handover in progress is closed when the feature is off');
+});
+
+test('Ask Detent hides guides for features that are not part of the plan; staff see every guide',async()=>{
+ const {ws,token}=await customer();
+ const list=await call(token,'askDetent',{action:'list',workspaceId:ws.id});
+ assert.equal(list.status,200,JSON.stringify(list.data));
+ const keys=list.data.articles.map((a:any)=>a.key);
+ for(const prefix of ['proactive-','live-handover','detent-actions','shop-'])assert.equal(keys.some((k:string)=>k.startsWith(prefix)),false,prefix+' hidden');
+ assert.ok(keys.includes('navigation'));
+ const {ws:entitled,token:entitledToken}=await customer({capabilities:['detent_actions_v1']});
+ const shown=(await call(entitledToken,'askDetent',{action:'list',workspaceId:entitled.id})).data.articles.map((a:any)=>a.key);
+ assert.ok(shown.includes('detent-actions'));assert.equal(shown.includes('proactive-messages'),false);
+ const staff=await signIn('staff2@detent.invalid','admin');
+ const all=(await call(staff,'askDetent',{action:'list',workspaceId:ws.id})).data.articles.map((a:any)=>a.key);
+ for(const key of ['proactive-messages','live-handover','detent-actions','shop-settings'])assert.ok(all.includes(key),key);
+ // Help text for the gating is written without em dashes.
+ const {HELP_ARTICLES}=await import('../../server/content/help-library.ts');
+ const navigation=HELP_ARTICLES.find((a:any)=>a.key==='navigation');
+ assert.match(navigation.body,/appear only when they are part of your plan/);
+});
+
+test('REVIEW-STAFF 10: a customer created from the console is audited; the Detent switch is not writable elsewhere',async()=>{
+ const staff=await signIn('staff3@detent.invalid','admin');
+ const created=await call(staff,'adminConsole',{entity:'Workspace',operation:'create',args:[{business_name:'Console Bridal',owner_email:'console@gating.invalid'}]});
+ assert.equal(created.status,200,JSON.stringify(created.data));
+ const events=await store.entity('StaffAuditEvent').filter({workspace_id:created.data.result.id});
+ assert.ok(events.some((e:any)=>e.action==='customer.created'&&e.actor==='staff3@detent.invalid'));
+ const sneaky=await call(staff,'adminConsole',{entity:'Workspace',operation:'update',args:[created.data.result.id,{status:'paused',capabilities:['proactive_v1']}]});
+ assert.equal(sneaky.status,400,'capabilities never change through the generic console update');
+});
+
+test('ENGAGE_CAPABILITIES: production setting is explicit and staff are warned when voice or Conversation Web would be hidden',async()=>{
+ const unset=caps.capabilityWarnings({PUBLIC_ORIGIN:'https://engage.example.invalid'});
+ assert.equal(unset.length,1);assert.match(unset[0],/not set/);assert.match(unset[0],/voice and the Conversation Web are hidden/);
+ const production=caps.PRODUCTION_CAPABILITIES.join(',');
+ assert.deepEqual(caps.capabilityWarnings({PUBLIC_ORIGIN:'https://engage.example.invalid',ENGAGE_CAPABILITIES:production}),[]);
+ const env={PUBLIC_ORIGIN:'https://engage.example.invalid',ENGAGE_CAPABILITIES:production};
+ for(const key of ['live_voice','conversation_web_v1','voice_forms','guided_handoff'])assert.ok(caps.environmentCapabilities(env).has(key),key);
+ assert.equal(caps.environmentCapabilities(env).has('commerce_v1'),false,'Shop and payments is not in the production setting');
+ assert.match(caps.capabilityWarnings({PUBLIC_ORIGIN:'https://engage.example.invalid',ENGAGE_CAPABILITIES:'guided_handoff'})[0],/leaves out .*live_voice/);
+ assert.deepEqual(caps.capabilityWarnings({PUBLIC_ORIGIN:caps.DEV_ORIGIN}),[],'Dev keeps its built-in defaults');
+ // The documented value matches the code.
+ const {readFileSync}=await import('node:fs');
+ assert.ok(readFileSync(new URL('../../docs/GO-LIVE.md',import.meta.url),'utf8').includes(production));
+ assert.ok(readFileSync(new URL('../../docs/DAY-ONE-GATING.md',import.meta.url),'utf8').includes('ENGAGE_CAPABILITIES='+production));
+ const staff=await signIn('staff4@detent.invalid','admin');
+ const platform=await call(staff,'manageStaffControls',{action:'platform'});
+ assert.equal(platform.status,200);assert.deepEqual(platform.data.production,[...caps.PRODUCTION_CAPABILITIES]);
+ assert.equal(platform.data.warnings.length,1,'this test server has no ENGAGE_CAPABILITIES, so staff see the warning');
+});

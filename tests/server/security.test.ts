@@ -85,8 +85,8 @@ test('only a platform owner can edit plans, prices and the conversation cap',asy
 test('a pilot session pinned to one workspace cannot use the members path into another',async()=>{
  await start();
  const email='pilot-member@a.invalid';
- const home=await store.entity('Workspace').create({name:'Pilot home',owner_email:'pilot-owner@a.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active'});
- const other=await store.entity('Workspace').create({name:'Other bridal',owner_email:'other-owner@b.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active'});
+ const home=await store.entity('Workspace').create({name:'Pilot home',owner_email:'pilot-owner@a.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active',capabilities:['live_handover_v1']});
+ const other=await store.entity('Workspace').create({name:'Other bridal',owner_email:'other-owner@b.invalid',member_emails:[email],embed_key:'embed-'+randomBytes(10).toString('hex'),status:'active',capabilities:['live_handover_v1']});
  const existing=(await store.entity('PilotSettings').filter({name:'pilot'},undefined,1))[0];
  const settings=existing?await store.entity('PilotSettings').update(existing.id,{enabled:true,version:'pilot-v1'}):await store.entity('PilotSettings').create({name:'pilot',enabled:true,version:'pilot-v1'});
  const grant=await store.entity('PilotGrant').create({workspace_id:home.id,email,version:settings.version,session_version:'grant-s1',workspace_version:'',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString()});

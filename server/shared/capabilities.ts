@@ -13,7 +13,10 @@ export const ENVIRONMENT_CAPABILITIES=['guided_handoff','voice_forms','live_voic
 // with streaming_answers_off (see streamed-answer.ts). The capability remains for reporting only: it has no staff switch.
 // v0.7 commerce_v1 (Shop and payments, assisted purchases): off unless ENGAGE_CAPABILITIES lists it and Detent staff switch
 // it on for the workspace. It is never default-on. Purchases then have their own switch in the customer's settings.
-export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1','commerce_v1'] as const;
+// v0.7 day-one gating: proactive_v1, live_handover_v1 and detent_actions_v1 are per-customer entitlements with no
+// environment capability (they are not in ENVIRONMENT_CAPABILITIES, so tenantCapability is always false for them). Read
+// them with featureEntitled in shared/entitlements.ts, never with tenantCapability.
+export const TENANT_CAPABILITIES=['conversation_web_v1','native_voice_v1','native_claims_v1','small_talk_v1','streaming_answers_v1','commerce_v1','proactive_v1','live_handover_v1','detent_actions_v1'] as const;
 
 const LEGACY_DEV=['guided_handoff','voice_forms','live_voice','elevenlabs','conversation_examples','conversation_web_v1'];
 

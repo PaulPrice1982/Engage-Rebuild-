@@ -23,7 +23,7 @@ import {admissionCeilings} from '../../shared/chat-admission.ts';
 import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 import {ENTITLED_FEATURES} from '../../shared/entitlements.ts';
 // Per-customer entitlements that need no environment capability: the staff switch alone turns them on.
-const ENTITLEMENT_ONLY=(ENTITLED_FEATURES as readonly string[]).filter(key=>!(TENANT_CAPABILITIES as readonly string[]).includes(key));
+const ENTITLEMENT_ONLY=(ENTITLED_FEATURES as readonly string[]).filter(key=>!(ENVIRONMENT_CAPABILITIES as readonly string[]).includes(key));
 
 // Features a customer can be given, what each needs, and what it does, in plain words for the screen.
 export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
@@ -31,17 +31,17 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
  native_voice_v1:{label:'Continuous voice (pilot)',detail:'Natural, always-listening voice with interruptions and short acknowledgements.'},
  native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
  small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
+ commerce_v1:{label:'Shop and payments',detail:'The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
  // v0.7 day-one gating (shared/entitlements.ts): off for every customer until ticked here. Only Detent staff can change
  // them, each change is in the staff audit log, and while one is off the customer never sees it anywhere.
  proactive_v1:{label:'Proactive messages',detail:'The customer can add messages that greet website visitors at the right moment. Off: hidden from the customer, and the website never shows them.'},
  live_handover_v1:{label:'Live conversations',detail:'Visitors can ask for a person and the customer’s team can join the chat. Off: hidden from the customer, and visitors are offered a callback instead.'},
  detent_actions_v1:{label:'Detent Actions',detail:'The customer can let the assistant call their own systems for visitors. Off: hidden from the customer, and the assistant is never given these tools.'},
- commerce_v1:{label:'Shop and payments',detail:'The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
 };
 // The tenant capabilities this screen switches. streaming_answers_v1 is a tenant capability kept for reporting only
 // (streaming follows STREAM_ANSWERS and streaming_answers_off), so it has no switch here: listing it showed a blank
 // checkbox that did nothing. A workspace that already carries it keeps it when staff save.
-export const STAFF_FEATURES=[...(TENANT_CAPABILITIES as readonly string[]).filter(key=>key in FEATURES),...ENTITLEMENT_ONLY];
+export const STAFF_FEATURES=(TENANT_CAPABILITIES as readonly string[]).filter(key=>key in FEATURES);
 export const LIMITS={daily_message_limit:[1,1000,500],live_voice_session_limit:[1,10,2],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0]} as const;
 // Spec v3.1 CAP-01: the message limits' ceilings come from the environment (shared/chat-admission.ts). By default they
 // are the pre-v3.1 values (1,000 a day, 20 a minute); the account owner raises them for a high-volume customer.

@@ -274,6 +274,7 @@ Go only if every box is ticked:
 - [ ] A real voice call on Detent test worked.
 - [ ] Kill switch tested both ways (the smoke test does this; also try the Detent switch once by hand on Detent test).
 - [ ] Shop and payments is not offered anywhere (ENGAGE_CAPABILITIES has no `commerce_v1`).
+- [ ] Command Centre, Overview, Platform settings shows no warning under Features allowed in this environment, and the bridal customer's AI & voice staff controls have Proactive messages, Live conversations, Detent Actions and Shop and payments unticked (docs/DAY-ONE-GATING.md).
 - [ ] The smoke test says "Outlook configured: yes" (section 16, part A). If not, the customer can still go ahead on Wednesday with the internal Engage calendar, and Outlook is connected later.
 
 No-go: leave Engage running with no customer switched on, write down what failed, and agree a new time with engineering.

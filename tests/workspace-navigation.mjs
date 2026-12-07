@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {ADMIN_WORKSPACE_GROUPS,PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,WORKSPACE_SECTIONS,currentWorkspaceSection,workspaceSections} from '../src/lib/workspaceNavigation.js';
+import {ADMIN_WORKSPACE_GROUPS,PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,WORKSPACE_SECTIONS,currentWorkspaceSection,workspaceSections,sectionEntitled,ENTITLED_SECTIONS} from '../src/lib/workspaceNavigation.js';
 
 // Exercise the actual JSX and hook lifecycle without calling any customer APIs.
 const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'?tree:'';
@@ -44,11 +44,18 @@ let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'c
 const iconNames=['Activity','LifeBuoy','SlidersHorizontal','ArrowLeft','CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','NotebookPen','Phone','Receipt','ScrollText','ShieldCheck','ShoppingBasket','UserRoundCog','Users','Zap'];
 const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
  deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
- useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,loadBackendCapabilities:async()=>new Set(),
+ useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled,loadBackendCapabilities:async()=>new Set(),
 });
 let tree=layout.render();
 const register=nodes(tree).find(n=>n.type==='Provider').props.value.register;
-const oldCleanup=register({id:'a',name:'Customer A',adminMode:false});
+// v0.7 day-one gating: Proactive messages, Live conversations, Detent Actions and Shop and payments show only for a customer
+// Detent staff have given them (server/shared/entitlements.ts). Off by default: seventeen links; with all four, twenty-one.
+const ALL_PLAN=['commerce_v1','proactive_v1','live_handover_v1','detent_actions_v1'],PLAN_LABELS=['Proactive messages','Live conversations','Detent Actions','Shop and payments'];
+{const off=register({id:'z',name:'Customer Z',adminMode:false});const plain=nodes(layout.render()).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
+ check(plain.length===17&&!plain.some(n=>PLAN_LABELS.includes(n.props['aria-label'])),'day-one gating: a customer without plan features sees seventeen links and none of the four');
+ const one=register({id:'y',name:'Customer Y',adminMode:false,entitlements:['live_handover_v1']});const some=nodes(layout.render()).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
+ check(some.length===18&&some.some(n=>n.props['aria-label']==='Live conversations')&&!some.some(n=>n.props['aria-label']==='Proactive messages'),'day-one gating: only the features switched on for the customer appear');one();off();}
+const oldCleanup=register({id:'a',name:'Customer A',adminMode:false,entitlements:ALL_PLAN});
 tree=layout.render();
 let links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
 check(links.length===21,'registered customer sections render in sidebar (twenty-one with Support, Detent Actions, Proactive messages, Charges, Live conversations, Team calendars, Content and Shop and payments, v0.7; thirteen with Instant replies; v0.13 had twelve)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
@@ -69,7 +76,9 @@ const nextCleanup=register({id:'b',name:'Customer B',adminMode:false});oldCleanu
 check(nodes(tree).some(n=>n.props.title==='Customer B'),'old workspace cleanup cannot clear new workspace');
 location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'};tree=layout.render();
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'stale workspace menu hidden on route change');
-nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});tree=layout.render();
+{const off=nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});const staffPlain=nodes(layout.render()).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
+ check(staffPlain.length===26&&!staffPlain.some(n=>PLAN_LABELS.includes(n.props['aria-label'])),'day-one gating: staff do not see plan features the customer does not have');off();}
+nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true,entitlements:ALL_PLAN});tree=layout.render();
 links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
 // Count changed by design (v0.7): Support and Customer care (staff2), Detent Actions, Proactive messages, Company, Notes & timeline and Audit (staff), Charges and Plan and billing (billing), Live conversations, Team calendars and Content (handoff), Shop and payments and Orders (commerce).
 check(links.length===30,'staff workspace includes all sections (thirty in v0.7; v0.6 had sixteen)');
@@ -121,10 +130,16 @@ let query='?section=ai';
 // Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
 let backendReadiness=new Set(['behaviour-updates-retired-v1']);
 const consoleView=mount('src/components/WorkspaceConsole.jsx','WorkspaceConsole',{
- ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,
+ ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,sectionEntitled,ENTITLED_SECTIONS,NotInPlan:'NotInPlan',
  loadBackendCapabilities:async()=>backendReadiness,readinessUnreachable:()=>false,
 });
-const workspace={id:'synthetic',business_name:'Test workspace',status:'active'};
+// v0.7 day-one gating: this workspace has every plan feature, so every panel renders; the off case is checked below.
+const workspace={id:'synthetic',business_name:'Test workspace',status:'active',entitlements:ALL_PLAN};
+for(const [section,panel] of [['proactive','ProactiveMessagesPanel'],['live','LiveConversations'],['actions','DetentActionsPanel'],['shop','ShopPaymentsSettings']])for(const adminMode of [false,true]){
+ query='?section='+section;const off=consoleView.render({workspace:{id:'plain',business_name:'Plain',status:'active'},adminMode});
+ const page=nodes(off).find(n=>n.type==='NotInPlan');
+ check(page&&page.props.feature===ENTITLED_SECTIONS[section]&&page.props.adminMode===adminMode&&!nodes(off).some(n=>n.type===panel),'day-one gating: opening '+section+' without the feature shows the not-in-plan page, never the panel');
+}
 for(const section of workspaceSections(true)){
  query='?section='+section.id;
  tree=consoleView.render({workspace,adminMode:false});
@@ -157,7 +172,7 @@ query='?section=ai';tree=consoleView.render({workspace,adminMode:true});check(no
 query='?section=knowledge';tree=consoleView.render({workspace,adminMode:false});await Promise.resolve();tree=consoleView.render({workspace,adminMode:false});
 check(!nodes(tree).some(n=>n.type==='LearningPanel')&&nodes(tree).find(n=>n.type==='KnowledgePanel').props.onSuggestions===undefined,'retired: no behaviour updates on Knowledge');
 backendReadiness=new Set(['shared-coordination-v1']);const rollbackView=mount('src/components/WorkspaceConsole.jsx','WorkspaceConsole',{
- ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,
+ ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,sectionEntitled,ENTITLED_SECTIONS,NotInPlan:'NotInPlan',
  loadBackendCapabilities:async()=>backendReadiness,readinessUnreachable:()=>false});
 rollbackView.render({workspace,adminMode:false});await new Promise(resolve=>setTimeout(resolve,0));tree=rollbackView.render({workspace,adminMode:false});
 check(nodes(tree).some(n=>n.type==='LearningPanel'),'rollback stage: suggested improvements are on Knowledge again');

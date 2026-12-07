@@ -68,7 +68,7 @@ test.after(async()=>{net.useDetentActionNetwork(null);server.close();await store
 
 const base=`https://api.customer.test:${port}`;
 let counter=0;
-async function workspace(extra:any={}){counter++;return service.entities.Workspace.create({business_name:'Synthetic Shop '+counter,owner_email:'owner'+counter+'@example.invalid',embed_key:'synthetic-key-'+counter+'-abcdef',contact_email:'team'+counter+'@example.invalid',...extra});}
+async function workspace(extra:any={}){counter++;return service.entities.Workspace.create({business_name:'Synthetic Shop '+counter,owner_email:'owner'+counter+'@example.invalid',embed_key:'synthetic-key-'+counter+'-abcdef',contact_email:'team'+counter+'@example.invalid',capabilities:['detent_actions_v1'],...extra});}
 async function saveAction(ws:any,raw:any,secret=''){
  const values=da.normaliseAction(raw);
  let row=await service.entities.DetentAction.create({workspace_id:ws.id,...values,tool_name:da.TOOL_PREFIX+da.slug(values.name)+'_'+counter,revision:1});
@@ -339,7 +339,7 @@ test('a typed conversation triggers a Detent Action end to end with the provider
   const values=da.normaliseAction(orderAction({confirm_required:true}));
   const row={id:'act-e2e',workspace_id:'ws-synthetic',...values,tool_name:'detent_action_order_status_e2e',revision:1,has_secret:true,secret_ciphertext:da.sealSecret('ws-synthetic','act-e2e',SECRET)};
   da.invalidateDetentActions('ws-synthetic');
-  const ctx=await fixture({seed:{DetentAction:[row]}});
+  const ctx=await fixture({seed:{DetentAction:[row]},workspaceExtra:{capabilities:['detent_actions_v1']}});
   const before=seen.length,released:any[]=[];
   const first=await (await ctx.post(ctx.chat,{message:'Where is my order? order_number is A777'})).json();
   assert.match(first.answer,/confirm/i,'the assistant asks the visitor to confirm first');assert.equal(seen.length,before);
