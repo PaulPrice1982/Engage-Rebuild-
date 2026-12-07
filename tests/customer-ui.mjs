@@ -714,3 +714,13 @@ console.log('9 small talk staff rule checks passed.');
  check(portal.calls.join(',')==='settings,me','the console still checks the sign-in');
  console.log(authChecks+' widget sign-in checks passed.');
 }
+// v0.7 widget e2e: on iPhone and iPad every text box in the chat was 12px or 14px, so iOS Safari zoomed the customer's
+// page whenever a visitor tapped the question box or a form field. Touch screens now get 16px boxes inside the chat.
+{
+ let zoomChecks=0;const check=(value,label)=>{assert.ok(value,label);zoomChecks++;};
+ const css=fs.readFileSync('src/index.css','utf8');
+ const coarse=/@media\s*\(pointer:\s*coarse\)\s*\{([^{}]*)\{([^{}]*)\}/.exec(css);
+ check(coarse&&/\.kb-widget textarea/.test(coarse[1])&&/\.kb-widget input/.test(coarse[1])&&/\.kb-widget select/.test(coarse[1])&&/font-size:\s*16px/.test(coarse[2]),'touch screens get 16px text boxes in the chat');
+ check(/className="kb-widget[^"]*"[^]*?<WidgetChat/.test(fs.readFileSync('src/pages/Widget.jsx','utf8')),'the visitor chat page carries the kb-widget scope');
+ console.log(zoomChecks+' widget touch text size checks passed.');
+}

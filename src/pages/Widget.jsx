@@ -66,7 +66,7 @@ export default function Widget() {
   }
 
   return (
-    <div className="h-screen w-full">
+    <div className="kb-widget h-screen w-full">
       <WidgetChat config={config} workspaceKey={key} />
     </div>
   );
