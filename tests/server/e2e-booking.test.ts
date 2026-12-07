@@ -47,13 +47,17 @@ async function owner(workspaceId:string,email=BRIDAL_OWNER){
 let seeded:any=null;
 const bridal=async()=>seeded||(seeded=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_test_0001'}));
 
-test('typed appointment request: the form Live opens is accepted, saved as an appointment request, the team is emailed and the calendar lists it',async()=>{
- const {workspace}=await bridal();
+// A business that has not published calendar settings: appointments arrive as requests for the team to confirm.
+// (This test first ran against the calendar workspace; it moved here when a published calendar began letting the visitor
+// pick the time, which the next test covers.)
+test('typed appointment request, no published calendar: the request form is accepted, saved as an appointment request, the team is emailed and the calendar lists it',async()=>{
+ const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_request_0001',calendar:false});
  const v=visitor(workspace.embed_key);
  const turn=await v.say('Hello, can I book a bridal appointment please?');
  assert.equal(turn.status,200);
  assert.equal(turn.data.bd?.detailsRequired,true,'the appointment form is on screen');
  assert.equal(turn.data.bd?.requestType,'appointment');
+ assert.notEqual(turn.data.bd?.bookable,true,'no calendar times without a published calendar');
  assert.doesNotMatch(turn.data.answer,/\b(?:your|what(?:'s| is))\b.{0,20}\b(?:name|email|phone)\b\?/i,'typed chat never asks for contact details');
  const before=outbox().length;
  // Before the fix this was refused with "Tell the assistant which service you'd like to discuss before arranging a call."
@@ -69,6 +73,28 @@ test('typed appointment request: the form Live opens is accepted, saved as an ap
  const listed=await staff('manageInternalCalendar',{action:'list',from:from.toISOString(),to:to.toISOString()});
  assert.equal(listed.status,200);
  assert.ok(listed.data.pending.some((row:any)=>row.id===lead.id),'awaiting confirmation on the Calendar page');
+});
+
+test('typed appointment request, published calendar: the visitor picks a time, it is booked as an appointment, emailed and shown on the Calendar page',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const turn=await v.say('Hello, can I book a bridal appointment please?');
+ assert.equal(turn.data.bd?.requestType,'appointment');assert.equal(turn.data.bd?.bookable,true,'the appointment form offers calendar times');
+ const again=await v.say('It is for my wedding in June');
+ assert.equal(again.data.bd?.requestType,'appointment','a later turn keeps the appointment form, it does not turn into a callback');
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.equal(times.status,200,JSON.stringify(times.data));assert.ok(times.data.slots.length>0);
+ const before=outbox().length;
+ const saved=await v.call('manageCallbacks',{action:'submit',name:'Cara Lane',email:'cara@example.invalid',phone:'07700900789',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
+ assert.match(saved.data.message,/appointment is booked/i);
+ const row=await store.entity('CallbackRequest').get(saved.data.requestId);
+ assert.equal(row.appointment_kind,'appointment');assert.equal(row.reservation_state,'reserved');
+ assert.ok(await mailTo('cara@example.invalid',before),'the visitor is emailed');
+ const staff=await owner(workspace.id);
+ const listed=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+21*86400000).toISOString()});
+ const item=listed.data.items.find((i:any)=>i.id===row.id);
+ assert.ok(item,'on the Calendar page');assert.equal(item.kind,'appointment');
 });
 
 test('typed callback request: the callback form offers calendar times, reserves one and emails the visitor and the team',async()=>{

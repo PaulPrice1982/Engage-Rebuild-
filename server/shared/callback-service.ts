@@ -26,7 +26,7 @@ export async function offerSlots(config:any,range:any=null){if(config.provider==
 // leaves a durable unknown state and a capacity hold until reconciliation proves the result.
 export async function createCallback(workspace:any,conversation:any,config:any,body:any){
  const contact=contactInput(body),answers=typedAnswers(config,body.answers);
- const appointment=conversation.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal';
+ const appointment=(conversation.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal')||(!!conversation.live_booking_at&&conversation.guided_request_type==='appointment'&&config.provider!=='manual');
  const errors={...contact.errors,...answers.errors};if(Object.keys(errors).length)return {errors};
  if(body.confirmed!==true||body.consent!==true)fail(400,'Review your details and agree to share them before confirming.');
  if(!/^[a-zA-Z0-9-]{16,80}$/.test(String(body.idempotencyKey||'')))fail(400,'Refresh the callback form and try again.');
