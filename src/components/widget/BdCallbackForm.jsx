@@ -3,10 +3,13 @@ import {base44} from '@/api/base44Client';
 const input='w-full rounded-sm border border-input bg-background p-2 text-sm';
 const display=value=>Array.isArray(value)?value.join(', '):typeof value==='boolean'?(value?'Yes':'No'):String(value??'');
 // Spec v3.2 D3: details the visitor already typed in the chat arrive as prefill and fill only empty boxes, for them to check.
-export const fillEmpty=(values,prefill)=>{const next={...values};let changed=false;for(const key of ['name','email','phone'])if(prefill?.[key]&&!String(next[key]||'').trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:values;};
+// Form-aware Live: other details the visitor gave (notes, a preferred time, the business's own questions) fill empty boxes too.
+export const fillEmpty=(values,prefill)=>{const next={...values};let changed=false;for(const key of ['name','email','phone','details','preferredTime'])if(prefill?.[key]&&!String(next[key]||'').trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:values;};
 export default function BdCallbackForm({workspaceKey,hostOrigin,session,onDone,prefill=null}){
  const [config,setConfig]=useState(null),[step,setStep]=useState('form'),[values,setValues]=useState({name:'',email:'',phone:'',details:'',preferredTime:''}),[answers,setAnswers]=useState({}),[consent,setConsent]=useState(false),[marketing,setMarketing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[errors,setErrors]=useState({}),[slots,setSlots]=useState([]),[start,setStart]=useState(''),[reason,setReason]=useState(''),[key]=useState(()=>crypto.randomUUID());
- useEffect(()=>{setValues(v=>fillEmpty(v,prefill));},[prefill?.name,prefill?.email,prefill?.phone]);
+ useEffect(()=>{setValues(v=>fillEmpty(v,prefill));},[prefill?.name,prefill?.email,prefill?.phone,prefill?.details,prefill?.preferredTime]);
+ const prefillAnswers=JSON.stringify(prefill?.answers||{});
+ useEffect(()=>{const given=prefill?.answers||{};setAnswers(a=>{const next={...a};let changed=false;for(const [key,value] of Object.entries(given))if(typeof value==='string'&&value&&(next[key]===undefined||next[key]==='')){next[key]=value;changed=true;}return changed?next:a;});},[prefillAnswers]);
  const invoke=async payload=>(await base44.functions.invoke('manageCallbacks',{key:workspaceKey,hostOrigin,...session(),...payload})).data;
  useEffect(()=>{let active=true;invoke({action:'context'}).then(p=>{if(active)setConfig(p.config);}).catch(()=>{if(active)setError('Callback details could not be loaded. Close and reopen this form to retry.');});return()=>{active=false;};},[]);
  const visible=field=>!field.condition||String(answers[field.condition.key]??'')===String(field.condition.equals);

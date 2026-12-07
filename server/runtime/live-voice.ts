@@ -35,6 +35,7 @@ import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
+import {formInstructions} from '../shared/live-form.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
@@ -312,7 +313,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
  const liveApproved=await liveApprovedAnswers(service,workspace).catch(()=>[]);
  const toolDefinitions=await actionTools;
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})+detentActionInstructions(live);
+ const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live);
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
@@ -338,9 +339,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});
-     const learned=live.ops.length>0;live.ops.length=0;live.bd=null;
+     const learned=live.ops.length>0;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
-     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})+detentActionInstructions(live)}});});
+     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)}});});
     return {messageId:message.id,sources,grounded,bd};},
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
