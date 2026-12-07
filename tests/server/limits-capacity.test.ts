@@ -226,4 +226,6 @@ test('a full platform is logged, flagged under Usage alerts today and emailed on
  assert.match(sent[0].body,/All 250 voice lines[\s\S]*LIVE_VOICE_MAX_SESSIONS/);assert.doesNotMatch(sent[0].subject+sent[0].body,/—/);
  assert.deepEqual((await messageAlertFlags(service)).map((f:any)=>[f.workspace_id,f.kinds]),[['platform',['voice_platform_capacity']]]);
  assert.match(read('server/runtime/live-voice.ts'),/reason==='platform_limit'\)reportPlatformFull/);
+ // A daily count of voice starts no longer stops a busy customer's visitors (found by the load test).
+ assert.doesNotMatch(read('server/functions/manageLiveVoice/entry.ts'),/reserveVoiceUse|Voice usage limit reached/);
 });
