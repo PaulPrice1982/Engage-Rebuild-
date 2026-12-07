@@ -21,6 +21,9 @@ export const UNLOCKED=new Set([
  'manageProviderCosts',
  // v0.7 staff console: the audit log only reads; an export queues a job (its own lock) and a download only reads a file.
  'manageStaffAudit','manageCustomerExport',
+ // v0.7 Detent Actions: test runs and MCP listings make network calls, so the handler takes its own short
+ // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
+ 'manageDetentActions',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);

@@ -13,6 +13,8 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/012-conversation-audit.sql',lock:'conversation-audit-schema-v1',tables:['ConversationAuditEvent']},
  // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.
  {file:'database/013-customer-care.sql',lock:'customer-care-schema-v1',tables:['CommunicationLog','CustomerHealth','OnboardingChecklist','OperationsSnapshot','SupportRequest']},
+ // v0.7 Detent Actions: customer-configured actions, their MCP servers, run history and the plan limit.
+ {file:'database/016-detent-actions.sql',lock:'detent-actions-schema-v1',tables:['DetentAction','DetentActionPolicy','DetentActionRun','DetentActionServer']},
 ];
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;
 export const ALL_FEATURE_TABLES=REVIEWED_MIGRATIONS.flatMap(item=>item.tables);

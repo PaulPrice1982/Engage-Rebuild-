@@ -31,6 +31,7 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import DetentActionsPanel from '@/components/DetentActionsPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
@@ -87,6 +88,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws}/></div>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
+        {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
         {section==='data'&&adminMode&&<CustomerExportPanel workspace={ws}/>}
         {section==='company'&&adminMode&&<CustomerCompany workspace={ws}/>}
