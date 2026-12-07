@@ -9,7 +9,7 @@
 //  message_rate         threshold = the per-minute number crossed, once a day
 //  conversation_length  threshold = the long-conversation number crossed, once a day (the conversation is flagged too)
 //  visitor_abuse        threshold = the per-visitor limit, once a day: the abuse limit stopped a visitor's messages
-import {admissionLimits,DAY} from './chat-admission.ts';
+import {admissionLimits,dailyUsage} from './chat-admission.ts';
 
 export const MESSAGE_ALERT_KINDS=['daily_messages','message_rate','conversation_length','visitor_abuse'] as const;
 // Shown in the staff console's Usage alerts today panel (message alerts per customer, plus the platform voice cap).
@@ -78,7 +78,7 @@ export async function recordUsageAlerts({service,workspace,usage,conversation=nu
 // Today's figures for the Command Centre and the staff console. counter reads the shared daily counter.
 export async function messageUsage(service:any,workspace:any,{value,now=new Date()}:{value?:(scope:string,key:string,o:{windowMs:number})=>Promise<number>,now?:Date}={}){
  const limits=admissionLimits(workspace),day=utcDay(now);
- const used=value?await value('chat-day',workspace.id,{windowMs:DAY}).catch(()=>0):0;
+ const used=value?await dailyUsage(value,workspace.id):0;
  const alerts=listOf(await service.entities.UsageAlert.filter({workspace_id:workspace.id,cycle:day},'-created_date',50).catch(()=>[]))
   .filter((row:any)=>(MESSAGE_ALERT_KINDS as readonly string[]).includes(row.kind))
   .map((row:any)=>({kind:row.kind,threshold:row.threshold,status:row.status,created_date:row.created_date,conversation_id:row.conversation_id||''}));

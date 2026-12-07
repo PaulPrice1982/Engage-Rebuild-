@@ -13,7 +13,7 @@
 // Usage: node --import tsx scripts/load/capacity-mixed.ts --voice 250 --users 1000 [--turns 2] [--tenants 4] [--clients 4]
 //   [--cap N] (platform voice cap; default = --voice) [--extra N] (voice starts past the cap, overload) [--hold S] (keep
 //   the calls open S seconds after typed chat ends, sampling memory and event-loop lag: soak)
-//   [--fail 0.1] (share of voice starts where the fake provider answers 429) [--out report.json]
+//   [--ramp S] (spread the voice starts evenly over S seconds instead of one instant) [--fail 0.1] (share of voice starts where the fake provider answers 429) [--out report.json]
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir,cpus} from 'node:os';
 import {join} from 'node:path';
@@ -22,7 +22,7 @@ import {execFileSync,spawn} from 'node:child_process';
 
 const arg=(name:string,fallback:any)=>{const i=process.argv.indexOf('--'+name);return i<0?fallback:process.argv[i+1];};
 const VOICE=Number(arg('voice',250)),USERS=Number(arg('users',1000)),TURNS=Number(arg('turns',2)),TENANTS=Number(arg('tenants',4)),OUT=String(arg('out',''));
-const CLIENTS=Math.max(1,Number(arg('clients',Math.ceil(USERS/1000)))),CAP=Number(arg('cap',VOICE||1)),EXTRA=Number(arg('extra',1)),HOLD=Number(arg('hold',0)),FAIL=Number(arg('fail',0));
+const CLIENTS=Math.max(1,Number(arg('clients',Math.ceil(USERS/1000)))),CAP=Number(arg('cap',VOICE||1)),EXTRA=Number(arg('extra',1)),HOLD=Number(arg('hold',0)),FAIL=Number(arg('fail',0)),RAMP=Number(arg('ramp',0));
 const dir=mkdtempSync(join(tmpdir(),'engage-capacity-'));
 const ORIGIN='https://loadtest.invalid';
 const env={NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
@@ -67,7 +67,7 @@ const qualify=Promise.all(Array.from({length:CLIENTS},(_,i)=>runClient(Math.floo
 
 // Voice: all calls started at once, spread over the businesses.
 const voiceStarted=performance.now();
-const starts=await Promise.all(Array.from({length:VOICE},(_,i)=>{const tenant=keys[i%keys.length];return post('manageLiveVoice',{key:tenant.key,hostOrigin:ORIGIN,action:'start',sdp:SDP},'10.200.'+(i>>8)+'.'+(i&255)).then(r=>({...r,tenant:tenant.key}),e=>({status:0,ms:0,error:String(e?.message||e)}));}));
+const starts=await Promise.all(Array.from({length:VOICE},async(_,i)=>{if(RAMP>0)await new Promise(r=>setTimeout(r,i*RAMP*1000/Math.max(1,VOICE)));const tenant=keys[i%keys.length];return post('manageLiveVoice',{key:tenant.key,hostOrigin:ORIGIN,action:'start',sdp:SDP},'10.200.'+(i>>8)+'.'+(i&255)).then(r=>({...r,tenant:tenant.key}),e=>({status:0,ms:0,error:String(e?.message||e)}));}));
 const voiceWallMs=Math.round(performance.now()-voiceStarted);
 const typed=await qualify;
 const holdSamplesFrom=samples.length;if(HOLD>0)await new Promise(r=>setTimeout(r,HOLD*1000));

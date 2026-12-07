@@ -48,6 +48,15 @@ type Counter={hit:(scope:string,key:string,o:{windowMs:number,limit:number})=>Pr
 export const MINUTE=60_000,DAY=86_400_000;
 // The usage counters are counted without a ceiling: they measure, they never refuse.
 const UNCAPPED=1e12;
+// v0.7 limits: a customer's usage counters are spread over USAGE_SHARDS rows (summed when read), so one busy customer
+// (thousands of conversations at once) does not queue every message on a single counter row. They only feed alerts,
+// so the per-minute alert is checked per shard against an even share of the threshold.
+export const USAGE_SHARDS=8;
+const shardKey=(id:string,shard:number)=>id+'#'+shard;
+export async function dailyUsage(value:(scope:string,key:string,o:{windowMs:number})=>Promise<number>,workspaceId:string){
+ const counts=await Promise.all(Array.from({length:USAGE_SHARDS},(_,i)=>value('chat-day',shardKey(workspaceId,i),{windowMs:DAY}).catch(()=>0)));
+ return counts.reduce((a,b)=>a+(Number(b)||0),0);
+}
 
 // Shared-counter admission. Takes a hit from each abuse limit (refusing if one is over, and giving back any hits already
 // taken), then counts the message against the customer's minute and day usage. Returns {refused:null, release, usage}
@@ -66,10 +75,14 @@ export function counterAdmission(counter:Counter,env:any=process.env){
    taken.push([scope,key,MINUTE]);
   }
   // The customer's minute usage: counted up to its alert threshold; a hit over it is the minute alert, not a refusal.
-  const minute=await counter.hit('chat-minute',workspace.id,{windowMs:MINUTE,limit:limits.minute});
-  if(minute.allowed)taken.push(['chat-minute',workspace.id,MINUTE]);
-  await counter.hit('chat-day',workspace.id,{windowMs:DAY,limit:UNCAPPED});taken.push(['chat-day',workspace.id,DAY]);
-  const day=counter.value?await counter.value('chat-day',workspace.id,{windowMs:DAY}).catch(()=>0):0;
+  const shard=Math.floor(Math.random()*USAGE_SHARDS),minuteKey=shardKey(workspace.id,shard),dayKey=shardKey(workspace.id,shard);
+  const minute=await counter.hit('chat-minute',minuteKey,{windowMs:MINUTE,limit:Math.max(1,Math.ceil(limits.minute/USAGE_SHARDS))});
+  if(minute.allowed)taken.push(['chat-minute',minuteKey,MINUTE]);
+  await counter.hit('chat-day',dayKey,{windowMs:DAY,limit:UNCAPPED});taken.push(['chat-day',dayKey,DAY]);
+  // One read per message: this shard's count times the shard count estimates the day; all shards are summed only when
+  // the estimate nears the 80% alert, so the alert figures (and emails) use the exact total.
+  let day=0;
+  if(counter.value){const own=await counter.value('chat-day',dayKey,{windowMs:DAY}).catch(()=>0);day=own*USAGE_SHARDS;if(day>=limits.day*0.7)day=await dailyUsage(counter.value,workspace.id);}
   return {refused:null,release:giveBack,usage:{day,allowance:limits.day,minuteOver:!minute.allowed,minuteLimit:limits.minute}};
  };
 }

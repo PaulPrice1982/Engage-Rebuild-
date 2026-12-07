@@ -185,7 +185,7 @@ test('staff set the thresholds, abuse limit and voice settings per customer (aud
  assert.deepEqual(result.data.flags,[{workspace_id:'ws-s',kinds:['daily_messages','conversation_length'],daily:80,business_name:'Synthetic Bridal'}],'only today’s message alerts are flagged');
  const customer=(await loadSource('server/functions/manageUsageLimits/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},'../../shared/pilot.ts':{requestUser:async()=>({email:'owner@synthetic.example',role:'user'})},
   '../../shared/access.ts':{authorizeWorkspace:async(_c:any,_u:any,id:string)=>id==='ws-s'?{workspace:await service.entities.Workspace.get('ws-s')}:{error:'Forbidden',status:403}}})).default;
- const status=await customer(new Request('https://engage.example.invalid/api/functions/manageUsageLimits',{method:'POST',body:JSON.stringify({action:'status',workspaceId:'ws-s'})}),{value:async()=>1700});
+ const status=await customer(new Request('https://engage.example.invalid/api/functions/manageUsageLimits',{method:'POST',body:JSON.stringify({action:'status',workspaceId:'ws-s'})}),{value:async(_scope:string,key:string)=>key==='ws-s#0'?1700:0});
  const body=await status.json();
  assert.equal(body.usage.used,1700);assert.equal(body.usage.allowance,2000);assert.equal(body.usage.percent,85);
  assert.match(body.usage.notice,/1,700 of the 2,000 visitor messages a day in your plan\. It keeps answering every visitor/);

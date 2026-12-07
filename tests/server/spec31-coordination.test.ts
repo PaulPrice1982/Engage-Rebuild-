@@ -12,7 +12,7 @@ const store=await import('../../server/runtime/store.ts');
 const coord=await import('../../server/runtime/coordination.ts');
 const {sharedRateLimit}=await import('../../server/runtime/shared-rate-limit.ts');
 const {lockKeyFor}=await import('../../server/runtime/lock-policy.ts');
-const {counterAdmission,admissionLimits,admissionCeilings}=await import('../../server/shared/chat-admission.ts');
+const {counterAdmission,admissionLimits,admissionCeilings,dailyUsage}=await import('../../server/shared/chat-admission.ts');
 const {isInternalRequest}=await import('../../server/runtime/internal.ts');
 test.after(async()=>{await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
 
@@ -117,7 +117,8 @@ test('chat admission: the customer allowances are alerts only; per-visitor and p
  assert.deepEqual(address,[null,null,'visitor'],'a script rotating visitor ids is stopped by its network address');
  assert.equal(await coord.counterValue('chat-visitor','ws-address\nbot2',{windowMs:60_000}),0,'a refused message gives its visitor hit back');
  const ok:any=(await admit({id:'ws-other'},'v1'));assert.equal(ok.refused,null,'another customer is unaffected');
- await ok.release();assert.equal(await coord.counterValue('chat-day','ws-other',{windowMs:86_400_000}),0,'a turn that is not recorded gives its hits back');
+ // v0.7 limits: the daily usage counter is sharded (one customer's messages no longer queue on one row), so it is read with dailyUsage.
+ await ok.release();assert.equal(await dailyUsage(coord.counterValue,'ws-other'),0,'a turn that is not recorded gives its hits back');
 });
 
 test('staff can set a customer’s message alert thresholds within the bounds the account owner set',async()=>{
