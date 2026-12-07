@@ -27,6 +27,9 @@ import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
+// v0.7 staff2: Support (customer and staff) and Customer care (staff)
+import SupportPanel from '@/components/care/SupportPanel';
+import CustomerCarePanel from '@/components/care/CustomerCarePanel';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
   const [ws, setWs] = useState(workspace);
@@ -100,6 +103,10 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
           <AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="settings"/>
           <div className="mt-6"><EmbedPanel workspace={ws} /></div>
         </div>}
+        {/* v0.7 staff2 START */}
+        {section==='support'&&<div><SupportPanel workspace={ws} adminMode={adminMode}/></div>}
+        {section==='care'&&adminMode&&<div><CustomerCarePanel workspace={ws}/></div>}
+        {/* v0.7 staff2 END */}
         {section==='conversations'&&<div>
           <ConversationsPanel workspace={ws} />
         </div>}

@@ -32,6 +32,12 @@ import AdminSectorLearning from '@/pages/AdminSectorLearning';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import RequireAdmin from '@/components/RequireAdmin';
 import ConsoleLayout from '@/components/ConsoleLayout';
+// v0.7 staff2 START: support queue, operations, communications log, health and alert settings
+import AdminSupport from '@/pages/AdminSupport';
+import AdminOperations from '@/pages/AdminOperations';
+import AdminCommunications from '@/pages/AdminCommunications';
+import AdminCareSettings from '@/pages/AdminCareSettings';
+// v0.7 staff2 END
 
 const AuthenticatedApp = () => {
   const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } = useAuth();
@@ -88,6 +94,12 @@ const AuthenticatedApp = () => {
             <Route path="/admin/customers" element={<AdminCustomers />} />
             <Route path="/admin/customers/:workspaceId" element={<AdminWorkspace />} />
             <Route path="/admin/sector-learning" element={<AdminSectorLearning />} />
+            {/* v0.7 staff2 START */}
+            <Route path="/admin/support" element={<AdminSupport />} />
+            <Route path="/admin/operations" element={<AdminOperations />} />
+            <Route path="/admin/communications" element={<AdminCommunications />} />
+            <Route path="/admin/care-settings" element={<AdminCareSettings />} />
+            {/* v0.7 staff2 END */}
           </Route>
         </Route>
       </Route>

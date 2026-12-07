@@ -1,0 +1,49 @@
+{
+  "name": "OnboardingChecklist",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "target_go_live": {
+      "type": "string"
+    },
+    "went_live_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

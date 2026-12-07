@@ -1,12 +1,19 @@
 import {entities} from './store.ts';
 import {recordModelUsage} from '../shared/usage.ts';
 import {smtpSettings} from './smtp.ts';
+import {sendRecorded} from '../shared/communications.ts';
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import mammoth from 'mammoth';
 import {PDFParse} from 'pdf-parse';
-export async function sendEmail({to,subject,body,template_name,variables={}}:any){
+// v0.7 (staff2): a caller that passes `log` gets the outcome written to the communications log (template, recipient,
+// time and delivery status; never the body). Callers without `log` (visitor booking emails) are not logged.
+export async function sendEmail({log,...message}:any){
+ if(!log)return deliverEmail(message);
+ return sendRecorded({entities:entities()},deliverEmail,message,log);
+}
+async function deliverEmail({to,subject,body,template_name,variables={}}:any){
  if(process.env.ENGAGE_LOCAL_TEST==='true'){
   const directory=path.join(process.env.LOCAL_DATA_DIR||'var/local-test','outbox');await mkdir(directory,{recursive:true});
   await writeFile(path.join(directory,Date.now()+'-'+randomBytes(6).toString('hex')+'.json'),JSON.stringify({to,subject,body,template_name,variables,created_at:new Date().toISOString()},null,2));return {sent:true,local:true};

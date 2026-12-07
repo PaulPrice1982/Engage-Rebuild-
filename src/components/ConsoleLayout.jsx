@@ -3,11 +3,13 @@ import {useCallback,useEffect,useMemo,useState} from 'react';
 import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
 import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,Mail,MessageSquare,MessagesSquare,Phone,ShieldCheck,UserRoundCog,Users,Zap} from 'lucide-react';
+// v0.7 staff2: Command Centre customer care icons
+import {Activity,LifeBuoy,SlidersHorizontal} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
-const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users,Zap};
+const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users,Zap,CircleHelp,ShieldCheck};// v0.7 staff2: CircleHelp (Support), ShieldCheck (Customer care)
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();
@@ -72,10 +74,14 @@ export default function ConsoleLayout(){
  const items=[{to:'/admin/connections',label:'Connections',Icon:Code2},{to:'/admin',label:'Overview',Icon:LayoutDashboard,end:true},{to:'/admin/customers',label:'Customers',Icon:Building2},{to:'/admin/sector-learning',label:'Insights',Icon:Lightbulb}];
  const platformItems=[{to:'/admin/ask-detent',label:'Ask Detent',Icon:CircleHelp},{to:'/admin/integrations',label:'OpenAI',Icon:MessageSquare,end:true},{to:'/admin/integrations/anthropic',label:'Claude',Icon:MessageSquare},{to:'/admin/integrations/elevenlabs',label:'ElevenLabs',Icon:MessageSquare},{to:'/admin/email',label:'Email',Icon:Mail},{to:'/admin/access',label:'Admin access',Icon:UserRoundCog},{to:'/admin/provider-rates',label:'Provider rates',Icon:ListChecks},{to:'/admin/provider-costs',label:'Provider costs',Icon:History}];
  if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'||backend?.has('platform-guardrails-v1'))platformItems.unshift({to:'/admin/guardrails',label:'Guardrails',Icon:ShieldCheck});
+ // v0.7 staff2 (support queue, operations, communications log, health and alert settings) START
+ const careItems=[{to:'/admin/support',label:'Support',Icon:LifeBuoy},{to:'/admin/operations',label:'Operations',Icon:Activity},{to:'/admin/communications',label:'Communications',Icon:Mail}];
+ platformItems.push({to:'/admin/care-settings',label:'Health and alerts',Icon:SlidersHorizontal});
+ // v0.7 staff2 END
  const matches=item=>item.end?location.pathname===item.to:location.pathname===item.to||location.pathname.startsWith(item.to+'/');
  const platformSelected=platformItems.some(matches);
  const platformOpen=platformChoice===null?platformSelected:platformChoice;
- const page=[...platformItems,...items].find(matches);
+ const page=[...platformItems,...items,...careItems].find(matches);// v0.7 staff2: careItems
  const ccLink=({to,label,Icon,end})=><NavLink key={to} to={to} end={end} aria-label={label} title={label} className="ep-nav-link"><Icon aria-hidden="true" strokeWidth={1.75}/><span>{label}</span></NavLink>;
  const shown=visibleWorkspace;
  const staffSections=workspaceSections(true);
@@ -97,6 +103,7 @@ export default function ConsoleLayout(){
     </nav>
    </>:<nav aria-label="Command centre" className="ep-nav">
     <div className="ep-nav-group">{items.map(ccLink)}</div>
+    {/* v0.7 staff2 START */}<div className="ep-nav-group"><p className="ep-nav-label">Customer care</p>{careItems.map(ccLink)}</div>{/* v0.7 staff2 END */}
     <div className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={platformOpen} aria-controls="ep-platform-links" onClick={()=>setPlatformChoice(!platformOpen)}>Platform settings<span aria-hidden="true">{platformOpen?'−':'+'}</span></button><div id="ep-platform-links" hidden={!platformOpen}>{platformItems.map(ccLink)}</div></div>
    </nav>}
    <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p></div>

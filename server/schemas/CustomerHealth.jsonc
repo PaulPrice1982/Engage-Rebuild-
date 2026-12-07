@@ -1,0 +1,64 @@
+{
+  "name": "CustomerHealth",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "score": {
+      "type": "number"
+    },
+    "rating": {
+      "type": "string"
+    },
+    "reasons": {
+      "type": "array"
+    },
+    "signals": {
+      "type": "array"
+    },
+    "computed_at": {
+      "type": "string"
+    },
+    "computed_day": {
+      "type": "string"
+    },
+    "history": {
+      "type": "array"
+    },
+    "at_risk_suggested": {
+      "type": "boolean"
+    },
+    "suggestion_dismissed_at": {
+      "type": "string"
+    },
+    "suggestion_dismissed_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
