@@ -10,7 +10,7 @@ import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
 import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
-import {appointmentTypes,appointmentHandling} from './callback-schema.ts';
+import {appointmentTypes,appointmentHandling,chosenHandling} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -59,7 +59,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  // form only", or while the connected diary needs reconnecting, no times are offered on any channel (typed or voice)
  // and the BOOKING METHOD rule says so.
  const appointments=appointmentHandling(workspace,conversation?.callback_config);
- if(appointments!=='diary')calendarLive=false;
+ // Enforced once anything is known (a choice, or the published calendar on this conversation); with neither, the older
+ // calendar method is left as it was (it is not live in production: LIVE_BOOKING_IMPLEMENTED in calendar.ts).
+ if(appointments!=='diary'&&(chosenHandling(workspace)||conversation?.callback_config?.provider))calendarLive=false;
  self.appointments=appointments;
  self.graph=graph;self.booking={...bookingMethod(engagement?.meta||{},{calendarLive}),appointments};self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
