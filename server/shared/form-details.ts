@@ -35,6 +35,8 @@ const ASKS=[
 ];
 // "Please add your details in the form below" points to the form; it is not a question to answer in chat.
 const POINTS_TO_FORM=/\b(?:in|on|into|using|via)\s+the\s+(?:form|boxes|fields)\b|\bform\s+below\b/i;
+// True when one sentence asks for a contact detail, even if it also mentions the form ("What's your email, or pop it in the form?").
+export const sentenceAsksForContact=(sentence:any)=>ASKS.some(pattern=>pattern.test(String(sentence??'')));
 export function asksForContactDetails(text:any){
  const value=String(text??'');
  return value.split(/(?<=[.?!])\s+|\n+/).some(sentence=>!POINTS_TO_FORM.test(sentence)&&ASKS.some(pattern=>pattern.test(sentence)));
