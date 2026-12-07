@@ -13,6 +13,7 @@
 // saved record. Credentials are sealed with AES-256-GCM per workspace and are never logged, returned or shown again.
 // Runs are recorded on the conversation (DetentActionRun) with personal-data inputs redacted.
 import {createCipheriv,createDecipheriv,createHash,hkdfSync,randomBytes} from 'node:crypto';
+import {featureEntitled} from './entitlements.ts';
 import {secureRequest,mcpCall,clampTimeout,clampBytes,ActionNetworkError} from './detent-actions-net.ts';
 
 export const TOOL_PREFIX='detent_action_';
@@ -298,6 +299,8 @@ export async function runDetentAction(service:any,workspace:any,actionId:string,
  try{action=await service.entities.DetentAction.get(String(actionId));}catch{action=null;}
  // Tenant binding and the on/off switch come only from the saved record.
  if(!action||action.workspace_id!==workspace?.id)return outcome('refused',fallback,{code:'not_available'});
+ // v0.7 day-one gating: refused for a customer without the Detent Actions entitlement (shared/entitlements.ts).
+ if(!featureEntitled(workspace,'detent_actions_v1'))return outcome('refused',fallback,{code:'not_entitled'});
  if(!ctx.test&&action.enabled!==true)return outcome('refused',fallback,{code:'not_available'});
  const checked=validateArgs(action.inputs,args);
  if(!checked.ok)return outcome('needs_input',checked.missing.length?'I need a little more information first: '+checked.missing.join(', ')+'.':checked.errors.join(' '),{missing:checked.missing,errors:checked.errors});

@@ -672,9 +672,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
  check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
  // e2e-staff: with commerce off the staff Orders page says so plainly, makes one call and shows no error.
- const offCalls=[];const offOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{offCalls.push(body.action);throw Object.assign(new Error('off'),{response:{data:{error:'Shop and payments is not switched on for this workspace.',featureOff:true}}});}}}});
+ const offOrderCalls=[];const offOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{offOrderCalls.push(body.action);throw Object.assign(new Error('off'),{response:{data:{error:'Shop and payments is not switched on for this workspace.',featureOff:true}}});}}}});
  let offOrdersTree=offOrders.render(props);await flush();await flush();offOrdersTree=offOrders.render(props);
- check(words(offOrdersTree).includes('not switched on for this customer, so there are no orders')&&!nodes(offOrdersTree).some(n=>n.props?.role==='alert')&&offCalls.length===1,'with commerce off, staff Orders shows a plain notice, not an error');
+ check(words(offOrdersTree).includes('not switched on for this customer, so there are no orders')&&!nodes(offOrdersTree).some(n=>n.props?.role==='alert')&&offOrderCalls.length===1,'with commerce off, staff Orders shows a plain notice, not an error');
 }
 // e2e-portal: Add to website makes installation code for the local copy (http://localhost), not only for https.
 {const embed=origin=>mount('src/components/embed/EmbedPanel.jsx','EmbedPanel',{...components,FloatingWidgetPreview:'FloatingWidgetPreview',buildSnippet:(o,k)=>'SNIPPET '+o+' '+k,effectiveLogoUrl:()=>'',base44:{functions:{invoke:async()=>({data:{}})}},window:{location:{origin}},URL});

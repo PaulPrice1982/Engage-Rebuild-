@@ -2,10 +2,13 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {HttpError,fail} from '../../runtime/errors.ts';
 import {teamContext,audit} from '../../shared/team-access.ts';
+import {featureEntitled,notEntitledBody} from '../../shared/entitlements.ts';
 import {inbox,handoverDetail,acceptLiveHandover,personMessage,handBack,setAvailability,saveLiveSettings,liveSettings} from '../../shared/live-handover.ts';
 export default async function(req:Request){try{
  const body:any=await req.json().catch(()=>({})),client=createClientFromRequest(req);
  const {user,workspace,admin}=await teamContext(client,req,body.workspaceId,{members:true});
+ // v0.7 day-one gating: only for customers Detent staff have given Live conversations (shared/entitlements.ts).
+ if(!featureEntitled(workspace,'live_handover_v1'))return Response.json(notEntitledBody('live_handover_v1'),{status:403});
  const action=String(body.action||'inbox');
  if(action==='inbox')return Response.json(await inbox({workspace,user}));
  if(action==='detail')return Response.json(await handoverDetail({workspace,handoverId:body.handoverId}));

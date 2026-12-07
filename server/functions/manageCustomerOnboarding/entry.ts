@@ -13,6 +13,7 @@ import {activeSources} from '../../shared/website-workflow.ts';
 import manageBdSetup from '../manageBdSetup/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
 import {auditStaff} from '../../shared/staff-governance.ts';
+import {setDetentSwitch} from '../../shared/kill-switch-admin.ts';
 
 async function run(req,handler,body){const response=await handler(new Request(req.url,{method:'POST',headers:req.headers,body:JSON.stringify(body)})),data=await response.json();if(!response.ok)throw new OnboardingInputError(data.errors?.join(' ')||data.error||'Settings could not be saved.');return data;}
 async function state(service,workspace,user){
@@ -58,8 +59,11 @@ export default async function(req){try{
   const saved=await state(service,workspace,user);if(!saved.checklist.find(check=>check.key==='review').ready)throw new OnboardingInputError('Review and save each setup step before finishing.');if(saved.bank.validation.errors.length)throw new OnboardingInputError(saved.bank.validation.errors.join(' '));
   if(body.activate===true&&saved.checklist.some(check=>!check.ready))throw new OnboardingInputError('Before activation, complete: '+saved.checklist.filter(check=>!check.ready).map(check=>check.label).join(', ')+'.');
   await run(req,manageCallbacks,{action:'publish',workspaceId:workspace.id});await run(req,manageBdSetup,{action:'publish',workspaceId:workspace.id});
-  workspace=await service.entities.Workspace.update(workspace.id,{status:body.activate===true?'active':'paused',onboarding:{...workspace.onboarding,status:'complete',step:'review',revision:workspace.onboarding.revision+1,completed:[...new Set([...workspace.onboarding.completed,'review'])],completed_at:new Date().toISOString(),completed_by:user.email}});
+  // REVIEW-STAFF 10: the Detent switch (Workspace.status) changes only through setDetentSwitch, which writes the staff
+  // audit log (kill_switch.detent.on). Onboarding keeps the assistant paused until then.
+  workspace=await service.entities.Workspace.update(workspace.id,{status:'paused',onboarding:{...workspace.onboarding,status:'complete',step:'review',revision:workspace.onboarding.revision+1,completed:[...new Set([...workspace.onboarding.completed,'review'])],completed_at:new Date().toISOString(),completed_by:user.email}});
   await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.onboarding_finished',after:{assistant:body.activate===true?'active':'paused'}});
+  if(body.activate===true)workspace=await setDetentSwitch(service,workspace,{actor:String(user.email||user.id||'unknown'),on:true,confirm:true,staff:true,reason:'Onboarding finished with Activate ticked'});
   return Response.json({...await state(service,workspace,user),finished:true});
  }
  throw new OnboardingInputError('Choose a valid onboarding action.');

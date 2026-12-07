@@ -13,11 +13,12 @@ export async function helpAccess(service:any,user:any,workspaceId:any){
  const workspace=await service.entities.Workspace.get(String(workspaceId)).catch(()=>null);if(!workspace||workspace.status!=='active'||(workspace.customer_state&&workspace.customer_state!=='active'))return false;
  return [workspace.owner_email,...(workspace.admin_emails||[]),...(workspace.member_emails||[])].some(email=>String(email||'').toLowerCase()===user.email.toLowerCase());
 }
-export async function helpLibrary(service:any,admin=false){
+// v0.7 day-one gating: hide(key) hides guides for features the customer does not have (shared/entitlements.ts).
+export async function helpLibrary(service:any,admin=false,hide:(key:string)=>boolean=()=>false){
  const overrides=await service.entities.KnowledgeSource.filter({workspace_id:HELP_WORKSPACE},'-updated_date',200);
  const byKey=new Map();for(const row of overrides)if(row.help_key&&!byKey.has(row.help_key))byKey.set(row.help_key,row);
  const keys=new Set([...HELP_ARTICLES.map(article=>article.key),...byKey.keys()]);
- return [...keys].map(key=>{const original=HELP_ARTICLES.find(article=>article.key===key),row:any=byKey.get(key),published=row?.help_published||original;const enabled=row?.help_enabled!==false&&!!published;return {key,published:enabled?published:null,...(admin?{draft:row?.help_draft||published||null,enabled,version:row?.help_version||0,hasDraft:!!row?.help_draft,hasOriginal:!!original,updatedAt:row?.updated_date||''}: {})};}).filter(article=>admin||article.published).sort((a,b)=>String(a.published?.category||a.draft?.category||'').localeCompare(String(b.published?.category||b.draft?.category||''))||a.key.localeCompare(b.key));
+ return [...keys].map(key=>{const original=HELP_ARTICLES.find(article=>article.key===key),row:any=byKey.get(key),published=row?.help_published||original;const enabled=row?.help_enabled!==false&&!!published;return {key,published:enabled?published:null,...(admin?{draft:row?.help_draft||published||null,enabled,version:row?.help_version||0,hasDraft:!!row?.help_draft,hasOriginal:!!original,updatedAt:row?.updated_date||''}: {})};}).filter(article=>admin||(article.published&&!hide(article.key))).sort((a,b)=>String(a.published?.category||a.draft?.category||'').localeCompare(String(b.published?.category||b.draft?.category||''))||a.key.localeCompare(b.key));
 }
 export function helpDocument(body:any){
  const title=String(body.title||'').trim(),category=String(body.category||'').trim(),content=String(body.body||'').trim();
@@ -40,9 +41,9 @@ export async function editHelp(service:any,user:any,body:any){
  return helpLibrary(service,true);
  });
 }
-export async function answerHelp(service:any,user:any,body:any){
+export async function answerHelp(service:any,user:any,body:any,hide:(key:string)=>boolean=()=>false){
  const question=String(body.message||'').trim();if(question.length<2||question.length>1200)throw new HelpInputError('Ask a question between 2 and 1,200 characters.');
- const articles=await helpLibrary(service),fallback='I do not have a verified answer in the Engage help guides. Choose a guide below or contact your Detent support contact. I cannot inspect your account, change settings or access another customer’s data.';
+ const articles=await helpLibrary(service,false,hide),fallback='I do not have a verified answer in the Engage help guides. Choose a guide below or contact your Detent support contact. I cannot inspect your account, change settings or access another customer’s data.';
  const userKey=await digestToken(String(user.id||'')+':'+String(user.email).toLowerCase());const minute=new Date(Date.now()-60000).toISOString();
  const allowed=await atomic('ask-detent-usage:'+userKey,async()=>{if(await service.entities.Message.count({workspace_id:HELP_WORKSPACE,help_user_key:userKey,created_date:{$gte:minute}})>=20)return false;await service.entities.Message.create({workspace_id:HELP_WORKSPACE,help_user_key:userKey,conversation_id:'',role:'visitor',content:'Ask Detent help question',sources:[],grounded:false});return true;});
  if(!allowed)return {limited:true,answer:'Please wait a minute before asking another help question.',sources:[],grounded:false};

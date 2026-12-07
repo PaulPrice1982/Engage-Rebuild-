@@ -10,7 +10,8 @@ import LeadsInbox from '@/components/leads/LeadsInbox';
 import { useEffect, useState } from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {useWorkspaceSidebar} from '@/lib/ConsoleNavigationContext';
-import {currentWorkspaceSection} from '@/lib/workspaceNavigation';
+import {currentWorkspaceSection,sectionEntitled,ENTITLED_SECTIONS} from '@/lib/workspaceNavigation';
+import NotInPlan from '@/components/NotInPlan';
 import AssistantSwitch,{DetentSwitchButton} from '@/components/AssistantSwitch';
 import StatusPill from '@/components/StatusPill';
 import CustomerActions from '@/components/admin/CustomerActions';
@@ -58,7 +59,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
     loadBackendCapabilities().then((set) => { if (live) setBehaviourUpdates(!readinessUnreachable(set) && !set.has('behaviour-updates-retired-v1')); }).catch(() => {});
     return () => { live = false; };
   }, []);
-  useWorkspaceSidebar(workspace,adminMode);
+  useWorkspaceSidebar(ws,adminMode);
   const [searchParams]=useSearchParams();
   const section=currentWorkspaceSection(searchParams.get('section'),adminMode);
 
@@ -66,10 +67,15 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
     setWs(workspace);
   }, [workspace]);
 
+  // v0.7 day-one gating: a record returned by a save has no entitlements list; the customer cannot change their
+  // features, so the list the portal loaded stays until the staff switches change.
   const update = (next) => {
-    setWs(next);
-    onWorkspaceChange?.(next);
+    const same=JSON.stringify(next?.capabilities||[])===JSON.stringify(ws?.capabilities||[])&&JSON.stringify(next?.capabilities_off||[])===JSON.stringify(ws?.capabilities_off||[]);
+    const merged=next&&!Array.isArray(next.entitlements)&&Array.isArray(ws?.entitlements)&&same?{...next,entitlements:ws.entitlements}:next;
+    setWs(merged);
+    onWorkspaceChange?.(merged);
   };
+  const inPlan=sectionEntitled(ws,section);
 
   return (
     <RegionalContext.Provider value={ws}><div>
@@ -93,6 +99,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       </section>}
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       <div className={adminMode?'mt-8':''} data-section={section}>
+        {!inPlan&&<NotInPlan feature={ENTITLED_SECTIONS[section]} adminMode={adminMode}/>}
 
         {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws} staff={adminMode}/></div>}
         {section==='dashboard'&&<div className="mt-8"><PipelineSection workspace={ws}/></div>}
@@ -100,7 +107,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='billing'&&adminMode&&<PlanBillingPanel workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
-        {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
+        {section==='actions'&&inPlan&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
         {section==='data'&&adminMode&&<CustomerExportPanel workspace={ws}/>}
         {section==='company'&&adminMode&&<CustomerCompany workspace={ws}/>}
@@ -117,13 +124,13 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
-        {section==='proactive'&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
+        {section==='proactive'&&inPlan&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
-        {section==='live'&&<div><LiveConversations workspace={ws}/></div>}
+        {section==='live'&&inPlan&&<div><LiveConversations workspace={ws}/></div>}
         {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}
         {section==='content'&&<div><ContentLibrary workspace={ws}/></div>}
-        {section==='shop'&&<div><ShopPaymentsSettings workspace={ws}/></div>}
+        {section==='shop'&&inPlan&&<div><ShopPaymentsSettings workspace={ws}/></div>}
         {section==='orders'&&<div>{adminMode&&<CommerceOrdersPanel workspace={ws}/>}</div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}{adminMode&&<div className="mt-8"><CompliancePanel workspace={ws}/></div>}</div>}

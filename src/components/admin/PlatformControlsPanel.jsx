@@ -24,6 +24,8 @@ export default function PlatformControlsPanel(){
   <PlatformSwitchCard/>
   <article className="rounded-lg border p-5"><h3 className="font-semibold">Features allowed in this environment</h3>
    <p className="mt-1 text-xs text-muted-foreground">{platform.configured?'Set by ENGAGE_CAPABILITIES. Setting it replaces the defaults, so list every feature this environment needs.':'ENGAGE_CAPABILITIES is not set, so the built-in defaults for this address apply.'} Customer features also need switching on for each customer under AI & voice.</p>
+   {(platform.warnings||[]).map(text=><p key={text} role="alert" className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{text}</p>)}
+   {platform.production&&<p className="mt-2 text-xs text-muted-foreground">Production setting: <code className="break-all">ENGAGE_CAPABILITIES={platform.production.join(',')}</code>. Proactive messages, Live conversations and Detent Actions are not environment features: they are off for every customer until switched on for that customer under AI &amp; voice.</p>}
    <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">{platform.capabilities.map(item=><li key={item.key} className="flex items-center justify-between gap-2 rounded border px-3 py-1.5"><span>{NAMES[item.key]||item.key}{item.tenant?<span className="text-xs text-muted-foreground"> · per customer</span>:''}</span><span className={item.enabled?'text-emerald-700':'text-muted-foreground'}>{on(item.enabled)}</span></li>)}</ul>
   </article>
   <article className="rounded-lg border p-5"><h3 className="font-semibold">Speed and providers</h3>

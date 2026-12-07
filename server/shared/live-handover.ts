@@ -17,6 +17,7 @@ import {blockedTimes} from './callback-calendar.ts';
 import {sendEmail} from '../runtime/integrations.ts';
 import {encrypt,decrypt} from '../runtime/oauth.ts';
 import {fail} from '../runtime/errors.ts';
+import {featureEntitled} from './entitlements.ts';
 
 export const DEFAULT_TIMEOUT_SECONDS=60;
 export const PRESENCE_MS=5*60000;
@@ -136,6 +137,8 @@ export async function touchPresence(workspace:any,user:any,now=new Date()){
 // ---------------------------------------------------------------- decision
 
 export async function handoverDecision(workspace:any,{now=new Date()}:{now?:Date}={}){
+ // v0.7 day-one gating: no live handover for a customer Detent staff have not given Live conversations.
+ if(!featureEntitled(workspace,'live_handover_v1'))return {enabled:false,possible:false,reason:'not_entitled',opening:null,available:[]};
  const settings=await settingsRow(workspace.id);
  if(settings?.enabled!==true)return {enabled:false,possible:false,reason:'disabled',opening:null,available:[]};
  const opening=openingDecision({...await workspaceHours(workspace),now});
@@ -268,6 +271,8 @@ export async function handBack({workspace,handoverId,user,now=new Date()}:any){
 //                               for one) is in control, so the assistant says nothing.
 export async function liveHandoverTurn({workspace,conversation,visitorText,channel='text',pageUrl='',now=new Date()}:any){
  const state=conversation.live_handover;
+ // v0.7 day-one gating: switched off by Detent staff (even mid-chat), the assistant answers as normal.
+ if(!featureEntitled(workspace,'live_handover_v1')){if(state)await entity('Conversation').update(conversation.id,{live_handover:null}).catch(()=>null);return null;}
  if(state?.status==='waiting'||state?.status==='live'){
   const row=state.id?await entity('LiveHandover').get(state.id).catch(()=>null):null;
   if(!row||row.workspace_id!==workspace.id){await entity('Conversation').update(conversation.id,{live_handover:null});return null;}

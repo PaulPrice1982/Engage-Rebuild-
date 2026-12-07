@@ -7,7 +7,7 @@ import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code
 import {Activity,LifeBuoy,SlidersHorizontal} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
-import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
+import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
@@ -51,7 +51,7 @@ export default function ConsoleLayout(){
     <Link to="/portal" className="ep-brand" aria-label="Detent Engage dashboard"><img src="/brand/engage/engage-lockup.png" alt="Detent Engage" width="185" height="38"/></Link>
     {shown&&<p className="ep-workspace" title={shown.name}>{shown.name}</p>}
     <nav aria-label="Workspace sections" className="ep-nav">
-     {shown?PORTAL_GROUPS.map(group=>{const links=group.sections.map(id=>sections.find(item=>item.id===id)).filter(Boolean).map(portalLink);const help=group.expandable&&<NavLink key="help" to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink>;
+     {shown?PORTAL_GROUPS.map(group=>{const links=group.sections.map(id=>sections.find(item=>item.id===id)).filter(Boolean).filter(item=>sectionEntitled(shown.entitlements,item.id)).map(portalLink);const help=group.expandable&&<NavLink key="help" to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink>;
       return group.expandable?<div key={group.id} className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={settingsOpen} aria-controls="ep-settings-links" onClick={()=>setSettingsChoice(!settingsOpen)}>{group.label}<span aria-hidden="true">{settingsOpen?'−':'+'}</span></button><div id="ep-settings-links" hidden={!settingsOpen}>{links}{help}</div></div>
       :<div key={group.id} className="ep-nav-group"><p className="ep-nav-label">{group.label}</p>{links}</div>;})
      :<div className="ep-nav-group"><NavLink to="/portal" aria-label="My workspace" title="My workspace" className="ep-nav-link"><MessageSquare aria-hidden="true" strokeWidth={1.75}/><span>My workspace</span></NavLink><NavLink to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink></div>}
@@ -103,7 +103,7 @@ export default function ConsoleLayout(){
     <nav aria-label="Command centre" className="ep-cc-back"><Link to="/admin/customers" className="ep-nav-link"><ArrowLeft aria-hidden="true" strokeWidth={1.75}/><span>Back to Command Centre</span></Link></nav>
     <p className="ep-workspace" title={shown.name}>{shown.name}</p>
     <nav aria-label="Workspace sections" className="ep-nav">
-     {[...PORTAL_GROUPS,STAFF_PORTAL_GROUP].map(group=>{const links=group.sections.map(id=>staffSections.find(item=>item.id===id)).filter(Boolean).map(staffLink);
+     {[...PORTAL_GROUPS,STAFF_PORTAL_GROUP].map(group=>{const links=group.sections.map(id=>staffSections.find(item=>item.id===id)).filter(Boolean).filter(item=>sectionEntitled(shown.entitlements,item.id)).map(staffLink);
       return group.expandable?<div key={group.id} className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={settingsOpen} aria-controls="ep-settings-links" onClick={()=>setSettingsChoice(!settingsOpen)}>{group.label}<span aria-hidden="true">{settingsOpen?'−':'+'}</span></button><div id="ep-settings-links" hidden={!settingsOpen}>{links}</div></div>
       :<div key={group.id} className={'ep-nav-group'+(group.id==='staff'?' ep-staff-group':'')}><p className="ep-nav-label">{group.label}</p>{links}</div>;})}
     </nav>
