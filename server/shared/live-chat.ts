@@ -159,6 +159,7 @@ export function liveBd(live:any){
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
 }
+export const NO_FORM_CONTACT_LINE='I can arrange that with the team. Would you like me to?';
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
 
 // The conversation fields a turn changes, worked out against the freshly read record.
@@ -231,6 +232,14 @@ export async function liveChatTurn(ctx:any){
   const alreadySaid=(history||[]).some((m:any)=>m.role==='agent'&&String(m.content||'').includes(FORM_DETAILS_LINE));
   const shownNow=!!live.bd?.detailsRequired;
   answer=formReply(answer,{announce:shownNow,alreadySaid})||(volunteeredContacts?FORM_ACK:FORM_DETAILS_LINE);
+ }
+ // v0.7 live (review F11): with no form on screen, a typed reply still never asks for a name, email or phone number (the
+ // form collects them once booking options open it). The question is removed; if nothing else is left, Live's reply is
+ // replaced with an offer to arrange it.
+ else if(answerStatus==='answered'&&channel!=='voice'&&!live.formShown){
+  const stripped=formReply(answer,{announce:false,alreadySaid:true});
+  const flat=(text:string)=>text.replace(/\s+/g,' ').trim();
+  if(flat(stripped)!==flat(answer))answer=stripped||NO_FORM_CONTACT_LINE;
  }
  // Form-aware Live: replies that point to the open form are counted, so the gentle reminder is given only once.
  if(answerStatus==='answered'&&live.form?.status==='open'&&mentionsForm(answer)){live.form={...live.form,reminders:(Number(live.form.reminders)||0)+1};live.formDirty=true;}

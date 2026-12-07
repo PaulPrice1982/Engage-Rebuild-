@@ -172,3 +172,19 @@ test('scope gap 15: a prompt-injection message on Live text gets the scope line 
   });
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 });
+
+test('F11 typed Live never asks for contact details, even before a form is on screen',async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx:any=await fixture({});
+   useLiveTurn(async()=>({reply:'Of course, I can send you the price list.\n\nWhat is the best email address to send it to?',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:2}}));
+   const response=await ctx.post(ctx.chat,{message:'Can you send me the price list?'});
+   const body=await response.json();
+   assert.equal(body.answer,'Of course, I can send you the price list.');
+   useLiveTurn(async()=>({reply:'Our fittings last an hour.\n\nWould you like to book one?',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:2}}));
+   const plain=await (await ctx.post(ctx.chat,{message:'How long is a fitting?',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
+   assert.match(plain.answer,/^Our fittings last an hour.\s+Would you like to book one\?$/);
+  });
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+});
