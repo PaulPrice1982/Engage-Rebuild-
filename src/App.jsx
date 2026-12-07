@@ -25,6 +25,7 @@ import ResetPassword from '@/pages/ResetPassword';
 import Widget from '@/pages/Widget';
 import Portal from '@/pages/Portal';
 import AdminIntegrations from '@/pages/AdminIntegrations';
+import AdminPlans from '@/pages/AdminPlans';
 import AdminHome from '@/pages/AdminHome';
 import AdminCustomers from '@/pages/AdminCustomers';
 import AdminWorkspace from '@/pages/AdminWorkspace';
@@ -89,6 +90,7 @@ const AuthenticatedApp = () => {
             <Route path="/admin/guardrails" element={<AdminGuardrails />} />
             <Route path="/admin/provider-rates" element={<AdminProviderRates />} />
             <Route path="/admin/provider-costs" element={<AdminProviderCosts />} />
+            <Route path="/admin/plans" element={<AdminPlans />} />
             <Route path="/admin/integrations" element={<AdminIntegrations key="openai" />} />
             <Route path="/admin/integrations/anthropic" element={<AdminIntegrations key="anthropic" provider="anthropic" />} />
             <Route path="/admin/integrations/elevenlabs" element={<AdminIntegrations key="elevenlabs" provider="elevenlabs" />} />

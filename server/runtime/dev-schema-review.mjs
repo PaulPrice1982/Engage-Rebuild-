@@ -9,6 +9,8 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/003-transcript-import.sql',lock:'transcript-import-schema-v1',tables:['TranscriptImport']},
  {file:'database/004-spec-v31.sql',lock:'spec-v31-schema-v1',tables:['BackgroundJob','ConversationProposal','GuidanceArchive','IdempotencyRecord','ProcessLease','RateCounter']},
  {file:'database/005-staff-console.sql',lock:'staff-console-schema-v1',tables:['CustomerProfile','StaffAuditEvent','StaffNote']},
+ // v0.7 billing: plan catalogue, customer subscriptions and daily usage summaries.
+ {file:'database/007-billing.sql',lock:'billing-schema-v1',tables:['CustomerSubscription','PlanTier','UsageDailySummary']},
  {file:'database/010-provider-costs.sql',lock:'provider-costs-schema-v1',tables:['ProviderCostDaily','ProviderCostImport','ProviderRate']},
  {file:'database/012-conversation-audit.sql',lock:'conversation-audit-schema-v1',tables:['ConversationAuditEvent']},
  // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.

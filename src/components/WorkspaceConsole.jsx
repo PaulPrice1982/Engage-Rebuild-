@@ -33,6 +33,8 @@ import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
 import DetentActionsPanel from '@/components/DetentActionsPanel';
 import ProactiveMessagesPanel from '@/components/proactive/ProactiveMessagesPanel';
+import ChargesPage from '@/components/billing/ChargesPage';
+import PlanBillingPanel from '@/components/billing/PlanBillingPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
@@ -86,7 +88,9 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       <div className={adminMode?'mt-8':''} data-section={section}>
 
-        {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws}/></div>}
+        {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws} staff={adminMode}/></div>}
+        {section==='charges'&&<ChargesPage workspace={ws}/>}
+        {section==='billing'&&adminMode&&<PlanBillingPanel workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}

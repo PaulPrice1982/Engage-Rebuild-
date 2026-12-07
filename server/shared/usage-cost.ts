@@ -9,8 +9,9 @@ const SESSIONS=['live_session','natural_session','live_voice_session'];
 
 export function usageChannel(row){
  if(row.operation==='model')return row.channel==='voice'||row.channel==='text'?row.channel:'unclassified';
- // v0.7: live_voice_session (the live brain path) is a voice call too; before v0.7 it fell into Unclassified.
- return ['live_session','natural_session','live_voice_session','speech','speech_recognition'].includes(row.operation)?'voice':'unclassified';
+  // v0.7: live_voice_session (the live brain path, the ChatGPT Live call record) is voice, including older rows written
+  // without a channel; before v0.7 it fell into Unclassified.
+ return ['live_session','natural_session','live_voice_session','speech','speech_recognition'].includes(row.operation)||row.channel==='voice'?'voice':'unclassified';
 }
 
 const usageDay=row=>{const value=Date.parse(row?.created_date);return (Number.isFinite(value)?new Date(value):new Date()).toISOString().slice(0,10);};

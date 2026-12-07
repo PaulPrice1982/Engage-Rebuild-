@@ -28,6 +28,8 @@ export const UNLOCKED=new Set([
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
  // v0.7: proactive-message counts take their own per-message lock (shared/proactive.ts).
  'recordProactiveEvent',
+ // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
+ 'manageBilling',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

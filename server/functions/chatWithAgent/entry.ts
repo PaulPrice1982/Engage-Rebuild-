@@ -47,6 +47,7 @@ import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements
 import {scanAdmission} from '../../shared/chat-admission.ts';
 import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
+import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 import {proactiveRouteEntry} from '../../shared/proactive.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -74,7 +75,9 @@ const abandonsPendingHandoff=message=>/^(?:no[.! ]*$|(?:no thanks|no thank you|n
 // from the cache. onAnswerCached(workspace, service) is told when a voice answer has been cached, so its audio can be recorded.
 // admission(workspace,visitorKey) applies the usage limits (shared/chat-admission.ts); the API passes the shared-counter
 // version, and without one the pre-v3.1 count of recent messages is used.
-export default async function(req,{admit=(work,_key=undefined)=>work(),admission=undefined,signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined,warm=false}:any={}) {
+// v0.7 billing: every usage record written during the turn carries the conversation id (server/shared/usage.ts).
+export default function chatWithAgent(req,options:any={}){return withUsageContext({},()=>chatTurn(req,options));}
+async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undefined,signal=undefined,lock=(_key,work)=>work(),onAnswerReady=undefined,rehearsal=false,answerCache=undefined,onAnswerCached=undefined,warm=false}:any={}) {
  try {
   const requestStarted=performance.now();let knowledgeFetchMs=0,knowledgeMatchMs=0,answerGenerationMs=0,answerVerificationMs=0,qualificationMs=0,knowledgeMatches=0;
   // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
@@ -146,7 +149,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   // customer's visitors no longer queue behind each other. Limits are counted in shared counters, not under this lock.
   },body.conversationId?'conversation:'+String(body.conversationId).slice(0,64):'admit:'+workspace.id+':'+(turnId||String(body.visitorId||'').slice(0,64)||String(Math.random())));
   if(admitted instanceof Response)return admitted;
-  const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;
+  const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;setUsageConversation(conversation.id);
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
   if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
   // Master requirements UX-06, REG-01 and REG-05 (server/shared/visitor-guard.ts): stop requests, sector policy refusals and

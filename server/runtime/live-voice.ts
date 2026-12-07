@@ -10,7 +10,7 @@ import {createClientFromRequest} from './client.ts';
 import {voiceAccess,validVoiceSession} from '../shared/voice.ts';
 import {createLiveVoiceController,liveVoiceConfiguration,LIVE_VOICE_MAX_MS} from '../shared/live-voice.ts';
 import {elevenSpeech,validateElevenVoice,recordElevenUsage} from '../shared/elevenlabs.ts';
-import {recordSpeechUsage} from '../shared/usage.ts';
+import {recordSpeechUsage,withUsageContext} from '../shared/usage.ts';
 import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {tenantAI,validateAI} from '../shared/ai.ts';
 import {openAIRequest} from '../shared/voice.ts';
@@ -91,7 +91,8 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   if(!admission.ok)throw Error('Voice is busy for this customer. Try again shortly.');
  }
  sessions.set(reservation.id,reservation);ensureVoiceSweep();
- try{return await openLiveVoice(req,body,auth,conversation,dependencies,reservation);}
+ // v0.7 billing: usage records written for this call (speech, transcription, the session) carry the conversation id.
+ try{return await withUsageContext({conversationId:conversation.id},()=>openLiveVoice(req,body,auth,conversation,dependencies,reservation));}
  catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);if(shared)void leaseRelease(VOICE_LEASE+reservation.id);throw error;}
 }
 
@@ -165,7 +166,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  // Do not let callbacks inherit the HTTP request's SQL transaction after commit.
  return dbContext.run(undefined,async()=>{
   const startedAt=Date.now();let usageRecord,providerSeconds=null,providerBreakdown={};
-  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open'});}catch{console.error('Live usage record failed.');}
+  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:auth.workspace.id,provider:eleven?'elevenlabs':'openai',model:realtime?BRIDAL_REALTIME_MODEL:eleven?'elevenlabs-natural-voice':'gpt-live-1',operation:eleven?'natural_session':'live_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{console.error('Live usage record failed.');}
   const headers=new Headers(req.headers);headers.set('Content-Type','application/json');
   const socket=eleven?null:new Socket(realtimeCall?.url||'wss://api.openai.com/v1/live/sessions/'+encodeURIComponent(providerId)+'/attach',{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});
   entry.socket=socket;
@@ -321,7 +322,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  sessions.set(id,entry);
  return dbContext.run(undefined,async()=>{
   let usageRecord:any=null;const startedAt=Date.now();
-  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:workspace.id,provider:'openai',model:liveModel(),operation:'live_voice_session',status:'open',conversation_id:conversation.id});}catch{usageRecord=null;}
+  if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:workspace.id,provider:'openai',model:liveModel(),operation:'live_voice_session',channel:'voice',tokens_reported:false,status:'open',conversation_id:conversation.id});}catch{usageRecord=null;}
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
@@ -345,7 +346,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);clearInterval(entry.heartbeat);
-   if(usageRecord)void entity('AgentUsage').update(usageRecord.id,{status:'closed',duration_seconds:Math.round((Date.now()-startedAt)/1000),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});
+   // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
+   if(usageRecord){const seconds=Math.round((Date.now()-startedAt)/1000);void entity('AgentUsage').update(usageRecord.id,{status:'closed',channel:'voice',duration_seconds:seconds,duration_reported:true,connected_seconds:seconds,ended_at:new Date().toISOString(),voice_timing:{...brain.stats(),device_class:deviceClassName}}).catch(()=>{});}
    void call.hangup();try{socket.terminate();}catch{}
    entry.notify();entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref?.();
   };
