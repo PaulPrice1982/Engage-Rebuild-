@@ -12,12 +12,12 @@ type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,la
 const sessions=new Map<string,Session>();
 
 // v0.7 limits: open Live text sockets are capped per customer and per visitor in each serving process
-// (ENGAGE_LIVE_TEXT_PER_CUSTOMER, default 100; ENGAGE_LIVE_TEXT_PER_VISITOR, default 2). At a cap the least recently
+// (ENGAGE_LIVE_TEXT_PER_CUSTOMER, default 500; ENGAGE_LIVE_TEXT_PER_VISITOR, default 2). At a cap the least recently
 // used idle socket is closed first; its conversation loses nothing (the next message replays its history into a new
 // socket). Only when every socket at the cap is mid-reply is the new turn refused, and only past twice the customer
 // cap (a burst of genuine visitors is still answered) or past the visitor cap (one visitor holding several busy
 // conversations is a script).
-export const liveTextCaps=(env:any=process.env)=>({customer:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_CUSTOMER))||100),visitor:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_VISITOR))||2)});
+export const liveTextCaps=(env:any=process.env)=>({customer:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_CUSTOMER))||500),visitor:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_VISITOR))||2)});
 export function makeRoom(workspaceId:string,visitorKey:string,caps=liveTextCaps()){
  const open=(match:(s:Session)=>boolean)=>[...sessions.entries()].filter(([,s])=>!s.closed&&match(s));
  const trim=(match:(s:Session)=>boolean,cap:number)=>{

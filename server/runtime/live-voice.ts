@@ -18,6 +18,8 @@ import {assistantOpening,readAssistantBehaviour,withVoiceDisclosure} from '../sh
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledResponses,deliveryPatch,confirmationPending,reviewDeliveryFrom,clipStillPlaying} from '../shared/voice-delivery.ts';
 import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary,voiceCallLimitMs,VOICE_BUSY_LINE} from '../shared/voice-capacity.ts';
+import {platformVoiceFull} from '../shared/usage-limits.ts';
+import {sendEmail} from './integrations.ts';
 import {startVoiceTimers,voiceNotice,VOICE_WARNING_INSTRUCTIONS,VOICE_TIME_UP_INSTRUCTIONS} from '../shared/voice-timer.ts';// v0.7 limits
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic,query,indexedFields} from './store.ts';
@@ -93,9 +95,11 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
  const shared=dependencies.sharedAdmission!==false&&!dependencies.Socket;
  if(shared){
   const admitted=await reserveSharedVoice(reservation,auth.workspace);
+  if(!admitted.ok&&admitted.reason==='platform_limit')reportPlatformFull(admitted);
   if(!admitted.ok)throw Object.assign(Error(VOICE_BUSY_LINE),{voiceBusy:true});
  }else{
   const admission=voiceAdmission([...sessions.values()],auth.workspace);
+  if(!admission.ok&&admission.reason==='platform_limit')reportPlatformFull(admission);
   if(!admission.ok)throw Object.assign(Error(VOICE_BUSY_LINE),{voiceBusy:true});
  }
  sessions.set(reservation.id,reservation);ensureVoiceSweep();
@@ -105,6 +109,8 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
 }
 
 // Shared voice admission: one short lock around counting the live voice leases of every process and taking a new one.
+// v0.7 limits: a full platform is logged and alerted to staff (shared/usage-limits.ts), never awaited by the visitor.
+const reportPlatformFull=(admission:any)=>{void platformVoiceFull({service:{entities:{UsageAlert:entity('UsageAlert'),AuthAccount:entity('AuthAccount')}},limit:admission.platform,open:admission.open,send:sendEmail}).catch(()=>{});};
 export const VOICE_LEASE='voice-session:';
 const VOICE_LEASE_MS=45_000;
 async function reserveSharedVoice(reservation:any,workspace:any){

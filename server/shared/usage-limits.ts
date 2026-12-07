@@ -12,6 +12,8 @@
 import {admissionLimits,DAY} from './chat-admission.ts';
 
 export const MESSAGE_ALERT_KINDS=['daily_messages','message_rate','conversation_length','visitor_abuse'] as const;
+// Shown in the staff console's Usage alerts today panel (message alerts per customer, plus the platform voice cap).
+export const STAFF_FLAG_KINDS=[...MESSAGE_ALERT_KINDS,'voice_platform_capacity'] as const;
 export const utcDay=(now:Date=new Date())=>now.toISOString().slice(0,10);
 const listOf=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 // Alerts already recorded by this process, so a busy day costs one database read per alert, not one per message.
@@ -98,11 +100,35 @@ export function usageNotice({used,allowance,alerts}:{used:number,allowance:numbe
 
 // Every customer with a message alert today, for the staff console.
 export async function messageAlertFlags(service:any,{now=new Date(),limit=500}:any={}){
- const rows=listOf(await service.entities.UsageAlert.filter({cycle:utcDay(now),kind:{$in:[...MESSAGE_ALERT_KINDS]}},'-created_date',limit).catch(()=>[]));
+ const rows=listOf(await service.entities.UsageAlert.filter({cycle:utcDay(now),kind:{$in:[...STAFF_FLAG_KINDS]}},'-created_date',limit).catch(()=>[]));
  const byWorkspace=new Map<string,any>();
  for(const row of rows){const item=byWorkspace.get(row.workspace_id)||{workspace_id:row.workspace_id,kinds:[] as string[],daily:0};
   if(!item.kinds.includes(row.kind))item.kinds.push(row.kind);
   if(row.kind==='daily_messages')item.daily=Math.max(item.daily,Number(row.threshold)||0);
   byWorkspace.set(row.workspace_id,item);}
  return [...byWorkspace.values()];
+}
+
+// v0.7 limits: the whole platform's voice lines are full (LIVE_VOICE_MAX_SESSIONS). The visitor is offered typed chat;
+// staff need to know so they can raise the limit. Each time: one structured log line. Once a UTC day: a UsageAlert on
+// the 'platform' scope (shown under Usage alerts today) and one email to every platform owner (staff accounts whose
+// staff_role is not 'administrator'). Never awaited by the caller, so a visitor's refusal is not slowed.
+export const PLATFORM_SCOPE='platform';
+export async function platformVoiceFull({service,limit,open,send,now=new Date()}:{service:any,limit:number,open:number,send?:any,now?:Date}){
+ console.warn(JSON.stringify({event:'voice_platform_capacity_full',limit,open,at:now.toISOString()}));
+ const alert=await raiseAlert(service,{id:PLATFORM_SCOPE},{kind:'voice_platform_capacity',threshold:limit,now,detail:{open}});
+ if(!alert)return false;
+ const owners=listOf(await Promise.resolve(service.entities.AuthAccount?.filter?.({role:'admin'},undefined,200)).catch(()=>[]))
+  .filter((account:any)=>account.staff_role!=='administrator'&&!account.disabled&&account.email&&!String(account.email).endsWith('.invalid')).map((account:any)=>String(account.email));
+ const mailer=send||service.integrations?.Core?.SendEmail;
+ let sent=0;
+ for(const to of [...new Set(owners)]){
+  try{await mailer?.({log:{workspace_id:PLATFORM_SCOPE,template:'voice_platform_capacity',category:'alert',related_id:alert.id},to,
+   subject:(isDev()?'[Dev] ':'')+'Engage: every platform voice line was in use',
+   body:'All '+limit.toLocaleString('en-GB')+' voice lines on the platform were in use at '+now.toISOString().slice(11,16)+' UTC today, so a visitor was offered typed chat instead of voice.\n\n'
+    +'If this happens again, raise LIVE_VOICE_MAX_SESSIONS on the server (up to ENGAGE_VOICE_PLATFORM_CEILING) after checking the OpenAI account’s Realtime limits. This email is sent at most once a day.'});sent++;}
+  catch{/* recorded on the alert below */}
+ }
+ await service.entities.UsageAlert.update(alert.id,{status:sent?'sent':'recorded',sent_at:sent?now.toISOString():undefined}).catch(()=>{});
+ return true;
 }

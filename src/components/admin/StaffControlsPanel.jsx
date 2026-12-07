@@ -10,13 +10,13 @@ const NUMBER_FIELDS=[
  ['daily_message_limit','Daily message allowance (alert)','Default 500. An alert, not a stop: the customer is emailed at 80% and 100%, and it shows in their Command Centre and here.'],
  ['minute_message_limit','Busy minute alert','Default 20 messages in a minute across all visitors. An alert, not a stop.'],
  ['conversation_message_alert','Long conversation alert','Default 60 messages in one conversation. An alert, not a stop: the conversation is flagged.'],
- ['visitor_minute_limit','Messages a minute from one visitor','Default 12. The only limit that slows anybody down: a visitor sending faster than this sees a polite message and the enquiry form. Each network address is also limited to 60 a minute.'],
- ['live_voice_session_limit','Voice calls at once','Default 10.'],
+ ['visitor_minute_limit','Messages a minute from one visitor','Default 20. The only limit that slows anybody down: a visitor sending faster than this sees a polite message and the enquiry form. Each network address is also limited to 300 a minute.'],
+ ['live_voice_session_limit','Voice calls at once','Default 25.'],
  ['voice_call_minutes','Voice call length (minutes)','Default 20, from 5 to 120. The visitor is warned two minutes before the end and can carry on in typed chat.'],
  ['price_max_age_days','Price age limit (days)','0 means no limit. When set, prices older than this are not quoted.'],
  ['credit_tokens','Credit tokens','Extra model tokens on top of the monthly allowance.'],
 ];
-export const USAGE_ALERT_LABELS={daily_messages:'Daily message allowance reached',message_rate:'Busy minute',conversation_length:'Long conversation',visitor_abuse:'A visitor was slowed down'};
+export const USAGE_ALERT_LABELS={daily_messages:'Daily message allowance reached',message_rate:'Busy minute',conversation_length:'Long conversation',visitor_abuse:'A visitor was slowed down',voice_platform_capacity:'Every platform voice line was in use (raise LIVE_VOICE_MAX_SESSIONS)'};
 const TUNING_LABELS={confirm_ms:'Interruption confirm (ms)',spelling_wait_ms:'Spelling wait (ms)',progress_delay_ms:'Holding reply after (ms)',speaker_silence_ms:'End of speech silence (ms)',spelling_silence_ms:'Spelling silence (ms)'};
 const CLASS_LABELS={mobile:'Mobile',desktop:'Laptop or desktop',wired_headset:'Wired headset',bluetooth_headset:'Bluetooth headset',speakerphone:'Speakerphone'};
 

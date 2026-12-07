@@ -11,8 +11,8 @@ import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
 test('voice limits are explicit per platform and customer, and closed sessions do not count',()=>{
  // v0.7 limits: the defaults were raised (30 and 2 were too low for real use); the old default assertions were for the old sizes.
- assert.deepEqual(voiceLimits({},{}),{platform:100,tenant:10});
- assert.deepEqual(voiceLimits({live_voice_session_limit:500},{LIVE_VOICE_MAX_SESSIONS:'5000'}),{platform:1000,tenant:50},'Limits are bounded');
+ assert.deepEqual(voiceLimits({},{}),{platform:250,tenant:25});
+ assert.deepEqual(voiceLimits({live_voice_session_limit:500},{LIVE_VOICE_MAX_SESSIONS:'5000'}),{platform:1000,tenant:100},'Limits are bounded');
  const entries=[{workspaceId:'a'},{workspaceId:'a',closed:true},{workspaceId:'b'}];
  assert.equal(voiceAdmission(entries,{id:'a'},{}).ok,true);
  assert.deepEqual({ok:voiceAdmission(entries,{id:'a',live_voice_session_limit:1},{}).ok,reason:voiceAdmission(entries,{id:'a',live_voice_session_limit:1},{}).reason},{ok:false,reason:'customer_limit'});

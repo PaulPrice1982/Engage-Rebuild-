@@ -132,7 +132,7 @@ export default async function(req:Request){
   if(body.action==='usageFlags'){
    const flags=await messageAlertFlags(service);
    const names=new Map(list(await service.entities.Workspace.filter({id:{$in:flags.map((f:any)=>f.workspace_id).slice(0,500)}},'-created_date',500).catch(()=>[])).map((ws:any)=>[ws.id,ws.business_name]));
-   return Response.json({flags:flags.map((f:any)=>({...f,business_name:names.get(f.workspace_id)||''}))});
+   return Response.json({flags:flags.map((f:any)=>({...f,business_name:f.workspace_id==='platform'?'Whole platform':names.get(f.workspace_id)||''}))});
   }
   if(body.action==='saveSpeedReference'){const speedReference=await saveSpeedReference(service,body.reference,user.email);await auditStaff(service,user,{action:'platform.speed_reference_saved',after:speedReference});return Response.json({speedReference});}
   if(body.action==='requests'){

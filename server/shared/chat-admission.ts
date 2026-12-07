@@ -7,15 +7,15 @@
 // the customer's Command Centre and the Detent staff console, with an email at 80% and 100% of the daily allowance.
 //
 // The only refusal is an abuse limit per visitor and per network address, generous for a real shopper (a person
-// types a few messages a minute) and low enough to stop a script: 12 messages a minute per visitor and 60 a minute
-// per address (a shop or office network can have several shoppers behind one address). Staff can change the visitor
+// types a few messages a minute) and low enough to stop a script: 20 messages a minute per visitor and 300 a minute
+// per address (shop wifi, mobile carrier NAT and office testing put many people behind one address). Staff can change the visitor
 // limit per customer; the environment can change both defaults (ENGAGE_VISITOR_MINUTE_LIMIT,
 // ENGAGE_ADDRESS_MINUTE_LIMIT). A refused visitor sees a polite line and the enquiry form, never a bare error.
 //
 // Counting uses the shared fixed-window counters (runtime/coordination.ts): one short SQL statement per counter, the
 // same in every serving process, and no workspace lock.
 export const DEFAULT_MINUTE_LIMIT=20,DEFAULT_DAILY_LIMIT=500,DEFAULT_CONVERSATION_LIMIT=60;
-export const DEFAULT_VISITOR_MINUTE_LIMIT=12,DEFAULT_ADDRESS_MINUTE_LIMIT=60;
+export const DEFAULT_VISITOR_MINUTE_LIMIT=20,DEFAULT_ADDRESS_MINUTE_LIMIT=300;
 // Staff bounds for the per-customer settings (manageStaffControls). The allowances are alert thresholds, so their
 // bounds only stop a typing mistake; the account owner can raise them further with ENGAGE_MAX_DAILY_MESSAGES and
 // ENGAGE_MAX_MINUTE_MESSAGES.
