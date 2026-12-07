@@ -675,4 +675,11 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(words(embed('http://localhost:8080').render({workspace:ws})).includes('SNIPPET http://localhost:8080 kb_e2e'),'the local copy at http://localhost gets installation code');
  check(words(embed('https://engage.example.invalid').render({workspace:ws})).includes('SNIPPET https://engage.example.invalid kb_e2e'),'an https app address gets installation code');
  check(words(embed('http://engage.example.invalid').render({workspace:ws})).includes('Enter the published app URL'),'any other plain-http address still gets no code');}
+// e2e-portal: the visitor chat (/widget) asks for no public settings and no signed-in user (no 401 in the visitor's console).
+{const asked=[];const fake={app:{getPublicSettings:async()=>{asked.push('settings');return {};}},auth:{me:async()=>{asked.push('me');throw Object.assign(new Error('401'),{status:401});}},functions:{invoke:async()=>{asked.push('invoke');return {data:{}};}}};
+ const provider=where=>mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>({}),base44:fake,sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},window:{location:{pathname:where,href:'http://localhost'+where}}});
+ const w=provider('/widget');w.render({children:null});await flush();await flush();
+ check(asked.length===0,'the widget route makes no sign-in or settings request');
+ const portal=provider('/portal');portal.render({children:null});await flush();await flush();
+ check(asked.includes('settings')&&asked.includes('me'),'other pages still check who is signed in');}
 console.log(checks+' spec v3.1 console checks passed.');
