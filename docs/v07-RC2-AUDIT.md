@@ -38,6 +38,7 @@ Rules for this audit: an assembler's report or a commit message is not evidence.
 | G7 Unit/integration | `pnpm test`: pass / fail / cancelled. Baseline at cb043be: 940 / 1 / 10 (flaky `kill.test.ts` C1; cancellations in `mode-switch`, `answer-streaming`, voice clip player). Any new failure is a Blocker unless proven flaky by 3 isolated reruns | |
 | G8 SQL tests | `pnpm test:sql` if a SQL Server is reachable; otherwise NOT CHECKED with reason | |
 | G9 Kill switch browser | `pnpm test:kill-browser` | |
+| G10 GitHub checks | `gh api repos/PaulPrice1982/Engage-Rebuild-/commits/<sha>/check-runs` for the candidate (draft PR #1, head `claude/v07-rc2`). Record every check run; the SQL Server job in "Build and validate Engage" must succeed. **A failed SQL Server job is a NO-GO.** Read only: no comment, merge or change to the PR | |
 
 ## A. Product owner day-one requirements (bridal retailer)
 
@@ -120,7 +121,7 @@ Security Mediums 3 to 10 were fixed on `claude/v07-security`. I will confirm the
 | E2 | No build output, `node_modules`, `tsbuildinfo`, `dist`, `exports/`, `local/engage.env` tracked | `git ls-files` grep | |
 | E3 | Help JSON parses and is CRLF | `JSON.parse`; count `\r\n` vs bare `\n`. Note: base `engage-help.json` is LF today, so CRLF must be introduced in RC2 or the rule waived | |
 | E4 | Help updated for every user-visible change | Diff help vs changed UI; check scope 14 gaps (handover email, enquiry form, voice limit, conversation limit) and that off features are not served by Ask Detent | |
-| E5 | No em dashes in user-facing text; UK English | Grep `—` in `src`, `server/content`, `public`, email templates; grep `authoriz`, `Unauthorized` in visible strings. Scope listed 4 in the widget | |
+| E5 | No em dashes in user-facing text; UK English | Grep U+2014 (em dash) in `src`, `server/content`, `public`, email templates; grep `authoriz`, `Unauthorized` in visible strings. Scope listed 4 in the widget | |
 | E6 | One test file per CI gate | Each new gate in `scripts/test-workflows.mjs` / `build.yml` maps to one test file | |
 | E7 | 0.0.0.0 bind | `server/index.ts` default host `0.0.0.0` unless `HOST` set. Conflict to flag: security checklist item 8 says the API must listen on 127.0.0.1 behind IIS | |
 | E8 | `SET LOCAL` for Postgres | Grep for any Postgres path; security review found none, so N/A unless RC2 adds one | |
