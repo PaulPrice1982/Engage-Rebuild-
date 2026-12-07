@@ -1,5 +1,7 @@
 import TeamHandoverEditor from './TeamHandoverEditor';
 import AppointmentHandling from '@/components/calendar/AppointmentHandling';
+import { useEffect, useState } from 'react';
+import { base44 } from '@/api/base44Client';
 import { Link } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,6 +19,9 @@ const METHODS = [
 
 export default function BdHandoffSettings({ workspace = null, meta, onChange, onSaveTeam }) {
   const set = (patch) => onChange({ ...meta, ...patch });
+  // Under "Enquiry form only" no booking link is offered (no self-booking anywhere), so the link option says so.
+  const [handling, setHandling] = useState(null);
+  useEffect(() => { if (!workspace?.id) return; let active = true; base44.functions.invoke('manageCallbacks', { workspaceId: workspace.id, action: 'handling' }).then((r) => { if (active) setHandling(r?.data?.handling || null); }).catch(() => {}); return () => { active = false; }; }, [workspace?.id]);
   const saved = meta.booking_mode_requested || meta.booking_mode || 'callback_request';
   const method = saved === 'booking_link' ? 'booking_link' : 'callback_request';
   return (
@@ -30,7 +35,7 @@ export default function BdHandoffSettings({ workspace = null, meta, onChange, on
             {METHODS.map(([value, label, help]) => (
               <label key={value} className="ep-method">
                 <input type="radio" name="booking-method" value={value} checked={method === value} onChange={() => set({ booking_mode: value, booking_mode_requested: value })} />
-                <span><strong>{label}</strong><small>{help}</small></span>
+                <span><strong>{label}</strong><small>{help}</small>{value === 'booking_link' && handling?.bookingLink === false && <small role="note">Your Calendar setting is Enquiry form only, so no booking link is offered.</small>}</span>
               </label>
             ))}
           </fieldset>

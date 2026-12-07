@@ -9,7 +9,7 @@
 //    gives visitors the enquiry form until the diary is reconnected.
 import {entity} from '../runtime/store.ts';
 import {fail} from '../runtime/errors.ts';
-import {appointmentHandling,chosenHandling,APPOINTMENT_HANDLING} from './callback-schema.ts';
+import {appointmentHandling,chosenHandling,bookingLinkAllowed,APPOINTMENT_HANDLING} from './callback-schema.ts';
 import {recordStaffAudit} from './staff-audit.ts';
 import {calendarHealthView} from './calendar-health.ts';
 
@@ -25,7 +25,7 @@ export function handlingStatus(workspace:any,published:any){
  const diary=!!config&&DIARIES.includes(config.provider)&&Number(published?.version)>0;
  const health=calendarHealthView(workspace);
  const unavailable=diary&&config.provider!=='internal'&&health.state==='reconnect_needed'?{at:String(health.since||''),message:String(health.message||'')}:null;
- return {chosen,effective,provider:diary?config.provider:'',diary:diary?diaryName(config.provider):'',
+ return {chosen,effective,bookingLink:bookingLinkAllowed(workspace,config),provider:diary?config.provider:'',diary:diary?diaryName(config.provider):'',
   changed_at:String(workspace?.appointment_handling?.changed_at||''),changed_by:String(workspace?.appointment_handling?.changed_by||''),unavailable,
   diaryReason:diary?'':DIARY_NOT_READY};
 }

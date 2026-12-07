@@ -182,6 +182,11 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const manualCalls=[];const manualForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{crypto:globalThis.crypto,base44:{functions:{invoke:async(name,body)=>{manualCalls.push(body);return {data:body.action==='context'?{config:{fields:[],manual:true,appointment_types:[]}}:{}};}}}});
  let manualTree=manualForm.render(formProps);await flush();manualTree=manualForm.render(formProps);
  check(!words(manualTree).includes('Check callback times')&&nodes(manualTree).some(n=>n.type==='button'&&words(n).includes('Continue')),'no Check callback times button under Enquiry form only');
+ // Under Enquiry form only the booking link option says no link is offered.
+ const linkHow=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling',base44:{functions:{invoke:async()=>({data:{handling:{chosen:'enquiry',effective:'enquiry',bookingLink:false}}})}}});
+ const linkProps={workspace:{id:'w-link'},meta:{booking_mode:'booking_link',booking_link_url:'https://ivorylane.example.invalid/book'},onChange(){},onSaveTeam(){}};
+ linkHow.render(linkProps);await flush();const linkTree=linkHow.render(linkProps);
+ check(words(linkTree).includes('Your Calendar setting is Enquiry form only, so no booking link is offered.'),'the booking link option says it is not offered under Enquiry form only');
  // The diary option names the connected diary.
  for(const [provider,label] of [['outlook','Book into our Outlook diary'],['google-calendar','Book into our Google diary'],['internal','Book into our Engage calendar']]){
   const named=mount('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke:async()=>({data:{handling:{chosen:'diary',effective:'diary',provider,diary:'',changed_at:'',changed_by:'',unavailable:null,diaryReason:''}}})}}});
@@ -190,7 +195,7 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  }
  // QA D2: Enquiry setup no longer offers its own times choice; it follows the Calendar setting, and an older saved
  // "calendar" or "callback_request" value both read as that option. The booking link stays a choice.
- for(const saved of ['calendar','callback_request']){const how=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling'});const howTree=how.render({workspace:{id:'w-how'},meta:{booking_mode:saved},onChange(){},onSaveTeam(){}});
+ for(const saved of ['calendar','callback_request']){const how=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling',base44:{functions:{invoke:async()=>({data:{}})}}});const howTree=how.render({workspace:{id:'w-how'},meta:{booking_mode:saved},onChange(){},onSaveTeam(){}});
   const radios=nodes(howTree).filter(n=>n.type==='input'&&n.props.name==='booking-method');
   check(radios.map(r=>r.props.value).join()==='callback_request,booking_link'&&radios[0].props.checked===true&&words(howTree).includes('Use How appointment requests are handled')&&!words(howTree).includes('Offer times from my calendar')&&!words(howTree).includes('Collect details for my team')&&nodes(howTree).some(n=>n.type==='AppointmentHandling'&&n.props.workspace?.id==='w-how'),'Enquiry setup shows and changes the one appointment handling switch (saved '+saved+')');}}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server

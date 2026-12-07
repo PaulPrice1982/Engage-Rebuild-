@@ -10,7 +10,7 @@ import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
 import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
-import {appointmentTypes,appointmentHandling,chosenHandling} from './callback-schema.ts';
+import {appointmentTypes,appointmentHandling,chosenHandling,bookingLinkAllowed,withoutBookingLink} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -63,7 +63,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  // calendar method is left as it was (it is not live in production: LIVE_BOOKING_IMPLEMENTED in calendar.ts).
  if(appointments!=='diary'&&(chosenHandling(workspace)||conversation?.callback_config?.provider))calendarLive=false;
  self.appointments=appointments;
- self.graph=graph;self.booking={...bookingMethod(engagement?.meta||{},{calendarLive}),appointments};self.channel=channel;
+ // Under "Enquiry form only" the business's own booking link is not offered either (no self-booking anywhere).
+ const bookingMeta=bookingLinkAllowed(workspace,conversation?.callback_config)?(engagement?.meta||{}):withoutBookingLink(engagement?.meta);
+ self.graph=graph;self.booking={...bookingMethod(bookingMeta,{calendarLive}),appointments};self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
  // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
@@ -80,7 +82,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  // callback form only on the turn it opened).
  const stillOpen=!conversation?.lead_id&&!conversation?.callback_request_ids?.length&&conversation?.bd_handoff==='accepted';
  self.requestType=['callback','appointment'].includes(conversation?.guided_request_type)?conversation.guided_request_type:'appointment';
- const link:any=bookingMethod(engagement?.meta||{},{stepOutcome:'booking_link'});
+ const link:any=bookingMethod(bookingMeta,{stepOutcome:'booking_link'});
  self.keptBd=stillOpen&&conversation?.bd_state==='link_offered'&&link.method==='booking_link'?{state:'link_offered',bookingLink:{url:link.url,label:link.label},handoff:'accepted',kept:true}
   :stillOpen&&conversation?.bd_state==='finding_time'&&calendarLive?{state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted',kept:true}:null;
  // v0.7 live END
@@ -142,7 +144,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // "Call me Jane" introduces the visitor; it is not a request to be called, so no form is opened (QA, RC2).
    if(nameIntroOnly(visitor().text))return {method:'not_now',tell_visitor:'The visitor told you the name they like to be called. They did not ask to be called or to book. Do not open a form or offer times: use their name and carry on with what they asked.'};
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
-   const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
+   const method=node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
    self.keptBd=null;
    if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}

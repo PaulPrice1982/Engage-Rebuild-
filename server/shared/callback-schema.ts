@@ -57,6 +57,15 @@ export function appointmentHandling(workspace:any,config:any):'diary'|'enquiry'{
  if(chosen==='diary')return 'diary';
  return provider==='internal'?'diary':'enquiry';
 }
+// "Enquiry form only" means no self-booking anywhere, so the business's own booking link is not offered either while it
+// applies: when the customer chose it, or when it applies to a connected Outlook or Google diary (the default, or while
+// that diary needs reconnecting). A business with no diary at all (nothing it could choose instead) keeps its link.
+export function bookingLinkAllowed(workspace:any,config:any){
+ if(appointmentHandling(workspace,config)!=='enquiry')return true;
+ return !(chosenHandling(workspace)==='enquiry'||['outlook','google-calendar'].includes(config?.provider));
+}
+// The booking settings with the link taken out: bookingMethod then gives the enquiry form instead (booking-method.ts).
+export const withoutBookingLink=(meta:any)=>({...(meta||{}),booking_link_url:''});
 // The visitor side of the choice: under the enquiry form the calendar settings are treated as manual (no times).
 export const enquiryOnly=(config:any)=>({...config,provider:'manual',host_account_id:''});
 export function validTypes(raw:any){

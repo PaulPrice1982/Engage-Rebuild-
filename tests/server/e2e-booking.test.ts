@@ -685,6 +685,21 @@ test('appointment handling: the rule, default (B), and Live text and voice never
   assert.equal(fallen.bookable,false,channel+': a diary that needs reconnecting gives the enquiry form');assert.equal(fallen.booking.appointments,'enquiry');
  }
  assert.doesNotMatch(ENQUIRY_ONLY_RULE,/\u2014/);
+ // Under (B) the business's own booking link is not offered either (no self-booking anywhere), typed or voice; under (A)
+ // it is. A business with no diary to choose keeps its link.
+ const linkMeta={booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://ivorylane.example.invalid/book',booking_link_label:'Book online'};
+ const withLink=(workspace:any,config:any,channel:'text'|'voice')=>liveTools({service:null,workspace,conversation:{id:'c-synthetic',callback_config:config},engagement:{meta:linkMeta,questions:[]},calendarLive:false,search:async()=>[],channel,visitor:()=>({id:'m1',text:'Can I book a fitting?',at:Date.now()})});
+ for(const channel of ['text','voice'] as const){
+  const b=withLink({business_name:'Ivory Lane',appointment_handling:{mode:'enquiry'}},{provider:'internal',version:1},channel);
+  const offered=await b.run('booking_options',{});
+  assert.notEqual(offered.method,'booking_link',channel+': no booking link under (B)');assert.equal(b.bd?.bookingLink,undefined);assert.ok(buildInstructions({workspace:{business_name:'Ivory Lane'},channel,booking:b.booking}).includes(ENQUIRY_ONLY_RULE));
+  const outlookDefault=withLink({business_name:'Ivory Lane'},{provider:'outlook',version:1},channel);
+  assert.notEqual((await outlookDefault.run('booking_options',{})).method,'booking_link',channel+': none under the default (B) for an Outlook diary');
+  const a=withLink({business_name:'Ivory Lane',appointment_handling:{mode:'diary'}},{provider:'outlook',version:1},channel);
+  assert.equal((await a.run('booking_options',{})).method,'booking_link',channel+': the link under (A)');
+  const noDiary=withLink({business_name:'Ivory Lane'},undefined,channel);
+  assert.equal((await noDiary.run('booking_options',{})).method,'booking_link',channel+': a business with no diary keeps its link');
+ }
  // "Call me Jane" is a name, not a request, on both channels; "call me back" under (B) gets the enquiry form, no times.
  for(const channel of ['text','voice'] as const){
   const say=(text:string)=>liveTools({service:null,workspace:{business_name:'Ivory Lane',appointment_handling:{mode:'enquiry'}},conversation:{id:'c-synthetic',callback_config:{provider:'internal',version:1}},engagement:null,calendarLive:true,search:async()=>[],channel,visitor:()=>({id:'m1',text,at:Date.now()})});
@@ -700,7 +715,7 @@ test('appointment handling: (B) on a published Outlook diary: the widget and Liv
  assert.equal((await staff('manageCallbacks',{action:'setHandling',value:'enquiry'})).status,200);
  try{
   const listed=await staff('manageCallbacks',{action:'handling'});
-  assert.equal(listed.status,200);assert.equal(listed.data.handling.chosen,'enquiry');assert.equal(listed.data.handling.effective,'enquiry');assert.equal(listed.data.handling.provider,'outlook');
+  assert.equal(listed.status,200);assert.equal(listed.data.handling.chosen,'enquiry');assert.equal(listed.data.handling.bookingLink,false,'the Command Centre is told no booking link is offered');assert.equal(listed.data.handling.effective,'enquiry');assert.equal(listed.data.handling.provider,'outlook');
   const posts=graph.posts;
   // Live text: the appointment form is the enquiry form (not bookable).
   const v=visitor(workspace.embed_key);
