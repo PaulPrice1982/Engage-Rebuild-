@@ -154,14 +154,57 @@ export function settleThreads({threads:input,text,sources,reply,allowOffer=true,
  return {threads,offer,switched,resumed:back?back.id:''};
 }
 
-// Live voice speaks its own offer (the instructions below tell it how); the server only notes that it was made, so it
-// is not made twice.
-export function noteSpokenOffer(threads:any,reply:string){
+// A spoken or written offer to go back to an earlier topic: a question that says "go back to" / "return to" / "pick
+// up on" or names a paused topic next to "back to". "The team will get back to you" is not an offer.
+const OFFER_WORDS=/\b(?:go(?:ing)? back to|return to|pick (?:it |things )?(?:back )?up (?:on|with)|come back to)\b/i;
+const sentencesOf=(text:string)=>String(text||'').trim().split(/(?<=[.?!])\s+/).filter(Boolean);
+export function offerSentence(sentence:string,threads:any=null){
+ if(!/\?\s*["'”’)]?\s*$/.test(sentence))return false;
+ if(OFFER_WORDS.test(sentence))return true;
+ const paused=(threads?.topics||[]).filter((t:any)=>t.status==='paused');
+ return /\bback to\b/i.test(sentence)&&!/\bget(?:ting)? back to you\b/i.test(sentence)&&!!namedTopic(sentence,{topics:paused});
+}
+// Removes a return offer from a reply that must not carry one (a form opened in the same turn, for example).
+export function stripReturnOffer(text:string,threads:any=null){
+ const parts=sentencesOf(text);const kept=parts.filter(sentence=>!offerSentence(sentence,threads));
+ return kept.length===parts.length?String(text||''):kept.join(' ');
+}
+
+// Live voice speaks its own offer (its instructions tell it how). The server records it as made by its own decision:
+// when the offer rule was in Live's instructions for this turn, the visitor moved to a new topic and the reply ended
+// the turn, the paused topic counts as offered whether or not the wording matched, so it is never offered twice.
+// A later reply that clearly offers it (offerSentence) is recorded too.
+export function noteSpokenOffer(threads:any,reply:string,{decided=false}:{decided?:boolean}={}){
  const next=structuredClone(threads||emptyThreads());
- if(!/\b(?:go(?:ing)? back to|back to|return to|pick up (?:on|with))\b/i.test(String(reply||'')))return next;
- const target=namedTopic(reply,{topics:next.topics.filter((t:any)=>t.status==='paused'&&!t.offered)})||next.topics.filter((t:any)=>t.status==='paused'&&!t.offered).at(-1);
+ const open=next.topics.filter((t:any)=>t.status==='paused'&&!t.offered);
+ if(!open.length)return next;
+ let target:any=null;
+ if(decided)target=open.filter((t:any)=>t.paused_turn===next.turn).at(-1)||null;
+ if(!target&&sentencesOf(reply).some(sentence=>offerSentence(sentence,next)))target=namedTopic(reply,{topics:open})||open.at(-1);
  if(target){target.offered=true;next.offer_for=target.id;next.offer_turn=next.turn;}
  return next;
+}
+
+// Whether a return offer may be made in this reply at all. Shared by typed chat and voice: never with a form, booking
+// step or kept booking button or times on screen, never in answer-only mode, after stop or another visitor control,
+// a safeguarding signal or for a visitor under 18.
+export function offersAllowed({conversation,state,bd=null,keptBd=null,formShown=false,form=null,guarded=false}:{conversation:any,state:any,bd?:any,keptBd?:any,
+ formShown?:boolean,form?:any,guarded?:boolean}){
+ const mode=state?.facts?.['engagement.mode'];
+ if(mode?.status==='confirmed'&&mode.value==='answer_only')return false;
+ if(guarded||conversation?.safeguarding||conversation?.visitor_control)return false;
+ if(bd||keptBd||formShown||form?.status==='open')return false;
+ return true;
+}
+
+// One spoken turn: the topic is recorded; a return offer in a reply that may not carry one is removed from the saved
+// text; an offer the instructions allowed is recorded as made. Returns the next record and the reply to save.
+export function voiceThreadsTurn({threads,text,sources,reply,enabled=true,allowed=true,interrupted=false}:{threads:any,text:string,sources:any[],reply:string,
+ enabled?:boolean,allowed?:boolean,interrupted?:boolean}){
+ const saved=enabled&&allowed?String(reply||''):stripReturnOffer(reply,threads)||String(reply||'');
+ const settled=settleThreads({threads,text,sources,reply:saved,allowOffer:false,enabled,channel:'voice'});
+ const next=enabled&&allowed?noteSpokenOffer(settled.threads,saved,{decided:settled.switched&&!interrupted}):settled.threads;
+ return {threads:next,reply:saved,switched:settled.switched};
 }
 
 export const threadsOp=(threads:any)=>(state:any)=>{const next=readState({conversation_state:state});return {...next,threads};};
@@ -177,7 +220,7 @@ export function threadsInstructions(threads:any,{channel='text',enabled=true,res
  if(channel==='voice'&&enabled&&offersAllowed){
   const open=topics.filter((t:any)=>t.status==='paused'&&!t.offered);
   const done=topics.filter((t:any)=>t.status==='paused'&&t.offered);
-  lines.push('- If the visitor moves on to something new while a paused topic is not finished, answer the new question first, then ask once, in one short sentence, whether they would like to keep going with the new topic or go back to the paused one. Never more than one such offer in a reply, never with a form, booking, a request for details or a question of your own, and never for a topic the visitor said they are done with.');
+  lines.push('- If the visitor moves on to something new while the current topic or a paused one is not finished, answer the new question first, then ask once, in one short sentence, whether they would like to keep going with the new topic or go back to the paused one. Never more than one such offer in a reply, never with a form, booking, a request for details or a question of your own, and never for a topic the visitor said they are done with.');
   if(open.length)lines.push('- Not yet offered: '+open.map((t:any)=>t.label).join(', ')+'.');
   if(done.length)lines.push('- Already offered, do not offer again unless the visitor brings it up: '+done.map((t:any)=>t.label).join(', ')+'.');
  }else lines.push('- Do not offer to go back to an earlier topic yourself'+(enabled&&channel==='text'?'; that is handled for you':'')+'. If the visitor brings one up, pick it up from where you had got to.');

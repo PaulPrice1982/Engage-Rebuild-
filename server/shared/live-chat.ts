@@ -24,7 +24,7 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
 // v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
-import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled} from './conversation-threads.ts';
+import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -102,14 +102,14 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   guidance:(message:string)=>{
    if(!graph)return null;
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
-   if(self.plan)return self.plan.guidance;
+   if(self.plan)return withoutRouteTopics(self.plan.guidance);
    // v0.7 live END
    // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
    // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
    // memory is applied, and a second call in the same turn does not skip a step.
    const said=visitor();
    if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
-   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel});
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true});
    for(const op of [...plan.factOps,...plan.turnOps])apply(op);
    self.position=webPosition({conversation_state:self.state});
    let result:any=null;
@@ -117,7 +117,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    else if(plan.guidance){
     // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
     const followUps=formAwareFollowUps(self.form,plan.askNext||[]);
-    result={...plan.guidance,ask_next:followUps.ask.map(conceptLabel).slice(0,3),
+    result={...withoutRouteTopics(plan.guidance),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
      ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
    }
    if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
@@ -206,9 +206,13 @@ export function liveConversationPatch(fresh:any,live:any){
 
 // v0.7 threads: one turn's topic record and return offer, shared by typed chat (and its tests). Guarded and safeguarded
 // conversations, minors and stopped visitors never get an offer; the topic is still recorded so staff see it.
+// v0.7 threads: the route's own "paused" and "back to" labels are left out of what Live is told, so going back to an
+// earlier topic has one mechanism only (conversation-threads.ts).
+export const withoutRouteTopics=(guidance:any)=>{if(!guidance||typeof guidance!=='object')return guidance;const {paused_topic:_p,back_to_topic:_b,...rest}=guidance;return rest;};
 export function threadsTurn(live:any,{conversation,text,reply,enabled,answered,allowOffer}:{conversation:any,text:string,reply:string,enabled:boolean,answered:boolean,allowOffer:boolean}){
  if(!answered)return {op:null,offer:''};
- const quiet=!!conversation?.safeguarding||!!conversation?.visitor_control||minorVisitor(conversation);
+ // Audit: answer-only mode, kept booking buttons or times and the open form block it too (offersAllowed).
+ const quiet=minorVisitor(conversation)||!offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
  const settled=settleThreads({threads:readThreads(live.state),text,sources:live.turnSources||[],reply,allowOffer:allowOffer&&!quiet,enabled,channel:'text'});
  live.turnSources=[];
  return {op:threadsOp(settled.threads),offer:settled.offer};
@@ -232,7 +236,7 @@ export async function liveChatTurn(ctx:any){
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
- const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text'});
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
@@ -310,7 +314,7 @@ export async function liveChatTurn(ctx:any){
  const threadOffer=threadsTurn(live,{conversation,text:visitorText,reply:liveAnswer,enabled:threadsEnabled,answered:answerStatus==='answered'&&!plan.repeat,
   allowOffer:!live.bd&&!live.formShown&&!ctx.handoffPrefix&&!contentOffered&&!claimGate.length&&!(live.detentActionRuns||[]).length});
  if(threadOffer.op)turnOps.push(threadOffer.op);
- if(threadOffer.offer)answer+='\n\n'+threadOffer.offer;
+ if(threadOffer.offer)answer=stripReturnOffer(answer)+'\n\n'+threadOffer.offer;
  // v0.7 live END
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
  const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),

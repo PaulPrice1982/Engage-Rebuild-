@@ -4,9 +4,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,withNonGuidedOrigin,PASSAGE} from './helpers/chat-fixture.ts';
-import {useLiveTurn} from '../../server/shared/live-chat.ts';
-import {readState} from '../../server/shared/conversation-state.ts';
-import {emptyThreads,readThreads,settleThreads,noteSpokenOffer,threadsInstructions,topicLabel,topicFromSources,topicsSummary,returnOffersEnabled,returnTarget,TOPIC_LIMIT} from '../../server/shared/conversation-threads.ts';
+import {useLiveTurn,threadsTurn,withoutRouteTopics} from '../../server/shared/live-chat.ts';
+import {liveTurnPlan} from '../../server/shared/live-turn-plan.ts';
+import {readState,recordFacts} from '../../server/shared/conversation-state.ts';
+import {emptyThreads,readThreads,settleThreads,noteSpokenOffer,threadsInstructions,topicLabel,topicFromSources,topicsSummary,returnOffersEnabled,returnTarget,TOPIC_LIMIT,offersAllowed,voiceThreadsTurn,stripReturnOffer} from '../../server/shared/conversation-threads.ts';
 import {normaliseAssistantBehaviour} from '../../server/shared/assistant-behaviour.mjs';
 import {memoryAnswerStore,answerCacheIdle} from '../../server/shared/answer-cache.ts';
 
@@ -212,3 +213,76 @@ test('staff see the topics: the handover email and brief list every interest, an
  const article=articles.find((a:any)=>a.key==='conversation-topics');
  assert.match(article.body,/Offer to return to earlier topics/);assert.doesNotMatch(article.body,/—/);
 });
+
+// --- Audit follow-ups (pre-audit of f2cdadd) ---------------------------------------------------------------------
+const paused=()=>turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?').threads;
+const answerOnly=(state:any={})=>recordFacts(readState({conversation_state:state}),[{concept:'engagement.mode',value:'answer_only'}]).state;
+
+test('audit 1 and 2: no offer in answer-only mode or with a kept booking button or times, typed and voice share the rule',()=>{
+ const state={threads:paused()};
+ assert.equal(offersAllowed({conversation:{},state}),true);
+ assert.equal(offersAllowed({conversation:{},state:answerOnly(state)}),false,'answer-only');
+ for(const extra of [{keptBd:{state:'link_offered',kept:true}},{keptBd:{state:'finding_time',kept:true}},{bd:{state:'details_required'}},{formShown:true},{form:{status:'open'}}])
+  assert.equal(offersAllowed({conversation:{},state,...extra}),false,JSON.stringify(extra));
+ for(const conversation of [{safeguarding:{category:'minor'}},{visitor_control:{request:'stop'}}])assert.equal(offersAllowed({conversation,state}),false);
+ // Typed chat: the same decision through threadsTurn.
+ const live=(extra:any={})=>({state:{...readState({}),threads:paused()},turnSources:[VEILS],...extra});
+ const args={conversation:{},text:'Do you sell cathedral veils?',reply:'Yes, from £120.',enabled:true,answered:true,allowOffer:true};
+ assert.match(threadsTurn(live(),args).offer,OFFER);
+ assert.equal(threadsTurn(live({keptBd:{state:'link_offered',kept:true}}),args).offer,'','kept booking button');
+ assert.equal(threadsTurn(live({state:{...answerOnly({}),threads:paused()}}),args).offer,'','answer-only');
+});
+
+test('audit 1: the legacy engine makes no offer in answer-only mode',()=>withNonGuidedOrigin(async()=>{
+ const ctx=await fixture({questions:()=>[],modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Garden offices',content:PASSAGE}]})}}});
+ const ask=async(body:any)=>{const response=await ctx.post(ctx.chat,body);const data=await response.json();assert.equal(response.status,200,JSON.stringify(data));return data;};
+ for(const mode of ['open','answer_only']){
+  const opener=await ask({message:'Hello'});
+  const row=ctx.tables.Conversation.find((c:any)=>c.id===opener.conversationId);
+  const base=mode==='answer_only'?answerOnly(readState(row)):readState(row);
+  row.conversation_state={...base,threads:{turn:2,offer_for:'',offer_turn:0,topics:[{id:'aurora-gown',label:'Aurora gown',status:'active',started_turn:1,turns:2,last:'It is lace.',asked:true,offered:false}]}};
+  const reply=await ask({message:'Do you install garden offices?',conversationId:opener.conversationId,sessionToken:opener.sessionToken});
+  assert.equal(offers(reply.answer),mode==='open'?1:0,mode+': '+reply.answer);
+ }
+}));
+
+test('audit 3: voice, a form opened mid-reply: the offer is removed from the saved reply and the next instructions offer nothing',()=>{
+ const before=paused();
+ const spoken='Yes, we stock cathedral veils. I\'ve put a short form on your screen. Shall we keep going with veils, or go back to the Aurora gown?';
+ const formOpen=offersAllowed({conversation:{},state:{threads:before},formShown:true,form:{status:'open'}});
+ const result=voiceThreadsTurn({threads:before,text:'Can I book to see your cathedral veils?',sources:[VEILS],reply:spoken,allowed:formOpen});
+ assert.equal(result.reply,'Yes, we stock cathedral veils. I\'ve put a short form on your screen.');
+ const block=threadsInstructions(result.threads,{channel:'voice',offersAllowed:formOpen});
+ assert.doesNotMatch(block,/Not yet offered|ask once/);assert.match(block,/Aurora gown: paused/);
+ assert.equal(stripReturnOffer('Yes. The team will get back to you soon.'),'Yes. The team will get back to you soon.');
+});
+
+test('audit 4: a voice offer is recorded by the server\'s own decision; "the team will get back to you" is not an offer',()=>{
+ // The visitor moved on, offers were allowed and the reply ended the turn: recorded even without matching wording.
+ let r=voiceThreadsTurn({threads:paused(),text:'Do you sell cathedral veils?',sources:[VEILS],reply:'Yes, from £120. Anything else on veils?'});
+ assert.equal(r.threads.topics.find((t:any)=>t.label==='Aurora gown').offered,true);
+ // Interrupted: not recorded by decision, and "get back to you" wording never counts.
+ r=voiceThreadsTurn({threads:paused(),text:'Do you sell cathedral veils?',sources:[VEILS],reply:'Yes. The team will get back to you about veils.',interrupted:true});
+ assert.equal(r.threads.topics.find((t:any)=>t.label==='Aurora gown').offered,false);
+ // A later reply that clearly offers it is recorded.
+ const later=voiceThreadsTurn({threads:r.threads,text:'Do they come in ivory?',sources:[VEILS],reply:'They do. Would you like to go back to the Aurora gown?'});
+ assert.equal(later.threads.topics.find((t:any)=>t.label==='Aurora gown').offered,true);
+});
+
+test('audit 5: one mechanism for going back: the route\'s own pause and return wording is not given to Live',()=>{
+ const GRAPH={routes:[{id:'offices',label:'Garden offices',entry:'welcome'},{id:'prices',label:'Prices',entry:'price'}],
+  nodes:[{id:'welcome',purpose:'Welcome',phrases:['I want a garden office to work from home'],follow_up_concepts:['service.need']},{id:'size',purpose:'Talk through sizes',follow_up_concepts:[]},
+   {id:'price',purpose:'Explain how pricing works',intents:['pricing'],phrases:['how much does a garden office cost'],follow_up_concepts:[]}],
+  edges:[{id:'e1',from:'welcome',to:'size',priority:1,on:'visitor_input'}]};
+ const state=readState({});
+ const side=(defer:boolean)=>liveTurnPlan({conversation:{},engagement:{version:1,questions:[]},graph:GRAPH,state,position:{route:'offices',node:'size',stack:[]},text:'How much does a garden office cost?',deferTopics:defer});
+ assert.match(side(false).instructions,/is paused and you can return to it/,'Unchanged when not deferred');
+ assert.doesNotMatch(side(true).instructions,/is paused|return to/);
+ assert.equal(side(true).guidance.paused_topic,'Garden offices','The route record itself is kept');
+ assert.equal(withoutRouteTopics(side(true).guidance).paused_topic,undefined,'Not handed to Live through the guidance lookup');
+ const back=liveTurnPlan({conversation:{},engagement:{version:1,questions:[]},graph:GRAPH,state,position:{route:'prices',node:'price',stack:[{route:'offices',node:'size'}]},text:'ok thanks',deferTopics:true});
+ assert.equal(back.guidance.back_to_topic,'Garden offices');assert.doesNotMatch(back.instructions,/gently return/);
+ // Typed chat: a reply where Live made its own go-back offer as well keeps only the server's one.
+ assert.equal(offers(stripReturnOffer('Yes, from £120. Shall we go back to the Aurora gown?')+'\n\n'+returnOfferText()),1);
+});
+const returnOfferText=()=>'Happy to keep going with Cathedral veils, or shall we go back to Aurora gown?';

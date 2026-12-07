@@ -39,7 +39,7 @@ import {historyEvents,HISTORY_REPLAY} from '../shared/live-text.ts';
 import {engagementMode,ANSWER_ONLY_VOICE_NOTE} from '../shared/live-turn-plan.ts';
 import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE,minorVisitor} from '../shared/live-turn-plan.ts';
 // v0.7 threads: the visitor's separate interests, kept for the whole call and refreshed in Live's instructions.
-import {readThreads,settleThreads,noteSpokenOffer,threadsInstructions,threadsOp,returnOffersEnabled} from '../shared/conversation-threads.ts';
+import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp,returnOffersEnabled} from '../shared/conversation-threads.ts';
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
@@ -340,7 +340,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const toolDefinitions=await actionTools;
  // v0.7 live: one builder for the call's instructions, so an update after a guarded turn keeps its note.
  // v0.7 threads: built from the call's current state every time, so the topics block is never stale after a guard.
- const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:guardNote!==GUARDED_VOICE_NOTE&&!minorVisitor(conversation)&&!live.formShown&&live.form?.status!=='open'});return note?'\n\n'+note:'';};
+ // Audit: no offer after a guard or in answer-only mode (guardNote), for a minor, or with a form, booking step or kept
+ // booking button or times on screen (offersAllowed, shared with typed chat).
+ const voiceOffers=()=>!guardNote&&!minorVisitor(conversation)&&offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
+ const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:voiceOffers()});return note?'\n\n'+note:'';};
  const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote+threadsNote();
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
@@ -376,8 +379,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
     // v0.7 threads: this turn's topic is recorded; Live voice makes its own one-sentence offer (from its instructions),
     // and the server notes it so it is not made twice. The change below always refreshes the instructions.
-    if(String(text||'').trim()){const settled=settleThreads({threads:readThreads(live.state),text:lastVisitor.text,sources:live.turnSources||[],reply:text,allowOffer:false,enabled:returnOffersEnabled(behaviour),channel:'voice'});
-     live.apply(threadsOp(noteSpokenOffer(settled.threads,returnOffersEnabled(behaviour)?text:'')));}
+    // A form or booking step opened in this same turn: any return offer is removed from the saved reply (audit 3).
+    if(String(text||'').trim()){const turn=voiceThreadsTurn({threads:readThreads(live.state),text:lastVisitor.text,sources:live.turnSources||[],reply:text,enabled:returnOffersEnabled(behaviour),allowed:voiceOffers(),interrupted});
+     text=turn.reply;live.apply(threadsOp(turn.threads));}
     live.turnSources=[];
     // v0.7 live (review F13): the reply is always stored after the visitor's words, so history never shows an answer
     // above its question when both are saved within the same millisecond.

@@ -851,7 +851,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // reply served from the cache gets a fresh offer only when this conversation needs one: never dropped, never doubled.
   if(answerStatus==='answered'&&!outstanding&&!smallTalkAnswer&&!rehearsal&&!warm){
    const settled=settleThreads({threads:readThreads(visitorState),text:visitorText,sources:knowledgeUsed.map((item:any)=>item.title).concat(sources),reply:answer,enabled:returnOffersEnabled(behaviour),channel:channel==='voice'?'voice':'text',
-    allowOffer:!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!bd?.bookingLink&&!needsClarification&&!handoffPrefix&&!contentOffered&&!recallOffered&&!conversation.safeguarding&&!conversation.visitor_control});
+    allowOffer:!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!bd?.bookingLink&&!needsClarification&&!handoffPrefix&&!contentOffered&&!recallOffered&&!holdQualification&&!conversation.safeguarding&&!conversation.visitor_control&&currentFact(visitorState,'engagement.mode')!=='answer_only'});
    applyState(threadsOp(settled.threads),'question');
    if(settled.offer)answer+='\n\n'+settled.offer;
   }
