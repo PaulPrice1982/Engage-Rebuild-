@@ -207,7 +207,25 @@ Security Mediums 3 to 10 were fixed on `claude/v07-security`. I will confirm the
 | Scope 3 injection check before Live; booked-claim rule | fix-live | PASS |
 | Duplicate `import {guardDecision,guardTurn}` in `server/runtime/live-voice.ts` | fix-tests, fix-live | Medium. `pnpm typecheck` and `pnpm lint` both exit 0 on da05a83 (I ran them myself), and tsx tolerates it, but plain Node type-stripping throws. Remove it at the merge |
 
-Sent to the orchestrator at 23:25 UTC: Blockers 1 to 4 (CI secret scan, A3, unconfirmed handover recipients, stale 001) and the Highs above. Orchestrator reply at 23:17 UTC: Blocker 1 fixed on fix-tests b6f7df1. **I verified it**: `supply-chain-check` passes (1031 files, no credentials). The e2e-voice ordering fix on fix-live 3699d0d passes 8 of 8 isolated runs; full suite on 3699d0d: 1016 tests, 1006 pass, **0 fail**, 10 cancelled (the 10 are the same Node 22 cancellations as at base, because fix-live does not carry fix-tests' cancellation fixes; they must be gone on the merged candidate). Blockers 2 to 4 and the Highs are assigned to fix-booking-mode, fix-handover, fix-sql, fix-staff and fix-gating. Orchestrator at 23:20 UTC: Blocker 5, B-4, B-1 and F13 assigned to fix-live (due 01:30); the duplicate import and the A7 check are with the assembler; new feeder fix-threads (H-25). Addendum at 23:30 UTC: Blocker 5 (A4 on voice), the B-4/B-1 partials and the live-voice.ts merge notes (CRLF, duplicate import).
+Sent to the orchestrator at 23:25 UTC: Blockers 1 to 4 (CI secret scan, A3, unconfirmed handover recipients, stale 001) and the Highs above. Orchestrator reply at 23:17 UTC: Blocker 1 fixed on fix-tests b6f7df1. **I verified it**: `supply-chain-check` passes (1031 files, no credentials). The e2e-voice ordering fix on fix-live 3699d0d passes 8 of 8 isolated runs; full suite on 3699d0d: 1016 tests, 1006 pass, **0 fail**, 10 cancelled (the 10 are the same Node 22 cancellations as at base, because fix-live does not carry fix-tests' cancellation fixes; they must be gone on the merged candidate). Blockers 2 to 4 and the Highs are assigned to fix-booking-mode, fix-handover, fix-sql, fix-staff and fix-gating. Orchestrator at 23:20 UTC: Blocker 5, B-4, B-1 and F13 assigned to fix-live (due 01:30); the duplicate import and the A7 check are with the assembler; new feeder fix-threads (H-25). Orchestrator at 23:20 UTC (second note): fix-handover owns handover B1 and H1 to H4 plus the confirmed-recipients Blocker (due 01:30, recipients by 01:45). fix-booking d8dc39b `bookedTime` overlaps handover H1, so check both on the candidate. Addendum at 23:30 UTC: Blocker 5 (A4 on voice), the B-4/B-1 partials and the live-voice.ts merge notes (CRLF, duplicate import).
+
+### Pre-audit 1b: fix-sql 94f659b (07/12/2026, about 23:40 UTC)
+
+| Check | Result |
+|---|---|
+| D2 001 matches `generate-schema.mjs` output | PASS: regenerating gives no diff |
+| D3 every `server/schemas/*.jsonc` has a table in 001 | PASS: 85 tables, SellerProfile present |
+| 001 line endings | PASS: CRLF on all 1960 lines |
+| D4 manifest `sourceSchemaSha256` | PASS: equals the LF-normalised SHA-256 of 001 |
+| D4 migration hashes in the manifest | PASS: all 14 (002 to 016, 018, 022) |
+| D5 order in `REVIEWED_MIGRATIONS` | PASS: 002 to 016, then 018, then 022. **024 (fix-limits) is not in yet**: check after the merge |
+| 022 indexes reach production via 001 | PASS: all 6 indexes and their persisted computed columns are present, in idempotent `IF NOT EXISTS` form |
+| `tests/server/dev-schema-review.test.ts` | 7 pass, 0 fail |
+| `pnpm lint`, `pnpm typecheck` | both exit 0 |
+| `pnpm test` (Node 22) | 1025 tests: 1018 pass, 1 fail, 6 cancelled. The failure is e2e-voice test 4 (fixed on fix-live 3699d0d) and the cancellations are the Node 22 ones (fixed on fix-tests). Neither comes from fix-sql |
+| `tests/sql/*` against SQL Server | NOT CHECKED here (no SQL Server in this container). It will be checked on the candidate through CI's SQL Server job (G10). No CI run exists for the feeder branch |
+
+Blocker 4 is closed at feeder level, apart from 024, which must be added after the merge.
 
 ## Findings
 
