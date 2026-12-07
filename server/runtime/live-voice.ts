@@ -362,6 +362,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
+    // v0.7 live (review F13): the reply is always stored after the visitor's words, so history never shows an answer
+    // above its question when both are saved within the same millisecond.
+    const gap=Number(lastVisitor.at)-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
      turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
