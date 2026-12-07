@@ -71,3 +71,13 @@ test('opening Shop and payments with commerce off is a normal answer, and change
  const save=await call(token,'manageCommerce',{workspaceId:ws.id,action:'save',settings:{purchases_enabled:true}});
  assert.equal(save.status,403);assert.equal(save.data.featureOff,true);
 });
+
+test('no em dash in text the portal or the widget can show',async()=>{
+ // Break: toasts such as "Document imported — review and approve it to go live", the widget's callback choice "None of
+ // these suit me — ask the team…" and empty-value placeholders used em dashes. Comment lines are ignored.
+ const {readdirSync,readFileSync,statSync}=await import('node:fs');
+ const walk=(folder:string):string[]=>readdirSync(folder).flatMap(name=>{const path=join(folder,name);return statSync(path).isDirectory()?walk(path):/\.(jsx?|tsx?)$/.test(name)?[path]:[];});
+ const found=walk(join(process.cwd(),'src')).flatMap(path=>readFileSync(path,'utf8').split(/\r?\n/).map((line,index)=>({path,index,line})))
+  .filter(({line})=>line.includes('—')&&!/^\s*(\/\/|\*|\/\*)/.test(line)).map(({path,index,line})=>path.slice(process.cwd().length+1)+':'+(index+1)+' '+line.trim().slice(0,80));
+ assert.deepEqual(found,[]);
+});
