@@ -243,6 +243,18 @@ Blocker 4 is closed at feeder level, apart from 024, which must be added after t
 
 Neither branch has a CI run.
 
+### Pre-audit 3: fix-limits FINAL 4d2078b (07/12/2026, about 23:55 UTC)
+
+| Check | Result |
+|---|---|
+| `pnpm test` (Node 22) | 1010 tests: 1008 pass, **0 fail**, 2 cancelled (`answer-streaming` 54/55, the Node 22 ones fixed on fix-tests) |
+| lint / typecheck / `test-workflows.mjs` | 0 / 0 / 0 |
+| A9 no hard limit | PASS. `chatWithAgent/entry.ts:119-127`: only the per-visitor and per-address abuse verdict refuses (429 with `offerEnquiry:true` and a polite line). Daily, per-minute and per-conversation numbers raise alerts after admission. No other `DAILY_LIMIT` refusal path remains (grepped `server/`). The staff bound is now 1 to 1,000,000 |
+| H-2 voice length | PASS. `server/shared/voice-timer.ts`: per-customer limit (default 20 minutes), a spoken and on-screen warning 2 minutes before, a graceful end, close after 15 seconds. The client limit is the server's `maxDuration` plus a 30-second margin (`src/lib/liveVoice.js:64`), so the two agree. Low: `LIVE_VOICE_MAX_MS=15*60*1000` in `server/shared/live-voice.ts:4` is still exported but unused |
+| H-6 capacity | PASS. `voice-capacity.ts`: 100 for the platform and 10 per customer by default, with environment ceilings. 024 adds the `IX_ProcessLease_name` index for the lease scan |
+| Migration 024 | Listed in `dev-schema-review.mjs`, the manifest, `Apply-Dev-Voice.ps1` and `dev-upgrade.test.ts`. **`IX_ProcessLease_name` is not yet in 001 on this branch.** It must be in the regenerated 001 on the candidate, together with fix-sql's 018 and 022 objects |
+| Known gap (orchestrator, RC2.1) | Voice turns do not count toward the daily or per-conversation alerts. The product owner should know usage alerts under-count voice-heavy days |
+
 ## Findings
 
 _Final audit._
