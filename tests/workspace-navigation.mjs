@@ -104,7 +104,7 @@ location={pathname:'/portal',search:'?section=users'};tree=layout.render();
 check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visiting customer portal gets customer layout');
 nextCleanup();
 
-const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel'];
+const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton'];
 let query='?section=ai';
 // Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
 let backendReadiness=new Set(['behaviour-updates-retired-v1']);
@@ -126,7 +126,12 @@ tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.
 // Staff layout in the Engage shell: the controls that sat in the old staff banner now sit in one collapsible Staff
 // controls card, and customers never receive it.
 const staffCard=nodes(tree).find(n=>n.type==='section'&&n.props['aria-label']==='Staff controls');
-check(staffCard&&nodes(staffCard).some(n=>n.type==='details')&&['CustomerActions','CustomerLearningSettings','SmallTalkStaffSettings','StatusPill'].every(type=>nodes(staffCard).some(n=>n.type===type))&&nodes(staffCard).some(n=>n.type==='Button'&&/assistant$/.test(words(n))),'staff controls keep customer actions, sharing, small talk and pause in one collapsible card');
+check(staffCard&&nodes(staffCard).some(n=>n.type==='details')&&['CustomerActions','CustomerLearningSettings','SmallTalkStaffSettings','StatusPill'].every(type=>nodes(staffCard).some(n=>n.type===type))&&nodes(staffCard).some(n=>n.type==='DetentSwitchButton'),'staff controls keep customer actions, sharing, small talk and the Detent switch (formerly pause) in one collapsible card');
+// Spec v3.2 C1: the customer's "Assistant on website" switch is on the Dashboard and on Add to website; Detent's
+// per-customer switch is only in the staff card.
+for(const section of ['dashboard','embed']){query='?section='+section;tree=consoleView.render({workspace,adminMode:false});const sw=nodes(tree).find(n=>n.type==='AssistantSwitch');check(sw&&sw.props.adminMode===false&&sw.props.workspace.id===workspace.id&&typeof sw.props.onChange==='function','customer sees the assistant switch on '+section);check(!nodes(tree).some(n=>n.type==='DetentSwitchButton'),'customer never receives the Detent switch on '+section);}
+query='?section=dashboard';tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).find(n=>n.type==='AssistantSwitch')?.props.adminMode===true,'staff see every switch on the customer dashboard');
+query='?section=knowledge';tree=consoleView.render({workspace,adminMode:false});check(!nodes(tree).some(n=>n.type==='AssistantSwitch'),'the switch is not repeated on other pages');
 for(const section of workspaceSections(true)){query='?section='+section.id;tree=consoleView.render({workspace:{...workspace,onboarding:{status:'draft'}},adminMode:false});check(!words(tree).includes('Staff controls')&&!words(tree).includes('Resume onboarding')&&!nodes(tree).some(n=>n.type==='CustomerLearningSettings'),'customers never receive staff controls: '+section.id);}
 query='?section=dashboard';tree=consoleView.render({workspace:{...workspace,onboarding:{status:'draft'}},adminMode:true});check(words(tree).includes('Resume onboarding'),'staff still see the onboarding notice');
 query='?section=ai';tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='StaffControlsPanel'),'staff see the feature switches under AI & voice');

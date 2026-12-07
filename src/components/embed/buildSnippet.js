@@ -3,48 +3,89 @@ const scriptValue=value=>JSON.stringify(value).replace(/</g,'\\u003c');
 export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  const safeLogo=scriptValue(logoUrl.startsWith('https://')?logoUrl:''), markJSON=scriptValue(DEFAULT_MARK);
  const safeOrigin=scriptValue(origin),safeKey=scriptValue(key),safeColour=scriptValue(/^#[a-f0-9]{6}$/i.test(colour)?colour:'#0E1B2A');
+ // Spec v3.2 C1: the launcher is drawn only while the widget configuration says "on". The script reads it on load,
+ // every CHECK_MS (the answer may be cached for 20 seconds) and again, fresh, when the launcher is opened. When it says
+ // "off" nothing is drawn: no button, no frame, no error. An open chat is removed as soon as the visitor closes it.
  return `<script>
 (function () {
- if (document.getElementById('detent-engage-widget')) return;
+ if (window.__detentEngageLoaded || document.getElementById('detent-engage-widget')) return;
+ window.__detentEngageLoaded = true;
  var ORIGIN = ${safeOrigin};
  var KEY = ${safeKey};
- var host = document.createElement('div');
- host.id = 'detent-engage-widget';
- host.style.cssText = 'position:fixed;z-index:2147483000;right:20px;bottom:20px;font-family:system-ui,sans-serif;';
- var root=host.attachShadow?host.attachShadow({mode:'open'}):host;
- var open=false;
- var panel = document.createElement('div');
- panel.id='detent-engage-chat-panel';
- panel.setAttribute('role','dialog');
- panel.setAttribute('aria-label','Chat assistant');
- panel.style.cssText = 'position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);border-radius:16px;overflow:hidden;background:white;box-shadow:0 20px 70px #0e1b2a30;display:none;';
- var frame = document.createElement('iframe');
- frame.title = 'AI assistant';
- frame.referrerPolicy = 'origin';
- frame.allow = 'microphone; autoplay';
- frame.style.cssText = 'width:100%;height:100%;border:0;';
- frame.src = ORIGIN + '/widget?key=' + encodeURIComponent(KEY);
- panel.appendChild(frame);
- var button = document.createElement('button');
- button.type = 'button';
- var mark=document.createElement('span');mark.style.cssText='display:inline-flex;align-items:center;margin-right:8px;';
- var logo=${safeLogo};
- if(logo){var image=document.createElement('img');image.alt='';image.width=20;image.height=20;image.style.cssText='width:20px;height:20px;object-fit:contain;';image.onerror=function(){mark.innerHTML=${markJSON};};image.src=logo;mark.appendChild(image);}
- else{mark.innerHTML=${markJSON};}
- var label=document.createElement('span');label.textContent='Chat';button.appendChild(mark);button.appendChild(label);
- button.setAttribute('aria-label','Open AI assistant');
- button.setAttribute('aria-expanded','false');
- button.setAttribute('aria-controls',panel.id);
- button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + ${safeColour} + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 25px #0e1b2a30;';
- function setOpen(value){open=value;if(!value&&frame.contentWindow)frame.contentWindow.postMessage('detent:pause',ORIGIN);panel.style.display=value?'block':'none';button.setAttribute('aria-expanded',String(value));button.setAttribute('aria-label',value?'Close AI assistant':'Open AI assistant');label.textContent=value?'Close':'Chat';if(!value&&button.focus)button.focus();}
- button.onclick=function(){setOpen(!open);};
- root.appendChild(panel);root.appendChild(button);
- function mount(){document.body.appendChild(host);}
- if(document.body)mount();else document.addEventListener('DOMContentLoaded',mount,{once:true});
- window.addEventListener('message',function(e){
-  if(e.origin===ORIGIN && e.source===frame.contentWindow && e.data==='detent:close')setOpen(false);
+ var CHECK_MS = 20000;
+ var host = null, root = null, panel = null, frame = null, button = null, label = null, open = false, removeOnClose = false;
+ function status(fresh, done) {
+  if (typeof fetch !== 'function') { done('on'); return; }
+  try {
+   fetch(ORIGIN + '/api/widget-config?key=' + encodeURIComponent(KEY) + (fresh ? '&fresh=1' : ''), {credentials: 'omit', cache: fresh ? 'no-store' : 'default'})
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) { done(d && (d.status === 'on' || d.status === 'off') ? d.status : null); }, function () { done(null); });
+  } catch (e) { done(null); }
+ }
+ function remove() {
+  if (host && host.parentNode) host.parentNode.removeChild(host);
+  host = root = panel = frame = button = label = null; open = false; removeOnClose = false;
+ }
+ function setOpen(value) {
+  if (!button) return;
+  if (!value && removeOnClose) { remove(); return; }
+  open = value;
+  if (!value && frame && frame.contentWindow) frame.contentWindow.postMessage('detent:pause', ORIGIN);
+  panel.style.display = value ? 'block' : 'none';
+  button.setAttribute('aria-expanded', String(value));
+  button.setAttribute('aria-label', value ? 'Close AI assistant' : 'Open AI assistant');
+  label.textContent = value ? 'Close' : 'Chat';
+  if (!value && button.focus) button.focus();
+ }
+ function draw() {
+  if (host) return;
+  host = document.createElement('div');
+  host.id = 'detent-engage-widget';
+  host.style.cssText = 'position:fixed;z-index:2147483000;right:20px;bottom:20px;font-family:system-ui,sans-serif;';
+  root = host.attachShadow ? host.attachShadow({mode:'open'}) : host;
+  panel = document.createElement('div');
+  panel.id = 'detent-engage-chat-panel';
+  panel.setAttribute('role','dialog');
+  panel.setAttribute('aria-label','Chat assistant');
+  panel.style.cssText = 'position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);border-radius:16px;overflow:hidden;background:white;box-shadow:0 20px 70px #0e1b2a30;display:none;';
+  frame = document.createElement('iframe');
+  frame.title = 'AI assistant';
+  frame.referrerPolicy = 'origin';
+  frame.allow = 'microphone; autoplay';
+  frame.style.cssText = 'width:100%;height:100%;border:0;';
+  frame.src = ORIGIN + '/widget?key=' + encodeURIComponent(KEY);
+  panel.appendChild(frame);
+  button = document.createElement('button');
+  button.type = 'button';
+  var mark = document.createElement('span'); mark.style.cssText = 'display:inline-flex;align-items:center;margin-right:8px;';
+  var logo = ${safeLogo};
+  if (logo) { var image = document.createElement('img'); image.alt = ''; image.width = 20; image.height = 20; image.style.cssText = 'width:20px;height:20px;object-fit:contain;'; image.onerror = function () { mark.innerHTML = ${markJSON}; }; image.src = logo; mark.appendChild(image); }
+  else { mark.innerHTML = ${markJSON}; }
+  label = document.createElement('span'); label.textContent = 'Chat'; button.appendChild(mark); button.appendChild(label);
+  button.setAttribute('aria-label','Open AI assistant');
+  button.setAttribute('aria-expanded','false');
+  button.setAttribute('aria-controls',panel.id);
+  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + ${safeColour} + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 25px #0e1b2a30;';
+  button.onclick = function () {
+   if (open) { setOpen(false); return; }
+   status(true, function (state) { if (state === 'off') remove(); else setOpen(true); });
+  };
+  root.appendChild(panel); root.appendChild(button);
+  document.body.appendChild(host);
+ }
+ function apply(state) {
+  if (state === 'on') { removeOnClose = false; draw(); }
+  else if (state === 'off' && host) { if (open) removeOnClose = true; else remove(); }
+ }
+ function check() { status(false, apply); }
+ function start() { check(); setInterval(check, CHECK_MS); }
+ if (document.body) start(); else document.addEventListener('DOMContentLoaded', start, {once:true});
+ window.addEventListener('message', function (e) {
+  if (!frame || e.origin !== ORIGIN || e.source !== frame.contentWindow) return;
+  if (e.data === 'detent:close') setOpen(false);
+  if (e.data === 'detent:off') apply('off');
  });
- document.addEventListener('keydown',function(e){if(e.key==='Escape')setOpen(false);});
+ document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && open) setOpen(false); });
 })();
 <\/script>`;
 }

@@ -7,6 +7,7 @@ import {bookingRedirect,declinesPhoneContact,handoffRequestType,handoffOffer,sch
 import {callbackSnapshot} from '../../shared/callback-config.ts';
 // Voice/text evidence parity and readable approved HTML, revision 2026-10-22-passages-2.
 import { createClientFromRequest } from '../../runtime/client.ts';
+import {assistantOffReason,SWITCHED_OFF_ERROR} from '../../shared/kill-switch.ts';
 import {authorizeWorkspace,findWorkspaceByKey} from '../../shared/access.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {alternateKnowledgeQuery,customerEvidencePassages} from '../../shared/knowledge.ts';
@@ -80,7 +81,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   if(visitorText.length<2 || visitorText.length>1200)return Response.json({error:'Enter a question between 2 and 1,200 characters.'},{status:400});
   const workspace=await findWorkspaceByKey(base44,body.key);
   if(!workspace)return Response.json({error:'This assistant is unavailable.'},{status:404});
-  if(workspace.status!=='active')return Response.json({error:'This assistant is paused.'},{status:403});
+  if(await assistantOffReason(base44.asServiceRole,workspace))return Response.json({error:SWITCHED_OFF_ERROR,switchedOff:true},{status:403});
   if(!await widgetAccess(base44,workspace,req,body.hostOrigin,body._pilotSession)) {
     const internal=workspace.access_mode==='internal';
     return Response.json({error:internal?'Sign in with an authorised staff account to use this assistant.':'This website is not enabled for this assistant.',signInRequired:internal},{status:403});

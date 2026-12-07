@@ -1,4 +1,5 @@
-import {findWorkspaceByKey} from './access.ts';
+import {findWorkspaceByKey} from './access.ts';
+import {assistantOffReason,SWITCHED_OFF_ERROR} from './kill-switch.ts';
 import {liveEngineEnabled} from './live-switch.ts';
 import {providerReady} from './capabilities.ts';
 import {elevenLabsEnabled} from './elevenlabs.ts';
@@ -20,6 +21,7 @@ export function validateWav(bytes) {
 export async function voiceAccess(base44,req,body) {
  const workspace=await findWorkspaceByKey(base44,body.key);
  if(!workspace)return {error:'This assistant is unavailable.',status:404};
+ if(await assistantOffReason(base44.asServiceRole,workspace))return {error:SWITCHED_OFF_ERROR,status:403,switchedOff:true};
  if(workspace.status!=='active'||workspace.voice_enabled!==true)return {error:'Voice is not enabled for this assistant.',status:403};
  if(!await widgetAccess(base44,workspace,req,body.hostOrigin,body._pilotSession))return {error:'Sign in with an authorised account or use an enabled website.',status:403};
  const apiKey=process.env.OPENAI_API_KEY;

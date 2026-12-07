@@ -9,12 +9,14 @@ import {liveVoiceEnabled} from '../../shared/live-voice.ts';
 import {bridalRealtimeAvailable,bridalLiveProvider,bridalSpeechEngine,nativeVoiceAvailable,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
 import {effectiveLogoUrl} from '../../shared/logo-url.mjs';
+import {assistantOffReason} from '../../shared/kill-switch.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req),body=await req.json().catch(()=>({}));
   const workspace=await findWorkspaceByKey(base44,body.key);
   if(!workspace)return Response.json({error:'This assistant is unavailable.'},{status:404});
-  if(workspace.status!=='active')return Response.json({error:'This assistant is paused.'},{status:403});
+  // Spec v3.2 C1: with any switch off the configuration is just "off"; the widget and the embed script then show nothing.
+  if(await assistantOffReason(base44.asServiceRole,workspace))return Response.json({status:'off'});
   if(!await widgetAccess(base44,workspace,req,body.hostOrigin,body._pilotSession)) {
     const internal=workspace.access_mode==='internal';
     return Response.json({error:internal?'Sign in with an authorised staff account to use this assistant.':'This website is not enabled for this assistant.',signInRequired:internal},{status:403});
@@ -25,7 +27,7 @@ export default async function(req) {
   const live=liveEngineEnabled();
   const voiceProvider=live?BRIDAL_REALTIME_PROVIDER:bridalLiveProvider(workspace,body)||(native?BRIDAL_REALTIME_PROVIDER:workspace.voice_provider==='elevenlabs'?'elevenlabs':'openai');
   const voiceReady=live?!!process.env.OPENAI_API_KEY:voiceProvider===BRIDAL_REALTIME_PROVIDER?(native||bridalRealtimeAvailable(body)):voiceProvider==='elevenlabs-speech-engine'?!!bridalSpeechEngine(body.key,body.hostOrigin):voiceProvider==='openai'?!!process.env.OPENAI_API_KEY:!!process.env.ELEVENLABS_API_KEY;
-  return Response.json({config:{businessName:workspace.business_name,agentName:workspace.agent_name||'Assistant',
+  return Response.json({status:'on',config:{businessName:workspace.business_name,agentName:workspace.agent_name||'Assistant',
     voiceEnabled:workspace.voice_enabled===true,voiceReady,voiceProvider,liveVoiceEnabled:live||liveVoiceEnabled(),guidedHandoffEnabled:guidedHandoffEnabled(),voiceFormsEnabled:voiceFormsEnabled(),
     disclosure:behaviour.disclosure,
     collectedFields:(bd?.questions||[]).filter(item=>item.enabled!==false&&item.collect_in_form===true).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type||'text',choices:item.choices||[],required:item.required_mode!=='optional'})),

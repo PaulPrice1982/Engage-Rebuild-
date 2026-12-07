@@ -8,7 +8,7 @@ import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users,Zap};
-const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status==='active'?'Live':'Assistant paused'):'';
+const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();
  const platformMode=location.pathname.startsWith('/admin')&&user?.role==='admin';

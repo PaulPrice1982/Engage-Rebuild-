@@ -27,6 +27,7 @@ import {initializeBridalSpeechEngine} from './runtime/speech-engine-settings.ts'
 import {answerCacheOptions} from './shared/answer-cache.ts';
 import {withEarlyAnswer} from './shared/early-answer.ts';
 import {logoResponse} from './shared/workspace-logo.ts';
+import {VISITOR_FUNCTIONS,visitorGate,assistantOffReason,WIDGET_CONFIG_MAX_AGE_S} from './shared/kill-switch.ts';
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -54,6 +55,13 @@ export async function createApp(){
   for(const [key,value] of Object.entries(result.headers||{}))res.setHeader(key,String(value));res.status(200).end(result.bytes);}catch{res.setHeader('Cache-Control','no-store');res.status(404).json({error:'Logo not found.'});}});
  // Spec v3.1 SCALE-07: process metrics for the operator (lock waits, in-flight requests). Internal callers only.
  app.get('/api/metrics',(req,res)=>{if(!isInternalRequest(req.get('x-engage-internal'),req.socket.remoteAddress))return res.status(404).json({error:'Unknown API route.'});const memory=process.memoryUsage();res.json({process:PROCESS_ID,uptime_s:Math.round(process.uptime()),draining:app.locals.draining,inflight:app.locals.inflight,rss_mb:Math.round(memory.rss/1048576),heap_mb:Math.round(memory.heapUsed/1048576),locks:lockStats});});
+ // Spec v3.2 C1: the public widget configuration the embed script reads before it draws the launcher. It says only
+ // "on" or "off", so it may be read from the customer's website (any origin) and cached for a short time; fresh=1
+ // skips the cache (the chat's check during a voice call). An unknown key is "off": the script then draws nothing.
+ const killService={entities:{PilotSettings:entity('PilotSettings')}};
+ const workspaceByKey=async(key:string)=>{const clean=String(key||'').trim();if(clean.length<8||clean.length>80)return null;return (await entity('Workspace').filter({embed_key:clean},undefined,1))[0]||null;};
+ app.get('/api/widget-config',async(req,res)=>{const fresh=req.query.fresh==='1';res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control',fresh?'no-store':'public, max-age='+WIDGET_CONFIG_MAX_AGE_S);res.setHeader('Vary','Origin');
+  try{const ws=await workspaceByKey(String(req.query.key||''));res.json({status:await assistantOffReason(killService,ws,{fresh})?'off':'on'});}catch{res.setHeader('Cache-Control','no-store');res.status(503).json({status:'unknown'});}});
  app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});
  // Raw bytes preserve multipart boundaries and uploaded audio/documents for Web Request handlers.
  // Knowledge uploads may be a zip of up to 60 MB; every other route keeps the 24 MB limit.
@@ -67,6 +75,10 @@ export async function createApp(){
  const send=async(res:any,response:Response)=>{res.status(response.status);response.headers.forEach((v,k)=>res.setHeader(k,v));res.end(Buffer.from(await response.arrayBuffer()));};
  const execute=async(req:any,res:any,work:(r:Request)=>Promise<Response>,transactional:boolean|((body:any)=>string|null)=true)=>{try{const request=webRequest(req);let body:any={};try{body=(request.headers.get('content-type')||'').includes('multipart/form-data')?Object.fromEntries(await request.clone().formData()):await request.clone().json();}catch{}let workspaceId=body.workspaceId;if(!workspaceId&&body.key){const workspace=(await entity('Workspace').filter({embed_key:String(body.key)},undefined,1))[0];workspaceId=workspace?.id;}const fallback=String(workspaceId||body.key||body.email||body.resetToken||req.path);const run=async()=>{try{const result=await work(request);if(result.status>=500)throw Object.assign(new Error('Workflow failed'),{response:result});return result;}catch(error){if(error instanceof HttpError&&error.status<500)return Response.json({error:error.message},{status:error.status});throw error;}};const key=typeof transactional==='function'?transactional({...body,workspaceId:workspaceId||body.workspaceId}):transactional?fallback:null;const response=key?await atomic(key,run):await run();await send(res,response);}catch(error){if((error as any)?.response instanceof Response)return send(res,(error as any).response);const status=error instanceof HttpError?error.status:500;console.error(JSON.stringify({event:'request_failed',request_id:req.requestId,path:req.path,status,message:error instanceof Error?error.message:'unknown'}));res.status(status).json({error:status<500?(error as Error).message:'The server could not complete this request.'});}};
  app.get('/api/settings',(_req,res)=>res.json({id:'engage',public_settings:{name:'Detent Engage'},auth_config:{google:!!process.env.GOOGLE_CLIENT_ID,registration:process.env.ALLOW_REGISTRATION==='true'}}));
+ // Spec v3.2 C1: while any switch has the assistant off, every visitor chat, voice and form call is refused here,
+ // before its handler runs, so no new turn can start (shared/kill-switch.ts lists the visitor functions).
+ app.post('/api/functions/:name',async(req,res,next)=>{if(!VISITOR_FUNCTIONS.includes(req.params.name))return next();try{const request=webRequest(req);let body:any={};try{body=(request.headers.get('content-type')||'').includes('multipart/form-data')?Object.fromEntries(await request.formData()):await request.json();}catch{}
+  const blocked=await visitorGate(killService,req.params.name,body,workspaceByKey);if(blocked)return res.status(blocked.status).json(blocked.body);}catch{/* the handler repeats its own checks */}next();});
  app.post('/api/functions/:name',(req,res)=>{const handler=handlers.get(req.params.name);if(!handler)return res.status(404).json({error:'Unknown function.'});const name=req.params.name;// Spec v3.1: the lock (if any) comes from runtime/lock-policy.ts.
  const transactional=(body:any)=>lockKeyFor(name,body,String(body.workspaceId||body.key||body.email||body.resetToken||req.path));// Chat is not run inside one workspace-wide transaction: that held a tenant lock across retrieval and model
  // calls, so one visitor's answer delayed every other visitor of the same customer. Admission (usage limits

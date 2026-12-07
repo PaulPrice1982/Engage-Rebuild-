@@ -11,9 +11,7 @@ import { useEffect, useState } from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {useWorkspaceSidebar} from '@/lib/ConsoleNavigationContext';
 import {currentWorkspaceSection} from '@/lib/workspaceNavigation';
-import { Button } from '@/components/ui/button';
-import { consoleEntities } from '@/api/base44Client';
-import { useToast } from '@/components/ui/use-toast';
+import AssistantSwitch,{DetentSwitchButton} from '@/components/AssistantSwitch';
 import StatusPill from '@/components/StatusPill';
 import CustomerActions from '@/components/admin/CustomerActions';
 import WorkspaceUsers from '@/components/admin/WorkspaceUsers';
@@ -31,9 +29,7 @@ import InstantRepliesPanel from '@/components/InstantRepliesPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
-  const { toast } = useToast();
   const [ws, setWs] = useState(workspace);
-  const [saving, setSaving] = useState(false);
   // Knowledge: Suggested improvements opens as a side panel from the Knowledge toolbar.
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   // Spec v3.1 MIG-01: Suggested behaviour updates are retired. The old panel appears only when the running backend
@@ -57,24 +53,6 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
     onWorkspaceChange?.(next);
   };
 
-  const toggleStatus = async () => {
-    setSaving(true);
-    try {
-      const status = ws.status === 'active' ? 'paused' : 'active';
-      await consoleEntities.Workspace.update(ws.id, { status });
-      update({ ...ws, status });
-      toast({ title: status === 'active' ? 'Assistant is live again' : 'Assistant paused' });
-    } catch (error) {
-      toast({
-        title: 'Could not change the status',
-        description: error?.response?.data?.error || error?.message || 'Please try again.',
-        variant: 'destructive',
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
     <RegionalContext.Provider value={ws}><div>
       {/* Customers see the workspace name and status in the portal header. Staff see the same header in the Command
@@ -84,11 +62,10 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
           <summary><strong>Staff controls</strong><span>{ws.owner_email}{ws.website_url ? ` · ${ws.website_url}` : ''}</span></summary>
           <div className="ep-staff-body">
             <div className="flex flex-wrap items-center gap-3">
-              <StatusPill status={ws.status} label={ws.customer_state==='deleted'?'Deleted':ws.customer_state==='suspended'?'Suspended':ws.status==='active'?'Live':'Assistant paused'} />
+              <StatusPill status={ws.status} label={ws.customer_state==='deleted'?'Deleted':ws.customer_state==='suspended'?'Suspended':ws.status==='active'?(ws.assistant_on_website===false?'Switched off by customer':'Live'):'Switched off by Detent'} />
               <CustomerActions workspace={ws} onChange={update}/>
-              <Button variant="outline" size="sm" onClick={toggleStatus} disabled={saving||ws.onboarding?.status==='draft'||(ws.customer_state&&ws.customer_state!=='active')}>
-                {ws.status === 'active' ? 'Pause assistant' : 'Activate assistant'}
-              </Button>
+              {/* Spec v3.2 C1: the former Pause assistant is Detent's per-customer kill switch. */}
+              <DetentSwitchButton workspace={ws} onChange={update}/>
             </div>
             <CustomerLearningSettings workspace={ws} onChange={update}/>
             <SmallTalkStaffSettings workspace={ws} onChange={update}/>
@@ -99,7 +76,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       <div className={adminMode?'mt-8':''} data-section={section}>
 
-        {section==='dashboard'&&<TelemetryDashboard workspace={ws}/>}
+        {section==='dashboard'&&<div className="space-y-6"><AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="dashboard"/><TelemetryDashboard workspace={ws}/></div>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
@@ -120,7 +97,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}
         {section==='embed'&&<div>
-          <EmbedPanel workspace={ws} />
+          <AssistantSwitch workspace={ws} adminMode={adminMode} onChange={update} variant="settings"/>
+          <div className="mt-6"><EmbedPanel workspace={ws} /></div>
         </div>}
         {section==='conversations'&&<div>
           <ConversationsPanel workspace={ws} />

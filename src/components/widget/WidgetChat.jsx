@@ -16,6 +16,13 @@ import useLiveVoiceConversation from './useLiveVoiceConversation';
 import { widgetHostOrigin } from '@/lib/widget-origin';
 import { readMemoryToken, createMemoryToken, clearMemoryToken } from './visitorMemory';
 import { unlockAudio } from '@/lib/audioUnlock';
+import { notifyOff } from '@/lib/widgetSwitch';
+
+// Spec v3.2 C1: the one line a visitor sees and hears when the assistant is switched off during a conversation.
+export const SWITCHED_OFF_LINE = 'Sorry, this chat has been switched off.';
+// During a voice call the chat re-checks the switch this often, so the call ends within 5 seconds of a switch-off.
+export const VOICE_SWITCH_CHECK_MS = 2000;
+function sayLine(text){try{const speech=globalThis.speechSynthesis,Utterance=globalThis.SpeechSynthesisUtterance;if(!speech||!Utterance)return;speech.cancel();const line=new Utterance(text);line.lang='en-GB';speech.speak(line);}catch{/* the written line is enough */}}
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
 const isConfirmedAppointment = data => {
@@ -94,6 +101,19 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const lastHolding=useRef(-1);
   const [holdingLine,setHoldingLine]=useState(holdingLines[0]);
   const framed = typeof window !== 'undefined' && window.self !== window.top;
+  // Spec v3.2 C1: switched off mid-conversation. Any voice call stops, the line is written and spoken once, and the
+  // chat accepts nothing more. The embed script removes the launcher when the visitor closes the chat.
+  const [switchedOff, setSwitchedOff] = useState(false);
+  const switchedOffRef = useRef(false);
+  const switchOff = () => {
+    if (switchedOffRef.current) return;
+    switchedOffRef.current = true; setSwitchedOff(true); setError('');
+    try { voiceStopRef.current?.(); } catch { /* already stopped */ }
+    setMessages(previous => [...previous, { role: 'agent', content: SWITCHED_OFF_LINE }]);
+    sayLine(SWITCHED_OFF_LINE);
+    if (framed) notifyOff();
+  };
+  const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else setError(message); };
 
   // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
   useEffect(()=>{if(typeof document==='undefined')return undefined;const unlock=()=>unlockAudio();document.addEventListener('pointerdown',unlock,{capture:true,once:true});return ()=>document.removeEventListener('pointerdown',unlock,true);},[]);
@@ -199,13 +219,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
       return {...data,sessionToken:tokenRef.current};
     } catch (err) {
+      if (err?.response?.data?.switchedOff) { switchOff(); throw err; }
       if (err?.response?.status === 403) { conversationRef.current=null;tokenRef.current='';try {sessionStorage.removeItem('detent_session_'+workspaceKey);} catch {} }
       setError(err?.response?.data?.error || err?.message || 'Something went wrong. Please try again.');
       throw err;
     } finally { busyRef.current=false;setBusy(false); }
   };
   const {voiceProvider,voiceReady}=config;
-  const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:setError});
+  const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:showError});
   // CH06: after a handover the transcript and request state come from the server, including any reply to the
   // last spoken turn that finished while switching.
   const applyHandover=data=>{
@@ -215,7 +236,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(data.handover?.recoverable)setError('Your last spoken request is still being finished. It will appear here shortly.');
     if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
   };
-  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:setError,onHandover:applyHandover,
+  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:showError,onHandover:applyHandover,
     session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
@@ -237,6 +258,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const voice=naturalVoice?liveVoice:standardVoice;
   const voiceActive=voice.phase!=='idle';
   voiceStopRef.current=voice.stop;
+  // Spec v3.2 C1: while a voice call is open, check the switch every VOICE_SWITCH_CHECK_MS (fresh, never cached).
+  useEffect(()=>{
+    if(!voiceActive||switchedOff||typeof fetch!=='function')return undefined;
+    let stopped=false;
+    const check=()=>fetch('/api/widget-config?fresh=1&key='+encodeURIComponent(workspaceKey),{cache:'no-store',credentials:'omit'}).then(response=>response.ok?response.json():null).then(data=>{if(!stopped&&data?.status==='off')switchOff();}).catch(()=>{});
+    const timer=setInterval(check,VOICE_SWITCH_CHECK_MS);
+    return ()=>{stopped=true;clearInterval(timer);};
+  },[voiceActive,switchedOff,workspaceKey]);
   useEffect(()=>{
     if(!framed||testHarness||!appointmentClosePending||busy||!['idle','listening'].includes(voice.phase))return;
     appointmentCloseTimer.current=window.setTimeout(()=>{
@@ -265,7 +294,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
   const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
   const send = async event => {
-    event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive)return;
+    event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive||switchedOff)return;
     setInput('');fitQuestion(questionRef.current,true);try {await ask(text);} catch {setInput(text);}
   };
   // Unticking or "Forget me" removes the token from this device first, then asks the server to forget it and reports what happened.
@@ -386,7 +415,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           : handoffReady
             ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
-      {config.voiceEnabled && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
+      {config.voiceEnabled && !switchedOff && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
         {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
@@ -405,7 +434,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             ref={questionRef}
             rows={1}
             aria-label="Your question"
-            disabled={busy || voiceActive}
+            disabled={busy || voiceActive || switchedOff}
             value={input}
             onChange={(event) => {cancelAppointmentClose();setInput(event.target.value);fitQuestion(event.target);}}
             onKeyDown={(event) => {if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent?.isComposing){event.preventDefault();event.currentTarget.form?.requestSubmit?.();}}}
@@ -415,7 +444,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           />
           <button
             type="submit"
-            disabled={busy || voiceActive || input.trim().length < (bd?.voiceForm?.active?1:2)}
+            disabled={busy || voiceActive || switchedOff || input.trim().length < (bd?.voiceForm?.active?1:2)}
             aria-label="Send"
             className="flex h-6 w-6 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-opacity disabled:opacity-30"
           >

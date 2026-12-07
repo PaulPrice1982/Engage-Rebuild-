@@ -44,6 +44,7 @@ import {adoptedGuidance} from '../shared/persona.ts';
 import {calendarReadiness} from '../shared/calendar.ts';
 import {factsContext} from '../shared/conversation-state.ts';
 import {liveCorePack} from '../shared/live-core.ts';
+import {offReason,readPlatformSwitch,SWITCHED_OFF_LINE} from '../shared/kill-switch.ts';
 
 const sessions=new Map();
 import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
@@ -56,6 +57,20 @@ export async function closeLiveVoiceSessions(){
  })));
 }
 const leaseToken=()=>randomBytes(24).toString('hex');
+// Spec v3.2 C1: a call whose assistant is switched off ends with one short line (shown and spoken by the widget, which
+// reads it from the status reply) and the provider call is hung up. Each process checks its own open calls every
+// VOICE_SWEEP_MS, so a switch changed on any process ends the call within the 5 seconds the specification allows.
+export const VOICE_SWEEP_MS=2000;
+function endSwitchedOff(entry:any){if(entry.closed||typeof entry.close!=='function')return false;entry.error=SWITCHED_OFF_LINE;entry.switchedOff=true;entry.close();return true;}
+export function endVoiceCalls(match:(workspaceId:string)=>boolean,calls:Iterable<any>=sessions.values()){let ended=0;for(const entry of calls)if(!entry.closed&&match(entry.workspaceId)&&endSwitchedOff(entry))ended++;return ended;}
+export async function sweepSwitchedOffVoice(calls:Iterable<any>=sessions.values(),service:any={entities:{PilotSettings:entity('PilotSettings'),Workspace:entity('Workspace')}}){
+ const open=[...calls].filter((entry:any)=>!entry.closed&&typeof entry.close==='function');if(!open.length)return 0;
+ const platform=await readPlatformSwitch(service),off=new Set<string>();
+ for(const id of new Set(open.map((entry:any)=>String(entry.workspaceId)))){const ws=await service.entities.Workspace.get(id).catch(()=>null);if(ws&&offReason(ws,platform))off.add(id);}
+ return endVoiceCalls(id=>off.has(id),open);
+}
+let sweeper:any=null;
+function ensureVoiceSweep(){if(sweeper)return;sweeper=setInterval(()=>{if(![...sessions.values()].some((entry:any)=>!entry.closed)){clearInterval(sweeper);sweeper=null;return;}void sweepSwitchedOffVoice().catch(()=>{});},VOICE_SWEEP_MS);sweeper.unref?.();}
 export function findLiveVoice(id,secret,workspaceId,conversationId){
  const entry=sessions.get(id);
  return entry&&entry.secret===secret&&entry.workspaceId===workspaceId&&entry.conversationId===conversationId?entry:null;
@@ -73,7 +88,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   const admission=voiceAdmission([...sessions.values()],auth.workspace);
   if(!admission.ok)throw Error('Voice is busy for this customer. Try again shortly.');
  }
- sessions.set(reservation.id,reservation);
+ sessions.set(reservation.id,reservation);ensureVoiceSweep();
  try{return await openLiveVoice(req,body,auth,conversation,dependencies,reservation);}
  catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);if(shared)void leaseRelease(VOICE_LEASE+reservation.id);throw error;}
 }
@@ -266,7 +281,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    entry.heartbeat=setInterval(async()=>{
     void renewVoiceLease(id,auth.workspace.id);
     if(checking||entry.closed)return;checking=true;
-    try{const client=createClientFromRequest(req),current=await voiceAccess(client,req,body);if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}
+    try{const client=createClientFromRequest(req),current:any=await voiceAccess(client,req,body);if(current.switchedOff)endSwitchedOff(entry);else if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}
    },15000);entry.heartbeat.unref();
    return {id,secret,...(eleven?{}:{sdp:realtimeCall?.sdp||data.transport.sdp}),maxDurationMs:LIVE_VOICE_MAX_MS,voiceProvider:realtime?BRIDAL_REALTIME_PROVIDER:eleven?'elevenlabs':'openai',...(semantic?{semanticTurns:true,deviceProfile:profile,deviceClass:deviceClassName,tuning:{confirm_ms:tuning.confirm_ms}}:{})};
   }catch(error){entry.close();throw error;}
@@ -339,7 +354,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    entry.timer=setTimeout(()=>entry.close(),LIVE_VOICE_MAX_MS);entry.timer.unref?.();
    let checking=false;
    entry.heartbeat=setInterval(async()=>{if(checking||entry.closed)return;checking=true;void renewVoiceLease(id,workspace.id);
-    try{const client=createClientFromRequest(req),current=await voiceAccess(client,req,body);if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}},15000);entry.heartbeat.unref?.();
+    try{const client=createClientFromRequest(req),current:any=await voiceAccess(client,req,body);if(current.switchedOff)endSwitchedOff(entry);else if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}},15000);entry.heartbeat.unref?.();
    return {id,secret,sdp:call.sdp,maxDurationMs:LIVE_VOICE_MAX_MS,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName};
   }catch(error){entry.close();throw error;}
  });

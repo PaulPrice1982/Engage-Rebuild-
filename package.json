@@ -22,7 +22,8 @@
     "package": "node scripts/package.mjs",
     "calendar:recover": "tsx --env-file=.env scripts/recover-calendar.ts",
     "test:workflows": "node scripts/test-workflows.mjs",
-    "test:sql": "node --import tsx --test tests/sql/*.test.ts"
+    "test:sql": "node --import tsx --test tests/sql/*.test.ts",
+    "test:kill-browser": "node --import tsx tests/kill-switch-browser.mjs"
   },
   "dependencies": {
     "@elevenlabs/client": "1.38.0",
