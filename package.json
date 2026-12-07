@@ -24,7 +24,8 @@
     "test:workflows": "node scripts/test-workflows.mjs",
     "test:sql": "node --import tsx --test tests/sql/*.test.ts",
     "test:kill-browser": "node --import tsx tests/kill-switch-browser.mjs",
-    "test:e2e:commerce": "node --import tsx scripts/e2e-commerce.mjs"
+    "test:e2e:commerce": "node --import tsx scripts/e2e-commerce.mjs",
+    "test:e2e:booking": "node --import tsx scripts/e2e-booking.mjs"
   },
   "dependencies": {
     "@elevenlabs/client": "1.38.0",
