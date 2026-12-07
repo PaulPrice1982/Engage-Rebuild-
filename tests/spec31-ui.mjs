@@ -528,6 +528,22 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  tree=changer.render({...cprops,node:bridal.nodes.find(n=>n.id==='fitting')});
  check(words(tree).includes('This step ends the conversation, but it still has 1 path after it'),'a step that ends the conversation but has a step after it is flagged in the step editor');
 }
+// 9d. Crowded journeys: a label another branch's line runs through moves to a clearer spot on its own connector.
+// (Before this, a 14-step journey with three ways out of every step had 5 such labels top to bottom, 6 left to right.)
+{
+ const L=flowLib,facts=['purchase.budget','purchase.timeframe','service.need','booking.preferred_time','contact.email','custom.size'],nodes=[],edges=[];let k=0;
+ for(let i=0;i<14;i++)nodes.push({id:'n'+i,purpose:'Step '+i,follow_up_concepts:[facts[i%6]]});
+ for(let i=0;i<14;i++){const outs=[(i*3+1)%14,(i*5+2)%14,(i+1)%14].filter((v,j,a)=>v!==i&&a.indexOf(v)===j);outs.forEach((t,j)=>edges.push({id:'e'+(k++),from:'n'+i,to:'n'+t,priority:(outs.length-j)*10,on:'visitor_input',...(j<outs.length-1?{when:[{fact:facts[(i+j)%6],op:'exists'}]}:{})}));}
+ const area=l=>{const w=Math.max(...l.lines.map(t=>t.length))*5.8,h=12*l.lines.length;if(l.rotate)return l.anchor==='end'?{x0:l.x-11,x1:l.x+2,y0:l.y,y1:l.y+w}:{x0:l.x-11,x1:l.x+2,y0:l.y-w,y1:l.y};const x0=l.anchor==='end'?l.x-w:l.anchor==='middle'?l.x-w/2:l.x;return {x0,x1:x0+w,y0:l.y-10,y1:l.y-10+h};};
+ const through=(b,[x1,y1],[x2,y2])=>x1===x2?x1>b.x0&&x1<b.x1&&Math.max(y1,y2)>b.y0&&Math.min(y1,y2)<b.y1:y1>b.y0&&y1<b.y1&&Math.max(x1,x2)>b.x0&&Math.min(x1,x2)<b.x1;
+ const gapTo=(b,[x1,y1],[x2,y2])=>{const sx=Math.max(Math.min(x1,x2),Math.min(Math.max(x1,x2),(b.x0+b.x1)/2)),sy=Math.max(Math.min(y1,y2),Math.min(Math.max(y1,y2),(b.y0+b.y1)/2));return Math.hypot(Math.max(b.x0-sx,0,sx-b.x1),Math.max(b.y0-sy,0,sy-b.y1));};
+ for(const direction of ['down','right']){
+  const layout=L.visioLayout({routes:[{id:'r',label:'Crowded',entry:'n0'}],nodes,edges},{direction}),labelled=layout.connectors.filter(c=>c.label);
+  const crossed=labelled.filter(c=>{const b=area(c.label);return layout.connectors.some(o=>o!==c&&o.points.some((p,i)=>i&&through(b,o.points[i-1],p)));}).length;
+  check(labelled.length===38&&crossed<=1,direction+': in a crowded journey at most one label has another branch running through it ('+crossed+')');
+  check(labelled.every(c=>Math.min(...c.points.slice(1).map((p,i)=>gapTo(area(c.label),c.points[i],p)))<=20),direction+': every label still sits beside its own line');
+ }
+}
 // 10. v0.7 staff2: customer care. Customers list health and onboarding columns with the At risk filter and sorting,
 // the support panel for customers and staff (SLA breach highlighting, staff-only controls), and the Customer care
 // section's health suggestion and overdue onboarding steps.
