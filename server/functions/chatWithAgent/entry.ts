@@ -45,6 +45,7 @@ import {FORM_DETAILS_LINE,typedName,formPrefill} from '../../shared/form-details
 import {currentContacts} from '../../shared/conversation-state.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
 import {scanAdmission} from '../../shared/chat-admission.ts';
+import {redactCardNumbers} from '../../shared/card-data.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -77,7 +78,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   // Recommendation 7: a rehearsal reads normally but writes nothing, and stops once the answer is decided.
   // Lag fix: a warm-up answers a likely question the same way, writing nothing but the kept answer.
   const client0=createClientFromRequest(req),base44=(rehearsal||warm)?rehearsalClient(client0):client0, service=base44.asServiceRole, body=await req.json().catch(()=>({}));
-  const visitorText=String(body.message||'').trim();
+  // AT50: a card number is never stored, captured or sent to a model (card-data.ts).
+  const visitorText=redactCardNumbers(String(body.message||'')).trim();
   if(visitorText.length<2 || visitorText.length>1200)return Response.json({error:'Enter a question between 2 and 1,200 characters.'},{status:400});
   const workspace=await findWorkspaceByKey(base44,body.key);
   if(!workspace)return Response.json({error:'This assistant is unavailable.'},{status:404});
