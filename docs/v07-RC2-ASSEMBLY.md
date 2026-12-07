@@ -10,7 +10,7 @@ that exists into a local scratch branch, and records the conflicts and planned r
 | Feeder | Head | Last commit (UTC) | Done marker |
 |---|---|---|---|
 | rc2-local | 25af2d7 | 2026-12-07 22:33 | n/a |
-| local-int | eab428f | 2026-12-07 22:38 | no |
+| local-int | ea1f9a9 | 2026-12-07 22:38 | no |
 | cloud-int | 48b95e9 | 2026-12-07 22:32 | no |
 | cloud-int-b | 409f6eb | 2026-12-07 22:37 | no |
 
@@ -53,32 +53,23 @@ and 023 (handover) are not on any feeder yet; to re-check every cycle.
 
 ### 2. local-int (after rc2-local)
 
-- **server/shared/live-brain.ts** (2 hunks). `buildInstructions` signature: take both new parameters, `form=''` (rc1
-  form-aware) and `turn=''` (local-int live). Body: keep the rc1 order (approved answers, then local-int's
-  `APPROVED_ANSWER_RETURN` inside its `// v0.7 live START/END`, booking link, BOOKING METHOD callback rule, form block, the
-  `// v0.7 seller START/END` block, examples, known facts) and append local-int's `turn` block last. Drop local-int's
-  duplicate examples line above the booking rules so the seller block stays below safety, facts, form and booking.
-  Verify with tests/server/live-persona.test.ts and form-aware.test.ts order checks.
-- **server/runtime/live-voice.ts** (2 hunks). Keep local-int's `voiceInstructions()` builder (so the guard note survives a
-  session.update) and add rc1's `form:formInstructions(live.form,'voice')` inside it; the post-turn update calls
-  `voiceInstructions()`. Keep rc1's `live.formDirty=false` reset.
-- **server/shared/live-chat.ts** (3 hunks). Keep both: rc1's form recording (`openForm`, `callbackFormFields`,
-  `self.form`, `formDirty`) and local-int's `self.requestType` and `bookable` appointment flag. In `liveBd`, requestType =
-  `live.form?.status==='open'?live.form.kind:live.requestType`, plus local-int's `bookable` spread. Text turn
-  instructions pass both `form:formInstructions(...)` and `turn:plan.instructions+handoffPrefix note`.
+As of eab428f local-int has merged rc1-candidate itself, so the live-brain, live-voice, live-chat and BdCallbackForm
+conflicts seen at a5e036a are gone (resolved on local-int: `form` and `turn` both on `buildInstructions`, seller block
+below form and booking rules, `voiceInstructions()` carries `formInstructions`). Remaining conflicts are with rc2-local:
+
 - **server/content/engage-help.json** (upload-and-go, instant-replies bodies). Keep both sides' text per article (merge
   sentences, no loss), rewrite with `json.dumps(arts,ensure_ascii=False,indent=2)` + CRLF, check it parses.
 - **src/components/bd/UploadAndGoPanel.jsx**. Take local-int's pluralised counts and "steps in your Conversation Web"
-  wording; keep any upload-input changes from rc2-local (honest upload status) on the second line.
+  wording; keep rc2-local's honest-upload input changes on the upload line.
 - **src/components/knowledge/KnowledgePanel.jsx** (import line). Keep both imports: `SuggestionsDrawer` and `formatDateTime`.
-- **src/components/widget/BdCallbackForm.jsx**. Keep rc1's wider `fillEmpty` key list (name, email, phone, details,
-  preferredTime) and local-int's `appointment` prop and `word` wording.
 - **tests/spec31-ui.mjs**. Keep both test blocks (knowledge stream and e2e-portal embed).
 
 ### 3. cloud-int (after local-int)
 
-- **server/shared/live-brain.ts**. Signature keeps `form`, `turn` and cloud-int's widened `known?:string|Record<string,string>`;
-  body uses cloud-int's `knownText` conversion (fixes "[object Object]") then local-int's `turn` block.
+- **server/shared/live-brain.ts** (2 hunks). Take HEAD (local-int) body and signature (`turn`, `form`, booking rule, form
+  block, seller block, examples) and replace only the known-facts line with cloud-int's `knownText` conversion (fixes
+  "[object Object]"), widening `known?:string|Record<string,string>`; `turn` block stays last.
+- **server/content/engage-help.json** (how-the-assistant-replies). Keep both sides' text; JSON rewrite rule.
 - **server/runtime/live-voice.ts**. Judgement call to settle at the real merge: local-int (live) guards voice inline in
   `saveVisitor`/`saveAgent`; cloud-int (e2e-voice) guards through the brain's `screen`/`saveGuard` hooks. Keeping both
   would guard and save a turn twice. Plan: keep cloud-int's brain hooks (they carry the e2e voice tests) plus local-int's
