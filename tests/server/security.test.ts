@@ -98,3 +98,27 @@ test('a pilot session pinned to one workspace cannot use the members path into a
  const crossed=await pilotCall({workspaceId:other.id,action:'inbox'});
  assert.equal(crossed.status,403,JSON.stringify(crossed.data));
 });
+
+// A zip whose central directory lists `names`, every entry pointing at the same deflated part of `size` zero bytes.
+async function overlappingZip(names:string[],size:number){
+ const {deflateRawSync}=await import('node:zlib');
+ const data=deflateRawSync(Buffer.alloc(size)),first=Buffer.from(names[0]);
+ const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(20,4);local.writeUInt16LE(8,8);local.writeUInt32LE(data.length,18);local.writeUInt32LE(size,22);local.writeUInt16LE(first.length,26);
+ const head=Buffer.concat([local,first,data]),entries:Buffer[]=[];
+ for(const name of names){const n=Buffer.from(name),c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50,0);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt16LE(8,10);c.writeUInt32LE(data.length,20);c.writeUInt32LE(1000,24);c.writeUInt16LE(n.length,28);c.writeUInt32LE(0,42);entries.push(c,n);}
+ const directory=Buffer.concat(entries),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50,0);end.writeUInt16LE(names.length,8);end.writeUInt16LE(names.length,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(head.length,16);
+ return Buffer.concat([head,directory,end]);
+}
+
+test('a small workbook or Word file that unpacks to gigabytes is refused before it exhausts memory',async()=>{
+ const xlsx=await import('../../server/shared/xlsx-lite.ts');
+ const workbook=await overlappingZip(['xl/workbook.xml',...Array.from({length:40},(_,i)=>'xl/worksheets/sheet'+(i+1)+'.xml')],10*1024*1024);
+ assert.ok(workbook.length<200_000);
+ const before=process.memoryUsage().rss;
+ assert.throws(()=>xlsx.readWorkbook(workbook),(error:any)=>error.status===413);
+ assert.ok(process.memoryUsage().rss-before<300*1024*1024,'inflation was not capped');
+ const docx=await overlappingZip(Array.from({length:40},(_,i)=>'word/part'+i+'.xml'),10*1024*1024);
+ assert.throws(()=>xlsx.checkZipLimits(docx),(error:any)=>error.status===413);
+ const {extractDocument}=await import('../../server/runtime/integrations.ts');
+ await assert.rejects(extractDocument(new File([docx],'bomb.docx')),(error:any)=>error.status===413);
+});
