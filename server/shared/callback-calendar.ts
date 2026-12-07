@@ -19,9 +19,11 @@ export function reservationResult(event:any,provider:string){if(event?.status===
 export function eventIdentity(id:string){return hash('engage-callback:'+id).slice(0,40);}
 export async function calendarClient(config:any){
  if(config.provider==='internal'){
-  const workspaceId=config.host_workspace_id;if(!workspaceId||config.host_account_id!=='internal:'+workspaceId)throw Error('Internal calendar is not configured.');
+  const workspaceId=config.host_workspace_id;
+  // v0.7 handoff stream: a team calendar person without their own connected calendar has an internal calendar of their own, 'internal:<workspace>:<person>'.
+  const host=String(config.host_account_id||'');if(!workspaceId||!(host==='internal:'+workspaceId||/^internal:[^:]+:[A-Za-z0-9_-]{1,64}$/.test(host)&&host.startsWith('internal:'+workspaceId+':')))throw Error('Internal calendar is not configured.');
   const ws=await entity('Workspace').get(workspaceId);if(ws.status!=='active'||(ws.customer_state&&ws.customer_state!=='active'))throw Error('Calendar is unavailable.');
-  const rows=async()=>{const list=await entity('CallbackRequest').filter({workspace_id:workspaceId,host_account_id:'internal:'+workspaceId},undefined,10000);if(list.length===10000)throw Error('Calendar capacity requires review.');return list;};
+  const rows=async()=>{const list=await entity('CallbackRequest').filter({workspace_id:workspaceId,host_account_id:host},undefined,10000);if(list.length===10000)throw Error('Calendar capacity requires review.');return list;};
   const event=(row:any)=>row.internal_reserved&&row.status!=='Cancelled'?{id:'internal:'+row.id,start_utc:row.start,end_utc:row.reserved_end}:null;
   return {
    busy:async(start:string,end:string)=>(await rows()).filter(r=>r.status!=='Cancelled'&&r.internal_reserved&&overlaps({start,end},{start:r.start,end:r.reserved_end})).map(r=>({start:r.start,end:r.reserved_end})),

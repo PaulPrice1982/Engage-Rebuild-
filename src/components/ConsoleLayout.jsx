@@ -2,14 +2,14 @@ import ReleaseVersion from './ReleaseVersion';
 import {useCallback,useEffect,useMemo,useState} from 'react';
 import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
-import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,Mail,MessageSquare,MessagesSquare,NotebookPen,Phone,ScrollText,ShieldCheck,UserRoundCog,Users,Zap} from 'lucide-react';
+import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,Mail,MessageSquare,MessagesSquare,NotebookPen,Phone,Receipt,ScrollText,ShieldCheck,ShoppingBasket,UserRoundCog,Users,Zap} from 'lucide-react';
 // v0.7 staff2: Command Centre customer care icons
 import {Activity,LifeBuoy,SlidersHorizontal} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
-const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,UserRoundCog,Users,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen v0.7 billing: Receipt
+const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();

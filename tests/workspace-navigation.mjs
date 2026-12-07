@@ -25,11 +25,11 @@ let checks=0;
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 // Counts changed by design: the Instant replies page is a new customer-visible section, so customers have thirteen
 // (v0.13 had twelve) and staff sixteen (v0.13 had fifteen).
-// Counts changed by design: v0.7 staff2 adds Support for customers and Customer care for staff; v0.7 staff adds
-// Company, Notes & timeline and Audit. v0.7 billing adds Charges for both and the Detent-only Plan and billing for staff.
-// Customers have fifteen sections and staff twenty-three (v0.6 had thirteen and sixteen).
-check(workspaceSections(false).length===15&&workspaceSections(false).some(item=>item.id==='charges')&&workspaceSections(false).some(item=>item.id==='support')&&workspaceSections(false).some(item=>item.id==='flows')&&workspaceSections(false).some(item=>item.id==='instant'),'customers have dashboard, connections, voice/region, conversation flows and instant replies sections');
-check(workspaceSections(true).length===23&&workspaceSections(true).some(item=>item.id==='billing'&&item.staff)&&workspaceSections(true).some(item=>item.id==='care'),'staff also have team access, AI and usage/data sections');
+// Counts changed by design: v0.7 staff2 adds Support for customers and Customer care for staff; v0.7 actions adds
+// Detent Actions and v0.7 triggers adds Proactive messages for both; v0.7 staff adds Company, Notes & timeline and
+// Audit. v0.7 billing adds Charges for both and the Detent-only Plan and billing for staff. v0.7 handoff adds Live conversations, Team calendars and Content for both. v0.7 commerce adds Shop and payments for both and the staff-only Orders. Customers have twenty-one sections and staff thirty (v0.6 had thirteen and sixteen).
+check(workspaceSections(false).length===21&&workspaceSections(false).some(item=>item.id==='shop')&&!workspaceSections(false).some(item=>item.id==='orders')&&workspaceSections(false).some(item=>item.id==='charges')&&['live','team','content'].every(id=>workspaceSections(false).some(item=>item.id===id))&&workspaceSections(false).some(item=>item.id==='support')&&workspaceSections(false).some(item=>item.id==='actions')&&workspaceSections(false).some(item=>item.id==='proactive')&&workspaceSections(false).some(item=>item.id==='flows')&&workspaceSections(false).some(item=>item.id==='instant'),'customers have dashboard, connections, voice/region, conversation flows and instant replies sections');
+check(workspaceSections(true).length===30&&workspaceSections(true).some(item=>item.id==='orders'&&item.staff)&&workspaceSections(true).some(item=>item.id==='billing'&&item.staff)&&workspaceSections(true).some(item=>item.id==='care'),'staff also have team access, AI and usage/data sections');
 check(PORTAL_GROUPS.find(group=>group.id==='settings').sections.includes('charges')&&STAFF_PORTAL_GROUP.sections.includes('billing')&&SECTION_COPY.charges&&STAFF_SECTION_COPY.billing[0]==='Plan and billing','Charges sits under customer Settings; Plan and billing sits in the Staff group');
 check(ADMIN_WORKSPACE_GROUPS.find(group=>group.id==='assistant').sections.includes('instant'),'Instant replies sits in the Assistant group for staff');
 for(const role of [false,true])for(const value of [null,'unknown','memory','__proto__','ai','users','preview']){
@@ -40,8 +40,8 @@ const groupedIds=ADMIN_WORKSPACE_GROUPS.flatMap(group=>group.sections);
 check(groupedIds.length===new Set(groupedIds).size,'staff section groups have no duplicate links');
 check(workspaceSections(true).every(item=>groupedIds.includes(item.id)),'all staff sections remain reachable in groups');
 let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'customer_admin',email:'synthetic@example.invalid'};
-// v0.7 staff2: Activity, LifeBuoy and SlidersHorizontal are the new Command Centre customer care icons.; NotebookPen and ScrollText are the staff console icons; Receipt is the billing icon.
-const iconNames=['Activity','LifeBuoy','SlidersHorizontal','ArrowLeft','CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','NotebookPen','Phone','Receipt','ScrollText','ShieldCheck','UserRoundCog','Users','Zap'];
+// v0.7 staff2: Activity, LifeBuoy and SlidersHorizontal are the new Command Centre customer care icons.; NotebookPen and ScrollText are the staff console icons; Receipt is the billing icon; ShoppingBasket is the commerce icon.
+const iconNames=['Activity','LifeBuoy','SlidersHorizontal','ArrowLeft','CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','NotebookPen','Phone','Receipt','ScrollText','ShieldCheck','ShoppingBasket','UserRoundCog','Users','Zap'];
 const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
  deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
  useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,loadBackendCapabilities:async()=>new Set(),
@@ -51,7 +51,7 @@ const register=nodes(tree).find(n=>n.type==='Provider').props.value.register;
 const oldCleanup=register({id:'a',name:'Customer A',adminMode:false});
 tree=layout.render();
 let links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
-check(links.length===15,'registered customer sections render in sidebar (fifteen with Support and Charges, v0.7; thirteen with Instant replies; v0.13 had twelve)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
+check(links.length===21,'registered customer sections render in sidebar (twenty-one with Support, Detent Actions, Proactive messages, Charges, Live conversations, Team calendars, Content and Shop and payments, v0.7; thirteen with Instant replies; v0.13 had twelve)');check(nodes(tree).some(n=>n.type==='ReleaseVersion'),'customer portal shows the release version');
 check(links.every(n=>n.props.to.pathname==='/portal'&&n.props.to.search.includes('keep=1')),'links stay in customer route and preserve query');
 check(links.filter(n=>n.props['aria-current']==='page').length===1,'only one section is active');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='Try assistant','bookmarked preview selected');
@@ -59,8 +59,8 @@ check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'customer h
 // Changed by design (Engage v1.3): customer navigation is grouped Workspace, Growth and Settings, and Settings expands
 // with a button rather than a staff-style details group. The checks below cover the new layout.
 check(!nodes(tree).some(n=>n.type==='details'),'customer navigation has no staff-style collapsible groups');
-// Count changed by design (v0.7): Support (staff2) and Charges (billing) join the customer groups, so fifteen.
-check(PORTAL_GROUPS.flatMap(group=>group.sections).length===15&&new Set(PORTAL_GROUPS.flatMap(group=>group.sections)).size===15,'every customer section sits in exactly one portal group');
+// Count changed by design (v0.7): Support (staff2), Detent Actions (actions) and Proactive messages (triggers) Charges (billing) and Live conversations, Team calendars and Content (handoff) and Shop and payments (commerce) join the customer groups, so twenty-one.
+check(PORTAL_GROUPS.flatMap(group=>group.sections).length===21&&new Set(PORTAL_GROUPS.flatMap(group=>group.sections)).size===21,'every customer section sits in exactly one portal group');
 const settingsToggle=nodes(tree).find(n=>n.type==='button'&&n.props['aria-controls']==='ep-settings-links');
 check(settingsToggle?.props['aria-expanded']===true,'a Settings bookmark (Try assistant) opens Settings');
 check(nodes(tree).some(n=>n.type==='h1'&&words(n)==='Try assistant'),'the header shows the current page title');
@@ -71,8 +71,9 @@ location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'stale workspace menu hidden on route change');
 nodes(tree).find(n=>n.type==='Provider').props.value.register({id:'b',name:'Customer B',adminMode:true});tree=layout.render();
 links=nodes(tree).filter(n=>n.type==='Link'&&typeof n.props.to==='object'&&n.props.to?.search);
-// Count changed by design (v0.7): Support and Customer care (staff2), Company, Notes & timeline and Audit (staff), Charges and Plan and billing (billing).
-check(links.length===23,'staff workspace includes all sections (twenty-three in v0.7; v0.6 had sixteen)');
+// Count changed by design (v0.7): Support and Customer care (staff2), Detent Actions, Proactive messages, Company, Notes & timeline and Audit (staff), Charges and Plan and billing (billing), Live conversations, Team calendars and Content (handoff), Shop and payments and Orders (commerce).
+check(links.length===30,'staff workspace includes all sections (thirty in v0.7; v0.6 had sixteen)');
+check(PORTAL_GROUPS.find(group=>group.id==='growth').sections.includes('proactive')&&links.some(n=>n.props['aria-label']==='Proactive messages'),'v0.7: Proactive messages sits in the Growth group');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='AI & voice','staff AI bookmark works');
 // Changed by design (staff layout in the Engage shell): staff inside a customer workspace no longer get the old rail
 // with collapsible details groups and the full Command Centre menu. They get the customer's own portal groups, a Staff
@@ -114,8 +115,8 @@ location={pathname:'/portal',search:'?section=users'};tree=layout.render();
 check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visiting customer portal gets customer layout');
 nextCleanup();
 
-// v0.7: SupportPanel and CustomerCarePanel (staff2) and the staff console panels; ChargesPage and PlanBillingPanel (billing).
-const panels=['SupportPanel','CustomerCarePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton','ChargesPage','PlanBillingPanel'];
+// v0.7: SupportPanel and CustomerCarePanel (staff2), DetentActionsPanel (actions) and the staff console panels.; ProactiveMessagesPanel (triggers); ChargesPage and PlanBillingPanel (billing); LiveConversations, TeamCalendars, ContentLibrary and PipelineSection (handoff); ShopPaymentsSettings and CommerceOrdersPanel (commerce).
+const panels=['CompliancePanel','SupportPanel','CustomerCarePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton','DetentActionsPanel','ProactiveMessagesPanel','ChargesPage','PlanBillingPanel','LiveConversations','TeamCalendars','ContentLibrary','PipelineSection','ShopPaymentsSettings','CommerceOrdersPanel'];
 let query='?section=ai';
 // Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
 let backendReadiness=new Set(['behaviour-updates-retired-v1']);
@@ -127,10 +128,13 @@ const workspace={id:'synthetic',business_name:'Test workspace',status:'active'};
 for(const section of workspaceSections(true)){
  query='?section='+section.id;
  tree=consoleView.render({workspace,adminMode:false});
- check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','PlanBillingPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
- check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',crm:'CallbackCrm',support:'SupportPanel',leads:'LeadsInbox',calendar:'CalendarPanel',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel',charges:'ChargesPage'}[section.id])),'query renders expected customer panel: '+section.id);
+ check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel','CompliancePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','PlanBillingPanel','CommerceOrdersPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
+ check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',proactive:'ProactiveMessagesPanel',crm:'CallbackCrm',support:'SupportPanel',leads:'LeadsInbox',calendar:'CalendarPanel',live:'LiveConversations',team:'TeamCalendars',content:'ContentLibrary',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel',shop:'ShopPaymentsSettings',actions:'DetentActionsPanel',charges:'ChargesPage'}[section.id])),'query renders expected customer panel: '+section.id);
 }
-for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'],['company','CustomerCompany'],['timeline','CustomerTimeline'],['audit','StaffAuditLog'],['data','CustomerExportPanel'],['billing','PlanBillingPanel']]){
+// v0.7 handoff: the Pipeline section sits below the dashboard tiles and appears on no other page.
+query='?section=dashboard';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).some(n=>n.type==='TelemetryDashboard')&&nodes(tree).some(n=>n.type==='PipelineSection'),'the dashboard shows the Pipeline section below the tiles');
+query='?section=leads';tree=consoleView.render({workspace,adminMode:false});check(!nodes(tree).some(n=>n.type==='PipelineSection'),'Pipeline appears only on the dashboard');
+for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'],['company','CustomerCompany'],['timeline','CustomerTimeline'],['audit','StaffAuditLog'],['data','CustomerExportPanel'],['ai','CompliancePanel'],['billing','PlanBillingPanel'],['orders','CommerceOrdersPanel']]){
  query='?section='+section;tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type===panel),'staff can render '+section);
 }
 query='?section=dashboard';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).find(n=>n.type==='TelemetryDashboard').props.staff===false,'customers get the dashboard without the technical (token) view');
@@ -159,4 +163,9 @@ rollbackView.render({workspace,adminMode:false});await new Promise(resolve=>setT
 check(nodes(tree).some(n=>n.type==='LearningPanel'),'rollback stage: suggested improvements are on Knowledge again');
 query='?section=conversations';tree=consoleView.render({workspace,adminMode:false});check(!nodes(tree).some(n=>n.type==='LearningPanel'),'Conversations no longer contains improvement controls');
 check(currentWorkspaceSection('crm',false)==='leads','old callback bookmarks resolve to combined Leads area');
+// v0.7 commerce: Shop and payments sits in the customer's Settings group; Orders is staff only.
+check(PORTAL_GROUPS.find(group=>group.id==='settings').sections.includes('shop'),'Shop and payments is under Settings');
+check(SECTION_COPY.shop?.[0]==='Shop and payments'&&STAFF_SECTION_COPY.orders?.[0]==='Orders','commerce sections have header copy');
+query='?section=shop';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).some(n=>n.type==='ShopPaymentsSettings'),'customers open Shop and payments');
+query='?section=orders';tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='CommerceOrdersPanel'),'staff open the customer orders and exceptions');
 console.log(checks+' workspace navigation checks passed');

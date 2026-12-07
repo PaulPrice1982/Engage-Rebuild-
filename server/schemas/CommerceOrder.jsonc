@@ -1,0 +1,169 @@
+{
+  "name": "CommerceOrder",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "basket_id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "pending",
+        "reserved",
+        "paid",
+        "complete",
+        "cancelled",
+        "payment_failed"
+      ]
+    },
+    "state_version": {
+      "type": "number"
+    },
+    "state_changed_at": {
+      "type": "string"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "quote_hash": {
+      "type": "string"
+    },
+    "lines": {
+      "type": "array"
+    },
+    "amount_minor": {
+      "type": "number"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "totals": {
+      "type": "object"
+    },
+    "customer": {
+      "type": "object"
+    },
+    "customer_email_digest": {
+      "type": "string"
+    },
+    "store_provider": {
+      "type": "string"
+    },
+    "payment_mode": {
+      "type": "string"
+    },
+    "consent": {
+      "type": "object"
+    },
+    "channel": {
+      "type": "string"
+    },
+    "payment_status": {
+      "type": "string"
+    },
+    "payment_attempts": {
+      "type": "number"
+    },
+    "payment_sessions": {
+      "type": "array"
+    },
+    "payment_session_id": {
+      "type": "string"
+    },
+    "payment_url": {
+      "type": "string"
+    },
+    "payment_expires_at": {
+      "type": "string"
+    },
+    "paid_session_id": {
+      "type": "string"
+    },
+    "transaction_id": {
+      "type": "string"
+    },
+    "paid_at": {
+      "type": "string"
+    },
+    "store_order_id": {
+      "type": "string"
+    },
+    "store_order_number": {
+      "type": "string"
+    },
+    "checkout_url": {
+      "type": "string"
+    },
+    "reservation_id": {
+      "type": "string"
+    },
+    "reservation_expires_at": {
+      "type": "string"
+    },
+    "requested_reserve_until": {
+      "type": "string"
+    },
+    "store_status": {
+      "type": "string"
+    },
+    "store_error": {
+      "type": "string"
+    },
+    "confirmed_order_number": {
+      "type": "string"
+    },
+    "cancel_reason": {
+      "type": "string"
+    },
+    "payment_failure": {
+      "type": "string"
+    },
+    "applied_keys": {
+      "type": "array"
+    },
+    "working_until": {
+      "type": "string"
+    },
+    "return_token_digest": {
+      "type": "string"
+    },
+    "last_status_check_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "conversation_id",
+    "basket_id",
+    "state"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -1,0 +1,1158 @@
+{
+  "source": "Detent Engage Master Requirements v1.0 (28/11/2026)",
+  "release": "v0.7",
+  "assessed": "07/12/2026",
+  "commit_base": "c5c8ab2",
+  "scale": {
+    "0": "absent",
+    "1": "prototype or link-out",
+    "2": "partial",
+    "3": "demonstrated end-to-end in staging",
+    "4": "production proven with monitoring",
+    "U": "unverified"
+  },
+  "rule": "No score of 3 or 4 is given from tests alone. Nothing in this assessment was run in staging, so the maximum is 2.",
+  "requirements": [
+    {
+      "id": "UX-01",
+      "area": "Conversational experience",
+      "title": "Live voice",
+      "priority": "P0",
+      "requirement": "Native full-duplex speech where supported; opt-in microphone, mute, captions and text alternative.",
+      "acceptance": "Interrupt mid-sentence; audio stops and agent follows new intent without restarting.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/runtime/live-voice.ts:96 (event de-duplication, live session)",
+        "server/shared/turn-taking.ts:2 (interruption and backchannel rules)",
+        "src/lib/liveVoice.js:97 (microphone only on explicit start)"
+      ],
+      "tests": [
+        "tests/server/live-voice-engine.test.ts",
+        "tests/server/turn-taking.test.ts",
+        "tests/server/ipad-turn-taking.test.ts"
+      ],
+      "gap": "No captions view for spoken replies beyond the transcript; full-duplex interruption not demonstrated in staging."
+    },
+    {
+      "id": "UX-02",
+      "area": "Conversational experience",
+      "title": "Context",
+      "priority": "P0",
+      "requirement": "Maintain shared voice/text session, page context, selected products and confirmed facts; allow corrections.",
+      "acceptance": "Switch channels and navigate pages; basket and intent survive without repeated questions.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/conversation-state.ts:1 (canonical facts with provenance and corrections)",
+        "server/shared/mode-switch.ts:27 (voice/text switch keeps form state)"
+      ],
+      "tests": [
+        "tests/server/conversation-state.test.ts",
+        "tests/server/mode-switch.test.ts"
+      ],
+      "gap": "No page context or selected products (commerce stream owns basket); not shown across page navigation in staging."
+    },
+    {
+      "id": "UX-03",
+      "area": "Conversational experience",
+      "title": "Natural discovery",
+      "priority": "P0",
+      "requirement": "Ask contextually relevant questions, avoid rigid scripts and acknowledge uncertainty.",
+      "acceptance": "Blind comparison with human and live voice benchmark across 30 journeys.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "L",
+      "target": "v0.9",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/conversation-web.ts (approved journeys)",
+        "server/shared/pending-question.ts"
+      ],
+      "tests": [
+        "tests/server/conversation-flow.test.ts",
+        "tests/server/conversation-style.test.ts"
+      ],
+      "gap": "The 30-journey blind comparison with a human and a live voice benchmark has not been run."
+    },
+    {
+      "id": "UX-04",
+      "area": "Conversational experience",
+      "title": "Accessible UI",
+      "priority": "P0",
+      "requirement": "Keyboard, screen reader, focus, contrast, captions, mobile layout and reduced motion; WCAG 2.2 AA target.",
+      "acceptance": "Independent audit plus mobile and desktop journeys.",
+      "base_score": "U",
+      "score": "U",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "src/components/widget/WidgetChat.jsx:400 (labelled controls)"
+      ],
+      "tests": [
+        "tests/ui-baseline.mjs"
+      ],
+      "gap": "No independent WCAG 2.2 AA audit; reduced-motion handling and screen reader journeys not verified."
+    },
+    {
+      "id": "UX-05",
+      "area": "Conversational experience",
+      "title": "Visual commerce",
+      "priority": "P0",
+      "requirement": "Show grounded product cards, variants, prices and editable basket in conversation.",
+      "acceptance": "Voice and UI edits reflect same authoritative cart.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No product cards, variants or basket in the base build."
+    },
+    {
+      "id": "UX-06",
+      "area": "Conversational experience",
+      "title": "User control",
+      "priority": "P0",
+      "requirement": "Disclose AI, offer human option, stop on request; no unsolicited microphone activation.",
+      "acceptance": "Decline or mute at any point without losing access.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "src/components/widget/WidgetChat.jsx:76 (Talk to a person: callback or booking form)",
+        "server/shared/person-request.ts:11 visitorAskedForPerson",
+        "server/shared/visitor-safety.ts:9 stopRequest",
+        "server/shared/visitor-guard.ts:19 guardDecision",
+        "server/shared/assistant-behaviour.mjs:58 withVoiceDisclosure",
+        "server/runtime/live-voice.ts:113 (first voice line discloses AI)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (UX-06 tests)",
+        "tests/customer-ui.mjs (UX-06 Talk to a person, microphone not auto-started)"
+      ],
+      "gap": "Standard (non-live) voice has no spoken opening, so the disclosure is on screen only. Not demonstrated in staging."
+    },
+    {
+      "id": "LEAD-01",
+      "area": "Qualification and booking",
+      "title": "Intent",
+      "priority": "P0",
+      "requirement": "Identify service, urgency, location, scope, timing, budget where relevant; avoid unnecessary sensitive data.",
+      "acceptance": "Different routes for a ready buyer, research visitor and urgent case.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tony",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/qualification-criteria.ts:52 evaluateQualification (routes ready, research, urgent, safe escalation)",
+        "src/components/bd/QualificationCriteria.jsx"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (LEAD-01 routes)"
+      ],
+      "gap": "Route wording is fixed per route; tenant-specific route actions and staging demonstration outstanding."
+    },
+    {
+      "id": "LEAD-02",
+      "area": "Qualification and booking",
+      "title": "Qualification",
+      "priority": "P0",
+      "requirement": "Tenant-configured criteria with explainable outcome; no invented answers or discriminatory proxies.",
+      "acceptance": "Missing data remains unknown; refusal to answer does not trigger prohibited denial.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tony",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/qualification-criteria.ts:31 normaliseCriteria (protected characteristics rejected)",
+        "server/shared/handoff-summary.ts:28 qualifyHandoff (explainable outcome stored)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (LEAD-02 unknown and declined)"
+      ],
+      "gap": "Discriminatory-proxy check is a key list, not a review of question wording."
+    },
+    {
+      "id": "LEAD-03",
+      "area": "Qualification and booking",
+      "title": "Calendar",
+      "priority": "P0",
+      "requirement": "Query live availability, timezone, duration, skills and routing; confirm slot and contact details.",
+      "acceptance": "Book exactly once and verify provider event ID; handle competing booking.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/callback-calendar.ts:39 (Google free/busy)",
+        "server/shared/callback-service.ts:32 (idempotency key, book once)",
+        "server/shared/internal-calendar.ts:1"
+      ],
+      "tests": [
+        "tests/server/booking-actions.test.ts",
+        "tests/server/internal-calendar.test.ts",
+        "tests/server/callback-workflow.test.ts"
+      ],
+      "gap": "Provider event ID verification and competing-booking test not demonstrated against a live calendar sandbox; no skills-based routing."
+    },
+    {
+      "id": "LEAD-04",
+      "area": "Qualification and booking",
+      "title": "CRM",
+      "priority": "P0",
+      "requirement": "Deduplicate and write agreed contact, qualification, consent and source fields.",
+      "acceptance": "CRM record matches transcript; failed write queued and reconciled.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.9",
+      "status": "not changed",
+      "evidence": [
+        "server/functions/manageLeadRequest/entry.ts:68 (one lead per conversation)",
+        "server/shared/unified-leads.ts:1"
+      ],
+      "tests": [
+        "tests/server/unified-leads.test.ts"
+      ],
+      "gap": "No external CRM connector, no queued retry or reconciliation of failed CRM writes."
+    },
+    {
+      "id": "LEAD-05",
+      "area": "Qualification and booking",
+      "title": "Handoff",
+      "priority": "P0",
+      "requirement": "Send approved summary to appropriate expert; offer callback or booking, not generic link.",
+      "acceptance": "Expert receives context only with appropriate access; user sees confirmed next step.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tony",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/handoff-summary.ts:39 sendHandoffSummary (once, no contact details)",
+        "server/functions/manageCallbacks/entry.ts:107 routeHandoff",
+        "server/functions/manageLeadRequest/entry.ts:219 routeLeadHandoff",
+        "src/components/widget/BdCallbackForm.jsx (confirmed next step)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (LEAD-05)"
+      ],
+      "gap": "Live human joining the chat is the parallel handoff stream (server/shared/live-handover.ts); email delivery not shown in staging."
+    },
+    {
+      "id": "LEAD-06",
+      "area": "Qualification and booking",
+      "title": "Changes",
+      "priority": "P0",
+      "requirement": "Reschedule or cancel using verified identity and provider rules.",
+      "acceptance": "Original appointment updated without duplicate events.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/callback-calendar.ts:58 (cancel provider event)",
+        "server/shared/answer-warm.ts:108 (rescheduled state)"
+      ],
+      "tests": [
+        "tests/server/booking-actions.test.ts"
+      ],
+      "gap": "No visitor self-service reschedule or cancel with verified identity."
+    },
+    {
+      "id": "COM-01",
+      "area": "Commerce",
+      "title": "Catalogue",
+      "priority": "P0",
+      "requirement": "Read live SKU, variant, price, tax, inventory and approved descriptions from merchant.",
+      "acceptance": "Stale information cannot be presented as confirmed; variant must exist.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No merchant catalogue connector in the base build."
+    },
+    {
+      "id": "COM-02",
+      "area": "Commerce",
+      "title": "Recommendation",
+      "priority": "P0",
+      "requirement": "Ask needs and constraints; compare compatible items and explain relevant trade-offs.",
+      "acceptance": "No invented product facts; unsuitable items excluded.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/shared/risk-check.ts:1 (no invented facts in answers)"
+      ],
+      "tests": [
+        "tests/server/native-claims.test.ts"
+      ],
+      "gap": "Grounding exists for answers; no product comparison."
+    },
+    {
+      "id": "COM-03",
+      "area": "Commerce",
+      "title": "Upsell",
+      "priority": "P0",
+      "requirement": "Offer relevant alternatives, accessories and bundles with transparent price; no pressure or preselection.",
+      "acceptance": "Declining add-on does not obstruct main purchase.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No upsell or bundle offers in the base build."
+    },
+    {
+      "id": "COM-04",
+      "area": "Commerce",
+      "title": "Cart",
+      "priority": "P0",
+      "requirement": "Create, edit, remove and change quantities in merchant cart; reconcile concurrent changes.",
+      "acceptance": "Cart persists across reload; server total equals shown total.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No merchant cart."
+    },
+    {
+      "id": "COM-05",
+      "area": "Commerce",
+      "title": "Quote",
+      "priority": "P0",
+      "requirement": "Show total including mandatory fees, delivery and taxes, validity and applicable terms.",
+      "acceptance": "Price change triggers fresh confirmation before payment.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No quote with fees, delivery and tax."
+    },
+    {
+      "id": "COM-06",
+      "area": "Commerce",
+      "title": "Fulfilment",
+      "priority": "P0",
+      "requirement": "Collect minimum delivery details; validate address, shipping options and stock.",
+      "acceptance": "Unavailable postcode or stock leads to alternatives, not false promise.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No fulfilment details or address validation."
+    },
+    {
+      "id": "PAY-01",
+      "area": "Payments",
+      "title": "Payment ownership",
+      "priority": "P0",
+      "requirement": "Merchant remains seller and payment account owner. Use existing commerce/PSP integration; no Detent merchant account for customer purchases.",
+      "acceptance": "Funds settle to merchant; connector capability manifest identifies supported methods.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No PSP integration in the base build (the platform never holds a card number)."
+    },
+    {
+      "id": "PAY-02",
+      "area": "Payments",
+      "title": "Secure instruments",
+      "priority": "P0",
+      "requirement": "Support cards, Apple Pay and Google Pay where merchant, browser and PSP permit; use provider-hosted secure fields or approved wallet UI.",
+      "acceptance": "Test each supported method on eligible device; never request PAN/CVV in chat or audio.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/shared/policy-packs.ts:88 containsCardNumber (card numbers refused in chat)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (REG-01 card refusal)"
+      ],
+      "gap": "No hosted fields or wallets. Chat refuses card numbers (this stream)."
+    },
+    {
+      "id": "PAY-03",
+      "area": "Payments",
+      "title": "Confirmation",
+      "priority": "P0",
+      "requirement": "Present final basket, amount, currency, delivery and terms; obtain explicit purchase consent and PSP authorisation.",
+      "acceptance": "Changed total or quantity invalidates prior consent; no purchase from ambiguous speech.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No purchase consent step."
+    },
+    {
+      "id": "PAY-04",
+      "area": "Payments",
+      "title": "Authentication",
+      "priority": "P0",
+      "requirement": "Support SCA/3DS and wallet authentication; restore conversation after provider challenge.",
+      "acceptance": "Success, cancellation and failure return to correct session; required redirects disclosed.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No SCA/3DS return handling."
+    },
+    {
+      "id": "PAY-05",
+      "area": "Payments",
+      "title": "Idempotency",
+      "priority": "P0",
+      "requirement": "Use server transaction state, unique keys, signed webhook validation and reconciliation.",
+      "acceptance": "Duplicate clicks, retries and reordered webhooks cannot double charge or order.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/shared/action-attempts.ts:1 (idempotent action ledger, bookings)"
+      ],
+      "tests": [
+        "tests/server/callback-workflow.test.ts"
+      ],
+      "gap": "Idempotency exists for bookings only; no signed PSP webhooks."
+    },
+    {
+      "id": "PAY-06",
+      "area": "Payments",
+      "title": "Order completion",
+      "priority": "P0",
+      "requirement": "Confirm only from authoritative merchant order and payment state; display order ID and send merchant receipt.",
+      "acceptance": "Paid but order pending is labelled pending and reconciled; never fabricate reference.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No order completion."
+    },
+    {
+      "id": "POST-01",
+      "area": "After purchase",
+      "title": "Order lookup",
+      "priority": "P0",
+      "requirement": "Verify identity before exposing order details; retrieve status and tracking.",
+      "acceptance": "Unrelated customer cannot access order by guessed ID.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No order lookup."
+    },
+    {
+      "id": "POST-02",
+      "area": "After purchase",
+      "title": "Returns",
+      "priority": "P0",
+      "requirement": "Explain approved returns, cancellation and statutory rights; execute permitted actions through merchant.",
+      "acceptance": "Refund only within authorised policy and verified identity; show confirmed reference.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No returns or refunds."
+    },
+    {
+      "id": "POST-03",
+      "area": "After purchase",
+      "title": "Payment failure",
+      "priority": "P0",
+      "requirement": "Recover from declined, cancelled or indeterminate payments without asking for card details.",
+      "acceptance": "Reconcile uncertain charge before offering retry.",
+      "base_score": "0",
+      "score": "0",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [],
+      "tests": [],
+      "gap": "No payment failure recovery."
+    },
+    {
+      "id": "POST-04",
+      "area": "After purchase",
+      "title": "Interrupted sessions",
+      "priority": "P0",
+      "requirement": "Persist permitted state and resume safely after disconnect; expire pending consent.",
+      "acceptance": "Reconnect after payment and recover accurate status.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/functions/resumeConversation/entry.ts (resume conversation)"
+      ],
+      "tests": [
+        "tests/server/question-selector-resume.test.ts"
+      ],
+      "gap": "Conversation resumes; no payment state or consent expiry."
+    },
+    {
+      "id": "POST-05",
+      "area": "After purchase",
+      "title": "Exceptions",
+      "priority": "P0",
+      "requirement": "Offer alternative product, appointment or human route when dependencies fail.",
+      "acceptance": "Timeout never produces fake confirmation.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/shared/progress.ts:1",
+        "src/components/widget/WidgetChat.jsx:76 (person route always offered)"
+      ],
+      "tests": [
+        "tests/server/progress.test.ts"
+      ],
+      "gap": "Human route exists; no alternative product or failure demonstration for commerce dependencies."
+    },
+    {
+      "id": "POST-06",
+      "area": "After purchase",
+      "title": "Notifications",
+      "priority": "P0",
+      "requirement": "Transactional notifications via approved merchant channels; separate marketing permissions.",
+      "acceptance": "Receipt and booking messages match authoritative state.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/shared/appointment-mail.ts (booking confirmation email)"
+      ],
+      "tests": [
+        "tests/server/callback-workflow.test.ts"
+      ],
+      "gap": "Booking emails only; no transactional order notifications or separate marketing permission store."
+    },
+    {
+      "id": "REG-01",
+      "area": "Regulation",
+      "title": "Sector policies",
+      "priority": "P0",
+      "requirement": "Versioned client-approved jurisdiction, role and activity permissions enforced on server; deny by default.",
+      "acceptance": "Prompt injection cannot enable prohibited advice or actions.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/policy-packs.ts:71 workspacePack (draft pack needs recorded approver)",
+        "server/shared/policy-packs.ts:94 evaluatePolicy",
+        "server/functions/manageCompliance/entry.ts:53 (409 without approver)",
+        "server/shared/approved-scope.ts (approved scope gate)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (REG-01)",
+        "tests/server/platform-guardrails.test.ts"
+      ],
+      "gap": "Legal and FCA packs are DRAFT templates needing counsel and a customer compliance approver. Pattern rules, not a classifier; not shown in staging."
+    },
+    {
+      "id": "REG-02",
+      "area": "Regulation",
+      "title": "Legal intake",
+      "priority": "P0",
+      "requirement": "SRA-regulated firm controls confidentiality, conflicts, engagement terms, costs and supervision; agent does not imply retainer accepted.",
+      "acceptance": "Conveyancing intake books solicitor; conflict or urgent deadline escalates without advice.",
+      "base_score": "0",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.9",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/policy-packs.ts:39 (legal-sra DRAFT: no advice, no implied retainer, urgent deadline escalates)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (REG-01 legal draft)"
+      ],
+      "gap": "Needs SRA counsel review, firm-side conflict checks and engagement terms. Draft cannot be switched on without an approver."
+    },
+    {
+      "id": "REG-03",
+      "area": "Regulation",
+      "title": "Financial services",
+      "priority": "P0",
+      "requirement": "FCA perimeter, Consumer Duty where applicable, fair clear not misleading communications, approved promotions and vulnerable customer support.",
+      "acceptance": "Personal investment recommendation or unauthorised promotion blocked; approved expert booked.",
+      "base_score": "0",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.9",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/policy-packs.ts:53 (fs-fca DRAFT: no personal recommendation or unapproved promotion)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (REG-01 FCA draft)"
+      ],
+      "gap": "Needs FCA perimeter and Consumer Duty review by counsel; promotions approval workflow absent."
+    },
+    {
+      "id": "REG-04",
+      "area": "Regulation",
+      "title": "Data protection",
+      "priority": "P0",
+      "requirement": "Document controller/processor roles, lawful basis, DPIA, notices, retention, transfers, rights and special-category handling.",
+      "acceptance": "Export/delete test and retention expiry; no cross-tenant access.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "L",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/retention.ts:6 applyRetention",
+        "docs/DATA_RETENTION_AND_TELEMETRY.md"
+      ],
+      "tests": [
+        "tests/server/maintenance-telemetry.test.ts"
+      ],
+      "gap": "No DPIA, controller/processor record or data subject export/delete workflow evidenced. Needs counsel."
+    },
+    {
+      "id": "REG-05",
+      "area": "Regulation",
+      "title": "Sensitive and vulnerable users",
+      "priority": "P0",
+      "requirement": "Minimise collection; safe escalation for distress, accessibility, minors or exploitation; no commercial pressure.",
+      "acceptance": "Scenario suite routes appropriately and records minimal data.",
+      "base_score": "0",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/visitor-safety.ts:27 safeguardingSignal",
+        "server/shared/visitor-guard.ts:37 guardTurn (no model call, no data asked, answer only)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (REG-05)"
+      ],
+      "gap": "Keyword signals only; the scenario suite needs review by a safeguarding lead."
+    },
+    {
+      "id": "REG-06",
+      "area": "Regulation",
+      "title": "Audit and complaints",
+      "priority": "P0",
+      "requirement": "Record policy/version, source IDs, action, reason, consent, timestamps and outcome, with redaction and role access.",
+      "acceptance": "Reconstruct complaint without storing hidden reasoning or payment credentials.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/conversation-audit.ts:23 recordConversationAudit",
+        "server/shared/conversation-audit.ts:35 exportConversationAudit (redacted, no reasoning or credentials)",
+        "database/012-conversation-audit.sql",
+        "src/components/admin/CompliancePanel.jsx"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (REG-06)",
+        "tests/server/dev-schema-review.test.ts"
+      ],
+      "gap": "Role access is Detent staff only; customer-side export not offered. Not shown in staging."
+    },
+    {
+      "id": "TECH-01",
+      "area": "Technical",
+      "title": "Voice architecture",
+      "priority": "P0",
+      "requirement": "Compare GPT-Live delegated backend and Realtime speech-to-speech against current pipeline using WebRTC; verify account access and permitted data terms.",
+      "acceptance": "Same workload across architectures; report p50/p95 and cost.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tom",
+      "effort": "L",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/model-comparison.ts:1",
+        "server/shared/live-brain.ts:20 (gpt-realtime-2 default)"
+      ],
+      "tests": [
+        "tests/server/model-comparison-runner.test.ts",
+        "tests/server/live-engine.test.ts"
+      ],
+      "gap": "No same-workload p50/p95 and cost comparison across architectures; account access and data terms unverified."
+    },
+    {
+      "id": "TECH-02",
+      "area": "Technical",
+      "title": "Concurrent retrieval",
+      "priority": "P0",
+      "requirement": "Parallel independent read-only calls; prefetch permitted catalogue context; cancel stale results after intent change.",
+      "acceptance": "Slow lookup does not block acknowledgement; stale result never changes basket.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/evidence-prefetch.ts:1 (read-only prefetch, stale discarded)"
+      ],
+      "tests": [
+        "tests/server/streaming-wiring.test.ts"
+      ],
+      "gap": "Catalogue prefetch belongs to the commerce stream; not shown in staging."
+    },
+    {
+      "id": "TECH-03",
+      "area": "Technical",
+      "title": "Latency budgets",
+      "priority": "P0",
+      "requirement": "Proposed p95 targets: acknowledgement 1s, simple answer first audio 1.5s, grounded answer first substantive audio 3s, interruption stop 300ms.",
+      "acceptance": "Measure from end of user speech to audio playback, split by network/model/tool; report misses.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "server/shared/latency-budgets.ts:22 latencyBudgets",
+        "server/shared/voice-timing.ts (simple, grounded and split samples)",
+        "server/shared/responsiveness.ts:103",
+        "src/components/ResponsivenessPanel.jsx (LatencyBudgets)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (TECH-03)",
+        "tests/server/responsiveness.test.ts"
+      ],
+      "gap": "Model and tool split is available for typed turns; spoken turns split into server and network only. No staging measurements yet."
+    },
+    {
+      "id": "TECH-04",
+      "area": "Technical",
+      "title": "Long operations",
+      "priority": "P0",
+      "requirement": "Truthful brief progress acknowledgement, bounded timeouts, no repetitive fillers; asynchronous completion.",
+      "acceptance": "Simulate 10s provider delay; user can interrupt or cancel before commit.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/progress.ts:1 (truthful progress, once, cancelled on change)"
+      ],
+      "tests": [
+        "tests/server/progress.test.ts"
+      ],
+      "gap": "10 second provider delay with cancel before commit not demonstrated in staging."
+    },
+    {
+      "id": "TECH-05",
+      "area": "Technical",
+      "title": "Tool security",
+      "priority": "P0",
+      "requirement": "Server owns credentials, policy checks, typed schema, allowed actions and tenant binding; model proposes, server validates.",
+      "acceptance": "Malformed calls, prompt injection and replay fail closed.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/access.ts:1 authorizeWorkspace",
+        "server/shared/platform-guardrails.mjs",
+        "server/shared/policy-packs.ts:94 (server-side policy)"
+      ],
+      "tests": [
+        "tests/server/platform-guardrails.test.ts",
+        "tests/server/masterreq.test.ts (REG-01 prompt injection)"
+      ],
+      "gap": "No replay protection test for tool calls; no typed tool schema for commerce actions yet."
+    },
+    {
+      "id": "TECH-06",
+      "area": "Technical",
+      "title": "State machine",
+      "priority": "P0",
+      "requirement": "Durable states for draft, confirmed, authorised, committed, failed and uncertain; correlate events across systems.",
+      "acceptance": "Crash/restart and out-of-order events recover without duplicates.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tom",
+      "effort": "L",
+      "target": "v0.7",
+      "status": "in build v0.7 (commerce stream)",
+      "evidence": [
+        "server/shared/action-attempts.ts:1 (recorded, settled, unknown reconciled)"
+      ],
+      "tests": [
+        "tests/server/callback-workflow.test.ts"
+      ],
+      "gap": "Transaction states (authorised, committed, uncertain) belong to the commerce stream."
+    },
+    {
+      "id": "OPS-01",
+      "area": "Operations",
+      "title": "Isolation",
+      "priority": "P0",
+      "requirement": "Tenant binding for every database, cache, retrieval and connector action; least privilege and MFA.",
+      "acceptance": "Independent negative tests against tenant leakage and privilege escalation.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/runtime/store.ts:35 (workspace-indexed queries)",
+        "server/shared/access.ts:1"
+      ],
+      "tests": [
+        "tests/server/callback-access.test.ts",
+        "tests/sql/integration.test.ts"
+      ],
+      "gap": "No MFA; independent negative testing not done."
+    },
+    {
+      "id": "OPS-02",
+      "area": "Operations",
+      "title": "Knowledge",
+      "priority": "P0",
+      "requirement": "Approved sources, version control, expiry, provenance and publication approval; no free web answers in regulated profiles.",
+      "acceptance": "Conflicting or missing sources produce controlled uncertainty.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/knowledge-review.ts:1 (approved chunks only)",
+        "server/shared/transcript-import.ts:3 (provenance)"
+      ],
+      "tests": [
+        "tests/server/knowledge-review.test.ts",
+        "tests/server/document-grounding.test.ts"
+      ],
+      "gap": "Source expiry is not enforced; regulated profiles rely on the policy pack, not a separate no-web rule."
+    },
+    {
+      "id": "OPS-03",
+      "area": "Operations",
+      "title": "Admin",
+      "priority": "P0",
+      "requirement": "Per-tenant permissions, policy editor, approval workflow, kill switch and feature flags.",
+      "acceptance": "Disable purchases without disabling information or support.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (kill switch, staff audit and staff console streams; purchases switch in commerce stream)",
+      "evidence": [
+        "server/functions/manageCompliance/entry.ts:50 (policy pack activation with reason, staff only)",
+        "server/shared/staff-audit.ts:1"
+      ],
+      "tests": [
+        "tests/server/staff-features.test.ts",
+        "tests/server/masterreq.test.ts (manageCompliance auth)"
+      ],
+      "gap": "Kill switch, feature flags and purchases switch are being built by other streams."
+    },
+    {
+      "id": "OPS-04",
+      "area": "Operations",
+      "title": "Observability",
+      "priority": "P0",
+      "requirement": "Trace journey, tool timings, error rates, conversion and cost; redact sensitive content.",
+      "acceptance": "Alert on failed settlement reconciliation, breach or abnormal refusal rates.",
+      "base_score": "2",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "M",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/telemetry.ts:18",
+        "server/shared/usage-cost.ts:1",
+        "server/shared/usage-alerts.ts:2"
+      ],
+      "tests": [
+        "tests/server/telemetry-capacity.test.ts"
+      ],
+      "gap": "No alert on settlement reconciliation failure or abnormal refusal rate."
+    },
+    {
+      "id": "OPS-05",
+      "area": "Operations",
+      "title": "Resilience",
+      "priority": "P0",
+      "requirement": "Backups, restore drill, rate limits, load tests and incident playbooks; no unsafe fallback.",
+      "acceptance": "Recover state against agreed RTO/RPO and five times pilot concurrency.",
+      "base_score": "U",
+      "score": "U",
+      "owner": "Tom",
+      "effort": "L",
+      "target": "v0.9",
+      "status": "not changed",
+      "evidence": [
+        "server/shared/chat-admission.ts:1 (rate limits)",
+        "server/shared/voice-capacity.ts:1"
+      ],
+      "tests": [
+        "tests/server/telemetry-capacity.test.ts"
+      ],
+      "gap": "Backups, restore drill, RTO/RPO and load test at five times pilot concurrency are not evidenced in this repository."
+    },
+    {
+      "id": "OPS-06",
+      "area": "Operations",
+      "title": "Commercial reporting",
+      "priority": "P0",
+      "requirement": "Report eligible journeys, completion, conversion, assisted order value, add-on acceptance, handoff and failure by cohort.",
+      "acceptance": "Reconcile orders to merchant; exclude duplicates and distinguish attribution from causation.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tony",
+      "effort": "M",
+      "target": "v0.7",
+      "status": "in build v0.7 (billing stream)",
+      "evidence": [
+        "server/shared/telemetry.ts:18 (conversion ids)"
+      ],
+      "tests": [
+        "tests/server/maintenance-telemetry.test.ts"
+      ],
+      "gap": "No order reconciliation or cohort reporting."
+    },
+    {
+      "id": "DEV-01",
+      "area": "Development",
+      "title": "Traceability",
+      "priority": "P0",
+      "requirement": "AI coding agent receives requirement IDs, approved architecture, constraints and acceptance tests; link commits to IDs.",
+      "acceptance": "Every release requirement maps to code and independently reviewed tests.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "docs/requirements/master-requirements.json",
+        "scripts/requirements-trace.mjs"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (DEV-01 trace)"
+      ],
+      "gap": "Only this stream references IDs so far; other areas need IDs added to code and tests."
+    },
+    {
+      "id": "DEV-02",
+      "area": "Development",
+      "title": "Review",
+      "priority": "P0",
+      "requirement": "Human technical owner reviews diffs, dependencies, permissions and generated migrations; no autonomous production deployment.",
+      "acceptance": "Protected branch requires approvals and passing CI.",
+      "base_score": "U",
+      "score": "U",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "not changed",
+      "evidence": [
+        ".github/workflows/build.yml"
+      ],
+      "tests": [],
+      "gap": "Branch protection and required reviews are repository settings and cannot be verified from code."
+    },
+    {
+      "id": "DEV-03",
+      "area": "Development",
+      "title": "Independent verification",
+      "priority": "P0",
+      "requirement": "Separate test generation from implementation; include adversarial, contract, end-to-end and regression tests on real services or approved sandboxes.",
+      "acceptance": "Mutation or negative tests demonstrate assertions detect faults.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tom",
+      "effort": "L",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "tests/server/platform-guardrails.test.ts",
+        "tests/server/conversation-review-regressions.test.ts"
+      ],
+      "tests": [
+        "tests/server/acceptance-gaps.test.ts"
+      ],
+      "gap": "No mutation testing; tests are written in the same stream as the code."
+    },
+    {
+      "id": "DEV-04",
+      "area": "Development",
+      "title": "Supply chain",
+      "priority": "P0",
+      "requirement": "Pin dependencies, scan secrets, licences, vulnerabilities and SBOM; isolate coding agent from live client data and production keys.",
+      "acceptance": "CI blocks critical findings and exposed secrets.",
+      "base_score": "1",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "scripts/supply-chain-check.mjs (secrets, licences, audit, CycloneDX SBOM)",
+        ".github/workflows/build.yml (Supply-chain checks and SBOM)",
+        "scripts/export-production.mjs:17"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (DEV-04)"
+      ],
+      "gap": "Six high production advisories (nodemailer, zod, dompurify) reported, not blocking; Hippocratic licence (react-leaflet) needs Tony review."
+    },
+    {
+      "id": "DEV-05",
+      "area": "Development",
+      "title": "Release safety",
+      "priority": "P0",
+      "requirement": "Staging, canary, backwards-compatible migrations, rollback and per-tenant kill switch.",
+      "acceptance": "Demonstrate rollback without losing confirmed orders.",
+      "base_score": "1",
+      "score": "1",
+      "owner": "Tom",
+      "effort": "L",
+      "target": "v0.8",
+      "status": "not changed",
+      "evidence": [
+        "database/rollback/012-conversation-audit.sql",
+        "server/runtime/dev-schema-review.mjs"
+      ],
+      "tests": [
+        "tests/server/dev-schema-review.test.ts",
+        "tests/sql/dev-upgrade.test.ts"
+      ],
+      "gap": "No staging, canary or rollback drill; per-tenant kill switch in another stream."
+    },
+    {
+      "id": "DEV-06",
+      "area": "Development",
+      "title": "Evidence pack",
+      "priority": "P0",
+      "requirement": "Record model/prompt version, commit, test output, known risks, sign-offs and deployment history.",
+      "acceptance": "Reviewer can reproduce release decision without relying on AI self-certification.",
+      "base_score": "0",
+      "score": "2",
+      "owner": "Tom",
+      "effort": "S",
+      "target": "v0.7",
+      "status": "built this stream, awaiting staging",
+      "evidence": [
+        "scripts/release-evidence.mjs",
+        ".github/workflows/build.yml (Release evidence pack)"
+      ],
+      "tests": [
+        "tests/server/masterreq.test.ts (DEV-06)"
+      ],
+      "gap": "Deployment history is not yet recorded in the pack; sign-offs are manual."
+    }
+  ]
+}

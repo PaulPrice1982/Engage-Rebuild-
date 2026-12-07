@@ -1,0 +1,78 @@
+{
+  "name": "CommerceException",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "order_id": {
+      "type": "string"
+    },
+    "provider_ref": {
+      "type": "string"
+    },
+    "store_ref": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "amount_minor": {
+      "type": "number"
+    },
+    "currency": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "resolved"
+      ]
+    },
+    "detected_at": {
+      "type": "string"
+    },
+    "resolved_by": {
+      "type": "string"
+    },
+    "resolved_at": {
+      "type": "string"
+    },
+    "resolution_note": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "kind"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

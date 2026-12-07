@@ -25,7 +25,7 @@ function mount(file,name,globals){
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
-const componentNames=['RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
+const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
@@ -38,6 +38,8 @@ const componentNames=['RowMenu','Search','Info','Sparkles','UploadAndGoPanel','B
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
+ // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.
+ listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,
  byActivity:(items,activity,hits,keyOf)=>activity==='used'?items.filter(item=>(hits.get(keyOf(item))||0)>0):activity==='unused'?items.filter(item=>!(hits.get(keyOf(item))||0)):items};
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];
@@ -140,6 +142,21 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
+// UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
+// action, and the microphone never starts on its own.
+{
+ let live=0,standard=0;const sent=[];
+ const personChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standard++;},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){live++;},handover:async()=>{}}),base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:body.action==='start'?{conversationId:'c-person',sessionToken:'s-person'}:{message:'You can arrange for a member of the team to contact you.'}};}}}});
+ let view=personChat.render(chatProps);
+ check(live===0&&standard===0,'UX-06: the microphone never starts until the visitor chooses voice');
+ check(words(view).includes('AI assistant'),'UX-06: the widget discloses that it is an AI assistant');
+ const person=nodes(view).find(n=>n.type==='button'&&n.props['aria-label']==='Talk to a person');
+ check(person&&!person.props.disabled,'UX-06: Talk to a person is offered from the first screen');
+ await person.props.onClick();await flush();await flush();view=personChat.render(chatProps);
+ check(sent.map(c=>c.body.action).join(',')==='start,personRequest'&&sent[1].body.conversationId==='c-person','UX-06: Talk to a person starts a conversation and sends one personRequest to the server');
+ check(nodes(view).some(n=>n.type==='BdCallbackForm')&&words(view).includes('Not now, keep chatting'),'UX-06: the callback form opens, not a generic link, and the visitor can decline');
+ check(live===0&&standard===0,'UX-06: asking for a person does not start the microphone');
+}
 // Speed step 1: a typed answer appears as soon as it is checked, and the follow-up arrives after, on the same turn.
 {const calls=[];const sequence=[{data:{answer:'Yes, we do.',partial:true,conversationId:'c-early',sessionToken:'s-early',grounded:true,sources:[]}},'pending',{data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-early',sessionToken:'s-early',messageId:'m-early',bd:null}}];
  const earlyChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});if(name==='recordDisplayTiming')return {data:{ok:true}};const next=sequence.shift();if(next==='pending')throw Object.assign(new Error('Still being answered'),{response:{status:409,data:{pending:true}}});return next;}}}});
@@ -150,6 +167,30 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(asks.slice(1).every(c=>c.body.turnId===asks[0].body.turnId&&c.body.earlyAnswer!==true&&c.body.conversationId==='c-early'),'the rest is collected on the same turn and conversation');
  check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2,'the follow-up arrives and the answer is not shown twice');
  check(calls.some(c=>c.name==='recordDisplayTiming'&&c.body.messageId==='m-early'),'on-screen time is reported for the reply');}
+// v0.7 handoff stream: the visitor is offered a person, sees who joined, the assistant stays silent while a person is in
+// control, and the person's messages arrive by polling without touching the reply path.
+{const calls=[];let turn={answer:'Would you like me to bring a member of the team into this chat?',liveHandover:{status:'offered',actions:['Yes, bring them in','No thanks']}};
+ let poll={handover:{id:'h1',status:'live',personName:'Amy',channel:'text'},messages:[{id:'lm1',role:'agent',content:'Hi, Amy here. How can I help?',author:'Amy',notice:false,created_date:'2026-12-07T10:00:05.000Z'}]};
+ const liveChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setInterval:()=>0,clearInterval(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),
+  base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});if(name==='visitorLive')return {data:poll};return {data:{...turn,conversationId:'c-live',sessionToken:'s-live',messageId:'m-'+calls.length}};}}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};
+ const say=async text=>{let view=liveChat.render(props);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:text}});view=liveChat.render(props);await nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});return liveChat.render(props);};
+ let view=await say('Can I talk to a person?');
+ const offer=nodes(view).find(n=>n.props['aria-label']==='Suggested replies');
+ check(offer&&words(offer).includes('Yes, bring them in')&&words(offer).includes('No thanks'),'the visitor is offered a person with clear buttons');
+ turn={answer:'I’m letting the team know now. Someone should join this chat shortly.',liveHandover:{id:'h1',status:'waiting'}};
+ nodes(offer).find(n=>n.type==='button'&&words(n)==='Yes, bring them in').props.onClick();await flush();await flush();view=liveChat.render(props);
+ check(calls.some(c=>c.name==='chatWithAgent'&&c.body.message==='Yes, bring them in'),'the offer button answers in the same chat');
+ await flush();await flush();view=liveChat.render(props);
+ check(calls.some(c=>c.name==='visitorLive'&&c.body.action==='poll'&&c.body.conversationId==='c-live'&&c.body.sessionToken==='s-live'),'the widget polls for the person with its session');
+ await flush();view=liveChat.render(props);
+ check(words(view).includes('Hi, Amy here. How can I help?')&&words(view).includes('Amy from the team has joined this chat'),'the visitor sees who joined and their message');
+ const before=nodes(view).filter(n=>n.type==='div'&&/^flex justify-(start|end)$/.test(n.props.className||'')).length;
+ turn={answer:'',silent:true,liveHandover:{id:'h1',status:'live',personName:'Amy'}};
+ view=await say('Thanks Amy');
+ const after=nodes(view).filter(n=>n.type==='div'&&/^flex justify-(start|end)$/.test(n.props.className||'')).length;
+ check(after===before+1,'while a person is in control the assistant adds no reply of its own');
+ check(!calls.some(c=>c.name==='visitorLive'&&c.body.action==='open'),'no open beacon while the frame is hidden');}
 // Upload and go: one screen, a checklist of only what the business must confirm, and Go live blocked until promises are confirmed.
 {const calls=[];const view={revision:2,separation:false,live:null,graph:{nodes:[{id:'n1'}],routes:[],edges:[]},imports:[{id:'imp-1',conversations:513,merged_items:['add_x'],resolved_items:[],answered_items:[],
   proposal:{items:[{id:'add_x',kind:'add_route'},{id:'gap_1',kind:'evidence_gap',reason:'fact_needed',placeholders:['[APPOINTMENT LENGTH]'],question:'How long is an appointment?'},{id:'conflict_2',kind:'conflict',reason:'claim_needs_confirmation',claim:'complimentary',text:'Alterations are complimentary.',question:'Are alterations included?'}]}}]};
@@ -525,4 +566,136 @@ console.log('9 small talk staff rule checks passed.');
  gridProps().onOpenBlock(data.blocks[0]);panel=panelView.render({workspace:ws});press('Remove block');await flush();
  ok(panelCalls.some(body=>body.action==='unblock'&&body.blockId==='k1'),'the existing remove-block action still works from blocked time on the grid');
  console.log(e1+' Outlook-style calendar checks passed.');
+}
+// v0.7 Proactive messages page (Growth group): list with results per A/B version, templates, editor, on/off and the
+// preview on the business's own website. Mounted with the shared helper; every action goes to manageProactiveMessages.
+{
+ const ui=await import('./helpers/ui-mount.mjs');
+ let proactiveChecks=0;const pcheck=(value,label)=>{assert.ok(value,label);proactiveChecks++;};
+ const conditions={url:{label:'Page URL',ops:['equals','contains','starts_with','pattern'],value:'text',group:'Page'},time_on_page:{label:'Time on page (seconds)',ops:['gte'],value:'number',max:3600,group:'Behaviour'},device:{label:'Device',ops:['is'],value:['mobile','tablet','desktop'],group:'Visitor'}};
+ const saved={id:'m1',name:'Pricing page help',enabled:true,priority:1,revision:2,text_a:'Questions about {{page_title}}?',text_b:'Hello from {{business_name}}',ab_test:true,quick_replies:['Which option suits me?'],voice_invite:true,journey_label:'Book a fitting',match:'all',
+  conditions:[{type:'url',op:'contains',value:'pricing'},{type:'time_on_page',op:'gte',value:20}],once_per_visitor:false,once_per_session:true,cooldown_days:3,
+  stats:{a:{impressions:10,opens:4,replies:2,leads:1},b:{impressions:8,opens:2,replies:1,leads:0}}};
+ const listed={messages:[saved],templates:[{key:'pricing-help',name:'Pricing page help'},{key:'exit-intent',name:'Exit intent: before you go'}],conditions,operators:{contains:'contains',gte:'at least',is:'is',equals:'is',starts_with:'starts with',pattern:'matches pattern (* means anything)'},values:{mobile:'Mobile'},tokens:['{{page_title}}','{{business_name}}','{{first_name|there}}'],
+  limits:{messages:20,quickReplies:4,conditions:12,cooldownDays:365,priority:999},routes:[{id:'r1',label:'Book a fitting'}],websiteUrl:'https://acme.example',businessName:'Acme Bridal',configBytes:812,configBudget:5120};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='template')return {data:{draft:{name:'Exit intent: before you go',text_a:'Before you go?',conditions:[{type:'time_on_page',op:'gte',value:5}],enabled:false}}};return {data:{...listed,message:body.action==='toggle'?'Message turned off.':''}};};
+ const icons=Object.fromEntries(['Eye','Info','Loader2','Pencil','Plus','Power','Trash2'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/proactive/ProactiveMessagesPanel.jsx','ProactiveMessagesPanel',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},window:{confirm:()=>true,addEventListener(){},removeEventListener(){}}});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ pcheck(ui.words(tree).includes('Loading proactive messages'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ pcheck(calls[0].name==='manageProactiveMessages'&&calls[0].body.action==='list'&&calls[0].body.workspaceId==='tenant-a','the list is read for this workspace only');
+ const text=ui.words(tree);
+ pcheck(text.includes('Pricing page help')&&text.includes('B: Hello from {{business_name}}'),'each message shows its name and both A/B versions');
+ pcheck(text.includes('All of: ')&&text.includes('Page URL contains "pricing"')&&text.includes('Time on page (seconds) at least 20'),'conditions read as plain sentences');
+ pcheck(text.includes('Starts journey: Book a fitting')&&text.includes('Voice invitation')&&text.includes('Once per visit')&&text.includes('Waits 3 days'),'journey, voice invitation and frequency caps are listed');
+ const stats=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='Stats');
+ const statsText=ui.words(stats.type(stats.props));
+ pcheck(statsText.includes('10')&&statsText.includes('4 (40%)')&&statsText.includes('8')&&statsText.includes('2 (25%)'),'impressions, opens, replies and leads per version');
+ pcheck(text.includes('Settings sent to your website: 0.79 KB.'),'the configuration size is shown');
+ pcheck(text.includes('copy the code from Add to website again'),'businesses with older website code are told to update it');
+ await ui.byText(tree,'Turn off').props.onClick();tree=panel.render(props);
+ pcheck(calls.at(-1).body.action==='toggle'&&calls.at(-1).body.enabled===false&&calls.at(-1).body.expectedRevision===2,'turning off sends the revision it was based on');
+ pcheck(ui.words(tree).includes('Message turned off.'),'the result is confirmed');
+ ui.byText(tree,'Preview').props.onClick();tree=panel.render(props);
+ const preview=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='Preview');
+ const previewTree=preview.type(preview.props);
+ const frame=ui.nodes(previewTree).find(n=>n.type==='iframe');
+ pcheck(frame.props.src==='https://acme.example'&&frame.props.sandbox==='','the preview shows the business website in a sandboxed frame');
+ pcheck(ui.words(previewTree).includes('Questions about Your page title?')&&ui.words(previewTree).includes('Talk by voice'),'tokens are filled with sample values in the preview');
+ const select=ui.nodes(tree).find(n=>n.type==='select'&&n.props['aria-label']==='Start from a template');
+ select.props.onChange({target:{value:'exit-intent'}});tree=panel.render(props);
+ await ui.byText(tree,'Use template').props.onClick();tree=panel.render(props);
+ const editor=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='Editor');
+ pcheck(editor&&editor.props.draft.name==='Exit intent: before you go'&&editor.props.draft.enabled===false,'a template opens in the editor, switched off until saved');
+ const editorTree=editor.type(editor.props);
+ pcheck(ui.words(editorTree).includes('All of these are true (AND)')&&ui.words(editorTree).includes('Any of these is true (OR)'),'conditions combine with AND or OR');
+ pcheck(ui.words(editorTree).includes('the microphone only starts when they press the voice button'),'the voice invitation never starts the microphone');
+ pcheck(ui.nodes(editorTree).some(n=>n.type==='option'&&ui.words(n)==='Book a fitting'),'a published Conversation Web journey can be chosen');
+ await editor.props.onSave();
+ pcheck(calls.at(-1).body.action==='save'&&calls.at(-1).body.message.text_a==='Before you go?'&&Array.isArray(calls.at(-1).body.message.quick_replies),'saving sends the message settings');
+ const exported=ui.mount('src/components/proactive/ProactiveMessagesPanel.jsx','previewText',{...icons,Button:'Button',Textarea:'Textarea',base44:{}});
+ pcheck(exported.render('Welcome back, {{first_name|there}}, from {{business_name}}')==='Welcome back, Sam, from ','preview fills a sample first name');
+ console.log(proactiveChecks+' proactive messages page checks passed.');
+}
+// v0.7: the chat shows the proactive message the visitor opened, sends its quick reply as the first turn with the linked
+// journey, counts the reply once and a saved request as a lead, and a voice invitation never starts the microphone.
+{
+ let handlers=null;const recorded=[],sent=[];let starts=0;
+ const proactiveChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',
+  useVoiceConversation:()=>({phase:'idle',start(){starts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){starts++;}}),
+  listenProactive:options=>{handlers=options;return ()=>{};},recordProactive:(_key,_origin,event,info)=>recorded.push(event+':'+info.id+':'+info.variant),leadSaved:bd=>bd?.state==='requested',
+  base44:{functions:{invoke:async(name,body)=>{sent.push(body);return {data:{answer:'Our prices start at £1,450.00.',conversationId:'c-p',sessionToken:'s-p',bd:sent.length>1?{state:'requested'}:null}};}}}});
+ const props={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true},workspaceKey:'demo-key'};
+ let view=proactiveChat.render(props);
+ check(!!handlers,'the chat listens for proactive messages from the page');
+ handlers.onOpen({id:'m1',variant:'b',text:'Comparing options? I can help.',reply:'Which option suits me?',route:'route-pricing',voice:true});
+ await flush();view=proactiveChat.render(props);await flush();view=proactiveChat.render(props);
+ check(words(view).includes('Comparing options? I can help.'),'the opened message appears in the chat');
+ check(sent[0]?.message==='Which option suits me?'&&sent[0]?.proactive?.route==='route-pricing'&&sent[0]?.proactive?.id==='m1','the quick reply is the first turn and carries the linked journey');
+ check(words(view).includes('Would you rather talk?')&&starts===0,'the voice invitation points to the voice button without starting the microphone');
+ nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'And a second question'}});view=proactiveChat.render(props);
+ await nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});view=proactiveChat.render(props);
+ check(!sent[1]?.proactive,'only the first turn carries the proactive message');
+ check(JSON.stringify(recorded)===JSON.stringify(['reply:m1:b','lead:m1:b']),'one reply and one lead are counted against version B');
+ handlers.onEvent('impression',{id:'m1',variant:'a'});
+ check(recorded.at(-1)==='impression:m1:a','impressions from the page are recorded');
+ console.log('7 chat proactive message checks passed.');
+}
+// v0.7 commerce: the shop inside the chat window (ShopPanel). Product cards with live price and stock, an editable
+// basket, explicit consent for the exact total, the secure payment hand-off and the confirmation. No card fields.
+{
+ const shopUi=await import('./helpers/ui-mount.mjs');
+ let shopChecks=0;const shopCheck=(value,label)=>{assert.ok(value,label);shopChecks++;};
+ const calls=[],opened=[];let reply={result:{ok:true},commerce:null};
+ const icons=Object.fromEntries(['Loader2','Minus','Plus','ShoppingBasket','Trash2'].map(name=>[name,name]));
+ const shopWindow={addEventListener(){},removeEventListener(){},setInterval:()=>1,clearInterval(){},open:(url,target)=>opened.push([url,target]),location:{origin:'https://engage.example'}};
+ const panel=shopUi.mount('src/components/widget/ShopPanel.jsx','ShopPanel',{...icons,lazy:()=>'StripePayment',Suspense:'Suspense',window:shopWindow,base44:{functions:{invoke:async(name,body)=>{calls.push([name,body]);return {data:reply};}}}});
+ const products=[{product_id:'test-mug',title:'Stoneware mug',description:'Hand-glazed.',image_url:'',variants:[
+  {variant_id:'test-mug-blue',variant_title:'Blue',price:'£12.50',available:12,purchasable:true,checked_at:'2026-12-07T12:00:00Z'},
+  {variant_id:'test-mug-green',variant_title:'Green',price:'£12.50',available:0,purchasable:false,checked_at:'2026-12-07T12:00:00Z'}]}];
+ const base={workspaceKey:'k',hostOrigin:'https://shop.example',session:()=>({conversationId:'c1',sessionToken:'t1'}),onChange(){},onMessage(){}};
+ const buttons=tree=>shopUi.nodes(tree).filter(n=>n.type==='button');
+ const button=(tree,text)=>buttons(tree).find(n=>shopUi.words(n).includes(text)||String(n.props['aria-label']||'').includes(text));
+ let tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,products,basket:null}});
+ shopCheck(shopUi.words(tree).includes('£12.50')&&shopUi.words(tree).includes('In stock')&&shopUi.words(tree).includes('Out of stock'),'product cards show the live price and stock');
+ shopCheck(button(tree,'Add Stoneware mug Green').props.disabled===true&&button(tree,'Add Stoneware mug Blue').props.disabled===false,'an out of stock option cannot be added');
+ await button(tree,'Add Stoneware mug Blue').props.onClick();
+ shopCheck(calls.at(-1)[0]==='shopWithAgent'&&calls.at(-1)[1].tool==='basket_add'&&calls.at(-1)[1].args.variant_id==='test-mug-blue'&&calls.at(-1)[1].sessionToken==='t1'&&!('price' in calls.at(-1)[1].args),'Add sends only the item and the session, never a price');
+ const basket={id:'b1',version:3,status:'open',item_count:2,lines:[{line_id:'l1',variant_id:'test-mug-blue',title:'Stoneware mug',variant_title:'Blue',quantity:2,unit_price:'£12.50',line_total:'£25.00'}],offers:[{variant_id:'test-coasters-natural',title:'Cork coasters (set of 4)',variant_title:'Natural',price:'£9.00',reason:'Often bought with stoneware mug'}],price_changes:[],unavailable:[],delivery_problem:'',quote:null,customer:null};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,products:[],basket}});
+ shopCheck(shopUi.words(tree).includes('Your basket (2 items)')&&shopUi.words(tree).includes('Cork coasters (set of 4) at £9.00'),'the basket and a transparent suggestion with its price are shown');
+ await button(tree,'One more Stoneware mug').props.onClick();
+ shopCheck(calls.at(-1)[1].tool==='basket_update'&&calls.at(-1)[1].args.quantity===3&&calls.at(-1)[1].args.expected_version===3,'quantity changes carry the basket version');
+ await button(tree,'No thanks').props.onClick();shopCheck(calls.at(-1)[1].tool==='decline_offer','declining the suggestion is one tap');
+ const quote={hash:'a'.repeat(32),subtotal:'£25.00',delivery:'£3.95',delivery_label:'Standard delivery (2 to 4 working days)',tax:'£4.83',tax_included:true,total:'£28.95',currency:'GBP',valid_until:'2026-12-07T12:10:00Z',terms_url:'https://shop.example/terms',returns_url:'',needs_details:false};
+ const quoted={...basket,offers:[],quote,customer:{name:'Sam Patel',email:'sam@example.com',address1:'1 High Street',city:'York',postcode:'YO1 7HH'}};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted}});
+ const place=button(tree,'Place order for £28.95');
+ shopCheck(place&&place.props.disabled===true,'Place order stays disabled until the visitor ticks the exact total');
+ shopCheck(shopUi.words(tree).includes('I want to buy these items for £28.95')&&shopUi.words(tree).includes('including VAT of £4.83')&&shopUi.words(tree).includes('Card details are never asked for in this chat'),'the summary states the total, VAT and that no card details are taken here');
+ shopUi.nodes(tree).find(n=>n.type==='input'&&n.props.type==='checkbox').props.onChange({target:{checked:true}});
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted}});
+ await button(tree,'Place order for £28.95').props.onClick();
+ shopCheck(calls.at(-1)[1].tool==='give_consent'&&calls.at(-1)[1].args.quote_hash===quote.hash&&calls.at(-1)[1].args.confirm===true,'consent is sent for this exact summary');
+ shopCheck(!shopUi.nodes(tree).some(n=>n.type==='input'&&/card|cvc|cvv|expiry/i.test(JSON.stringify(n.props))),'there is no card field in the chat');
+ const order={id:'o1',state:'reserved',state_label:'Reserved',total:'£28.95',pending_number:'D1001',order_number:'',lines:[{title:'Stoneware mug',variant_title:'Blue',quantity:2,unit_price:'£12.50'}]};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,status:'checkout'},order,next:{type:'redirect',provider:'stripe',url:'https://checkout.stripe.com/c/pay/cs_test',message:'Your items are held until 07/12/2026 12:15. Pay on the secure payment page, which opens in a new tab. Come back to this chat afterwards.'}}});
+ button(tree,'Pay £28.95 securely').props.onClick();
+ shopCheck(opened[0]?.[0]==='https://checkout.stripe.com/c/pay/cs_test'&&shopUi.words(tree).includes('held until 07/12/2026 12:15'),'payment opens Stripe’s page in a new tab and the hold time is shown as DD/MM/YYYY');
+ shopCheck(!!button(tree,'Cancel order'),'the visitor can cancel while the payment page is open');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,lines:[]},order:{...order,state:'paid',state_label:'Paid'},next:{type:'pending_confirmation',message:'Payment received. Your order is waiting for confirmation from the store.'}}});
+ shopCheck(shopUi.words(tree).includes('waiting for the shop to confirm')&&!shopUi.words(tree).includes('#1001'),'paid but unconfirmed shows pending, never a made-up order number');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,lines:[]},order:{...order,state:'complete',state_label:'Complete',order_number:'#1001'},next:{type:'confirmed',message:'Your order is confirmed. Order number #1001.'}}});
+ shopCheck(shopUi.words(tree).includes('Your order #1001')&&shopUi.words(tree).includes('The shop will email your confirmation'),'the confirmed order shows the store’s own number');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted,order:{...order,state:'payment_failed',state_label:'Payment failed'},next:{type:'payment_failed',can_retry:true,message:'The payment did not go through.'}}});
+ await button(tree,'Try again').props.onClick();shopCheck(calls.at(-1)[1].tool==='retry_payment'&&calls.at(-1)[1].args.order_id==='o1','a failed payment can be retried');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:false,products,basket:null}});
+ shopCheck(shopUi.words(tree).includes('switched off')&&button(tree,'Add Stoneware mug Blue').props.disabled===true,'with purchases off the products still show but cannot be added');
+ shopCheck(panel.render({...base,commerce:{enabled:false}})===null,'nothing is shown when the shop is not enabled');
+ const poll=shopUi.mount('src/components/widget/ShopPanel.jsx','shouldPoll',{...icons,lazy:()=>'StripePayment',window:shopWindow,base44:{}});
+ shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
+ console.log(shopChecks+' chat shop checks passed.');
 }

@@ -19,6 +19,9 @@ test('callback API enforces tenant, role, origin, session, expiry and revocation
  '../../shared/pilot.ts':{requestUser:async()=>user},'../../shared/access.ts':access,'../../shared/guardrails.ts':{widgetAccess:async()=>originAllowed,digestToken:async(token:string)=>schema.hash(token)},
  '../../shared/callback-config.ts':{},'../../shared/callback-schema.ts':schema,'../../shared/callback-calendar.ts':{},
  '../../shared/callback-service.ts':{publicResult,createCallback:async()=>({row:{id:'requestA',contact_id:'private-contact',workspace_id:'A',status:'New',reservation_state:'none'}})},
+ // v0.7 handoff: manageCallbacks now imports team calendar routing. This hand-rolled loader needs every import stubbed;
+ // with no team calendars the real module returns the calendar config unchanged, which is what this stub does.
+ '../../shared/team-calendars.ts':{routedCallbackConfig:async(_workspace:any,_conversation:any,config:any)=>config,recordAssignment:async(_w:any,_c:any,row:any)=>row},
  };
  let source=await readFile('server/functions/manageCallbacks/entry.ts','utf8');let count=0;
  for(const match of [...source.matchAll(/import\s+\{([^}]+)\}\s+from\s+['"]([^'"]+)['"];?/g)]){const key='__callback_access_'+count++;(globalThis as any)[key]=deps[match[2]];source=source.replace(match[0],`const {${match[1]}}=globalThis[${JSON.stringify(key)}];`);}

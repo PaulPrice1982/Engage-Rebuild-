@@ -4,6 +4,8 @@ import { base44 } from '@/api/base44Client';
 import WidgetChat from '@/components/widget/WidgetChat';
 import { widgetHostOrigin } from '@/lib/widget-origin';
 import { notifyOff } from '@/lib/widgetSwitch';
+import { readMemoryToken } from '@/components/widget/visitorMemory';
+import { announceProactive } from '@/components/widget/proactiveBridge';
 
 export default function Widget() {
   const key = new URLSearchParams(window.location.search).get('key') || '';
@@ -20,7 +22,9 @@ export default function Widget() {
     setConfig(null); setError(''); setSignInRequired(false); setOff(false);
     let cancelled = false;
     base44.functions
-      .invoke('getWidgetConfig', { key, hostOrigin: widgetHostOrigin() })
+      // v0.7: the memory token (only present if the visitor chose to be remembered) lets a proactive message greet a
+      // returning visitor by first name. It is sent to this assistant only, as with every chat request.
+      .invoke('getWidgetConfig', { key, hostOrigin: widgetHostOrigin(), ...(readMemoryToken(key) ? { memoryToken: readMemoryToken(key) } : {}) })
       .then((response) => {
         const data = response?.data ?? response;
         if (data?.error) throw new Error(data.error);
@@ -30,6 +34,7 @@ export default function Widget() {
       })
       .catch((err) => {
         if (!cancelled) {
+          announceProactive(null, widgetHostOrigin());
           setError(err?.response?.data?.error || err?.message || 'This chat is unavailable right now.');
           setSignInRequired(err?.response?.data?.signInRequired === true);
         }
@@ -38,6 +43,9 @@ export default function Widget() {
       cancelled = true;
     };
   }, [key]);
+
+  // Announced after the chat (a child) has mounted and is listening, so the page's first event is never missed.
+  useEffect(() => { if (config && !off) announceProactive(config, widgetHostOrigin()); else if (off) announceProactive(null, widgetHostOrigin()); }, [config, off]);
 
   if (off) return <div className="h-screen w-full bg-background" data-switched-off="true" />;
 

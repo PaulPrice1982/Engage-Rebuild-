@@ -37,6 +37,7 @@ import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
+import {liveTurn,contentTurn} from '../../shared/handoff-turn.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent,guardPosition} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack,withoutRecalled,answeredState,recalledFacts} from '../../shared/visitor-memory.ts';
@@ -45,8 +46,12 @@ import {FORM_DETAILS_LINE,typedName,formPrefill} from '../../shared/form-details
 import {currentContacts} from '../../shared/conversation-state.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
 import {scanAdmission} from '../../shared/chat-admission.ts';
+import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
+import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
+import {commerceTurnApplies} from '../../shared/commerce/gate.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
+import {proactiveRouteEntry} from '../../shared/proactive.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
  return previous?.role==='agent'&&previous.content===unclearAppointmentOffer&&/^(?:yes(?:[, ]+please)?|please do|sure|okay|ok|go ahead)[.! ]*$/i.test(message);
@@ -149,6 +154,14 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;setUsageConversation(conversation.id);
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
   if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
+  // Master requirements UX-06, REG-01 and REG-05 (server/shared/visitor-guard.ts): stop requests, sector policy refusals and
+  // safeguarding signals are answered here with fixed wording, before any lookup or model call. Plain text checks only,
+  // so an unguarded turn is not slowed; the previous reply is read only for a bare "no thanks".
+  if(!rehearsal&&!warm){
+   const lastAgentAsked=stopRequest(visitorText)==='decline'&&(conversation.message_count||0)>0?/\?\s*$/.test(String(asList(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent'},{sort:'-created_date',limit:1}))[0]?.content||'').trim()):false;
+   const guard=guardDecision(workspace,conversation,visitorText,{lastAgentAsked});
+   if(guard)return Response.json(await guardTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,decision:guard,channel,lock:conversationLock}));
+  }
   const stillCurrent=async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision);
   let superseded=false;
   // CH02: one record of what the visitor has said, shared with voice and the request form. Each change is
@@ -165,8 +178,57 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(volunteered.length)applyState(s=>recordFacts(s,volunteered,factOptions).state);
   const [guardrails,behaviour]=await Promise.all([platformGuardrails.active(),readAssistantBehaviour(service,workspace)]);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
+  // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
+  // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
+  // approved content or a conversation summary can be emailed with consent (server/shared/content-send.ts).
+  let handoffPrefix='',contentSuffix='';
+  if(!rehearsal&&!warm){
+   const live:any=await liveTurn({workspace,conversation,visitorText,channel,pageUrl:body.pageUrl}).catch(()=>null);
+   const content:any=live?null:await contentTurn({workspace,conversation,visitorText}).catch(()=>null);
+   const handled:any=live&&'reply' in live?live:content&&'reply' in content?content:null;
+   if(handled){
+    const reply=handled.reply?await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:handled.reply,sources:[],grounded:false,turn_trace:{version:2,engine:'handoff',channel,delivery:live?'live_handover':'content_email'}}):null;
+    const response:any={conversationId:conversation.id,sessionToken:token,messageId:reply?.id||'',answer:handled.reply||'',grounded:false,sources:[],answerStatus:handled.silent?'person_in_control':live?'live_handover':'content_email',bd:null,silent:handled.silent===true,
+     ...(live?{liveHandover:handled.state}:{contentEmail:handled.state}),answerVersion:'handoff-v1',responseClass:'handoff'};
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+(reply?2:1),preview:visitorText.slice(0,160),...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply?.id||visitorMessage.id,response})});});
+    return Response.json(response);
+   }
+   handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';
+  }
   // Spec v3.1 RT-01 to RT-04: answer first. A question that matches an accepted instant reply is answered straight
   // away, before any model call, on text and voice (server/shared/answer-first.ts). Anything else takes the full path.
+  // v0.7 commerce (commerce_v1): a shopping turn is answered by the validated store tools (server/shared/commerce/chat.ts),
+  // for typed and spoken turns alike, so there is one basket per conversation. Whether a turn is a shopping turn is decided
+  // without any database or model call, so ordinary replies are not slowed; a turn the shop tools do not handle continues.
+  if(!rehearsal&&!warm&&commerceTurnApplies(workspace,conversation,visitorText)){
+   const shopStarted=performance.now();
+   // The shop tools are loaded only for a shopping turn, so other turns never pay for them.
+   const [{commerceChatTurn},{commerceEnv}]=await Promise.all([import('../../shared/commerce/chat.ts'),import('../../shared/commerce/env.ts')]);
+   const shop=await commerceEnv(service,workspace.id).then(env=>commerceChatTurn({env,workspace,conversation,text:visitorText,channel,
+    model:request=>generateTurn(service,workspace,request),stillCurrent,redactMessage:content=>service.entities.Message.update(visitorMessage.id,{content})})).catch(()=>null);
+   if(shop){
+    const answer=shop.answer;
+    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'commerce-v1',responseClass:'commerce',commerce:shop.commerce};
+    const turnTrace={version:2,engine:'commerce',channel,delivery:'commerce_tools',tools:shop.tools,factChanges:changedConcepts(initialState,visitorState),timings:{commerce_ms:Math.round(performance.now()-shopStarted),total_ms:Math.round(performance.now()-requestStarted)}};
+    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
+    response.messageId=reply.id;
+    const committed=await conversationLock(async()=>{
+     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     if(!isCurrentRevision(fresh,inputRevision))return false;
+     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),commerce_active:true,
+      ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
+     return true;
+    });
+    if(committed)return Response.json(response);
+    await service.entities.Message.delete(reply.id).catch(()=>{});
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1});});
+    return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
+   }
+  }
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
    const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
    if(instant?.answer){
@@ -548,7 +610,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const check=validateGraph(graph,{sourceIds:new Set(knowledgeSources.filter(s=>s.approved===true&&!s.archived&&s.status==='ready').map(s=>s.id))});
     if(check.valid){
      const position=guardPosition(graph,webPosition(conversation)),intent=classifyIntent(message),intents=classifyIntents(message);
-     const entered=selectRoute(graph,{message,intent,intents,state:visitorState});
+     // v0.7: a proactive message linked to a journey starts that route on the visitor's first turn (shared/proactive.ts).
+     const entered=selectRoute(graph,{message,intent,intents,state:visitorState})||proactiveRouteEntry(graph,body.proactive,position);
      let route=position.route,node=position.node,stack=position.stack,resumed='';
      // P2-06: once a side route has finished, the conversation returns to the goal it suspended.
      if(!entered&&route&&node&&stack.length&&finished(graph,node)){const back=resumeRoute(stack);if(back.resume){route=back.resume.route;node=back.resume.node;stack=back.stack;resumed=route;}}
@@ -756,6 +819,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   }:undefined;
   signal?.throwIfAborted();
   // The welcome-back opening is offered once; memory_recall.delivered records that, as the voice opening does.
+  // v0.7 handoff stream: say plainly that nobody is available before the callback or booking route; a relevant content offer is
+  // added once, unless this reply already asks the visitor something.
+  if(handoffPrefix)answer=handoffPrefix+'\n\n'+answer;
+  let contentOffered=false;
+  if(contentSuffix){if(bd?.question||bd?.detailsRequired||needsClarification)await service.entities.Conversation.update(conversation.id,{content_offer:null}).catch(()=>{});else{answer+='\n\n'+contentSuffix;contentOffered=true;}}
   const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
   if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
@@ -787,7 +855,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state,'question');
   // Spec v3.2 D3: details the visitor has already given are put into the on-screen form for them to check.
   if(bd?.detailsRequired&&channel!=='voice'){const prefill=formPrefill(currentContacts(visitorState));if(Object.keys(prefill).length)bd={...bd,prefill};}
-  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified'};
+  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified',...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
   // Commit against the freshly read record: counts and state are applied to what is stored now, not to the
   // copy read when the turn began, and the turn's outcome is recorded for retries.
   const committed=await conversationLock(async()=>{

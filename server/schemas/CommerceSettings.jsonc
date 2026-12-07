@@ -1,0 +1,106 @@
+{
+  "name": "CommerceSettings",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "purchases_enabled": {
+      "type": "boolean"
+    },
+    "store_provider": {
+      "type": "string"
+    },
+    "payment_mode": {
+      "type": "string"
+    },
+    "reservation_minutes": {
+      "type": "number"
+    },
+    "payment_timeout_minutes": {
+      "type": "number"
+    },
+    "upsell_enabled": {
+      "type": "boolean"
+    },
+    "terms_url": {
+      "type": "string"
+    },
+    "returns_url": {
+      "type": "string"
+    },
+    "shopify_shop_domain": {
+      "type": "string"
+    },
+    "shopify_token_cipher": {
+      "type": "string"
+    },
+    "shopify_token_hint": {
+      "type": "string"
+    },
+    "shopify_webhook_secret_cipher": {
+      "type": "string"
+    },
+    "shopify_webhook_secret_hint": {
+      "type": "string"
+    },
+    "stripe_secret_cipher": {
+      "type": "string"
+    },
+    "stripe_secret_hint": {
+      "type": "string"
+    },
+    "stripe_webhook_secret_cipher": {
+      "type": "string"
+    },
+    "stripe_webhook_secret_hint": {
+      "type": "string"
+    },
+    "stripe_publishable_key": {
+      "type": "string"
+    },
+    "stripe_live_mode": {
+      "type": "boolean"
+    },
+    "test_webhook_secret_cipher": {
+      "type": "string"
+    },
+    "last_reconciled_at": {
+      "type": "string"
+    },
+    "last_reconciliation": {
+      "type": "object"
+    },
+    "updated_at": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

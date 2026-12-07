@@ -1,0 +1,75 @@
+{
+  "name": "ContentSend",
+  "type": "object",
+  "description": "A content or conversation-summary email sent to a visitor with their consent.",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "lead_id": {
+      "type": "string"
+    },
+    "content_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "content",
+        "summary"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "recipient": {
+      "type": "string"
+    },
+    "visitor_key": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "sent",
+        "failed"
+      ]
+    },
+    "consent_text": {
+      "type": "string"
+    },
+    "sent_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "conversation_id",
+    "kind"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

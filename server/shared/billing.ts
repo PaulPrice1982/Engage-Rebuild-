@@ -611,7 +611,7 @@ export async function sendPlanUsageAlerts({service,workspaces,lock=(_key:string,
     const previous=listOf(await service.entities.UsageAlert.filter({workspace_id:ws.id,cycle,kind:check.kind,threshold:{$gte:check.threshold}},'id',1));if(previous.length)return null;
     return service.entities.UsageAlert.create({workspace_id:ws.id,cycle,kind:check.kind,threshold:check.threshold,status:'sending'});
    });if(!alert)continue;
-   try{await send({to:ws.owner_email,subject:(process.env.PUBLIC_ORIGIN?.includes('engage-dev')?'[Dev] ':'')+check.subject,
+   try{await send({log:{workspace_id:ws.id,template:'usage_alert',category:'alert',related_id:alert.id},to:ws.owner_email,subject:(process.env.PUBLIC_ORIGIN?.includes('engage-dev')?'[Dev] ':'')+check.subject,
     body:check.line+'\n\nOverage this month so far: '+formatMoney(overview.overage.total,currency)+'. Open Settings > Charges in your Engage portal for the details.\n\nMonths are calendar months in your time zone ('+overview.timeZone+'). This is an alert, not a bill. No payment has been taken and your assistant keeps running.'});
     await service.entities.UsageAlert.update(alert.id,{status:'sent',sent_at:now.toISOString()});sent++;}
    catch{await service.entities.UsageAlert.update(alert.id,{status:'failed',error:'Email delivery failed or is unconfirmed. Review before retrying to avoid duplicates.'});}

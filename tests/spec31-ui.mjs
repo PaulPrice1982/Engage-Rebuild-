@@ -426,6 +426,87 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const exporter=exportFor('owner');tree=exporter.render({workspace:{id:'w1'}});await flush();tree=exporter.render({workspace:{id:'w1'}});
  check(byText(tree,'Start export').props.disabled===true&&byText(tree,'Download')&&words(tree).includes('2.00 KB')&&words(tree).includes('link expires DT(2026-12-08T09:00:00Z)'),'an owner needs a reason to start an export and can download a ready one before it expires');
 }
+// Master Requirements v1.0 (v0.7 masterreq): LEAD-01/02 qualification criteria, REG-01/REG-06 sector policy and audit
+// export, TECH-03 latency budgets.
+{
+ const sent=[];const criteria={version:1,dimensions:{service:{enabled:true,needed_for_ready:true,keys:['need']},urgency:{enabled:true,needed_for_ready:false,keys:['urgency']},location:{enabled:false,needed_for_ready:false,keys:['postcode'],service_area:[]},scope:{enabled:false,needed_for_ready:false,keys:['scope']},timing:{enabled:true,needed_for_ready:true,keys:['timeframe']},budget:{enabled:false,needed_for_ready:false,keys:['budget_range']}}};
+ const dims=['service','urgency','location','scope','timing','budget'].map(key=>({key,label:key[0].toUpperCase()+key.slice(1)}));
+ const routes=[{key:'urgent',label:'Urgent',teamAction:'Contact first.',visitorStep:'Marked as urgent.'},{key:'research',label:'Researching',teamAction:'No pressure.',visitorStep:'No obligation.'}];
+ const invoke=async(name,body)=>{sent.push({name,body});return {data:{criteria:body.criteria||criteria,dimensions:dims,routes}};};
+ const panel=mount('src/components/bd/QualificationCriteria.jsx','QualificationCriteria',{Button:'Button',base44:{functions:{invoke}},structuredClone});
+ const props={workspace:{id:'w1'}};panel.render(props);await flush();let tree=panel.render(props);
+ check(sent[0].name==='manageCompliance'&&sent[0].body.action==='get','LEAD-01: the criteria panel loads the customer’s saved criteria');
+ check(['Service','Urgency','Location','Scope','Timing','Budget'].every(label=>nodes(tree).some(n=>n.type==='fieldset'&&n.props['aria-label']===label)),'LEAD-01: service, urgency, location, scope, timing and budget can each be configured');
+ check(words(tree).includes('a visitor who prefers not to say is never refused'),'LEAD-02: the panel states that declining never refuses an enquiry');
+ nodes(tree).find(n=>n.props['aria-label']==='Use Budget').props.onChange({target:{checked:true}});tree=panel.render(props);
+ nodes(tree).find(n=>n.props['aria-label']==='Budget needed for ready').props.onChange({target:{checked:true}});tree=panel.render(props);
+ await byText(tree,'Save qualification criteria').props.onClick();await flush();tree=panel.render(props);
+ const save=sent.find(c=>c.body.action==='saveCriteria');
+ check(save&&save.body.criteria.dimensions.budget.enabled&&save.body.criteria.dimensions.budget.needed_for_ready,'LEAD-02: the customer’s choice is saved to the server');
+ check(words(tree).includes('Qualification criteria saved.'),'LEAD-02: a confirmed save is shown');
+}
+{
+ const sent=[];let packs=[{id:'general',version:'1.0',key:'general-1.0',label:'General',status:'approved',summary:'Baseline',approvalRequired:false,approved:true,active:true,refuses:[{label:'Card details'}]},
+  {id:'legal-sra',version:'0.1',key:'legal-sra-0.1',label:'Legal services, SRA (DRAFT template)',status:'draft',summary:'Draft',approvalRequired:true,approved:false,active:false,refuses:[{label:'Legal advice'}]}];
+ const invoke=async(name,body)=>{sent.push(body);if(body.action==='exportAudit')return {data:{record:{conversation:{id:'c1'},timeline:[1,2],events:[1]}}};return {data:{packs,activePack:{id:'general',version:'1.0'},approval:null}};};
+ const panel=mount('src/components/admin/CompliancePanel.jsx','CompliancePanel',{Button:'Button',base44:{functions:{invoke}},Blob:class{},URL:{createObjectURL:()=>'blob:x',revokeObjectURL(){}},document:{createElement:()=>({click(){}})},JSON});
+ const props={workspace:{id:'w1'}};panel.render(props);await flush();let tree=panel.render(props);
+ const draft=nodes(tree).find(n=>n.type==='li'&&n.props['data-pack']==='legal-sra');
+ check(draft&&words(draft).includes('needs the customer’s compliance approver')&&byText(draft,'Switch on').props.disabled===true,'REG-01: a draft legal pack cannot be switched on until the approver is recorded');
+ nodes(tree).find(n=>n.props['aria-label']==='Conversation ID').props.onChange({target:{value:'c1'}});tree=panel.render(props);
+ nodes(tree).find(n=>n.props['aria-label']==='Complaint reference').props.onChange({target:{value:'Complaint 12'}});tree=panel.render(props);
+ await byText(tree,'Export audit record').props.onClick();await flush();tree=panel.render(props);
+ check(sent.some(b=>b.action==='exportAudit'&&b.conversationId==='c1'&&b.reason==='Complaint 12'),'REG-06: the audit export sends the conversation and the complaint reference');
+ check(words(tree).includes('Audit record exported: 2 messages and 1 recorded decisions.'),'REG-06: the export result is confirmed');
+}
+{
+ const panel=mount('src/components/ResponsivenessPanel.jsx','LatencyBudgets',{});
+ const tree=panel.render({budgets:{minimum:20,rows:[{key:'voice_grounded',label:'Voice: grounded answer, first substantive audio',detail:'d',budget_ms:3000,samples:25,p95_ms:3600,misses:25,status:'missed',breakdown:{network_p95_ms:700,server_p95_ms:2900}},{key:'text_simple',label:'Typed: simple answer on screen',detail:'d',budget_ms:1500,samples:0,p95_ms:null,misses:0,status:'not_enough_data',breakdown:{}}],missed:[{key:'voice_grounded',label:'Voice: grounded answer, first substantive audio',p95_ms:3600,budget_ms:3000,misses:25,samples:25}]}});
+ check(nodes(tree).some(n=>n.props['data-status']==='missed')&&words(tree).includes('Not enough data'),'TECH-03: each budget shows its p95 or that there is not enough data');
+ check(words(tree).includes('25 of 25'),'TECH-03: misses are counted against the samples');
+ check(words(tree).includes('Budgets missed in this period'),'TECH-03: missed budgets are listed');
+}
+// 11. v0.7 Detent Actions page (customer console, Settings) and its staff view.
+{
+ let calls=[];
+ const action={id:'a1',name:'Order status',kind:'https',enabled:false,confirm_required:true,has_secret:true,when_to_use:'When a visitor asks where their order is',
+  inputs:[{key:'order_number',label:'Order number',type:'text',required:true,personal:false,options:[]}],config:{method:'POST',url:'https://shop.example.invalid/orders/{{order_number}}',auth_type:'bearer',headers:[],response_mapping:[]},
+  say_success:'Your order is {{status}}.',say_failure:'Sorry.',say_waiting:'Let me check.',last_run_at:'2026-12-07T10:15:00Z',last_status:'succeeded'};
+ const invoke=async(name,body)=>{calls.push({name,body});
+  if(body.action==='list')return {data:{actions:[action],servers:[],limit:3,count:1,staff:false,builtins:[{key:'create_lead',label:'Create a lead'}],runs:[{id:'r1',action_name:'Order status',status:'failed',error:'The endpoint did not answer in time.',test:false,args:{email:'[personal data]'},started_at:'2026-12-07T10:15:00Z'}]}};
+  if(body.action==='staff_overview')return {data:{policy:{max_actions:3,per_visitor_per_hour:5,per_workspace_per_hour:100},actions:[{id:'a1',name:'Order status',enabled:false,runs:4,failed:1,failure_rate:25,last_run_at:'2026-12-07T10:15:00Z'}],runs:[]}};
+  if(body.action==='test')return {data:{result:{status:'succeeded',say:'Your order is Shipped.',data:{status:'Shipped'},missing:[],errors:[],problem:'',duration_ms:120,
+   request:{method:'POST',url:'https://shop.example.invalid/orders/A1',headers:{authorization:'Bearer ••••••••'},body:'{"order":"A1"}'},response:{status:200,body:'{"status":"Shipped"}'}}}};
+  return {data:{ok:true}};};
+ const globals={...components,Plus:'Plus',base44:{functions:{invoke}}};
+ const panel=mount('src/components/DetentActionsPanel.jsx','DetentActionsPanel',globals);
+ const props={workspace:{id:'w1'}};
+ panel.render(props);await flush();await flush();let tree=panel.render(props);
+ check(calls[0].name==='manageDetentActions'&&calls[0].body.action==='list','the Detent Actions page reads its actions from manageDetentActions');
+ check(words(tree).includes('Using 1 of 3 Detent Actions on your plan.'),'the plan limit is shown to the customer');
+ check(words(tree).includes('Order status')&&words(tree).includes('Confirmation needed')&&words(tree).includes('07/12/2026'),'each action shows its name, confirmation rule and last run date as DD/MM/YYYY');
+ check(words(tree).includes('[personal data]')&&!calls.some(c=>c.body.action==='staff_overview')&&!words(tree).includes('Staff: plan limit'),'runs show redacted personal data; customers never get the staff view');
+ check(!/smart actions/i.test(words(tree)),'the feature is called Detent Actions, never Smart Actions');
+ byText(tree,'Edit').props.onClick();tree=panel.render(props);
+ const secret=nodes(tree).find(n=>n.type==='Input'&&n.props.type==='password');
+ check(secret&&secret.props.value===''&&nodes(tree).some(n=>/never shown again/.test(String(n.props?.hint||''))),'a saved secret is never filled in or shown; the field only replaces it');
+ byText(tree,'Save').props.onClick();await flush();await flush();
+ const saved=calls.find(c=>c.body.action==='save');
+ check(saved&&saved.body.id==='a1'&&!('secret' in saved.body)&&Array.isArray(saved.body.detentAction.inputs[0].options),'saving without typing a secret keeps the saved one and sends no secret');
+ tree=panel.render(props);
+ byText(tree,'Test').props.onClick();tree=panel.render(props);
+ nodes(tree).find(n=>n.type==='Input'&&!n.props['aria-label']&&n.props.type!=='password').props.onChange({target:{value:'A1'}});tree=panel.render(props);
+ byText(tree,'Run test').props.onClick();await flush();await flush();tree=panel.render(props);
+ const sent=calls.find(c=>c.body.action==='test');
+ check(sent&&sent.body.inputs.order_number==='A1','the test panel runs the action with the sample details');
+ check(words(tree).includes('Bearer ••••••••')&&words(tree).includes('Your order is Shipped.')&&words(tree).includes('Status 200'),'the test panel shows the exact request with the secret masked, the response and what the assistant would say');
+ calls=[];
+ const staffPanel=mount('src/components/DetentActionsPanel.jsx','DetentActionsPanel',globals);
+ staffPanel.render({...props,adminMode:true});await flush();await flush();tree=staffPanel.render({...props,adminMode:true});
+ check(calls.some(c=>c.body.action==='staff_overview')&&words(tree).includes('25%')&&nodes(tree).some(n=>n.props?.['data-testid']==='staff-action-row'),'staff see each action with its runs and failure rate');
+ byText(tree,'Save limit').props.onClick();await flush();
+ check(calls.some(c=>c.body.action==='set_policy'&&c.body.max_actions===3),'staff can change the plan limit from the same page');
+}
 // v0.7 billing (spec v3.2 A1, A2, A3, B1): the customer dashboard tiles, allowance, overage and expected usage; the
 // customer Charges page; the staff Plan and billing page and Command Centre Plans and prices. Synthetic data only.
 {
@@ -481,5 +562,107 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(nodes(tree).find(n=>n.props['aria-label']==='Cap in AUD').props.value==='6'&&nodes(tree).find(n=>n.props['aria-label']==='Resume gap in minutes').props.value==='30','cap amounts per currency and the resume gap are editable');
  nodes(tree).find(n=>n.props['aria-label']==='Reason').props.onChange({target:{value:'Review'}});tree=cap.render(capProps);await byText(tree,'Save cap').props.onClick();tree=cap.render(capProps);
  check(capCalls[0].action==='saveCap'&&capCalls[0].cap.cap_amounts.GBP===3&&words(tree).includes('applies from 07/12/2026'),'saving the cap sends every currency and says when it applies');
+}
+// v0.7 handoff stream: Live conversations, Team calendars, Pipeline and Content pages.
+{
+ let calls=[],inbox={member:true,me:'amy@example.invalid',settings:{enabled:true,sound:false},roster:[{email:'amy@example.invalid',name:'Amy',status:'away',available:false}],
+  waiting:[{id:'h1',status:'waiting',channel:'text',requestedAt:'2026-12-07T10:00:00.000Z'}],live:[],recent:[]};
+ const invoke=async(name,body)=>{calls.push({name,...body});if(body.action==='inbox')return {data:inbox};if(body.action==='detail')return {data:{handover:{id:'h1',status:'live',acceptedBy:'amy@example.invalid',personName:'Amy'},page:'https://example.invalid/pricing',lead:{name:'Sam'},transcript:[{id:'m1',role:'visitor',content:'Can I speak to someone?',created_date:'2026-12-07T10:00:00.000Z'}]}};return {data:{ok:true}};};
+ const view=mount('src/components/handoff/LiveConversations.jsx','LiveConversations',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};
+ view.render(props);await flush();let tree=view.render(props);
+ check(words(tree).includes('Waiting (1)')&&byText(tree,'Accept'),'a waiting visitor is listed with an Accept button');
+ check(byText(tree,'Available')&&byText(tree,'Away'),'team members get an Available and Away toggle');
+ byText(tree,'Available').props.onClick();await flush();
+ check(calls.some(c=>c.action==='availability'&&c.status==='available'&&c.workspaceId==='w1'),'Available is saved for this workspace');
+ byText(view.render(props),'Accept').props.onClick();await flush();await flush();view.render(props);await flush();tree=view.render(props);
+ check(calls.some(c=>c.action==='accept'&&c.handoverId==='h1'),'Accept takes the conversation');
+ check(words(tree).includes('Can I speak to someone?')&&byText(tree,'Hand back to assistant')&&nodes(tree).some(n=>n.type==='form'),'the person who accepted sees the transcript, a reply box and Hand back');
+ check(words(tree).includes('https://example.invalid/pricing')&&words(tree).includes('Sam'),'the page and lead details are shown with the transcript');
+ inbox={...inbox,member:false};const staff=mount('src/components/handoff/LiveConversations.jsx','LiveConversations',{...components,base44:{functions:{invoke}}});
+ staff.render(props);await flush();tree=staff.render(props);
+ check(words(tree).includes('Staff view')&&!byText(tree,'Accept')&&!byText(tree,'Available'),'Detent staff see live conversations read only');
+ check(!JSON.stringify(tree).includes('hooks.slack.com'),'no webhook URL is rendered');
+}
+{
+ let calls=[];const state={people:[{id:'p1',name:'Amy',active:true,services:['Audit'],hours:['1:09:00-17:00'],calendar:'own',calendar_connected:true}],routing:{enabled:false,rules:[],fallback:'round_robin'}};
+ const invoke=async(name,body)=>{calls.push({name,...body});if(body.action==='saveRouting')return {data:{...state,routing:body.routing}};return {data:state};};
+ const view=mount('src/components/handoff/TeamCalendars.jsx','TeamCalendars',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};view.render(props);await flush();let tree=view.render(props);
+ check(words(tree).includes('Amy')&&words(tree).includes('Mon 09:00-17:00')&&words(tree).includes('Own calendar connected'),'people are listed with their hours, services and calendar');
+ byText(tree,'Add rule').props.onClick();tree=view.render(props);
+ check(nodes(tree).some(n=>n.props['aria-label']==='Service'),'a routing rule can be added');
+ byText(tree,'Save routing').props.onClick();await flush();
+ check(calls.some(c=>c.name==='manageTeamCalendars'&&c.action==='saveRouting'&&c.routing.rules.length===1),'routing is saved through manageTeamCalendars');
+}
+{
+ let calls=[];const steps=[['opened','Opened the assistant',100,null],['conversations','Conversations',40,40],['qualified','Qualified leads',10,25],['booked','Meetings booked',5,50],['held','Meetings held',4,80],['won','Won',1,25]].map(([key,label,count,conversion])=>({key,label,count,conversion}));
+ const result={total:{steps,no_show:1,pipeline_value:2000,won_value:500,overall:1},groups:[],currency:'GBP',averageDealValue:400,computedAt:'2026-12-07T09:00:00.000Z',meetings:[{id:'c1',name:'Sam',start:'2026-12-01T10:00:00.000Z',person:'Amy',meeting_outcome:'',pipeline_outcome:'',deal_value:0}]};
+ const invoke=async(name,body)=>{calls.push({name,...body});return {data:body.action==='report'?result:{saved:true}};};
+ const view=mount('src/components/handoff/PipelineSection.jsx','PipelineSection',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};view.render(props);await flush();let tree=view.render(props);
+ check(['Opened the assistant','Conversations','Qualified leads','Meetings booked','Meetings held','Won'].every(t=>words(tree).includes(t)),'the funnel shows every step');
+ check(words(tree).includes('40.0% of previous step')&&words(tree).includes('£2,000.00')&&words(tree).includes('01/12/2026'),'conversion rates, money and dates use the UK formats');
+ nodes(tree).find(n=>n.props['aria-label']==='Meeting outcome for Sam').props.onChange({target:{value:'held'}});await flush();
+ check(calls.some(c=>c.action==='outcome'&&c.id==='c1'&&c.meetingOutcome==='held'),'a meeting can be marked held');
+ nodes(tree).find(n=>n.type==='select'&&words(n).includes('By month')).props.onChange({target:{value:'month'}});view.render(props);await flush();
+ check(calls.some(c=>c.action==='report'&&c.period==='month'),'the report can be viewed by month');
+ check(byText(tree,'Download CSV'),'the report can be downloaded as CSV');
+}
+{
+ let calls=[],items=[{id:'i1',title:'Price guide',description:'',url:'https://example.invalid/prices',file_name:'',tags:['pricing'],active:true}];
+ const invoke=async(name,body)=>{calls.push({name,...body});if(body.action==='sends')return {data:{sends:[]}};return {data:{items}};};
+ const view=mount('src/components/handoff/ContentLibrary.jsx','ContentLibrary',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};view.render(props);await flush();let tree=view.render(props);
+ check(words(tree).includes('Price guide')&&words(tree).includes('pricing'),'approved content is listed with its tags');
+ check(words(tree).includes('always asks first')&&words(tree).includes('never treats a send as marketing permission'),'the page says consent is asked and no marketing permission is implied');
+ byText(tree,'Add content').props.onClick();tree=view.render(props);
+ const form=nodes(tree).find(n=>n.type==='form');check(form,'a content item can be added');
+ await form.props.onSubmit({preventDefault(){}});
+ check(calls.some(c=>c.name==='manageContent'&&c.action==='save'),'content is saved through manageContent');
+}
+// v0.7 commerce: Settings > Shop and payments, and the staff Orders page. Credentials are never shown back (only
+// whether set and their last four characters); purchases cannot be switched on until the settings can take an order;
+// switching purchases off keeps the assistant answering.
+{
+ const settings={purchases_enabled:false,store_provider:'test',payment_mode:'stripe_checkout',reservation_minutes:15,payment_timeout_minutes:30,upsell_enabled:true,terms_url:'',returns_url:'',shopify_shop_domain:null,stripe_publishable_key:null,stripe_live_mode:null,
+  stripe_secret_set:false,stripe_secret_hint:'',stripe_webhook_secret_set:false,stripe_webhook_secret_hint:'',shopify_token_set:false,shopify_token_hint:'',shopify_webhook_secret_set:false,shopify_webhook_secret_hint:'',test_webhook_secret_set:true,test_webhook_secret_hint:'••••abcd'};
+ const view=(patch={},ready={ready:false,problems:['Connect Stripe.','Add the Stripe webhook signing secret.']})=>({settings:{...settings,...patch},readiness:ready,manifests:{},paymentModes:[{id:'stripe_checkout',label:'Stripe hosted Checkout (retailer’s Stripe account)'},{id:'test_payment',label:'Test payments (no money moves)'}],limits:{reservation_minutes:[5,120,15],payment_timeout_minutes:[5,120,30]},webhooks:{stripe:'https://engage.example/api/commerce/webhooks/stripe/w1',shopify:'https://engage.example/api/commerce/webhooks/shopify/w1'},staff:false});
+ let current=view(),calls=[];
+ const invoke=async(name,body)=>{calls.push(body);if(body.action==='get')return {data:current};if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'',pending_number:'D1001',state:'paid',state_label:'Paid',total:'£28.95'}]}};
+  if(body.action==='connectStripe'){current=view({stripe_secret_set:true,stripe_secret_hint:'••••7890',stripe_webhook_secret_set:true},{ready:true,problems:[]});return {data:current};}
+  if(body.action==='save'){current=view({...current.settings,...body.settings},current.readiness);return {data:current};}throw new Error('unexpected '+body.action);};
+ const page=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};
+ let tree=page.render(props);await flush();await flush();tree=page.render(props);
+ check(words(tree).includes('Purchases are off')&&words(tree).includes('Connect Stripe.'),'Shop and payments shows why purchases cannot be switched on yet');
+ check(byText(tree,'Switch purchases on').props.disabled===true,'purchases cannot be switched on until the settings can take an order');
+ check(words(tree).includes('still answers questions about products, stock and orders'),'the page says switching purchases off keeps the assistant answering');
+ check(words(tree).includes('https://engage.example/api/commerce/webhooks/stripe/w1'),'the Stripe webhook address to add is shown');
+ check(words(tree).includes('D1001')&&words(tree).includes('waiting for the store')&&!words(tree).includes('#1001'),'a paid order shows its pending number until the store confirms');
+ const secretInput=nodes(tree).find(n=>n.type==='input'&&String(n.props.placeholder||'').startsWith('rk_live_'));
+ check(secretInput.props.type==='password'&&secretInput.props.autoComplete==='off','the Stripe key field hides what is typed');
+ secretInput.props.onChange({target:{value:'sk_test_1234567890'}});tree=page.render(props);
+ const form=nodes(tree).find(n=>n.type==='form'&&words(n).includes('Check and connect Stripe'));
+ await form.props.onSubmit({preventDefault(){}});await flush();tree=page.render(props);
+ check(calls.some(c=>c.action==='connectStripe'&&c.secretKey==='sk_test_1234567890'),'the key is sent once to be checked and stored');
+ check(words(tree).includes('Stripe connected.')&&words(tree).includes('••••7890')&&!words(tree).includes('sk_test_1234567890'),'only the last four characters are shown back');
+ check(nodes(tree).filter(n=>n.type==='input'&&n.props.type==='password').every(n=>n.props.value===''),'the key fields are cleared after connecting');
+ check(byText(tree,'Switch purchases on').props.disabled===false,'once ready, purchases can be switched on');
+ await byText(tree,'Switch purchases on').props.onClick();await flush();tree=page.render(props);
+ check(calls.at(-1).action==='save'&&calls.at(-1).settings.purchases_enabled===true&&words(tree).includes('Purchases are on'),'switching purchases on is saved on its own');
+ const off=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(new Error('off'),{response:{data:{error:'off',featureOff:true}}});}}}});
+ let offTree=off.render(props);await flush();await flush();offTree=off.render(props);
+ check(words(offTree).includes('not switched on for this workspace'),'without the feature flag the page says so and offers nothing to change');
+ const staffInvoke=async(name,body)=>{calls.push(body);if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'#1001',pending_number:'D1001',state:'complete',state_label:'Complete',total:'£28.95',payment_mode:'stripe_checkout',cancel_reason:'',store_status:'confirmed'}]}};
+  if(body.action==='exceptions')return {data:{exceptions:[{id:'x1',kind:'paid_not_confirmed',order_id:'o2',provider_ref:'pi_1',store_ref:'',detail:'Paid, but the store has not confirmed the order.',amount:'£12.50',status:'open',detected_at:'2026-12-07T12:00:00Z'}]}};
+  if(body.action==='order')return {data:{order:{id:'o1',order_number:'#1001',pending_number:'D1001',store_order_id:'s1',transaction_id:'pi_1',payment_sessions:[{id:'cs_1',attempt:1,status:'paid'}]},events:[{at:'2026-12-07T12:00:00Z',from:'',to:'draft',event:'consent_given',source:'visitor',detail:'{}'}],trailIntact:true}};
+  if(body.action==='resolveException')return {data:{exception:{id:'x1',status:'resolved'}}};throw new Error('unexpected '+body.action);};
+ const staff=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:staffInvoke}}});
+ let staffTree=staff.render(props);await flush();await flush();await flush();staffTree=staff.render(props);
+ check(words(staffTree).includes('Paid, store has not confirmed, £12.50')&&words(staffTree).includes('#1001'),'staff see orders and reconciliation exceptions');
+ check(byText(staffTree,'Mark resolved').props.disabled===true,'an exception cannot be resolved without saying what was done');
+ await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
+ check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
 }
 console.log(checks+' spec v3.1 console checks passed.');
