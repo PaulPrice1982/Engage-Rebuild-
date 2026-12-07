@@ -22,9 +22,10 @@ import {HEALTH_SIGNALS,publicHealth} from '../../shared/customer-health.ts';
 import {addItem,changeItem,checklistView,newChecklist,readChecklist} from '../../shared/onboarding-checklist.ts';
 import {listCommunications} from '../../shared/communications.ts';
 import {ALERT_LABELS,providerKeys,readOperations} from '../../shared/operations.ts';
+import {scanRows,readFields} from '../../shared/scan-rows.ts';// v0.7 scale
 const list=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 const fail=(error:string,status=400)=>Response.json({error},{status});
-const all=async(entity:any,filter:any={})=>{const rows:any[]=[];for(let skip=0;skip<20000;skip+=1000){const batch=list(await entity.filter(filter,'id',1000,skip));rows.push(...batch);if(batch.length<1000)break;}return rows;};
+const all=(entity:any,filter:any={})=>scanRows(entity,filter);// v0.7 scale: key-paged with no ceiling (it stopped at 20,000 rows)
 // Staff who may change platform-wide settings. Today every Detent staff member (admin); when owner and administrator
 // roles land (v0.7 staff stream) this is the one place to require the owner.
 export const canTuneSettings=(user:any)=>staffRole(user)==='owner';// v0.7: owner role from the staff console stream
@@ -35,12 +36,17 @@ export default async function(req:Request){
   if(user.role!=='admin')return fail('Detent staff access required.',403);
   const body:any=await req.json().catch(()=>({})),service=base44.asServiceRole,action=String(body.action||''),now=new Date();
   if(action==='customers'){
-   const [health,checklists,workspaces,support]=await Promise.all([all(service.entities.CustomerHealth),all(service.entities.OnboardingChecklist),all(service.entities.Workspace),all(service.entities.SupportRequest,{status:{$in:['open','answered']}})]);
+   // v0.7 scale: the paged Customers list asks only for its page's customers (indexed reads), not every customer's.
+   const ids=Array.isArray(body.workspaceIds)?[...new Set(body.workspaceIds.map(String))].slice(0,500):null,scoped=ids?{workspace_id:{$in:ids}}:{};
+   if(ids&&!ids.length)return Response.json({customers:[]});
+   const [health,checklists,workspaces,support]=await Promise.all([all(service.entities.CustomerHealth,scoped),all(service.entities.OnboardingChecklist,scoped),all(service.entities.Workspace,ids?{id:{$in:ids}}:{}),all(service.entities.SupportRequest,{...scoped,status:{$in:['open','answered']}})]);
    const byWs=(rows:any[])=>new Map(rows.map(r=>[r.workspace_id,r]));
    const h=byWs(health),c=byWs(checklists);
    return Response.json({customers:workspaces.map((w:any)=>{const open=support.filter(r=>r.workspace_id===w.id);const ob=checklistView(w,c.get(w.id)||null,now);
     return {workspace_id:w.id,health:publicHealth(h.get(w.id)),onboarding:{...ob.progress,live:!!ob.went_live_at||ob.items.find((i:any)=>i.key==='golive')?.status==='done',target_overdue:ob.target_overdue,owner:ob.owner,days_to_go_live:ob.days_to_go_live},
-     support:{open:open.length,breached:open.filter(r=>(r.first_response_breached_at&&!r.first_response_at)||r.resolution_breached_at).length}};})});
+     support:{open:open.length,breached:open.filter(r=>(r.first_response_breached_at&&!r.first_response_at)||r.resolution_breached_at).length},
+     // v0.7 booking reliability: the diary needs reconnecting (shared/calendar-health.ts), read from the workspace already loaded.
+     booking:{reconnect_needed:w.calendar_health?.state==='reconnect_needed'}};})});
   }
   if(action==='settings'){
    return Response.json({settings:await readCareSettings(service),defaults:DEFAULT_CARE_SETTINGS,signals:HEALTH_SIGNALS.map(s=>({key:s.key,label:s.label})),severities:SEVERITY_IDS.map(id=>({id,...SEVERITY_LABELS[id]})),canEdit:canTuneSettings(user)});
@@ -57,7 +63,7 @@ export default async function(req:Request){
   if(action==='operations'){
    const settings=await readCareSettings(service);
    if(body.workspaceId)return Response.json({snapshot:await readOperations(service,String(body.workspaceId)),thresholds:settings.operations,labels:ALERT_LABELS});
-   const rows=await readOperations(service),names=Object.fromEntries((await all(service.entities.Workspace)).map((w:any)=>[w.id,w.business_name]));
+   const rows=await readOperations(service),names=Object.fromEntries((await readFields(service.entities.Workspace,{},['business_name'])).map((w:any)=>[w.id,w.business_name]));
    const platform=rows.find((r:any)=>r.scope==='platform')||null;
    return Response.json({platform,providersNow:providerKeys(),customers:rows.filter((r:any)=>r.scope!=='platform'&&names[r.workspace_id]).map((r:any)=>({...r,business_name:names[r.workspace_id]})),thresholds:settings.operations,labels:ALERT_LABELS,alertEmails:settings.alert_emails.length});
   }

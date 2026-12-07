@@ -5,11 +5,12 @@
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
 import {liveTextTurn} from './live-text.ts';
-import {recordFacts,factsContext,readState,contactStatements,currentContacts} from './conversation-state.ts';
-import {FORM_DETAILS_LINE,formReply,formPrefill,typedName} from './form-details.ts';
+import {recordFacts,factsContext,readState,contactStatements} from './conversation-state.ts';
+import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
+import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
-import {appointmentTypes,appointmentHandling} from './callback-schema.ts';
+import {appointmentTypes} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -22,11 +23,15 @@ import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
 const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
 let turnImpl:any=null;
 export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
+// A visitor who has already sent the form and asks to change something gets it again.
+export const CHANGE_WORDS=/\b(?:change|update|correct|amend|edit|wrong|mistake|different|instead)\b/i;
+export const ALREADY_SENT_LINE='Your details have already gone to the team, and they will be in touch soon.';
 export const CALLBACK_WORDS=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me)\b/i;
 export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again in a moment.';
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
 import {liveEngineEnabled} from './live-switch.ts';
+import {redactCardNumbers,CARD_REMOVED} from './card-data.ts';
 export {liveEngineEnabled};
 
 // Business-confirmed answers from the Instant replies page.
@@ -41,20 +46,20 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
  if(graph)self.position=guardPosition(graph,self.position);
- // The customer's choice of how appointment requests are handled (Command Centre): under "Enquiry form only", or while
- // the connected diary is unavailable, no times are offered on any channel and the BOOKING METHOD rule says so.
- const appointments=appointmentHandling(workspace,conversation?.callback_config);
- if(appointments!=='diary')calendarLive=false;
- self.appointments=appointments;
- self.graph=graph;self.booking={...bookingMethod(engagement?.meta||{},{calendarLive}),appointments};self.channel=channel;
+ self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
  // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
  // its own calendar settings: an internal calendar or a connected Microsoft or Google diary. Otherwise the team confirms
  // a time from an appointment request, as before.
- self.bookable=appointments==='diary'&&['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0;
+ // v0.7 booking reliability (H2): while a connected diary needs reconnecting, appointments fall back to the enquiry form.
+ self.bookable=['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0&&!(conversation?.callback_config?.provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed');
  self.requestType=conversation?.guided_request_type==='callback'?'callback':'appointment';
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
+ // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
+ // already has. A form the visitor has since sent is marked sent, so the assistant knows the team has their details.
+ const recorded=readLiveForm(conversation);
+ self.form=recorded.form;self.formJustSent=recorded.justSent;self.formDirty=recorded.justSent;
  // Contact details the visitor typed in their own words (an email, a phone number, "my name is ..."), kept as facts so
  // they are put into the form for the visitor to check instead of being asked for again. Regular expressions only.
  self.volunteer=(said:{id:string,text:string,at:number})=>{
@@ -80,25 +85,40 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    self.position={...position,route,node:step.id};
    apply((s:any)=>setWebPosition(s,{version:engagement.version,route,node:step.id,stack:position.stack||[]}));
    const example=(step.examples||[]).map((e:any)=>e?.text).find(Boolean)||(step.variants||[]).map((v:any)=>v?.text).find(Boolean)||'';
-   return {step:String(step.purpose||'').slice(0,300),ask_next:allowedFollowUps(step,self.state).map(conceptLabel).slice(0,3),
+   // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
+   const followUps=formAwareFollowUps(self.form,allowedFollowUps(step,self.state));
+   return {step:String(step.purpose||'').slice(0,300),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
+    ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{}),
     example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
   },
-  record:async(entries:any[])=>{
+  record:async(recorded:any[])=>{
+   // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
+   const entries=recorded.map(e=>({...e,value:redactCardNumbers(String(e?.value??''))})).filter(e=>e.value&&e.value!==CARD_REMOVED);
+   if(!entries.length)return;
    const said=visitor();
-   apply((s:any)=>recordFacts(s,entries.map(e=>({concept:e.concept,value:e.value,raw:said.text,inputSeq:said.at,reason:'live'})),{messageId:said.id,channel}).state);
+   // A detail that answers a field of the open form is also kept under that field, so it is put into the form.
+   const forForm=self.form?.status==='open'?entries.map(e=>({e,field:formFieldFor(self.form,{concept:e.concept,label:e.detail})})).filter(({e,field})=>field&&field.concept!==e.concept&&!field.concept.startsWith('contact.')).map(({e,field})=>({...e,concept:field.concept})):[];
+   apply((s:any)=>recordFacts(s,[...entries,...forForm].map(e=>({concept:e.concept,value:e.value,raw:said.text,inputSeq:said.at,reason:'live'})),{messageId:said.id,channel}).state);
    const keyed=entries.filter(e=>e.key);
    if(keyed.length&&engagement)await recordAnswers(service,{workspace,config:engagement,conversationId:conversation.id,messageId:said.id,
     entries:keyed.map(e=>({key:e.key,raw:e.value,rawEvidence:said.text,confidence:0.9,source:'visitor',confirmed:true}))}).catch(()=>[]);
   },
-  booking:(args:any={})=>{
+  booking:async(args:any={})=>{
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
    const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
-   if(method.method!=='callback_request')self.formShown=false;
+   if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
    if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
    if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
    // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
    // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
+   // The visitor already sent the form: their details are with the team, so it is not opened again unless they ask to
+   // change something.
+   if(self.form?.status==='sent'&&!CHANGE_WORDS.test(visitor().text))return {method:'already_sent',tell_visitor:'The visitor has already sent their details to the team. Say exactly: "'+ALREADY_SENT_LINE+'" Do not open the form again or ask for those details.'};
    const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
+   // Which form is now on screen and its fields (labels only), recorded on the conversation for every later turn. The
+   // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
+   const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
+   self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
    self.requestType=requestType;
    // Appointment types: the type Live inferred, or the one the visitor named, is chosen in the form for them to check.
    if(requestType==='appointment'&&self.bookable)self.appointmentType=inferType(appointmentTypes(conversation?.callback_config),args?.appointment_type,visitor().text)||self.appointmentType||'';
@@ -116,9 +136,10 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // The booking state the widget receives after a turn: a new booking step, or the callback form kept on screen, with
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:live.requestType,...(live.requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
+ const requestType=live.form?.status==='open'?live.form.kind:(live.requestType||'appointment');
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
  if(!bd?.detailsRequired)return bd;
- const prefill=formPrefill(currentContacts(live.state));
+ const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
 }
 // The appointment type the visitor asked for: the label Live passed, else a type named in the visitor's own words.
@@ -139,7 +160,8 @@ export function liveConversationPatch(fresh:any,live:any){
  const opened=live.bd&&['details_required','finding_time'].includes(live.bd.state);
  return {...(live.ops.length?{conversation_state:live.ops.reduce((next:any,op:any)=>op(next),readState(fresh))}:{}),
   ...(live.bd?{bd_state:live.bd.state,bd_handoff:'accepted',...(live.bd.state==='link_offered'?{booking_link_offered_at:new Date().toISOString()}:{})}:{}),
-  ...(opened?{live_booking_at:new Date().toISOString(),bd_booking_requested:true,...(live.bd.requestType?{guided_request_type:live.bd.requestType}:{})}:{})};
+  ...(opened?{live_booking_at:new Date().toISOString(),bd_booking_requested:true,...(live.bd.requestType?{guided_request_type:live.bd.requestType}:{})}:{}),
+  ...(live.formDirty?{live_form:live.form||null}:{})};
 }
 
 export async function liveChatTurn(ctx:any){
@@ -155,7 +177,8 @@ export async function liveChatTurn(ctx:any){
  const graph=live.graph,booking=live.booking;
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
  const toolDefinitions=await actionsReady;const tools=live.run;
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core})+detentActionInstructions(live);
+ const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,
+  form:formInstructions(live.form,'text',{justSent:live.formJustSent})})+detentActionInstructions(live);
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
@@ -170,13 +193,15 @@ export async function liveChatTurn(ctx:any){
   const shownNow=!!live.bd?.detailsRequired;
   answer=formReply(answer,{announce:shownNow,alreadySaid})||(volunteeredContacts?FORM_ACK:FORM_DETAILS_LINE);
  }
+ // Form-aware Live: replies that point to the open form are counted, so the gentle reminder is given only once.
+ if(answerStatus==='answered'&&live.form?.status==='open'&&mentionsForm(answer)){live.form={...live.form,reminders:(Number(live.form.reminders)||0)+1};live.formDirty=true;}
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
   timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};

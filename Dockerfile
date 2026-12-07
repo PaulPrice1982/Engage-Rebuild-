@@ -22,6 +22,7 @@ ENV NODE_ENV=development \
     SQLITE_PATH=/data/engage.sqlite \
     STORAGE_PATH=/data/uploads \
     PORT=3001 \
+    HOST=0.0.0.0 \
     PUBLIC_ORIGIN=http://localhost:8080 \
     ENGAGE_CAPABILITIES=guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails
 EXPOSE 8080

@@ -5,8 +5,9 @@ import {base44} from '@/api/base44Client';
 const browserTimezone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}};
 export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=false,requestType='enquiry',onDone=undefined,prefill=null}){
  // Spec v3.2 D3: details the visitor already typed in the chat fill empty boxes for them to check.
- const [contact,setContact]=useState(()=>({name:prefill?.name||'',email:prefill?.email||'',phone:prefill?.phone||''}));
- useEffect(()=>{setContact(c=>{const next={...c};let changed=false;for(const key of ['name','email','phone'])if(prefill?.[key]&&!c[key].trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:c;});},[prefill?.name,prefill?.email,prefill?.phone]);
+ // Form-aware Live: a preferred time or what they need, said in the chat, fills those boxes the same way.
+ const [contact,setContact]=useState(()=>({name:prefill?.name||'',email:prefill?.email||'',phone:prefill?.phone||'',preferredTime:prefill?.preferredTime||'',details:prefill?.details||''}));
+ useEffect(()=>{setContact(c=>{const next={...c};let changed=false;for(const key of ['name','email','phone','preferredTime','details'])if(prefill?.[key]&&!c[key].trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:c;});},[prefill?.name,prefill?.email,prefill?.phone,prefill?.preferredTime,prefill?.details]);
  const [open,setOpen]=useState(autoOpen),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const submit=async event=>{
   event.preventDefault();setBusy(true);setError('');
@@ -25,9 +26,9 @@ export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=fa
    <input name="name" value={contact.name} onChange={e=>setContact(c=>({...c,name:e.target.value}))} aria-label="Your name" required maxLength={100} placeholder="Your name" className="w-full rounded border p-2"/>
    <input name="email" value={contact.email} onChange={e=>setContact(c=>({...c,email:e.target.value}))} required type="email" aria-label="Email address" maxLength={200} placeholder="Email address" className="w-full rounded border p-2"/>
    <input name="phone" value={contact.phone} onChange={e=>setContact(c=>({...c,phone:e.target.value}))} required aria-label="Phone number" maxLength={60} placeholder="Phone number" className="w-full rounded border p-2"/>
-   <input name="preferred" aria-label="Preferred time" maxLength={150} placeholder="Preferred day / time (optional)" className="w-full rounded border p-2"/>
-   <textarea name="details" aria-label="What you need" required maxLength={2000} placeholder="Briefly tell us what you need. Avoid confidential or sensitive details." className="w-full rounded border p-2"/>
-   <label className="flex gap-2"><input type="checkbox" name="consent" required/>I agree to share these details and this conversation with this business for follow-up.</label>
+   <input name="preferred" value={contact.preferredTime} onChange={e=>setContact(c=>({...c,preferredTime:e.target.value}))} aria-label="Preferred time" maxLength={150} placeholder="Preferred day / time (optional)" className="w-full rounded border p-2"/>
+   <textarea name="details" value={contact.details} onChange={e=>setContact(c=>({...c,details:e.target.value}))} aria-label="What you need" required maxLength={2000} placeholder="Briefly tell us what you need. Avoid confidential or sensitive details." className="w-full rounded border p-2"/>
+   <label className="flex gap-2"><input type="checkbox" name="consent" required/>I agree to share these details and this conversation with this business’s team for follow-up.</label>
    {error&&<p role="alert">{error}</p>}<button disabled={busy} className="rounded bg-primary px-3 py-2 text-primary-foreground">{busy?'Sending…':'Send request'}</button>
   </form>}
  </section>;

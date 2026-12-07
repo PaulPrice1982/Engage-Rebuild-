@@ -24,6 +24,8 @@ export const UNLOCKED=new Set([
  // v0.7 Detent Actions: test runs and MCP listings make network calls, so the handler takes its own short
  // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
  'manageDetentActions',
+ // v0.7 scale: the paged Customers list only reads.
+ 'listCustomers',
  // Reads, or a single self-locking record update.
  // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
  'manageLiveHandover','visitorLive','managePipeline',
@@ -37,6 +39,8 @@ export const UNLOCKED=new Set([
  'recordProactiveEvent',
  // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
  'manageBilling',
+ // v0.7 handover: settings take a short 'handover-recipients:' lock and send confirmation emails outside any transaction.
+ 'manageHandover',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

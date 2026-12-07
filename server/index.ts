@@ -9,6 +9,7 @@ import {startHousekeeping} from './runtime/housekeeping.ts';
 import {startProviderCostImport} from './runtime/provider-cost-import.ts';
 import {startCustomerCare} from './runtime/customer-care.ts';// v0.7 staff2: health, operations and support SLA schedule
 import {startCommerceSchedule} from './runtime/commerce-schedule.ts';
+import {startBookingMaintenance} from './runtime/booking-maintenance.ts';// v0.7 booking reliability
 import {attachSpeechEngine} from './runtime/speech-engine.ts';
 import {configureAnswerCache,defaultAnswerStore} from './shared/answer-cache.ts';
 import {scheduleAnswerPrewarm} from './shared/speech-prewarm.ts';
@@ -20,10 +21,13 @@ const role=String(process.env.ENGAGE_ROLE||'all').toLowerCase();
 // Fast first words: the answer cache is on for the API process (ANSWER_CACHE=off turns it off). A newly cached
 // voice answer schedules a refresh of the workspace's pre-recorded speech.
 configureAnswerCache({store:defaultAnswerStore(),onCached:(workspace,service)=>scheduleAnswerPrewarm(service,workspace)});
-const app=await createApp(),port=Number(process.env.PORT||3001),host=process.env.HOST||'127.0.0.1';
+// The API listens on every interface (0.0.0.0) unless HOST says otherwise. A loopback-only default left the process
+// healthy but unreachable from a preview proxy or a container port mapping. On the IIS server only IIS ports 80/443
+// are open to the network (Windows Firewall); set HOST=127.0.0.1 in .env to keep the API on loopback as well.
+const app=await createApp(),port=Number(process.env.PORT||3001),host=process.env.HOST||'0.0.0.0';
 const server=app.listen(port,host,()=>console.log('Engage API ('+role+') listening on '+host+':'+port));
 const stopSpeechEngine=attachSpeechEngine(server);
-const background=role==='web'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping(),startProviderCostImport(),startCustomerCare(),startCommerceSchedule()];
+const background=role==='web'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping(),startProviderCostImport(),startCustomerCare(),startCommerceSchedule(),startBookingMaintenance()];
 const stopJobs=role==='web'?async()=>{}:startJobRunner();
 // Spec v3.1 SCALE-01/08: on stop, readiness turns to 503 at once (the proxy stops sending new visitors here), the
 // process waits ENGAGE_DRAIN_MS for that to take effect, then stops accepting connections and lets requests in

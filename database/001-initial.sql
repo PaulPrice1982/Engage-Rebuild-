@@ -1839,12 +1839,7 @@ BEGIN
  [credits_url] AS JSON_VALUE([data], '$.credits_url'),
  [legal_hold] AS CASE JSON_VALUE([data], '$.legal_hold') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [legal_hold_reason] AS JSON_VALUE([data], '$.legal_hold_reason'),
- [openai_project_id] AS JSON_VALUE([data], '$.openai_project_id'),
- [appointment_handling] AS JSON_VALUE([data], '$.appointment_handling'),
- [appointment_handling_changed_at] AS JSON_VALUE([data], '$.appointment_handling_changed_at'),
- [appointment_handling_changed_by] AS JSON_VALUE([data], '$.appointment_handling_changed_by'),
- [diary_unavailable_at] AS JSON_VALUE([data], '$.diary_unavailable_at'),
- [diary_unavailable_reason] AS JSON_VALUE([data], '$.diary_unavailable_reason')
+ [openai_project_id] AS JSON_VALUE([data], '$.openai_project_id')
  );
  CREATE INDEX [IX_Workspace_created] ON [engage].[Workspace] ([created_date]);
  ALTER TABLE [engage].[Workspace] ADD [idx_embed_key] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.embed_key')) PERSISTED;

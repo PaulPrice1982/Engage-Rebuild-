@@ -11,7 +11,7 @@ $node = 'C:\DetentRuntime\node-v24.22.2-win-x64\node.exe'
 $pnpm = 'C:\DetentRuntime\pnpm\node_modules\pnpm\bin\pnpm.cjs'
 $source = [IO.Path]::GetFullPath($PackageRoot).TrimEnd('\')
 if (!$source.StartsWith('C:\DetentDeploy\runners\engage\voice-staging\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Use the tested Dev voice package staged by GitHub.' }
-foreach ($file in @('server\runtime\configure-taylor-rose-journey.ts','server\shared\configure-demo-journey.ts','server\runtime\dev-schema-review.mjs','server\runtime\apply-dev-schema.ts','database\002-dev-knowledge-telemetry.sql','database\003-transcript-import.sql','deploy\dev-schema-review.json','server\runtime\feature-schema.ts','server\runtime\retention.ts','server\functions\getAgentTelemetry\entry.ts','server\functions\manageConversationArchive\entry.ts','server\functions\manageLiveVoice\entry.ts','server\functions\manageInternalCalendar\entry.ts','server\functions\unifiedLogin\entry.ts','server\functions\transcribeAdminNote\entry.ts','server\functions\converseWithAgent\entry.ts','server\functions\manageLeads\entry.ts','server\functions\askDetent\entry.ts','server\content\engage-help.json','pnpm-lock.yaml','database\001-initial.sql')) {
+foreach ($file in @('server\runtime\configure-taylor-rose-journey.ts','server\shared\configure-demo-journey.ts','server\runtime\dev-schema-review.mjs','server\runtime\apply-dev-schema.ts','database\002-dev-knowledge-telemetry.sql','database\003-transcript-import.sql','database\004-spec-v31.sql','database\005-staff-console.sql','database\007-billing.sql','database\010-provider-costs.sql','database\011-commerce.sql','database\012-conversation-audit.sql','database\013-customer-care.sql','database\014-handoff.sql','database\015-proactive-messages.sql','database\016-detent-actions.sql','database\022-scale-indexes.sql','deploy\dev-schema-review.json','server\runtime\feature-schema.ts','server\runtime\retention.ts','server\functions\getAgentTelemetry\entry.ts','server\functions\manageConversationArchive\entry.ts','server\functions\manageLiveVoice\entry.ts','server\functions\manageInternalCalendar\entry.ts','server\functions\unifiedLogin\entry.ts','server\functions\transcribeAdminNote\entry.ts','server\functions\converseWithAgent\entry.ts','server\functions\manageLeads\entry.ts','server\functions\askDetent\entry.ts','server\content\engage-help.json','pnpm-lock.yaml','database\001-initial.sql')) {
  if (!(Test-Path -LiteralPath (Join-Path $source $file))) { throw 'The voice package is incomplete.' }
 }
 foreach ($folder in @($appRoot,$dataRoot,$source)) {
@@ -46,7 +46,7 @@ try {
 if ($schemaCheckExit -notin @(0,10,20)) { throw 'Dev schema preflight failed. The running API was not changed.' }
 if ($schemaCheckExit -ne 0) {
  if ($schemaCheckExit -eq 20 -and !$SqlMigrationCredential) {
-  Write-Host 'The application SQL account has no schema-creation rights. A one-time SQL administrator credential is required to create the reviewed Dev tables (002 feature tables and 003 TranscriptImport).'
+  Write-Host 'The application SQL account has no schema-creation rights. A one-time SQL administrator credential is required to create the reviewed Dev tables (002 feature tables, 003 TranscriptImport, 004 spec v3.1 jobs and coordination, 005 staff console, 007 billing, 010 provider costs, 011 commerce, 012 conversation audit, 013 customer care, 014 handoff, 015 proactive messages, 016 Detent Actions and 022 scale indexes).'
   $SqlMigrationCredential = Get-Credential -UserName 'sa' -Message 'One-time migration for Detent-Engage-Dev only. Credentials are not saved.'
   if (!$SqlMigrationCredential) { throw 'Schema migration cancelled. The running API was not changed.' }
  }
@@ -68,7 +68,8 @@ if ($schemaCheckExit -ne 0) {
  }
  $schemaReceipt = Join-Path $dataRoot 'schema-migrations'
  New-Item -ItemType Directory -Path $schemaReceipt -Force | Out-Null
- foreach ($migration in @('002-dev-knowledge-telemetry','003-transcript-import')) {
+ # Every reviewed migration in server/runtime/dev-schema-review.mjs REVIEWED_MIGRATIONS gets a receipt.
+ foreach ($migration in @('002-dev-knowledge-telemetry','003-transcript-import','004-spec-v31','005-staff-console','007-billing','010-provider-costs','011-commerce','012-conversation-audit','013-customer-care','014-handoff','015-proactive-messages','016-detent-actions','022-scale-indexes')) {
   @{migration=$migration;package=$source;appliedAtUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $schemaReceipt ($migration + '.json')) -Encoding UTF8
  }
 }
@@ -78,8 +79,12 @@ $folders = @('server','node_modules')
 $files = @('package.json','pnpm-lock.yaml','pnpm-workspace.yaml')
 foreach ($file in $files) { Copy-Item -LiteralPath "$appRoot\$file" -Destination "$backup\$file" }
 $service = Get-Service -Name $serviceName
+# Spec v3.1 SCALE-02: the background worker service, when installed, is replaced and restarted with the API.
+$workerName = 'DetentEngageDevWorker'
+$worker = Get-Service -Name $workerName -ErrorAction SilentlyContinue
 Stop-Service -Name $serviceName
 $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+if ($worker) { Stop-Service -Name $workerName; $worker.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(60)) }
 $moved = @()
 try {
  foreach ($folder in $folders) {
@@ -100,6 +105,11 @@ try {
  $sid = $identity.Translate([Security.Principal.SecurityIdentifier]).Value
  & icacls.exe $appRoot /grant "*${sid}:RX" /T /C /L /Q | Out-Null
  if ($LASTEXITCODE -ne 0) { throw 'Could not retain the Dev service read access.' }
+ if ($worker) {
+  $workerSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$workerName")).Translate([Security.Principal.SecurityIdentifier]).Value
+  & icacls.exe $appRoot /grant "*${workerSid}:RX" /T /C /L /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Could not retain the Dev worker read access.' }
+ }
  Start-Service -Name $serviceName
  $ready = $false
  for ($attempt=0; $attempt -lt 20; $attempt++) {
@@ -107,11 +117,13 @@ try {
   Start-Sleep -Seconds 2
  }
  if (!$ready) { throw 'The voice backend did not become ready.' }
+ if ($worker) { Start-Service -Name $workerName; (Get-Service -Name $workerName).WaitForStatus('Running',[TimeSpan]::FromSeconds(30)) }
  if (Test-Path -LiteralPath "$source\static\Deploy-Static.ps1") { & "$source\static\Deploy-Static.ps1" -Application engage -Environment Dev }
  Write-Host "Engage Dev voice installed. Previous code: $backup"
 } catch {
  $problem=$_
  Stop-Service -Name $serviceName -ErrorAction SilentlyContinue
+ if ($worker) { Stop-Service -Name $workerName -ErrorAction SilentlyContinue }
  foreach ($folder in $moved) {
   $current=[IO.Path]::GetFullPath((Join-Path $appRoot $folder));$failed=[IO.Path]::GetFullPath((Join-Path $backup ('failed-'+$folder)))
   if (!$current.StartsWith($appRoot+'\') -or !$failed.StartsWith($dataRoot+'\backend-backups\')) { throw 'Invalid Dev rollback path.' }
@@ -124,6 +136,7 @@ try {
   if ((Test-Path -LiteralPath $failedModules) -and !(Test-Path -LiteralPath $retryModules)) { Move-Item -LiteralPath $failedModules -Destination $retryModules }
  foreach ($file in $files) { Copy-Item -LiteralPath "$backup\$file" -Destination "$appRoot\$file" -Force }
  Start-Service -Name $serviceName
+ if ($worker) { Start-Service -Name $workerName -ErrorAction SilentlyContinue }
  throw "Voice update failed and previous Dev backend was restored: $problem"
 }
 

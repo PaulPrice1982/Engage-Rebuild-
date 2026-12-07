@@ -1,0 +1,403 @@
+// End-to-end ChatGPT Live voice calls on the real API and a real SQLite store. The OpenAI Realtime call and the
+// server's side connection to it are simulated (useLiveVoiceTransport): the test plays the provider's events (speech,
+// transcripts, tool calls, replies) and reads what the server sends back, so no OpenAI call or browser is involved.
+// The bridal workspace comes from scripts/e2e-booking-seed.ts. Synthetic data only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {mkdtempSync,readdirSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+
+const dir=mkdtempSync(join(tmpdir(),'engage-e2e-voice-'));
+const ORIGIN='https://bridal-voice.example.invalid';
+const SERVER_KEY='sk-stub-voice-not-a-key';
+Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
+ PUBLIC_ORIGIN:ORIGIN,ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:SERVER_KEY,PROVIDER_STUB_FIRST_MS:'5',PROVIDER_STUB_ANSWER_MS:'5',ANSWER_CACHE:'off',ANSWER_WARM:'off',
+ ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',ENGAGE_INTERNAL_SECRET:'v'.repeat(48)});
+
+const store=await import('../../server/runtime/store.ts');
+const {createApp}=await import('../../server/app.ts');
+const {useLiveVoiceTransport,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
+const {useLiveTurn}=await import('../../server/shared/live-chat.ts');
+const {LIVE_VOICE_MAX_MS}=await import('../../server/shared/live-voice.ts');
+const {classifyUsage}=await import('../../server/shared/billing.ts');
+const {STOP_REPLY,SAFEGUARDING_REPLIES}=await import('../../server/shared/visitor-safety.ts');
+const {seedBridalWorkspace,BRIDAL_OWNER}=await import('../../scripts/e2e-booking-seed.ts');
+const app=await createApp();
+const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('listening',resolve));
+const API='http://127.0.0.1:'+(server.address() as any).port;
+
+// The simulated Realtime call. Each start records what the server asked OpenAI for and opens a fake side connection.
+const calls:any[]=[];let providerDown=false;
+class FakeSocket extends EventEmitter{
+ readyState=1;sent:any[]=[];url:string;headers:any;
+ constructor(url:string,options:any){super();this.url=url;this.headers=options?.headers||{};calls.at(-1).socket=this;queueMicrotask(()=>this.emit('open'));}
+ send(raw:string){this.sent.push(JSON.parse(raw));}
+ close(){if(this.readyState===3)return;this.readyState=3;this.emit('close');}
+ terminate(){this.close();}
+}
+useLiveVoiceTransport({Socket:FakeSocket,openLiveCall:async(sdp:string,apiKey:string,session:any)=>{
+ if(providerDown)throw Error('Live voice is unavailable for the configured OpenAI account. Please try again later or type your question.');
+ const record:any={sdp,apiKey,session,hangups:0};calls.push(record);
+ return {sdp:'v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',url:'wss://realtime.invalid/v1/realtime?call_id=rtc_test',hangup:async()=>{record.hangups++;}};
+}});
+test.after(async()=>{useLiveVoiceTransport(null);useLiveTurn(null);await new Promise(resolve=>server.close(resolve));await store.closeDatabase().catch(()=>{});rmSync(dir,{recursive:true,force:true});});
+
+const SDP='v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+async function until(check:()=>any,ms=4000,what='condition'){const end=Date.now()+ms;for(;;){const value=await check();if(value)return value;if(Date.now()>end)assert.fail('Timed out waiting for '+what);await sleep(20);}}
+const outbox=()=>{try{return readdirSync(join(dir,'outbox')).sort().map(name=>JSON.parse(readFileSync(join(dir,'outbox',name),'utf8')));}catch{return [];}};
+const mailTo=(address:string,after:number)=>until(()=>outbox().slice(after).find((m:any)=>m.to===address),5000,'an email to '+address);
+async function post(name:string,body:any,headers:any={}){
+ const response=await fetch(API+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,...headers},body:JSON.stringify(body)});
+ return {status:response.status,data:await response.json().catch(()=>({})) as any};
+}
+// One visitor on the widget: typed turns and voice calls share the conversation, as the widget's do.
+function visitor(key:string){
+ const session:any={conversationId:null,sessionToken:null};
+ const call=async(name:string,body:any)=>{const result=await post(name,{key,hostOrigin:ORIGIN,...session,...body});if(result.data?.conversationId){session.conversationId=result.data.conversationId;session.sessionToken=result.data.sessionToken||session.sessionToken;}return result;};
+ return {session,call,say:(message:string)=>call('converseWithAgent',{message,turnId:randomUUID(),inputMode:'text'})};
+}
+
+// A voice call driven like the widget (start, ready, status, stop) with the provider's side played by the test.
+async function startCall(v:any,extra:any={}){
+ const before=calls.length;
+ const started=await v.call('manageLiveVoice',{action:'start',sdp:SDP,...extra});
+ if(started.status!==200)return {started};
+ const provider=calls[before];await until(()=>provider.socket,2000,'the side connection');
+ let after=0;
+ const lease={id:started.data.id,secret:started.data.secret};
+ const self:any={started,provider,socket:provider.socket,lease,
+  sent:()=>provider.socket.sent,
+  event:(event:any)=>provider.socket.emit('message',Buffer.from(JSON.stringify(event))),
+  status:(body:any={})=>v.call('manageLiveVoice',{action:'status',...lease,after,...body}),
+  ready:()=>v.call('manageLiveVoice',{action:'ready',...lease}),
+  stop:()=>v.call('manageLiveVoice',{action:'stop',...lease}),
+  // The visitor speaks: speech starts and stops, then the transcript arrives.
+  speak:(text:string)=>{self.event({type:'input_audio_buffer.speech_started'});self.event({type:'input_audio_buffer.speech_stopped'});self.event({type:'conversation.item.input_audio_transcription.completed',item_id:randomUUID(),transcript:text});},
+  // Live finishes a response: spoken text and any tool calls.
+  respond:(output:any[],status='completed')=>{self.event({type:'output_audio_buffer.started'});self.event({type:'response.done',response:{status,output}});},
+  // Waits for the server to answer Live's tool calls and ask it to continue.
+  toolOutputs:async(count:number)=>until(()=>{const outs=self.sent().filter((e:any)=>e.type==='conversation.item.create'&&e.item?.type==='function_call_output');return outs.length>=count&&outs;},4000,'tool outputs'),
+  // Waits for the next saved turn, as the widget's status poll does.
+  turn:async()=>{const turn=await until(async()=>{const r=await self.status({waitMs:500});return (r.data.turns||[]).find((t:any)=>t.seq>after);},5000,'a voice turn');after=turn.seq;return turn;},
+  entry:()=>findLiveVoice(lease.id,lease.secret,started.data?.workspaceId||'',v.session.conversationId)};
+ return self;
+}
+const say=(text:string)=>({type:'message',role:'assistant',content:[{type:'output_audio',transcript:text}]});
+const tool=(name:string,args:any={})=>({type:'function_call',name,call_id:'call_'+randomUUID().slice(0,8),arguments:JSON.stringify(args)});
+// One spoken exchange that needs a lookup: holding line plus tool call, then the answer.
+async function exchange(c:any,question:string,calls:any[],answer:string){
+ const before=c.sent().filter((e:any)=>e.item?.type==='function_call_output').length;
+ c.speak(question);c.respond([say('Let me just check that for you.'),...calls]);
+ const outs=await c.toolOutputs(before+calls.length);
+ c.respond([say(answer)]);
+ return {outputs:outs.slice(before).map((e:any)=>JSON.parse(e.item.output)),turn:await c.turn()};
+}
+const messagesOf=async(conversationId:string)=>(await store.entity('Message').filter({conversation_id:conversationId})).sort((a:any,b:any)=>String(a.created_date).localeCompare(String(b.created_date)));
+
+let seeded:any=null;
+const bridal=async()=>{
+ if(seeded)return seeded;
+ seeded=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_voice_0001'});
+ // An approved answer the business confirmed on the Instant replies page (supported by its approved knowledge).
+ seeded.workspace=await store.entity('Workspace').update(seeded.workspace.id,{instant_replies:[{question:'Do appointments cost anything?',answer:'Appointments are free.',status:'confirmed'}]});
+ return seeded;
+};
+// A plain voice workspace (no booking set-up) for limits and failure paths, so they never use the bridal one's slots.
+async function plainWorkspace(extra:any={}){
+ const key='ek_voice_'+randomUUID().slice(0,12);
+ const workspace=await store.entity('Workspace').create({business_name:'Harbour Gowns',owner_email:'owner@harbour.invalid',contact_email:'owner@harbour.invalid',status:'active',customer_state:'active',
+  embed_key:key,onboarding:{status:'complete'},daily_message_limit:1000,access_mode:'public',allowed_origins:[ORIGIN],access_version:'',voice_enabled:true,voice_provider:'openai',
+  assistant_behaviour:{goal:'answer_questions',opening:'Hello, welcome to Harbour Gowns.'},...extra});
+ await store.entity('KnowledgeSource').create({workspace_id:workspace.id,title:'Prices',approved:true,status:'ready',type:'text',content:'Harbour Gowns bridal gowns start at £1,200. Veils start at £150.'});
+ return workspace;
+}
+
+test('1. session start: the server opens the Realtime call with the persona, approved answers, voice contact rule and four tools; the key stays on the server; the kill switch stops it',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);
+ assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ const result=c.started.data;
+ assert.equal(result.voiceProvider,'openai-realtime');assert.equal(result.liveEngine,true);assert.equal(result.maxDurationMs,15*60*1000);
+ assert.match(result.sdp,/^v=0/,'the browser receives the provider answer to its own offer');
+ assert.ok(result.id&&result.secret&&result.conversationId&&result.sessionToken);
+ // No ephemeral token is handed to the browser: the server posts the browser's offer to OpenAI with its own key.
+ assert.equal(c.provider.apiKey,SERVER_KEY);assert.equal(c.provider.sdp,SDP);
+ assert.doesNotMatch(JSON.stringify(result),new RegExp(SERVER_KEY),'the OpenAI key never reaches the browser');
+ assert.equal(c.socket.headers.Authorization,'Bearer '+SERVER_KEY,'the side connection authenticates server-side');
+ const session=c.provider.session;
+ assert.equal(session.model,'gpt-realtime-2');assert.deepEqual(session.output_modalities,['audio']);
+ assert.deepEqual(session.tools.map((t:any)=>t.name),['search_knowledge','conversation_guidance','record_details','booking_options']);
+ assert.equal(session.audio.input.transcription.language,'en');
+ const instructions=session.instructions;
+ assert.match(instructions,/assistant for Ivory Lane Bridal/,'persona: the business by name');
+ assert.match(instructions,/British English/);assert.match(instructions,/You are speaking aloud/,'voice tone, not chat tone');
+ assert.match(instructions,/APPROVED ANSWERS[\s\S]*Do appointments cost anything\?[\s\S]*Appointments are free\./,'approved answers');
+ assert.match(instructions,/CORE KNOWLEDGE[\s\S]*Saturday 10:00 to 16:00/,'approved knowledge preloaded');
+ assert.match(instructions,/CONTACT DETAILS \(voice call\)[^\n]*ask for their name, then the best email address and phone number, one question at a time/,'voice contact rule');
+ assert.doesNotMatch(instructions,/CONTACT DETAILS \(typed chat\)/);
+ assert.match(instructions,/PAYMENTS: you cannot take payments/);
+ assert.doesNotMatch(instructions,/\[object Object\]/,'known facts are written out, never as [object Object]');
+ // The browser reports its audio is ready: Live greets once, from the business opening, saying it is an AI.
+ assert.equal((await c.ready()).status,200);
+ const greeting=await until(()=>c.sent().find((e:any)=>e.type==='response.create'&&e.response?.instructions),2000,'the greeting');
+ assert.match(greeting.response.instructions,/welcome to Ivory Lane Bridal/);assert.match(greeting.response.instructions,/AI assistant/);
+ await c.ready();await sleep(50);
+ assert.equal(c.sent().filter((e:any)=>e.type==='response.create'&&e.response?.instructions).length,1,'greets once');
+ assert.equal((await c.stop()).status,200);
+ assert.equal(c.provider.hangups,1,'stopping hangs up the provider call');
+
+ // Kill switch: assistant off means no session is opened at all.
+ await store.entity('Workspace').update(workspace.id,{assistant_on_website:false});
+ try{
+  const count=calls.length;
+  const off=await visitor(workspace.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
+  assert.equal(off.status,403);assert.equal(off.data.switchedOff,true);assert.equal(calls.length,count,'no provider call is made');
+ }finally{await store.entity('Workspace').update(workspace.id,{assistant_on_website:true});}
+});
+
+test('1b. switching the assistant off during a call ends it within five seconds with the switched-off line',async()=>{
+ const workspace=await plainWorkspace();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const entry=findLiveVoice(c.lease.id,c.lease.secret,workspace.id,v.session.conversationId);
+ const changed=Date.now();
+ await store.entity('Workspace').update(workspace.id,{assistant_on_website:false});
+ // The widget's next status poll is refused with the switched-off line at once.
+ const status=await c.status();assert.equal(status.status,403);assert.equal(status.data.switchedOff,true);assert.match(status.data.error,/switched off/);
+ // The server ends the provider call itself (VOICE_SWEEP_MS), within the five seconds the specification allows.
+ await until(()=>c.provider.hangups===1,5000,'the provider call to be hung up');
+ assert.ok(Date.now()-changed<5000);assert.equal(entry.closed,true);assert.equal(entry.switchedOff,true);
+});
+
+test('2. tools from voice: search_knowledge, conversation_guidance and record_details run on this business\'s data',async()=>{
+ const workspace=await plainWorkspace({capabilities:['conversation_web_v1']});
+ await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'answer_questions',booking_mode:'callback_request',published_at:new Date().toISOString(),
+  conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer price questions from approved prices, then ask when the wedding is.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:['purchase.timeframe']}],edges:[]}});
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ const knowledge=await exchange(c,'How much are your wedding gowns?',[tool('search_knowledge',{query:'wedding gown prices'})],'Our bridal gowns start at £1,200.');
+ assert.match(JSON.stringify(knowledge.outputs[0]),/start at £1,200/,'the lookup returns approved knowledge');
+ assert.equal(knowledge.turn.question,'How much are your wedding gowns?');assert.equal(knowledge.turn.reply.answer,'Our bridal gowns start at £1,200.');
+ assert.equal(knowledge.turn.reply.grounded,true,'a figure from the lookup is grounded');
+ const guided=await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200. When is the wedding?');
+ assert.match(guided.outputs[0].step,/Answer price questions/,'the business\'s own flow step');
+ // A detail is saved in the same response as the reply (no holding line, no second response).
+ const creates=c.sent().filter((e:any)=>e.type==='response.create').length;
+ c.speak('The wedding is in June next year.');
+ c.respond([say('Lovely, June is a beautiful time.'),tool('record_details',{details:[{detail:'wedding date',value:'June next year'}]})]);
+ const saved=await c.turn();
+ assert.equal(saved.reply.answer,'Lovely, June is a beautiful time.');
+ assert.equal(c.sent().filter((e:any)=>e.type==='response.create').length,creates,'saving needs no second response');
+ const conversation=await store.entity('Conversation').get(v.session.conversationId);
+ assert.match(JSON.stringify(conversation.conversation_state),/June next year/,'the detail is on the conversation record');
+ assert.match(JSON.stringify(conversation.conversation_state),/"route":"pricing"/,'the flow position is kept');
+ // Live is told what the visitor has said so it is never asked again.
+ const update=c.sent().filter((e:any)=>e.type==='session.update').at(-1);
+ assert.match(update.session.instructions,/ALREADY TOLD YOU[\s\S]*June next year/);
+ await c.stop();
+});
+
+test('2b. a booking made by voice: details collected one at a time, the form Live opened is accepted, saved as an appointment request, the team is emailed with the handover summary',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const booking=await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'Of course. What is your name?');
+ assert.equal(booking.outputs[0].method,'callback_request');
+ assert.match(booking.outputs[0].tell_visitor,/voice call: ask for their name, then the best email address and phone number, one question at a time/);
+ assert.equal(booking.turn.reply.bd?.detailsRequired,true,'the form is on screen to check');assert.equal(booking.turn.reply.bd?.requestType,'appointment');
+ let conversation=await store.entity('Conversation').get(v.session.conversationId);
+ assert.ok(conversation.live_booking_at,'the e2e-book fix: Live records that it offered the booking');
+ assert.equal(conversation.guided_request_type,'appointment');
+ for(const [said,detail,value,next] of [['It is Amelia Rose.','name','Amelia Rose','Thanks Amelia. What is the best email address?'],['amelia at example dot invalid','email','amelia@example.invalid','And the best phone number?'],['07700 900123','phone','07700 900123','Thank you, the team will confirm a time.']]){
+  c.speak(said);c.respond([say(next),tool('record_details',{details:[{detail,value}]})]);
+  await c.turn();
+ }
+ const status=await c.status({after:0});
+ const prefill=status.data.turns.at(-1).reply.bd?.prefill;
+ assert.deepEqual({name:prefill?.name,email:prefill?.email,phone:prefill?.phone},{name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123'},'spoken details are put into the form');
+ await c.stop();
+ const before=outbox().length;
+ const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
+ assert.equal(sent.status,200,JSON.stringify(sent.data));assert.match(sent.data.message,/appointment request has been saved/);
+ const lead=await store.entity('LeadRequest').get(sent.data.id);
+ assert.equal(lead.appointment_request,true);assert.equal(lead.conversation_id,v.session.conversationId);
+ const team=await mailTo(BRIDAL_OWNER,before);assert.match(team.subject,/Ivory Lane Bridal/);
+ // The handover stream (shared/handover.ts) replaced handoff_summary_state with handover.email.state and the handover email.
+ const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handover?.email?.state==='sent'&&row;},5000,'the handover summary');
+ assert.ok(handed.qualification_outcome?.route,'the same team handover as typed chat (handoff-summary.ts)');
+ assert.ok(outbox().slice(before).some((m:any)=>/^New (?:enquiry|appointment request|callback request):.*\(Ivory Lane Bridal, ref /.test(m.subject)),'handover summary email');
+});
+
+test('2c. a callback asked for by voice opens the callback form; the visitor reserves a time; both sides are emailed',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const asked=await exchange(c,'Could you call me back about my dress please?',[tool('booking_options')],'Of course. What is your name?');
+ assert.equal(asked.turn.reply.bd?.requestType,'callback','the visitor\'s own words choose a callback');
+ await c.stop();
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.equal(times.status,200,JSON.stringify(times.data));assert.ok(times.data.slots.length>0);
+ const before=outbox().length;
+ const saved=await v.call('manageCallbacks',{action:'submit',name:'Beth Green',email:'beth.voice@example.invalid',phone:'07700900456',answers:{appointment_type:'Fitting'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
+ assert.ok(await mailTo('beth.voice@example.invalid',before),'the visitor is emailed');
+ assert.ok(await mailTo(BRIDAL_OWNER,before),'the team is emailed');
+});
+
+test('3. guards on voice: a spoken card number is never stored and payment is refused; safeguarding and stop answer with the fixed wording',async()=>{
+ const workspace=await plainWorkspace();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const CARD='4111 1111 1111 1111';
+ // Live itself starts replying (and tries to save the number); the server replaces that turn with the fixed refusal.
+ c.speak('Can I pay my deposit now? My card number is '+CARD);
+ c.respond([say('Sure, I have noted your card.'),tool('record_details',{details:[{detail:'card number',value:CARD}]})]);
+ const card=await c.turn();
+ assert.match(card.reply.answer,/cannot take payments/,'payment by card is refused with the approved wording');
+ assert.doesNotMatch(card.question,/4111/,'the transcript shown is scrubbed');
+ const afterCard=await messagesOf(v.session.conversationId);
+ assert.doesNotMatch(JSON.stringify(afterCard),/4111 ?1111/,'no stored message holds the card number');
+ assert.doesNotMatch(JSON.stringify(await store.entity('Conversation').get(v.session.conversationId)),/4111 ?1111/,'nor the conversation record');
+ assert.ok(c.sent().some((e:any)=>e.type==='response.cancel'),'Live\'s own reply is cancelled');
+ const spoken=c.sent().filter((e:any)=>e.type==='response.create'&&/cannot take payments/.test(String(e.response?.instructions||'')));
+ assert.equal(spoken.length,1,'Live is told to say the fixed refusal');
+ assert.ok(!c.sent().some((e:any)=>e.item?.type==='function_call_output'&&/card/i.test(e.item.output)),'the card number tool call is not run');
+
+ c.speak('I am 15 years old');c.respond([say('Great! What style are you after?')]);
+ const minor=await c.turn();
+ assert.equal(minor.reply.answer,SAFEGUARDING_REPLIES.minor);
+ assert.equal((await store.entity('Conversation').get(v.session.conversationId)).safeguarding?.category,'minor');
+
+ c.speak('Stop.');c.respond([say('Okay, anything else?')]);
+ const stop=await c.turn();
+ assert.equal(stop.reply.answer,STOP_REPLY);assert.equal(stop.reply.stopVoice,true,'the widget ends voice after the stop line');
+ const stored=await messagesOf(v.session.conversationId);
+ const agent=stored.filter((m:any)=>m.role==='agent').map((m:any)=>m.content);
+ assert.ok(agent.includes(STOP_REPLY)&&agent.includes(SAFEGUARDING_REPLIES.minor),'the fixed replies are what is stored');
+ assert.ok(!agent.some((t:string)=>/noted your card|What style|anything else\?/.test(t)),'Live\'s unguarded replies are not stored');
+ const audit=await store.entity('ConversationAuditEvent').filter({conversation_id:v.session.conversationId});
+ assert.ok(audit.length>=3,'each guarded turn is audited');
+ await c.stop();
+});
+
+test('4. transcripts are stored as spoken, shown in the conversation history and billed as rounded minutes per call, not replies',async()=>{
+ const workspace=await plainWorkspace();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ c.speak('Do you sell veils?');c.respond([say('Yes, veils start at £150.')]);
+ const turn=await c.turn();assert.equal(turn.question,'Do you sell veils?');
+ await c.stop();
+ const conversationId=v.session.conversationId;
+ const stored=await messagesOf(conversationId);
+ assert.deepEqual(stored.map((m:any)=>[m.role,m.content]),[['visitor','Do you sell veils?'],['agent','Yes, veils start at £150.']]);
+ assert.equal(stored[1].turn_trace.channel,'voice');
+ const history=await v.call('resumeConversation',{});
+ assert.equal(history.status,200);
+ assert.deepEqual(history.data.messages.map((m:any)=>m.content).slice(-2),['Do you sell veils?','Yes, veils start at £150.'],'visible in the conversation history');
+ const usage=await until(async()=>(await store.entity('AgentUsage').filter({conversation_id:conversationId,operation:'live_voice_session'})).find((row:any)=>row.status==='closed'),3000,'the closed call record');
+ assert.equal(usage.channel,'voice');assert.equal(usage.duration_reported,true);assert.ok(usage.duration_seconds>=0);
+ // A 61-second call is two billable minutes; the spoken replies are not billable replies.
+ await store.entity('AgentUsage').update(usage.id,{duration_seconds:61,connected_seconds:61});
+ const data={conversations:await store.entity('Conversation').filter({workspace_id:workspace.id}),messages:stored,usage:await store.entity('AgentUsage').filter({conversation_id:conversationId})};
+ const day=[...classifyUsage(data).values()][0];
+ assert.equal(day.voice_calls,1);assert.equal(day.voice_minutes,2);assert.equal(day.replies,0);assert.equal(day.voice_conversations,1);
+});
+
+test('5. limits: 15-minute cut-off, two calls per customer, the platform cap (current behaviour, unchanged)',async()=>{
+ assert.equal(LIVE_VOICE_MAX_MS,900000);
+ const workspace=await plainWorkspace();
+ const a=visitor(workspace.embed_key),b=visitor(workspace.embed_key),third=visitor(workspace.embed_key);
+ const first=await startCall(a),second=await startCall(b);
+ assert.equal(first.started.status,200);assert.equal(second.started.status,200);
+ const refused=await third.call('manageLiveVoice',{action:'start',sdp:SDP});
+ assert.equal(refused.status,502);assert.match(refused.data.error,/Voice is busy for this customer/,'the default per-customer limit is 2');
+ // The 15-minute timer belongs to the call; firing it ends the call as the real timer would.
+ const entry=findLiveVoice(first.lease.id,first.lease.secret,workspace.id,a.session.conversationId);
+ assert.equal(entry.timer._idleTimeout,LIVE_VOICE_MAX_MS);
+ entry.timer._onTimeout();
+ const ended=await first.status();assert.equal(ended.data.closed,true);
+ assert.equal(first.provider.hangups,1,'the provider call is hung up at the limit');
+ await second.stop();
+ // Platform cap (LIVE_VOICE_MAX_SESSIONS, default 30) counts open calls across every customer and process.
+ const other=await plainWorkspace(),held=await startCall(visitor(workspace.embed_key));
+ process.env.LIVE_VOICE_MAX_SESSIONS='1';
+ try{
+  const capped=await visitor(other.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
+  assert.equal(capped.status,502);assert.match(capped.data.error,/Voice is busy/);
+ }finally{delete process.env.LIVE_VOICE_MAX_SESSIONS;}
+ await held.stop();
+ const free=await startCall(visitor(other.embed_key));assert.equal(free.started.status,200,'a stopped call frees its slot');await free.stop();
+});
+
+test('6. failure paths: provider unavailable, provider session ended mid-call, browser gone, visitor session expired',async()=>{
+ const workspace=await plainWorkspace();
+ providerDown=true;
+ try{
+  const down=await visitor(workspace.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
+  assert.equal(down.status,502);assert.match(down.data.error,/Live voice is unavailable/);
+ }finally{providerDown=false;}
+ const ok=await startCall(visitor(workspace.embed_key));assert.equal(ok.started.status,200,'a failed start leaves no slot held');await ok.stop();
+ // Token or session expired at OpenAI mid-call: the provider sends an error and closes the side connection.
+ const v=visitor(workspace.embed_key);const c=await startCall(v);
+ c.event({type:'error',error:{type:'invalid_request_error',code:'session_expired',message:'Your session hit the maximum duration.'}});
+ c.socket.close();
+ const closed=await until(async()=>{const r=await c.status();return r.data.closed&&r.data;},3000,'the call to close');
+ assert.equal(closed.closed,true);
+ const usage=await until(async()=>(await store.entity('AgentUsage').filter({conversation_id:v.session.conversationId,operation:'live_voice_session'})).find((row:any)=>row.status==='closed'),3000,'usage closed');
+ assert.ok(usage.ended_at,'the call is billed up to when it ended');
+ // A later request for the finished call is refused plainly; the conversation carries on in text.
+ const typed=await v.say('Do you sell veils?');assert.equal(typed.status,200);assert.equal(typed.data.conversationId,v.session.conversationId);
+ // Browser gone: the provider ends the WebRTC call and closes the side connection; the server ends the call the same way.
+ const gone=visitor(workspace.embed_key);const g=await startCall(gone);
+ g.socket.close();
+ assert.equal((await until(async()=>{const r=await g.status();return r.data.closed&&r.data;},3000,'close')).closed,true);
+ // The visitor's chat session expired: status is refused and the call cannot be driven further.
+ const e=visitor(workspace.embed_key);const ec=await startCall(e);
+ await store.entity('Conversation').update(e.session.conversationId,{expires_at:new Date(Date.now()-1000).toISOString()});
+ const expired=await ec.status();assert.equal(expired.status,403);assert.match(expired.data.error,/expired/);
+ ec.entry()?.close?.();findLiveVoice(ec.lease.id,ec.lease.secret,workspace.id,e.session.conversationId)?.close();
+});
+
+test('6b. switching from voice to text keeps the facts and the flow position; the typed turn continues from them',async()=>{
+ const workspace=await plainWorkspace({capabilities:['conversation_web_v1']});
+ await store.entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:workspace.owner_email,version:1,status:'published',goal:'answer_questions',booking_mode:'callback_request',published_at:new Date().toISOString(),
+  conversation_web:{routes:[{id:'pricing',label:'Pricing',entry:'price'}],nodes:[{id:'price',purpose:'Answer price questions, then ask when the wedding is.',intents:['pricing'],phrases:['How much does a gown cost?'],follow_up_concepts:['purchase.timeframe']}],edges:[]}});
+ const v=visitor(workspace.embed_key);const c=await startCall(v);
+ await exchange(c,'How much does a gown cost?',[tool('conversation_guidance',{visitor_message:'How much does a gown cost?'})],'They start at £1,200. When is the wedding?');
+ c.speak('It is in June.');c.respond([say('Lovely.'),tool('record_details',{details:[{detail:'wedding date',value:'June'}]})]);await c.turn();
+ const switched=await v.call('switchConversationMode',{to:'text',lease:c.lease});
+ assert.equal(switched.status,200,JSON.stringify(switched.data));
+ assert.equal((await c.status()).data.closed,true,'the voice call has ended');assert.equal(c.provider.hangups,1);
+ let seen:any=null;
+ useLiveTurn(async(input:any)=>{seen=input;return {reply:'Our budget-friendly gowns start at £1,200.',calls:[],lookups:['£1,200'],timings:{first_text_ms:1,total_ms:1}};});
+ try{
+  const typed=await v.say('What is the cheapest gown?');
+  assert.equal(typed.status,200,JSON.stringify(typed.data));
+  assert.match(seen.instructions,/ALREADY TOLD YOU[\s\S]*June/,'facts from the call reach the typed turn');
+  assert.ok(seen.history.some((m:any)=>/How much does a gown cost/.test(m.content||'')),'the spoken turns are the typed turn\'s history');
+  const reply=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent').at(-1);
+  assert.equal(reply.turn_trace.channel,'text');
+  assert.deepEqual(reply.turn_trace.conversationWeb,{route:'pricing',node:'price'},'the typed turn continues from the flow position reached by voice');
+ }finally{useLiveTurn(null);}
+});
+
+test('7. the widget voice button: shown and ready when voice is on; absent, and a start refused, when voice is off for the customer',async()=>{
+ const on=await plainWorkspace();
+ const config=await post('getWidgetConfig',{key:on.embed_key,hostOrigin:ORIGIN});
+ assert.equal(config.status,200);assert.equal(config.data.config.voiceEnabled,true);assert.equal(config.data.config.voiceReady,true);assert.equal(config.data.config.liveVoiceEnabled,true);
+ const off=await plainWorkspace({voice_enabled:false});
+ const offConfig=await post('getWidgetConfig',{key:off.embed_key,hostOrigin:ORIGIN});
+ assert.equal(offConfig.data.config.voiceEnabled,false,'the widget hides the voice section');
+ const count=calls.length;
+ const refused=await visitor(off.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
+ assert.equal(refused.status,403);assert.match(refused.data.error,/Voice is not enabled/);assert.equal(calls.length,count);
+ // WidgetChat.jsx renders the voice section only when config.voiceEnabled, and disables the button until voiceReady.
+ const widget=readFileSync(new URL('../../src/components/widget/WidgetChat.jsx',import.meta.url),'utf8');
+ assert.match(widget,/\{config\.voiceEnabled && !switchedOff && <section[^>]*aria-label="Voice conversation"/);
+ assert.match(widget,/disabled=\{busy \|\| !voiceReady\}/);assert.match(widget,/'Voice awaiting setup'/);
+});

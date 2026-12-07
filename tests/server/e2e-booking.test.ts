@@ -278,7 +278,10 @@ for(const status of [401,429,503]){
   const {workspace}=await outlookBridal();
   // Free/busy fails: no times are shown, the visitor can still send a request for the team to arrange.
   const v=visitor(workspace.embed_key);await v.say('Can you call me back?');
-  graph.failNext.push({method:'GET',path:'/me/calendarView',status});
+  // A throttled or unavailable Graph is retried (booking reliability H1): fail every attempt so the failure is seen.
+  const {RETRY}=await import('../../server/shared/callback-calendar.ts');
+  const tries=(method:string)=>status===401||(method==='POST'&&status!==429)?1:RETRY.attempts;
+  for(let i=0;i<tries('GET');i++)graph.failNext.push({method:'GET',path:'/me/calendarView',status});
   const times=await v.call('manageCallbacks',{action:'availability'});
   assert.equal(times.status,200);assert.deepEqual(times.data.slots,[]);assert.match(times.data.reason,/manual follow-up/);
   const manual=await v.call('manageCallbacks',{action:'submit',name:'Dana Fox',email:'dana@example.invalid',phone:'07700900111',answers:{appointment_type:'Fitting'},preferredTime:'Weekday afternoon',idempotencyKey:randomUUID(),consent:true,confirmed:true});
@@ -287,7 +290,7 @@ for(const status of [401,429,503]){
   const w=visitor(workspace.embed_key);await w.say('Please call me back');
   const offered=await w.call('manageCallbacks',{action:'availability'});
   assert.ok(offered.data.slots.length>0);
-  graph.failNext.push({method:'POST',path:'/me/events',status});
+  for(let i=0;i<tries('POST');i++)graph.failNext.push({method:'POST',path:'/me/events',status});
   const saved=await w.call('manageCallbacks',{action:'submit',name:'Eve Hart',email:'eve@example.invalid',phone:'07700900222',answers:{appointment_type:'Fitting'},start:offered.data.slots.at(-1).start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
   assert.equal(saved.status,200,JSON.stringify(saved.data));
   assert.doesNotMatch(saved.data.message,/(?:callback|appointment) is (?:scheduled|booked)/);
@@ -384,9 +387,11 @@ test('blocked time is not offered and cannot be booked; cancelling from the cons
  const refused=await submitTo(v,target);
  assert.notEqual(refused.data?.status,'Scheduled','the blocked time is not booked from an old offer');
  // A booking at another time, cancelled by staff in the console, frees its time again.
- const booked=await submitTo(v,after.data.slots[0].start,randomUUID(),'Fay Moss');
+ // Offers are spread across days (H3), so two visitors' lists differ: book a time this visitor was offered too.
+ const other=after.data.slots.find((s:any)=>slots.some((o:any)=>o.start===s.start))!;
+ const booked=await submitTo(v,other.start,randomUUID(),'Fay Moss');
  assert.equal(booked.data.status,'Scheduled',JSON.stringify(booked.data));
- const freed=after.data.slots[0].start;
+ const freed=other.start;
  assert.ok(!(await callbackVisitor(workspace.embed_key)).slots.some((s:any)=>s.start===freed));
  const cancelled=await staff('manageCallbacks',{action:'status',requestId:booked.data.requestId,status:'Cancelled'});
  assert.equal(cancelled.status,200,JSON.stringify(cancelled.data));

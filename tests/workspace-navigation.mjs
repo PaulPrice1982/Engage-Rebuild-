@@ -116,7 +116,8 @@ check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'staff visi
 nextCleanup();
 
 // v0.7: SupportPanel and CustomerCarePanel (staff2), DetentActionsPanel (actions) and the staff console panels.; ProactiveMessagesPanel (triggers); ChargesPage and PlanBillingPanel (billing); LiveConversations, TeamCalendars, ContentLibrary and PipelineSection (handoff); ShopPaymentsSettings and CommerceOrdersPanel (commerce).
-const panels=['CompliancePanel','SupportPanel','CustomerCarePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','AppointmentHandling','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton','DetentActionsPanel','ProactiveMessagesPanel','ChargesPage','PlanBillingPanel','LiveConversations','TeamCalendars','ContentLibrary','PipelineSection','ShopPaymentsSettings','CommerceOrdersPanel'];
+// v0.7 handover: Connections now also renders the Handover email addresses card; stubbed like every other child (tested in customer-ui.mjs).
+const panels=['HandoverEmailSettings','CompliancePanel','SupportPanel','CustomerCarePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel','AssistantSwitch','DetentSwitchButton','DetentActionsPanel','ProactiveMessagesPanel','ChargesPage','PlanBillingPanel','LiveConversations','TeamCalendars','ContentLibrary','PipelineSection','ShopPaymentsSettings','CommerceOrdersPanel'];
 let query='?section=ai';
 // Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
 let backendReadiness=new Set(['behaviour-updates-retired-v1']);
@@ -130,6 +131,7 @@ for(const section of workspaceSections(true)){
  tree=consoleView.render({workspace,adminMode:false});
  check(!nodes(tree).some(n=>['WorkspaceUsers','TenantAISettings','CustomerActions','SmallTalkStaffSettings','StaffControlsPanel','CompliancePanel','CustomerCompany','CustomerTimeline','StaffAuditLog','CustomerExportPanel','PlanBillingPanel','CommerceOrdersPanel'].includes(n.type)),'customer cannot render staff panels via query: '+section.id);
  check(nodes(tree).some(n=>n.type===(section.staff?'TelemetryDashboard':{dashboard:'TelemetryDashboard',preferences:'TenantPreferences',connections:'ConnectionsMarketplace',knowledge:'KnowledgePanel',agent:'AgentPanel',bd:'BdSetupPanel',flows:'ConversationFlowsPage',instant:'InstantRepliesPanel',proactive:'ProactiveMessagesPanel',crm:'CallbackCrm',support:'SupportPanel',leads:'LeadsInbox',calendar:'CalendarPanel',live:'LiveConversations',team:'TeamCalendars',content:'ContentLibrary',preview:'AgentPlayground',embed:'EmbedPanel',conversations:'ConversationsPanel',shop:'ShopPaymentsSettings',actions:'DetentActionsPanel',charges:'ChargesPage'}[section.id])),'query renders expected customer panel: '+section.id);
+ if(section.id==='connections')check(nodes(tree).some(n=>n.type==='HandoverEmailSettings'),'Connections shows the Handover email addresses card');
 }
 // v0.7 handoff: the Pipeline section sits below the dashboard tiles and appears on no other page.
 query='?section=dashboard';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).some(n=>n.type==='TelemetryDashboard')&&nodes(tree).some(n=>n.type==='PipelineSection'),'the dashboard shows the Pipeline section below the tiles');
@@ -140,8 +142,6 @@ for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'
 query='?section=dashboard';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).find(n=>n.type==='TelemetryDashboard').props.staff===false,'customers get the dashboard without the technical (token) view');
 tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).find(n=>n.type==='TelemetryDashboard').props.staff===true,'staff keep the technical view of a customer dashboard');
 tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='SmallTalkStaffSettings'),'staff see the small talk rule');
-// How appointment requests are handled: the customer's choice is shown to Detent staff, read-only.
-check(nodes(tree).some(n=>n.type==='AppointmentHandling'&&n.props.readOnly===true),'staff see the customer\'s appointment handling choice, read-only');
 // Staff layout in the Engage shell: the controls that sat in the old staff banner now sit in one collapsible Staff
 // controls card, and customers never receive it.
 const staffCard=nodes(tree).find(n=>n.type==='section'&&n.props['aria-label']==='Staff controls');
