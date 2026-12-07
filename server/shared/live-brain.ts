@@ -83,7 +83,7 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
 }
 
 export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form=''}:{
- workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string,core?:string,form?:string}){
+ workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
  const lines=[
   `You are the warm, knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
@@ -118,7 +118,9 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  if(personality)lines.push(personality);
  // v0.7 seller END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
- if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
+ // factsContext gives {concept: value}; written as "concept: value" pairs (it was sent as "[object Object]").
+ const knownText=typeof known==='string'?known:Object.entries(known||{}).map(([concept,value])=>concept+': '+value).join('; ');
+ if(knownText.trim())lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(knownText,1200));
  return lines.join('\n\n');
 }
 
