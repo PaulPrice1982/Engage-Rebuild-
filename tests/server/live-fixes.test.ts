@@ -13,6 +13,9 @@ import {guardDecision,guardTurn} from '../../server/shared/visitor-guard.ts';
 import {voiceGuardEvents,sayExactly,GUARDED_VOICE_NOTE} from '../../server/shared/live-turn-plan.ts';
 import {STOP_REPLY} from '../../server/shared/visitor-safety.ts';
 import {memoryService} from './helpers/memory-service.ts';
+import {clearAnswerFirstCache} from '../../server/shared/answer-first.ts';
+import {instantFollowUp} from '../../server/shared/live-turn-plan.ts';
+import {APPROVED_ANSWER_RETURN} from '../../server/shared/live-brain.ts';
 
 // Runs `work` with Live switched on and the given simulated Live turn. Every call to Live is recorded.
 async function withLive(reply:(args:any,n:number)=>Promise<any>|any,work:(ctx:any,calls:any[])=>Promise<void>,options:any={}){
@@ -210,4 +213,67 @@ test('Live voice: "stop" and safeguarding cancel what Live started, say the fixe
  const agent=tables.Message.filter((m:any)=>m.role==='agent');
  assert.equal(agent.length,1);assert.equal(agent[0].answer_status,'visitor_stop');assert.equal(agent[0].turn_trace.channel,'voice');
  assert.equal(readState(tables.Conversation[0]).facts['engagement.mode'].value,'answer_only','No further questions after "stop" on voice');
+});
+
+// Instant replies mid-journey (Paul: "the conversation flow also needs to factor in the instant replies").
+const SIDE_Q='How long is an appointment?',SIDE_A='An appointment takes about an hour.';
+const KNOW='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey. An appointment takes about an hour.';
+const sideReply=(extra:any={})=>({question:SIDE_Q,answer:SIDE_A,status:'confirmed',updated_at:'2026-12-07',updated_by:'owner@example.invalid',...extra});
+async function instantFixture(extra:any={}){
+ clearAnswerFirstCache();
+ return fixture({workspaceExtra:{instant_replies:[sideReply(extra.reply||{})]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:KNOW,position:0}]},configExtra:extra.configExtra||{}});
+}
+for(const inputMode of ['text','voice']){
+ test('instant reply mid-journey ('+inputMode+'): the journey keeps its place, the outstanding question follows in the same turn, nothing is reset',async()=>{
+  const ctx=await instantFixture();
+  const first=await send(ctx,'Hi, my name is Jo Synthetic. Do you install garden offices?');
+  const before=structuredClone(ctx.tables.Conversation[0]);
+  const pending=before.bd_pending_question;
+  assert.ok(pending?.wording,'The journey has an outstanding question');
+  const response=await ctx.post(ctx.chat,{message:SIDE_Q,conversationId:first.conversationId,sessionToken:first.sessionToken,...(inputMode==='voice'?{inputMode:'voice'}:{})});
+  const side=await response.json();assert.equal(response.status,200,JSON.stringify(side));
+  assert.equal(side.responseClass,'instant');
+  assert.ok(side.answer.startsWith(SIDE_A),'The approved answer comes first');
+  assert.ok(side.answer.endsWith(pending.wording),'Then the journey carries on with the question still outstanding');
+  assert.equal(side.bd,null,'An instant reply never opens a form');
+  const after=ctx.tables.Conversation[0];
+  assert.deepEqual(after.bd_pending_question,pending,'The outstanding question is unchanged');
+  assert.deepEqual(after.bd_asked_keys,before.bd_asked_keys,'Question-asked state is not reset');
+  assert.deepEqual(readState(after).facts,readState(before).facts,'Facts the visitor gave stay recorded');
+  assert.equal(readState(after).web?.route,readState(before).web?.route,'The flow position is kept');
+  assert.equal(after.bd_state,before.bd_state,'The journey is not ended or moved on by the instant reply');
+  const promptsBefore=ctx.prompts.length;
+  await ctx.post(ctx.chat,{message:SIDE_Q,conversationId:first.conversationId,sessionToken:first.sessionToken});
+  assert.equal(ctx.prompts.length,promptsBefore,'No model call on the instant path');
+ });
+}
+
+test('instant reply linked to a flow step: the step\'s first unsettled question follows in the same turn and is recorded',async()=>{
+ const graph={routes:[{id:'r-visit',label:'Visit',entry:'s-visit'}],nodes:[{id:'s-visit',purpose:'Entry: appointment',linked_reply_ids:['proposal-1'],follow_up_concepts:['service.need','service.intended_use']},{id:'s-next',purpose:'Then'}],
+  edges:[{id:'e1',from:'s-visit',to:'s-next',priority:100,on:'visitor_input'}]};
+ const ctx=await instantFixture({reply:{proposal_id:'proposal-1'},configExtra:{conversation_web:graph}});
+ const first=await send(ctx,SIDE_Q);
+ assert.equal(first.responseClass,'instant');
+ assert.equal(first.answer,SIDE_A+' What are you looking for help with?');
+ const conv=ctx.tables.Conversation[0];
+ assert.equal(conv.bd_pending_question?.key,'need');assert.equal(conv.bd_pending_question?.concept,'service.need');
+ assert.ok(conv.bd_asked_keys.includes('need'));
+ assert.equal(readState(conv).web?.node,'s-visit','The next turn continues from the linked step');
+ assert.ok(readState(conv).questions.some((q:any)=>q.concept==='service.need'&&q.status==='delivered'&&q.message_id===first.messageId),'The question is recorded against the reply');
+});
+
+test('instant follow-up rules: settled concepts are skipped, nothing after "stop" or answer-only, and Live is told to return to the step',()=>{
+ const graph={nodes:[{id:'n',follow_up_concepts:['service.need','service.intended_use']}]};
+ const questions=[{key:'need',concept_id:'service.need',wording:'What are you looking for help with?'},{key:'intended_use',concept_id:'service.intended_use',wording:'What would you mainly use it for?'}];
+ const settled=recordFacts(readState({}),[{concept:'service.need',value:'garden office',inputSeq:1,reason:'test'}],{channel:'text'}).state;
+ assert.equal(instantFollowUp({conversation:{},state:settled,entry:{node:'n'},graph,questions,answer:'Yes.'})?.key,'intended_use','A settled concept is never asked again');
+ assert.equal(instantFollowUp({conversation:{},state:settled,entry:{node:'n'},graph,questions,answer:'Would you like a visit?'}),null,'A reply that already asks something is not given a second question');
+ const only=recordFacts(readState({}),[{concept:'engagement.mode',value:'answer_only',inputSeq:1,reason:'test'}],{channel:'text'}).state;
+ assert.equal(instantFollowUp({conversation:{bd_pending_question:{key:'need',wording:'What are you looking for help with?'}},state:only,answer:'Yes.'}),null);
+ assert.equal(instantFollowUp({conversation:{visitor_control:{request:'stop'},bd_pending_question:{key:'need',wording:'What are you looking for help with?'}},state:readState({}),answer:'Yes.'}),null);
+ for(const channel of ['text','voice'] as const){
+  const text=buildInstructions({workspace:{business_name:'Synthetic'},approved:[{question:SIDE_Q,answer:SIDE_A}],channel});
+  assert.ok(text.includes(APPROVED_ANSWER_RETURN),channel+': Live is told to return to the current step after an approved answer');
+  assert.ok(text.indexOf(APPROVED_ANSWER_RETURN)>text.indexOf('APPROVED ANSWERS'),'The rule sits next to the approved answers');
+ }
 });

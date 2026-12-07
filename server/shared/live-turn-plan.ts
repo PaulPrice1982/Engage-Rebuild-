@@ -225,3 +225,24 @@ export const sayExactly=(text:string)=>({type:'response.create',response:{tool_c
 export const voiceGuardEvents=(reply:string)=>[{type:'response.cancel'},{type:'output_audio_buffer.clear'},sayExactly(reply)];
 // Added to the Live voice instructions for the rest of the call once a turn has been guarded.
 export const GUARDED_VOICE_NOTE='\n\nFOR THE REST OF THIS CALL: the visitor asked you to stop, or raised something sensitive. Do not ask any qualifying question, do not offer a booking, callback or anything to buy, and do not try to sell. Answer only what they ask; if they want a person, tell them to choose Talk to a person.';
+
+// v0.7 live START: an instant reply mid-journey keeps the conversation moving. After the approved answer, the visitor is
+// asked the linked step's next question (when the reply leads into a flow step) or, otherwise, the question that was
+// still outstanding. Nothing settled is asked again, and nothing is asked once the visitor has said stop or only wants
+// answers. Pure: works on what the instant path has already loaded.
+export function instantFollowUp({conversation,state,entry=null,graph=null,questions=[],answer=''}:{conversation:any,state:any,entry?:any,graph?:any,questions?:any[],answer?:string}){
+ if(/\?\s*["'”’)]?\s*$/.test(String(answer||'')))return null;
+ if(state?.facts?.['engagement.mode']?.value==='answer_only'||conversation?.visitor_control)return null;
+ const settled=settledConcepts(state);
+ if(entry?.node&&Array.isArray(graph?.nodes)){
+  const node=graph.nodes.find((n:any)=>n?.id===entry.node);
+  for(const concept of allowedFollowUps(node,state)){
+   if(settled.has(concept))continue;
+   const question=(questions||[]).find((q:any)=>q?.enabled!==false&&conceptFor(q)===concept&&clean(q.wording));
+   if(question)return {key:String(question.key),concept,wording:clean(question.wording),repeat:false};
+  }
+ }
+ const pending=outstandingQuestion(conversation,state,questions||[]);
+ return pending?{key:pending.key,concept:pending.concept,wording:pending.wording,repeat:true}:null;
+}
+// v0.7 live END

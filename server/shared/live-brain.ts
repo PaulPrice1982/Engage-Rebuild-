@@ -103,6 +103,9 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
+ // v0.7 live START: an approved answer is an aside, not the end of the journey.
+ if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
+ // v0.7 live END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
  if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
  if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
@@ -199,3 +202,6 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
  }
  return {reply,calls,lookups,timings:{first_text_ms:firstText,total_ms:Date.now()-started}};
 }
+// v0.7 live START
+export const APPROVED_ANSWER_RETURN='AFTER AN APPROVED ANSWER: if the visitor was part-way through the conversation, give the answer, then return to the step they were on in the same reply: ask the question that is still outstanding, or the next step\'s question, unless they have asked you to stop or only want answers. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
+// v0.7 live END

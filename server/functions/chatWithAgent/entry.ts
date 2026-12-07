@@ -22,6 +22,7 @@ import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
+import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
@@ -232,7 +233,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
    const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
    if(instant?.answer){
-    const answer=instant.answer,answerReadyMs=Math.round(performance.now()-requestStarted);
+    // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
+    // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
+    const follow=instantFollowUp({conversation,state:visitorState,entry:instant.entry,graph:instant.graph,questions:instant.questions,answer:instant.answer});
+    // v0.7 live END
+    const answer=instant.answer+(follow?' '+follow.wording:''),answerReadyMs=Math.round(performance.now()-requestStarted);
     const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
     // Released at once: the widget shows it and voice starts speaking it while the turn is recorded.
     if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[],responseClass:'instant'});}catch{}
@@ -245,11 +250,17 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
     response.messageId=reply.id;
+    // v0.7 live START: a new question asked after the reply is recorded as the outstanding question, as on every other path.
+    const askedNew=follow&&!follow.repeat?follow:null;
+    if(askedNew)applyState(s=>recordQuestion(s,{key:askedNew.key,concept:askedNew.concept,wording:askedNew.wording,messageId:reply.id,channel}).state,'question');
+    // v0.7 live END
     const committed=await conversationLock(async()=>{
      const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      // v0.7 live
+      ...(askedNew?{bd_pending_question:{...pendingRecord(askedNew,reply.id),concept:askedNew.concept},bd_asked_keys:[...new Set([...(Array.isArray(fresh.bd_asked_keys)?fresh.bd_asked_keys:[]),askedNew.key])].slice(-60)}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
      return true;
     });
