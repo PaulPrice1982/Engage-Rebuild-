@@ -17,6 +17,9 @@
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
 import {contactRule} from './form-details.ts';
+// v0.7 seller START
+import {personalityBlock} from './seller-style.ts';
+// v0.7 seller END
 
 export const LIVE_MODEL_DEFAULT='gpt-realtime-2';
 export const liveModel=(env:any=process.env)=>String(env.LIVE_MODEL||'').trim()||LIVE_MODEL_DEFAULT;
@@ -79,8 +82,8 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
  return out.join('\n');
 }
 
-export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',turn=''}:{
- workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string,core?:string,turn?:string}){
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',turn='',form=''}:{
+ workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string,core?:string,turn?:string,form?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
  const lines=[
   `You are the warm, knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
@@ -108,8 +111,19 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
  if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
  // v0.7 live END
- if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
  if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
+ // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
+ // visitor, so the assistant never offers or promises times.
+ if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
+ // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
+ if(form)lines.push(form);
+ // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
+ // and its published best-seller style, from the workspace record already loaded (no extra read). Placed below every
+ // safety, facts, policy, form and booking rule above, and it says those rules win: it shapes how things are said.
+ const personality=personalityBlock(workspace,channel);
+ if(personality)lines.push(personality);
+ // v0.7 seller END
+ if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
  if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
  // v0.7 live START: this turn's step and question limits, decided by the server (live-turn-plan.ts).
  if(turn)lines.push(String(turn).slice(0,2000));
