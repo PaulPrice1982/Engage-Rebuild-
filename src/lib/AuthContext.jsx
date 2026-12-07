@@ -17,6 +17,14 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const checkAppState = async () => {
+    // The visitor chat (/widget, inside the customer's website) never uses a console sign-in. Skipping the checks saves
+    // two requests before the chat can load (seconds on a slow phone connection) and keeps a 401 out of the browser console.
+    if (typeof window !== 'undefined' && window.location?.pathname === '/widget') {
+      setIsLoadingPublicSettings(false);
+      setIsLoadingAuth(false);
+      setAuthChecked(true);
+      return;
+    }
     try {
       setIsLoadingPublicSettings(true);
       setAuthError(null);

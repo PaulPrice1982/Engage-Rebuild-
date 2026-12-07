@@ -699,3 +699,18 @@ console.log('9 small talk staff rule checks passed.');
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
 }
+// v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in
+// requests (/api/settings, then /api/auth/me) before it could ask for its configuration, adding round trips on a phone
+// connection and printing a 401 error in every visitor's browser console. The chat never uses a console sign-in.
+{
+ let authChecks=0;const check=(value,label)=>{assert.ok(value,label);authChecks++;};
+ const authFor=pathname=>{const calls=[];const provider=uiMount.mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>null,window:{location:{pathname,search:'',href:'http://engage.test'+pathname}},sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},
+  base44:{app:{getPublicSettings:async()=>{calls.push('settings');return {};}},auth:{me:async()=>{calls.push('me');throw Object.assign(Error('Sign in to continue.'),{status:401});}},functions:{invoke:async()=>({data:{}})}}});return {provider,calls};};
+ const widget=authFor('/widget');widget.provider.render({children:'chat'});await uiMount.flush();await uiMount.flush();
+ const value=uiMount.nodes(widget.provider.render({children:'chat'})).find(n=>n.type==='Provider').props.value;
+ check(widget.calls.length===0,'the visitor chat makes no sign-in requests');
+ check(value.isLoadingAuth===false&&value.isLoadingPublicSettings===false&&!value.authError,'the visitor chat renders at once, with no sign-in error');
+ const portal=authFor('/portal');portal.provider.render({children:'console'});await uiMount.flush();await uiMount.flush();
+ check(portal.calls.join(',')==='settings,me','the console still checks the sign-in');
+ console.log(authChecks+' widget sign-in checks passed.');
+}
