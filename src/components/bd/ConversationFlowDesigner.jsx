@@ -1,103 +1,240 @@
 import {useRef,useState} from 'react';
 import {AlertTriangle,ArrowDown,ArrowUp,CalendarClock,ExternalLink,MessageSquare,PhoneCall,Plus,Trash2,GitBranch,X} from 'lucide-react';
 import {Button} from '@/components/ui/button';
-import {BOX,flowLayout,conceptLabel,conceptOptions,addStepAfter,addRoute,removeStep,renameRoute,setStepPosition,clearPositions,addConnection,removeConnection,
- updateConnection,pathsFrom,movePath,describeConditions,CONDITION_OPERATORS,makeCondition,conditionValueText} from '@/lib/conversationFlow';
+import {conceptLabel,conceptOptions,addStepAfter,addRoute,removeStep,renameRoute,removeConnection,updateConnection,pathsFrom,movePath,describeConditions,
+ CONDITION_OPERATORS,makeCondition,conditionValueText,visioLayout,routeSubgraph,decisionFor,shapeText,shapeOutline,flowchartSvg,escapeXml,addBranch,
+ connectSteps,insertStepAtStart,makeLastPath,LEGEND,ANYTIME_HELP} from '@/lib/conversationFlow';
 
-// v0.10 visual flow designer: the business's own conversation flows as a flowchart. Each band is one kind of enquiry;
-// each box is a step; arrows show where the conversation goes next, with any condition in plain English.
-//  - Drag a box to move it (saved with the flow). Drag from the round handle on a box onto another box to connect them.
-//  - Click an arrow to edit its branch: where it goes, the conditions, the order paths are checked, and when it moves on.
-//  - A tested conversation lights up the path it took.
-// Pointer events, so dragging works with a finger on an iPad as well as a mouse; arrow keys move a selected box.
+// v0.7 flowchart designer, drawn the way you would draw a process in Visio (Paul's brief): a Start pill for each kind of
+// enquiry, a rectangle for each step saying what the assistant says or asks, a decision diamond wherever a step has more
+// than one way out (with the visitor's answer on each branch), and End pills for outcomes. Top to bottom by default,
+// left to right on request; zoom, fit to screen, export as SVG or PNG and print for the customer to sign off.
+//  - Click a rectangle to edit the step (the step editor below the flowchart). Click a diamond to add, reorder or edit
+//    its branches. Click a connector to edit that path. Add a step after any shape.
+//  - Drag from the round handle on a step onto another step to connect them.
+// The diamond is a view of the step's outgoing connections: every edit goes through the graph functions in
+// src/lib/conversationFlow.js, so the stored graph, its validation and the runtime are unchanged.
+// Pointer events, so dragging works with a finger on an iPad as well as a mouse; every shape is reachable with Tab and
+// opens with Enter or Space.
 const OUTCOME_ICON={calendar:CalendarClock,callback_request:PhoneCall,booking_link:ExternalLink};
 // SVG shapes take explicit colours (theme variables), not utility classes.
-const COLOURS={needs:'#b45309',band:'hsl(var(--muted) / 0.45)',box:'hsl(var(--background))',border:'hsl(var(--border))',line:'hsl(var(--muted-foreground))',selected:'hsl(var(--primary))',selectedFill:'hsl(var(--primary) / 0.08)',lit:'#059669',litFill:'#ecfdf5'};
-const OUTCOME_SHORT={calendar:'Books from calendar',callback_request:'Team calls back',booking_link:'Booking link'};
-const DRAG_THRESHOLD=4;
+const COLOURS={text:'hsl(var(--foreground))',muted:'hsl(var(--muted-foreground))',needs:'#b45309',panel:'hsl(var(--muted) / 0.45)',border:'hsl(var(--border))',
+ line:'hsl(var(--muted-foreground))',halo:'hsl(var(--background))',selected:'hsl(var(--primary))',lit:'#059669',
+ fill:{step:'hsl(var(--background))',decision:'hsl(38 92% 50% / 0.12)',start:'hsl(217 91% 60% / 0.14)',end:'hsl(160 84% 39% / 0.14)',note:'hsl(48 96% 53% / 0.14)'},
+ stroke:{step:'hsl(var(--foreground) / 0.7)',decision:'#b45309',start:'#1d4ed8',end:'#047857',note:'#a16207'}};
+const DRAG_THRESHOLD=4,ZOOMS=[0.25,0.33,0.5,0.67,0.8,1,1.25,1.5,2];
+const clampZoom=value=>Math.min(2,Math.max(0.2,value));
+const today=()=>{const d=new Date();return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear();};
+const slug=text=>String(text||'conversation-flows').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60)||'conversation-flows';
 
-export default function ConversationFlowDesigner({graph,selected,onSelect,onChange,highlight=[],disabled=false}){
- const layout=flowLayout(graph||{});
- const lit=new Set(highlight),order=new Map(highlight.map((id,i)=>[id,i+1]));
+function download(name,blob){
+ const url=URL.createObjectURL(blob),link=document.createElement('a');
+ link.href=url;link.download=name;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+// PNG: draw the standalone SVG (no HTML inside it, so the canvas stays exportable) at up to twice the size.
+async function svgToPng(svg,width,height){
+ const scale=Math.max(0.1,Math.min(2,16000/width,16000/height,Math.sqrt(60e6/(width*height))));
+ const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'})),image=new Image();
+ try{
+  await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(new Error('The flowchart could not be drawn as an image.'));image.src=url;});
+  const canvas=document.createElement('canvas');canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale);
+  const context=canvas.getContext('2d');context.fillStyle='#ffffff';context.fillRect(0,0,canvas.width,canvas.height);context.drawImage(image,0,0,canvas.width,canvas.height);
+  return await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('The flowchart is too large for a PNG. Export as SVG instead.')),'image/png'));
+ }finally{URL.revokeObjectURL(url);}
+}
+// Print from a hidden frame holding only the flowchart, scaled to the page width.
+function printSvg(svg,title,anytime=[]){
+ const frame=document.createElement('iframe');frame.setAttribute('aria-hidden','true');frame.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+ document.body.appendChild(frame);const doc=frame.contentDocument;
+ doc.open();doc.write('<!doctype html><html><head><meta charset="utf-8"><title>'+escapeXml(title)+'</title><style>@page{margin:10mm}html,body{margin:0;font-family:Arial,Helvetica,sans-serif}svg{display:block;width:100%;height:auto}.replies{page-break-before:always;font-size:11pt}.replies li{margin:0 0 4pt}</style></head><body>'+svg+
+  (anytime.length?'<section class="replies"><h2>'+escapeXml(ANYTIME_HELP)+'</h2><ul>'+anytime.map(reply=>'<li>'+escapeXml(reply.question)+'</li>').join('')+'</ul></section>':'')+'</body></html>');doc.close();
+ setTimeout(()=>{frame.contentWindow?.focus();frame.contentWindow?.print();setTimeout(()=>frame.remove(),2000);},150);
+}
+
+// replies: the business's instant replies (question, answer, status, proposal_id), when known.
+export default function ConversationFlowDesigner({graph,selected,onSelect,onChange,highlight=[],disabled=false,replies}){
+ const routes=graph?.routes||[];
+ const [direction,setDirection]=useState('down'),[zoom,setZoom]=useState(1),[notice,setNotice]=useState('');
+ // Opened from the list of conversations: show that conversation on its own (All conversations is one click away).
+ const [routeId,setRouteId]=useState(()=>routes.find(route=>route.entry===selected)?.id||'');
+ const [selectedEdge,setSelectedEdge]=useState(''),[focus,setFocus]=useState(null),[drag,setDrag]=useState(null);
  const svgRef=useRef(null),scrollRef=useRef(null),gesture=useRef(null),suppressClick=useRef(false);
- const [drag,setDrag]=useState(null),[selectedEdge,setSelectedEdge]=useState('');
+ const shownRoute=routes.find(route=>route.id===routeId)||null;
+ const view=shownRoute?routeSubgraph(graph||{},shownRoute.id):(graph||{});
+ const layout=visioLayout(view,{direction,replies});
+ const lit=new Set(highlight),order=new Map(highlight.map((id,i)=>[id,i+1]));
+ const steps=layout.shapes.filter(shape=>shape.kind==='step');
  const edit=(next,select)=>{onChange(next);if(select!==undefined)onSelect(select);};
- const selectedRoute=(graph?.routes||[]).find(route=>route.entry===selected);
+ // A reply note belongs to its step: choosing it opens the step, with the note's answers shown under the flowchart.
+ const pick=(kind,id)=>{setSelectedEdge('');setFocus(kind==='step'?null:{kind,id});onSelect(kind==='step'||kind==='note'?id:'');};
+ const selectedRoute=routes.find(route=>route.entry===selected)||(focus?.kind==='start'?routes.find(route=>route.id===focus.id):null);
  const edge=(graph?.edges||[]).find(item=>item.id===selectedEdge)||null;
- const boxAt=(x,y)=>layout.boxes.find(box=>x>=box.x&&x<=box.x+BOX.width&&y>=box.y+12&&y<=box.y+12+BOX.height);
- const point=event=>{const rect=svgRef.current?.getBoundingClientRect();return rect?{x:event.clientX-rect.left,y:event.clientY-rect.top}:{x:0,y:0};};
+ const decisionId=focus?.kind==='decision'?focus.id:'';
+ const stepAt=(x,y)=>steps.find(box=>x>=box.x&&x<=box.x+box.w&&y>=box.y&&y<=box.y+box.h);
+ const point=event=>{const rect=svgRef.current?.getBoundingClientRect();return rect?{x:(event.clientX-rect.left)/zoom,y:(event.clientY-rect.top)/zoom}:{x:0,y:0};};
 
- const startMove=(event,box)=>{if(disabled||event.button>0)return;event.stopPropagation();const p=point(event);gesture.current={kind:'move',id:box.id,start:p,origin:{x:box.x,y:box.y},moved:false};svgRef.current?.setPointerCapture?.(event.pointerId);};
- const startConnect=(event,box)=>{if(disabled||event.button>0)return;event.stopPropagation();const p=point(event);gesture.current={kind:'connect',from:box.id,start:p};setDrag({kind:'connect',from:box.id,x:p.x,y:p.y});svgRef.current?.setPointerCapture?.(event.pointerId);};
- // Dragging empty space scrolls the flowchart (the browser's own touch scrolling is off here so steps can be dragged).
- const startPan=event=>{if(event.button>0||gesture.current)return;const box=scrollRef.current;if(!box)return;gesture.current={kind:'pan',start:{x:event.clientX,y:event.clientY},scroll:{x:box.scrollLeft,y:box.scrollTop},moved:false};svgRef.current?.setPointerCapture?.(event.pointerId);};
+ // Add a step after whatever is chosen: after a Start pill it becomes the first step; after a step with a way out, or a
+ // diamond, it is a new branch with a condition to fill in; otherwise it simply follows.
+ const target=focus||(selected?{kind:'step',id:selected}:null);
+ const addAfter=()=>{
+  if(!target)return;
+  if(target.kind==='start'){const {graph:next,id}=insertStepAtStart(graph,target.id);pick('step',id);edit(next,id);return;}
+  const from=target.id;
+  if(pathsFrom(graph,from).length){const {graph:next}=addBranch(graph,from);onChange(next);pick('decision',from);return;}
+  const {graph:next,id}=addStepAfter(graph,from);pick('step',id);edit(next,id);
+ };
+ // Fit the whole journey, top to bottom as well as across: the box can grow to 75% of the window height.
+ const fit=()=>{const box=scrollRef.current;const width=box?.clientWidth||900,height=Math.max(240,(globalThis.innerHeight||800)*0.75-4);setZoom(clampZoom(Math.min((width-16)/layout.width,(height-16)/layout.height,1)));};
+ const step=direction=>{const index=ZOOMS.findIndex(value=>value>=zoom-0.001);setZoom(ZOOMS[Math.min(ZOOMS.length-1,Math.max(0,(index<0?ZOOMS.length-1:index)+direction))]);};
+ const title=(shownRoute?'Conversation flow: '+shownRoute.label:'Conversation flows')+' ('+today()+')';
+ const exportAs=async kind=>{
+  setNotice('');
+  try{
+   const svg=flowchartSvg(layout,{title}),name=slug(shownRoute?.label)+'-flowchart';
+   if(kind==='svg')download(name+'.svg',new Blob([svg],{type:'image/svg+xml'}));
+   else if(kind==='png')download(name+'.png',await svgToPng(svg,layout.width,layout.height+40));
+   else printSvg(flowchartSvg(layout,{title,anytime:false}),title,layout.anytime);
+  }catch(error){setNotice(error?.message||'The flowchart could not be exported. Please try again.');}
+ };
+
+ const startConnect=(event,box)=>{if(disabled||event.button>0)return;event.stopPropagation();const p=point(event);gesture.current={kind:'connect',from:box.id,start:p};setDrag({from:box.id,x:p.x,y:p.y});svgRef.current?.setPointerCapture?.(event.pointerId);};
+ // Dragging empty space scrolls the flowchart (the browser's own touch scrolling is off here so handles can be dragged).
+ const startPan=event=>{if(event.button>0||gesture.current)return;const box=scrollRef.current;if(!box)return;gesture.current={kind:'pan',start:{x:event.clientX,y:event.clientY},scroll:{x:box.scrollLeft,y:box.scrollTop},moved:false,pointer:event.pointerId};};
  const onMove=event=>{const g=gesture.current;if(!g)return;
-  if(g.kind==='pan'){const dx=event.clientX-g.start.x,dy=event.clientY-g.start.y;if(Math.hypot(dx,dy)>=DRAG_THRESHOLD)g.moved=true;if(scrollRef.current){scrollRef.current.scrollLeft=g.scroll.x-dx;scrollRef.current.scrollTop=g.scroll.y-dy;}return;}
-  const p=point(event);
-  if(g.kind==='move'){const dx=p.x-g.start.x,dy=p.y-g.start.y;if(!g.moved&&Math.hypot(dx,dy)<DRAG_THRESHOLD)return;g.moved=true;setDrag({kind:'move',id:g.id,x:g.origin.x+dx,y:g.origin.y+dy});}
-  else setDrag({kind:'connect',from:g.from,x:p.x,y:p.y});};
+  if(g.kind==='pan'){const dx=event.clientX-g.start.x,dy=event.clientY-g.start.y;// Capture only once it is really a drag, so a tap on a shape still reaches that shape as a click.
+  if(!g.moved&&Math.hypot(dx,dy)>=DRAG_THRESHOLD){g.moved=true;svgRef.current?.setPointerCapture?.(g.pointer);}if(scrollRef.current){scrollRef.current.scrollLeft=g.scroll.x-dx;scrollRef.current.scrollTop=g.scroll.y-dy;}return;}
+  const p=point(event);setDrag({from:g.from,x:p.x,y:p.y});};
  const onUp=event=>{const g=gesture.current;gesture.current=null;svgRef.current?.releasePointerCapture?.(event.pointerId);const p=point(event);setDrag(null);if(!g)return;
   // The click that follows releasing a drag must not undo what the drag selected.
   suppressClick.current=g.kind==='connect'||g.moved===true;
-  if(g.kind==='pan')return;
-  if(g.kind==='move'){if(g.moved)onChange(setStepPosition(graph,g.id,g.origin.x+p.x-g.start.x,g.origin.y+p.y-g.start.y));else{setSelectedEdge('');onSelect(g.id);}return;}
-  const target=boxAt(p.x,p.y);
-  if(target&&target.id!==g.from){const {graph:next,id}=addConnection(graph,g.from,target.id);onChange(next);setSelectedEdge(id);onSelect('');}};
- const keyMove=(event,box)=>{
-  if(event.key==='Enter'||event.key===' '){event.preventDefault();setSelectedEdge('');onSelect(box.id);return;}
-  const step={ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,-8],ArrowDown:[0,8]}[event.key];
-  if(step&&!disabled&&box.id===selected){event.preventDefault();onChange(setStepPosition(graph,box.id,box.x+step[0],box.y+step[1]));}
- };
- const positionOf=box=>drag?.kind==='move'&&drag.id===box.id?{x:drag.x,y:drag.y}:{x:box.x,y:box.y};
- const dragged=drag?.kind==='move'?layout.boxes.find(box=>box.id===drag.id):null;
- const connectFrom=drag?.kind==='connect'?layout.boxes.find(box=>box.id===drag.from):null;
+  if(g.kind!=='connect')return;
+  const to=stepAt(p.x,p.y);
+  if(to&&to.id!==g.from){const {graph:next,id}=connectSteps(graph,g.from,to.id);onChange(next);setFocus(null);setSelectedEdge(id);onSelect('');}};
+ const activate=(event,kind,id)=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();pick(kind,id);}};
+ const connectFrom=drag?steps.find(box=>box.id===drag.from):null;
+ const isPicked=shape=>shape.kind==='step'?shape.id===selected:shape.kind==='note'?focus?.kind==='note'&&focus.id===shape.id:focus?.kind===shape.kind&&focus.id===shape.id;
+ const noteFor=focus?.kind==='note'?layout.shapes.find(shape=>shape.kind==='note'&&shape.id===focus.id):null;
+ const ariaFor=shape=>shape.kind==='step'?'Step: '+(shape.node?.purpose||'Untitled step'):shape.kind==='decision'?'Decision: '+shape.decision.question+' ('+shape.decision.branches.length+' branches)':shape.kind==='start'?shape.label:shape.kind==='note'?'Instant replies at this step: '+shape.replies.map(item=>item.question||'linked reply').join('; '):'End: '+shape.label;
 
  return <div className="space-y-3">
   <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Edit the flow">
-   <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={()=>{const {graph:next,id}=addRoute(graph,globalThis.prompt?.('What kind of enquiry is this? For example "Wedding dress appointments"')||'New conversation');edit(next,id);}}><GitBranch className="mr-1.5 h-4 w-4"/>Add a conversation</Button>
-   <Button type="button" size="sm" variant="outline" disabled={disabled||!selected} onClick={()=>{const {graph:next,id}=addStepAfter(graph,selected);edit(next,id);}}><Plus className="mr-1.5 h-4 w-4"/>Add a step after this one</Button>
+   <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={()=>{const {graph:next,id}=addRoute(graph,globalThis.prompt?.('What kind of enquiry is this? For example "Wedding dress appointments"')||'New conversation');setRouteId('');edit(next,id);}}><GitBranch className="mr-1.5 h-4 w-4"/>Add a conversation</Button>
+   <Button type="button" size="sm" variant="outline" disabled={disabled||!target} onClick={addAfter}><Plus className="mr-1.5 h-4 w-4"/>Add a step after this one</Button>
    <Button type="button" size="sm" variant="outline" disabled={disabled||!selected} onClick={()=>edit(removeStep(graph,selected),'')}><Trash2 className="mr-1.5 h-4 w-4"/>Remove this step</Button>
-   <Button type="button" size="sm" variant="ghost" disabled={disabled||!(graph?.nodes||[]).some(node=>node.layout)} onClick={()=>onChange(clearPositions(graph))}>Tidy layout</Button>
    {selectedRoute&&<label className="flex items-center gap-2 text-xs">Conversation name<input aria-label="Conversation name" className="rounded border px-2 py-1" value={selectedRoute.label} disabled={disabled} onChange={e=>onChange(renameRoute(graph,selectedRoute.id,e.target.value))}/></label>}
-   {highlight.length>0&&<span className="text-xs text-emerald-700">Highlighted: the path your test conversation took</span>}
   </div>
-  {layout.boxes.length>0&&<p className="text-xs text-muted-foreground">Drag a step to move it. Drag from the round handle on a step onto another step to connect them. Click an arrow to set when that path is taken.</p>}
-  {!layout.boxes.length&&<p className="rounded border border-dashed p-6 text-center text-sm text-muted-foreground">No conversations yet. Upload example conversations, create them from your knowledge, or choose Add a conversation.</p>}
-  {layout.boxes.length>0&&<div ref={scrollRef} className="overflow-auto rounded-lg border bg-muted/20" style={{maxHeight:600}}>
-   <svg ref={svgRef} role="application" aria-label="Conversation flow" width={layout.width+(dragged?BOX.width:0)} height={layout.height+20+(dragged?BOX.height:0)} className="block select-none" style={{touchAction:'none'}}
-    onPointerDown={startPan} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={()=>{gesture.current=null;setDrag(null);}} onClick={event=>{if(suppressClick.current){suppressClick.current=false;return;}if(event.target===svgRef.current)setSelectedEdge('');}}>
-    <defs>{[['flow-arrow',COLOURS.line],['flow-arrow-lit',COLOURS.lit],['flow-arrow-selected',COLOURS.selected]].map(([id,colour])=><marker key={id} id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill={colour}/></marker>)}</defs>
-    {layout.bands.map(band=><g key={band.route.id||'loose'}>
-     <rect x="4" y={band.y+6} width={layout.width-8} height={band.height+12} rx="10" fill={COLOURS.band} stroke={COLOURS.border} strokeDasharray={band.route.id?'':'4 4'}/>
-     <foreignObject x="12" y={band.y+10} width={BOX.labelWidth-24} height={Math.max(40,band.height+4)}><div className="flex h-full flex-col justify-center text-xs"><span className="text-muted-foreground">{band.route.id?'When a visitor asks about':''}</span><span className="font-semibold leading-tight">{band.route.label}</span></div></foreignObject>
-    </g>)}
-    {layout.lines.map(line=>{const on=lit.has(line.edge.from)&&lit.has(line.edge.to),picked=line.edge.id===selectedEdge;const colour=picked?COLOURS.selected:on?COLOURS.lit:COLOURS.line;
-     const hidden=drag?.kind==='move'&&(line.edge.from===drag.id||line.edge.to===drag.id);
-     return <g key={line.edge.id} opacity={hidden?0.25:1}>
-      <path d={line.path} fill="none" stroke={colour} strokeWidth={picked||on?2.5:1.5} markerEnd={`url(#${picked?'flow-arrow-selected':on?'flow-arrow-lit':'flow-arrow'})`}/>
-      <path d={line.path} fill="none" stroke="transparent" strokeWidth="16" style={{cursor:'pointer'}} role="button" aria-label={'Path to '+((graph.nodes||[]).find(n=>n.id===line.edge.to)?.purpose||line.edge.to)} tabIndex={0}
-       onClick={event=>{event.stopPropagation();setSelectedEdge(line.edge.id);onSelect('');}} onKeyDown={event=>{if(event.key==='Enter'){setSelectedEdge(line.edge.id);onSelect('');}}}/>
-      {line.label&&<foreignObject x={line.labelX-(BOX.gapX-10)/2} y={line.labelY-30} width={BOX.gapX-10} height="30" pointerEvents="none"><div className="flex h-full items-end justify-center text-center text-[10px] leading-tight text-muted-foreground">{line.label}</div></foreignObject>}
+  <div className="flex flex-wrap items-center gap-2 text-xs" role="toolbar" aria-label="View and share the flowchart">
+   <label className="flex items-center gap-1">Show<select aria-label="Show" className="rounded border bg-background px-2 py-1" value={routeId} onChange={e=>setRouteId(e.target.value)}>
+    <option value="">All conversations</option>{routes.map(route=><option key={route.id} value={route.id}>{route.label}</option>)}</select></label>
+   <Button type="button" size="sm" variant="outline" aria-pressed={direction==='right'} onClick={()=>setDirection(direction==='down'?'right':'down')}>{direction==='down'?'Left to right':'Top to bottom'}</Button>
+   <Button type="button" size="sm" variant="outline" aria-label="Zoom out" disabled={zoom<=ZOOMS[0]} onClick={()=>step(-1)}>Zoom out</Button>
+   <span aria-live="polite" className="w-10 text-center">{Math.round(zoom*100)}%</span>
+   <Button type="button" size="sm" variant="outline" aria-label="Zoom in" disabled={zoom>=2} onClick={()=>step(1)}>Zoom in</Button>
+   <Button type="button" size="sm" variant="outline" onClick={fit}>Fit to screen</Button>
+   <Button type="button" size="sm" variant="ghost" disabled={layout.empty} onClick={()=>exportAs('svg')}>Export as SVG</Button>
+   <Button type="button" size="sm" variant="ghost" disabled={layout.empty} onClick={()=>exportAs('png')}>Export as PNG</Button>
+   <Button type="button" size="sm" variant="ghost" disabled={layout.empty} onClick={()=>exportAs('print')}>Print</Button>
+   {highlight.length>0&&<span className="text-emerald-700">Highlighted: the path your test conversation took</span>}
+  </div>
+  {notice&&<p role="alert" className="text-xs text-destructive">{notice}</p>}
+  {!layout.empty&&<p className="text-xs text-muted-foreground">Click a step to change what the assistant says or asks. Click a diamond to add, reorder or edit its branches. Drag from the round handle on a step onto another step to connect them.</p>}
+  {!layout.empty&&<ul aria-label="Key" className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+   <li className="flex items-start gap-1.5"><svg width="22" height="14" aria-hidden="true" className="mt-0.5 shrink-0"><rect x="1" y="1" width="20" height="12" rx="2" fill="none" stroke={COLOURS.needs} strokeWidth="1.5" strokeDasharray="4 2"/></svg><span>{LEGEND.needs}</span></li>
+   <li className="flex items-start gap-1.5"><svg width="22" height="14" aria-hidden="true" className="mt-0.5 shrink-0"><path d="M1,7 H21" stroke={COLOURS.line} strokeWidth="1.5" strokeDasharray="5 3"/></svg><span>{LEGEND.loop}</span></li>
+   <li className="flex items-start gap-1.5"><svg width="22" height="14" aria-hidden="true" className="mt-0.5 shrink-0"><path d="M1,1 H16 L21,6 V13 H1 Z" fill={COLOURS.fill.note} stroke={COLOURS.stroke.note}/></svg><span>{LEGEND.note}</span></li>
+  </ul>}
+  {layout.empty&&<p className="rounded border border-dashed p-6 text-center text-sm text-muted-foreground">No conversations yet. Upload example conversations, create them from your knowledge, or choose Add a conversation.</p>}
+  {!layout.empty&&<div ref={scrollRef} className="overflow-auto rounded-lg border bg-muted/20" style={{maxHeight:'75vh'}}>
+   <svg ref={svgRef} role="application" aria-label={'Conversation flowchart, '+(direction==='down'?'top to bottom':'left to right')} data-direction={layout.direction} width={Math.ceil(layout.width*zoom)} height={Math.ceil(layout.height*zoom)} viewBox={`0 0 ${layout.width} ${layout.height}`}
+    className="block select-none" style={{touchAction:'none'}} fontFamily="inherit"
+    onPointerDown={startPan} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={()=>{gesture.current=null;setDrag(null);}} onClick={event=>{if(suppressClick.current){suppressClick.current=false;return;}if(event.target===svgRef.current){setSelectedEdge('');setFocus(null);}}}>
+    <defs>{[['flow-arrow',COLOURS.line],['flow-arrow-lit',COLOURS.lit],['flow-arrow-selected',COLOURS.selected]].map(([id,colour])=><marker key={id} id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill={colour}/></marker>)}</defs>
+    {layout.panels.map(panel=><g key={panel.key}><rect x={panel.x} y={panel.y} width={panel.w} height={panel.h} rx="12" fill={COLOURS.panel} stroke={COLOURS.border} strokeDasharray={panel.loose?'4 4':undefined}/>
+     {panel.loose&&<text x={panel.x+12} y={panel.y+18} fontSize="11" fill={COLOURS.muted}>{panel.label}</text>}</g>)}
+    {layout.connectors.map(line=>{const on=lit.has(line.from)&&(lit.has(line.to)||line.kind==='into'),picked=Boolean(line.edge)&&line.edge.id===selectedEdge;const colour=picked?COLOURS.selected:on?COLOURS.lit:COLOURS.line;
+     return <g key={line.key} data-connector={line.kind} data-main={line.main?'true':undefined}>
+      <path d={line.path} fill="none" stroke={colour} strokeWidth={picked||on?2.5:1.5} strokeDasharray={line.loop?'6 4':line.kind==='note'?'2 3':undefined} markerEnd={line.kind==='note'?undefined:`url(#${picked?'flow-arrow-selected':on?'flow-arrow-lit':'flow-arrow'})`}/>
+      {line.edge&&<path d={line.path} fill="none" stroke="transparent" strokeWidth="16" style={{cursor:'pointer'}} role="button" tabIndex={0}
+       aria-label={'Path to '+((graph.nodes||[]).find(n=>n.id===line.edge.to)?.purpose||line.edge.to)+(line.label?': '+line.label.text:'')}
+       onClick={event=>{event.stopPropagation();setFocus(null);setSelectedEdge(line.edge.id);onSelect('');}} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();setFocus(null);setSelectedEdge(line.edge.id);onSelect('');}}}><title>{describeConditions(line.edge.when)||line.label?.text||'Always'}</title></path>}
+      {line.label&&<text data-label="answer" x={line.label.x} y={line.label.y} fontSize="10.5" fill={COLOURS.text} textAnchor={line.label.anchor} transform={line.label.rotate?`rotate(-90 ${line.label.x} ${line.label.y})`:undefined} paintOrder="stroke" stroke={COLOURS.halo} strokeWidth="4" strokeLinejoin="round" pointerEvents="none">
+       {line.label.lines.map((text,i)=><tspan key={i} x={line.label.x} dy={i?12:0}>{text}</tspan>)}</text>}
      </g>;})}
-    {connectFrom&&<line x1={connectFrom.x+BOX.width} y1={connectFrom.y+12+BOX.height/2} x2={drag.x} y2={drag.y} stroke={COLOURS.selected} strokeWidth="2" strokeDasharray="5 4" markerEnd="url(#flow-arrow-selected)"/>}
-    {layout.boxes.map(box=>{const node=box.node||{},isSelected=box.id===selected,on=lit.has(box.id),Icon=OUTCOME_ICON[node.outcome],at=positionOf(box);
-     // Spec v3.2 D2: a step built from uploaded conversations whose reply needs a fact approved knowledge lacks.
-     const needs=Array.isArray(node.needs_facts)&&node.needs_facts.length>0;
-     const asks=(node.follow_up_concepts||[]).map(conceptLabel),target=connectFrom&&connectFrom.id!==box.id&&boxAt(drag.x,drag.y)?.id===box.id;
-     return <g key={box.id} transform={`translate(${at.x},${at.y+12})`} role="button" tabIndex={0} aria-label={'Step: '+node.purpose} aria-pressed={isSelected}
-      onPointerDown={event=>startMove(event,box)} onKeyDown={event=>keyMove(event,box)} style={{cursor:disabled?'pointer':'grab',touchAction:'none'}} className="focus:outline-none">
-      <rect width={BOX.width} height={BOX.height} rx="8" fill={isSelected?COLOURS.selectedFill:on?COLOURS.litFill:COLOURS.box} stroke={isSelected||target?COLOURS.selected:on?COLOURS.lit:needs?COLOURS.needs:COLOURS.border} strokeWidth={isSelected||on||target||needs?2:1} strokeDasharray={needs&&!isSelected&&!on?'5 3':undefined}/>
-      <foreignObject x="8" y="6" width={BOX.width-22} height={BOX.height-12} pointerEvents="none"><div className="flex h-full flex-col justify-between text-[11px] leading-tight">
-       <span className="line-clamp-2 font-medium">{on&&<span className="mr-1 rounded bg-emerald-600 px-1 text-[9px] text-white">{order.get(box.id)}</span>}{node.purpose||'Untitled step'}</span>
-       <span className="flex items-center gap-1 truncate text-muted-foreground">{(node.variants||[]).length?<MessageSquare className="h-3 w-3 shrink-0" aria-label="Has approved replies"/>:null}{Icon&&<Icon className="h-3 w-3 shrink-0" aria-hidden="true"/>}
-        {needs&&<AlertTriangle className="h-3 w-3 shrink-0 text-amber-700" aria-label="Needs a fact"/>}<span className="truncate">{needs?'Needs a fact':Icon?OUTCOME_SHORT[node.outcome]:asks.length?'Asks: '+asks.join(', '):(node.phrases||[]).length?(node.phrases.length+' example phrases'):'Click to edit'}</span></span>
-      </div></foreignObject>
-      {!disabled&&<circle cx={BOX.width} cy={BOX.height/2} r="8" fill={COLOURS.box} stroke={COLOURS.selected} strokeWidth="2" style={{cursor:'crosshair',touchAction:'none'}} role="button" aria-label={'Connect '+node.purpose+' to another step'} onPointerDown={event=>startConnect(event,box)}/>}
+    {connectFrom&&<line x1={connectFrom.x+connectFrom.w} y1={connectFrom.y+connectFrom.h/2} x2={drag.x} y2={drag.y} stroke={COLOURS.selected} strokeWidth="2" strokeDasharray="5 4" markerEnd="url(#flow-arrow-selected)"/>}
+    {layout.shapes.map(shape=>{const picked=isPicked(shape),node=shape.node||{},on=shape.kind==='step'&&lit.has(shape.id),needs=shape.kind==='step'&&shape.summary?.needs;
+     const outline=shapeOutline(shape),Icon=shape.kind==='step'?OUTCOME_ICON[node.outcome]:null;
+     const dropTarget=connectFrom&&shape.kind==='step'&&connectFrom.id!==shape.id&&stepAt(drag.x,drag.y)?.id===shape.id;
+     const stroke=picked||dropTarget?COLOURS.selected:on?COLOURS.lit:needs?COLOURS.needs:COLOURS.stroke[shape.kind];
+     return <g key={shape.key} data-shape={shape.kind} transform={`translate(${Math.round(shape.x)},${Math.round(shape.y)})`} role="button" tabIndex={0} aria-label={ariaFor(shape)} aria-pressed={picked}
+      onClick={event=>{event.stopPropagation();if(suppressClick.current){suppressClick.current=false;return;}pick(shape.kind,shape.id);}} onKeyDown={event=>activate(event,shape.kind,shape.id)} style={{cursor:'pointer'}} className="focus:outline-none">
+      {needs&&<title>{LEGEND.needs}</title>}
+      {shape.kind==='note'&&<title>{shape.replies.map(item=>(item.question||'Linked instant reply')+': '+(item.active?item.answer||'':'no longer active')).join('\n')}</title>}
+      {outline.tag==='path'?<path d={outline.d} fill={COLOURS.fill.note} stroke={stroke} strokeWidth={picked?2.5:1.2}/>
+       :outline.tag==='polygon'?<polygon points={outline.points} fill={COLOURS.fill.decision} stroke={stroke} strokeWidth={picked||dropTarget?2.5:1.5}/>
+       :<rect width={outline.width} height={outline.height} rx={outline.rx} fill={on?'#ecfdf5':COLOURS.fill[shape.kind]} stroke={stroke} strokeWidth={picked||on||dropTarget?2.5:1.5} strokeDasharray={needs&&!picked&&!on?'5 3':undefined}/>}
+      {shapeText(shape).map((row,i)=><text key={i} x={row.x} y={row.y} fontSize={row.size} fontWeight={row.weight} textAnchor={row.anchor} fill={row.role==='muted'?COLOURS.muted:row.role==='needs'?COLOURS.needs:COLOURS.text} pointerEvents="none">{row.text}</text>)}
+      {shape.kind==='step'&&<g transform={`translate(${shape.w-24},4)`} pointerEvents="none">
+       {on&&<text x="-6" y="12" fontSize="10" fontWeight="700" fill={COLOURS.lit} textAnchor="end">{order.get(shape.id)}</text>}
+       {needs?<AlertTriangle width="14" height="14" color={COLOURS.needs} aria-label="Needs a fact"/>:Icon?<Icon width="14" height="14" color={COLOURS.muted} aria-hidden="true"/>:(node.variants||[]).length?<MessageSquare width="14" height="14" color={COLOURS.muted} aria-label="Has approved replies"/>:null}</g>}
+      {shape.kind==='step'&&!disabled&&<circle cx={shape.w} cy={shape.h/2} r="8" fill={COLOURS.fill.step} stroke={COLOURS.selected} strokeWidth="2" style={{cursor:'crosshair',touchAction:'none'}} role="button" aria-label={'Connect '+(node.purpose||'this step')+' to another step'} onPointerDown={event=>startConnect(event,shape)}/>}
      </g>;})}
    </svg>
   </div>}
+  {noteFor&&<section aria-label="Instant replies at this step" className="space-y-2 rounded-lg border p-4 text-sm">
+   <div className="flex items-start justify-between gap-3"><p className="font-semibold">Instant replies at “{noteFor.node?.purpose||(graph?.nodes||[]).find(n=>n.id===noteFor.id)?.purpose||noteFor.id}”</p><button type="button" aria-label="Close" onClick={()=>setFocus(null)}><X className="h-4 w-4"/></button></div>
+   <ul className="space-y-2">{noteFor.replies.map(item=><li key={item.key} className="rounded border p-2"><p className="font-medium">Visitor asks: {item.question||'a linked instant reply'}</p>
+    {item.active?<p className="text-muted-foreground">Instant reply: {item.answer}</p>:<p className="text-amber-700">This instant reply is no longer active, so this flow cannot be published. Accept it again on the Instant replies page, or remove the link in the step editor.</p>}</li>)}</ul>
+   <p className="text-xs text-muted-foreground">Link or unlink instant replies in the step editor below.</p>
+  </section>}
+  {Array.isArray(replies)&&layout.anytime.length>0&&<AnytimeReplies replies={layout.anytime}/>}
+  {decisionId&&<DecisionEditor graph={graph} nodeId={decisionId} disabled={disabled} onChange={onChange} onEditPath={id=>{setFocus(null);setSelectedEdge(id);}} onClose={()=>setFocus(null)}/>}
   {edge&&<BranchEditor graph={graph} edge={edge} disabled={disabled} onChange={onChange} onClose={()=>setSelectedEdge('')}/>}
  </div>;
+}
+
+// Instant replies linked to no step: closed by default with the count, searchable, ten at a time.
+export function AnytimeReplies({replies}){
+ const [open,setOpen]=useState(false),[search,setSearch]=useState(''),[shown,setShown]=useState(10);
+ const term=search.trim().toLowerCase();
+ const matching=term?replies.filter(reply=>(reply.question+' '+reply.answer).toLowerCase().includes(term)):replies;
+ return <section aria-label="Instant replies that can be asked at any point" className="rounded-lg border p-3 text-sm">
+  <button type="button" aria-expanded={open} className="flex w-full items-center justify-between text-left font-medium" onClick={()=>setOpen(!open)}>
+   <span>Can be asked at any point ({replies.length} instant repl{replies.length===1?'y':'ies'})</span><span className="text-xs text-muted-foreground">{open?'Hide':'Show'}</span></button>
+  {open&&<div className="mt-2 space-y-2">
+   <p className="text-xs text-muted-foreground">{ANYTIME_HELP.replace('Can be asked at any point. ','')} To make one lead into a conversation, link it to that conversation’s first step in the step editor.</p>
+   <input type="search" aria-label="Search instant replies" placeholder="Search questions and answers" className="w-full rounded border bg-background px-2 py-1.5" value={search} onChange={e=>{setSearch(e.target.value);setShown(10);}}/>
+   {!matching.length&&<p className="text-xs text-muted-foreground">No instant replies match.</p>}
+   <ul className="space-y-1">{matching.slice(0,shown).map(reply=><li key={reply.proposal_id||reply.question}><span className="font-medium">{reply.question}</span><span className="block text-xs text-muted-foreground">{reply.answer}</span></li>)}</ul>
+   {matching.length>shown&&<Button type="button" size="sm" variant="outline" onClick={()=>setShown(shown+10)}>Show more ({matching.length-shown} left)</Button>}
+  </div>}
+ </section>;
+}
+
+// A diamond's branches, in the order they are checked: the visitor's answer, where it goes, and its place in the
+// order. "Otherwise" is the branch with no condition, checked last.
+export function DecisionEditor({graph,nodeId,disabled,onChange,onEditPath,onClose}){
+ const node=(graph.nodes||[]).find(item=>item.id===nodeId);
+ const decision=decisionFor(graph,nodeId),branches=decision?.branches||pathsFrom(graph,nodeId).map(edge=>({edge,label:'Always',detail:describeConditions(edge.when)||'Always taken',otherwise:true,shadows:false}));
+ return <section aria-label="Edit this decision" className="space-y-3 rounded-lg border p-4 text-sm">
+  <div className="flex items-start justify-between gap-3"><div><p className="font-semibold">Decision after “{node?.purpose||nodeId}”: {decision?.question||'Where next?'}</p>
+   <p className="text-xs text-muted-foreground">The assistant checks these answers in order and follows the first that matches. Otherwise is used when none of the others applies.</p></div>
+   <button type="button" aria-label="Close" onClick={onClose}><X className="h-4 w-4"/></button></div>
+  <fieldset disabled={disabled} className="space-y-2">
+   <ol className="space-y-2" aria-label="Branches">{branches.map((branch,index)=><li key={branch.edge.id} data-branch={branch.label} className={'flex flex-wrap items-center gap-2 rounded border p-2'+(branch.shadows?' border-amber-500':'')}>
+    <span className="w-5 text-xs text-muted-foreground">{index+1}.</span>
+    <span className="min-w-[140px] flex-1"><span className="font-medium">{branch.label}</span><span className="block text-xs text-muted-foreground">{branch.detail}</span></span>
+    <label className="flex items-center gap-1 text-xs">Goes to<select aria-label={'Where “'+branch.label+'” goes'} className="rounded border bg-background p-1" value={branch.edge.to} onChange={e=>onChange(updateConnection(graph,branch.edge.id,{to:e.target.value}))}>
+     {(graph.nodes||[]).filter(item=>item.id!==nodeId).map(item=><option key={item.id} value={item.id}>{item.purpose||item.id}</option>)}</select></label>
+    <Button type="button" size="sm" variant="outline" aria-label={'Check “'+branch.label+'” earlier'} disabled={index===0} onClick={()=>onChange(movePath(graph,branch.edge.id,-1))}><ArrowUp className="h-3.5 w-3.5"/></Button>
+    <Button type="button" size="sm" variant="outline" aria-label={'Check “'+branch.label+'” later'} disabled={index===branches.length-1} onClick={()=>onChange(movePath(graph,branch.edge.id,1))}><ArrowDown className="h-3.5 w-3.5"/></Button>
+    <Button type="button" size="sm" variant="outline" onClick={()=>onEditPath(branch.edge.id)}>Edit answer</Button>
+    {branch.shadows&&<Button type="button" size="sm" variant="outline" onClick={()=>onChange(makeLastPath(graph,branch.edge.id))}>Make it the Otherwise branch</Button>}
+    {branch.shadows&&<span className="w-full text-xs text-amber-700">This branch has no condition, so the branches after it are never used.</span>}
+   </li>)}</ol>
+   {decision&&!decision.hasOtherwise&&<p className="text-xs text-muted-foreground">No Otherwise branch: if none of these answers applies, the assistant stays on this step.</p>}
+   <Button type="button" size="sm" variant="outline" onClick={()=>onChange(addBranch(graph,nodeId).graph)}><Plus className="mr-1 h-3.5 w-3.5"/>Add a branch</Button>
+  </fieldset>
+ </section>;
 }
 
 // Edit one path between steps: where it goes, when it is taken, the order it is checked in, and when it moves on.
