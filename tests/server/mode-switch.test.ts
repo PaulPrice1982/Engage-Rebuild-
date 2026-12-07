@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryService} from './helpers/memory-service.ts';
+import {openStall} from './helpers/open-handle.ts';
 import {loadSource} from './helpers/load-source.ts';
 import * as guardrails from '../../server/shared/guardrails.ts';
 import * as voice from '../../server/shared/voice.ts';
@@ -44,9 +45,10 @@ async function fixture({entry=null,conversation={}}={}){
 
 function liveEntry(tables,{settle=true}={}){
  const order:string[]=[];
- const entry:any={closed:false,audio:[{seq:1}],notify(){},close(){order.push('close');entry.closed=true;},
+ let stall:any=null;
+ const entry:any={closed:false,audio:[{seq:1}],notify(){},close(){order.push('close');entry.closed=true;stall?.release();},
   speech:{generation:5,interrupt(){order.push('stop-audio');}},
-  controller:{flush(){order.push('flush');},drain:()=>settle?new Promise(resolve=>setTimeout(()=>{order.push('settled');tables.Message.push({id:'m-late',workspace_id:'ws-synthetic',conversation_id:'conv-1',role:'agent',content:'Yes, we install garden offices across Surrey.'});resolve(undefined);},20)):new Promise(()=>{})}};
+  controller:{flush(){order.push('flush');},drain:()=>settle?new Promise(resolve=>setTimeout(()=>{order.push('settled');tables.Message.push({id:'m-late',workspace_id:'ws-synthetic',conversation_id:'conv-1',role:'agent',content:'Yes, we install garden offices across Surrey.'});resolve(undefined);},20)):(stall=openStall()).stalled}};
  return {entry,order};
 }
 

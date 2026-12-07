@@ -3,6 +3,7 @@ import test from 'node:test';
 import {createFieldExtractor,readServerEvents,streamEvidence} from '../../server/shared/ai-stream.ts';
 import {completeSentences,createSentenceRelease,nextBoundary,remainderAfter} from '../../server/shared/sentence-release.ts';
 import {speechSegments} from '../../server/shared/speech-segments.ts';
+import {whileOpen} from './helpers/open-handle.ts';
 
 // Synthetic data only. No network: fetch is replaced by a fake that serves a scripted event stream.
 
@@ -52,7 +53,8 @@ function installFetch(sse:string,{byteSize=11,stallAfter=Infinity,reject=false,s
    async pull(controller){
     await new Promise(resolve=>setTimeout(resolve,0));
     if(signal?.aborted)return;
-    if(sent>=stallAfter){await new Promise(()=>{});return;}
+    // A stalled connection stays open (a ref'd handle, as a real socket is) until the request is aborted.
+    if(sent>=stallAfter){await (signal?whileOpen(new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))):new Promise(()=>{}));return;}
     if(offset>=bytes.length){controller.close();return;}
     controller.enqueue(bytes.slice(offset,offset+byteSize));offset+=byteSize;sent++;
    },
@@ -317,13 +319,18 @@ test('an expired deadline ends the stream without a second attempt', async () =>
  }finally{fake.restore();}
 });
 
-test('providers without streaming use the non-streamed path directly', async () => {
- const fake=installFetch('');
- let used:any=null;
+// v0.7: answers are pinned to ChatGPT (OpenAI), so there is no longer a provider without streaming. A workspace saved
+// with any other provider streams from OpenAI; the non-streamed call is only the fallback when the stream fails.
+// (Was "providers without streaming use the non-streamed path directly"; that behaviour was removed by the OpenAI pin
+// and the test was never reached on Node 22 because the test before it ended the file early.)
+test('a workspace saved with another answer provider streams from OpenAI, not the non-streamed path', async () => {
+ const fake=installFetch(openAIEvents(ANSWER));
+ const {rows,service}=fakeService();
  try{
-  const result=await streamEvidence({},{id:'w1',answer_provider:'custom'},REQUEST,{channel:'text',fallback:async(_s:any,_w:any,request:any,channel:any)=>{used={request,channel};return {direct:true};}});
-  assert.deepEqual(result,{direct:true});
-  assert.equal(fake.calls.length,0);
-  assert.equal(used.channel,'text');assert.equal(used.request,REQUEST);
+  const result=await streamEvidence(service,{id:'w1',answer_provider:'custom'},REQUEST,{channel:'text',fallback:async()=>assert.fail('no fallback')});
+  assert.deepEqual(result,ANSWER);
+  assert.equal(fake.calls.length,1);
+  assert.equal(fake.calls[0].url,'https://api.openai.com/v1/responses');
+  assert.equal(rows.length,1);
  }finally{fake.restore();}
 });

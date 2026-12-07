@@ -10,6 +10,7 @@ import {recordQuestion,readState} from '../../server/shared/conversation-state.t
 import {createVoiceClipPlayer} from '../../src/lib/voiceClipPlayer.js';
 import {onsetTracker,isLikelyEcho} from '../../src/lib/speechOnset.js';
 import {connectLiveVoice} from '../../src/lib/liveVoice.js';
+import {whileOpen} from './helpers/open-handle.ts';
 
 const LONG='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey and Sussex. Garden offices start from £18,000. Prices exclude VAT and groundworks. Installation usually takes two weeks once the base is ready. We also offer a ten-year structural guarantee on every building we install. Would you like to know about sizes?';
 
@@ -73,7 +74,7 @@ test('status waits are woken by new audio and are bounded',async()=>{
  const woken=waiter.wait(5000);
  waiter.notify();
  assert.equal(await woken,true);
- const started=Date.now();assert.equal(await waiter.wait(30),false);assert.ok(Date.now()-started>=25);
+ const started=Date.now();assert.equal(await whileOpen(waiter.wait(30)),false);assert.ok(Date.now()-started>=25);
  const extra=Array.from({length:6},()=>waiter.wait(5000));
  assert.equal(waiter.size,4,'At most four requests wait at once');
  waiter.close();
