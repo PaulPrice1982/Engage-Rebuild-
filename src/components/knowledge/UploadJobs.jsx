@@ -11,8 +11,11 @@ const STAGE={queued:'Waiting',starting:'Starting',reading:'Reading',indexing:'In
 const STATUS={queued:'Waiting to start',processing:'Reading',cancel_requested:'Cancelling…',completed:'Added',partially_failed:'Partly added',failed:'Not added',cancelled:'Cancelled'};
 const ACTIVE=['queued','processing','cancel_requested'];
 const RECENT_MS=30*60*1000;
+// The "review and approve" line is hidden once every source the job added is approved on the Knowledge list (the job
+// record keeps the live flag from when it finished, so the current list is the honest answer).
+const awaitingNone=(job,approvedIds)=>{const ids=job.files.flatMap(f=>f.sources.map(s=>s.id)).filter(Boolean);return !!approvedIds&&ids.length>0&&ids.every(id=>approvedIds.has(id));};
 
-export default function UploadJobs({workspace,onFinished,refreshKey=0}){
+export default function UploadJobs({workspace,onFinished,refreshKey=0,approvedIds=null}){
  const [jobs,setJobs]=useState([]),[error,setError]=useState(''),[pending,setPending]=useState({}),[offline,setOffline]=useState(false);
  const known=useRef(new Map());
  const load=useCallback(async()=>{
@@ -26,7 +29,8 @@ export default function UploadJobs({workspace,onFinished,refreshKey=0}){
  },[workspace.id,onFinished]);
  useEffect(()=>{load();},[load,refreshKey]);
  const active=jobs.some(job=>ACTIVE.includes(job.status));
- useEffect(()=>{if(!active)return;const timer=setInterval(load,2000);return()=>clearInterval(timer);},[active,load]);
+ // Polled every second while a job is active, so a finished job never sits on "Waiting to start 0%" for long.
+ useEffect(()=>{if(!active)return;const timer=setInterval(load,1000);return()=>clearInterval(timer);},[active,load]);
  useEffect(()=>{const onFocus=()=>load();window.addEventListener('focus',onFocus);return()=>window.removeEventListener('focus',onFocus);},[load]);
  const act=async(job,action)=>{
   setError('');setPending(p=>({...p,[job.id]:action}));
@@ -54,7 +58,7 @@ export default function UploadJobs({workspace,onFinished,refreshKey=0}){
     {file.error&&<span className="block text-destructive">{file.error}</span>}
     {[...file.refused.map(r=>r.file+': '+r.message),...file.skipped.map(s=>s.file+': '+s.reason)].map(note=><span key={note} className="block text-muted-foreground">{note}</span>)}
    </li>)}</ul>
-   {job.status==='completed'&&<p className="mt-2 text-xs text-muted-foreground">Review and approve the new knowledge below before your assistant uses it{workspace.auto_approve_sources?' (auto approve is on, so it is already approved)':''}.</p>}
+   {job.status==='completed'&&!awaitingNone(job,approvedIds)&&<p className="mt-2 text-xs text-muted-foreground">Review and approve the new knowledge below before your assistant uses it{workspace.auto_approve_sources?' (auto approve is on, so it is already approved)':''}.</p>}
   </li>;})}</ul>
  </section>;
 }

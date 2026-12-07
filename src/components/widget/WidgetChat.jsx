@@ -62,6 +62,9 @@ function framedPage(){const raw=typeof window!=='undefined'&&window.self!==windo
 // Responsiveness dashboard: report when a reply is actually drawn. Never allowed to affect the chat: any missing
 // browser feature or failed request is ignored.
 const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{return Date.now();}};
+// A source uploaded as a file is titled with its file name (ivory-lane-faq.txt). Visitors see a plain title instead:
+// no extension, spaces for dashes and underscores, first letter capitalised (Ivory lane faq). Other titles are unchanged.
+export const sourceLabel=value=>{const text=String(value||'');const m=/^([^\s/\\]+)\.(?:txt|md|csv|tsv|pdf|docx?|xlsx?|json|html?|rtf|zip)$/i.exec(text.trim());if(!m)return text;const plain=m[1].replace(/[-_.]+/g,' ').replace(/\s+/g,' ').trim();return plain?plain.charAt(0).toUpperCase()+plain.slice(1):text;};
 // Visitors who ask their device for reduced motion get the newest message without the smooth scrolling animation.
 const scrollMotion=()=>{try{return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth';}catch{return 'smooth';}};
 function reportDisplayed(sentAt,body,shownMs=null){
@@ -498,7 +501,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                       key={source}
                       className="rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground"
                     >
-                      {source}
+                      {sourceLabel(source)}
                     </span>
                   ))}
                 </div>

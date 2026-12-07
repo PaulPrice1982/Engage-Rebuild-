@@ -90,7 +90,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
    {selectedSources.length>0&&bulkActions.map(operation=><Button key={operation.action} size="sm" variant="outline" disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setDeleteOne(null),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}
    {selectedSources.length>0&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>Clear selection</Button>}
   </div>}
-  <UploadJobs workspace={{...workspace,auto_approve_sources:autoApprove}} onFinished={load} refreshKey={uploadsKey}/>
+  <UploadJobs workspace={{...workspace,auto_approve_sources:autoApprove}} onFinished={load} refreshKey={uploadsKey} approvedIds={new Set(sources.filter(source=>source.approved&&!source.archived).map(source=>source.id))}/>
   {notice&&<p role="status" className="ep-notice">{notice}</p>}
   {error&&!confirmDelete&&<p role="alert" className="ep-error">{error}</p>}
   {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="ep-card"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="ep-empty"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:

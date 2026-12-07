@@ -29,6 +29,9 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  panel.render({...props,refreshKey:1});await flush();tree=panel.render({...props,refreshKey:1});
  check(words(tree).includes('Added')&&finished===1,'once the server reports the job finished, the knowledge list reloads');
  check(!nodes(tree).some(n=>n.type==='progress'),'a finished job shows no progress bar');
+ // v0.7 polish: the review line reflects the Knowledge list now, not the live flag saved when the job finished.
+ check(words(panel.render({...props,refreshKey:1,approvedIds:new Set()})).includes('Review and approve the new knowledge'),'a finished upload whose source is not approved asks for review');
+ check(!words(panel.render({...props,refreshKey:1,approvedIds:new Set(['s1'])})).includes('Review and approve the new knowledge'),'once its source is approved, the upload no longer asks for review');
 }
 // 2. Retry of a partly failed upload, and a refused retry, show the server's answer and error.
 {
