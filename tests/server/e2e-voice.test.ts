@@ -352,7 +352,8 @@ test('6. failure paths: provider unavailable, provider session ended mid-call, b
  providerDown=true;
  try{
   const down=await visitor(workspace.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
-  assert.equal(down.status,502);assert.match(down.data.error,/Live voice is unavailable/);
+  // v0.7 limits: a provider outage or rate limit now offers typed chat (503 voiceBusy) instead of a bare 502.
+  assert.equal(down.status,503);assert.equal(down.data.offerTyped,true);assert.match(down.data.error,/Voice is not available just now\. Type your question/);
  }finally{providerDown=false;}
  const ok=await startCall(visitor(workspace.embed_key));assert.equal(ok.started.status,200,'a failed start leaves no slot held');await ok.stop();
  // Token or session expired at OpenAI mid-call: the provider sends an error and closes the side connection.

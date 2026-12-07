@@ -231,3 +231,20 @@ test('a full platform is logged, flagged under Usage alerts today and emailed on
  // A daily count of voice starts no longer stops a busy customer's visitors (found by the load test).
  assert.doesNotMatch(read('server/functions/manageLiveVoice/entry.ts'),/reserveVoiceUse|Voice usage limit reached/);
 });
+
+test('per-customer voice is alert-only by default; the platform cap is measured capacity times processes, alerted at 70%',async()=>{
+ const {voiceAdmissionCounts}=await import('../../server/shared/voice-capacity.ts');
+ const a=voiceAdmissionCounts(999,999,{id:'big'},{});
+ assert.equal(a.ok,true,'a customer with 999 calls open is never refused by our own cap');assert.equal(a.alerts.customer,true);assert.equal(a.alerts.platform,true);
+ assert.equal(voiceAdmissionCounts(1000,10,{id:'x'},{}).reason,'platform_limit','only the measured platform capacity refuses');
+ assert.equal(voiceAdmissionCounts(1000,10,{id:'x'},{ENGAGE_SERVING_PROCESSES:'2'}).ok,true,'a second process doubles it');
+ assert.equal(voiceAdmissionCounts(5,5,{id:'x',voice_hard_cap:5},{}).reason,'customer_limit','an opt-in staff cap still works');
+ assert.deepEqual(voiceAdmissionCounts(10,10,{id:'x'},{}).alerts,{customer:false,platform:false});
+ const {voiceCapacityAlerts,forgetSeenAlerts:forget}=await import('../../server/shared/usage-limits.ts');forget();
+ const {service}=memoryService({});const warn=console.warn;console.warn=()=>{};
+ try{assert.deepEqual(await voiceCapacityAlerts({service,workspace:{id:'big'},admission:a}),['voice_calls','voice_platform_alert']);
+  assert.deepEqual(await voiceCapacityAlerts({service,workspace:{id:'big'},admission:a}),[],'once a day each');}finally{console.warn=warn;}
+ // A provider rate limit or outage at call start offers typed chat (503 voiceBusy), like a full platform.
+ assert.match(read('server/functions/manageLiveVoice/entry.ts'),/Live voice is unavailable\/[\s\S]*providerUnavailable:true/);
+ assert.match(read('scripts/load/capacity-mixed.ts'),/--fail/);
+});

@@ -66,6 +66,8 @@ export default async function(req){
  }catch(error){
   // v0.7 limits: a full voice capacity offers typed chat at once (the widget keeps the chat open and the voice button usable).
   if(error?.voiceBusy||String(error?.message||'').startsWith('Voice is busy for this customer'))return Response.json({error:VOICE_BUSY_LINE,voiceBusy:true,offerTyped:true},{status:503});
+  // v0.7 limits: the provider refusing or failing a new call (rate limit, capacity, outage, timeout) also offers typed chat.
+  if(/^Live voice is unavailable/.test(String(error?.message||'')))return Response.json({error:'Voice is not available just now. Type your question here and I will answer straight away.',voiceBusy:true,offerTyped:true,providerUnavailable:true},{status:503});
   const safe=/^(Live voice is unavailable|The live voice control connection could not open)/.test(error.message||'');return Response.json({error:safe?error.message:'Live voice could not start. Please try again or type your question.'},{status:502});}
 }
 
