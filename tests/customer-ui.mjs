@@ -429,6 +429,18 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
  check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
+// v0.7 guide: plain wording for shop staff. List rows say how often a record was used in answers (not "hits"), and
+// a saved request shows its consent time in UK format, with no raw conversation ID or ISO timestamp.
+{
+ const hitsLine=uiMount.mount('src/components/portal/ListParts.jsx','HitsLine',{});
+ check(uiMount.words(hitsLine.render({count:1}))==='Used in 1 answer this month'&&uiMount.words(hitsLine.render({count:3}))==='Used in 3 answers this month','list rows say Used in N answers this month');
+ const requests=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[
+  {id:'r1',name:'Emily Carter',email:'emily@example.com',phone:'',details:'Saturday appointment',request_type:'booking',status:'new',conversation_id:'5fb0185214a5fa542a3f01f6',consent_at:'2026-07-01T09:05:00.000Z',delivery_status:'Appointment request saved for the team.'},
+  {id:'r2',name:'Priya Shah',email:'priya@example.com',phone:'',details:'Alterations',request_type:'callback',status:'new'}]}})}}});
+ const ws={id:'w',display_timezone:'Europe/London'};requests.render({workspace:ws});await flush();await flush();const text=words(requests.render({workspace:ws}));
+ check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
+ check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.

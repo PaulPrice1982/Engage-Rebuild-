@@ -57,8 +57,8 @@ function PopularSources({workspaceId,number}){
   {state.error&&<p role="alert" className="ep-error">{state.error}</p>}
   {state.truncated&&<p role="alert" className="ep-error">This month reached the reporting record limit, so these counts are partial.</p>}
   {state.loading?<p role="status" className="text-sm text-muted-foreground">Loading usage…</p>:!state.sources.length?(!state.error&&<p className="ep-usage-empty text-sm text-muted-foreground">No instant replies, Knowledge sources or Conversation Web routes were used in answers in this month. Counts start from real website conversations; tests are not included.</p>):
-  <div className="overflow-x-auto"><table className="ep-usage-table"><thead><tr><th scope="col">Source</th><th scope="col">Area</th><th scope="col" className="ep-usage-hits">Hits</th></tr></thead><tbody>{state.sources.map(row=><tr key={row.area+':'+row.key}><td>{row.label}</td><td>{row.areaLabel}</td><td className="ep-usage-hits">{number(row.hits)}</td></tr>)}</tbody></table></div>}
-  <p className="mt-2 text-xs text-muted-foreground">A hit is one visitor message answered using that source. Months use UK time (Europe/London).</p>
+  <div className="overflow-x-auto"><table className="ep-usage-table"><thead><tr><th scope="col">Source</th><th scope="col">Area</th><th scope="col" className="ep-usage-hits">Answers</th></tr></thead><tbody>{state.sources.map(row=><tr key={row.area+':'+row.key}><td>{row.label}</td><td>{row.areaLabel}</td><td className="ep-usage-hits">{number(row.hits)}</td></tr>)}</tbody></table></div>}
+  <p className="mt-2 text-xs text-muted-foreground">Answers counts each visitor message answered using that source. Months use UK time (Europe/London).</p>
  </section>;
 }
 export default function TelemetryDashboard({workspace=undefined,platform=false,staff=false}){
