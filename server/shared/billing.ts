@@ -364,14 +364,21 @@ export function monthCharges(subscription:any,month:string,dayRows:Map<string,an
  const changes=parts.slice(1).filter((part,index)=>JSON.stringify(planOnly(part.plan))!==JSON.stringify(planOnly(parts[index].plan)));
  const values=Object.fromEntries(VALUE_KEYS.map(key=>[key,segments.reduce((n,seg)=>n+(Number(seg[key])||0),0)]));
  const lastDay=planned.length?planned[planned.length-1].to:monthLast(month);
+ // v0.7 fix-staff (QA D8): a month the plan only partly covers (it started or ended in the month, with no plan change)
+ // has an allowance shared by days. The dashboard and the Charges page both say so in the same words, with the
+ // part-month and full-month figures, so "68 of 84" is never left unexplained.
+ const coveredDays=planned.reduce((n,part)=>n+part.days,0);
+ const part_month=planned.length===1&&coveredDays<total?(()=>{const p=planned[0],from=p.from,to=p.to;
+  const text=(from>monthFirst(month)?'Your plan started on '+ukDate(from):'Your plan ended on '+ukDate(addDays(to,1)))+', so this part month includes '+p.included_minutes+' of the '+p.plan.included_voice_minutes+' voice minutes and '+p.included_replies+' of the '+p.plan.included_replies+' replies a full month includes (shared by days, '+p.days+' of '+total+').';
+  return {from,to,days:p.days,total_days:total,included_minutes:p.included_minutes,included_replies:p.included_replies,full_minutes:p.plan.included_voice_minutes,full_replies:p.plan.included_replies,text};})():null;
  return {month,currency,has_plan:planned.length>0,parts,cap_amount:capSettingsOn(capRow,lastDay).cap_amounts[currency]||0,
   capped_conversations:values.capped_conversations,billing_conversations:values.billing_conversations,raw_minutes:values.raw_voice_minutes,raw_replies:values.raw_replies,
   uncapped_value:round2(values.uncapped_value),capped_value:round2(values.capped_value),absorbed_value:round2(values.absorbed_value),plan_fee:planFee,included_minutes:sum('included_minutes'),included_replies:sum('included_replies'),
   used_minutes:sum('used_minutes'),used_replies:sum('used_replies'),overage_minutes:sum('overage_minutes'),overage_replies:sum('overage_replies'),
   overage_minutes_charge:overageMinutesCharge,overage_replies_charge:overageRepliesCharge,overage_charge:round2(overageMinutesCharge+overageRepliesCharge),
   total:round2(planFee+overageMinutesCharge+overageRepliesCharge),
-  plan_changes:changes.map(part=>({from:part.from,plan:part.plan?.tier_name||'No plan'})),
-  notes:changes.map(part=>part.plan?'Plan changed to '+part.plan.tier_name+' from '+ukDate(part.from)+'. The new plan applies from that date, with its fee and allowance shared by days.':'The plan ended on '+ukDate(part.from)+'.')};
+  plan_changes:changes.map(part=>({from:part.from,plan:part.plan?.tier_name||'No plan'})),part_month,
+  notes:[...(part_month?[part_month.text]:[]),...changes.map(part=>part.plan?'Plan changed to '+part.plan.tier_name+' from '+ukDate(part.from)+'. The new plan applies from that date, with its fee and allowance shared by days.':'The plan ended on '+ukDate(part.from)+'.')]};
 }
 
 const VALUE_KEYS=['uncapped_value','capped_value','absorbed_value','capped_conversations','billing_conversations','raw_voice_minutes','raw_replies'];
@@ -609,7 +616,7 @@ export async function billingOverview(service:any,workspace:any,options:any={}){
  const usedMinutes=charges.used_minutes,usedReplies=charges.used_replies;
  const percent=(used:number,included:number)=>included>0?Math.round(used/included*1000)/10:null;
  return {month,timeZone,today,currency:charges.currency,plan,
-  allowance:{minutes:{used:usedMinutes,included:charges.included_minutes,percent:percent(usedMinutes,charges.included_minutes)},replies:{used:usedReplies,included:charges.included_replies,percent:percent(usedReplies,charges.included_replies)}},
+  allowance:{minutes:{used:usedMinutes,included:charges.included_minutes,percent:percent(usedMinutes,charges.included_minutes)},replies:{used:usedReplies,included:charges.included_replies,percent:percent(usedReplies,charges.included_replies)},part_month:exact.part_month||null},
   overage:{minutes:charges.overage_minutes,replies:charges.overage_replies,minutes_charge:charges.overage_minutes_charge,replies_charge:charges.overage_replies_charge,total:charges.overage_charge},
   cap:{amount:exact.cap_amount,capped_conversations:exact.capped_conversations,absorbed_value:exact.absorbed_value},
   forecast:forecastMonth({dayRows:rows,today,firstDay,charges:exact,prices:plan}),charges};

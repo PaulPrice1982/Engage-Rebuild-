@@ -294,3 +294,26 @@ test('staff roles: no role reads as administrator, explicit owners stay owners, 
  // The first account made by db:bootstrap is an explicit owner.
  assert.match(await readFile('scripts/bootstrap.ts','utf8'),/role:'admin',staff_role:'owner'/);
 });
+
+// ---------- QA D8: dashboard and Charges show the same allowance, and a part month says so ----------
+test('a part month: the dashboard and Charges use the same allowance figures and both explain the proration',async()=>{
+ // Tier 2 includes 84 voice minutes and 840 replies a month. Starting 22/12 covers 10 of December's 31 days:
+ // 84 x 10/31 = 27.1, so 27 minutes; 840 x 10/31 = 270.97, so 271 replies.
+ assert.equal(tier('tier-2').included_voice_minutes,84);assert.equal(tier('tier-2').included_replies,840);
+ const sub=subscribe('tier-2','2026-12-22');
+ const c=monthCharges(sub,'2026-12',new Map());
+ assert.equal(c.included_minutes,27);assert.equal(c.included_replies,271);
+ assert.deepEqual([c.part_month.full_minutes,c.part_month.full_replies,c.part_month.days,c.part_month.total_days],[84,840,10,31]);
+ assert.equal(c.part_month.text,'Your plan started on 22/12/2026, so this part month includes 27 of the 84 voice minutes and 271 of the 840 replies a full month includes (shared by days, 10 of 31).');
+ assert.equal(c.notes[0],c.part_month.text,'Charges shows the same sentence');
+ assert.equal(monthCharges(sub,'2027-01',new Map()).part_month,null,'a full month needs no note');
+ // The same figures reach both screens.
+ const f=memoryService({Workspace:[{...WS,created_date:'2026-12-01T09:00:00.000Z'}],CustomerSubscription:[sub],PlanTier:[]});
+ const now=new Date('2026-12-28T12:00:00Z');
+ const overview=await billing.billingOverview(f.service,f.tables.Workspace[0],{now});
+ const statement=await billing.chargesStatement(f.service,f.tables.Workspace[0],{now});
+ const december=statement.months.find((m:any)=>m.month==='2026-12');
+ assert.equal(overview.allowance.minutes.included,december.included_minutes);assert.equal(overview.allowance.replies.included,december.included_replies);
+ assert.equal(overview.allowance.part_month.text,december.notes[0]);
+ const ui=await readFile('src/components/billing/UsageAllowance.jsx','utf8');assert.match(ui,/overview\.allowance\.part_month\.text/);
+});

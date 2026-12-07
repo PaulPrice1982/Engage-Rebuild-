@@ -48,7 +48,7 @@ export default function ChargesPage({workspace}){
     <div><dt className="text-muted-foreground">Plan</dt><dd>{plan.tier_name}</dd></div>
     <div><dt className="text-muted-foreground">Billing</dt><dd>{cycleLabel(plan.billing_cycle)}</dd></div>
     <div><dt className="text-muted-foreground">Monthly fee</dt><dd>{money(plan.monthly_fee,currency)}{plan.billing_cycle==='annual_upfront'?' a month ('+money(plan.annual_upfront_fee,currency)+' a year)':''}{plan.discount_pct>0?' less '+plan.discount_pct+'%'+(plan.discount_end_date?' until '+ukDay(plan.discount_end_date):''):''}</dd></div>
-    <div><dt className="text-muted-foreground">Included each month</dt><dd>{count(plan.included_voice_minutes)} voice minutes and {count(plan.included_replies)} replies</dd></div>
+    <div><dt className="text-muted-foreground">Included in a full month</dt><dd>{count(plan.included_voice_minutes)} voice minutes and {count(plan.included_replies)} replies</dd></div>
     <div><dt className="text-muted-foreground">Over your allowance</dt><dd>{money(plan.overage_per_voice_minute,currency)} a voice minute, {money(plan.overage_per_reply,currency)} a reply</dd></div>
     <div><dt className="text-muted-foreground">Renews</dt><dd>{ukDay(plan.renewal_date)||'Not set'}</dd></div>
    </dl>:<p className="mt-2 text-sm">Detent has not set up your plan yet.</p>}
