@@ -1,0 +1,418 @@
+// v0.7 customer portal and website widget end-to-end check, driven in Chrome through playwright-core.
+//
+//   Local (default): node --import tsx scripts/e2e-portal.mjs
+//     Seeds a throwaway SQLite database with one Detent staff account, starts the API (the provider stub answers, never
+//     a real model) and the Vite front end, and a plain test page on another origin. Staff run the onboarding wizard
+//     and invite the owner; the owner sets a password from the invitation and does the rest.
+//   Against a running system (for example production):
+//     E2E_BASE_URL=https://engage.example E2E_OWNER_EMAIL=... E2E_OWNER_PASSWORD=... node --import tsx scripts/e2e-portal.mjs
+//     Nothing is started or seeded. The owner signs in and checks every page. Steps that change the customer's live
+//     set-up (uploads, logo, the assistant switch) run only with E2E_CHANGES=1. The widget is checked on a local test
+//     page only when E2E_HOST_ORIGIN names an origin that the workspace allows (served by this script on E2E_HOST_PORT).
+//
+// Credentials only ever come from the environment (or, locally, are generated in memory) and are never printed.
+// Environment (all optional locally): E2E_API_PORT (3122), E2E_WEB_PORT (5222), E2E_HOST_PORT (5322), E2E_DIR (scratch
+// folder), E2E_SHOTS (screenshot folder, default <E2E_DIR>/shots), CHROME_PATH, E2E_KEEP=1 keeps the scratch folder.
+// The exit code is the number of failed checks (capped at 100); a summary and every finding are printed at the end.
+import {spawn} from 'node:child_process';
+import {mkdtempSync,mkdirSync,rmSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
+import {createServer as httpServer} from 'node:http';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+
+const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
+const remote=process.env.E2E_BASE_URL?String(process.env.E2E_BASE_URL).replace(/\/+$/,''):'';
+const changes=!remote||process.env.E2E_CHANGES==='1';
+const apiPort=Number(process.env.E2E_API_PORT||3122),webPort=Number(process.env.E2E_WEB_PORT||5222),hostPort=Number(process.env.E2E_HOST_PORT||5322);
+const dir=process.env.E2E_DIR||mkdtempSync(join(tmpdir(),'engage-portal-e2e-'));
+const shots=process.env.E2E_SHOTS||join(dir,'shots');mkdirSync(shots,{recursive:true});
+const base=remote||'http://localhost:'+webPort;
+// The visitor's page is on a different origin from the portal (127.0.0.1 is not localhost to the browser).
+const hostOrigin=process.env.E2E_HOST_ORIGIN||(remote?'':'http://127.0.0.1:'+hostPort);
+const staff={email:process.env.E2E_STAFF_EMAIL||(remote?'':'staff@e2e.invalid'),password:process.env.E2E_STAFF_PASSWORD||(remote?'':randomBytes(18).toString('base64url'))};
+const owner={email:process.env.E2E_OWNER_EMAIL||(remote?'':'owner@ivorylane.invalid'),password:process.env.E2E_OWNER_PASSWORD||(remote?'':randomBytes(18).toString('base64url'))};
+const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'uploads'),
+ PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:base,TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),ENGAGE_PROVIDER_STUB:'on',
+ ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:join(dir,'local'),
+ ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:''};
+for(const key of ['E2E_STAFF_PASSWORD','E2E_OWNER_PASSWORD'])delete env[key];
+
+const started=[];const findings=[];let failures=0,passes=0;
+const check=(ok,label,detail='')=>{if(ok){passes++;console.log('ok   '+label);}else{failures++;findings.push(label+(detail?': '+detail:''));console.log('FAIL '+label+(detail?' ('+detail+')':''));}return ok;};
+const note=text=>{findings.push('NOTE '+text);console.log('note '+text);};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(test,ms,label){const end=Date.now()+ms;let last;while(Date.now()<end){try{const v=await test();if(v)return v;}catch(error){last=error;}await wait(250);}throw new Error('Timed out waiting for '+label+(last?': '+last.message:''));}
+function run(args,{wait:waitFor=false,extra={}}={}){
+ const child=spawn(process.execPath,args,{cwd:root,env:{...env,...extra},stdio:['ignore','pipe','pipe']});
+ let out='';child.stdout.on('data',d=>{out+=d;});child.stderr.on('data',d=>{out+=d;});
+ if(!waitFor){started.push(child);return {child,output:()=>out};}
+ return new Promise((ok,fail)=>child.on('exit',code=>code===0?ok(out):fail(new Error('Exited '+code+': '+out.slice(-1500)))));
+}
+async function stopAll(){for(const child of started.reverse())if(child.exitCode===null){child.kill('SIGTERM');await new Promise(r=>{const t=setTimeout(()=>{child.kill('SIGKILL');r();},5000);child.on('exit',()=>{clearTimeout(t);r();});});}}
+
+// What the customer sees: no em dashes, UK dates (DD/MM/YYYY), no US or ISO dates.
+const EM_DASH=/—/;
+const US_OR_ISO_DATE=/\b(?:\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}|\d{1,2}\/(?:1[3-9]|2\d|3[01])\/\d{4})\b/;
+const AMERICAN=/\b(?:color|organization|organize|canceled|favorite|behavior|center|analyze|customize|authorize|license plate|catalog)\b/i;
+function textChecks(label,text){
+ const dash=text.match(new RegExp('.{0,40}'+EM_DASH.source+'.{0,40}'));check(!dash,label+': no em dash',dash?.[0]);
+ const date=text.match(US_OR_ISO_DATE);check(!date,label+': dates are DD/MM/YYYY',date?.[0]);
+ const us=text.match(AMERICAN);if(us)note(label+': possible US spelling "'+us[0]+'"');
+}
+async function noHorizontalScroll(page,label){
+ const sizes=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:window.innerWidth,wide:[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.right>window.innerWidth+1&&getComputedStyle(e).position!=='fixed';}).slice(0,3).map(e=>e.tagName.toLowerCase()+(e.id?'#'+e.id:'')+(e.getAttribute('aria-label')?'['+e.getAttribute('aria-label')+']':'')+'.'+String(e.className||'').split(' ').slice(0,2).join('.'))}));
+ return check(sizes.scroll<=sizes.width+1,label+': no horizontal scroll at '+sizes.width+'px',sizes.scroll+'px wide; '+sizes.wide.join(', '));
+}
+function watchConsole(page,label){
+ const errors=[];
+ page.on('console',m=>{if(m.type()==='error')errors.push(m.text().slice(0,300));});
+ page.on('pageerror',e=>errors.push('page error: '+e.message.slice(0,300)));
+ page.on('response',r=>{if(r.status()>=500)errors.push(r.status()+' '+r.url().replace(/[?#].*/,''));});
+ return {take:()=>errors.splice(0),label};
+}
+const safeName=s=>s.replace(/[^a-z0-9]+/gi,'-').toLowerCase();
+// Text the customer can read: drop <select> lists (time zone names such as America/North_Dakota/Center are data) and
+// code blocks (the installation code's CSS says center).
+const readable=locator=>locator.evaluate(el=>{const copy=el.cloneNode(true);copy.querySelectorAll('select,script,style,datalist,pre,code').forEach(n=>n.remove());document.body.appendChild(copy);copy.style.cssText='position:absolute;left:-99999px;top:0;width:1200px';const text=copy.innerText;copy.remove();return text;});
+const shot=(page,name)=>page.screenshot({path:join(shots,safeName(name)+'.png'),fullPage:true}).catch(()=>{});
+
+// The customer menu, in portal order, and what each page must show once loaded.
+const PAGES=[
+ ['dashboard','Dashboard',/Assistant on website/],
+ ['instant','Instant replies',/instant repl/i],
+ ['flows','Conversation Web',/Conversation Web|journey/i],
+ ['knowledge','Knowledge',/knowledge/i],
+ ['live','Live conversations',/conversation/i],
+ ['bd','Enquiry setup',/Upload and go|enquir/i],
+ ['proactive','Proactive messages',/message/i],
+ ['leads','Leads',/lead/i],
+ ['calendar','Calendar',/hours|appointment|calendar/i],
+ ['team','Team calendars',/team|calendar/i],
+ ['content','Content',/brochure|guide|content/i],
+ ['preferences','Voice & region',/voice|region|time zone|timezone/i],
+ ['agent','Assistant',/Logo|Assistant name/i],
+ ['connections','Connections',/connect/i],
+ ['actions','Detent Actions',/action/i],
+ ['shop','Shop and payments',/store|shop|payment/i],
+ ['charges','Charges',/plan|allowance|charge/i],
+ ['conversations','Conversations',/conversation/i],
+ ['preview','Try assistant',/assistant/i],
+ ['embed','Add to website',/Assistant on website/],
+ ['support','Support',/support|request/i],
+];
+async function settle(page){
+ await page.waitForLoadState('networkidle',{timeout:15000}).catch(()=>{});
+ await until(async()=>!(await page.locator('[data-section] [role=status]:has-text("Loading"), [data-section] :text-matches("^Loading[^.]*…$")').count()),15000,'loading to finish').catch(()=>{});
+}
+async function checkPage(page,watch,[id,title,expect],width,{allowAlert=null}={}){
+ const label=title+(width?' @'+width+'px':'');
+ await page.goto(base+'/portal?section='+id,{waitUntil:'domcontentloaded'});
+ const panel=page.locator('[data-section="'+id+'"]');
+ const shown=await panel.waitFor({timeout:20000}).then(()=>true,()=>false);
+ if(!check(shown,label+': page opens')){await shot(page,'page-'+id+(width?'-'+width:''));return;}
+ await settle(page);
+ const text=await panel.innerText();
+ check(text.trim().length>=40&&expect.test(text),label+': panel is not blank',text.trim().slice(0,120).replace(/\s+/g,' '));
+ const stuck=await panel.locator(':text-matches("^(Loading|Opening)[^.]{0,60}…$")').allInnerTexts();
+ check(!stuck.length,label+': nothing left loading',stuck.join(' | '));
+ const alerts=(await panel.locator('[role=alert]').allInnerTexts()).filter(t=>t.trim()&&!(allowAlert&&allowAlert.test(t)));
+ check(!alerts.length,label+': no error message',alerts.join(' | ').slice(0,300));
+ textChecks(label,await readable(page.locator('body')));
+ if(width)await noHorizontalScroll(page,label);
+ const errors=watch.take();check(!errors.length,label+': no console errors',errors.slice(0,3).join(' | '));
+ await shot(page,'page-'+id+(width?'-'+width:''));
+}
+
+async function signIn(page,who){
+ await page.goto(base+'/login',{waitUntil:'domcontentloaded'});
+ await page.fill('#email',who.email);await page.fill('#password',who.password);await page.click('button[type=submit]');
+ await page.waitForURL(u=>!u.pathname.startsWith('/login'),{timeout:30000,waitUntil:'commit'}).catch(async()=>{await shot(page,'sign-in-failed');throw new Error('Sign in failed for the '+(who===staff?'staff':'owner')+' account: '+(await page.locator('[role=alert], .text-destructive').allInnerTexts()).join(' '));});
+}
+
+export async function main(){
+ const {chromium}=await import('playwright-core');
+ let hostServer=null,hostHtml='<!doctype html><title>Ivory Lane Bridal test page</title><h1>Test page</h1>';
+ if(!remote){
+  await run(['--import','tsx','scripts/bootstrap.ts'],{wait:true,extra:{BOOTSTRAP_ADMIN_EMAIL:staff.email,BOOTSTRAP_ADMIN_PASSWORD:staff.password}});
+  const api=run(['--import','tsx','server/index.ts']);
+  await until(async()=>(await fetch('http://127.0.0.1:'+apiPort+'/api/health/ready')).status===200,90000,'the API ('+api.output().slice(-500)+')');
+  const {createServer}=await import('vite');const react=(await import('@vitejs/plugin-react')).default;
+  const vite=await createServer({root,configFile:false,logLevel:'error',plugins:[react()],resolve:{alias:{'@':join(root,'src')}},server:{port:webPort,strictPort:true,host:'0.0.0.0',proxy:{'/api':'http://127.0.0.1:'+apiPort}}});
+  await vite.listen();started.push({exitCode:null,kill:()=>{vite.close();},on:(_e,done)=>{vite.close().then(done);}});
+ }
+ if(hostOrigin){
+  hostServer=httpServer((_req,res)=>{res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});res.end(hostHtml);});
+  await new Promise((r,f)=>{hostServer.once('error',f);hostServer.listen(hostPort,'0.0.0.0',r);});
+  started.push({exitCode:null,kill:()=>hostServer.close(),on:(_e,done)=>hostServer.close(()=>done())});
+ }
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
+ try{
+  const ctx={browser,owner,staff,base,remote,changes,hostOrigin,dir,shots,setHostHtml:html=>{hostHtml=html;}};
+  for(const phase of PHASES){
+   if(phase.when&&!phase.when(ctx)){console.log('skip '+phase.name);continue;}
+   console.log('\n== '+phase.name);
+   try{await phase.run(ctx);}catch(error){check(false,phase.name+' completed',String(error?.message||error).slice(0,600));}
+  }
+ }finally{await browser.close();}
+}
+
+async function ownerPage(c,width,{isMobile=false,hasTouch=false,height=900}={}){
+ const context=await c.browser.newContext({viewport:{width,height},isMobile,hasTouch,...(c.ownerState?{storageState:c.ownerState}:{})});const page=await context.newPage();
+ if(!c.ownerState){await signIn(page,c.owner);c.ownerState=await context.storageState();}
+ return {context,page};
+}
+// Calls a console function as the signed-in owner (the session cookie, never a token in the script).
+const api=(page,name,body)=>page.evaluate(async([name,body])=>{const r=await fetch('/api/functions/'+name,{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();},[name,body]);
+async function workspaceOf(page){const data=await api(page,'getWorkspaceData',{action:'workspaces'});const ws=data?.workspaces?.[0]?.workspace;if(!ws)throw new Error('The owner has no workspace.');return ws;}
+const BRIDAL_FAQ=['Ivory Lane Bridal: frequently asked questions','','Bridal appointments last 90 minutes and cost £25.00, which is taken off the price of your dress when you order.','We are open Tuesday to Saturday, 10:00 to 17:30, and closed on Sundays and Mondays.','Please order your dress at least 6 months before your wedding. Most gowns take 16 to 20 weeks to arrive.','Our gowns start at £950.00 and most brides spend between £1,200.00 and £2,000.00.','Alterations are done in house and usually start at £150.00.','Free parking is available behind the shop on Mill Lane.',''].join('\n');
+async function bridalWorkbook(){
+ const {xlsx}=await import('../tests/server/helpers/zip-fixture.ts');
+ const turns=(id,pairs)=>pairs.flatMap(([bride,consultant],i)=>[[id,String(i*2+1),'Bride',bride],[id,String(i*2+2),'Bridal Consultant',consultant]]);
+ const booking=day=>[['Hi, I am getting married next June and would love to book a bridal appointment.','Congratulations! Our bridal appointments last 90 minutes. Which day suits you?'],['Could I come on a '+day+' morning?','Yes, '+day+' mornings are popular. Would 10:00 or 11:30 work?'],['10:00 please. Can I bring my mum and sister?','Of course, up to three guests are welcome. May I take your name and email to confirm?']];
+ const budget=[['How much are your wedding dresses?','Our gowns start at £950.00 and most brides spend between £1,200.00 and £2,000.00. Do you have a budget in mind?'],['Around £1,500.00.','That gives you a lovely choice. Would you like to book an appointment to try some on?']];
+ return xlsx([{name:'Scenario index',rows:[['ID','Scenario group','Scenario'],['BR001','Booking an appointment','Saturday'],['BR002','Booking an appointment','Thursday'],['BR003','Prices and budget','Budget']]},
+  {name:'Conversation scripts',rows:[['ID','Turn','Character','Dialogue'],...turns('BR001',booking('Saturday')),...turns('BR002',booking('Thursday')),...turns('BR003',budget)]}]);
+}
+async function testPng(){
+ const {deflateSync,crc32}=await import('node:zlib');
+ const chunk=(type,data)=>{const t=Buffer.from(type);const len=Buffer.alloc(4);len.writeUInt32BE(data.length);const crc=Buffer.alloc(4);crc.writeUInt32BE(crc32(Buffer.concat([t,data]))>>>0);return Buffer.concat([len,t,data,crc]);};
+ const head=Buffer.alloc(13);head.writeUInt32BE(64,0);head.writeUInt32BE(64,4);head[8]=8;head[9]=2;
+ const raw=Buffer.concat(Array.from({length:64},()=>Buffer.concat([Buffer.from([0]),Buffer.alloc(64*3,Buffer.from([200,160,120]))])));
+ return Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),chunk('IHDR',head),chunk('IDAT',deflateSync(raw)),chunk('IEND',Buffer.alloc(0))]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+const PHASES=[
+ {name:'Staff onboarding wizard and owner invitation',when:c=>!c.remote||(c.staff.email&&c.staff.password&&process.env.E2E_ONBOARD==='1'),run:async c=>{
+  const context=await c.browser.newContext({viewport:{width:1360,height:900}});const page=await context.newPage();
+  await signIn(page,c.staff);
+  await page.goto(base+'/admin/customers');await page.getByRole('button',{name:'New customer'}).click();
+  const d=page.locator('[role=dialog]');
+  await d.getByLabel('Business name').fill('Ivory Lane Bridal');
+  await d.getByLabel('Customer admin email').fill(c.owner.email);
+  await d.getByLabel('Main website').fill(c.hostOrigin||'https://ivorylane.example');
+  await d.locator('select').first().selectOption({label:'Retail and e-commerce'});
+  for(let step=2;step<=8;step++){
+   await d.getByRole('button',{name:'Save and continue'}).click();
+   await until(async()=>(await d.locator('nav[aria-label="Onboarding steps"] button').nth(step-2).innerText()).includes('✓'),20000,'step '+(step-1)+' saved');
+   const alerts=await d.locator('[role=alert]').allInnerTexts();if(alerts.length)throw new Error('Onboarding step '+(step-1)+': '+alerts.join(' '));
+  }
+  check(true,'staff saved every onboarding step');
+  textChecks('Onboarding review',await d.innerText());
+  await d.getByRole('button',{name:'Finish and keep paused'}).click();
+  await d.getByText('Onboarding complete. The assistant is paused.').waitFor({timeout:20000}).then(()=>check(true,'onboarding finishes with the assistant paused'),async()=>check(false,'onboarding finishes with the assistant paused',(await d.locator('[role=alert]').allInnerTexts()).join(' ')));
+  await shot(page,'staff-onboarding-finished');
+  await d.getByRole('button',{name:'Send owner invitation'}).click();
+  await d.getByText(/Invitation sent/).waitFor({timeout:15000});check(true,'owner invitation sent');
+  await context.close();
+  // The invitation (local outbox) holds the set-password link. It is used here and never printed.
+  const outbox=join(dir,'local','outbox');
+  const mail=readdirSync(outbox).map(n=>JSON.parse(readFileSync(join(outbox,n),'utf8'))).find(m=>m.to===c.owner.email&&/invitation/i.test(m.subject));
+  const link=String(mail?.body||'').match(/https?:\/\/\S+/)?.[0];
+  if(!check(!!link,'the invitation holds a set-password link'))return;
+  const ownerContext=await c.browser.newContext({viewport:{width:1360,height:900}});const ownerPage=await ownerContext.newPage();
+  await ownerPage.goto(link);await ownerPage.fill('#password',c.owner.password);await ownerPage.fill('#confirm',c.owner.password);await ownerPage.click('button[type=submit]');
+  await ownerPage.waitForURL(u=>u.pathname.startsWith('/login'),{timeout:20000}).then(()=>check(true,'owner set a password from the invitation'),()=>check(false,'owner set a password from the invitation'));
+  await ownerContext.close();
+ }},
+ {name:'Owner signs in and every customer page loads (desktop)',run:async c=>{
+  const {context,page}=await ownerPage(c,1360);
+  const watch=watchConsole(page,'portal');
+  await page.goto(base+'/portal');await page.locator('[data-section]').waitFor({timeout:30000});
+  check(true,'owner reaches the portal');
+  c.workspace=await workspaceOf(page);
+  const settings=page.locator('button.ep-settings-toggle');if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
+  const menu=page.locator('nav[aria-label="Workspace sections"]');
+  const missing=[];for(const [,title] of PAGES)if(!await menu.locator('a[aria-label="'+title+'"]').count())missing.push(title);
+  check(!missing.length,'every customer page is in the menu',missing.join(', '));
+  watch.take();
+  for(const item of PAGES)await checkPage(page,watch,item,0,{allowAlert:item[0]==='preview'?/switched off/:null});
+  await context.close();
+ }},
+ {name:'Knowledge upload: what the screen says against what the server has finished',when:c=>c.changes,run:async c=>{
+  const {context,page}=await ownerPage(c,1360);
+  const faq=join(dir,'ivory-lane-faq.txt'),gowns=join(dir,'ivory-lane-gowns.csv');
+  writeFileSync(faq,BRIDAL_FAQ);writeFileSync(gowns,['Gown,Designer,Price,Sizes',...Array.from({length:400},(_,i)=>'Gown '+(i+1)+',Designer '+(i%7+1)+',£'+(900+i*10)+'.00,UK 6 to 22')].join('\n')+'\n');
+  for(const file of [faq,gowns]){
+   const name=file.split('/').pop();
+   await page.goto(base+'/portal?section=knowledge');await settle(page);
+   await page.getByRole('button',{name:'Add knowledge'}).first().click();
+   const dialog=page.locator('[role=dialog]');await dialog.getByRole('tab',{name:'Upload file'}).click();
+   await dialog.locator('#source-file').setInputFiles(file);
+   const t0=Date.now();await dialog.getByRole('button',{name:'Import for review'}).click();
+   const timeline=[];let last='',early='';
+   for(let i=0;i<120;i++){
+    const ui=(await page.locator('[data-section]').innerText().catch(()=>'')).replace(/\s+/g,' ');
+    const jobs=await api(page,'manageJobs',{action:'list',workspaceId:c.workspace.id,type:'knowledge_upload',limit:5}).then(r=>r.jobs||[]).catch(()=>[]);
+    const job=jobs.find(j=>JSON.stringify(j).includes(name));
+    // What the screen says about this file only: from its name up to the next file name.
+    const row=ui.split(name).slice(1).map(part=>part.split(/\S+\.(?:txt|csv|pdf|docx|xlsx|md)\b/)[0].slice(0,120)).map(part=>name+part).join(' / ').slice(0,240);
+    const toast=(await page.locator('li[role=status], [data-state=open][role=status]').allInnerTexts().catch(()=>[])).join(' ').replace(/\s+/g,' ').slice(0,160);
+    const state='ui: '+row+(toast?' | toast: '+toast:'')+' | server: '+(job?job.status+' '+(job.progress?.percent??'')+'%':'no job (read straight away)');
+    if(state!==last){timeline.push((Date.now()-t0)+'ms '+state);last=state;}
+    const claimsDone=/\bAdded\b|100%|Awaiting approval|passages?/.test(row);
+    if(job&&claimsDone&&!['completed','succeeded','done'].includes(String(job.status))&&!early)early=(Date.now()-t0)+'ms: screen "'+row.slice(0,100)+'" while the server job is '+job.status;
+    if(/Awaiting approval|\bApproved\b|Could not be added/.test(row)&&(!job||['completed','succeeded','done','failed'].includes(String(job.status))))break;
+    await wait(250);
+   }
+   note('Knowledge upload '+name+' timeline: '+timeline.join(' -> '));
+   check(!early,'Knowledge upload '+name+': the screen does not say it is ready before the server has finished',early);
+   await shot(page,'knowledge-after-'+name);
+  }
+  textChecks('Knowledge after upload',await readable(page.locator('body')));
+  await context.close();
+ }},
+ {name:'Conversation Web: approve knowledge, upload a bridal journeys spreadsheet, go live',when:c=>c.changes,run:async c=>{
+  const {context,page}=await ownerPage(c,1360);const watch=watchConsole(page,'flows');
+  const book=join(dir,'ivory-lane-journeys.xlsx');writeFileSync(book,await bridalWorkbook());
+  await page.goto(base+'/portal?section=flows');await settle(page);
+  const setup=page.locator('section[aria-label="Upload and go"]').first(),opener=page.getByRole('button',{name:/Set up from your knowledge/}).first();
+  // The set-up screen opens by itself when there are no conversations yet; otherwise it is a Quick action.
+  await until(async()=>await setup.isVisible().catch(()=>false)||await opener.isVisible().catch(()=>false),30000,'Conversation Web to load');
+  if(!await setup.isVisible().catch(()=>false))await opener.click();
+  await setup.waitFor({timeout:20000});
+  const approve=setup.getByRole('button',{name:/^Approve \d+ ready source/});
+  if(await approve.count()){await approve.click();await until(async()=>!(await approve.count()),20000,'knowledge approval');}
+  check(/[1-9]\d* approved source/.test(await setup.innerText()),'Upload and go: knowledge is approved');
+  await setup.locator('input[type=file]').setInputFiles(book);
+  await until(async()=>/journeys? with \d+ steps? added|could not|failed/i.test(await setup.innerText()),120000,'journeys to be built');
+  const built=(await setup.innerText()).replace(/\s+/g,' ');
+  check(/\d+ journeys? with \d+ steps? added/.test(built),'Upload and go: the spreadsheet becomes journeys',built.match(/\d+ conversations? read[^.]*\./)?.[0]||built.slice(-200));
+  textChecks('Upload and go',built);
+  await setup.getByRole('button',{name:'Go live'}).click();
+  await until(async()=>/Published|is live/.test(await setup.innerText()),30000,'publish');
+  const after=(await setup.innerText()).replace(/\s+/g,' ');
+  const on=c.workspace.status==='active'&&c.workspace.assistant_on_website!==false;
+  check(on?/is live/.test(after):/switched off on your website/.test(after)&&!/Your assistant is live/.test(after),'Go live describes the website state honestly ('+(on?'on':'off')+')',after.slice(-220));
+  const errors=watch.take();check(!errors.length,'Conversation Web: no console errors',errors.slice(0,3).join(' | '));
+  await shot(page,'conversation-web-live');
+  await context.close();
+ }},
+ {name:'Assistant settings: upload a logo',when:c=>c.changes,run:async c=>{
+  const {context,page}=await ownerPage(c,1360);
+  const logo=join(dir,'ivory-lane-logo.png');writeFileSync(logo,await testPng());
+  await page.goto(base+'/portal?section=agent');await settle(page);
+  const panel=page.locator('[data-section="agent"]');
+  await panel.locator('input[type=file][accept*="image/png"]').setInputFiles(logo);
+  await panel.getByText('Preview only. Select Save assistant').waitFor({timeout:10000});
+  await panel.getByRole('button',{name:'Save assistant'}).click();
+  const img=panel.locator('[aria-label="Logo"] img');
+  await until(async()=>/\/api\/logo\//.test(String(await img.getAttribute('src').catch(()=>''))),20000,'the saved logo');
+  const response=await page.request.get(new URL(String(await img.getAttribute('src')),base).href);
+  check(response.status()===200&&/^image\//.test(response.headers()['content-type']||''),'the uploaded logo is saved and served',response.status()+' '+response.headers()['content-type']);
+  await shot(page,'assistant-logo');
+  await context.close();
+ }},
+ {name:'Detent switches the assistant on (staff)',when:c=>!c.remote||(c.staff.email&&c.staff.password&&process.env.E2E_ONBOARD==='1'),run:async c=>{
+  const context=await c.browser.newContext({viewport:{width:1360,height:900}});const page=await context.newPage();
+  await signIn(page,c.staff);await page.goto(base+'/admin/customers');
+  const row=page.locator('li').filter({hasText:c.owner.email}).filter({has:page.getByRole('button',{name:/Detent switch/})}).last();
+  await row.getByRole('button',{name:/Detent switch/}).waitFor({timeout:30000});
+  const off=row.getByRole('button',{name:/Detent switch: Off/});
+  if(await off.count()){await off.click();}
+  await row.getByRole('button',{name:/Detent switch: On/}).waitFor({timeout:15000});check(true,'staff switched the Detent switch on');
+  await context.close();
+ }},
+ {name:'Owner: Assistant on website switch is on, Try assistant works',run:async c=>{
+  const {context,page}=await ownerPage(c,1360);const watch=watchConsole(page,'embed');
+  await page.goto(base+'/portal?section=embed');
+  const sw=page.locator('section[aria-label="Assistant on website"]');await sw.waitFor({timeout:20000});await settle(page);
+  if(c.changes&&/Off/.test(await sw.locator('h3').innerText())&&await sw.getByRole('button',{name:'Turn on'}).isEnabled().catch(()=>false))await sw.getByRole('button',{name:'Turn on'}).click();
+  await until(async()=>/: On/.test(await sw.locator('h3').innerText()),15000,'the switch to read On').catch(()=>{});
+  check(/: On/.test(await sw.locator('h3').innerText()),'Assistant on website: On',(await sw.innerText()).replace(/\s+/g,' ').slice(0,160));
+  c.workspace=await workspaceOf(page);
+  watch.take();
+  await checkPage(page,watch,PAGES.find(p=>p[0]==='preview'),0);
+  await context.close();
+ }},
+ {name:'Visitor on another website: embed code, disclosure, answers, person, stop, kill switch',when:c=>!!c.hostOrigin,run:async c=>{
+  const {context,page}=await ownerPage(c,1360);
+  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:base});
+  await page.goto(base+'/portal?section=embed');await settle(page);
+  await page.getByRole('button',{name:'Copy code'}).click();
+  const code=await page.evaluate(()=>navigator.clipboard.readText());
+  check(/<script>[\s\S]*Open AI assistant[\s\S]*<\/script>/.test(code),'Add to website copies installation code',code.slice(0,80));
+  c.setHostHtml('<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ivory Lane Bridal</title></head><body style="margin:0;font-family:sans-serif"><h1 style="padding:16px">Ivory Lane Bridal</h1><p style="padding:0 16px">A plain test page on another website.</p>'+code+'</body></html>');
+  for(const width of [1360,390]){
+   const visitor=await c.browser.newContext({viewport:{width,height:width<500?844:900},isMobile:width<500,hasTouch:width<500});const v=await visitor.newPage();
+   const errors=[],refused=[];v.on('pageerror',e=>errors.push(e.message));v.on('response',r=>{if([401,403].includes(r.status()))refused.push(r.status()+' '+r.url().replace(/[?#].*/,''));});
+   await v.goto(c.hostOrigin+'/');
+   const launcher=v.getByRole('button',{name:'Open AI assistant'});
+   if(!check(await launcher.waitFor({timeout:40000}).then(()=>true,()=>false),'@'+width+'px: the launcher appears on the other website')){await shot(v,'visitor-no-launcher-'+width);await visitor.close();continue;}
+   await launcher.click();
+   const frame=v.frameLocator('iframe[title="AI assistant"]');const box=frame.locator('textarea');await box.waitFor({timeout:30000});
+   const body=frame.locator('body');
+   check(/AI assistant/i.test(await body.innerText()),'@'+width+'px: the AI disclosure is shown before the visitor types');
+   if(width<500){await noHorizontalScroll(v,'Visitor page with chat open @'+width);const inner=await v.frames().find(f=>f.url().includes('/widget'))?.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:window.innerWidth}));check(inner&&inner.scroll<=inner.width+1,'Chat window @'+width+'px: no horizontal scroll',JSON.stringify(inner));}
+   const say=async text=>{const count=await frame.locator('[data-role=assistant],.justify-start').count();await box.fill(text);await box.press('Enter');
+    await until(async()=>{const t=await body.innerText();return !/Let me find that for you\.?\s*$/.test(t)&&(await frame.locator('[data-role=assistant],.justify-start').count())>count&&!(await frame.locator('[aria-busy=true]').count());},30000,'a reply to "'+text+'"').catch(()=>{});
+    await wait(1500);const all=await frame.locator('.justify-start').allInnerTexts();return String(all.at(-1)||'').trim();};
+   if(width===1360){
+    const answer=await say('How long is a bridal appointment?');
+    check(/90 minutes/.test(answer),'a knowledge question is answered from approved knowledge',answer.slice(0,160));
+    const answerFirst=/^[^?]{0,20}\b(?:Bridal appointments|appointments?|90 minutes)/i.test(answer)&&!/^(?:great question|thanks|thank you|let me|i can help)/i.test(answer);
+    // The local provider stub returns the top passage as it stands (here the FAQ heading first), so only a real model is judged.
+    if(c.remote)check(answerFirst,'the reply is answer-first',answer.slice(0,120));else note('answer-first not judged on the provider stub: "'+answer.slice(0,120)+'"');
+    const step=await say('I would like to book a bridal appointment on a Saturday morning');
+    note('journey step reply (provider stub, which does not follow the Conversation Web): "'+step.slice(0,160)+'"');
+    textChecks('Visitor chat',await body.innerText());
+    await frame.getByRole('button',{name:'Talk to a person'}).click();
+    const callback=await frame.getByRole('region',{name:'Arrange a callback'}).first().waitFor({timeout:20000}).then(()=>true,()=>false);
+    await shot(v,'visitor-talk-to-a-person');
+    check(callback,'Talk to a person falls back to the callback form when nobody is available');
+    const notNow=frame.getByRole('button',{name:'Not now, keep chatting'});if(await notNow.count())await notNow.click();
+    await box.fill('stop');await box.press('Enter');
+    check(await frame.getByText(/I’ll stop here|I'll stop here/).waitFor({timeout:20000}).then(()=>true,()=>false),'"stop" is honoured');
+    await shot(v,'visitor-chat-desktop');
+    if(c.changes){
+     const sw=page.locator('section[aria-label="Assistant on website"]');await page.goto(base+'/portal?section=embed');await sw.waitFor();
+     await sw.getByRole('button',{name:'Turn off'}).click();await sw.getByRole('button',{name:'Switch off'}).click();
+     await until(async()=>/: Off/.test(await sw.locator('h3').innerText()),15000,'the switch to read Off');
+     const t0=Date.now();
+     // The open chat is removed when the visitor closes it; the launcher goes within the snippet's check interval.
+     await v.getByRole('button',{name:/Close AI assistant/}).click().catch(()=>{});
+     const gone=await until(async()=>!(await v.locator('#detent-engage-widget').count()),90000,'the launcher to go').then(()=>true,()=>false);
+     check(gone,'the kill switch removes the launcher from an open page','after '+Math.round((Date.now()-t0)/1000)+'s');
+     await v.reload();await wait(5000);
+     check(!(await v.locator('#detent-engage-widget').count()),'with the assistant off a new page view shows no launcher');
+     await shot(v,'visitor-switched-off');
+     await sw.getByRole('button',{name:'Turn on'}).click();await until(async()=>/: On/.test(await sw.locator('h3').innerText()),15000,'the switch to read On again');
+     await v.reload();check(await v.getByRole('button',{name:'Open AI assistant'}).waitFor({timeout:40000}).then(()=>true,()=>false),'switching back on brings the launcher back');
+    }
+   }else{
+    const answer=await say('Is there parking?');
+    // The stub answers with the top passage, which need not mention parking; a real model is held to the question.
+    check(c.remote?/parking/i.test(answer):answer.length>10,'@'+width+'px: the visitor can type and read a reply',answer.slice(0,120));
+    await shot(v,'visitor-chat-390');
+   }
+   check(!errors.length,'@'+width+'px: no script errors on the other website',errors.join(' | ').slice(0,300));
+   check(!refused.length,'@'+width+'px: the visitor\'s browser is refused nothing (no 401/403)',refused.slice(0,3).join(' | '));
+   await visitor.close();
+  }
+  await context.close();
+ }},
+ {name:'Phone width 390px: every customer page',run:async c=>{
+  const {context,page}=await ownerPage(c,390,{isMobile:true,hasTouch:true,height:844});
+  const watch=watchConsole(page,'mobile');
+  await page.goto(base+'/portal');await page.locator('[data-section]').waitFor({timeout:30000});watch.take();
+  for(const item of PAGES)await checkPage(page,watch,item,390);
+  await context.close();
+ }},
+];
+
+const isMain=process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url);
+if(isMain){
+ let code=0;
+ try{if(remote&&(!owner.email||!owner.password))throw new Error('Set E2E_OWNER_EMAIL and E2E_OWNER_PASSWORD to run against '+remote+'.');await main();}
+ catch(error){failures++;findings.push('run stopped: '+String(error?.message||error).slice(0,800));console.log('FAIL run stopped: '+String(error?.message||error).slice(0,800));}
+ finally{
+  await stopAll();
+  console.log('\n'+passes+' passed, '+failures+' failed. Screenshots: '+shots);
+  if(findings.length)console.log('Findings:\n - '+findings.join('\n - '));
+  if(!process.env.E2E_KEEP&&!process.env.E2E_DIR&&!process.env.E2E_SHOTS)rmSync(dir,{recursive:true,force:true});
+  code=Math.min(failures,100);
+ }
+ process.exit(code);
+}
