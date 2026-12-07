@@ -1,9 +1,10 @@
-import {useRef,useState} from 'react';
-import {AlertTriangle,ArrowDown,ArrowUp,CalendarClock,ExternalLink,MessageSquare,PhoneCall,Plus,Trash2,GitBranch,X} from 'lucide-react';
+import {useEffect,useRef,useState} from 'react';
+import {AlertTriangle,ArrowDown,ArrowUp,CalendarClock,CircleStop,ClipboardList,ExternalLink,FileText,HelpCircle,MessageSquare,PhoneCall,Plus,StickyNote,Trash2,GitBranch,X} from 'lucide-react';
 import {Button} from '@/components/ui/button';
-import {conceptLabel,conceptOptions,addStepAfter,addRoute,removeStep,renameRoute,removeConnection,updateConnection,pathsFrom,movePath,describeConditions,
+import {conceptLabel,conceptOptions,addRoute,removeStep,renameRoute,removeConnection,updateConnection,pathsFrom,movePath,describeConditions,
  CONDITION_OPERATORS,makeCondition,conditionValueText,visioLayout,routeSubgraph,decisionFor,shapeText,shapeOutline,flowchartSvg,escapeXml,addBranch,
- connectSteps,insertStepAtStart,makeLastPath,LEGEND,ANYTIME_HELP} from '@/lib/conversationFlow';
+ connectSteps,makeLastPath,LEGEND,ANYTIME_HELP,STEP_TYPES,stepType,inferStepType,setStepType,addTypedStep,followWarning,replyLinks,
+ pointToNewStep,DETAILS_FORM_HELP} from '@/lib/conversationFlow';
 
 // v0.7 flowchart designer, drawn the way you would draw a process in Visio (Paul's brief): a Start pill for each kind of
 // enquiry, a rectangle for each step saying what the assistant says or asks, a decision diamond wherever a step has more
@@ -18,7 +19,7 @@ import {conceptLabel,conceptOptions,addStepAfter,addRoute,removeStep,renameRoute
 // opens with Enter or Space.
 const OUTCOME_ICON={calendar:CalendarClock,callback_request:PhoneCall,booking_link:ExternalLink};
 // SVG shapes take explicit colours (theme variables), not utility classes.
-const COLOURS={text:'hsl(var(--foreground))',muted:'hsl(var(--muted-foreground))',needs:'#b45309',panel:'hsl(var(--muted) / 0.45)',border:'hsl(var(--border))',
+const COLOURS={text:'hsl(var(--foreground))',type:'#1d4ed8',muted:'hsl(var(--muted-foreground))',needs:'#b45309',panel:'hsl(var(--muted) / 0.45)',border:'hsl(var(--border))',
  line:'hsl(var(--muted-foreground))',halo:'hsl(var(--background))',selected:'hsl(var(--primary))',lit:'#059669',
  fill:{step:'hsl(var(--background))',decision:'hsl(38 92% 50% / 0.12)',start:'hsl(217 91% 60% / 0.14)',end:'hsl(160 84% 39% / 0.14)',note:'hsl(48 96% 53% / 0.14)'},
  stroke:{step:'hsl(var(--foreground) / 0.7)',decision:'#b45309',start:'#1d4ed8',end:'#047857',note:'#a16207'}};
@@ -57,7 +58,7 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
  const [direction,setDirection]=useState('down'),[zoom,setZoom]=useState(1),[notice,setNotice]=useState('');
  // Opened from the list of conversations: show that conversation on its own (All conversations is one click away).
  const [routeId,setRouteId]=useState(()=>routes.find(route=>route.entry===selected)?.id||'');
- const [selectedEdge,setSelectedEdge]=useState(''),[focus,setFocus]=useState(null),[drag,setDrag]=useState(null);
+ const [selectedEdge,setSelectedEdge]=useState(''),[focus,setFocus]=useState(null),[drag,setDrag]=useState(null),[palette,setPalette]=useState(null);
  const svgRef=useRef(null),scrollRef=useRef(null),gesture=useRef(null),suppressClick=useRef(false);
  const shownRoute=routes.find(route=>route.id===routeId)||null;
  const view=shownRoute?routeSubgraph(graph||{},shownRoute.id):(graph||{});
@@ -73,15 +74,17 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
  const stepAt=(x,y)=>steps.find(box=>x>=box.x&&x<=box.x+box.w&&y>=box.y&&y<=box.y+box.h);
  const point=event=>{const rect=svgRef.current?.getBoundingClientRect();return rect?{x:(event.clientX-rect.left)/zoom,y:(event.clientY-rect.top)/zoom}:{x:0,y:0};};
 
- // Add a step after whatever is chosen: after a Start pill it becomes the first step; after a step with a way out, or a
- // diamond, it is a new branch with a condition to fill in; otherwise it simply follows.
- const target=focus||(selected?{kind:'step',id:selected}:null);
- const addAfter=()=>{
-  if(!target)return;
-  if(target.kind==='start'){const {graph:next,id}=insertStepAtStart(graph,target.id);pick('step',id);edit(next,id);return;}
-  const from=target.id;
-  if(pathsFrom(graph,from).length){const {graph:next}=addBranch(graph,from);onChange(next);pick('decision',from);return;}
-  const {graph:next,id}=addStepAfter(graph,from);pick('step',id);edit(next,id);
+ // Add a step after whatever is chosen, or on the chosen path: the palette of step types opens first. After a Start
+ // pill the step becomes the first step; after a step with a way out (or a diamond) it is a new branch with a condition
+ // to fill in; on a path it goes between the two steps; otherwise it simply follows. A Decision adds branches instead.
+ const target=selectedEdge?{kind:'edge',id:selectedEdge}:focus?.kind==='note'?{kind:'step',id:focus.id}:focus||(selected?{kind:'step',id:selected}:null);
+ const addTyped=(key,options)=>{
+  const result=addTypedStep(graph,palette||target,key,options);
+  if(result.error)return result;
+  setPalette(null);onChange(result.graph);
+  if(result.decision){setSelectedEdge('');setFocus({kind:'decision',id:result.decision});onSelect('');}
+  else pick('step',result.id);
+  return result;
  };
  // Fit the whole journey, top to bottom as well as across: the box can grow to 75% of the window height.
  const fit=()=>{const box=scrollRef.current;const width=box?.clientWidth||900,height=Math.max(240,(globalThis.innerHeight||800)*0.75-4);setZoom(clampZoom(Math.min((width-16)/layout.width,(height-16)/layout.height,1)));};
@@ -119,7 +122,7 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
  return <div className="space-y-3">
   <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Edit the flow">
    <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={()=>{const {graph:next,id}=addRoute(graph,globalThis.prompt?.('What kind of enquiry is this? For example "Wedding dress appointments"')||'New conversation');setRouteId('');edit(next,id);}}><GitBranch className="mr-1.5 h-4 w-4"/>Add a conversation</Button>
-   <Button type="button" size="sm" variant="outline" disabled={disabled||!target} onClick={addAfter}><Plus className="mr-1.5 h-4 w-4"/>Add a step after this one</Button>
+   <Button type="button" size="sm" variant="outline" disabled={disabled||!target} aria-haspopup="menu" aria-expanded={Boolean(palette)} onClick={()=>setPalette(palette?null:target)}><Plus className="mr-1.5 h-4 w-4"/>{target?.kind==='edge'?'Add a step on this path':'Add a step after this one'}</Button>
    <Button type="button" size="sm" variant="outline" disabled={disabled||!selected} onClick={()=>edit(removeStep(graph,selected),'')}><Trash2 className="mr-1.5 h-4 w-4"/>Remove this step</Button>
    {selectedRoute&&<label className="flex items-center gap-2 text-xs">Conversation name<input aria-label="Conversation name" className="rounded border px-2 py-1" value={selectedRoute.label} disabled={disabled} onChange={e=>onChange(renameRoute(graph,selectedRoute.id,e.target.value))}/></label>}
   </div>
@@ -137,6 +140,7 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
    {highlight.length>0&&<span className="text-emerald-700">Highlighted: the path your test conversation took</span>}
   </div>
   {notice&&<p role="alert" className="text-xs text-destructive">{notice}</p>}
+  {palette&&!disabled&&<StepPalette graph={graph} target={palette} replies={replies} onAdd={addTyped} onClose={()=>setPalette(null)}/>}
   {!layout.empty&&<p className="text-xs text-muted-foreground">Click a step to change what the assistant says or asks. Click a diamond to add, reorder or edit its branches. Drag from the round handle on a step onto another step to connect them.</p>}
   {!layout.empty&&<ul aria-label="Key" className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
    <li className="flex items-start gap-1.5"><svg width="22" height="14" aria-hidden="true" className="mt-0.5 shrink-0"><rect x="1" y="1" width="20" height="12" rx="2" fill="none" stroke={COLOURS.needs} strokeWidth="1.5" strokeDasharray="4 2"/></svg><span>{LEGEND.needs}</span></li>
@@ -169,10 +173,10 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
       onClick={event=>{event.stopPropagation();if(suppressClick.current){suppressClick.current=false;return;}pick(shape.kind,shape.id);}} onKeyDown={event=>activate(event,shape.kind,shape.id)} style={{cursor:'pointer'}} className="focus:outline-none">
       {needs&&<title>{LEGEND.needs}</title>}
       {shape.kind==='note'&&<title>{shape.replies.map(item=>(item.question||'Linked instant reply')+': '+(item.active?item.answer||'':'no longer active')).join('\n')}</title>}
-      {outline.tag==='path'?<path d={outline.d} fill={COLOURS.fill.note} stroke={stroke} strokeWidth={picked?2.5:1.2}/>
+      {outline.tag==='path'?<path d={outline.d} fill={on?'#ecfdf5':COLOURS.fill[shape.kind]} stroke={stroke} strokeWidth={picked||on||dropTarget?2.5:shape.kind==='note'?1.2:1.5} strokeDasharray={needs&&!picked&&!on?'5 3':undefined}/>
        :outline.tag==='polygon'?<polygon points={outline.points} fill={COLOURS.fill.decision} stroke={stroke} strokeWidth={picked||dropTarget?2.5:1.5}/>
        :<rect width={outline.width} height={outline.height} rx={outline.rx} fill={on?'#ecfdf5':COLOURS.fill[shape.kind]} stroke={stroke} strokeWidth={picked||on||dropTarget?2.5:1.5} strokeDasharray={needs&&!picked&&!on?'5 3':undefined}/>}
-      {shapeText(shape).map((row,i)=><text key={i} x={row.x} y={row.y} fontSize={row.size} fontWeight={row.weight} textAnchor={row.anchor} fill={row.role==='muted'?COLOURS.muted:row.role==='needs'?COLOURS.needs:COLOURS.text} pointerEvents="none">{row.text}</text>)}
+      {shapeText(shape).map((row,i)=><text key={i} x={row.x} y={row.y} fontSize={row.size} fontWeight={row.weight} textAnchor={row.anchor} fill={row.role==='muted'?COLOURS.muted:row.role==='needs'?COLOURS.needs:row.role==='type'?COLOURS.type:COLOURS.text} letterSpacing={row.role==='type'?0.6:undefined} data-role={row.role} pointerEvents="none">{row.text}</text>)}
       {shape.kind==='step'&&<g transform={`translate(${shape.w-24},4)`} pointerEvents="none">
        {on&&<text x="-6" y="12" fontSize="10" fontWeight="700" fill={COLOURS.lit} textAnchor="end">{order.get(shape.id)}</text>}
        {needs?<AlertTriangle width="14" height="14" color={COLOURS.needs} aria-label="Needs a fact"/>:Icon?<Icon width="14" height="14" color={COLOURS.muted} aria-hidden="true"/>:(node.variants||[]).length?<MessageSquare width="14" height="14" color={COLOURS.muted} aria-label="Has approved replies"/>:null}</g>}
@@ -187,7 +191,7 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
    <p className="text-xs text-muted-foreground">Link or unlink instant replies in the step editor below.</p>
   </section>}
   {Array.isArray(replies)&&layout.anytime.length>0&&<AnytimeReplies replies={layout.anytime}/>}
-  {decisionId&&<DecisionEditor graph={graph} nodeId={decisionId} disabled={disabled} onChange={onChange} onEditPath={id=>{setFocus(null);setSelectedEdge(id);}} onClose={()=>setFocus(null)}/>}
+  {decisionId&&<DecisionEditor graph={graph} nodeId={decisionId} disabled={disabled} onChange={onChange} onEditPath={id=>{setFocus(null);setSelectedEdge(id);}} onAddStep={id=>setPalette({kind:'edge',id})} onClose={()=>setFocus(null)}/>}
   {edge&&<BranchEditor graph={graph} edge={edge} disabled={disabled} onChange={onChange} onClose={()=>setSelectedEdge('')}/>}
  </div>;
 }
@@ -212,7 +216,7 @@ export function AnytimeReplies({replies}){
 
 // A diamond's branches, in the order they are checked: the visitor's answer, where it goes, and its place in the
 // order. "Otherwise" is the branch with no condition, checked last.
-export function DecisionEditor({graph,nodeId,disabled,onChange,onEditPath,onClose}){
+export function DecisionEditor({graph,nodeId,disabled,onChange,onEditPath,onAddStep,onClose}){
  const node=(graph.nodes||[]).find(item=>item.id===nodeId);
  const decision=decisionFor(graph,nodeId),branches=decision?.branches||pathsFrom(graph,nodeId).map(edge=>({edge,label:'Always',detail:describeConditions(edge.when)||'Always taken',otherwise:true,shadows:false}));
  return <section aria-label="Edit this decision" className="space-y-3 rounded-lg border p-4 text-sm">
@@ -222,12 +226,13 @@ export function DecisionEditor({graph,nodeId,disabled,onChange,onEditPath,onClos
   <fieldset disabled={disabled} className="space-y-2">
    <ol className="space-y-2" aria-label="Branches">{branches.map((branch,index)=><li key={branch.edge.id} data-branch={branch.label} className={'flex flex-wrap items-center gap-2 rounded border p-2'+(branch.shadows?' border-amber-500':'')}>
     <span className="w-5 text-xs text-muted-foreground">{index+1}.</span>
-    <span className="min-w-[140px] flex-1"><span className="font-medium">{branch.label}</span><span className="block text-xs text-muted-foreground">{branch.detail}</span></span>
-    <label className="flex items-center gap-1 text-xs">Goes to<select aria-label={'Where “'+branch.label+'” goes'} className="rounded border bg-background p-1" value={branch.edge.to} onChange={e=>onChange(updateConnection(graph,branch.edge.id,{to:e.target.value}))}>
-     {(graph.nodes||[]).filter(item=>item.id!==nodeId).map(item=><option key={item.id} value={item.id}>{item.purpose||item.id}</option>)}</select></label>
+    <span className="min-w-[140px] flex-1"><span className="block text-[11px] text-muted-foreground">{branch.otherwise?'If none of the answers above applies':branch.shadows?'Always':'If the visitor says'}</span><span className="font-medium">{branch.label}</span><span className="block text-xs text-muted-foreground">{branch.detail}</span></span>
+    <label className="flex items-center gap-1 text-xs">Goes to<select aria-label={'Where “'+branch.label+'” goes'} className="rounded border bg-background p-1" value={branch.edge.to} onChange={e=>onChange(e.target.value==='+new'?pointToNewStep(graph,branch.edge.id).graph:updateConnection(graph,branch.edge.id,{to:e.target.value}))}>
+     {(graph.nodes||[]).filter(item=>item.id!==nodeId).map(item=><option key={item.id} value={item.id}>{item.purpose||item.id}</option>)}<option value="+new">A new step</option></select></label>
     <Button type="button" size="sm" variant="outline" aria-label={'Check “'+branch.label+'” earlier'} disabled={index===0} onClick={()=>onChange(movePath(graph,branch.edge.id,-1))}><ArrowUp className="h-3.5 w-3.5"/></Button>
     <Button type="button" size="sm" variant="outline" aria-label={'Check “'+branch.label+'” later'} disabled={index===branches.length-1} onClick={()=>onChange(movePath(graph,branch.edge.id,1))}><ArrowDown className="h-3.5 w-3.5"/></Button>
     <Button type="button" size="sm" variant="outline" onClick={()=>onEditPath(branch.edge.id)}>Edit answer</Button>
+    {onAddStep&&<Button type="button" size="sm" variant="outline" aria-label={'Add a step on the “'+branch.label+'” branch'} onClick={()=>onAddStep(branch.edge.id)}><Plus className="mr-1 h-3.5 w-3.5"/>Add a step</Button>}
     {branch.shadows&&<Button type="button" size="sm" variant="outline" onClick={()=>onChange(makeLastPath(graph,branch.edge.id))}>Make it the Otherwise branch</Button>}
     {branch.shadows&&<span className="w-full text-xs text-amber-700">This branch has no condition, so the branches after it are never used.</span>}
    </li>)}</ol>
@@ -271,5 +276,95 @@ export function BranchEditor({graph,edge,disabled,onChange,onClose}){
     <Button type="button" size="sm" variant="outline" disabled={position===siblings.length-1} onClick={()=>onChange(movePath(graph,edge.id,1))}><ArrowDown className="mr-1 h-3.5 w-3.5"/>Check later</Button></div>}
    <Button type="button" size="sm" variant="outline" className="text-destructive" onClick={()=>{onChange(removeConnection(graph,edge.id));onClose();}}><Trash2 className="mr-1 h-3.5 w-3.5"/>Delete this path</Button>
   </fieldset>
+ </section>;
+}
+
+// ---- Step types: the palette shown by "Add a step", and the type changer in the step editor. ----
+const TYPE_ICON={question:HelpCircle,information:FileText,decision:GitBranch,appointment:CalendarClock,callback:PhoneCall,booking_link:ExternalLink,details:ClipboardList,reply:StickyNote,end:CircleStop};
+// The Visio shape each type is drawn with, small, with its icon.
+export function TypeGlyph({type}){
+ const Icon=TYPE_ICON[type.key],stroke=type.shape==='decision'?COLOURS.stroke.decision:type.shape==='note'?COLOURS.stroke.note:type.shape==='terminator'?COLOURS.stroke.end:COLOURS.stroke.step;
+ const fill=type.shape==='decision'?COLOURS.fill.decision:type.shape==='note'?COLOURS.fill.note:type.shape==='terminator'?COLOURS.fill.end:COLOURS.fill.step;
+ const outline=type.shape==='decision'?<polygon points="20,1 39,14 20,27 1,14" fill={fill} stroke={stroke}/>
+  :type.shape==='terminator'?<rect x="1" y="4" width="38" height="20" rx="10" fill={fill} stroke={stroke}/>
+  :type.shape==='document'?<path d="M1,2 H31 L39,10 V26 H1 Z M31,2 V10 H39" fill={fill} stroke={stroke}/>
+  :type.shape==='form'?<path d="M1,2 H39 V26 H1 Z M1,8 H39" fill={fill} stroke={stroke}/>
+  :type.shape==='note'?<path d="M1,2 H31 L39,10 V26 H1 Z M31,2 V10 H39" fill={fill} stroke={stroke}/>
+  :<rect x="1" y="2" width="38" height="24" rx="3" fill={fill} stroke={stroke}/>;
+ return <svg width="40" height="28" viewBox="0 0 40 28" aria-hidden="true" className="shrink-0">{outline}{Icon&&<Icon x="13" y="7" width="14" height="14" color={stroke}/>}</svg>;
+}
+
+// The details a type needs before it is added (or before a step changes to it).
+export function StepTypeFields({graph,typeKey,node=null,replies,submitLabel,onSubmit,onCancel=null}){
+ const concepts=conceptOptions(graph),free=replyLinks(graph,replies).anytime;
+ const [concept,setConcept]=useState(node?.follow_up_concepts?.[0]||'service.need'),[question,setQuestion]=useState(''),[text,setText]=useState(''),[reply,setReply]=useState('');
+ const type=stepType(typeKey),paths=node?pathsFrom(graph,node.id).length:0;
+ const chosenReply=free.find(item=>(item.proposal_id||item.question)===reply);
+ return <form aria-label={type?.name} className="space-y-2" onSubmit={event=>{event.preventDefault();onSubmit({concept,question,text,reply:chosenReply});}}>
+  <p className="text-xs text-muted-foreground"><span className="font-medium text-foreground">{type?.name}.</span> {type?.explain}</p>
+  {typeKey==='question'&&<>
+   <label className="block text-xs">What the answer is recorded as<select aria-label="What the answer is recorded as" className="mt-1 w-full rounded border bg-background p-2 text-sm" value={concept} onChange={e=>setConcept(e.target.value)}>
+    {[...concepts,...(concepts.some(item=>item.value===concept)?[]:[{value:concept,label:conceptLabel(concept)}])].map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+   <label className="block text-xs">What the assistant asks (optional)<input aria-label="What the assistant asks" className="mt-1 w-full rounded border p-2 text-sm" placeholder="For example: When is the wedding?" value={question} onChange={e=>setQuestion(e.target.value)}/></label>
+   <p className="text-xs text-muted-foreground">If the visitor has already said it, the assistant skips this question.</p></>}
+  {typeKey==='information'&&<>
+   <label className="block text-xs">What the assistant explains<textarea aria-label="What the assistant explains" rows={3} className="mt-1 w-full rounded border p-2 text-sm" placeholder="For example: Appointments last about 90 minutes and you are welcome to bring two guests." value={text} onChange={e=>setText(e.target.value)}/></label>
+   <p className="text-xs text-muted-foreground">{node&&(node.variants||[]).length?'Leave it empty to keep the current wording. ':''}A price or any other figure needs approved evidence: add it in the step editor under What the assistant says.</p></>}
+  {typeKey==='reply'&&(free.length?<label className="block text-xs">Instant reply<select aria-label="Instant reply to link" className="mt-1 w-full rounded border bg-background p-2 text-sm" value={reply} onChange={e=>setReply(e.target.value)}>
+    <option value="">Choose an instant reply</option>{free.map(item=><option key={item.proposal_id||item.question} value={item.proposal_id||item.question}>{item.question}</option>)}</select></label>
+   :<p className="text-xs text-amber-700">Every active instant reply is already linked to a step. Accept more on the Instant replies page.</p>)}
+  {typeKey==='reply'&&node&&(node.variants||[]).length>0&&<p className="text-xs text-muted-foreground">The instant reply’s answer is what the visitor sees, so this step’s own wording is removed.</p>}
+  {typeKey==='details'&&<p className="text-xs text-muted-foreground">{DETAILS_FORM_HELP}</p>}
+  {typeKey==='end'&&node&&(node.variants||[]).length>0&&<p className="text-xs text-muted-foreground">This step’s own wording is removed: the assistant closes the conversation from your approved knowledge. To end with set wording, keep it as Give information with no step after it.</p>}
+  {typeKey==='end'&&paths>0&&<p className="text-xs text-amber-700">This removes the {paths} path{paths===1?'':'s'} after this step, so the conversation ends here.</p>}
+  <div className="flex gap-2"><Button type="submit" size="sm">{submitLabel}</Button>{onCancel&&<Button type="button" size="sm" variant="ghost" onClick={onCancel}>Back</Button>}</div>
+ </form>;
+}
+
+// "Add a step": the step types as a menu (arrow keys, Home, End, Enter, Escape; large enough to tap on an iPad).
+export function StepPalette({graph,target,replies,onAdd,onClose}){
+ const [active,setActive]=useState(0),[chosen,setChosen]=useState(''),[error,setError]=useState('');
+ const menu=useRef(null);
+ const types=target?.kind==='start'?STEP_TYPES.filter(type=>type.key!=='decision'):STEP_TYPES;
+ const warning=target?.kind==='step'?followWarning(graph,target.id):'';
+ useEffect(()=>{if(!chosen)menu.current?.querySelectorAll?.('[role="menuitem"]')?.[active]?.focus?.();},[active,chosen]);
+ const add=(key,options={})=>{const result=onAdd(key,options);setError(result?.error||'');};
+ const choose=type=>{setError('');if(['question','information','reply'].includes(type.key))setChosen(type.key);else add(type.key);};
+ const onKey=event=>{
+  const last=types.length-1,move={ArrowDown:active+1,ArrowRight:active+1,ArrowUp:active-1,ArrowLeft:active-1,Home:0,End:last}[event.key];
+  if(move!==undefined){event.preventDefault();setActive(move<0?last:move>last?0:move);}
+  else if(event.key==='Escape'){event.preventDefault();onClose();}
+ };
+ return <section aria-label="Choose a step type" className="space-y-2 rounded-lg border bg-background p-3 text-sm shadow-sm">
+  <div className="flex items-start justify-between gap-3"><p className="font-semibold">{target?.kind==='edge'?'Add a step on this path':'Add a step'}: choose its type</p><button type="button" aria-label="Close" onClick={onClose}><X className="h-4 w-4"/></button></div>
+  {warning&&<p role="alert" className="flex items-start gap-1.5 text-xs text-amber-700"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0"/>{warning}</p>}
+  {!chosen&&<ul ref={menu} role="menu" aria-label="Step types" aria-orientation="vertical" className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3" onKeyDown={onKey}>
+   {types.map((type,index)=><li key={type.key} role="none"><button type="button" role="menuitem" data-step-type={type.key} tabIndex={index===active?0:-1} onFocus={()=>setActive(index)} onClick={()=>choose(type)}
+    className="flex min-h-[48px] w-full items-start gap-2 rounded border p-2 text-left hover:bg-muted focus:outline-none focus:ring-2 focus:ring-primary">
+    <TypeGlyph type={type}/><span><span className="block font-medium">{type.name}</span><span className="block text-xs text-muted-foreground">{type.explain}</span></span></button></li>)}
+  </ul>}
+  {chosen&&<StepTypeFields graph={graph} typeKey={chosen} replies={replies} submitLabel="Add this step" onSubmit={options=>add(chosen,options)} onCancel={()=>{setChosen('');setError('');}}/>}
+  {error&&<p role="alert" className="text-xs text-destructive">{error}</p>}
+ </section>;
+}
+
+// In the step editor: what type this step is (read from its fields), and changing it, keeping its wording where it fits.
+export function StepTypeChanger({graph,node,replies,disabled,onChange}){
+ const [pending,setPending]=useState(null),[error,setError]=useState('');
+ if(!node)return null;
+ const current=inferStepType(node,graph),type=stepType(current),chosen=pending?.id===node.id?pending.key:current;
+ const paths=pathsFrom(graph,node.id).length;
+ return <section aria-label="Step type" className="space-y-2 rounded border p-3 text-sm">
+  <div className="flex items-start gap-2"><TypeGlyph type={type}/><div><p className="font-medium">Step type: {type.name}</p><p className="text-xs text-muted-foreground">{type.explain}</p></div></div>
+  {current==='details'&&<p className="text-xs text-muted-foreground">{DETAILS_FORM_HELP}</p>}
+  {type.ends&&current!=='end'&&paths>0&&<p className="text-xs text-amber-700">This step ends the conversation, but it still has {paths} path{paths===1?'':'s'} after it. They are only used if the visitor carries on talking afterwards.</p>}
+  <fieldset disabled={disabled} className="space-y-2">
+   <label className="block text-xs">Change the type<select aria-label="Change the step type" className="mt-1 w-full rounded border bg-background p-2 text-sm" value={chosen} onChange={e=>{setError('');setPending(e.target.value===current?null:{id:node.id,key:e.target.value});}}>
+    {STEP_TYPES.filter(item=>item.key!=='decision').map(item=><option key={item.key} value={item.key}>{item.name}</option>)}</select></label>
+   {chosen!==current&&<StepTypeFields key={node.id+':'+chosen} graph={graph} typeKey={chosen} node={node} replies={replies} submitLabel="Change type" onCancel={()=>setPending(null)}
+    onSubmit={options=>{const result=setStepType(graph,node.id,chosen,options);if(result.error){setError(result.error);return;}setPending(null);setError('');onChange(result.graph);}}/>}
+   <p className="text-xs text-muted-foreground">To make the conversation go different ways, add a Decision: choose Add a step after this one, then Decision.</p>
+  </fieldset>
+  {error&&<p role="alert" className="text-xs text-destructive">{error}</p>}
  </section>;
 }
