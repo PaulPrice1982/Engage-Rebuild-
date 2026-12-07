@@ -4,7 +4,7 @@ import {Button} from '@/components/ui/button';
 import {conceptLabel,conceptOptions,addRoute,removeStep,renameRoute,removeConnection,updateConnection,pathsFrom,movePath,describeConditions,
  CONDITION_OPERATORS,makeCondition,conditionValueText,visioLayout,routeSubgraph,decisionFor,shapeText,shapeOutline,flowchartSvg,escapeXml,addBranch,
  connectSteps,makeLastPath,LEGEND,ANYTIME_HELP,STEP_TYPES,stepType,inferStepType,setStepType,addTypedStep,followWarning,replyLinks,
- pointToNewStep,DETAILS_FORM_HELP} from '@/lib/conversationFlow';
+ pointToNewStep,DETAILS_FORM_HELP,CHOOSE_CONCEPT,branchFact} from '@/lib/conversationFlow';
 
 // v0.7 flowchart designer, drawn the way you would draw a process in Visio (Paul's brief): a Start pill for each kind of
 // enquiry, a rectangle for each step saying what the assistant says or asks, a decision diamond wherever a step has more
@@ -234,6 +234,7 @@ export function DecisionEditor({graph,nodeId,disabled,onChange,onEditPath,onAddS
     <Button type="button" size="sm" variant="outline" onClick={()=>onEditPath(branch.edge.id)}>Edit answer</Button>
     {onAddStep&&<Button type="button" size="sm" variant="outline" aria-label={'Add a step on the “'+branch.label+'” branch'} onClick={()=>onAddStep(branch.edge.id)}><Plus className="mr-1 h-3.5 w-3.5"/>Add a step</Button>}
     {branch.shadows&&<Button type="button" size="sm" variant="outline" onClick={()=>onChange(makeLastPath(graph,branch.edge.id))}>Make it the Otherwise branch</Button>}
+    {(branch.edge.when||[]).some(c=>c.fact===CHOOSE_CONCEPT)&&<span className="w-full text-xs text-amber-700">Choose what to ask: click Edit answer and pick the detail this branch depends on.</span>}
     {branch.shadows&&<span className="w-full text-xs text-amber-700">This branch has no condition, so the branches after it are never used.</span>}
    </li>)}</ol>
    {decision&&!decision.hasOtherwise&&<p className="text-xs text-muted-foreground">No Otherwise branch: if none of these answers applies, the assistant stays on this step.</p>}
@@ -269,7 +270,7 @@ export function BranchEditor({graph,edge,disabled,onChange,onClose}){
       onBlur={e=>setRow(index,condition.fact,condition.op,e.target.value)}/>}
      <button type="button" aria-label="Remove this condition" onClick={()=>setConditions(conditions.filter((_,i)=>i!==index))}><X className="h-4 w-4"/></button>
     </div>;})}
-    <Button type="button" size="sm" variant="outline" disabled={conditions.length>=12} onClick={()=>setConditions([...conditions,{fact:(graph.nodes||[]).find(node=>node.id===edge.from)?.follow_up_concepts?.[0]||'service.need',op:'exists'}])}><Plus className="mr-1 h-3.5 w-3.5"/>Add a condition</Button>
+    <Button type="button" size="sm" variant="outline" disabled={conditions.length>=12} onClick={()=>setConditions([...conditions,{fact:branchFact((graph.nodes||[]).find(node=>node.id===edge.from)),op:'exists'}])}><Plus className="mr-1 h-3.5 w-3.5"/>Add a condition</Button>
    </div>
    {siblings.length>1&&<div className="flex flex-wrap items-center gap-2"><span>Checked {position+1} of {siblings.length} paths from this step</span>
     <Button type="button" size="sm" variant="outline" disabled={position===0} onClick={()=>onChange(movePath(graph,edge.id,-1))}><ArrowUp className="mr-1 h-3.5 w-3.5"/>Check earlier</Button>
