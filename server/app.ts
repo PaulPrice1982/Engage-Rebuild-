@@ -29,6 +29,7 @@ import {withEarlyAnswer} from './shared/early-answer.ts';
 import {logoResponse} from './shared/workspace-logo.ts';
 import {VISITOR_FUNCTIONS,visitorGate,assistantOffReason,WIDGET_CONFIG_MAX_AGE_S} from './shared/kill-switch.ts';
 import {registerCommerceRoutes} from './shared/commerce/routes.ts';
+import {handoverConfirmPage,handoverConfirmPost} from './shared/handover-confirm.ts';
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -63,6 +64,9 @@ export async function createApp(){
  // skips the cache (the chat's check during a voice call). An unknown key is "off": the script then draws nothing.
  const killService={entities:{PilotSettings:entity('PilotSettings')}};
  const workspaceByKey=async(key:string)=>{const clean=String(key||'').trim();if(clean.length<8||clean.length>80)return null;return (await entity('Workspace').filter({embed_key:clean},undefined,1))[0]||null;};
+ // v0.7 handover: the link in a handover address's confirmation email. GET shows a page with a Confirm button (so a
+ // mail scanner that opens links never confirms an address); the button's POST confirms it.
+ app.get('/api/handover-confirm',handoverConfirmPage);app.post('/api/handover-confirm',express.urlencoded({extended:false,limit:'4kb'}),handoverConfirmPost);
  app.get('/api/widget-config',async(req,res)=>{const fresh=req.query.fresh==='1';res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control',fresh?'no-store':'public, max-age='+WIDGET_CONFIG_MAX_AGE_S);res.setHeader('Vary','Origin');
   try{const ws=await workspaceByKey(String(req.query.key||''));res.json({status:await assistantOffReason(killService,ws,{fresh})?'off':'on'});}catch{res.setHeader('Cache-Control','no-store');res.status(503).json({status:'unknown'});}});
  app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});
