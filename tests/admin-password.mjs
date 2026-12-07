@@ -16,7 +16,8 @@ async function load(path){
  cache.set(path,result);return result;
 }
 const check=(value,label)=>{assert.ok(value,label);checks++;};
-let nativeUser={id:'owner',email:'owner@example.com',role:'admin'},serial=0;
+// RC2 audit (08/12/2026): a staff account with no role is an administrator, so the owner here is explicit.
+let nativeUser={id:'owner',email:'owner@example.com',role:'admin',staff_role:'owner'},serial=0;
 const tables={AdminCredential:[],AdminSession:[],Workspace:[{id:'ws1',business_name:'Sample',owner_email:'client@example.com',status:'active',customer_state:'active'}],KnowledgeSource:[],Conversation:[],Message:[],PilotSettings:[],StaffAuditEvent:[]};
 function match(row,q){return Object.entries(q||{}).every(([key,value])=>row[key]===value);}
 const entities=Object.fromEntries(Object.entries(tables).map(([name,rows])=>[name,{
@@ -62,7 +63,7 @@ check((await call(login,{email:'coadmin@example.com',password:'synthetic-admin-p
 grant.locked_until='';grant.failures=0;
 await call(login,{action:'logout',token});check(await auth.adminPrincipal(globalThis.__client,token)===null,'Logout revokes server session');
 r=await call(login,{email:'coadmin@example.com',password:'synthetic-admin-password-123'});token=r.data.token;
-nativeUser={role:'admin',email:'owner@example.com'};
+nativeUser={role:'admin',staff_role:'owner',email:'owner@example.com'};
 r=await call(manage,{action:'list'});
 check(r.status===200&&!JSON.stringify(r.data).includes(grant.password_hash)&&!JSON.stringify(r.data).includes(grant.salt),'Management listing hides password hashes and salts');
 await call(manage,{action:'issue',email:'coadmin@example.com',password:'synthetic-replacement-password-123'});
@@ -73,7 +74,7 @@ r=await call(login,{email:'coadmin@example.com',password:'synthetic-replacement-
 grant.expires_at=new Date(Date.now()-1000).toISOString();
 check(await auth.adminPrincipal(globalThis.__client,token)===null,'Credential expiry is checked on each request');
 grant.expires_at=new Date(Date.now()+86400000).toISOString();
-nativeUser={role:'admin',email:'owner@example.com'};
+nativeUser={role:'admin',staff_role:'owner',email:'owner@example.com'};
 await call(manage,{action:'revoke',email:'coadmin@example.com'});
 check(await auth.adminPrincipal(globalThis.__client,token)===null,'Revocation immediately invalidates sessions');
 check((await call(login,{email:'coadmin@example.com',password:'synthetic-replacement-password-123'})).status===401,'Revoked credential cannot sign in');

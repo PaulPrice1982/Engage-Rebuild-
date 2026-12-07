@@ -2,8 +2,11 @@
 //
 // Roles (as in Revenue Office): a platform owner and a platform administrator. Owners manage staff, archive or erase
 // customers, export a customer's data, edit plans and prices and approve discounts. Administrators do everything
-// else. Every super admin from before v0.7 carries no staff_role and is read as an owner, so nobody lost access
-// when roles arrived; new staff are issued as administrators unless an owner chooses otherwise.
+// else. New staff are issued as administrators unless an owner chooses otherwise.
+// v0.7 fix-staff (RC2 audit): a staff account with no staff_role is an administrator, not an owner, so a forgotten or
+// lost role never grants owner powers. Owners are the accounts explicitly marked owner (the bootstrap account is), plus
+// every email in ENGAGE_PLATFORM_OWNERS, which are always owners whatever is stored: the operator's guarantee that the
+// platform always has at least one owner and can never be locked out of owner-only actions.
 import {recordStaffAudit} from './staff-audit.ts';
 
 export const STAFF_ROLES=['owner','administrator'] as const;
@@ -13,12 +16,14 @@ export const STAFF_ROLE_LABELS:Record<StaffRole,string>={owner:'Platform owner',
 export const OWNER_ONLY=['manage staff','archive or erase customers','export customer data','edit plans and prices','approve discounts'];
 
 export const isStaff=(user:any)=>!!user&&user.role==='admin'&&!user.pilot_workspace_id&&!user.disabled;
+export const configuredOwners=(env:any=process.env)=>new Set(String(env.ENGAGE_PLATFORM_OWNERS||'').split(',').map(item=>item.trim().toLowerCase()).filter(Boolean));
+// Stored value (and the account's email) to role: explicit 'owner', or a configured platform owner, is an owner;
+// anything else, including a missing value, is an administrator.
+export const storedStaffRole=(value:any,email:any=''):StaffRole=>value==='owner'||configuredOwners().has(String(email||'').trim().toLowerCase())?'owner':'administrator';
 export function staffRole(user:any):StaffRole|null{
  if(!isStaff(user))return null;
- return user.staff_role==='administrator'?'administrator':'owner';
+ return storedStaffRole(user.staff_role,user.email);
 }
-// Stored value to role: anything that is not 'administrator' (including a missing value) is an owner.
-export const storedStaffRole=(value:any):StaffRole=>value==='administrator'?'administrator':'owner';
 
 // Returns null when allowed, otherwise the Response to send. Use: const denied=requireStaffRole(user,'owner');if(denied)return denied;
 export function requireStaffRole(user:any,role:StaffRole='administrator'){

@@ -102,7 +102,7 @@ test('C1 Detent per-customer switch replaces Pause assistant; the customer canno
 });
 
 test('C1 suspend, reactivate, archive and restore still work with the Detent switch',async()=>{
- const ws=await customer();user={role:'admin',email:'staff@detent.invalid'};
+ const ws=await customer();user={role:'admin',staff_role:'owner',email:'staff@detent.invalid'};
  const manageCustomer=(await loadSource('server/functions/manageCustomer/entry.ts',{
   '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service,auth:{me:async()=>user}})},
   '../../shared/pilot.ts':{requestUser:async()=>user,randomSecret:()=>'r'.repeat(64)},

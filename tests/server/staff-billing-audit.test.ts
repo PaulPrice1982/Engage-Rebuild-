@@ -22,7 +22,7 @@ const tiers=catalogueSeed(),tier=(key:string)=>tiers.find(row=>row.key===key);
 const subscribe=(key:string,start:string,extra:any={})=>({id:'sub-1',...applySubscriptionChange(null,{tier_key:key,billing_cycle:'monthly',currency:'GBP',start_date:start,workspace_id:'A',...extra},tier(key),start).record});
 // The memory service has no list(); the staff audit writer reads the newest events with it.
 const withList=(f:any)=>({entities:new Proxy({},{get:(_t,name:string)=>{const entity=f.service.entities[name];return {...entity,list:(sort:any,limit:any,skip:any)=>entity.filter({},sort,limit,skip)};}})});
-const OWNER={email:'owner@detent.example',role:'admin'},ADMIN={email:'admin@detent.example',role:'admin',staff_role:'administrator'};
+const OWNER={email:'owner@detent.example',role:'admin',staff_role:'owner'},ADMIN={email:'admin@detent.example',role:'admin',staff_role:'administrator'};
 
 // ---------- finding 6: GDPR export covers every personal-data table ----------
 // Column names that hold visitor or user personal data. A new table with any of these and a workspace_id must be
@@ -270,4 +270,27 @@ test('Live text usage is recorded per response, and gpt-realtime-2 text and audi
 test('production maintenance runs billing, plan alerts and the audit checkpoint when retention is on',async()=>{
  const source=await readFile('server/runtime/daily-maintenance.ts','utf8');
  assert.match(source,/PRODUCTION_JOBS=\['retention','billing','usage_alerts','audit_anchor'\]/);
+});
+
+// ---------- RC2 audit: a missing staff role is an administrator; configured owners can never be locked out ----------
+test('staff roles: no role reads as administrator, explicit owners stay owners, ENGAGE_PLATFORM_OWNERS are always owners',async()=>{
+ const {staffRole,storedStaffRole,requireStaffRole}=await import('../../server/shared/staff-governance.ts');
+ const {publicAccount}=await import('../../server/runtime/auth.ts');
+ const old=process.env.ENGAGE_PLATFORM_OWNERS;
+ try{
+  delete process.env.ENGAGE_PLATFORM_OWNERS;
+  assert.equal(staffRole({role:'admin',email:'legacy@detent.example'}),'administrator','a missing role never grants owner powers');
+  assert.equal(requireStaffRole({role:'admin',email:'legacy@detent.example'},'owner')?.status,403);
+  assert.equal(staffRole({role:'admin',staff_role:'owner',email:'boss@detent.example'}),'owner');
+  assert.equal(storedStaffRole(undefined,'legacy@detent.example'),'administrator');assert.equal(storedStaffRole('owner'),'owner');
+  assert.equal(publicAccount({id:'a',email:'legacy@detent.example',role:'admin'}).staff_role,'administrator');
+  process.env.ENGAGE_PLATFORM_OWNERS=' Founder@Detent.example , second@detent.example';
+  assert.equal(staffRole({role:'admin',email:'founder@detent.example'}),'owner','a configured owner with no stored role');
+  assert.equal(staffRole({role:'admin',staff_role:'administrator',email:'founder@detent.example'}),'owner','a configured owner cannot be demoted into a lock-out');
+  assert.equal(requireStaffRole({role:'admin',email:'second@detent.example'},'owner'),null);
+  assert.equal(publicAccount({id:'f',email:'founder@detent.example',role:'admin'}).staff_role,'owner');
+  assert.equal(staffRole({role:'admin',email:'founder@detent.example',pilot_workspace_id:'ws'}),null,'a pilot session is never staff');
+ }finally{if(old===undefined)delete process.env.ENGAGE_PLATFORM_OWNERS;else process.env.ENGAGE_PLATFORM_OWNERS=old;}
+ // The first account made by db:bootstrap is an explicit owner.
+ assert.match(await readFile('scripts/bootstrap.ts','utf8'),/role:'admin',staff_role:'owner'/);
 });
