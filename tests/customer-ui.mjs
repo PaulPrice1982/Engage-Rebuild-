@@ -562,6 +562,10 @@ console.log('9 small talk staff rule checks passed.');
  ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
  const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
  ok(panelCalls[0].action==='list'&&from<=calendarGrid.dayStart(first[0],z)&&to>=calendarGrid.dayEnd(first[6],z)&&to-from<=31*86400000,'the page loads every shown day within the 31-day list limit');
+ // v0.7 guide: the green line is the next free time a visitor can book, not the next booked callback.
+ {const freeView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:{...data,availability:{slots:[{label:'Tuesday 8 December at 10.45am'}]}}})}}});
+  freeView.render({workspace:ws});await flush();const text=calWords(freeView.render({workspace:ws}));
+  ok(text.includes('Next free time visitors can book: Tuesday 8 December at 10.45am')&&!text.includes('Next callback'),'the calendar names the next free time, not a booked callback');}
  press('Work week');ok(gridProps().days.length===5&&gridProps().days[0]===first[0],'Work week shows Monday to Friday');
  press('Day');const day=gridProps().days[0];press('Next');ok(gridProps().days.length===1&&gridProps().days[0]===calendarGrid.addDays(day,1),'Day view and Next move one day');
  press('Previous');press('Previous');ok(gridProps().days[0]===calendarGrid.addDays(day,-1),'Previous moves back');
