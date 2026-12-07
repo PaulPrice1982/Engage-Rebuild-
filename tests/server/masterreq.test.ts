@@ -180,7 +180,7 @@ test('REG-06: a complaint export rebuilds the conversation, redacted, without re
  assert.deepEqual(record.timeline[1].source_ids,['source-1','chunk-1']);
  assert.deepEqual(record.policy.applied,['retail-uk-1.0']);
  assert.equal(record.consent[0].consent_at,'2026-12-07T09:01:00Z');
- assert.equal(redact('key sk-live-abcdefghijklmnopqrstu'),'key [key removed]');
+ assert.equal(redact('key sk-live-synthetic-abcdefghijklmnopqrstu'),'key [key removed]');
 });
 
 test('REG-01, REG-06, OPS-03: compliance actions are role checked, need a reason and are staff audited',async()=>{

@@ -1,3 +1,4 @@
+import {informationOnly} from './live-turn-plan.ts';
 // Load-test provider simulator (spec v3.1 TEST-01). NEVER a production engine.
 //
 // When ENGAGE_PROVIDER_STUB=on and NODE_ENV is not production, typed Live turns are answered by this simulator instead
@@ -54,7 +55,8 @@ export function stubLiveTurn(env:any=process.env){
   }
   // Booking journeys: like Live, the simulator calls booking_options whenever the visitor asks to book, arrange a call or
   // speak to someone, and tells them what it returned (the exact line, when the tool gives one).
-  if(BOOKING_REQUEST.test(String(userText||''))){
+  // A plain question that mentions an appointment ("How long is a bridal appointment?") is answered, as Live would.
+  if(BOOKING_REQUEST.test(String(userText||''))&&!informationOnly(userText)){
    const options:any=await tools('booking_options',{});
    await wait(jitter(answer));
    const told=String(options?.tell_visitor||'');

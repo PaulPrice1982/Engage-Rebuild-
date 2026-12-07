@@ -17,7 +17,7 @@ import {liveCorePack} from './live-core.ts';
 import {suspiciousQuestion} from './guardrails.ts';
 import {SCOPE_BOUNDARY} from './approved-scope.ts';
 // v0.7 live START
-import {bookingAsked,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
+import {bookingAsked,informationOnly,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
 import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
@@ -123,6 +123,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // v0.7 live (review F10): booking options respect answer-only mode and safeguarding. A visitor who said they are under
    // 18 is never given a form or times; one who only wants answers is given them only when they ask in their own words.
    if(minorVisitor(conversation))return {method:'not_available',tell_visitor:'This visitor has said they are under 18. Do not open a form, offer times or take any details. Say kindly that a parent, guardian or another adult they trust can contact the business with them.'};
+   if(informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
    if(engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
    const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;

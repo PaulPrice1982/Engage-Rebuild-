@@ -142,8 +142,12 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
   instructions:lines.length?'THIS TURN (decided by the server from the business\'s flow and what the visitor has said; follow it):\n'+lines.join('\n'):''};
 }
 // v0.7 live (review F10): the visitor's own words asking to book, arrange or be contacted.
-const CONTACT_ASK=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me|contact me|speak to (?:someone|a person|the team)|book(?:ing)?\b|appointment)\b/i;
+const CONTACT_ASK=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me|contact me|(?:speak|talk) to (?:someone|a person|the team)|(?:i(?:'|’)?d like|i would like|i want|i(?:'|’)d love|can i|could i|may i|let me|help me)\s+(?:to\s+)?(?:book|make a booking|arrange|schedule))\b/i;
 export const bookingAsked=(text:any)=>!!schedulingIntent(String(text||''))||CONTACT_ASK.test(String(text||''));
+// v0.7 live: a plain question about the business ("How long is a bridal appointment?", "Do you do fittings?") is answered;
+// it never opens a form or times on its own, even when it mentions an appointment or booking.
+const INFO_QUESTION=/^\s*(?:how|what|what's|whats|when|where|which|who|why|do|does|is|are|will|would it|can you tell|tell me)\b/i;
+export const informationOnly=(text:any)=>{const value=String(text||'').trim();return INFO_QUESTION.test(value)&&!bookingAsked(value);};
 export const minorVisitor=(conversation:any)=>conversation?.safeguarding?.category==='minor';
 // The engagement mode now in force (answer_only after a guard or the visitor's own request).
 export const engagementMode=(state:any)=>currentMode(state);

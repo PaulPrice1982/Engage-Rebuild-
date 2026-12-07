@@ -188,3 +188,31 @@ test('F11 typed Live never asks for contact details, even before a form is on sc
   });
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 });
+
+import {informationOnly} from '../../server/shared/live-turn-plan.ts';
+import {stubLiveTurn} from '../../server/shared/provider-stub.ts';
+
+test('a plain knowledge question gets the answer, never the enquiry form, even if Live asks for booking options',async()=>{
+ for(const text of ['How long is a bridal appointment?','Do you do fittings on Saturdays?','What happens at an appointment?'])assert.ok(informationOnly(text),text);
+ for(const text of ['I would like to book a bridal appointment on a Saturday morning','Can I book a fitting?','Can you call me back?','yes please'])assert.ok(!informationOnly(text),text);
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx:any=await fixture({});
+   // A model that always reaches for booking options: the server still opens nothing for a plain question.
+   let told:any=null;
+   useLiveTurn(async({tools}:any)=>{told=await tools('booking_options',{});return {reply:'Bridal appointments last 90 minutes.',calls:[{name:'booking_options'}],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+   const body=await (await ctx.post(ctx.chat,{message:'How long is a bridal appointment?'})).json();
+   assert.equal(told.method,'answer_first');
+   assert.ok(!body.bd?.detailsRequired,'no form is opened');assert.equal(body.answer,'Bridal appointments last 90 minutes.');
+   // The provider stub answers from knowledge instead of calling booking options.
+   const calls:string[]=[];const stub=stubLiveTurn({PROVIDER_STUB_FIRST_MS:'0',PROVIDER_STUB_ANSWER_MS:'0'});
+   await stub({userText:'How long is a bridal appointment?',tools:async(name:string)=>{calls.push(name);return {results:[{text:'Appointments last 90 minutes.'}]};},onHolding:()=>{}});
+   assert.deepEqual(calls,['search_knowledge']);
+   // Asking to book still opens the form.
+   useLiveTurn(async({tools}:any)=>{told=await tools('booking_options',{});return {reply:'Lovely.',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+   const book=await (await ctx.post(ctx.chat,{message:'I would like to book a bridal appointment on a Saturday morning',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
+   assert.equal(told.method,'callback_request');assert.ok(book.bd?.detailsRequired);
+  });
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+});
