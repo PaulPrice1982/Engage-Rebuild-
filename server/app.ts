@@ -104,7 +104,7 @@ export async function createApp(){
  // Spec v3.2 C1: while any switch has the assistant off, every visitor chat, voice and form call is refused here,
  // before its handler runs, so no new turn can start (shared/kill-switch.ts lists the visitor functions).
  app.post('/api/functions/:name',async(req,res,next)=>{if(!VISITOR_FUNCTIONS.includes(req.params.name))return next();try{const request=webRequest(req);let body:any={};try{body=(request.headers.get('content-type')||'').includes('multipart/form-data')?Object.fromEntries(await request.formData()):await request.json();}catch{}
-  const blocked=await visitorGate(killService,req.params.name,body,workspaceByKey);if(blocked)return res.status(blocked.status).json(blocked.body);}catch{/* the handler repeats its own checks */}next();});
+  const blocked=await visitorGate(killService,req.params.name,body,workspaceByKey);if(blocked)return res.status(blocked.status).json(blocked.body);}catch{/* v0.7 booking reliability (L3): fail closed */return res.status(503).json({error:'Sorry, the assistant is unavailable just now. Please try again in a moment.',retry:true});}next();});
  app.post('/api/functions/:name',(req,res)=>{const handler=handlers.get(req.params.name);if(!handler)return res.status(404).json({error:'Unknown function.'});const name=req.params.name;// Spec v3.1: the lock (if any) comes from runtime/lock-policy.ts.
  const transactional=(body:any)=>lockKeyFor(name,body,String(body.workspaceId||body.key||body.email||body.resetToken||req.path));// Chat is not run inside one workspace-wide transaction: that held a tenant lock across retrieval and model
  // calls, so one visitor's answer delayed every other visitor of the same customer. Admission (usage limits

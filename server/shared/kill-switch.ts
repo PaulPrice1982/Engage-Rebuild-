@@ -83,8 +83,15 @@ export const VISITOR_FUNCTIONS=['chatWithAgent','converseWithAgent','speakAgentR
 const passWhileOff=(name:string,body:any)=>name==='manageLiveVoice'&&['status','stop'].includes(String(body?.action||''));
 export async function visitorGate(service:any,name:string,body:any,findByKey:(key:string)=>Promise<any>){
  if(!VISITOR_FUNCTIONS.includes(name)||typeof body?.key!=='string'||!body.key||passWhileOff(name,body))return null;
- const ws=await findByKey(body.key).catch(()=>null);
+ // v0.7 booking reliability (L3): fails closed. If the switches cannot be read (a database fault) a visitor turn,
+ // form or booking is refused with "try again" rather than let through: the handlers check only the workspace status,
+ // so letting it through could serve a customer who has switched the assistant off. The database is down then anyway.
+ let ws:any=null;
+ try{ws=await findByKey(body.key);}catch{return GATE_UNAVAILABLE;}
  if(!ws)return null; // An unknown key gets each endpoint's own answer.
- const reason=await assistantOffReason(service,ws);
+ let reason:any;
+ try{reason=await assistantOffReason(service,ws);}catch{return GATE_UNAVAILABLE;}
  return reason?{status:403,body:{error:SWITCHED_OFF_ERROR,switchedOff:true}}:null;
 }
+export const GATE_UNAVAILABLE_ERROR='Sorry, the assistant is unavailable just now. Please try again in a moment.';
+const GATE_UNAVAILABLE={status:503,body:{error:GATE_UNAVAILABLE_ERROR,retry:true}};

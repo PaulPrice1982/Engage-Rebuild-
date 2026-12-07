@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {RATING_CLASSES,healthLabel,day,when} from '@/lib/customerCare';
+import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
 // v0.7 staff2: the Customer care section of a customer (Detent staff only). Health score with its reasons and the
 // "At risk" suggestion (item 14), the onboarding checklist (item 21), this customer's operations figures (item 22)
 // and the emails the platform sent them (item 20). Everything shown was worked out in the background.
@@ -98,6 +99,7 @@ export default function CustomerCarePanel({workspace}){
  const [tab,setTab]=useState('health');
  return <section aria-label="Customer care" className="space-y-4">
   <HandoverAddressWarning workspace={workspace}/>
+  <BookingHealthBanner workspace={workspace} staff/>
   <div className="flex flex-wrap gap-2" role="tablist">{TABS.map(([id,label])=><Button key={id} size="sm" role="tab" aria-selected={tab===id} variant={tab===id?'default':'outline'} onClick={()=>setTab(id)}>{label}</Button>)}</div>
   {tab==='health'&&<HealthTab workspace={workspace}/>}
   {tab==='onboarding'&&<OnboardingTab workspace={workspace}/>}

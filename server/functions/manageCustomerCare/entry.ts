@@ -43,7 +43,9 @@ export default async function(req:Request){
    const h=byWs(health),c=byWs(checklists);
    return Response.json({customers:workspaces.map((w:any)=>{const open=support.filter(r=>r.workspace_id===w.id);const ob=checklistView(w,c.get(w.id)||null,now);
     return {workspace_id:w.id,health:publicHealth(h.get(w.id)),onboarding:{...ob.progress,live:!!ob.went_live_at||ob.items.find((i:any)=>i.key==='golive')?.status==='done',target_overdue:ob.target_overdue,owner:ob.owner,days_to_go_live:ob.days_to_go_live},
-     support:{open:open.length,breached:open.filter(r=>(r.first_response_breached_at&&!r.first_response_at)||r.resolution_breached_at).length}};})});
+     support:{open:open.length,breached:open.filter(r=>(r.first_response_breached_at&&!r.first_response_at)||r.resolution_breached_at).length},
+     // v0.7 booking reliability: the diary needs reconnecting (shared/calendar-health.ts), read from the workspace already loaded.
+     booking:{reconnect_needed:w.calendar_health?.state==='reconnect_needed'}};})});
   }
   if(action==='settings'){
    return Response.json({settings:await readCareSettings(service),defaults:DEFAULT_CARE_SETTINGS,signals:HEALTH_SIGNALS.map(s=>({key:s.key,label:s.label})),severities:SEVERITY_IDS.map(id=>({id,...SEVERITY_LABELS[id]})),canEdit:canTuneSettings(user)});

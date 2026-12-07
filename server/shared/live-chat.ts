@@ -52,7 +52,8 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
  // its own calendar settings: an internal calendar or a connected Microsoft or Google diary. Otherwise the team confirms
  // a time from an appointment request, as before.
- self.bookable=['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0;
+ // v0.7 booking reliability (H2): while a connected diary needs reconnecting, appointments fall back to the enquiry form.
+ self.bookable=['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0&&!(conversation?.callback_config?.provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed');
  self.requestType=conversation?.guided_request_type==='callback'?'callback':'appointment';
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
