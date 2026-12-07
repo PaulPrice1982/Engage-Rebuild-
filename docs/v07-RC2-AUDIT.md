@@ -269,6 +269,24 @@ Neither branch has a CI run.
 
 Orchestrator at 23:39 UTC: fix-live reopened (due 00:45) for the `formDirty` refresh with a `session.update` test, typed-form pickup during a call, wider field-question detection, and published-tone precedence with tested caller wiring. **The post-audio correction is an accepted limitation for RC2, to be put to the product owner.** A4 will be graded on the candidate against those fixes.
 
+fix-live bfb11ea gate: 1023 tests, 1021 pass, 0 fail, 2 cancelled (Node 22); lint, typecheck, workflows and build exit 0.
+
+### Pre-audit 5: fix-handover bce3326 (daa1150 + fix-qa), fix-booking-mode faa3b20, fix-qa 2d0b01b (07/12/2026, about 00:05 UTC)
+
+| Item | Result |
+|---|---|
+| A5 confirmed recipients only | **FAIL on all three** (verified `handover.ts:51-59` at bce3326): with no confirmed address, the full email goes to the fallback chain. No minimal notice or alert. LEAD-05 asserts full details to an unconfirmed address. The footer (`:461`) claims "confirmed". Due 01:45 |
+| fix-handover tests | 1097 tests: 1094 pass, **1 fail**, 2 cancelled; lint and typecheck exit 0. `qa-form-evidence.test.ts` "a reserved time is announced as booked" fails in 2 of 2 runs: the fix-qa D4 subject versus fix-handover's `bookingStatus` subject |
+| fix-qa own bug | **FAIL**: `server/shared/handover.ts:204` comments out `add('Need')`, `add('Product')` and `add('Timeframe')` (verified). The fix-handover merge resolves it |
+| Handover B1, H1, H2, H3, H4 | PASS (`handover-brief.test.ts:64,82,104,147,173,229`) |
+| A3 setting | PASS. Exact wording (`AppointmentHandling.jsx:7-10`), enforced in text, voice, voice form and manageCallbacks, staff read-only; tests in `e2e-booking.test.ts:667-766`; help `calendar-appointment-handling`. Notes: the label always says Outlook; a "Check callback times" button appears under B; "default B" covers Outlook and Google only |
+| D2 | PARTIAL: the legacy "Collect details for my team" is still ignored by `self.bookable` (`live-chat.ts:73`, verified) |
+| D3, D4 | PASS (`qa-form-evidence.test.ts`) |
+| D5, D6 | PARTIAL |
+| D7, D14 | **FAIL** |
+| D16 | Not in `docs/v07-QA-JOURNEYS.md` (D1 to D15 only) |
+| CRLF, em dashes, help | PASS |
+
 ## Findings
 
 _Final audit._
