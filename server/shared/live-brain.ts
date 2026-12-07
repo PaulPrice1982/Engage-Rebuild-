@@ -17,6 +17,9 @@
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
 import {contactRule} from './form-details.ts';
+// v0.7 seller START
+import {personalityBlock} from './seller-style.ts';
+// v0.7 seller END
 
 export const LIVE_MODEL_DEFAULT='gpt-realtime-2';
 export const liveModel=(env:any=process.env)=>String(env.LIVE_MODEL||'').trim()||LIVE_MODEL_DEFAULT;
@@ -108,6 +111,12 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
  if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
  // v0.7 live END
+ // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
+ // and its published best-seller style, from the workspace record already loaded (no extra read). Placed below every
+ // safety, facts, policy, form and booking rule above, and it says those rules win: it shapes how things are said.
+ const personality=personalityBlock(workspace,channel);
+ if(personality)lines.push(personality);
+ // v0.7 seller END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
  if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
  if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
