@@ -1,0 +1,106 @@
+{
+  "name": "DetentActionRun",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "action_id": {
+      "type": "string"
+    },
+    "action_name": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "visitor_key": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "awaiting_confirmation",
+        "running",
+        "succeeded",
+        "failed",
+        "refused"
+      ]
+    },
+    "test": {
+      "type": "boolean"
+    },
+    "idempotency_key": {
+      "type": "string"
+    },
+    "args_hash": {
+      "type": "string"
+    },
+    "args_redacted": {
+      "type": "object"
+    },
+    "request_summary": {
+      "type": "object"
+    },
+    "response_summary": {
+      "type": "object"
+    },
+    "say": {
+      "type": "string"
+    },
+    "error_code": {
+      "type": "string"
+    },
+    "http_status": {
+      "type": "number"
+    },
+    "duration_ms": {
+      "type": "number"
+    },
+    "proposed_message_id": {
+      "type": "string"
+    },
+    "confirmed_message_id": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string"
+    },
+    "finished_at": {
+      "type": "string"
+    },
+    "actor": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "action_id",
+    "status"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

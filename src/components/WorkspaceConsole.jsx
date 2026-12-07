@@ -28,6 +28,7 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import DetentActionsPanel from '@/components/DetentActionsPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
@@ -102,6 +103,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='dashboard'&&<TelemetryDashboard workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
+        {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
         {section==='knowledge'&&<div className={'ep-screen'+(suggestionsOpen&&behaviourUpdates?' ep-has-panel':'')}>
           <div><KnowledgePanel key={ws.id} workspace={ws} onWorkspaceChange={update} suggestionsOpen={suggestionsOpen} onSuggestions={behaviourUpdates?()=>setSuggestionsOpen(open=>!open):undefined} /></div>

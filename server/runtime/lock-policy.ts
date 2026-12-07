@@ -16,6 +16,9 @@ export const UNLOCKED=new Set([
  'ingestDocument','manageJobs',
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
+ // v0.7 Detent Actions: test runs and MCP listings make network calls, so the handler takes its own short
+ // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
+ 'manageDetentActions',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);

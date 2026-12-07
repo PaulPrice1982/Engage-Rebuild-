@@ -13,11 +13,43 @@ export const providerStubEnabled=(env:any=process.env)=>String(env.ENGAGE_PROVID
 const jitter=(ms:number)=>Math.max(0,Math.round(ms*(0.75+Math.random()*0.5)));
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 
+// v0.7 Detent Actions: when a Detent Action tool is offered and the visitor's words match its "Use when" (two or more
+// words of five letters or more in common), the simulator proposes it, filling each detail written as "<detail> is <value>"
+// or "<detail>: <value>". A later "yes" repeats the last proposal in that conversation, as Live does after confirming.
+const proposals=new Map<string,{name:string,args:any}>();
+const longWords=(text:string)=>new Set((String(text).toLowerCase().match(/[a-z]{5,}/g)||[]));
+export function stubActionProposal(conversationId:string,userText:string,definitions:any[]=[]){
+ const actions=(definitions||[]).filter(d=>String(d?.name||'').startsWith('detent_action_'));
+ if(!actions.length)return null;
+ const last=proposals.get(conversationId);
+ if(last&&/^\s*(?:yes|yeah|yep|sure|ok|confirm|go ahead|please do)\b/i.test(userText))return last;
+ const said=longWords(userText);
+ for(const definition of actions){
+  const when=/Use when:\s*([^]*?)(?: What it does:| Before calling,|$)/.exec(String(definition.description||''))?.[1]||'';
+  if([...longWords(when)].filter(w=>said.has(w)).length<2)continue;
+  const args:any={};
+  for(const key of Object.keys(definition.parameters?.properties||{})){
+   const words=key.replace(/_/g,'[ _]');
+   const found=new RegExp('\\b'+words+'(?:\\s+is|\\s*:|\\s*=)\\s*([^\\s,;]+)','i').exec(userText);
+   if(found)args[key]=found[1].replace(/[.?!]+$/,'');
+  }
+  const proposal={name:definition.name,args};proposals.set(conversationId,proposal);return proposal;
+ }
+ return null;
+}
+
 export function stubLiveTurn(env:any=process.env){
  const first=Number(env.PROVIDER_STUB_FIRST_MS||450),answer=Number(env.PROVIDER_STUB_ANSWER_MS||650);
- return async({userText,tools,onHolding}:{userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding:(text:string)=>void})=>{
+ return async({userText,tools,onHolding,toolDefinitions=[],conversationId=''}:{userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding:(text:string)=>void,toolDefinitions?:any[],conversationId?:string})=>{
   const started=Date.now();
   await wait(jitter(first));
+  const proposal=stubActionProposal(conversationId,userText,toolDefinitions);
+  if(proposal){
+   const result:any=await tools(proposal.name,proposal.args);
+   if(result?.status!=='needs_confirmation')proposals.delete(conversationId);
+   await wait(jitter(answer));
+   return {reply:String(result?.say||'I will check that with the team for you.'),calls:[{name:proposal.name,args:proposal.args}],lookups:[],timings:{first_text_ms:Date.now()-started,total_ms:Date.now()-started},simulated:true};
+  }
   onHolding('Let me find that for you.');
   const found:any=await tools('search_knowledge',{query:String(userText||'').slice(0,300)});
   await wait(jitter(answer));

@@ -17,8 +17,9 @@ export function liveTurnDetection(deviceClassName:string){
 }
 export const liveNoiseReduction=(deviceClassName:string)=>['wired_headset','bluetooth_headset'].includes(String(deviceClassName||''))?'near_field':'far_field';
 
-export function liveVoiceSession({instructions,voice,deviceClassName}:{instructions:string,voice:string,deviceClassName:string}){
- return {type:'realtime',model:liveModel(),instructions,tools:TOOLS,tool_choice:'auto',output_modalities:['audio'],
+// toolDefinitions: extra tools registered for this workspace (v0.7 Detent Actions), offered after the four lookups.
+export function liveVoiceSession({instructions,voice,deviceClassName,toolDefinitions=[]}:{instructions:string,voice:string,deviceClassName:string,toolDefinitions?:any[]}){
+ return {type:'realtime',model:liveModel(),instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['audio'],
   audio:{input:{transcription:{model:'gpt-4o-mini-transcribe',language:'en'},noise_reduction:{type:liveNoiseReduction(deviceClassName)},turn_detection:liveTurnDetection(deviceClassName)},
    output:{voice:voice||'marin'}}};
 }

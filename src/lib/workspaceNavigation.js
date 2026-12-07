@@ -15,13 +15,15 @@ export const WORKSPACE_SECTIONS=[
  {id:'preview',label:'Try assistant',icon:'MessagesSquare'},
  {id:'embed',label:'Add to website',icon:'Code2'},
  {id:'conversations',label:'Conversations',icon:'History'},
+ // v0.7: Detent Actions, tasks the assistant can carry out for visitors (Settings group).
+ {id:'actions',label:'Detent Actions',icon:'Zap'},
 ];
 export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
 export const ADMIN_WORKSPACE_GROUPS=[
  {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['leads','bd','flows','calendar']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations']},
- {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','data']},
+ {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','data']},
 ];
 export function currentWorkspaceSection(value,adminMode){if(value==='crm')value='leads';return workspaceSections(adminMode).some(item=>item.id===value)?value:'dashboard';}
 // Customer portal layout (Engage v1.3 design): three groups, with Settings expandable. Conversations, Try assistant and
@@ -30,7 +32,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 export const PORTAL_GROUPS=[
  {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
  {id:'growth',label:'Growth',sections:['bd','leads','calendar']},
- {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','conversations','preview','embed']},
+ {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','conversations','preview','embed']},
 ];
 // Page heading and one-line description shown in the portal header for each section.
 export const SECTION_COPY={
@@ -44,6 +46,7 @@ export const SECTION_COPY={
  preferences:['Voice & region','Set the assistant’s voice and regional preferences.'],
  agent:['Assistant','Configure the assistant’s identity and conversation behaviour.'],
  connections:['Connections','Review connections and suggest integrations for your workspace.'],
+ actions:['Detent Actions','Let your assistant carry out tasks for visitors, such as checking an order or booking a callback.'],
  conversations:['Conversations','Review conversations and spot where the assistant can improve.'],
  preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],
  embed:['Add to website','Install the assistant on your website and check the launcher.'],

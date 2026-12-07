@@ -213,4 +213,45 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// 9. v0.7 Detent Actions page (customer console, Settings) and its staff view.
+{
+ let calls=[];
+ const action={id:'a1',name:'Order status',kind:'https',enabled:false,confirm_required:true,has_secret:true,when_to_use:'When a visitor asks where their order is',
+  inputs:[{key:'order_number',label:'Order number',type:'text',required:true,personal:false,options:[]}],config:{method:'POST',url:'https://shop.example.invalid/orders/{{order_number}}',auth_type:'bearer',headers:[],response_mapping:[]},
+  say_success:'Your order is {{status}}.',say_failure:'Sorry.',say_waiting:'Let me check.',last_run_at:'2026-12-07T10:15:00Z',last_status:'succeeded'};
+ const invoke=async(name,body)=>{calls.push({name,body});
+  if(body.action==='list')return {data:{actions:[action],servers:[],limit:3,count:1,staff:false,builtins:[{key:'create_lead',label:'Create a lead'}],runs:[{id:'r1',action_name:'Order status',status:'failed',error:'The endpoint did not answer in time.',test:false,args:{email:'[personal data]'},started_at:'2026-12-07T10:15:00Z'}]}};
+  if(body.action==='staff_overview')return {data:{policy:{max_actions:3,per_visitor_per_hour:5,per_workspace_per_hour:100},actions:[{id:'a1',name:'Order status',enabled:false,runs:4,failed:1,failure_rate:25,last_run_at:'2026-12-07T10:15:00Z'}],runs:[]}};
+  if(body.action==='test')return {data:{result:{status:'succeeded',say:'Your order is Shipped.',data:{status:'Shipped'},missing:[],errors:[],problem:'',duration_ms:120,
+   request:{method:'POST',url:'https://shop.example.invalid/orders/A1',headers:{authorization:'Bearer ••••••••'},body:'{"order":"A1"}'},response:{status:200,body:'{"status":"Shipped"}'}}}};
+  return {data:{ok:true}};};
+ const globals={...components,Plus:'Plus',base44:{functions:{invoke}}};
+ const panel=mount('src/components/DetentActionsPanel.jsx','DetentActionsPanel',globals);
+ const props={workspace:{id:'w1'}};
+ panel.render(props);await flush();await flush();let tree=panel.render(props);
+ check(calls[0].name==='manageDetentActions'&&calls[0].body.action==='list','the Detent Actions page reads its actions from manageDetentActions');
+ check(words(tree).includes('Using 1 of 3 Detent Actions on your plan.'),'the plan limit is shown to the customer');
+ check(words(tree).includes('Order status')&&words(tree).includes('Confirmation needed')&&words(tree).includes('07/12/2026'),'each action shows its name, confirmation rule and last run date as DD/MM/YYYY');
+ check(words(tree).includes('[personal data]')&&!calls.some(c=>c.body.action==='staff_overview')&&!words(tree).includes('Staff: plan limit'),'runs show redacted personal data; customers never get the staff view');
+ check(!/smart actions/i.test(words(tree)),'the feature is called Detent Actions, never Smart Actions');
+ byText(tree,'Edit').props.onClick();tree=panel.render(props);
+ const secret=nodes(tree).find(n=>n.type==='Input'&&n.props.type==='password');
+ check(secret&&secret.props.value===''&&nodes(tree).some(n=>/never shown again/.test(String(n.props?.hint||''))),'a saved secret is never filled in or shown; the field only replaces it');
+ byText(tree,'Save').props.onClick();await flush();await flush();
+ const saved=calls.find(c=>c.body.action==='save');
+ check(saved&&saved.body.id==='a1'&&!('secret' in saved.body)&&Array.isArray(saved.body.detentAction.inputs[0].options),'saving without typing a secret keeps the saved one and sends no secret');
+ tree=panel.render(props);
+ byText(tree,'Test').props.onClick();tree=panel.render(props);
+ nodes(tree).find(n=>n.type==='Input'&&!n.props['aria-label']&&n.props.type!=='password').props.onChange({target:{value:'A1'}});tree=panel.render(props);
+ byText(tree,'Run test').props.onClick();await flush();await flush();tree=panel.render(props);
+ const sent=calls.find(c=>c.body.action==='test');
+ check(sent&&sent.body.inputs.order_number==='A1','the test panel runs the action with the sample details');
+ check(words(tree).includes('Bearer ••••••••')&&words(tree).includes('Your order is Shipped.')&&words(tree).includes('Status 200'),'the test panel shows the exact request with the secret masked, the response and what the assistant would say');
+ calls=[];
+ const staffPanel=mount('src/components/DetentActionsPanel.jsx','DetentActionsPanel',globals);
+ staffPanel.render({...props,adminMode:true});await flush();await flush();tree=staffPanel.render({...props,adminMode:true});
+ check(calls.some(c=>c.body.action==='staff_overview')&&words(tree).includes('25%')&&nodes(tree).some(n=>n.props?.['data-testid']==='staff-action-row'),'staff see each action with its runs and failure rate');
+ byText(tree,'Save limit').props.onClick();await flush();
+ check(calls.some(c=>c.body.action==='set_policy'&&c.body.max_actions===3),'staff can change the plan limit from the same page');
+}
 console.log(checks+' spec v3.1 console checks passed.');
