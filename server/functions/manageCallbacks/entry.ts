@@ -11,6 +11,7 @@ import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES} fro
 import {createCallback,offerSlots,publicResult,recoverCallback,reserveCallback,audit} from '../../shared/callback-service.ts';
 import {calendarClient} from '../../shared/callback-calendar.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
+import {recordAssignment,routedCallbackConfig} from '../../shared/team-calendars.ts';
 
 export default async function(req:Request){try{
  const body=await req.json(),client=createClientFromRequest(req);
@@ -22,7 +23,8 @@ export default async function(req:Request){try{
   if(body.action!=='context'&&!await hasApprovedHandoff(client.asServiceRole,ws,conversation))fail(403,HANDOFF_SCOPE_REQUIRED);
   const baseConfig=await atomic('callback-session:'+conversation.id,async()=>{const row=await entity('Conversation').get(conversation.id);if(row.callback_config)return row.callback_config;const snapshot=await callbackSnapshot(ws.id);await entity('Conversation').update(row.id,{callback_config:snapshot});return snapshot;});
   const bank=await handoffConfig(client.asServiceRole,ws,conversation),team=teamHandover(conversation.voice_form?.config?.team_handover||bank?.meta?.team_handover);
-  const config={...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]};
+  // v0.7 handoff stream: team calendars route the meeting to a named person (server/shared/team-calendars.ts); unchanged when none are set.
+  const config=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
   if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields}});
   if(body.action==='availability'){
    if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');
@@ -31,7 +33,7 @@ export default async function(req:Request){try{
    await entity('Conversation').update(conversation.id,{callback_offers:result.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});return Response.json({...result,timezone:config.timezone});
   }
   config.fields=scopedHandoverFields(config.fields,team,body.answers||{});
-  const result=await createCallback(ws,conversation,config,body);if(result.errors)return Response.json({error:'Check the highlighted details.',fields:result.errors},{status:400});return Response.json(publicResult(result.row));
+  const result=await createCallback(ws,conversation,config,body);if(result.errors)return Response.json({error:'Check the highlighted details.',fields:result.errors},{status:400});if(config.assigned_person)result.row=await recordAssignment(ws,result.row,config.assigned_person).catch(()=>result.row);return Response.json(publicResult(result.row));
  }
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
  const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};

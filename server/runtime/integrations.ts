@@ -6,14 +6,15 @@ import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import mammoth from 'mammoth';
 import {PDFParse} from 'pdf-parse';
-export async function sendEmail({to,subject,body,template_name,variables={}}:any){
+export async function sendEmail({to,subject,body,template_name,variables={},attachments=undefined}:any){
  if(process.env.ENGAGE_LOCAL_TEST==='true'){
   const directory=path.join(process.env.LOCAL_DATA_DIR||'var/local-test','outbox');await mkdir(directory,{recursive:true});
-  await writeFile(path.join(directory,Date.now()+'-'+randomBytes(6).toString('hex')+'.json'),JSON.stringify({to,subject,body,template_name,variables,created_at:new Date().toISOString()},null,2));return {sent:true,local:true};
+  await writeFile(path.join(directory,Date.now()+'-'+randomBytes(6).toString('hex')+'.json'),JSON.stringify({to,subject,body,template_name,variables,attachments:attachments?.map((a:any)=>({filename:a.filename,bytes:a.content?.length||0})),created_at:new Date().toISOString()},null,2));return {sent:true,local:true};
  }
 
  let html;if(template_name){if(!['BookingConfirmed','BookingChanged','BookingAttention'].includes(template_name))throw new Error('Unknown email template');html=await readFile(new URL('../emails/'+template_name+'.html',import.meta.url),'utf8');for(const[k,v]of Object.entries(variables))html=html.replaceAll('{{'+k+'}}',String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!)));}
- await smtpSettings.send({to,subject,text:body,html});return {sent:true};
+ // v0.7 handoff stream: approved content PDFs are attached (attachments are passed straight to the SMTP sender).
+ await smtpSettings.send({to,subject,text:body,html,...(attachments?{attachments}:{})});return {sent:true};
 }
 // accept(text) lets the caller refuse a file before it is stored (for example example conversations, which are not
 // knowledge); a refused file is never written to private storage and has no file_uri.

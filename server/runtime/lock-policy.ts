@@ -17,6 +17,8 @@ export const UNLOCKED=new Set([
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
  // Reads, or a single self-locking record update.
+ // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
+ 'manageLiveHandover','visitorLive','managePipeline',
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
@@ -25,6 +27,7 @@ export const SCOPED:Record<string,string>={
  importConversationTranscript:'transcript-import',manageKnowledgeSource:'knowledge-source',deleteKnowledgeSource:'knowledge-source',
  ingestText:'knowledge-ingest',ingestWebsite:'knowledge-ingest',getAIIntegrationStatus:'ai-status',
  transcribeVoice:'speech',speakAgentReply:'speech',manageLiveVoice:'voice',
+ manageTeamCalendars:'team-calendars',manageContent:'content',
 };
 // Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).
 const VOICE_UNLOCKED=['edit','answer','transcript','status'];

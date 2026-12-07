@@ -213,4 +213,62 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// v0.7 handoff stream: Live conversations, Team calendars, Pipeline and Content pages.
+{
+ let calls=[],inbox={member:true,me:'amy@example.invalid',settings:{enabled:true,sound:false},roster:[{email:'amy@example.invalid',name:'Amy',status:'away',available:false}],
+  waiting:[{id:'h1',status:'waiting',channel:'text',requestedAt:'2026-12-07T10:00:00.000Z'}],live:[],recent:[]};
+ const invoke=async(name,body)=>{calls.push({name,...body});if(body.action==='inbox')return {data:inbox};if(body.action==='detail')return {data:{handover:{id:'h1',status:'live',acceptedBy:'amy@example.invalid',personName:'Amy'},page:'https://example.invalid/pricing',lead:{name:'Sam'},transcript:[{id:'m1',role:'visitor',content:'Can I speak to someone?',created_date:'2026-12-07T10:00:00.000Z'}]}};return {data:{ok:true}};};
+ const view=mount('src/components/handoff/LiveConversations.jsx','LiveConversations',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};
+ view.render(props);await flush();let tree=view.render(props);
+ check(words(tree).includes('Waiting (1)')&&byText(tree,'Accept'),'a waiting visitor is listed with an Accept button');
+ check(byText(tree,'Available')&&byText(tree,'Away'),'team members get an Available and Away toggle');
+ byText(tree,'Available').props.onClick();await flush();
+ check(calls.some(c=>c.action==='availability'&&c.status==='available'&&c.workspaceId==='w1'),'Available is saved for this workspace');
+ byText(view.render(props),'Accept').props.onClick();await flush();await flush();view.render(props);await flush();tree=view.render(props);
+ check(calls.some(c=>c.action==='accept'&&c.handoverId==='h1'),'Accept takes the conversation');
+ check(words(tree).includes('Can I speak to someone?')&&byText(tree,'Hand back to assistant')&&nodes(tree).some(n=>n.type==='form'),'the person who accepted sees the transcript, a reply box and Hand back');
+ check(words(tree).includes('https://example.invalid/pricing')&&words(tree).includes('Sam'),'the page and lead details are shown with the transcript');
+ inbox={...inbox,member:false};const staff=mount('src/components/handoff/LiveConversations.jsx','LiveConversations',{...components,base44:{functions:{invoke}}});
+ staff.render(props);await flush();tree=staff.render(props);
+ check(words(tree).includes('Staff view')&&!byText(tree,'Accept')&&!byText(tree,'Available'),'Detent staff see live conversations read only');
+ check(!JSON.stringify(tree).includes('hooks.slack.com'),'no webhook URL is rendered');
+}
+{
+ let calls=[];const state={people:[{id:'p1',name:'Amy',active:true,services:['Audit'],hours:['1:09:00-17:00'],calendar:'own',calendar_connected:true}],routing:{enabled:false,rules:[],fallback:'round_robin'}};
+ const invoke=async(name,body)=>{calls.push({name,...body});if(body.action==='saveRouting')return {data:{...state,routing:body.routing}};return {data:state};};
+ const view=mount('src/components/handoff/TeamCalendars.jsx','TeamCalendars',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};view.render(props);await flush();let tree=view.render(props);
+ check(words(tree).includes('Amy')&&words(tree).includes('Mon 09:00-17:00')&&words(tree).includes('Own calendar connected'),'people are listed with their hours, services and calendar');
+ byText(tree,'Add rule').props.onClick();tree=view.render(props);
+ check(nodes(tree).some(n=>n.props['aria-label']==='Service'),'a routing rule can be added');
+ byText(tree,'Save routing').props.onClick();await flush();
+ check(calls.some(c=>c.name==='manageTeamCalendars'&&c.action==='saveRouting'&&c.routing.rules.length===1),'routing is saved through manageTeamCalendars');
+}
+{
+ let calls=[];const steps=[['opened','Opened the assistant',100,null],['conversations','Conversations',40,40],['qualified','Qualified leads',10,25],['booked','Meetings booked',5,50],['held','Meetings held',4,80],['won','Won',1,25]].map(([key,label,count,conversion])=>({key,label,count,conversion}));
+ const result={total:{steps,no_show:1,pipeline_value:2000,won_value:500,overall:1},groups:[],currency:'GBP',averageDealValue:400,computedAt:'2026-12-07T09:00:00.000Z',meetings:[{id:'c1',name:'Sam',start:'2026-12-01T10:00:00.000Z',person:'Amy',meeting_outcome:'',pipeline_outcome:'',deal_value:0}]};
+ const invoke=async(name,body)=>{calls.push({name,...body});return {data:body.action==='report'?result:{saved:true}};};
+ const view=mount('src/components/handoff/PipelineSection.jsx','PipelineSection',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};view.render(props);await flush();let tree=view.render(props);
+ check(['Opened the assistant','Conversations','Qualified leads','Meetings booked','Meetings held','Won'].every(t=>words(tree).includes(t)),'the funnel shows every step');
+ check(words(tree).includes('40.0% of previous step')&&words(tree).includes('£2,000.00')&&words(tree).includes('01/12/2026'),'conversion rates, money and dates use the UK formats');
+ nodes(tree).find(n=>n.props['aria-label']==='Meeting outcome for Sam').props.onChange({target:{value:'held'}});await flush();
+ check(calls.some(c=>c.action==='outcome'&&c.id==='c1'&&c.meetingOutcome==='held'),'a meeting can be marked held');
+ nodes(tree).find(n=>n.type==='select'&&words(n).includes('By month')).props.onChange({target:{value:'month'}});view.render(props);await flush();
+ check(calls.some(c=>c.action==='report'&&c.period==='month'),'the report can be viewed by month');
+ check(byText(tree,'Download CSV'),'the report can be downloaded as CSV');
+}
+{
+ let calls=[],items=[{id:'i1',title:'Price guide',description:'',url:'https://example.invalid/prices',file_name:'',tags:['pricing'],active:true}];
+ const invoke=async(name,body)=>{calls.push({name,...body});if(body.action==='sends')return {data:{sends:[]}};return {data:{items}};};
+ const view=mount('src/components/handoff/ContentLibrary.jsx','ContentLibrary',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};view.render(props);await flush();let tree=view.render(props);
+ check(words(tree).includes('Price guide')&&words(tree).includes('pricing'),'approved content is listed with its tags');
+ check(words(tree).includes('always asks first')&&words(tree).includes('never treats a send as marketing permission'),'the page says consent is asked and no marketing permission is implied');
+ byText(tree,'Add content').props.onClick();tree=view.render(props);
+ const form=nodes(tree).find(n=>n.type==='form');check(form,'a content item can be added');
+ await form.props.onSubmit({preventDefault(){}});
+ check(calls.some(c=>c.name==='manageContent'&&c.action==='save'),'content is saved through manageContent');
+}
 console.log(checks+' spec v3.1 console checks passed.');

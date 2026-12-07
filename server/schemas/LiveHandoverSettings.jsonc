@@ -1,0 +1,62 @@
+{
+  "name": "LiveHandoverSettings",
+  "type": "object",
+  "description": "Per-workspace live handover settings. Webhook URLs are stored only encrypted (aes-256-gcm) and are never returned or logged.",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "timeout_seconds": {
+      "type": "number"
+    },
+    "email_alerts": {
+      "type": "boolean"
+    },
+    "sound": {
+      "type": "boolean"
+    },
+    "teams_webhook_secret": {
+      "type": "string"
+    },
+    "teams_webhook_hint": {
+      "type": "string"
+    },
+    "slack_webhook_secret": {
+      "type": "string"
+    },
+    "slack_webhook_hint": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

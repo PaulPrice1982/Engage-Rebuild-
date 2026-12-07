@@ -36,6 +36,7 @@ import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
+import {liveTurn,contentTurn} from '../../shared/handoff-turn.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent,guardPosition} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack,withoutRecalled,answeredState,recalledFacts} from '../../shared/visitor-memory.ts';
@@ -157,6 +158,25 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   if(volunteered.length)applyState(s=>recordFacts(s,volunteered,factOptions).state);
   const [guardrails,behaviour]=await Promise.all([platformGuardrails.active(),readAssistantBehaviour(service,workspace)]);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
+  // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
+  // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
+  // approved content or a conversation summary can be emailed with consent (server/shared/content-send.ts).
+  let handoffPrefix='',contentSuffix='';
+  if(!rehearsal&&!warm){
+   const live:any=await liveTurn({workspace,conversation,visitorText,channel,pageUrl:body.pageUrl}).catch(()=>null);
+   const content:any=live?null:await contentTurn({workspace,conversation,visitorText}).catch(()=>null);
+   const handled:any=live&&'reply' in live?live:content&&'reply' in content?content:null;
+   if(handled){
+    const reply=handled.reply?await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:handled.reply,sources:[],grounded:false,turn_trace:{version:2,engine:'handoff',channel,delivery:live?'live_handover':'content_email'}}):null;
+    const response:any={conversationId:conversation.id,sessionToken:token,messageId:reply?.id||'',answer:handled.reply||'',grounded:false,sources:[],answerStatus:handled.silent?'person_in_control':live?'live_handover':'content_email',bd:null,silent:handled.silent===true,
+     ...(live?{liveHandover:handled.state}:{contentEmail:handled.state}),answerVersion:'handoff-v1',responseClass:'handoff'};
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+(reply?2:1),preview:visitorText.slice(0,160),...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply?.id||visitorMessage.id,response})});});
+    return Response.json(response);
+   }
+   handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';
+  }
   // Spec v3.1 RT-01 to RT-04: answer first. A question that matches an accepted instant reply is answered straight
   // away, before any model call, on text and voice (server/shared/answer-first.ts). Anything else takes the full path.
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
@@ -746,6 +766,11 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   }:undefined;
   signal?.throwIfAborted();
   // The welcome-back opening is offered once; memory_recall.delivered records that, as the voice opening does.
+  // v0.7 handoff stream: say plainly that nobody is available before the callback or booking route; a relevant content offer is
+  // added once, unless this reply already asks the visitor something.
+  if(handoffPrefix)answer=handoffPrefix+'\n\n'+answer;
+  let contentOffered=false;
+  if(contentSuffix){if(bd?.question||bd?.detailsRequired||needsClarification)await service.entities.Conversation.update(conversation.id,{content_offer:null}).catch(()=>{});else{answer+='\n\n'+contentSuffix;contentOffered=true;}}
   const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
   if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
@@ -775,7 +800,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   const deliveredQuestion=bd?.question&&!outstanding?(engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}:null;
   if(deliveredQuestion)applyState(s=>recordQuestion(s,{key:bd.question.key,concept:conceptFor(deliveredQuestion),wording:bd.question.wording,messageId:questionMessage?.id||reply.id,channel}).state,'question');
   if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state,'question');
-  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified'};
+  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified',...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
   // Commit against the freshly read record: counts and state are applied to what is stored now, not to the
   // copy read when the turn began, and the turn's outcome is recorded for retries.
   const committed=await conversationLock(async()=>{

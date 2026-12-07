@@ -11,7 +11,8 @@ test('real SQL upgrades the previous Dev schema additively, rolls back DDL failu
  const installedSchema=await read('tests/fixtures/engage-schema-before-features.sql'),migration=await read('database/002-dev-knowledge-telemetry.sql');
  // CH14: the reviewed package also carries migration 003, which the review checks before anything is applied.
  // Spec v3.1: and migration 004 (test updated because the package now carries a fourth reviewed migration).
- reviewDevSchema({installedSchema,migration,migrations:{'database/003-transcript-import.sql':await read('database/003-transcript-import.sql'),'database/004-spec-v31.sql':await read('database/004-spec-v31.sql')},sourceSchema:await read('database/001-initial.sql'),manifest:JSON.parse(await read('deploy/dev-schema-review.json'))});
+ // v0.7 handoff stream: and migration 014 (updated because the package now carries a fifth reviewed migration).
+ reviewDevSchema({installedSchema,migration,migrations:{'database/003-transcript-import.sql':await read('database/003-transcript-import.sql'),'database/004-spec-v31.sql':await read('database/004-spec-v31.sql'),'database/014-handoff.sql':await read('database/014-handoff.sql')},sourceSchema:await read('database/001-initial.sql'),manifest:JSON.parse(await read('deploy/dev-schema-review.json'))});
  try{
   process.env.SQL_DATABASE='master';await query("IF DB_ID(N'EngageTestSchemaUpgrade') IS NULL CREATE DATABASE [EngageTestSchemaUpgrade];");await closeDatabase();process.env.SQL_DATABASE='EngageTestSchemaUpgrade';
   await atomic('upgrade-fixture',async()=>{for(const batch of installedSchema.split(/^GO\s*$/mi))if(batch.trim())await query(batch);});

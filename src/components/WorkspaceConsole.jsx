@@ -28,6 +28,10 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import LiveConversations from '@/components/handoff/LiveConversations';
+import TeamCalendars from '@/components/handoff/TeamCalendars';
+import ContentLibrary from '@/components/handoff/ContentLibrary';
+import PipelineSection from '@/components/handoff/PipelineSection';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
@@ -100,6 +104,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
       <div className={adminMode?'mt-8':''} data-section={section}>
 
         {section==='dashboard'&&<TelemetryDashboard workspace={ws}/>}
+        {section==='dashboard'&&<div className="mt-8"><PipelineSection workspace={ws}/></div>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
@@ -116,6 +121,9 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
+        {section==='live'&&<div><LiveConversations workspace={ws}/></div>}
+        {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}
+        {section==='content'&&<div><ContentLibrary workspace={ws}/></div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}

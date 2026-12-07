@@ -1,0 +1,79 @@
+{
+  "name": "TeamPerson",
+  "type": "object",
+  "description": "A named person meetings can be routed to: an existing user or bookable staff without a login.",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string"
+    },
+    "user_email": {
+      "type": "string"
+    },
+    "active": {
+      "type": "boolean"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "hours": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "calendar": {
+      "type": "string",
+      "enum": [
+        "workspace",
+        "own"
+      ]
+    },
+    "calendar_provider": {
+      "type": "string"
+    },
+    "calendar_account_id": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "name"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
