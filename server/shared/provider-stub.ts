@@ -38,6 +38,8 @@ export function stubActionProposal(conversationId:string,userText:string,definit
  return null;
 }
 
+export const BOOKING_REQUEST=/\b(?:book|booking|appointment|arrange|call (?:me|back)|callback|ring me|speak to (?:someone|a person)|talk to (?:someone|a person))\b/i;
+
 export function stubLiveTurn(env:any=process.env){
  const first=Number(env.PROVIDER_STUB_FIRST_MS||450),answer=Number(env.PROVIDER_STUB_ANSWER_MS||650);
  return async({userText,tools,onHolding,toolDefinitions=[],conversationId=''}:{userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding:(text:string)=>void,toolDefinitions?:any[],conversationId?:string})=>{
@@ -49,6 +51,16 @@ export function stubLiveTurn(env:any=process.env){
    if(result?.status!=='needs_confirmation')proposals.delete(conversationId);
    await wait(jitter(answer));
    return {reply:String(result?.say||'I will check that with the team for you.'),calls:[{name:proposal.name,args:proposal.args}],lookups:[],timings:{first_text_ms:Date.now()-started,total_ms:Date.now()-started},simulated:true};
+  }
+  // Booking journeys: like Live, the simulator calls booking_options whenever the visitor asks to book, arrange a call or
+  // speak to someone, and tells them what it returned (the exact line, when the tool gives one).
+  if(BOOKING_REQUEST.test(String(userText||''))){
+   const options:any=await tools('booking_options',{});
+   await wait(jitter(answer));
+   const told=String(options?.tell_visitor||'');
+   const exact=/Say exactly: "([^"]+)"/.exec(told)?.[1];
+   const reply=exact||(options?.method==='calendar'?'Here are the times we have available.':options?.method==='booking_link'?'You can choose a time using the button below.':'I can arrange that for you. What is your name?');
+   return {reply,calls:[{name:'booking_options',args:{}}],lookups:[],timings:{first_text_ms:Date.now()-started,total_ms:Date.now()-started},simulated:true};
   }
   onHolding('Let me find that for you.');
   const found:any=await tools('search_knowledge',{query:String(userText||'').slice(0,300)});
