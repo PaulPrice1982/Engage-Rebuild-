@@ -8,6 +8,8 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/002-dev-knowledge-telemetry.sql',lock:'dev-knowledge-telemetry-schema-v1',tables:['AgentUsage','ArchiveAccessAudit','CommercialRequest','ConversationArchive','CustomerErasure','IntegrationCatalog','IntegrationSuggestion','UsageAlert']},
  {file:'database/003-transcript-import.sql',lock:'transcript-import-schema-v1',tables:['TranscriptImport']},
  {file:'database/004-spec-v31.sql',lock:'spec-v31-schema-v1',tables:['BackgroundJob','ConversationProposal','GuidanceArchive','IdempotencyRecord','ProcessLease','RateCounter']},
+ // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.
+ {file:'database/013-customer-care.sql',lock:'customer-care-schema-v1',tables:['CommunicationLog','CustomerHealth','OnboardingChecklist','OperationsSnapshot','SupportRequest']},
 ];
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;
 export const ALL_FEATURE_TABLES=REVIEWED_MIGRATIONS.flatMap(item=>item.tables);

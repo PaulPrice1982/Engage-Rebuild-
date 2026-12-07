@@ -1,0 +1,58 @@
+{
+  "name": "OperationsSnapshot",
+  "type": "object",
+  "properties": {
+    "scope": {
+      "type": "string"
+    },
+    "workspace_id": {
+      "type": "string"
+    },
+    "window_hours": {
+      "type": "number"
+    },
+    "computed_at": {
+      "type": "string"
+    },
+    "metrics": {
+      "type": "object"
+    },
+    "providers": {
+      "type": "object"
+    },
+    "alerts": {
+      "type": "array"
+    },
+    "active_alerts": {
+      "type": "array"
+    },
+    "history": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "scope"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

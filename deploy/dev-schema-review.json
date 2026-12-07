@@ -57,6 +57,18 @@
         "ProcessLease",
         "RateCounter"
       ]
+    },
+    {
+      "file": "database/013-customer-care.sql",
+      "sha256": "515e169678b15efee2445ec0007fec449d951ad2c2ca53e534102ebe88b7a7e7",
+      "tables": [
+        "CommunicationLog",
+        "CustomerHealth",
+        "OnboardingChecklist",
+        "OperationsSnapshot",
+        "SupportRequest"
+      ],
+      "rollback": "database/rollback/013-customer-care.sql (manual; refuses while any of the tables holds rows)"
     }
   ],
   "existingTableChanges": [

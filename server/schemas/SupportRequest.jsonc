@@ -1,0 +1,103 @@
+{
+  "name": "SupportRequest",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "severity": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "raised_by": {
+      "type": "string"
+    },
+    "assigned_to": {
+      "type": "string"
+    },
+    "screenshot_key": {
+      "type": "string"
+    },
+    "messages": {
+      "type": "array"
+    },
+    "first_response_due_at": {
+      "type": "string"
+    },
+    "resolution_due_at": {
+      "type": "string"
+    },
+    "first_response_at": {
+      "type": "string"
+    },
+    "resolved_at": {
+      "type": "string"
+    },
+    "closed_at": {
+      "type": "string"
+    },
+    "reopened_at": {
+      "type": "string"
+    },
+    "reopen_count": {
+      "type": "number"
+    },
+    "last_activity_at": {
+      "type": "string"
+    },
+    "awaiting": {
+      "type": "string"
+    },
+    "first_response_warned_at": {
+      "type": "string"
+    },
+    "first_response_breached_at": {
+      "type": "string"
+    },
+    "resolution_breached_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "subject",
+    "severity",
+    "status"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

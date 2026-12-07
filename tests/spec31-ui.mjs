@@ -213,4 +213,53 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// 9. v0.7 staff2: customer care. Customers list health and onboarding columns with the At risk filter and sorting,
+// the support panel for customers and staff (SLA breach highlighting, staff-only controls), and the Customer care
+// section's health suggestion and overdue onboarding steps.
+{
+ const care=await import('../src/lib/customerCare.js');
+ const rows=[{workspace_id:'a',health:{rating:'green',score:88,reasons:[]},onboarding:{done:10,total:10,live:true,days_to_go_live:12,overdue:0,blocked:0,percent:100}},
+  {workspace_id:'b',health:{rating:'red',score:30,reasons:['Usage trend: Conversations are down 60%.'],at_risk_suggested:true},onboarding:{done:3,total:10,overdue:2,blocked:1,percent:30,target_overdue:true},support:{open:2,breached:1}}];
+ check(care.sortCustomers([{id:'a'},{id:'c'},{id:'b'}],rows,'health').map(w=>w.id).join()==='b,a,c','health sort puts the worst first and unscored customers last');
+ check(care.atRisk(rows[1])&&!care.atRisk(rows[0]),'At risk means red health or an open suggestion');
+ check(care.onboardingLabel(rows[1].onboarding)==='Onboarding 3/10 · 2 overdue · 1 blocked'&&care.onboardingLabel(rows[0].onboarding)==='Live in 12 days','onboarding progress reads plainly');
+ check(/^First response overdue since \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}$/.test(care.slaLine({breached:true,due_at:'2026-12-07T10:00:00Z'},'First response')),'a missed deadline shows DD/MM/YYYY and the time');
+ const columns=mount('src/components/care/CareColumns.jsx','CareColumns',{...care});
+ let tree=columns.render({care:rows[1]});
+ check(words(tree).includes('At risk · 30')&&words(tree).includes('Suggested: mark as At risk')&&nodes(tree).some(n=>n.props['data-onboarding-overdue']==='true')&&words(tree).includes('1 past SLA'),'the columns show red health, the suggestion, overdue onboarding and breached support');
+ check(words(columns.render({care:undefined})).includes('not scored'),'a customer without figures says so');
+ // Customers list: the At risk filter and the health sort use the background figures.
+ const workspaces=[{id:'a',business_name:'Alpha',owner_email:'a@example.invalid',status:'active',created_date:'2026-12-01T10:00:00Z'},{id:'b',business_name:'Bravo',owner_email:'b@example.invalid',status:'active',created_date:'2026-12-02T10:00:00Z'}];
+ const list=mount('src/pages/AdminCustomers.jsx','AdminCustomers',{...components,...care,useSearchParams:()=>[new URLSearchParams(''),()=>{}],consoleEntities:{Workspace:{list:async()=>workspaces}},base44:{functions:{invoke:async()=>({data:{customers:rows}})}},
+  Link:'Link',Plus:'Plus',CreateCustomerDialog:'CreateCustomerDialog',CustomerActions:'CustomerActions',CareColumns:'CareColumns',formatDate:value=>String(value).slice(0,10)});
+ list.render();await flush();await flush();tree=list.render();
+ check(nodes(tree).filter(n=>n.type==='CareColumns').length===2,'every customer row carries the care columns');
+ byText(tree,'At risk').props.onClick();tree=list.render();
+ check(nodes(tree).filter(n=>n.type==='CareColumns').length===1&&nodes(tree).find(n=>n.type==='CareColumns').props.care.workspace_id==='b','At risk shows only the red customer');
+ // Support: customers see their request and a breach notice but no staff controls; staff see severity and assignment.
+ const request={id:'r1',workspace_id:'b',reference:'SR-1',subject:'Launcher missing',description:'Not on the pricing page.',status:'open',severity:'P2',created_date:'2026-12-07T09:00:00Z',raised_by:'b@example.invalid',has_screenshot:true,response_breached:true,messages:[{id:'m1',role:'staff',author:'Detent support',body:'Looking now.',at:'2026-12-07T10:00:00Z'}],
+  sla:{first_response:{breached:true,due_at:'2026-12-07T10:00:00Z',target_hours:4},resolution:{breached:false,due_at:'2026-12-08T10:00:00Z',remaining_hours:20,target_hours:24}}};
+ const calls=[];const invoke=async(name,body)=>{calls.push(body.action);return {data:body.action==='list'?{requests:[request],meta:{categories:[{value:'fault',label:'Something is not working'}],severities:[]}}:body.action==='staff'?{staff:[{email:'s@example.invalid',name:'Sam'}]}:{}}};
+ const support=mount('src/components/care/SupportPanel.jsx','SupportPanel',{...components,...care,base44:{functions:{invoke}},FileReader:class{}});
+ support.render({workspace:{id:'b'},adminMode:false});await flush();await flush();tree=support.render({workspace:{id:'b'},adminMode:false});
+ const cardNode=nodes(tree).find(n=>typeof n.type==='function'&&n.props.request?.reference==='SR-1');
+ check(cardNode&&cardNode.props.adminMode===false&&!calls.includes('staff'),'the customer sees their request and the staff list is never loaded for them');
+ check(nodes(tree).some(n=>n.type==='form'&&n.props['aria-label']==='Raise a support request')&&nodes(tree).some(n=>n.type==='input'&&n.props.type==='file'),'the customer can raise a request with a screenshot');
+ const cardFor=adminMode=>{const m=mount('src/components/care/SupportPanel.jsx','RequestCard',{...components,...care,base44:{functions:{invoke}},FileReader:class{}});return m.render({request,workspaceId:'b',adminMode,staff:[{email:'s@example.invalid',name:'Sam'}]});};
+ tree=cardFor(false);
+ check(words(tree).includes('Launcher missing')&&words(tree).includes('later than promised')&&!nodes(tree).some(n=>n.type==='select')&&!byText(tree,'Close request'),'the customer card shows the breach notice and no staff controls');
+ tree=cardFor(true);
+ const card=nodes(tree).find(n=>n.props['data-request']==='SR-1');
+ check(card&&card.props['data-breached']==='true'&&words(card).includes('First response overdue since'),'staff see the breach highlighted with the deadline');
+ check(nodes(tree).some(n=>n.type==='select'&&n.props['aria-label']==='Severity for SR-1')&&nodes(tree).some(n=>n.type==='select'&&n.props['aria-label']==='Assign SR-1')&&byText(tree,'Close request'),'staff can change severity, assign and close');
+ // Customer care: the At risk suggestion is shown with a dismiss that needs a reason; overdue steps are highlighted.
+ const health={score:30,rating:'red',reasons:['Usage trend: down 60%.'],signals:[{key:'usage_trend',label:'Usage trend',score:20,weight:20,detail:'down'}],history:[],at_risk_suggested:true,computed_at:'2026-12-07T06:00:00Z'};
+ const careCalls=[];const careInvoke=async(name,body)=>{careCalls.push(body);return {data:body.action==='health'?{health}:body.action==='onboarding'?{checklist:{owner:'',target_go_live:'',went_live_at:'',days_in_onboarding:9,target_overdue:false,progress:{done:2,total:10,percent:20,overdue:1,blocked:0},items:[{key:'knowledge',label:'Knowledge added and approved',status:'todo',owner:'',due_date:'2026-12-01',overdue:true}]},staff:[]}:{}}};
+ const healthTab=mount('src/components/care/CustomerCarePanel.jsx','HealthTab',{...components,...care,base44:{functions:{invoke:careInvoke}}});
+ healthTab.render({workspace:{id:'b'}});await flush();tree=healthTab.render({workspace:{id:'b'}});
+ check(words(tree).includes('Suggestion: mark this customer as At risk')&&words(tree).includes('not changed automatically')&&byText(tree,'Dismiss suggestion').props.disabled===true,'the suggestion is shown, never applied, and dismissing needs a reason');
+ const onboardingTab=mount('src/components/care/CustomerCarePanel.jsx','OnboardingTab',{...components,...care,base44:{functions:{invoke:careInvoke}}});
+ onboardingTab.render({workspace:{id:'b'}});await flush();tree=onboardingTab.render({workspace:{id:'b'}});
+ check(nodes(tree).some(n=>n.props['data-step']==='knowledge'&&n.props['data-overdue']==='true')&&words(tree).includes('Overdue'),'an overdue onboarding step is highlighted');
+}
 console.log(checks+' spec v3.1 console checks passed.');

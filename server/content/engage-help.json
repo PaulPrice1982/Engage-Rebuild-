@@ -353,8 +353,8 @@
     "key": "support-report",
     "category": "Troubleshooting",
     "title": "What to tell Detent support",
-    "body": "Include environment, release version from the menu, workspace name, screen, approximate UK time, attempted action, expected result and exact error.\nFor a callback or booking, include its reference and whether it appears in Leads or Calendar. For email, include the recorded send state and whether the intended recipient checked inbox and spam. Never send an SMTP password.\nFor voice, note browser, device, microphone permission and the failed step. For knowledge, identify the source and relevant passage without unrelated confidential content. Redact screenshots appropriately. Ask Detent does not create a support ticket or contact anyone automatically; use your established Detent support contact.\nFor installation errors, include the release and the exact non-secret error. An existing-schema mismatch needs the reviewed Dev migration package. SQL administrator credentials must be entered locally on the server, never shared through support chat.",
-    "reviewed_at": "2026-11-19"
+    "body": "Include environment, release version from the menu, workspace name, screen, approximate UK time, attempted action, expected result and exact error.\nFor a callback or booking, include its reference and whether it appears in Leads or Calendar. For email, include the recorded send state and whether the intended recipient checked inbox and spam. Never send an SMTP password.\nFor voice, note browser, device, microphone permission and the failed step. For knowledge, identify the source and relevant passage without unrelated confidential content. Redact screenshots appropriately. Ask Detent does not create a support ticket or contact anyone automatically. To reach Detent, raise a request in Settings, Support (see \"Raise a support request\").\nFor installation errors, include the release and the exact non-secret error. An existing-schema mismatch needs the reviewed Dev migration package. SQL administrator credentials must be entered locally on the server, never shared through support chat.",
+    "reviewed_at": "2026-12-07"
   },
   {
     "key": "calendar-unavailable-time",
@@ -605,7 +605,7 @@
     "key": "staff-workspace-view",
     "category": "Detent staff",
     "title": "Detent staff: work in a customer workspace",
-    "body": "Detent staff only. In Command Centre, Customers, open a customer. You see the same pages and menu the customer sees (Workspace, Growth and Settings), plus a Staff group with Usage & data, Team access and AI & voice. Back to Command Centre returns to the customer list.\nStaff controls, at the top of each page and closed by default, holds the customer status, Suspend and Archive, Pause or Activate assistant, Share anonymised patterns and the Small talk rule. Customers never see Staff controls or the Staff group.\nThe rest of Command Centre uses the same layout: Connections, Overview, Customers and Insights in the menu, and Platform settings (Ask Detent, OpenAI, Claude, ElevenLabs, Email, Admin access and, where enabled, Guardrails) as a group that opens on its own pages.",
+    "body": "Detent staff only. In Command Centre, Customers, open a customer. You see the same pages and menu the customer sees (Workspace, Growth and Settings), plus a Staff group with Usage & data, Team access, AI & voice and Customer care (health, onboarding checklist, operations and emails sent). Back to Command Centre returns to the customer list.\nStaff controls, at the top of each page and closed by default, holds the customer status, Suspend and Archive, Pause or Activate assistant, Share anonymised patterns and the Small talk rule. Customers never see Staff controls or the Staff group.\nThe rest of Command Centre uses the same layout: Connections, Overview, Customers and Insights in the menu, a Customer care group (Support queue, Operations and Communications), and Platform settings (Ask Detent, OpenAI, Claude, ElevenLabs, Email, Admin access, Health and alerts and, where enabled, Guardrails) as a group that opens on its own pages.",
     "reviewed_at": "2026-12-07"
   },
   {
@@ -613,6 +613,55 @@
     "category": "Dashboard",
     "title": "Hits and Most popular sources",
     "body": "A hit is one visitor message answered using a record: an instant reply, a knowledge source or a Conversation Web conversation. Each record counts once per message. Instant replies, Knowledge and Conversation Web show N hits this month on every row; choose Usage month to look at another month (UK time) and Activity to show only records that were used, or only those that were not.\nOn the Dashboard, Most popular sources lists the ten records used most in the chosen month, with the area each belongs to.\nTest conversations, erased conversations and likely spam are not counted. Counts come from real website conversations only. Months before release 2026.12.07v0.6 may show fewer hits: instant replies were only counted when they came from a suggested quick reply, and voice calls were not counted per reply. A knowledge source that has been deleted no longer shows its hits.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "support-raise",
+    "category": "Troubleshooting",
+    "title": "Raise a support request",
+    "body": "Open Settings, Support. Give a short subject, choose what it is about, describe what happened and, if it helps, attach one screenshot (PNG, JPEG or WebP, up to 3 MB). Send request gives you a reference such as SR-261207-AB12CD.\nDetent replies on the same page and by email to the person who raised the request and the account owner. Add a reply to give more detail or answer a question. If the first reply is later than promised, the request says so.\nDetent closes a request when it is resolved. You can reopen a closed request within 30 days; after that, raise a new one. Show closed lists closed requests.\nNever put passwords, API keys or card numbers in a request or screenshot. Urgent problems, such as the assistant being down for every visitor or visitors seeing wrong prices, get the fastest response.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-support-queue",
+    "category": "Detent staff",
+    "title": "Detent staff: the support queue and SLA timers",
+    "body": "Detent staff only. Command Centre, Customer care, Support queue lists every customer's requests with P1 to P4 severity, who it is assigned to and both deadlines: first response and resolution. Requests close to a deadline are marked, and breached requests are highlighted in red. Filter by Open and answered, Waiting for Detent, Answered, Closed or All, and use Past SLA to see only breached requests.\nSeverity is suggested from the request and can be changed; both deadlines are then recalculated from when the request was raised. P1 runs around the clock; P2 to P4 count UK business hours (09:00 to 17:00, Monday to Friday). The default targets are set in Platform settings, Health and alerts.\nReply sends the answer to the customer's portal and emails the person who raised it and the account owner; the email is recorded in Communications. You can also assign, close and reopen. Every change is written to the staff audit log. New requests, approaching deadlines and breaches are emailed to the staff alert addresses once each.\nThe 90-day summary shows requests raised, first responses and resolutions on time, and median times, by severity.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-customer-health",
+    "category": "Detent staff",
+    "title": "Detent staff: customer health",
+    "body": "Detent staff only. Each customer gets a daily health score from 0 to 100, shown as Healthy, Watch or At risk with the reasons. Signals are usage trend, answer quality, how quickly leads are followed up, lead trend, errors, open or breached support requests and time since Detent last contacted the customer. A signal with no data is left out rather than counted against the customer.\nCustomers in the Command Centre can be sorted by health and filtered with At risk. Open a customer and choose Customer care, Health for the full breakdown and recent daily scores.\nWhen a customer turns red, Engage suggests marking them as At risk. It never changes the customer's stage automatically. Dismiss suggestion needs a reason, which is written to the staff audit log; the suggestion returns only if the customer recovers and turns red again.\nWeights and the Watch and At risk thresholds are tuned in Platform settings, Health and alerts. The signal list is designed so billing signals can be added later.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-onboarding-checklist",
+    "category": "Detent staff",
+    "title": "Detent staff: onboarding checklist",
+    "body": "Detent staff only. Open a customer and choose Customer care, Onboarding. The checklist follows the onboarding wizard and adds the website embed and go-live. Steps completed in the wizard are ticked automatically.\nSet an owner for the onboarding and for each step, a due date (DD/MM/YYYY) and a target go-live date. Mark a step Blocked with a reason the customer or Detent must resolve. Add extra steps where a customer needs them. Every change is written to the staff audit log.\nThe Customers list shows progress, such as Onboarding 6/10 with overdue and blocked counts, in red when a step or the go-live date is overdue. Once the assistant is live, the list shows the time it took to go live.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-operations",
+    "category": "Detent staff",
+    "title": "Detent staff: operations and alerts",
+    "body": "Detent staff only. Command Centre, Customer care, Operations shows the platform over the last 24 hours: assistant error rate, voice failures, slow replies and the status of each AI and voice provider. The same figures for one customer are in Customer care, Operations on the customer. Figures are worked out in the background every hour; very small samples are not alerted on.\nAn alert is raised when a figure passes its threshold, or when a provider fails more than half its calls. Each new alert is emailed once to the staff alert addresses; it is not repeated until it clears and returns.\nThresholds and alert addresses are set in Platform settings, Health and alerts. Operations figures also feed the customer health score.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-communications",
+    "category": "Detent staff",
+    "title": "Detent staff: communications log",
+    "body": "Detent staff only. Every email Engage sends to a customer is recorded: the recipient, what it was (for example invitation, sign-in code, password reset, usage alert or support reply), when, and whether it was sent, recorded locally in test mode or failed. Message bodies are never stored, because they can contain sign-in codes and links.\nCommand Centre, Customer care, Communications shows all customers; Failures only lists emails that could not be delivered so you can check the address or the email settings. Open a customer and choose Customer care, Emails for that customer only.\nEmails to visitors about their bookings are shown on the booking in Calendar, not here.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "staff-health-alert-settings",
+    "category": "Detent staff",
+    "title": "Detent staff: health and alert settings",
+    "body": "Detent staff only. Platform settings, Health and alerts holds the settings for customer care. Health: the weight of each signal and the scores below which a customer is Watch or At risk. Support: first response and resolution targets in hours for P1 to P4, whether each counts around the clock or UK business hours, and when to warn before a deadline. Operations: the error, voice failure and slow reply thresholds, the minimum sample and the alert email addresses.\nSaving checks every value and writes the before and after to the staff audit log. New targets apply to requests raised after the change; changing a request's severity recalculates its deadlines with the current targets.",
     "reviewed_at": "2026-12-07"
   }
 ]
