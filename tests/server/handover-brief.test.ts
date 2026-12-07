@@ -153,7 +153,7 @@ test('H1: a time is only called booked when the calendar confirmed it, in the de
  assert.equal(handover.bookingStatus('LeadRequest',{}),'none');
  const booked=ctxFor('CallbackRequest',{...base,reservation_state:'reserved'},{answers:{appointment_type:'Bridal try-on appointment'}});
  assert.equal(booked.type,'booked');
- assert.match(handover.handoverSubject(booked),/^Appointment booked: Sophie, Tue 08\/12\/2026 09:45 GMT, bridal try-on appointment \(Ivory Lane Bridal, ref /);
+ assert.match(handover.handoverSubject(booked),/^New appointment booked: Sophie, Tue 08\/12\/2026 09:45 GMT, bridal try-on appointment \(Ivory Lane Bridal, ref /);
  assert.match(handover.atAGlance(booked,NOW).head,/^Appointment booked: Tue 08\/12\/2026 09:45 GMT \(Bridal try-on appointment\)\.$/);
  assert.match(handover.briefInput(booked,NOW),/Booking status: confirmed/);
  assert.match(handover.structuredBrief(booked),/They booked Tue 08\/12\/2026 09:45 GMT \(confirmed\)/);
@@ -162,7 +162,7 @@ test('H1: a time is only called booked when the calendar confirmed it, in the de
  const subject=handover.handoverSubject(failed),glance=handover.atAGlance(failed,NOW),brief=handover.structuredBrief(failed),input=handover.briefInput(failed,NOW);
  assert.match(subject,/^New appointment request: Sophie, Tue 08\/12\/2026 09:45 GMT NOT confirmed/);
  assert.match(glance.head,/NOT confirmed: Tue 08\/12\/2026 09:45 GMT\. Check the diary, then confirm it with them/);
- assert.doesNotMatch(subject+glance.head+brief,/They booked|Booked slot|Appointment booked|booked and confirmed/,'never described as booked');
+ assert.doesNotMatch(subject+glance.head+brief,/They booked|Booked slot|appointment booked|booked and confirmed/i,'never described as booked');
  assert.match(brief,/They chose Tue 08\/12\/2026 09:45 GMT but the booking is not confirmed\. Confirm it with them\./);
  assert.match(input,/Booking status: not confirmed/);assert.match(input,/^Today: 07\/12\/2026 \(Europe\/London\)/);
  assert.ok(!handover.prospectDetails(failed).some(([l])=>l==='Booked slot'),'no Booked slot row');
@@ -180,7 +180,7 @@ test('H2: the request type is right in the subject, the Handover label and Leads
  assert.equal(kind('LeadRequest',{request_type:'booking',details:'Could someone call me back about plus-size gowns?'}),'callback','a callback on an enquiry-form-only workspace');
  assert.equal(kind('LeadRequest',{request_type:'booking'},'callback'),'callback','the callback form the conversation opened');
  assert.equal(kind('LiveHandover',{}),'person');
- assert.equal(handover.KIND_LABELS.booked,'Appointment booked');assert.equal(handover.KIND_LABELS.enquiry,'New enquiry');
+ assert.equal(handover.KIND_LABELS.booked,'New appointment booked');assert.equal(handover.KIND_LABELS.enquiry,'New enquiry');
  assert.equal(normaliseLead({id:'a',appointment_kind:'appointment'},'callback').type,'Appointment','a booked appointment is not listed as an Enquiry');
  assert.equal(normaliseLead({id:'b',appointment_request:true,request_type:'booking'},'enquiry').type,'Appointment');
  assert.equal(normaliseLead({id:'c',request_type:'enquiry'},'enquiry').type,'Enquiry');
@@ -203,8 +203,8 @@ test('At a glance: status, UK time, tap-to-call, wedding date and weeks away, ur
  const mail=handover.handoverEmail(ctx,{text:'Brief text.',source:'ai'});
  assert.match(mail.body,/^AT A GLANCE\n\nURGENT/);
  assert.ok(mail.html.includes('href="tel:07700900222"'),'tap to call');assert.ok(mail.html.includes('href="mailto:priya@example.invalid"'));
- // System lines are a notice, not the visitor's words, and their JSON is never shown or given to the model.
- assert.match(mail.body,/\] Notice: Contact details reviewed and consent given for follow-up\./);
+ // Form lines (fix-qa form-evidence.ts) are not the visitor's words, and their JSON is never shown or given to the model.
+ assert.match(mail.body,/\] Form: Sent the request form with their contact details\./);
  assert.ok(!mail.body.includes('{"name"')&&!mail.html.includes('{&quot;name'));
  assert.doesNotMatch(handover.briefInput(ctx,NOW),/Notice|Reviewed callback/);
  assert.match(handover.briefInput(ctx,NOW),/Wedding: 18\/01\/2027 \(6 weeks away\)/);assert.match(handover.briefInput(ctx,NOW),/Urgent: yes/);

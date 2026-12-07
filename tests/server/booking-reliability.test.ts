@@ -303,7 +303,8 @@ test('M6: a handover stuck in sending is sent; a failed one gets extra rounds, t
  const saved=await submit(v,times.slots[0].start,'Mia Rowe');
  await handover.settleHandovers();
  const id=saved.data.requestId;
- const mails=()=>outbox().filter((m:any)=>m.to===shop.email&&/Mia/.test(m.subject)&&/New callback request/.test(m.subject)).length;
+ // A callback the diary confirmed is "New callback booked" (v0.7 QA and handover review H1), not a request.
+ const mails=()=>outbox().filter((m:any)=>m.to===shop.email&&/Mia/.test(m.subject)&&/New callback booked/.test(m.subject)).length;
  const first=await waitFor(()=>mails()>=1);assert.ok(first,'sent normally');
  // A restart mid-send leaves it "sending": the sweep sends it again.
  const row=await store.entity('CallbackRequest').get(id);

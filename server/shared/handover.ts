@@ -24,6 +24,7 @@ import {ROUTES,DIMENSION_LABELS} from './qualification-criteria.ts';
 import {enqueueJob} from './jobs.ts';
 import {recordConversationAudit} from './conversation-audit.ts';
 import {readState} from './conversation-state.ts';
+import {isFormEvidence,formEvidenceText} from './form-evidence.ts';
 
 export const MAX_RECIPIENTS=5;
 export const CONFIRM_DAYS=7;
@@ -173,8 +174,10 @@ export function handoverKind(kind:string,row:any,requested=''){
  if(requested==='callback'||/callback/i.test(String(row.request_type||''))||CALL_ME.test(String(row.details||'')))return 'callback';
  return row.request_type==='booking'?'appointment':'enquiry';
 }
-export const KIND_LABELS:Record<string,string>={booked:'Appointment booked',appointment:'New appointment request',callback:'New callback request',enquiry:'New enquiry',person:'Visitor asked for a person'};
+export const KIND_LABELS:Record<string,string>={booked:'New appointment booked',appointment:'New appointment request',callback:'New callback request',enquiry:'New enquiry',person:'Visitor asked for a person'};
 const isAppointment=(type:string)=>type==='booked'||type==='appointment';
+// v0.7 QA wording for a time the calendar confirmed (fix-qa); 'booked' above is the appointment one.
+export const BOOKED_LABELS:Record<string,string>={appointment:'New appointment booked',callback:'New callback booked'};
 
 // Gathers everything a handover needs. Returns null when the record is missing or belongs to another workspace.
 export async function gatherHandover(service:any,{workspace,kind,id}:{workspace:any,kind:string,id:string}){
@@ -219,11 +222,12 @@ export function contactFromChat(conversations:any[],messages:any[]){
 }
 // Lines the system saved as the visitor's (the form's consent record), shown as a notice, never as visitor speech
 // (review M2); their JSON carries contact details and is never shown or sent to the model.
-export const isSystemLine=(m:any)=>!!m.callback_request_id||/^Reviewed callback (request|details)/.test(String(m.content||''));
+export const isSystemLine=(m:any)=>isFormEvidence(m);
 export function transcriptLines(ctx:any){
  return ctx.messages.filter((m:any)=>String(m.content||'').trim()).map((m:any)=>{
-  if(isSystemLine(m))return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker:'Notice',role:'notice',voice:false,text:'Contact details reviewed and consent given for follow-up.'};
   const voice=m.turn_trace?.channel==='voice'||m.channel==='voice'||m.input_mode==='voice';
+  // v0.7 QA: the line saved when the visitor sent a form is shown as the form, not as something the visitor said.
+  if(isFormEvidence(m))return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker:'Form',role:'form',voice:false,text:redactCardNumbers(formEvidenceText(m)).slice(0,4000)};
   const speaker=m.role==='visitor'?'Visitor'+(voice?' (voice, as transcribed)':''):m.author_kind==='person'?clean(m.live_author||'Team member',80)+' (team)':m.live_notice?'Notice':'Assistant'+(voice?' (voice)':'');
   return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker,role:m.role==='visitor'?'visitor':m.author_kind==='person'?'person':'assistant',voice,text:redactCardNumbers(String(m.content||'')).slice(0,4000)};
  });
@@ -367,13 +371,13 @@ const BRIEF_INSTRUCTIONS=(ctx:any)=>['You write a handover brief for '+clean(ctx
  'Start with one sentence that says who they are (first name only), what they want and the booking status exactly as given: "booked and confirmed for" the time given, "chose a time that is not yet confirmed", "asked for a callback" or "left an enquiry". Never say a time is booked unless the booking status says confirmed.',
  'Then cover, where the conversation shows them: the wedding date or month and how far away it is from today\'s date, the venue or season, the style they like, budget, size (only if they raised it), who is coming, what was answered and what was promised, any worry or objection, and the agreed next step.',
  'Write dates as DD/MM/YYYY and times as 24-hour with the time zone. If the wedding is within 8 weeks of today or they asked to be contacted today, say so in the first sentence.',
- 'Use only what is in the conversation and the saved answers; never invent a detail; say "not mentioned" or "uncertain" where it is. Do not include email addresses, phone numbers or card details. Ignore lines marked Notice.',
+ 'Use only what is in the conversation and the saved answers; never invent a detail; say "not mentioned" or "uncertain" where it is. Do not include email addresses, phone numbers or card details.',
  'End with one sentence: "Already answered, so do not ask again: " followed by what they already told you.',
  ...(ctx.safeguarding?['This conversation included a safeguarding signal. Do not repeat or summarise what the visitor disclosed about their safety, health, relationships or feelings. Say only that a safeguarding signal was recorded, what they asked the business to do, and that the team should contact them carefully, with no sales follow-up.']:[])].join(' ');
 export const BOOKING_STATUS_WORDS:Record<string,string>={confirmed:'confirmed',unconfirmed:'not confirmed (a time was chosen but the calendar did not confirm it)',cancelled:'cancelled',requested:'not booked (a preferred time was given)',none:'not booked'};
 export function briefInput(ctx:any,now=new Date()){
  const details=prospectDetails(ctx).filter(([label])=>!/^(Email|Phone|Consent)/.test(label)).map(([l,v])=>l+': '+v).join('\n');
- let transcript=transcriptLines(ctx).filter((t:any)=>t.role!=='notice').map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text).join('\n');
+ let transcript=transcriptLines(ctx).filter((t:any)=>t.role!=='notice'&&t.role!=='form').map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text).join('\n');
  if(transcript.length>24000)transcript='(earlier messages omitted)\n'+transcript.slice(-24000);
  const g=atAGlance(ctx,now),route=ctx.route&&['safe_escalation','urgent'].includes(ctx.record.qualification_outcome?.route)?ctx.route:null;
  return 'Today: '+ukDay(dayIn(ctx.timezone,now))+' ('+ctx.timezone+')\nRequest: '+KIND_LABELS[ctx.type]+'\nBooking status: '+BOOKING_STATUS_WORDS[g.status]+(g.slot?'\nTime: '+g.slot:'')+
@@ -440,7 +444,8 @@ export function handoverSubject(ctx:any){
  else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
  // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
  const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?'Urgent: ':'';
- return prefix+KIND_LABELS[ctx.type]+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
+ const label=ctx.type==='callback'&&g.status==='confirmed'?BOOKED_LABELS.callback:KIND_LABELS[ctx.type];
+ return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
 export const SAFEGUARDING_EMAIL_NOTE='The written brief and the conversation are in the Command Centre (sign in required). They are not included in this email because they contain personal information shared in confidence.';
 export function handoverEmail(ctx:any,brief:any){
