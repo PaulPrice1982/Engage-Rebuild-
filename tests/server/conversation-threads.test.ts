@@ -1,0 +1,180 @@
+// v0.7 conversation threads: the assistant remembers each interest a visitor raises, offers once to go back to an
+// unfinished one after answering a new one, and picks it up from where it left off. Synthetic data only. Live is
+// simulated (useLiveTurn); the real chat handler, state, store and threads logic run as shipped.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {useLiveTurn} from '../../server/shared/live-chat.ts';
+import {readState} from '../../server/shared/conversation-state.ts';
+import {emptyThreads,readThreads,settleThreads,noteSpokenOffer,threadsInstructions,topicLabel,topicFromSources,topicsSummary,returnOffersEnabled,returnTarget,TOPIC_LIMIT} from '../../server/shared/conversation-threads.ts';
+import {normaliseAssistantBehaviour} from '../../server/shared/assistant-behaviour.mjs';
+import {memoryAnswerStore,answerCacheIdle} from '../../server/shared/answer-cache.ts';
+
+const AURORA='Aurora gown | Synthetic Bridal',VEILS='Cathedral veils | Synthetic Bridal';
+const OFFER=/go back to Aurora gown\?$/;
+// One turn of the pure logic, carrying the record forward.
+const turn=(threads:any,text:string,sources:string[],reply:string,extra:any={})=>settleThreads({threads,text,sources,reply,...extra});
+const offers=(text:string)=>(text.match(/go back to/g)||[]).length;
+
+test('topics: labels come from the business\'s own sources; generic pages are never a topic',()=>{
+ assert.equal(topicLabel(AURORA),'Aurora gown');
+ assert.equal(topicLabel('https://shop.example.invalid/collections/lace-veils.html'),'lace veils');
+ assert.equal(topicFromSources(['Home','FAQ',VEILS])?.label,'Cathedral veils');
+ assert.equal(topicFromSources(['Contact us']),null);
+});
+
+test('A then B: exactly one offer to go back to A, made once, and B is the current topic',()=>{
+ let t:any=emptyThreads();
+ let r=turn(t,'Tell me about the Aurora gown?',[AURORA],'The Aurora is a lace A-line gown.');t=r.threads;assert.equal(r.offer,'');
+ r=turn(t,'What sizes does it come in?',[AURORA],'It comes in sizes 6 to 24.');t=r.threads;assert.equal(r.offer,'');
+ r=turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, we stock cathedral veils from £120.');t=r.threads;
+ assert.match(r.offer,OFFER);assert.equal(offers(r.offer),1);
+ assert.deepEqual(t.topics.map((x:any)=>[x.label,x.status]),[['Aurora gown','paused'],['Cathedral veils','active']]);
+ assert.equal(topicsSummary(t),'Aurora gown (paused), Cathedral veils');
+ r=turn(t,'Do they come in ivory?',[VEILS],'They do, in ivory and white.');t=r.threads;
+ assert.equal(r.offer,'','Never offered twice for the same paused topic');
+});
+
+test('"go back" resumes A from the last point reached, with no new offer; Live is told where it had got to',()=>{
+ let t:any=emptyThreads();
+ t=turn(t,'Tell me about the Aurora gown?',[AURORA],'The Aurora is a lace A-line gown. What size are you?').threads;
+ t=turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, we stock cathedral veils from £120.').threads;
+ for(const said of ['Can we go back to the first one?','Go back to the Aurora please','yes please'])assert.equal(returnTarget(said,t)?.label,'Aurora gown',said);
+ const note=threadsInstructions(t,{channel:'text',resume:returnTarget('Go back to the first one',t)});
+ assert.match(note,/wants to go back to Aurora gown/);assert.match(note,/The Aurora is a lace A-line gown\./);assert.match(note,/Do not repeat what you already told them/);
+ const r=turn(t,'Go back to the first one',[],'Picking up on sizes, the Aurora comes in 6 to 24.');
+ assert.equal(r.offer,'');assert.equal(r.resumed,'aurora-gown');
+ assert.equal(r.threads.topics.find((x:any)=>x.label==='Aurora gown').status,'active');
+ assert.equal(r.threads.topics.find((x:any)=>x.label==='Cathedral veils').status,'answered','B was one question, fully answered');
+});
+
+test('no offer when A was a one-line question fully answered, when the visitor is done with A, or declined the offer',()=>{
+ // One question, fully answered, no question back: A is answered, not paused.
+ let r=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'The Aurora is a lace A-line gown.');
+ r=turn(r.threads,'Do you sell cathedral veils?',[VEILS],'Yes, from £120.');
+ assert.equal(r.offer,'');assert.equal(r.threads.topics[0].status,'answered');
+ // The visitor says they are done with A.
+ let t:any=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?').threads;
+ r=turn(t,'Forget the Aurora gown. Do you sell cathedral veils?',[VEILS],'Yes, from £120.');
+ assert.equal(r.offer,'');assert.equal(r.threads.topics[0].status,'finished');
+ assert.equal(topicsSummary(r.threads),'Cathedral veils');
+ // The visitor declines the offer: A is not offered again, even after another switch.
+ t=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?').threads;
+ r=turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, from £120.');assert.match(r.offer,OFFER);
+ r=turn(r.threads,'No, let\'s stay with veils',[VEILS],'Of course.');
+ assert.equal(r.threads.topics[0].status,'declined');
+ r=turn(r.threads,'And do you sell tiaras?',['Tiaras | Synthetic Bridal'],'Yes, we do.');assert.doesNotMatch(r.offer,/Aurora/);
+});
+
+test('no offer alongside a form, booking, guard, minor or handover reply (allowOffer false), and none with the setting off',()=>{
+ const t=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?').threads;
+ assert.equal(turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, from £120.',{allowOffer:false}).offer,'');
+ assert.equal(turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, from £120.',{enabled:false}).offer,'');
+ assert.equal(turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, from £120. Would you like to book a fitting?').offer,'','Never stacked on a question of its own');
+ // The setting: default on, off only when the business turns it off.
+ assert.equal(normaliseAssistantBehaviour({}).returnToTopics,true);
+ assert.equal(normaliseAssistantBehaviour({returnToTopics:false}).returnToTopics,false);
+ assert.equal(returnOffersEnabled(normaliseAssistantBehaviour({returnToTopics:false})),false);
+ assert.equal(returnOffersEnabled(undefined),true);
+});
+
+test('the record stays small: at most five topics, finished ones drop off first',()=>{
+ let t:any=emptyThreads();
+ for(const name of ['Alpha','Bravo','Charlie','Delta','Echo','Foxtrot','Golf'])t=turn(t,'Tell me about '+name+'?',[name+' dresses'],'Here is '+name+'. Anything else?').threads;
+ assert.equal(t.topics.length,TOPIC_LIMIT);assert.equal(t.topics.at(-1).label,'Golf dresses');assert.equal(t.topics.at(-1).status,'active');
+ assert.deepEqual(readThreads({threads:{topics:[{id:'x',label:'X',status:'bogus'}]}}).topics,[],'Malformed entries are never trusted');
+});
+
+test('voice: the instructions carry the refreshed topics block, a spoken offer is noted, and a guard turns offers off',()=>{
+ let t:any=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?',{allowOffer:false,channel:'voice'}).threads;
+ t=turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, from £120.',{allowOffer:false,channel:'voice'}).threads;
+ let block=threadsInstructions(t,{channel:'voice'});
+ assert.match(block,/Aurora gown: paused, not finished/);assert.match(block,/Cathedral veils: current/);
+ assert.match(block,/ask once, in one short sentence/);assert.match(block,/Not yet offered: Aurora gown/);
+ t=noteSpokenOffer(t,'Yes, from £120. Shall we keep going with veils, or go back to the Aurora gown?');
+ block=threadsInstructions(t,{channel:'voice'});
+ assert.match(block,/Already offered, do not offer again[^\n]*Aurora gown/);assert.doesNotMatch(block,/Not yet offered/);
+ const guarded=threadsInstructions(t,{channel:'voice',offersAllowed:false});
+ assert.doesNotMatch(guarded,/ask once/);assert.match(guarded,/Do not offer to go back to an earlier topic yourself/);
+ assert.match(guarded,/Aurora gown/,'The topics are still remembered after a guard');
+});
+
+// Live typed chat end to end: the business's knowledge search decides each turn's topic.
+async function withLive(reply:(args:any,n:number)=>Promise<any>|any,work:(ctx:any,calls:any[])=>Promise<void>,options:any={}){
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ const calls:any[]=[];
+ const search=(query:string)=>[{id:'c-'+query.length,source_id:/veil/i.test(query)?'s-veil':'s-aurora',source_title:/veil/i.test(query)?VEILS:AURORA,content:'Synthetic approved passage.'}];
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx=await fixture({...options,modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search})},...(options.modules||{})}});
+   useLiveTurn(async(args:any)=>{calls.push(args);const out=await reply(args,calls.length);
+    if(out?.search)await args.tools('search_knowledge',{query:out.search});
+    return {calls:[],lookups:out?.search?['{"results":[]}']:[],timings:{first_text_ms:5,total_ms:10},reply:typeof out==='string'?out:out.reply};});
+   await work(ctx,calls);
+  });
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}
+const send=async(ctx:any,message:string,previous?:any)=>{const response=await ctx.post(ctx.chat,{message,...(previous?{conversationId:previous.conversationId,sessionToken:previous.sessionToken}:{})});
+ const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;};
+
+test('Live typed chat: A then B gets one offer; "go back" resumes A with Live told the last point; topics are saved for staff',()=>withLive((_args,n)=>[
+ {search:'aurora gown',reply:'The Aurora is a lace A-line gown. What size are you?'},
+ {search:'cathedral veils',reply:'Yes, we stock cathedral veils from £120.'},
+ {search:'cathedral veils',reply:'They come in ivory and white.'},
+ {reply:'Back to the Aurora: it comes in sizes 6 to 24.'},
+][n-1],async(ctx,calls)=>{
+ const first=await send(ctx,'Tell me about the Aurora gown?');
+ assert.equal(offers(first.answer),0);
+ const second=await send(ctx,'Do you sell cathedral veils?',first);
+ assert.equal(second.answer,'Yes, we stock cathedral veils from £120.\n\nHappy to keep going with Cathedral veils, or shall we go back to Aurora gown?');
+ assert.match(calls[1].instructions,/Do not offer to go back to an earlier topic yourself; that is handled for you/);
+ const third=await send(ctx,'Do they come in ivory?',first);
+ assert.equal(offers(third.answer),0,'Offered once only');
+ const fourth=await send(ctx,'Can we go back to the first one?',first);
+ assert.match(calls[3].instructions,/wants to go back to Aurora gown\. Pick it up from where you had got to \("The Aurora is a lace A-line gown\."\)/);
+ assert.equal(offers(fourth.answer),0);
+ const saved=readThreads(readState(ctx.tables.Conversation[0]));
+ assert.deepEqual(saved.topics.map((t:any)=>[t.label,t.status]),[['Aurora gown','active'],['Cathedral veils','paused']]);
+ assert.equal(topicsSummary(ctx.tables.Conversation[0]),'Aurora gown, Cathedral veils (paused)');
+}));
+
+test('Live typed chat: no offer for a visitor under 18 or after "stop", and none with the setting off',async()=>{
+ const script=(_args:any,n:number)=>[{search:'aurora gown',reply:'The Aurora is lace. What size are you?'},{search:'cathedral veils',reply:'Yes, from £120.'}][(n-1)%2];
+ for(const [label,patch] of [['minor',{safeguarding:{category:'minor'}}],['stop',{visitor_control:{request:'stop'}}]] as const)
+  await withLive(script,async ctx=>{
+   const first=await send(ctx,'Tell me about the Aurora gown?');
+   Object.assign(ctx.tables.Conversation[0],patch);
+   const second=await send(ctx,'Do you sell cathedral veils?',first);
+   assert.equal(offers(second.answer),0,label);
+   assert.equal(topicsSummary(ctx.tables.Conversation[0]),'Aurora gown (paused), Cathedral veils',label+': topics still recorded');
+  });
+ await withLive(script,async ctx=>{
+  const first=await send(ctx,'Tell me about the Aurora gown?');
+  const second=await send(ctx,'Do you sell cathedral veils?',first);
+  assert.equal(offers(second.answer),0,'Setting off');
+ },{workspaceExtra:{assistant_behaviour:normaliseAssistantBehaviour({returnToTopics:false})}});
+});
+
+test('answer cache: a kept answer is stored without the offer, and a cached reply gets the offer once, after the cached text',()=>withNonGuidedOrigin(async()=>{
+ // No qualification question follows the answer here: a reply that asks one never gets the offer stacked on it.
+ const ctx=await fixture({questions:()=>[]}),store=memoryAnswerStore(),QUESTION='Do you install garden offices?';
+ const ask=async(body:any)=>{const response=await ctx.post(ctx.chat,body,{answerCache:store});const data=await response.json();await answerCacheIdle();assert.equal(response.status,200,JSON.stringify(data));return data;};
+ const first=await ask({message:QUESTION});
+ assert.equal(offers(first.answer),0);
+ const [file]=await store.list('ws-synthetic');assert.ok(file,'Stored');
+ const kept=(await store.read('ws-synthetic',file))!.toString();
+ assert.doesNotMatch(kept,/go back to/);
+ // A second conversation that was part-way through an unfinished topic asks the same, self-contained question.
+ const opener=await ask({message:'Hello'});
+ const row=ctx.tables.Conversation.find((c:any)=>c.id===opener.conversationId);
+ row.conversation_state={...readState(row),threads:{turn:2,offer_for:'',offer_turn:0,topics:[{id:'aurora-gown',label:'Aurora gown',status:'active',started_turn:1,turns:2,last:'It is lace.',asked:true,offered:false}]}};
+ const prompts=ctx.answerPrompts.length;
+ const cached=await ask({message:QUESTION,conversationId:opener.conversationId,sessionToken:opener.sessionToken});
+ assert.equal(ctx.answerPrompts.length,prompts,'Served from the cache');
+ assert.ok(cached.answer.startsWith(first.answer.split('\n\n')[0]),'The cached text comes first');
+ assert.equal(offers(cached.answer),1,JSON.stringify({answer:cached.answer,bd:cached.bd,status:cached.answerStatus,threads:readState(row).threads}));assert.match(cached.answer,/\n\nHappy to keep going with Services, or shall we go back to Aurora gown\?$/);
+ // The kept answer is unchanged by the offer, and a fresh conversation gets it with no offer.
+ assert.equal((await store.read('ws-synthetic',file))!.toString(),kept);
+ const fresh=await ask({message:QUESTION});
+ assert.equal(offers(fresh.answer),0);
+}));
