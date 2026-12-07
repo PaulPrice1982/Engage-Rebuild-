@@ -747,3 +747,35 @@ console.log('9 small talk staff rule checks passed.');
  check(!uiMount.nodes(tree).some(n=>n.props.id==='eq-error-phone'),'the messages clear when the request is sent again');
  console.log(formChecks+' enquiry form field error checks passed.');
 }
+// v0.7 widget e2e (network): with the server unreachable the chat showed the browser's own "Failed to fetch" (on iPhone
+// "Load failed"), and when the configuration request stalled the chat showed a spinner for ever. A failed connection is
+// now one plain line, and a configuration that has not arrived after 20 seconds offers Try again.
+{
+ let netChecks=0;const check=(value,label)=>{assert.ok(value,label);netChecks++;};
+ const savedFetch=globalThis.fetch,savedSession=globalThis.sessionStorage;
+ globalThis.sessionStorage={getItem:()=>null};globalThis.fetch=async()=>{throw new TypeError('Failed to fetch');};
+ const client=await import('../src/api/base44Client.js');
+ const failure=await client.base44.functions.invoke('chatWithAgent',{}).catch(error=>error);
+ check(failure.message===client.NETWORK_ERROR&&failure.network===true&&!/fetch/i.test(failure.message),'an unreachable server is one plain line, not the browser\'s words');
+ globalThis.fetch=async()=>{throw Object.assign(new Error('The operation was aborted.'),{name:'AbortError'});};
+ check((await client.base44.functions.invoke('manageLiveVoice',{}).catch(error=>error)).name==='AbortError','a request the page cancelled is still reported as cancelled');
+ globalThis.fetch=savedFetch;globalThis.sessionStorage=savedSession;
+ const timers=[];let answer=null;
+ const widgetGlobals=reply=>({URLSearchParams,window:{location:{search:'?key=ek_test_0001'}},setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:id=>{if(timers[id-1])timers[id-1].cleared=true;},
+  Loader2:'Loader2',WidgetChat:'WidgetChat',widgetHostOrigin:()=>'https://shop.example',readMemoryToken:()=>'',announceProactive(){},notifyOff(){},base44:{functions:{invoke:()=>reply()}}});
+ const page=uiMount.mount('src/pages/Widget.jsx','Widget',widgetGlobals(()=>new Promise(resolve=>{answer=resolve;})));
+ let tree=page.render({});
+ check(uiMount.nodes(tree).some(n=>n.type==='Loader2'),'the chat shows a spinner while its configuration loads');
+ const wait=timers.find(t=>!t.cleared);
+ check(wait&&wait.ms===20_000,'a 20 second limit is set on the configuration');
+ wait.fn();tree=page.render({});
+ check(/taking longer than usual/.test(uiMount.words(tree))&&!uiMount.nodes(tree).some(n=>n.type==='Loader2'),'a stalled configuration ends in a plain line, not an endless spinner');
+ const retry=uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Try again');
+ check(!!retry,'Try again is offered');
+ answer({data:{status:'on',config:{agentName:'Ivy'}}});await uiMount.flush();tree=page.render({});
+ check(uiMount.nodes(tree).some(n=>n.type==='WidgetChat'),'a late answer still opens the chat');
+ const refused=uiMount.mount('src/pages/Widget.jsx','Widget',widgetGlobals(async()=>{throw Object.assign(new Error(client.NETWORK_ERROR),{network:true});}));
+ refused.render({});await uiMount.flush();tree=refused.render({});
+ check(uiMount.words(tree).includes(client.NETWORK_ERROR)&&uiMount.nodes(tree).some(n=>n.type==='button'&&uiMount.words(n)==='Try again'),'an unreachable server offers Try again');
+ console.log(netChecks+' widget network checks passed.');
+}
