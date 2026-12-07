@@ -181,7 +181,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
   // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
   // approved content or a conversation summary can be emailed with consent (server/shared/content-send.ts).
-  let handoffPrefix='',contentSuffix='';
+  let handoffPrefix='',contentSuffix='',contentRecord:any=null;
   if(!rehearsal&&!warm){
    const live:any=await liveTurn({workspace,conversation,visitorText,channel,pageUrl:body.pageUrl}).catch(()=>null);
    const content:any=live?null:await contentTurn({workspace,conversation,visitorText}).catch(()=>null);
@@ -195,7 +195,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply?.id||visitorMessage.id,response})});});
     return Response.json(response);
    }
-   handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';
+   handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';contentRecord=content?.record||null;
   }
   // Spec v3.1 RT-01 to RT-04: answer first. A question that matches an accepted instant reply is answered straight
   // away, before any model call, on text and voice (server/shared/answer-first.ts). Anything else takes the full path.
@@ -274,7 +274,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
-    stateOps,
+    stateOps,handoffPrefix,contentSuffix,contentRecord,
     search:async(query:string,limit:number)=>{const index=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
   }
   const bridal=guided&&body.key===bridalDemoKey;
@@ -825,7 +825,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // added once, unless this reply already asks the visitor something.
   if(handoffPrefix)answer=handoffPrefix+'\n\n'+answer;
   let contentOffered=false;
-  if(contentSuffix){if(bd?.question||bd?.detailsRequired||needsClarification)await service.entities.Conversation.update(conversation.id,{content_offer:null}).catch(()=>{});else{answer+='\n\n'+contentSuffix;contentOffered=true;}}
+  // v0.7 live: the offer is saved with the reply, and only when it is shown (nothing is written before the reply).
+  if(contentSuffix&&!(bd?.question||bd?.detailsRequired||needsClarification)){answer+='\n\n'+contentSuffix;contentOffered=true;}
   const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
   if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
@@ -864,7 +865,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
    if(!isCurrentRevision(fresh,inputRevision))return false;
    if(stateOps.length)questionState.conversation_state=stateOps.reduce((next,item)=>item.op(next),readState(fresh));
-   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,
+   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,...(contentOffered&&contentRecord?contentRecord:{}),
     ...(recallOffered&&fresh.memory_recall&&!fresh.memory_recall.delivered?{memory_recall:{...fresh.memory_recall,delivered:'chat_opening'}}:{}),
     chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response:result}),...(testHarness?{test_harness:true}:{})});
    return true;

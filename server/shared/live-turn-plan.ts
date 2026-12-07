@@ -19,6 +19,7 @@ import {REPEAT_QUESTION_REQUEST,pendingRecord,repeatRecords} from './pending-que
 import {applicableQuestions} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {meaningWords} from './instant-match.ts';
+import {answerOnly} from './turn-intents.ts';
 
 export const UNMAPPED_QUESTION='custom.live_question';
 const clean=(text:any,max=400)=>String(text??'').replace(/\s+/g,' ').trim().slice(0,max);
@@ -106,6 +107,10 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
    }
   }
  }
+ // P2-06: a visitor who only wants an answer is not qualified until they ask for more.
+ if(answerOnly(text)){const at=Date.now();fact((s:any)=>recordFacts(s,[{concept:'engagement.mode',value:'answer_only',inputSeq:at,reason:'visitor_answer_only'}],{channel}).state);}
+ const onlyAnswers=currentMode(working)==='answer_only';
+ if(onlyAnswers)askNext=[];
  // Without a flow step, the business's own question order decides the next detail to ask about.
  const settled=settledConcepts(working);
  if(!guidance&&questions.length&&currentMode(working)!=='answer_only'){
@@ -121,6 +126,7 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  if(guidance?.step)lines.push('- The business\'s flow is at this step: '+guidance.step);
  if(guidance?.paused_topic)lines.push('- The visitor has moved to a new topic; "'+guidance.paused_topic+'" is paused and you can return to it once this is answered.');
  if(guidance?.back_to_topic)lines.push('- The side topic is finished: gently return to "'+guidance.back_to_topic+'".');
+ if(onlyAnswers)lines.push('- The visitor only wants answers for now: do not ask qualifying questions or offer a booking unless they ask.');
  if(askNext.length)lines.push('- If you ask a question this turn, ask about only this: '+askNext.slice(0,1).map(conceptLabel).join('')+'. One question at most.');
  else lines.push('- Do not ask a qualifying question this turn. Answer, help and keep the conversation warm.');
  if(settledList.length)lines.push('- Already settled, never ask about these again: '+settledList.map(conceptLabel).join(', ')+'.');
