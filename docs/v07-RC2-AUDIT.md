@@ -32,8 +32,8 @@ Agreed RC2.1 list (orchestrator 23:55 UTC), with the auditor's judgement against
 | "call me" part of scope gap 9 | Verify on the candidate (booking-mode 1092dec): typed and voice, under A and B |
 | Handover M5 (returning visitors), widget "callback" choice | Accept; tell the product owner (M5) |
 | Handover L5, a11y L2/L3/L7/L8, voice injection check | Pulled back into RC2, deadline 03:30; audit then |
-| Real-device accessibility pass (VoiceOver, TalkBack, keyboards); real-key checks D12/D15 | **Pre-launch human gate**: cannot be cleared by the auditor. Listed in the GO report as product-owner conditions before customer testing on 10/12 |
-| Handover M6 (urgency signal) | Not on the list; status asked |
+| Real-device accessibility pass (VoiceOver, TalkBack, keyboards); real-key checks D12/D15 | **Pre-launch human gate**: cannot be cleared by the auditor. **Owner: Tony**: the real-device accessibility pass, D12 (alterations appointment type) and the D15 real-key checks, to be completed before customer testing on 10/12. Listed in the GO report as conditions |
+| Handover M6 (urgency signal) | Pulled into RC2 with fix-handover after L5, deadline 03:30; audit then |
 
 ## Sources
 
