@@ -27,6 +27,8 @@ export async function hasActiveHandoffScope(service, workspace, conversation) {
 export async function hasApprovedHandoff(service, workspace, conversation) {
   // UX-06: the visitor chose Talk to a person, so the callback route is open without a verified service.
   if (personRequested(conversation)) return true;
+  // Live (typed or spoken) opened the booking form itself through booking_options: the server recorded it.
+  if (conversation.live_booking_at && !conversation.voice_form?.pausedBusiness) return true;
   if (conversation.voice_form?.pausedBusiness ||
       (conversation.bd_handoff !== 'accepted' && conversation.bd_booking_requested !== true)) return false;
   return hasActiveHandoffScope(service,workspace,conversation);
