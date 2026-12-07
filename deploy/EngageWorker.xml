@@ -5,6 +5,6 @@
  <workingdirectory>%BASE%\..</workingdirectory>
  <env name="NODE_ENV" value="production" />
  <env name="ENGAGE_ROLE" value="worker" />
- <logpath>%BASE%\..\logs</logpath><log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
+ <logpath>%BASE%\..\logs\worker</logpath><log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
  <onfailure action="restart" delay="10 sec" /><stoptimeout>45 sec</stoptimeout>
 </service>

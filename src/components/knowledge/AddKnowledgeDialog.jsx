@@ -67,7 +67,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     setBusy(true);
     try {
       await base44.functions.invoke('ingestText', { workspaceId: workspace.id, title, content });
-      finish('Text imported — review and approve it to go live');
+      finish('Text imported. Review and approve it to go live.');
     } catch (err) {
       setError(readError(err));
       setBusy(false);
@@ -140,7 +140,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     if (!failed.length && !outcome.some((item) => item.notes?.length)) {
       finish(queued
         ? (queued === 1 ? 'Upload received. It is being read now; progress shows under Uploads.' : queued + ' uploads received. They are being read now; progress shows under Uploads.')
-        : added === 1 ? 'Document imported — review and approve it to go live' : added + ' sources imported — review and approve them to go live');
+        : added === 1 ? 'Document imported. Review and approve it to go live.' : added + ' sources imported. Review and approve them to go live.');
       return;
     }
     // Something needs the owner's attention: keep the dialog open and show what happened to each file.
@@ -171,7 +171,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     }
   };
 
-  const saveWebsite=async()=>{setBusy(true);setError('');try{await base44.functions.invoke('ingestWebsite',{workspaceId:workspace.id,url:pagePreview.url,title:pagePreview.title,content:pagePreview.text});finish('Website page imported — review and approve it to go live');}catch(err){setError(readError(err));setBusy(false);}};
+  const saveWebsite=async()=>{setBusy(true);setError('');try{await base44.functions.invoke('ingestWebsite',{workspaceId:workspace.id,url:pagePreview.url,title:pagePreview.title,content:pagePreview.text});finish('Website page imported. Review and approve it to go live.');}catch(err){setError(readError(err));setBusy(false);}};
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy&&!websiteBusy) { onOpenChange(next); if (!next) reset(); } }}>
@@ -236,7 +236,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                   spreadsheets and CSV up to 20 MB, zip files up to 60 MB with at most 50 files. Files are kept private to your workspace.
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Example conversations or scripts belong in Conversation flows, step 2, not here.
+                  Example conversations or scripts belong in Conversation Web, on the Transcripts tab, not here.
                 </p>
               </div>
               <div className="space-y-2">

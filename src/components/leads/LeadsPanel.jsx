@@ -132,7 +132,7 @@ export default function LeadsPanel({ workspace, embedded = false }) {
                     <p className="mt-1 text-xs text-muted-foreground">{lead.email || lead.phone || 'No contact'}</p>
                     {lead.company && <p className="mt-0.5 text-xs text-muted-foreground">{lead.company}</p>}
                   </td>
-                  <td className="max-w-[260px] p-4 text-muted-foreground">{lead.need || lead.product || lead.details?.slice(0, 90) || '—'}</td>
+                  <td className="max-w-[260px] p-4 text-muted-foreground">{lead.need || lead.product || lead.details?.slice(0, 90) || '–'}</td>
                   <td className="p-4"><Badge variant="outline">{label(STAGES, lead.stage, 'New')}</Badge></td>
                   <td className="p-4">{Number(lead.qualification_score) || 0}{lead.qualification_reasons?.length ? <span className="ml-1 text-xs text-muted-foreground">({lead.qualification_reasons.length} signals)</span> : null}</td>
                   <td className="p-4"><Badge variant={lead.callback_state === 'confirmed' ? 'default' : 'secondary'}>{label(CALLBACKS, lead.callback_state, 'Requested')}</Badge></td>

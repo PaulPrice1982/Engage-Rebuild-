@@ -123,7 +123,11 @@ async function deliver(workspace:any,conversation:any,offer:any,email:string,now
 }
 // Returns null (not a content turn), {suffix} (an offer added to the normal answer) or {reply,state}.
 export async function contentEmailTurn({workspace,conversation,visitorText,now=new Date()}:any){
- const offer=conversation.content_offer,text=String(visitorText||'').trim();
+ // v0.7 live: consent belongs to the offer the visitor has just seen. An offer made more than one visitor message ago
+ // (or never shown) is not answered by a later, unrelated "yes".
+ const revision=Number(conversation.input_revision),stale=(o:any)=>o?.stage==='offered'&&Number.isFinite(revision)&&Number.isFinite(Number(o.revision))&&revision>Number(o.revision)+1;
+ const offer=stale(conversation.content_offer)?null:conversation.content_offer,text=String(visitorText||'').trim();
+ const at=Number.isFinite(revision)?{revision}:{};
  const known=currentContacts(readState(conversation)).email||'';
  if(offer?.stage==='offered'){
   if(DECLINE.test(text)){await entity('Conversation').update(conversation.id,{content_offer:null});return {reply:'No problem.',state:{status:'declined'}};}
@@ -143,16 +147,17 @@ export async function contentEmailTurn({workspace,conversation,visitorText,now=n
  }
  if(offer?.stage==='awaiting_form'){if(known)return deliver(workspace,conversation,offer,known,now);return null;}
  if(SUMMARY_REQUEST.test(text)){
-  await entity('Conversation').update(conversation.id,{content_offer:{kind:'summary',title:'Summary of your conversation',stage:'offered'}});
+  await entity('Conversation').update(conversation.id,{content_offer:{kind:'summary',title:'Summary of your conversation',stage:'offered',...at}});
   return {reply:'I can email you a summary of our conversation. Would you like me to send it?',state:{status:'offered',actions:['Yes, email it','No thanks']}};
  }
  const items=await activeItems(workspace.id);if(!items.length)return null;
  const item=matchItem(items,text);if(!item)return null;
  const offered=Array.isArray(conversation.content_offered_ids)?conversation.content_offered_ids:[];
  const describe=item.title+(item.description?' ('+clean(item.description,160)+')':'');
- await entity('Conversation').update(conversation.id,{content_offer:{kind:'content',content_id:item.id,title:item.title,stage:'offered'},content_offered_ids:[...new Set([...offered,item.id])].slice(-20)});
- if(CONTENT_REQUEST.test(text))return {reply:'I can email you '+describe+'. Would you like me to send it?',state:{status:'offered',actions:['Yes, email it','No thanks']}};
- // Relevant but not asked for: offered once, after the normal answer.
- if(offered.includes(item.id)){await entity('Conversation').update(conversation.id,{content_offer:null});return null;}
- return {suffix:'I can also email you '+describe+' if that would help. Would you like me to send it?',state:{status:'offered',actions:['Yes, email it','No thanks']}};
+ const record={content_offer:{kind:'content',content_id:item.id,title:item.title,stage:'offered',...at},content_offered_ids:[...new Set([...offered,item.id])].slice(-20)};
+ if(CONTENT_REQUEST.test(text)){await entity('Conversation').update(conversation.id,record);return {reply:'I can email you '+describe+'. Would you like me to send it?',state:{status:'offered',actions:['Yes, email it','No thanks']}};}
+ // Relevant but not asked for: offered once, after the normal answer. v0.7 live: nothing is written before the reply;
+ // the caller saves `record` with the reply, and only when the offer was actually shown.
+ if(offered.includes(item.id))return null;
+ return {suffix:'I can also email you '+describe+' if that would help. Would you like me to send it?',record,state:{status:'offered',actions:['Yes, email it','No thanks']}};
 }

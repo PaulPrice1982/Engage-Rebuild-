@@ -2,6 +2,7 @@ import {RegionalContext} from '@/lib/RegionalContext';
 import TelemetryDashboard from '@/components/TelemetryDashboard';
 import TenantPreferences from '@/components/TenantPreferences';
 import ConnectionsMarketplace from '@/components/ConnectionsMarketplace';
+import HandoverEmailSettings from '@/components/handover/HandoverEmailSettings';
 import CustomerDataSettings from '@/components/admin/CustomerDataSettings';
 import CustomerLearningSettings from '@/components/admin/CustomerLearningSettings';
 import SmallTalkStaffSettings from '@/components/admin/SmallTalkStaffSettings';
@@ -99,6 +100,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='charges'&&<ChargesPage workspace={ws}/>}
         {section==='billing'&&adminMode&&<PlanBillingPanel workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
+        {section==='connections'&&<HandoverEmailSettings key={ws.id} workspace={ws}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
