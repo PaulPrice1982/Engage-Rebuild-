@@ -20,6 +20,7 @@ import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,deliverySummary} from '../shared/voice-capacity.ts';
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic,query} from './store.ts';
+import {workspaceById} from './config-cache.ts';// v0.7 scale
 import chatWithAgent from '../functions/chatWithAgent/entry.ts';
 import {memoScope,memoStats} from '../shared/rehearsal.ts';
 import {voiceTuning} from '../shared/voice-tuning.ts';
@@ -34,7 +35,7 @@ import {deviceClass,createTurnTakingStats} from '../shared/turn-taking.ts';
 import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
 // v0.7 live
-import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,voiceGuardEvents,GUARDED_VOICE_NOTE} from '../shared/live-turn-plan.ts';
+import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE} from '../shared/live-turn-plan.ts';
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
@@ -51,6 +52,7 @@ import {calendarReadiness} from '../shared/calendar.ts';
 import {factsContext} from '../shared/conversation-state.ts';
 import {liveCorePack} from '../shared/live-core.ts';
 import {offReason,readPlatformSwitch,SWITCHED_OFF_LINE} from '../shared/kill-switch.ts';
+import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 
 const sessions=new Map();
 import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
@@ -69,7 +71,9 @@ const leaseToken=()=>randomBytes(24).toString('hex');
 export const VOICE_SWEEP_MS=2000;
 function endSwitchedOff(entry:any){if(entry.closed||typeof entry.close!=='function')return false;entry.error=SWITCHED_OFF_LINE;entry.switchedOff=true;entry.close();return true;}
 export function endVoiceCalls(match:(workspaceId:string)=>boolean,calls:Iterable<any>=sessions.values()){let ended=0;for(const entry of calls)if(!entry.closed&&match(entry.workspaceId)&&endSwitchedOff(entry))ended++;return ended;}
-export async function sweepSwitchedOffVoice(calls:Iterable<any>=sessions.values(),service:any={entities:{PilotSettings:entity('PilotSettings'),Workspace:entity('Workspace')}}){
+// v0.7 scale: the sweep reads each open call's workspace through the configuration cache (runtime/config-cache.ts), so
+// hundreds of open calls cost about one epoch read a second instead of one workspace read per customer every 2 seconds.
+export async function sweepSwitchedOffVoice(calls:Iterable<any>=sessions.values(),service:any={entities:{PilotSettings:entity('PilotSettings'),Workspace:{get:async(id:string)=>{const ws=await workspaceById(id);if(!ws)throw new Error('Record not found');return ws;}}}}){
  const open=[...calls].filter((entry:any)=>!entry.closed&&typeof entry.close==='function');if(!open.length)return 0;
  const platform=await readPlatformSwitch(service),off=new Set<string>();
  for(const id of new Set(open.map((entry:any)=>String(entry.workspaceId)))){const ws=await service.entities.Workspace.get(id).catch(()=>null);if(ws&&offReason(ws,platform))off.add(id);}
@@ -299,16 +303,20 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
 
 // v0.14 ChatGPT Live voice (server/runtime/live-brain-voice.ts): one Live session listens, looks things up and speaks
 // in its own single voice; the server runs the lookups, saves both sides and shows any booking button or form.
+// End-to-end tests (tests/server/e2e-voice.test.ts) put a simulated OpenAI Realtime call and side connection in place
+// of the real ones, so a whole call runs through the real API with no network. Never used in production.
+let liveTransport:any=null;
+export const useLiveVoiceTransport=(transport:any)=>{liveTransport=transport||null;};
+const testTransport=()=>process.env.NODE_ENV==='production'?null:liveTransport;
 async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,dependencies:any,reservation:any){
- const service=createClientFromRequest(req).asServiceRole,workspace=auth.workspace,Socket=dependencies.Socket||WebSocket;
+ const service=createClientFromRequest(req).asServiceRole,workspace=auth.workspace,Socket=dependencies.Socket||testTransport()?.Socket||WebSocket;
  const behaviour=await readAssistantBehaviour(service,workspace);
  const [engagement,guidanceRows,calendar]=await Promise.all([
   handoffConfig(service,workspace,conversation,behaviour).then((config:any)=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
   adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
- let lastVisitor={id:'',text:'',at:Date.now()};
- // v0.7 live START
- let guarded:{decision:any,saved:Promise<any>}|null=null,lastAgentText='',guardNote='';
- // v0.7 live END
+ let lastVisitor={id:'',text:'',at:Date.now()},lastAgentText='';
+ // v0.7 live: once a spoken turn is guarded (stop, safeguarding, policy), the rest of the call is answer-only.
+ let guardNote='';
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:async(query:string,limit:number)=>{const index:any=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
@@ -323,7 +331,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const voiceInstructions=()=>buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote;
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
+ const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
   audio:[],speech:null,controller:{ready(){}},receive:async()=>{}};
@@ -335,27 +343,16 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
-   saveVisitor:async(text:string)=>{
-    // v0.7 live START: safeguarding, the sector policy pack and "stop" apply to Live voice as they do to text. The check is
-    // plain text on the transcript (no database or model call); a hit cancels whatever Live has started and has it say
-    // the fixed, approved reply instead. The guarded turn is recorded by guardTurn, as on text.
-    const decision=guardDecision(workspace,conversation,text,{lastAgentAsked:/\?\s*$/.test(lastAgentText)});
-    if(decision){for(const event of voiceGuardEvents(decision.reply))sendProvider(event);guardNote=GUARDED_VOICE_NOTE;
-     sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
-    // v0.7 live END
-    const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,sources:[],grounded:false});
-    lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};
-    // v0.7 live START
-    if(decision)guarded={decision,saved:guardTurn({service,workspace,conversation,token:'',visitorMessage:message,turnKey:'',inputRevision:-1,decision,channel:'voice',
-     lock:(work:any)=>atomic('conversation:'+conversation.id,work)}).catch(()=>null)};
-    // v0.7 live END
-    return message;},
-   saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{
-    // v0.7 live START: a guarded turn is already saved; the spoken fixed reply (or the response it cancelled) is not saved twice.
-    if(guarded){const turn=guarded;if(!interrupted)guarded=null;const saved:any=await turn.saved;
-     return {messageId:saved?.messageId||'',sources:[],grounded:false,bd:null,answerStatus:turn.decision.answerStatus,stopVoice:turn.decision.stopVoice,offerPerson:saved?.offerPerson===true};}
-    if(!interrupted)lastAgentText=String(text||'');
-    // v0.7 live END
+   saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,sources:[],grounded:false});
+    lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};return message;},
+   // The typed-chat guards (visitor-guard.ts) on every spoken turn. A bare "no thanks" after a question answers it.
+   screen:(raw:string)=>guardDecision(workspace,conversation,raw,{lastAgentAsked:/\?\s*$/.test(lastAgentText)}),
+   saveGuard:async({decision,message}:any)=>{if(!message)return null;lastAgentText=String(decision.reply||'');
+     // v0.7 live: Live's instructions for the rest of the call drop selling and qualifying questions.
+     if(!guardNote){guardNote=GUARDED_VOICE_NOTE;sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
+    const saved:any=await guardTurn({service,workspace,conversation,token:'',visitorMessage:message,turnKey:'',inputRevision:-1,decision,channel:'voice',lock:(work:any)=>atomic('conversation:'+conversation.id,work)});
+    return {messageId:saved.messageId,answerStatus:saved.answerStatus,stopVoice:saved.stopVoice,offerPerson:saved.offerPerson};},
+   saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{if(!interrupted)lastAgentText=String(text||'');
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();

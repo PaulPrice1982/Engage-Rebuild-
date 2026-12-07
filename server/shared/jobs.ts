@@ -101,6 +101,10 @@ export async function enqueueJob({workspace,user,type,requestId='',payload={},to
 // ENGAGE_JOBS_GLOBAL across every worker. A 'processing' job whose lease has expired is claimed again (recovery).
 export async function claimNextJob({owner=PROCESS_ID,types=JOB_TYPES as readonly string[],env=process.env,at=Date.now()}:{owner?:string,types?:readonly string[],env?:any,at?:number}={}){
  const limits=jobLimits(env);
+ // v0.7 scale: every worker lane polls about once a second. When no job is queued or running (most polls) one indexed
+ // read answers that, without taking the platform-wide claim lock.
+ const pending=await jobs().filter({status:{$in:['queued','processing','cancel_requested']}},'created_date',1).catch(()=>null);
+ if(Array.isArray(pending)&&!pending.length)return null;
  return atomic('job-claim',async()=>{
   const live=(job:any)=>Date.parse(job.lease_expires_at||'')>at;
   const working=await jobs().filter({status:{$in:['processing','cancel_requested']}},'created_date',500);
