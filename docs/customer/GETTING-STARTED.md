@@ -66,7 +66,7 @@ Open **Settings**, then **Conversations**.
 
 ![The Conversations page with a saved request and a conversation](img/04-conversations.png)
 
-- **Enquiries and booking requests** at the top shows requests visitors left in the chat: their name, contact details, what they want and any time they prefer. Use the list beside each one to mark it **New**, **Contacted** or **Closed**.
+- **Enquiries and booking requests** at the top shows requests visitors left in the chat: their name, contact details, what they want and any time they prefer. Use the list beside each one to mark it **New**, **Contacted** or **Closed**. Below them are the callbacks and appointments visitors asked for or booked with the assistant, with their time and status; you change those in **Leads**.
 - **Conversations** lists recent chats, newest first. Choose one to read it on the right.
 - Under an answer, a line such as "from Opening hours and appointments" tells you which of your knowledge the assistant used.
 

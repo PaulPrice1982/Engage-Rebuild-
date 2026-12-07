@@ -472,6 +472,17 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
  check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
 }
+// v0.7 polish D7: calendar bookings and callback requests are listed with the form requests, and the empty state
+// speaks of requests or bookings.
+{
+ const booked={items:[{id:'callback:b1',source:'callback',type:'Appointment',status:'Scheduled',name:'Grace Lee',email:'grace@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-12-12T10:00:00.000Z',preferredTime:''},{id:'callback:c1',source:'callback',type:'Callback',status:'Pending',name:'Tom Reid',email:'tom@example.invalid',phone:'',summary:'Alterations',start:'',preferredTime:'Friday morning'},{id:'enquiry:e1',source:'enquiry',type:'Enquiry',status:'New',name:'Form only'}]};
+ const withBookings=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async name=>name==='manageLeads'?{data:booked}:{data:{items:[]}}}}});
+ const ws={id:'w',display_timezone:'Europe/London'};withBookings.render({workspace:ws});await flush();await flush();const bt=words(withBookings.render({workspace:ws}));
+ check(bt.includes('Grace Lee · Appointment booked · Bridal try-on')&&bt.includes('Time: 12/12/2026 10:00 GMT')&&bt.includes('Tom Reid · Callback request')&&bt.includes('Preferred time: Friday morning'),'bookings and callback requests made with the assistant are listed with their time');
+ check(!bt.includes('Form only')&&!bt.includes('No requests or bookings yet'),'form requests are not listed twice, and the empty line is not shown');
+ const none=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[]}})}}});none.render({workspace:ws});await flush();await flush();
+ check(words(none.render({workspace:ws})).includes('No requests or bookings yet'),'with nothing saved the empty line covers requests and bookings');
+}
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
  readingPanel.render(props());await flush();const rows=nodes(readingPanel.render(props())).find(node=>node.props['aria-label']==='Knowledge sources');
