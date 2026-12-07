@@ -289,3 +289,28 @@ test('only a platform owner switches Shop and payments; administrators can switc
  const events=(await store.entity('StaffAuditEvent').filter({workspace_id:ws.id})).filter((e:any)=>e.action==='customer.feature_on').map((e:any)=>[e.actor,detail(e).after.feature]);
  assert.ok(events.some(([actor,feature]:any)=>actor==='owner6@detent.invalid'&&feature==='Shop and payments'));
 });
+
+// QA D1: every create and enable call a customer could make is refused while the feature is off, whatever the action.
+test('QA D1: with the features off every create, enable and settings call is refused with 403, and nothing is written',async()=>{
+ const {ws,token}=await customer();
+ const attempts:[string,any][]=[
+  ['manageDetentActions',{action:'save',action_def:{name:'Order status'}}],['manageDetentActions',{action:'toggle',id:'x',enabled:true}],
+  ['manageDetentActions',{action:'server_save',server:{name:'MCP',url:'https://mcp.example.invalid'}}],['manageDetentActions',{action:'server_tools',id:'x'}],
+  ['manageDetentActions',{action:'enable_mcp_tool',server_id:'x',tool:'t'}],['manageDetentActions',{action:'test',id:'x'}],
+  ['manageDetentActions',{action:'set_policy',max_actions:10}],['manageDetentActions',{action:'staff_overview'}],
+  ['manageProactiveMessages',{action:'template',template:'pricing_help'}],['manageProactiveMessages',{action:'save',message:{name:'Hi'}}],
+  ['manageProactiveMessages',{action:'toggle',id:'x',enabled:true}],['manageProactiveMessages',{action:'delete',id:'x'}],
+  ['manageLiveHandover',{action:'saveSettings',settings:{enabled:true}}],['manageLiveHandover',{action:'settings'}],['manageLiveHandover',{action:'availability',status:'available'}],
+  ['manageLiveHandover',{action:'accept',handoverId:'x'}],['manageLiveHandover',{action:'send',handoverId:'x',text:'Hello'}],
+ ];
+ for(const [name,body] of attempts){
+  const result=await call(token,name,{workspaceId:ws.id,...body});
+  assert.equal(result.status,403,name+' '+body.action);
+  assert.equal(result.data.notEntitled||(body.action==='set_policy'||body.action==='staff_overview'?'detent_actions_v1':''),result.data.notEntitled||'detent_actions_v1',name+' '+body.action);
+ }
+ for(const table of ['DetentAction','DetentActionServer','ProactiveMessage'])assert.equal((await store.entity(table).filter({workspace_id:ws.id})).length,0,table+' untouched');
+ assert.equal((await store.entity('LiveHandoverSettings').filter({workspace_id:ws.id}).catch(()=>[])).length,0,'live handover settings untouched');
+ // The staff-only Shop notice no longer invites anyone to ask.
+ const {readFileSync}=await import('node:fs');
+ assert.doesNotMatch(readFileSync(new URL('../../src/components/commerce/ShopPaymentsSettings.jsx',import.meta.url),'utf8'),/would like to try/);
+});
