@@ -41,6 +41,8 @@ export const UNLOCKED=new Set([
  'recordProactiveEvent',
  // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
  'manageBilling',
+ // v0.7 limits: today's message usage for the Command Centre; reads only.
+ 'manageUsageLimits',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

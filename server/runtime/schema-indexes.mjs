@@ -13,6 +13,7 @@ export const SCHEMA_INDEXES=[
  {migration:'database/022-scale-indexes.sql',table:'Message',name:'IX_Message_workspace_created',keys:['idx_workspace_id','created_date']},
  {migration:'database/022-scale-indexes.sql',table:'Conversation',name:'IX_Conversation_workspace_created',keys:['idx_workspace_id','created_date']},
  {migration:'database/022-scale-indexes.sql',table:'AgentUsage',name:'IX_AgentUsage_workspace_created',keys:['idx_workspace_id','created_date']},
+ {migration:'database/024-voice-capacity.sql',table:'ProcessLease',name:'IX_ProcessLease_name',column:'name',keys:['idx_name']},
 ];
 // The marker line after which database/001-initial.sql holds only these index batches. Installers run the batches
 // before it in one transaction and each batch after it in its own short transaction, so building an index on a busy

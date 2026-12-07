@@ -10,8 +10,9 @@ import {recordFacts} from '../../server/shared/conversation-state.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
 test('voice limits are explicit per platform and customer, and closed sessions do not count',()=>{
- assert.deepEqual(voiceLimits({},{}),{platform:30,tenant:2});
- assert.deepEqual(voiceLimits({live_voice_session_limit:50},{LIVE_VOICE_MAX_SESSIONS:'500'}),{platform:200,tenant:10},'Limits are bounded');
+ // v0.7 limits: the defaults were raised (30 and 2 were too low for real use); the old default assertions were for the old sizes.
+ assert.deepEqual(voiceLimits({},{}),{platform:100,tenant:10});
+ assert.deepEqual(voiceLimits({live_voice_session_limit:500},{LIVE_VOICE_MAX_SESSIONS:'5000'}),{platform:1000,tenant:50},'Limits are bounded');
  const entries=[{workspaceId:'a'},{workspaceId:'a',closed:true},{workspaceId:'b'}];
  assert.equal(voiceAdmission(entries,{id:'a'},{}).ok,true);
  assert.deepEqual({ok:voiceAdmission(entries,{id:'a',live_voice_session_limit:1},{}).ok,reason:voiceAdmission(entries,{id:'a',live_voice_session_limit:1},{}).reason},{ok:false,reason:'customer_limit'});
@@ -29,7 +30,8 @@ test('AT64 simultaneous voice starts cannot exceed the customer limit; a failed 
  const workspace={id:'capacity-tenant',live_voice_session_limit:1,assistant_behaviour:{}};
  const results=await Promise.allSettled([voiceStart(workspace),voiceStart(workspace)]);
  assert.deepEqual(results.map(r=>r.status).sort(),['fulfilled','rejected'],'Exactly one of two simultaneous starts is admitted');
- assert.match((results.find(r=>r.status==='rejected') as any).reason.message,/Voice is busy/);
+ // v0.7 limits: the refusal now offers typed chat (the wording changed; the rule did not).
+ assert.match((results.find(r=>r.status==='rejected') as any).reason.message,/voice lines are busy/);
  const started=(results.find(r=>r.status==='fulfilled') as any).value;
  const other={id:'capacity-tenant-2',live_voice_session_limit:1,assistant_behaviour:{}};
  await assert.rejects(voiceStart(other,{fail:true}),/unavailable/);

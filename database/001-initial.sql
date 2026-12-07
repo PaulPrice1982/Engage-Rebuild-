@@ -1958,3 +1958,9 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_AgentUsage_workspace_created' AND object_id=OBJECT_ID(N'engage.AgentUsage'))
  CREATE INDEX [IX_AgentUsage_workspace_created] ON [engage].[AgentUsage] ([idx_workspace_id],[created_date]);
 GO
+IF COL_LENGTH(N'engage.ProcessLease',N'idx_name') IS NULL
+ ALTER TABLE [engage].[ProcessLease] ADD [idx_name] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.name')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_ProcessLease_name' AND object_id=OBJECT_ID(N'engage.ProcessLease'))
+ CREATE INDEX [IX_ProcessLease_name] ON [engage].[ProcessLease] ([idx_name]);
+GO

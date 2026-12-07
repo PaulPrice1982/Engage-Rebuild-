@@ -1,3 +1,4 @@
+import {voiceCallLimitMs} from '../../shared/voice-capacity.ts';// v0.7 limits
 import {voiceFormsEnabled} from '../../shared/voice-form.ts';
 import {liveEngineEnabled} from '../../shared/live-chat.ts';
 import { createClientFromRequest } from '../../runtime/client.ts';
@@ -33,7 +34,7 @@ export default async function(req) {
   const voiceProvider=live?BRIDAL_REALTIME_PROVIDER:bridalLiveProvider(workspace,body)||(native?BRIDAL_REALTIME_PROVIDER:workspace.voice_provider==='elevenlabs'?'elevenlabs':'openai');
   const voiceReady=live?!!process.env.OPENAI_API_KEY:voiceProvider===BRIDAL_REALTIME_PROVIDER?(native||bridalRealtimeAvailable(body)):voiceProvider==='elevenlabs-speech-engine'?!!bridalSpeechEngine(body.key,body.hostOrigin):voiceProvider==='openai'?!!process.env.OPENAI_API_KEY:!!process.env.ELEVENLABS_API_KEY;
   return Response.json({status:'on',config:{businessName:workspace.business_name,agentName:workspace.agent_name||'Assistant',
-    voiceEnabled:workspace.voice_enabled===true,voiceReady,voiceProvider,liveVoiceEnabled:live||liveVoiceEnabled(),guidedHandoffEnabled:guidedHandoffEnabled(),voiceFormsEnabled:voiceFormsEnabled(),
+    voiceEnabled:workspace.voice_enabled===true,voiceReady,voiceCallMinutes:voiceCallLimitMs(workspace)/60_000,voiceProvider,liveVoiceEnabled:live||liveVoiceEnabled(),guidedHandoffEnabled:guidedHandoffEnabled(),voiceFormsEnabled:voiceFormsEnabled(),
     disclosure:behaviour.disclosure,
     collectedFields:(bd?.questions||[]).filter(item=>item.enabled!==false&&item.collect_in_form===true).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type||'text',choices:item.choices||[],required:item.required_mode!=='optional'})),
     greeting:behaviour.opening,placeholder:workspace.placeholder,accentColour:workspace.accent_colour||'#0E1B2A',logoUrl:effectiveLogoUrl(workspace,process.env.PUBLIC_ORIGIN||''),proactive,

@@ -46,4 +46,4 @@ On Dev, `apply-dev-schema.ts` runs an index-only migration (such as 022) the sam
 
 ## For branches that merge after this
 
-Another branch may add a migration at 024 or above. Keep the number order in both lists. The RC2 assembler re-runs `node scripts/generate-schema.mjs` after the final merge and updates `deploy/dev-schema-review.json` as in step 3. The guards fail until both are done.
+Migration 024 (`IX_ProcessLease_name`, from claude/v07-fix-limits) is already merged here and in 001. A later branch may add 025 or above. Keep the number order in both lists. The RC2 assembler re-runs `node scripts/generate-schema.mjs` after the final merge and updates `deploy/dev-schema-review.json` as in step 3. The guards fail until both are done.

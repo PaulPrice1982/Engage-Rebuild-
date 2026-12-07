@@ -6,6 +6,7 @@ import {deviceSupport,missingForVoice,unsupportedMessage,OPTIONAL} from './devic
 import {createVoiceCapture} from './voiceCapture.js';
 import {transcribeRecording} from './voiceUpload.js';
 import {createSpeechOnset,isLikelyEcho} from './speechOnset.js';
+import {callDuration,CLIENT_MARGIN_MS,VOICE_TIME_UP_TEXT} from './voiceLimits.js';
 // CH05: status requests wait server-side for new audio; this is only the pause after an empty answer.
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const STATUS_WAIT_MS=4000,STATUS_IDLE_MS=250,HANDOVER_SETTLE_MS=4000;
@@ -20,7 +21,7 @@ async function handOver({invoke,session,lease,stopAudio,busy=()=>false,flushRece
  close();
  return data;
 }
-export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,signal,voiceProvider='openai'},dependencies={}){
+export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,onNotice=(_notice)=>{},signal,voiceProvider='openai'},dependencies={}){
  if(voiceProvider==='elevenlabs-speech-engine'){
   const {connectSpeechEngine}=await import('./speechEngineVoice.js');
   return connectSpeechEngine({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,signal});
@@ -60,11 +61,13 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed)return api;
    const {data}=await invoke('manageLiveVoice',{action:'start',...session()});if(data.error)throw Error(data.error);lease={id:data.id,secret:data.secret};onSession(data);
    await invoke('manageLiveVoice',{action:'ready',...session(),...lease});
-   await new Promise(resolve=>setTimeout(resolve,250));void loop();limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue.');},data.maxDurationMs||900000);capture.listen();onState('listening');return api;
+   await new Promise(resolve=>setTimeout(resolve,250));void loop();limitTimer=setTimeout(()=>{close();onNotice({id:'time_up',kind:'time_up',text:VOICE_TIME_UP_TEXT});},callDuration(data.maxDurationMs)+CLIENT_MARGIN_MS);capture.listen();onState('listening');return api;
   }catch(error){close();throw error;}
  }
  const realtime=voiceProvider==='openai-realtime';
  const voiceSession=()=>({...session(),...(realtime?{voiceProvider:'openai-realtime'}:{})});
+ // v0.7 limits: the server warns two minutes before the call's limit and ends it gracefully; notices arrive on status.
+ let noticeSeen='',timeUp=false,endsAt=0;
  let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,detachVisibility=()=>{},audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
  // CH05: stop application speech locally the moment the visitor speaks; the server reconciles the turn.
  const stopForVisitor=()=>{if(clips?.interrupt()){playing=false;onset?.stop();onState('listening');}};
@@ -81,7 +84,9 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   setTimeout(()=>{channel?.close();peer?.close();},1500);
   onState('idle');
  };
- const fail=message=>{close();onError(message);};
+ const endForTime=()=>{if(!timeUp){timeUp=true;onNotice({id:'time_up',kind:'time_up',text:VOICE_TIME_UP_TEXT});}close();};
+ // At (or after) the time limit a closing connection is the planned end, not a fault: no error is shown.
+ const fail=message=>{if(timeUp||(endsAt&&Date.now()>=endsAt-5000)){endForTime();return;}close();onError(message);};
  const api={close,
   handover:()=>closed?Promise.resolve(null):handOver({invoke,session:voiceSession,lease,stopAudio:()=>{clips?.interrupt();playing=false;stream?.getTracks().forEach(track=>track.enabled=false);},
    flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,receipts:sent});},close}),
@@ -170,6 +175,8 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
     waited=data?.waited===true;
     if(closed)return;
     receive(data);
+    if(data.notice&&data.notice.id!==noticeSeen){noticeSeen=data.notice.id;if(data.notice.kind==='time_up')timeUp=true;onNotice(data.notice);}
+    if(data.closed&&(timeUp||data.endReason==='time_limit')){endForTime();return;}
     if(data.error){fail(data.error);return;}
     statusFailures=0;
     receiveAudio(data);
@@ -191,9 +198,9 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   const doc=dependencies.document||globalThis.document;
   const onVisibility=()=>{if(closed||!lease)return;if(doc.visibilityState==='hidden'){const sent=receipts.splice(0);if(sent.length)void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,receipts:sent}).catch(()=>{receipts.unshift(...sent);});}else void poll();};
   doc?.addEventListener?.('visibilitychange',onVisibility);detachVisibility=()=>doc?.removeEventListener?.('visibilitychange',onVisibility);
-  const duration=Number.isInteger(result.maxDurationMs)&&result.maxDurationMs>=60000&&result.maxDurationMs<=900000?result.maxDurationMs:300000;
+  const duration=callDuration(result.maxDurationMs);endsAt=Date.now()+duration;
   // The first status request follows connection setup, as before; later ones wait server-side for new audio.
-  setTimeout(()=>{if(!closed)void loop();},STATUS_IDLE_MS);limitTimer=setTimeout(()=>{close();onError('Voice has reached its session limit. Your request details are saved. Start voice again to continue from the current question.');},duration);
+  setTimeout(()=>{if(!closed)void loop();},STATUS_IDLE_MS);limitTimer=setTimeout(endForTime,duration+CLIENT_MARGIN_MS);
   return api;
  }catch(error){close();throw error;}
 }

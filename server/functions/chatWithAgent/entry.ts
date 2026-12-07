@@ -22,6 +22,7 @@ import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
+import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
@@ -45,7 +46,8 @@ import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_
 import {FORM_DETAILS_LINE,typedName,formPrefill} from '../../shared/form-details.ts';
 import {currentContacts} from '../../shared/conversation-state.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
-import {scanAdmission} from '../../shared/chat-admission.ts';
+import {scanAdmission,admissionLimits,SLOW_DOWN_LINE} from '../../shared/chat-admission.ts';
+import {recordUsageAlerts,raiseAlert} from '../../shared/usage-limits.ts';
 import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
@@ -115,9 +117,13 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     // Spec v3.1: limits are checked once the turn is known to be new (a retry of an accepted turn is not counted again)
     // and before a new conversation is created, so a refused first message leaves nothing behind.
     const applyLimits=async()=>{
-      const verdict=await (admission||scanAdmission(service))(workspace,String(conversation?.visitor_id||conversation?.id||body.visitorId||req.headers.get('x-forwarded-for')||'anonymous').slice(0,128));
-      if(verdict.refused==='visitor')return Response.json({error:'You are sending messages very quickly. Please wait a moment and try again.'},{status:429});
-      if(verdict.refused)return Response.json({error:'This assistant has reached its current usage limit. Please contact the team.'},{status:429});
+      // v0.7 limits: only the per-visitor and per-address abuse limit refuses (shared/chat-admission.ts). The customer's
+      // daily, per-minute and per-conversation numbers are alerts, raised after admission (shared/usage-limits.ts).
+      const verdict=await (admission||scanAdmission(service))(workspace,String(conversation?.visitor_id||conversation?.id||body.visitorId||'anonymous').slice(0,128));
+      if(verdict.refused){
+        if(!rehearsal&&!warm)void raiseAlert(service,workspace,{kind:'visitor_abuse',threshold:admissionLimits(workspace).visitor,lock}).catch(()=>{});
+        return Response.json({error:SLOW_DOWN_LINE,rateLimited:true,offerEnquiry:true},{status:429});
+      }
       return verdict;
     };
     let limits=null;
@@ -132,7 +138,6 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
       // A retry of a turn this conversation has already accepted returns its recorded outcome, not a second answer.
       const replay=replayDecision(conversation.chat_turns,turnId);
       if(replay)return Response.json(replay.kind==='replay'?{...replay.body,sessionToken:token,replayed:true}:replay.body,{status:replay.status});
-      if((conversation.message_count||0)>=60)return Response.json({error:'This chat has reached its message limit. Start a new conversation.'},{status:429});
       limits=await applyLimits();if(limits instanceof Response)return limits;
     } else {
       limits=await applyLimits();if(limits instanceof Response)return limits;
@@ -151,12 +156,15 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const inputRevision=(Number(conversation.input_revision)||0)+1;
     const turnKey=turnId||visitorMessage.id;
     conversation=await service.entities.Conversation.update(conversation.id,{input_revision:inputRevision,chat_turns:startTurn(conversation.chat_turns,{id:turnKey,revision:inputRevision,channel:body.inputMode==='voice'?'voice':'text'})});
-    return {conversation,token,visitorMessage,inputRevision,turnKey};
+    return {conversation,token,visitorMessage,inputRevision,turnKey,usage:limits?.usage||null};
   // Spec v3.1 CAP-01: admission is serialised per conversation (input revisions stay ordered), not per workspace, so one
   // customer's visitors no longer queue behind each other. Limits are counted in shared counters, not under this lock.
   },body.conversationId?'conversation:'+String(body.conversationId).slice(0,64):'admit:'+workspace.id+':'+(turnId||String(body.visitorId||'').slice(0,64)||String(Math.random())));
   if(admitted instanceof Response)return admitted;
-  const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;setUsageConversation(conversation.id);
+  const {conversation,token,visitorMessage,inputRevision,turnKey,usage}=admitted;setUsageConversation(conversation.id);
+  // v0.7 limits: usage alerts (Command Centre notice, staff console flag, email at 80% and 100% of the daily allowance).
+  // Never awaited: an alert never delays or stops a reply.
+  if(!rehearsal&&!warm&&usage)void recordUsageAlerts({service,workspace,usage,conversation,conversationLength:(Number(conversation.message_count)||0)+1,lock}).catch(()=>{});
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
   if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
   // Master requirements UX-06, REG-01 and REG-05 (server/shared/visitor-guard.ts): stop requests, sector policy refusals and
@@ -186,7 +194,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
   // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
   // approved content or a conversation summary can be emailed with consent (server/shared/content-send.ts).
-  let handoffPrefix='',contentSuffix='';
+  let handoffPrefix='',contentSuffix='',contentRecord:any=null;
   if(!rehearsal&&!warm){
    const live:any=await liveTurn({workspace,conversation,visitorText,channel,pageUrl:body.pageUrl}).catch(()=>null);
    const content:any=live?null:await contentTurn({workspace,conversation,visitorText}).catch(()=>null);
@@ -200,7 +208,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply?.id||visitorMessage.id,response})});});
     return Response.json(response);
    }
-   handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';
+   handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';contentRecord=content?.record||null;
   }
   // Spec v3.1 RT-01 to RT-04: answer first. A question that matches an accepted instant reply is answered straight
   // away, before any model call, on text and voice (server/shared/answer-first.ts). Anything else takes the full path.
@@ -237,7 +245,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
    const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
    if(instant?.answer){
-    const answer=instant.answer,answerReadyMs=Math.round(performance.now()-requestStarted);
+    // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
+    // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
+    const follow=instantFollowUp({conversation,state:visitorState,entry:instant.entry,graph:instant.graph,questions:instant.questions,answer:instant.answer});
+    // v0.7 live END
+    const answer=instant.answer+(follow?' '+follow.wording:''),answerReadyMs=Math.round(performance.now()-requestStarted);
     const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
     // Released at once: the widget shows it and voice starts speaking it while the turn is recorded.
     if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[],responseClass:'instant'});}catch{}
@@ -250,11 +262,17 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
     response.messageId=reply.id;
+    // v0.7 live START: a new question asked after the reply is recorded as the outstanding question, as on every other path.
+    const askedNew=follow&&!follow.repeat?follow:null;
+    if(askedNew)applyState(s=>recordQuestion(s,{key:askedNew.key,concept:askedNew.concept,wording:askedNew.wording,messageId:reply.id,channel}).state,'question');
+    // v0.7 live END
     const committed=await conversationLock(async()=>{
      const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      // v0.7 live
+      ...(askedNew?{bd_pending_question:{...pendingRecord(askedNew,reply.id),concept:askedNew.concept},bd_asked_keys:[...new Set([...(Array.isArray(fresh.bd_asked_keys)?fresh.bd_asked_keys:[]),askedNew.key])].slice(-60)}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
      return true;
     });
@@ -278,6 +296,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    return liveChatTurn({service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
+    // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
+    stateOps,handoffPrefix,contentSuffix,contentRecord,
     search:async(query:string,limit:number)=>{const index=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
   }
   const bridal=guided&&body.key===bridalDemoKey;
@@ -828,7 +848,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // added once, unless this reply already asks the visitor something.
   if(handoffPrefix)answer=handoffPrefix+'\n\n'+answer;
   let contentOffered=false;
-  if(contentSuffix){if(bd?.question||bd?.detailsRequired||needsClarification)await service.entities.Conversation.update(conversation.id,{content_offer:null}).catch(()=>{});else{answer+='\n\n'+contentSuffix;contentOffered=true;}}
+  // v0.7 live: the offer is saved with the reply, and only when it is shown (nothing is written before the reply).
+  if(contentSuffix&&!(bd?.question||bd?.detailsRequired||needsClarification)){answer+='\n\n'+contentSuffix;contentOffered=true;}
   const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
   if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
@@ -867,7 +888,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
    if(!isCurrentRevision(fresh,inputRevision))return false;
    if(stateOps.length)questionState.conversation_state=stateOps.reduce((next,item)=>item.op(next),readState(fresh));
-   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,
+   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,...(contentOffered&&contentRecord?contentRecord:{}),
     ...(recallOffered&&fresh.memory_recall&&!fresh.memory_recall.delivered?{memory_recall:{...fresh.memory_recall,delivered:'chat_opening'}}:{}),
     chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response:result}),...(testHarness?{test_harness:true}:{})});
    return true;
