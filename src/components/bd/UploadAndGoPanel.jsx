@@ -3,12 +3,13 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import AddKnowledgeDialog from '@/components/knowledge/AddKnowledgeDialog';
 import UploadJobs from '@/components/knowledge/UploadJobs';
-import {fileToBase64} from '@/lib/conversationWebView';
+import {fileToBase64,waitForJob,journeySummary} from '@/lib/conversationWebView';
 
 // Upload and go: everything a business needs to give the assistant, on one screen, in four steps.
 // 1. Knowledge: add the website, documents and answers, and approve them.
 // 2. Conversations: upload example conversations (spreadsheet, Word or text) or create them from approved knowledge.
-//    Every proposed conversation step is adopted automatically; steps hold customer wording, never facts.
+//    Uploaded conversations become step-by-step draft journeys in the background (spec v3.2 D2), one per conversation
+//    type; created conversations are adopted step by step as before. Steps hold customer wording, never facts.
 // 3. One checklist: the only work left for the business. Facts the conversations need are answered in a box and become
 //    approved knowledge; promises and prices the conversations mention are confirmed, corrected or removed.
 // 4. Go live: publish. Engage then prepares answers to the likely questions so they come back straight away.
@@ -88,10 +89,11 @@ export default function UploadAndGoPanel({workspace}){
  const upload=files=>step('Reading and checking your conversations…',async()=>{
   const list=[...(files||[])];if(!list.length)return;
   const payload=[];for(const file of list)payload.push({fileName:file.name,contentBase64:await fileToBase64(file)});
-  const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',files:payload});
-  setStatus('Adding the conversation types to your assistant…');
-  const adopted=await adoptAll(data.import.id);
-  setLive((data.import.conversations||1)+' conversations read, '+adopted+' conversation types added. Personal details were removed.');
+  const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload});
+  setStatus('Building step-by-step journeys in the background. You can leave this page; they will appear in your Conversation Web list…');
+  const done=await waitForJob((name,args)=>base44.functions.invoke(name,args),workspace.id,data.job.id,{onProgress:job=>setStatus('Building step-by-step journeys: '+String(job.stage||'waiting to start')+' ('+(job.progress?.percent||0)+'%)…')});
+  if(done&&done.status!=='completed')throw new Error(journeySummary(done));
+  setLive(journeySummary(done)+' Personal details were removed.');
  });
  const generate=()=>step('Writing example conversations from your approved knowledge. This can take a minute…',async()=>{
   const {data}=await base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'generate',count:20});

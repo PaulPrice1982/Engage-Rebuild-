@@ -261,5 +261,10 @@ export function applyMemory(state:any,node:any){
  const updates=Array.isArray(node?.memory)?node.memory:[];if(!updates.length)return state;
  return {...state,web_memory:{...(state?.web_memory||{}),...Object.fromEntries(updates.map((m:any)=>[m.key,m.value]))},state_version:(Number(state?.state_version)||0)+1};
 }
+// Spec v3.2 D2: what the visitor's latest message asks about, kept in workflow memory as memory.visitor_asked so a
+// branch built from uploaded conversations ("if the visitor asks about prices") can be followed. Set before advance().
+export function noteVisitorAsked(state:any,message:string){
+ return {...state,web_memory:{...(state?.web_memory||{}),visitor_asked:classifyIntent(message)},state_version:(Number(state?.state_version)||0)+1};
+}
 // A finished side route hands back to the most recent suspended route.
 export const finished=(graph:any,nodeId:string)=>!graph.edges.some((edge:any)=>edge.from===nodeId);

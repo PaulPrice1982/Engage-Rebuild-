@@ -2,29 +2,36 @@
 // import. The original file is never stored: only its checksum and the redacted turns. The workspace's
 // automatic knowledge approval setting has no effect here, and nothing becomes live: proposals are merged
 // only into the draft Conversation Web, against the draft revision the reviewer saw.
-import mammoth from 'mammoth';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {atomic} from '../../runtime/store.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
-import {formatOf,decodeText,checksum,parseConversations,splitConversations,redactTurns,proposeChanges,applyChangeSet,LIMITS,BATCH_LIMITS} from '../../shared/transcript-import.ts';
+import {formatOf,checksum,parseConversations,splitConversations,redactTurns,proposeChanges,applyChangeSet,LIMITS,BATCH_LIMITS} from '../../shared/transcript-import.ts';
 import {generationPlan,generateConversations,toTranscript} from '../../shared/conversation-generator.ts';
 import {generateEvidence} from '../../shared/ai.ts';
-import {workbookConversations} from '../../shared/workbook-scripts.ts';
+import {approvedContext,readConversationFiles} from '../../shared/journey-import.ts';
+import {enqueueUpload} from '../../shared/jobs.ts';
+import {recordStaffAudit} from '../../shared/staff-audit.ts';
 import {listImports,saveImport,deleteImport,draftGraph,saveDraftGraph,expiry} from '../../shared/transcript-store.ts';
-import {activeSources} from '../../shared/website-workflow.ts';
 import {tenantCapability} from '../../shared/capabilities.ts';
 
 const fail=(error:string,status:number)=>Response.json({error},{status});
 const summary=(job:any)=>({id:job.id,revision:job.revision,status:job.status,file_name:job.file_name,format:job.format,purpose:job.purpose,checksum:job.checksum,created_at:job.created_at,created_by:job.created_by,expires_at:job.expires_at,
  conversations:job.conversations||1,generated:job.generated===true,flags:job.flags,redaction:job.redaction,turns:job.turns,proposal:job.proposal,merged_items:job.merged_items||[]});
 
-async function approvedContext(service:any,workspaceId:string){
- const sources=activeSources(await service.entities.KnowledgeSource.filter({workspace_id:workspaceId},'-created_date',500));
- const ids=sources.map((s:any)=>s.id);
- const chunks=ids.length?await service.entities.KnowledgeChunk.filter({workspace_id:workspaceId,source_id:{$in:ids}},'position',5000):[];
- const bySource=sources.map((s:any)=>({id:s.id,title:String(s.title||'Approved knowledge'),text:[String(s.content||''),...chunks.filter((c:any)=>c.source_id===s.id).map((c:any)=>String(c.content||''))].join('\n').trim()}));
- return {sourceIds:new Set<string>(ids),text:[...sources.map((s:any)=>String(s.content||'')),...chunks.map((c:any)=>String(c.content||''))].join('\n'),bySource};
+// Checks each uploaded file's type and size (cheap checks only) and decodes it from base64.
+function decodeFiles(body:any){
+ const files=Array.isArray(body.files)&&body.files.length?body.files:[{fileName:body.fileName,contentBase64:body.contentBase64}];
+ if(files.length>BATCH_LIMITS.files)return {error:'Choose at most '+BATCH_LIMITS.files+' transcripts at once.',status:413};
+ const decoded:{name:string,format:string,bytes:Buffer}[]=[];let total=0;
+ for(const file of files){
+  const format=formatOf(file?.fileName);if(!format)return {error:'Upload .txt, .srt, .vtt, .docx or .xlsx transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',status:400};
+  const encoded=String(file?.contentBase64||'');if(!encoded||encoded.length>Math.ceil(LIMITS.bytes*4/3)+8)return {error:String(file?.fileName||'A transcript').slice(0,60)+' is empty or larger than 2 MB.',status:413};
+  const bytes=Buffer.from(encoded,'base64');if(bytes.length>LIMITS.bytes)return {error:String(file?.fileName||'A transcript').slice(0,60)+' is larger than 2 MB.',status:413};
+  total+=bytes.length;if(total>BATCH_LIMITS.bytes)return {error:'The transcripts together are larger than 8 MB. Import them in smaller groups.',status:413};
+  decoded.push({name:String(file.fileName).slice(0,120),format,bytes});
+ }
+ return {decoded};
 }
 
 // Turns conversation text into a reviewable import: parse speakers per conversation, redact personal details, propose
@@ -50,6 +57,17 @@ export default async function(req:Request){
   if(auth.error)return fail(auth.error,auth.status);
   const workspace=auth.workspace,email=String(user?.email||'');
   if(!tenantCapability(workspace,'conversation_web_v1'))return fail('The Conversation Web is not enabled for this business.',404);
+  // Spec v3.2 D2: build step-by-step journeys from uploaded conversations. The files are checked and saved with a
+  // background job, and the answer comes back at once; the worker adds the journeys to the draft (see journey-import.ts).
+  if(body.action==='buildJourneys'){
+   const files=decodeFiles(body);if('error' in files)return fail(String(files.error),Number(files.status));
+   const percent=Number(body.rarePercent);
+   const {job,duplicate}=await enqueueUpload({workspace,user,type:'journey_import',requestId:String(body.requestId||'').slice(0,80),
+    files:files.decoded.map(file=>({name:file.name,format:file.format,bytes:file.bytes})),payload:{rare_percent:Number.isFinite(percent)&&percent>=1&&percent<=50?Math.round(percent):10}});
+   // Detent staff uploading for a customer is recorded in the staff audit log.
+   if(user?.role==='admin'&&!duplicate)await recordStaffAudit(service,{workspaceId:workspace.id,actor:email,action:'conversation_journeys_upload',after:{job:job.id,files:files.decoded.length},reason:'Conversations uploaded to build draft journeys'}).catch(()=>{});
+   return Response.json({job,duplicate},{status:202});
+  }
   let generatedTexts:string[]|null=null,generatedReport:any=null;
   if(body.action==='generate'){
    // Write example conversations from approved knowledge first (model calls, outside the draft lock), then save them as
@@ -70,35 +88,14 @@ export default async function(req:Request){
    if(body.action==='import'){
     // One file, or a batch: several files and/or one file holding many conversations (separated by ---, a heading or
     // 'Conversation 12'). A batch is ONE import, so it is reviewed together and never pushes out earlier imports.
-    const files=Array.isArray(body.files)&&body.files.length?body.files:[{fileName:body.fileName,contentBase64:body.contentBase64}];
-    if(files.length>BATCH_LIMITS.files)return fail('Choose at most '+BATCH_LIMITS.files+' transcripts at once.',413);
-    const decoded:{name:string,format:string,bytes:Buffer}[]=[];let total=0;
-    for(const file of files){
-     const format=formatOf(file?.fileName);if(!format)return fail('Upload .txt, .srt, .vtt, .docx or .xlsx transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',400);
-     const encoded=String(file?.contentBase64||'');if(!encoded||encoded.length>Math.ceil(LIMITS.bytes*4/3)+8)return fail(String(file?.fileName||'A transcript').slice(0,60)+' is empty or larger than 2 MB.',413);
-     const bytes=Buffer.from(encoded,'base64');if(bytes.length>LIMITS.bytes)return fail(String(file?.fileName||'A transcript').slice(0,60)+' is larger than 2 MB.',413);
-     total+=bytes.length;if(total>BATCH_LIMITS.bytes)return fail('The transcripts together are larger than 8 MB. Import them in smaller groups.',413);
-     decoded.push({name:String(file.fileName),format,bytes});
-    }
+    const files=decodeFiles(body);if('error' in files)return fail(String(files.error),Number(files.status));
+    const decoded=files.decoded;
     const digest=checksum(Buffer.concat(decoded.map(item=>item.bytes)));
     // The same file (or the same batch) is the same job unless a new revision is asked for explicitly.
     const previous=imports.filter(item=>item.checksum===digest).sort((a,b)=>b.revision-a.revision)[0];
     if(previous&&body.newRevision!==true)return Response.json({import:summary(previous),duplicate:true,draft:draftGraph(record)});
-    const texts:string[]=[],topics:string[]=[];let subtitle=false;let workbook:any=null;
-    for(const item of decoded){
-     if(item.format==='xlsx'){
-      try{const result=workbookConversations(item.bytes);workbook=result.report;texts.push(...result.texts);topics.push(...result.topics);}
-      catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Save it as .xlsx and try again.',error?.status||400);}
-      if(!workbook.scripts&&!workbook.replies)return fail(item.name.slice(0,60)+' has no sheet of conversation turns (ID, Character, Dialogue columns) or instant replies (example and response columns).',400);
-      continue;
-     }
-     let text:string;
-     try{text=item.format==='docx'?String((await mammoth.extractRawText({buffer:item.bytes})).value||''):decodeText(new Uint8Array(item.bytes));}
-     catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Check the file and try again.',error?.status||400);}
-     if(['srt','vtt'].includes(item.format)){texts.push(text);topics.push('');subtitle=true;}else for(const part of splitConversations(text)){texts.push(part);topics.push('');}
-    }
-    const characters=texts.reduce((sum,text)=>sum+text.length,0);
-    if(characters>(texts.length>1?BATCH_LIMITS.characters:LIMITS.characters))return fail(texts.length>1?'The transcripts together are longer than 1,000,000 characters.':'The transcript is longer than 200,000 characters.',413);
+    const read=await readConversationFiles(decoded);if('error' in read)return fail(String(read.error),Number(read.status));
+    const {texts,topics,subtitle}=read;
     const format=decoded.length===1?(['docx','xlsx'].includes(decoded[0].format)?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
     const name=decoded.length===1?decoded[0].name:decoded.length+' transcripts';
     const result=await buildJob({service,workspace,record,email,texts,topics,format,name,purpose:body.purpose,digest,previous});

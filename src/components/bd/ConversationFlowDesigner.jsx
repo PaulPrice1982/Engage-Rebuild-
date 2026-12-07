@@ -1,5 +1,5 @@
 import {useRef,useState} from 'react';
-import {ArrowDown,ArrowUp,CalendarClock,ExternalLink,MessageSquare,PhoneCall,Plus,Trash2,GitBranch,X} from 'lucide-react';
+import {AlertTriangle,ArrowDown,ArrowUp,CalendarClock,ExternalLink,MessageSquare,PhoneCall,Plus,Trash2,GitBranch,X} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {BOX,flowLayout,conceptLabel,conceptOptions,addStepAfter,addRoute,removeStep,renameRoute,setStepPosition,clearPositions,addConnection,removeConnection,
  updateConnection,pathsFrom,movePath,describeConditions,CONDITION_OPERATORS,makeCondition,conditionValueText} from '@/lib/conversationFlow';
@@ -12,7 +12,7 @@ import {BOX,flowLayout,conceptLabel,conceptOptions,addStepAfter,addRoute,removeS
 // Pointer events, so dragging works with a finger on an iPad as well as a mouse; arrow keys move a selected box.
 const OUTCOME_ICON={calendar:CalendarClock,callback_request:PhoneCall,booking_link:ExternalLink};
 // SVG shapes take explicit colours (theme variables), not utility classes.
-const COLOURS={band:'hsl(var(--muted) / 0.45)',box:'hsl(var(--background))',border:'hsl(var(--border))',line:'hsl(var(--muted-foreground))',selected:'hsl(var(--primary))',selectedFill:'hsl(var(--primary) / 0.08)',lit:'#059669',litFill:'#ecfdf5'};
+const COLOURS={needs:'#b45309',band:'hsl(var(--muted) / 0.45)',box:'hsl(var(--background))',border:'hsl(var(--border))',line:'hsl(var(--muted-foreground))',selected:'hsl(var(--primary))',selectedFill:'hsl(var(--primary) / 0.08)',lit:'#059669',litFill:'#ecfdf5'};
 const OUTCOME_SHORT={calendar:'Books from calendar',callback_request:'Team calls back',booking_link:'Booking link'};
 const DRAG_THRESHOLD=4;
 
@@ -81,14 +81,16 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
      </g>;})}
     {connectFrom&&<line x1={connectFrom.x+BOX.width} y1={connectFrom.y+12+BOX.height/2} x2={drag.x} y2={drag.y} stroke={COLOURS.selected} strokeWidth="2" strokeDasharray="5 4" markerEnd="url(#flow-arrow-selected)"/>}
     {layout.boxes.map(box=>{const node=box.node||{},isSelected=box.id===selected,on=lit.has(box.id),Icon=OUTCOME_ICON[node.outcome],at=positionOf(box);
+     // Spec v3.2 D2: a step built from uploaded conversations whose reply needs a fact approved knowledge lacks.
+     const needs=Array.isArray(node.needs_facts)&&node.needs_facts.length>0;
      const asks=(node.follow_up_concepts||[]).map(conceptLabel),target=connectFrom&&connectFrom.id!==box.id&&boxAt(drag.x,drag.y)?.id===box.id;
      return <g key={box.id} transform={`translate(${at.x},${at.y+12})`} role="button" tabIndex={0} aria-label={'Step: '+node.purpose} aria-pressed={isSelected}
       onPointerDown={event=>startMove(event,box)} onKeyDown={event=>keyMove(event,box)} style={{cursor:disabled?'pointer':'grab',touchAction:'none'}} className="focus:outline-none">
-      <rect width={BOX.width} height={BOX.height} rx="8" fill={isSelected?COLOURS.selectedFill:on?COLOURS.litFill:COLOURS.box} stroke={isSelected||target?COLOURS.selected:on?COLOURS.lit:COLOURS.border} strokeWidth={isSelected||on||target?2:1}/>
+      <rect width={BOX.width} height={BOX.height} rx="8" fill={isSelected?COLOURS.selectedFill:on?COLOURS.litFill:COLOURS.box} stroke={isSelected||target?COLOURS.selected:on?COLOURS.lit:needs?COLOURS.needs:COLOURS.border} strokeWidth={isSelected||on||target||needs?2:1} strokeDasharray={needs&&!isSelected&&!on?'5 3':undefined}/>
       <foreignObject x="8" y="6" width={BOX.width-22} height={BOX.height-12} pointerEvents="none"><div className="flex h-full flex-col justify-between text-[11px] leading-tight">
        <span className="line-clamp-2 font-medium">{on&&<span className="mr-1 rounded bg-emerald-600 px-1 text-[9px] text-white">{order.get(box.id)}</span>}{node.purpose||'Untitled step'}</span>
        <span className="flex items-center gap-1 truncate text-muted-foreground">{(node.variants||[]).length?<MessageSquare className="h-3 w-3 shrink-0" aria-label="Has approved replies"/>:null}{Icon&&<Icon className="h-3 w-3 shrink-0" aria-hidden="true"/>}
-        <span className="truncate">{Icon?OUTCOME_SHORT[node.outcome]:asks.length?'Asks: '+asks.join(', '):(node.phrases||[]).length?(node.phrases.length+' example phrases'):'Click to edit'}</span></span>
+        {needs&&<AlertTriangle className="h-3 w-3 shrink-0 text-amber-700" aria-label="Needs a fact"/>}<span className="truncate">{needs?'Needs a fact':Icon?OUTCOME_SHORT[node.outcome]:asks.length?'Asks: '+asks.join(', '):(node.phrases||[]).length?(node.phrases.length+' example phrases'):'Click to edit'}</span></span>
       </div></foreignObject>
       {!disabled&&<circle cx={BOX.width} cy={BOX.height/2} r="8" fill={COLOURS.box} stroke={COLOURS.selected} strokeWidth="2" style={{cursor:'crosshair',touchAction:'none'}} role="button" aria-label={'Connect '+node.purpose+' to another step'} onPointerDown={event=>startConnect(event,box)}/>}
      </g>;})}

@@ -6,7 +6,7 @@
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
 import {liveTextTurn} from './live-text.ts';
 import {recordFacts,factsContext,readState} from './conversation-state.ts';
-import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition} from './conversation-web.ts';
+import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
@@ -47,7 +47,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    let route=position.route,node=position.node;
    if(entered&&entered.id!==route){route=entered.id;node=entered.entry;}
    if(!route||!node)return null;
-   const step=advance(graph,node,state,{visitorInput:true}).node as any;
+   // Spec v3.2 D2: branches from uploaded conversations follow what the visitor asked about.
+   apply((s:any)=>noteVisitorAsked(s,message));
+   const step=advance(graph,node,self.state,{visitorInput:true}).node as any;
    if(!step)return null;
    self.position={...position,route,node:step.id};
    apply((s:any)=>setWebPosition(s,{version:engagement.version,route,node:step.id,stack:position.stack||[]}));

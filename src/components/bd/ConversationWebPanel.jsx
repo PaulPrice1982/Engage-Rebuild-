@@ -3,8 +3,8 @@ import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,A
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
-import {describeChange,linesToList,listToLines,withNode,fileToBase64} from '@/lib/conversationWebView';
-import {OUTCOME_LABELS,testedPath,addRoute} from '@/lib/conversationFlow';
+import {describeChange,linesToList,listToLines,withNode,fileToBase64,waitForJob,journeySummary} from '@/lib/conversationWebView';
+import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel} from '@/lib/conversationFlow';
 import {routeRows,hasNoConversations} from '@/lib/conversationWebList';
 import ConversationFlowDesigner from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
@@ -34,7 +34,7 @@ export default function ConversationWebPanel({workspace,page=false}){
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [suggest,setSuggest]=useState(false),[fromProposals,setFromProposals]=useState([]);
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
- const [screen,setScreen]=useState('list');
+ const [screen,setScreen]=useState('list'),[rarePercent,setRarePercent]=useState(10);
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
  const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});return data;}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');return null;}};
  // The setup steps open by themselves only when there is nothing in the Conversation Web yet, draft or live.
@@ -47,15 +47,19 @@ export default function ConversationWebPanel({workspace,page=false}){
  const liveGraph=view.live||null;
  const update=patch=>setDraft(withNode(draft,selected,patch));
  const upload=async file=>{if(!file)return;await run(async()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',fileName:file.name,contentBase64:await fileToBase64(file)}),'Transcript checked and redacted');};
- // Many transcripts at once, or one file holding many conversations: sent as ONE batch, reviewed as one import.
+ // Spec v3.2 D2: uploaded conversations (several files, or one file holding many) become step-by-step draft journeys,
+ // one per conversation type. The files are saved with a background job and the screen follows its progress.
  const uploadMany=async files=>{
   const list=[...(files||[])];if(!list.length)return;
   setProgress('Reading '+list.length+' file'+(list.length===1?'':'s')+'…');
   try{
    const payload=[];for(const file of list)payload.push({fileName:file.name,contentBase64:await fileToBase64(file)});
-   setProgress('Checking and removing personal details…');
-   const result=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'import',files:payload}),list.length===1?'Transcript checked and redacted':list.length+' transcripts checked and redacted');
-   const job=(result?.data??result)?.import;if(job?.conversations>1)toast({title:job.conversations+' conversations ready to review'});
+   setProgress('Uploading. Your conversations are turned into journeys in the background…');
+   const started=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload,rarePercent}));
+   const job=(started?.data??started)?.job;if(!job)return;
+   const done=await waitForJob((name,args)=>base44.functions.invoke(name,args),workspace.id,job.id,{onProgress:current=>setProgress('Building journeys: '+String(current.stage||'waiting to start')+' ('+(current.progress?.percent||0)+'%)…')});
+   const message=journeySummary(done);
+   if(done?.status==='completed'){toast({title:message});await load();}else setError(message);
   }finally{setProgress('');}
  };
  // Engage writes example conversations from this business's approved knowledge, for review like an upload.
@@ -112,24 +116,30 @@ export default function ConversationWebPanel({workspace,page=false}){
      </div>)}
      <Button type="button" variant="outline" className="mt-2" onClick={()=>update({variants:[...(node.variants||[]),{id:'v'+((node.variants||[]).length+1),text:'',evidence:[]}]})}>Add response</Button>
     </div>
+    {node.journey&&<p className="text-xs text-muted-foreground">Built from uploaded conversations: seen in {node.journey.conversations} of {node.journey.of} “{node.journey.type}” conversation{node.journey.of===1?'':'s'}{node.journey.variations?', with '+node.journey.variations+' rare variation'+(node.journey.variations===1?'':'s')+' kept as examples':''}.{(node.follow_up_concepts||[]).length?' The business then asked for: '+node.follow_up_concepts.map(conceptLabel).join(', ')+'.':''}</p>}
+    {(node.needs_facts||[]).length>0&&<div role="note" className="rounded border border-amber-500 p-2"><p className="font-medium">Needs a fact</p><p className="text-xs text-muted-foreground">In the uploaded conversations the reply at this step relied on something your approved knowledge does not contain. Nothing from the conversations is used as a fact: add it under Knowledge, or leave it and the assistant will say it will check.</p><ul className="list-disc pl-5 text-xs">{node.needs_facts.map(item=><li key={item}>{item}</li>)}</ul></div>}
     {(node.examples||[]).length>0&&<div><p className="font-medium">Example wording from transcripts</p><p className="text-xs text-muted-foreground">Examples show tone only. They are never sent to visitors.</p><ul className="list-disc pl-5">{node.examples.map((example,i)=><li key={i}>{example.text}</li>)}</ul></div>}
    </fieldset>:<p className="text-sm text-muted-foreground">Choose a step to review or edit it.</p>}
   </div>}
   {mode==='imports'&&<div className="space-y-4 text-sm">
-   <label className="inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2"><Upload className="h-4 w-4"/>Upload transcripts (.txt, .srt, .vtt, .docx or .xlsx; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx,.xlsx" onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>{progress&&<p role="status" className="text-xs text-muted-foreground">{progress}</p>}
+   <section className="space-y-2 rounded border p-3" aria-label="Build journeys from conversations"><p className="font-medium">Build step-by-step journeys from your conversations</p>
+    <p className="text-xs text-muted-foreground">Each type of conversation becomes one journey: every kind of thing visitors say is a step, arrows follow the order the conversations happen, and real branches keep their condition. Conversations of the same type are merged. Everything is added to your draft as Not published.</p>
+    <div className="flex flex-wrap items-center gap-3"><label className={'inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2 '+(busy||progress?'pointer-events-none opacity-50':'')}><Upload className="h-4 w-4"/>Upload conversations (.txt, .srt, .vtt, .docx or .xlsx; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx,.xlsx" disabled={busy||!!progress} onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>
+     <label className="flex items-center gap-1 text-xs">Keep variations seen in fewer than<input aria-label="Rare variation percentage" type="number" min={1} max={50} className="w-14 rounded border bg-background px-1 py-0.5" value={rarePercent} onChange={e=>setRarePercent(Math.min(50,Math.max(1,Number(e.target.value)||10)))}/>% of a type's conversations as examples, not branches</label></div>
+    {progress&&<p role="status" className="text-xs text-muted-foreground">{progress}</p>}</section>
    <section className="rounded border p-3" aria-label="Create from approved knowledge"><p className="font-medium">Create from your approved knowledge</p>
     <p className="mt-1 text-xs text-muted-foreground">Engage writes realistic example conversations using only your approved products, services, brochures and FAQs, then proposes routes for you to adopt or leave out. Anything your knowledge does not cover is listed as a fact needed, never invented. Nothing is published until you choose to.</p>
     <div className="mt-2 flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs">Conversations<select aria-label="Number of conversations" className="rounded border bg-background px-2 py-1.5 text-sm" value={generateCount} disabled={busy} onChange={e=>setGenerateCount(Number(e.target.value))}>{[10,20,30].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
      <label className="grid min-w-[220px] flex-1 gap-1 text-xs">Tone (optional)<input aria-label="Tone" maxLength={300} className="rounded border bg-background px-2 py-1.5 text-sm" placeholder="For example: warm, reassuring, exceptional personal service" value={tone} disabled={busy} onChange={e=>setTone(e.target.value)}/></label>
      <Button type="button" size="sm" disabled={busy} onClick={generate}>Create conversations</Button></div></section>
-   <p className="text-xs text-muted-foreground">Upload scripts written elsewhere too: choose several files, one file with many conversations separated by --- or a heading such as "Conversation 12", or a spreadsheet with ID, Character and Dialogue columns (and optionally an instant replies sheet with example and response columns). Use "Customer:" and "Consultant:" (or "Staff:") at the start of each line. Personal details are removed before anything is saved, and the original file is not kept. Transcripts never become approved knowledge and nothing is published automatically.</p>
+   <p className="text-xs text-muted-foreground">Upload scripts written elsewhere too: choose several files, one file with many conversations separated by --- or a heading such as "Conversation 12", or a spreadsheet with ID, Character and Dialogue columns (and optionally an instant replies sheet with example and response columns). Use "Customer:" and "Consultant:" (or "Staff:") at the start of each line. To say which conversations are the same type, use a Scenario group (or Type) column in a spreadsheet, or a line such as "Type: Booking enquiry" in a text or Word file; without one, conversations are grouped by what the visitor first asks. Personal details are removed before anything is saved, and the original file is not kept. Transcripts never become approved knowledge and nothing is published automatically.</p>
    {view.imports.map(job=><div key={job.id} className="rounded border p-3">
     <p className="font-medium">{job.file_name} · {job.status}{job.conversations>1?' · '+job.conversations+' conversations':''}{job.generated&&<span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-xs">Written from your approved knowledge</span>}</p>
     {(job.proposal?.items||[]).some(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id))&&<p className="mt-1 text-xs">Tick the changes to adopt; anything left unticked is declined. After adding them, change any wording in Map or List before publishing. <button type="button" className="underline" onClick={()=>selectRoutes(job,true)}>Select all</button> · <button type="button" className="underline" onClick={()=>selectRoutes(job,false)}>Clear</button></p>}
     <p className="text-xs text-muted-foreground">Removed: {Object.entries(job.redaction?.counts||{}).map(([kind,count])=>count+' '+kind).join(', ')||'nothing'} · Flags: {(job.flags||[]).map(f=>f.kind.replaceAll('_',' ')).join(', ')||'none'}</p>
     <ul className="mt-2 space-y-1">{(job.proposal?.items||[]).map(item=><li key={item.id} className="flex items-start gap-2">
      {['add_route','extend_node'].includes(item.kind)&&<input type="checkbox" aria-label={'Include '+item.label} disabled={job.merged_items.includes(item.id)} checked={!!chosen[job.id+item.id]||job.merged_items.includes(item.id)} onChange={e=>setChosen({...chosen,[job.id+item.id]:e.target.checked})}/>}
-     <span>{item.kind==='conflict'?(item.reason==='claim_needs_confirmation'?'Check this promise with the business before relying on it ("'+item.claim+'"): '+(item.text||''):'Conflict: the transcript states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain.'):item.kind==='evidence_gap'?(item.reason==='fact_needed'?'Fact needed from the business: '+item.text+'. Add the real answer under Knowledge.':'Unanswered question: '+item.text):(item.kind==='extend_node'?'Extend ':'Add ')+item.label+' with '+item.phrases.length+' example phrases'}
+     <span>{item.kind==='add_journey'?'Journey “'+item.label+'”: '+item.steps+' step'+(item.steps===1?'':'s')+', '+(item.branches||0)+' branch'+(item.branches===1?'':'es')+', from '+item.conversations+' conversation'+(item.conversations===1?'':'s')+(item.merged_into_existing?' (merged into the journey already in your draft)':' (added to your draft as Not published)')+(item.needs_facts?'. '+item.needs_facts+' step'+(item.needs_facts===1?' needs':'s need')+' a fact from approved knowledge.':'.'):item.kind==='conflict'?(item.reason==='claim_needs_confirmation'?'Check this promise with the business before relying on it ("'+item.claim+'"): '+(item.text||''):'Conflict: the transcript states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain.'):item.kind==='evidence_gap'?(item.reason==='fact_needed'?'Fact needed from the business: '+item.text+'. Add the real answer under Knowledge.':'Unanswered question: '+item.text):(item.kind==='extend_node'?'Extend ':'Add ')+item.label+' with '+item.phrases.length+' example phrases'}
       {item.kind==='conflict'&&!job.resolved_items.includes(item.id)&&<Button type="button" variant="outline" className="ml-2 h-7" disabled={busy} onClick={()=>run(()=>call('resolveConflict',{importId:job.id,itemId:item.id}),'Conflict marked resolved')}>Mark resolved</Button>}</span>
     </li>)}</ul>
     <Button type="button" className="mt-2" disabled={busy} onClick={()=>run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'merge',importId:job.id,expectedRevision:view.revision,itemIds:(job.proposal?.items||[]).filter(item=>chosen[job.id+item.id]).map(item=>item.id)}),'Changes added to the draft')}>Add selected to draft</Button>
