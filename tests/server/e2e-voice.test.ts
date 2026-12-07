@@ -431,3 +431,34 @@ test('B-4. after "I\'m 15" mid-call, asking to book opens no form and offers no 
  assert.ok(!book.turn.reply.bd?.detailsRequired,'no form is opened');
  await c.stop();
 });
+
+test('B5b. a form opened mid-call by booking_options reaches the call\'s instructions before Live speaks again',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const before=c.sent().length;
+ c.speak('Can I book a bridal appointment please?');c.respond([say('Let me just check that for you.'),tool('booking_options')]);
+ await c.toolOutputs(1);
+ const after=c.sent().slice(before);
+ const update=after.findIndex((e:any)=>e.type==='session.update'&&/FORM ON SCREEN/.test(e.session?.instructions||''));
+ const create=after.findIndex((e:any)=>e.type==='response.create');
+ assert.ok(update>=0,'the form block is sent to the call');
+ assert.ok(create<0||update<create,'before Live is asked to speak again');
+ c.respond([say('I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.')]);await c.turn();
+ await c.stop();
+});
+
+test('B5c. a form opened from typed chat during a call reaches the call at once',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const before=c.sent().length;
+ try{
+  useLiveTurn(async({tools}:any)=>{await tools('booking_options',{});return {reply:'Please add your details in the form below and I\'ll pass them to the team.',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:1}};});
+  const typed=await v.say('Can you call me back about a fitting please?');assert.equal(typed.status,200);
+  assert.equal(typed.data.bd?.detailsRequired,true);
+  const update=await until(()=>c.sent().slice(before).find((e:any)=>e.type==='session.update'&&/FORM ON SCREEN/.test(e.session?.instructions||'')),3000,'the form block in the call');
+  assert.match(update.session.instructions,/Point to the form; do not ask for any of its fields aloud/);
+ }finally{useLiveTurn(null);}
+ await c.stop();
+});
