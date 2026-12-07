@@ -530,6 +530,18 @@ console.log('9 small talk staff rule checks passed.');
  const staffProps={...props,adminMode:true};const staff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
  staff.render(staffProps);await settle();tree=staff.render(staffProps);
  ok(uiMount.byText(tree,'Turn on').props.disabled===false&&text(tree).includes('Detent switch for this customer: Off')&&!!uiMount.byText(tree,'Switch on for this customer'),'Detent sees and can override both switches');
+ // v0.7 polish D11: Detent off while the customer's own switch is on shows Off with no Turn off button; staff read the
+ // customer's own switch-off in the third person.
+ reply=state({on:false,reason:'detent',detent:{on:false,available:true},switchedOffByDetent:true});
+ const detentOnly=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ detentOnly.render(props);await settle();tree=detentOnly.render(props);
+ ok(text(tree).includes('Assistant on website: Off')&&!uiMount.byText(tree,'Turn off')&&uiMount.byText(tree,'Turn on')?.props.disabled===true,'with Detent\'s switch off the customer sees Off and no Turn off button');
+ detentOnly.render(staffProps);await settle();tree=detentOnly.render(staffProps);
+ ok(!uiMount.byText(tree,'Turn off')&&!!uiMount.byText(tree,'Switch on for this customer'),'staff use the Detent switch instead');
+ reply=state({on:false,reason:'customer',customer:{on:false,changed_at:'',changed_by:'',reason:''}});
+ const ownOff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ ownOff.render(staffProps);await settle();tree=ownOff.render(staffProps);
+ ok(text(tree).includes('The customer has switched the assistant off')&&!text(tree).includes('You have switched'),'staff are told the customer switched it off, not "you"');
  // The visitor chat: a refused turn ends the conversation with one line and accepts nothing more.
  const win2={location:{origin:'https://engage-dev.example'}};win2.self=win2.top=win2;let stops=0;
  const refused=Object.assign(new Error('refused'),{response:{status:403,data:{error:'Sorry, this chat has been switched off.',switchedOff:true}}});
