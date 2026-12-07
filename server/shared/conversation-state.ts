@@ -85,7 +85,12 @@ export function recordFacts(previous:any,entries:any[],{messageId='',channel='te
   const current=state.facts[concept];
   const inputSeq=Number.isFinite(Number(entry.inputSeq))?Number(entry.inputSeq):Number.MAX_SAFE_INTEGER;
   if(current&&Number(current.input_seq)>inputSeq)continue;
-  if(current&&current.status===status&&same(current.value,value))continue;
+  if(current&&current.status===status&&same(current.value,value)){
+   // v0.7 live: the same detail, now properly capitalised (a day name the visitor typed in lower case and the assistant
+   // then recorded as "Saturday morning"), keeps the better wording. No new event: nothing about the fact changed.
+   if(current.value!==value&&current.value===String(current.value).toLowerCase()&&value.toLowerCase()===current.value){state.facts[concept]={...current,value};changed.push(concept);}
+   continue;
+  }
   // A provisional guess never replaces something the visitor confirmed.
   if(current?.status==='confirmed'&&status==='provisional')continue;
   const seq=event(state,current?'fact_corrected':'fact_recorded',{concept,status,message_id:messageId,channel,...(entry.reason?{reason:String(entry.reason).slice(0,80)}:{})},at);
@@ -199,6 +204,14 @@ export function factsContext(state:any){
  return Object.fromEntries(Object.entries(state?.facts||{})
   .filter(([concept]:any)=>!concept.startsWith('contact.'))
   .map(([concept,fact]:any)=>[concept,fact.status==='confirmed'?fact.value:fact.status==='declined'?'(visitor declined to say)':fact.status==='unknown'?'(visitor does not know yet)':'(unconfirmed) '+fact.value]));
+}
+
+// v0.7 live (scope gap 2): what Live is told the visitor has already said. The values of contact details are not
+// sent to the model, but which ones the visitor has given is, so Live does not ask for them again after a session
+// reopens or a switch between typed chat and voice.
+export function liveFactsContext(state:any){
+ const given=Object.entries({name:'contact.name',email:'contact.email',phone:'contact.phone'}).filter(([,concept])=>currentFact(state,concept)).map(([label])=>label);
+ return {...factsContext(state),...(given.length?{'contact details already given (do not ask again)':given.join(', ')}:{})};
 }
 
 export function stateUpdate(state:any){return {conversation_state:state};}

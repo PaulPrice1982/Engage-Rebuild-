@@ -44,12 +44,16 @@ function createVisitorId() {
 // Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
 // replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly
 // after 30 seconds or if a newer message replaced the turn; the answer already shown stays.
-async function collectTurn(fn,body,{wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),limitMs=30000}={}){
+// v0.7 live (review F18): long enough for the server's worst case (an 8 s connection, a 20 s turn, then one reopen and
+// retry after a dropped connection) plus a margin, so the server's own reply or fallback is always collected.
+export const COLLECT_LIMIT_MS=65000;
+export const SLOW_REPLY='That’s taking longer than usual. Please ask again in a moment.';
+async function collectTurn(fn,body,{wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),limitMs=COLLECT_LIMIT_MS}={}){
  const started=now();
  for(let attempt=0;now()-started<limitMs;attempt++){
   try{const response=await base44.functions.invoke(fn,body);const data=response?.data??response;if(data&&!data.error&&!data.partial)return data;if(data?.error&&!data.pending)return null;}
   catch(err){const data=err?.response?.data;if(!(err?.response?.status===409&&data?.pending))return null;}
-  await wait(attempt<5?250:600);
+  await wait(attempt<5?250:attempt<20?600:1500);
  }
  return null;
 }
@@ -66,6 +70,17 @@ function reportDisplayed(sentAt,body,shownMs=null){
   const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
   frame(()=>frame(()=>{try{const displayedMs=Number.isFinite(shownMs)?shownMs:Math.round(now()-sentAt);Promise.resolve(base44.functions.invoke('recordDisplayTiming',{...body,displayedMs})).catch(()=>{});}catch{/* timing is optional */}}));
  }catch{/* timing is optional */}
+}
+
+
+// v0.7 live: a booking button, list of times or open form stays on screen when the next reply is an instant reply or a
+// Live answer that carries no booking step of its own; a guarded reply (stop, safeguarding) or a new step replaces it.
+const KEPT_STEPS=['link_offered','finding_time','details_required'];
+export function nextBd(previous,reply){
+  if(previous?.state==='requested')return previous;
+  if(reply?.bd)return reply.bd;
+  if(KEPT_STEPS.includes(previous?.state)&&['instant','verified'].includes(reply?.responseClass)&&['answered','repeat_question',undefined].includes(reply?.answerStatus))return previous;
+  return null;
 }
 
 export default function WidgetChat({ config, workspaceKey,testHarness=false,onTestTrace=undefined,onNewConversation=undefined,onKnowledgeReview=undefined }) {
@@ -247,7 +262,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         const early=data;
         const full=await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
         // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
-        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false}:m));return {...early,partial:false};}
+        // A holding line ("Let me just check that for you") is never left as the answer: the visitor is told to ask again.
+        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY,sources:[]}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
         data=full;
         setMessages(prev=>{const next=[...prev];const index=next.findIndex(m=>m.early);if(index>=0)next.splice(index,1);return next;});
       }
@@ -270,7 +286,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       // only; milliseconds only; a failure is ignored.
       if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
-      setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
+      setBd(previous=>nextBd(previous,data));
       if(data.commerce)setCommerce(previous=>({...(previous||{}),...data.commerce}));
       setChanging(false);
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
@@ -309,7 +325,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
       if(reply.commerce)setCommerce(previous=>({...(previous||{}),...reply.commerce}));
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
-        setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
+        setBd(previous=>nextBd(previous,reply));
         if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
       }
     },
