@@ -22,6 +22,8 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/015-proactive-messages.sql',lock:'proactive-messages-schema-v1',tables:['ProactiveMessage','ProactiveStat']},
  // v0.7 Detent Actions: customer-configured actions, their MCP servers, run history and the plan limit.
  {file:'database/016-detent-actions.sql',lock:'detent-actions-schema-v1',tables:['DetentAction','DetentActionPolicy','DetentActionRun','DetentActionServer']},
+ // v0.7 seller: the draft and published "Your best seller" style profile per workspace (style only, no facts).
+ {file:'database/018-seller-profile.sql',lock:'seller-profile-schema-v1',tables:['SellerProfile']},
 ];
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;
 export const ALL_FEATURE_TABLES=REVIEWED_MIGRATIONS.flatMap(item=>item.tables);

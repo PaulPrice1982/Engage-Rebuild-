@@ -16,7 +16,7 @@ import {randomBytes} from 'node:crypto';
 import {entity,atomic} from '../runtime/store.ts';
 import {PROCESS_ID,casUpdate} from '../runtime/coordination.ts';
 
-export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import','customer_export'] as const;
+export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import','customer_export','seller_profile'] as const;// v0.7 seller: seller_profile
 export const TERMINAL=['completed','partially_failed','failed','cancelled'];
 export const ACTIVE=['queued','processing','cancel_requested'];
 export const jobLimits=(env:any=process.env)=>({
