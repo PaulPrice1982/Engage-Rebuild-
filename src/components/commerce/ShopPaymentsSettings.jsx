@@ -20,7 +20,7 @@ export default function ShopPaymentsSettings({workspace}){
   catch(err){const payload=err?.response?.data||{};if(payload.featureOff)setOff(true);setError(payload.error||'Shop and payments could not be updated.');return null;}
   finally{setBusy(false);}};
  useEffect(()=>{setData(null);setOff(false);setError('');
-  call({action:'get'},accept).then(result=>{if(result)call({action:'orders',limit:20},r=>setOrders(r.orders||[]));});
+  call({action:'get'},result=>result?.featureOff?setOff(true):accept(result)).then(result=>{if(result&&!result.featureOff)call({action:'orders',limit:20},r=>setOrders(r.orders||[]));});
  },[workspace.id]);
  if(off)return <section className="rounded-lg border p-4"><h2 className="font-medium">Shop and payments</h2><p className="mt-1 text-sm text-muted-foreground">Selling through the assistant is not switched on for this workspace. Ask Detent if you would like to try it.</p></section>;
  if(error&&!data)return <section className="rounded-lg border p-4"><p role="alert" className="text-sm text-destructive">{error}</p></section>;

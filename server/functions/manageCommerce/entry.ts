@@ -38,7 +38,9 @@ export default async function(req:Request,{fetch:doFetch=globalThis.fetch}:{fetc
   const body:any=await req.json().catch(()=>({}));
   const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)return Response.json({error:auth.error},{status:auth.status});
   const workspace=auth.workspace,service=client.asServiceRole,staff=user.role==='admin';
-  if(!commerceAvailable(workspace))return Response.json({error:'Shop and payments is not switched on for this workspace. Detent staff can switch it on.',featureOff:true},{status:403});
+  // Reading the page while the feature is off is a normal answer (200), so opening Settings > Shop and payments logs no
+  // failed request in the browser; every change is still refused with 403.
+  if(!commerceAvailable(workspace))return Response.json({error:'Shop and payments is not switched on for this workspace. Detent staff can switch it on.',featureOff:true},{status:body.action==='get'?200:403});
   const settingsRow=async()=>(await service.entities.CommerceSettings.filter({workspace_id:workspace.id},'-created_date',1))[0]||null;
   // One settings row per workspace, written under its own lock (this function takes no workspace lock, so a provider
   // call never runs inside a transaction).

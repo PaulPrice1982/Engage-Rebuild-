@@ -25,7 +25,7 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
    try{const result=await call(action==='refresh'?{action,sourceId:item.id}:{action,url:item.url});
     setLog(prev=>prev.map(row=>row.key===i?{...row,status:result.status}:row));
     if(action==='refresh'&&result.pages){const known=new Set(sources.filter(s=>!s.archived).map(s=>s.source_url));const discovered=result.pages.filter(p=>!known.has(p.url));setPages(old=>[...new Map([...old,...discovered].map(p=>[p.url,p])).values()].slice(0,200));}
-   }catch(e){setLog(prev=>prev.map(row=>row.key===i?{...row,status:e?.response?.data?.error||'Failed, retry this page'}:row));}
+   }catch(e){setLog(prev=>prev.map(row=>row.key===i?{...row,status:e?.response?.data?.error||'Failed. Retry this page.'}:row));}
   }}finally{setBusy(false);await onSaved();setSelected([]);}
  };
  const live=sources.filter(s=>s.type==='website'&&!s.archived&&!s.replaces_source_id);
