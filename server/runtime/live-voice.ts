@@ -295,8 +295,13 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
 
 // v0.14 ChatGPT Live voice (server/runtime/live-brain-voice.ts): one Live session listens, looks things up and speaks
 // in its own single voice; the server runs the lookups, saves both sides and shows any booking button or form.
+// End-to-end tests (tests/server/e2e-voice.test.ts) put a simulated OpenAI Realtime call and side connection in place
+// of the real ones, so a whole call runs through the real API with no network. Never used in production.
+let liveTransport:any=null;
+export const useLiveVoiceTransport=(transport:any)=>{liveTransport=transport||null;};
+const testTransport=()=>process.env.NODE_ENV==='production'?null:liveTransport;
 async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,dependencies:any,reservation:any){
- const service=createClientFromRequest(req).asServiceRole,workspace=auth.workspace,Socket=dependencies.Socket||WebSocket;
+ const service=createClientFromRequest(req).asServiceRole,workspace=auth.workspace,Socket=dependencies.Socket||testTransport()?.Socket||WebSocket;
  const behaviour=await readAssistantBehaviour(service,workspace);
  const [engagement,guidanceRows,calendar]=await Promise.all([
   handoffConfig(service,workspace,conversation,behaviour).then((config:any)=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
@@ -314,7 +319,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const toolDefinitions=await actionTools;
  const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})+detentActionInstructions(live);
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
+ const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
   audio:[],speech:null,controller:{ready(){}},receive:async()=>{}};
