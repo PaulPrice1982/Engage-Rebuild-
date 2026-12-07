@@ -9,6 +9,10 @@ import {useLiveTurn} from '../../server/shared/live-chat.ts';
 import {readState,currentContacts,recordFacts,recordQuestion} from '../../server/shared/conversation-state.ts';
 import {liveTurnPlan,actionClaims,gateClaims,confirmedActions,questionConcept,withoutSettledQuestions,questionPatch,CLAIM_FALLBACK,UNMAPPED_QUESTION,VOICE_CLAIM_CORRECTION,unconfirmedClaims} from '../../server/shared/live-turn-plan.ts';
 import {buildInstructions} from '../../server/shared/live-brain.ts';
+import {guardDecision,guardTurn} from '../../server/shared/visitor-guard.ts';
+import {voiceGuardEvents,sayExactly,GUARDED_VOICE_NOTE} from '../../server/shared/live-turn-plan.ts';
+import {STOP_REPLY} from '../../server/shared/visitor-safety.ts';
+import {memoryService} from './helpers/memory-service.ts';
 
 // Runs `work` with Live switched on and the given simulated Live turn. Every call to Live is recorded.
 async function withLive(reply:(args:any,n:number)=>Promise<any>|any,work:(ctx:any,calls:any[])=>Promise<void>,options:any={}){
@@ -186,4 +190,24 @@ test('question records: concepts from the business\'s wording or common phrasing
  assert.equal(answered.fields.bd_pending_question,null,'An unmapped question is closed by the visitor\'s next message');
  const withQuestion=recordQuestion(s,{key:'email',concept:'contact.email',wording:'Email?'}).state;
  assert.equal(liveTurnPlan({conversation:{bd_pending_question:{key:'email',wording:'Email?',concept:'contact.email'}},engagement:{},graph:null,state:withQuestion,position:{},text:'what was the question?'}).repeat,null,'A settled question is not repeated');
+});
+
+test('Live voice: "stop" and safeguarding cancel what Live started, say the fixed reply, and record the guarded turn once',async()=>{
+ const workspace={id:'ws-v',owner_email:'owner@example.invalid'},conversation={id:'c-v',message_count:2};
+ const stop=guardDecision(workspace,conversation,'Please stop asking me questions')!;
+ assert.equal(stop?.stopVoice,true);
+ const events=voiceGuardEvents(stop.reply);
+ assert.deepEqual(events.map(e=>e.type),['response.cancel','output_audio_buffer.clear','response.create'],'What Live started is cancelled before the fixed reply');
+ assert.equal((events[2] as any).response.tool_choice,'none');
+ assert.ok((events[2] as any).response.instructions.includes(STOP_REPLY.replace(/"/g,"'")));
+ assert.equal(sayExactly('say "this"').response.instructions,'Say exactly this, and nothing else: "say \'this\'"');
+ assert.match(GUARDED_VOICE_NOTE,/Do not ask any qualifying question/);
+ assert.equal(guardDecision(workspace,conversation,'What are your opening hours?'),null,'A normal spoken turn is not guarded');
+ const {service,tables}=memoryService({Conversation:[conversation]});
+ const visitor=await service.entities.Message.create({conversation_id:'c-v',role:'visitor',content:'Please stop asking me questions'});
+ const saved=await guardTurn({service,workspace,conversation,token:'',visitorMessage:visitor,turnKey:'',inputRevision:-1,decision:stop,channel:'voice'});
+ assert.equal(saved.stopVoice,true);
+ const agent=tables.Message.filter((m:any)=>m.role==='agent');
+ assert.equal(agent.length,1);assert.equal(agent[0].answer_status,'visitor_stop');assert.equal(agent[0].turn_trace.channel,'voice');
+ assert.equal(readState(tables.Conversation[0]).facts['engagement.mode'].value,'answer_only','No further questions after "stop" on voice');
 });

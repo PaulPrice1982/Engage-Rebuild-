@@ -218,3 +218,10 @@ export function questionPatch({conversation,plan,reply,messageId,state,questions
 // this straight away, in the same voice, so the visitor is never left believing something happened that did not.
 export const VOICE_CLAIM_CORRECTION='Just to be clear, nothing is booked or sent yet. I can help you arrange it with the team.';
 export const unconfirmedClaims=(text:any,conversation:any,extra:any={})=>{const confirmed=confirmedActions(conversation,extra);return actionClaims(text).filter(claim=>!confirmed[claim.kind]).map(claim=>claim.kind);};
+
+// Live voice: the provider events that make Live say fixed wording now. A guarded turn (safeguarding, policy pack,
+// "stop") first cancels whatever Live has started for that turn, so the approved reply is what is heard.
+export const sayExactly=(text:string)=>({type:'response.create',response:{tool_choice:'none',instructions:'Say exactly this, and nothing else: "'+String(text).replace(/"/g,"'")+'"'}});
+export const voiceGuardEvents=(reply:string)=>[{type:'response.cancel'},{type:'output_audio_buffer.clear'},sayExactly(reply)];
+// Added to the Live voice instructions for the rest of the call once a turn has been guarded.
+export const GUARDED_VOICE_NOTE='\n\nFOR THE REST OF THIS CALL: the visitor asked you to stop, or raised something sensitive. Do not ask any qualifying question, do not offer a booking, callback or anything to buy, and do not try to sell. Answer only what they ask; if they want a person, tell them to choose Talk to a person.';
