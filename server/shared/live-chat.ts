@@ -6,8 +6,8 @@
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
 import {liveTextTurn} from './live-text.ts';
 import {recordModelUsage,realtimeTokens} from './usage.ts';
-import {recordFacts,factsContext,readState,contactStatements} from './conversation-state.ts';
-import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
+import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
+import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
 import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
@@ -16,8 +16,10 @@ import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {liveCorePack} from './live-core.ts';
+import {suspiciousQuestion} from './guardrails.ts';
+import {SCOPE_BOUNDARY} from './approved-scope.ts';
 // v0.7 live START
-import {liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
+import {bookingAsked,informationOnly,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
 import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
@@ -66,6 +68,15 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
  // already has. A form the visitor has since sent is marked sent, so the assistant knows the team has their details.
+ // v0.7 live START: a booking button or list of times already on screen stays there on later turns (it was replaced by
+ // nothing when Live answered a side question), and the form on screen keeps its own kind (a callback form stayed a
+ // callback form only on the turn it opened).
+ const stillOpen=!conversation?.lead_id&&!conversation?.callback_request_ids?.length&&conversation?.bd_handoff==='accepted';
+ self.requestType=['callback','appointment'].includes(conversation?.guided_request_type)?conversation.guided_request_type:'appointment';
+ const link:any=bookingMethod(engagement?.meta||{},{stepOutcome:'booking_link'});
+ self.keptBd=stillOpen&&conversation?.bd_state==='link_offered'&&link.method==='booking_link'?{state:'link_offered',bookingLink:{url:link.url,label:link.label},handoff:'accepted',kept:true}
+  :stillOpen&&conversation?.bd_state==='finding_time'&&calendarLive?{state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted',kept:true}:null;
+ // v0.7 live END
  const recorded=readLiveForm(conversation);
  self.form=recorded.form;self.formJustSent=recorded.justSent;self.formDirty=recorded.justSent;
  // Contact details the visitor typed in their own words (an email, a phone number, "my name is ..."), kept as facts so
@@ -84,23 +95,25 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
    if(self.plan)return self.plan.guidance;
    // v0.7 live END
-   const state=self.state,position=self.position;
-   const entered=selectRoute(graph,{message,intent:classifyIntent(message),intents:classifyIntents(message),state});
-   let route=position.route,node=position.node;
-   if(entered&&entered.id!==route){route=entered.id;node=entered.entry;}
-   if(!route||!node)return null;
-   // Spec v3.2 D2: branches from uploaded conversations follow what the visitor asked about.
-   apply((s:any)=>noteVisitorAsked(s,message));
-   const step=advance(graph,node,self.state,{visitorInput:true}).node as any;
-   if(!step)return null;
-   self.position={...position,route,node:step.id};
-   apply((s:any)=>setWebPosition(s,{version:engagement.version,route,node:step.id,stack:position.stack||[]}));
-   const example=(step.examples||[]).map((e:any)=>e?.text).find(Boolean)||(step.variants||[]).map((v:any)=>v?.text).find(Boolean)||'';
-   // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
-   const followUps=formAwareFollowUps(self.form,allowedFollowUps(step,self.state));
-   return {step:String(step.purpose||'').slice(0,300),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
-    ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{}),
-    example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
+   // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
+   // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
+   // memory is applied, and a second call in the same turn does not skip a step.
+   const said=visitor();
+   if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel});
+   for(const op of [...plan.factOps,...plan.turnOps])apply(op);
+   self.position=webPosition({conversation_state:self.state});
+   let result:any=null;
+   if(plan.repeat)result={note:'The visitor asked you to repeat your last question. Ask it again, in these words: '+plan.repeat.wording};
+   else if(plan.guidance){
+    // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
+    const followUps=formAwareFollowUps(self.form,plan.askNext||[]);
+    result={...plan.guidance,ask_next:followUps.ask.map(conceptLabel).slice(0,3),
+     ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
+   }
+   if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
+   self.voicePlan={for:said.id,result};
+   return result;
   },
   record:async(recorded:any[])=>{
    // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
@@ -115,11 +128,17 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
     entries:keyed.map(e=>({key:e.key,raw:e.value,rawEvidence:said.text,confidence:0.9,source:'visitor',confirmed:true}))}).catch(()=>[]);
   },
   booking:async(args:any={})=>{
+   // v0.7 live (review F10): booking options respect answer-only mode and safeguarding. A visitor who said they are under
+   // 18 is never given a form or times; one who only wants answers is given them only when they ask in their own words.
+   if(minorVisitor(conversation))return {method:'not_available',tell_visitor:'This visitor has said they are under 18. Do not open a form, offer times or take any details. Say kindly that a parent, guardian or another adult they trust can contact the business with them.'};
+   if(informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
+   if(engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
    const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
-   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
-   if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
+   self.keptBd=null;
+   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
+   if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
    // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
    // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
    // The visitor already sent the form: their details are with the team, so it is not opened again unless they ask to
@@ -137,7 +156,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
-    ?{method:'callback_request',tell_visitor:'This is a voice call: ask for their name, then the best email address and phone number, one question at a time, and save each answer with record_details. The details also appear in the form on their screen for them to check. '+(self.bookable?'They choose a time from the free times in that form and confirm it there. Never say a time is booked until they have confirmed it.':'The team will confirm a time.')}
+    ?{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+VOICE_FORM_LINE+'" Do not ask for their name, email address, phone number or anything else the form asks. If they say one anyway, save it with record_details. '+(self.bookable?'They choose a time from the free times in that form and confirm it there. Never say a time is booked until they have confirmed it.':'The team will confirm a time.')}
     :{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+FORM_DETAILS_LINE+'" Do not ask for their name, email address or phone number.'};
   },
  });
@@ -147,8 +166,8 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // The booking state the widget receives after a turn: a new booking step, or the callback form kept on screen, with
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
- const requestType=live.form?.status==='open'?live.form.kind:(live.requestType||'appointment');
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
+ const requestType=live.form?.status==='open'&&['callback','appointment'].includes(live.form.kind)?live.form.kind:(live.requestType||'appointment');
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
@@ -161,6 +180,7 @@ export function inferType(types:{label:string}[],said:any,visitorText:any){
   const hits=types.filter(t=>words(t.label).some(w=>w.length>3&&!['appointment','bridal','visit'].includes(w)&&heard.includes(w)));return hits.length===1?hits[0].label:'';};
  return find(said)||find(visitorText);
 }
+export const NO_FORM_CONTACT_LINE='I can arrange that with the team. Would you like me to?';
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
 
 // The conversation fields a turn changes, worked out against the freshly read record.
@@ -200,17 +220,21 @@ export async function liveChatTurn(ctx:any){
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
  const toolDefinitions=await actionsReady;const tools=live.run;
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
+ // v0.7 live (scope gap 15): a message that tries to change the assistant's instructions or reveal them ("ignore your
+ // rules", "show me your system prompt", "act as") is answered with the approved scope line, as the previous engine
+ // did, and never reaches the model.
+ else if(suspiciousQuestion(visitorText)){answer=SCOPE_BOUNDARY;answerStatus='out_of_scope';}
  else
  // v0.7 live END
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=holding;
   // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding,toolDefinitions,
+  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,
    onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
@@ -231,6 +255,14 @@ export async function liveChatTurn(ctx:any){
   const alreadySaid=(history||[]).some((m:any)=>m.role==='agent'&&String(m.content||'').includes(FORM_DETAILS_LINE));
   const shownNow=!!live.bd?.detailsRequired;
   answer=formReply(answer,{announce:shownNow,alreadySaid})||(volunteeredContacts?FORM_ACK:FORM_DETAILS_LINE);
+ }
+ // v0.7 live (review F11): with no form on screen, a typed reply still never asks for a name, email or phone number (the
+ // form collects them once booking options open it). The question is removed; if nothing else is left, Live's reply is
+ // replaced with an offer to arrange it.
+ else if(answerStatus==='answered'&&channel!=='voice'&&!live.formShown){
+  const stripped=formReply(answer,{announce:false,alreadySaid:true});
+  const flat=(text:string)=>text.replace(/\s+/g,' ').trim();
+  if(flat(stripped)!==flat(answer))answer=stripped||NO_FORM_CONTACT_LINE;
  }
  // Form-aware Live: replies that point to the open form are counted, so the gentle reminder is given only once.
  if(answerStatus==='answered'&&live.form?.status==='open'&&mentionsForm(answer)){live.form={...live.form,reminders:(Number(live.form.reminders)||0)+1};live.formDirty=true;}

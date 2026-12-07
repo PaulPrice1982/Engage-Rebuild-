@@ -20,6 +20,7 @@ import {applicableQuestions} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {meaningWords} from './instant-match.ts';
 import {answerOnly} from './turn-intents.ts';
+import {schedulingIntent} from './request-type.mjs';
 
 export const UNMAPPED_QUESTION='custom.live_question';
 const clean=(text:any,max=400)=>String(text??'').replace(/\s+/g,' ').trim().slice(0,max);
@@ -108,8 +109,12 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
   }
  }
  // P2-06: a visitor who only wants an answer is not qualified until they ask for more.
- if(answerOnly(text)){const at=Date.now();fact((s:any)=>recordFacts(s,[{concept:'engagement.mode',value:'answer_only',inputSeq:at,reason:'visitor_answer_only'}],{channel}).state);}
- const onlyAnswers=currentMode(working)==='answer_only';
+ const asksToBook=bookingAsked(text);
+ if(answerOnly(text)&&!asksToBook){const at=Date.now();fact((s:any)=>recordFacts(s,[{concept:'engagement.mode',value:'answer_only',inputSeq:at,reason:'visitor_answer_only'}],{channel}).state);}
+ // v0.7 live (review F10): a visitor in answer-only mode (their own request, or a stop or safeguarding guard) who now asks
+ // to book or be contacted reopens the conversation, as the previous engine did. A minor never does.
+ else if(asksToBook&&currentMode(working)==='answer_only'&&!minorVisitor(conversation)){const at=Date.now();fact((s:any)=>recordFacts(s,[{concept:'engagement.mode',value:'open',inputSeq:at,reason:'visitor_ready'}],{channel}).state);}
+ const onlyAnswers=currentMode(working)==='answer_only'||minorVisitor(conversation);
  if(onlyAnswers)askNext=[];
  // Without a flow step, the business's own question order decides the next detail to ask about.
  const settled=settledConcepts(working);
@@ -136,6 +141,18 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
   web:route&&node?{route,node}:null,
   instructions:lines.length?'THIS TURN (decided by the server from the business\'s flow and what the visitor has said; follow it):\n'+lines.join('\n'):''};
 }
+// v0.7 live (review F10): the visitor's own words asking to book, arrange or be contacted.
+const CONTACT_ASK=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me|contact me|(?:speak|talk) to (?:someone|a person|the team)|(?:i(?:'|’)?d like|i would like|i want|i(?:'|’)d love|can i|could i|may i|let me|help me)\s+(?:to\s+)?(?:book|make a booking|arrange|schedule))\b/i;
+export const bookingAsked=(text:any)=>!!schedulingIntent(String(text||''))||CONTACT_ASK.test(String(text||''));
+// v0.7 live: a plain question about the business ("How long is a bridal appointment?", "Do you do fittings?") is answered;
+// it never opens a form or times on its own, even when it mentions an appointment or booking.
+const INFO_QUESTION=/^\s*(?:how|what|what's|whats|when|where|which|who|why|do|does|is|are|will|would it|can you tell|tell me)\b/i;
+export const informationOnly=(text:any)=>{const value=String(text||'').trim();return INFO_QUESTION.test(value)&&!bookingAsked(value);};
+export const minorVisitor=(conversation:any)=>conversation?.safeguarding?.category==='minor';
+// The engagement mode now in force (answer_only after a guard or the visitor's own request).
+export const engagementMode=(state:any)=>currentMode(state);
+// Added to Live voice's instructions when the call starts in answer-only mode.
+export const ANSWER_ONLY_VOICE_NOTE='\n\nFOR THIS CALL: the visitor only wants answers for now. Do not ask qualifying questions and do not offer a booking or callback unless they ask for one.';
 const currentMode=(state:any)=>{const f=state?.facts?.['engagement.mode'];return f?.status==='confirmed'?f.value:'';};
 
 // --- Claim gating -----------------------------------------------------------------------------------------------
