@@ -4,6 +4,7 @@ import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/components/ui/use-toast';
+import {formatDateTime} from '@/lib/format';
 
 const statusLabel = (connection, provider) => {
   if (!provider?.configured) return 'Not set up for this assistant';
@@ -57,7 +58,7 @@ export default function HostConnectionCard({ provider, connection, busy, onReloa
       {(connection.last_error || connection.test_detail) && (
         <p className="mt-4 text-xs text-muted-foreground">
           {connection.last_error || connection.test_detail}
-          {connection.tested_at ? ' · last checked ' + new Date(connection.tested_at).toLocaleString() : ''}
+          {connection.tested_at ? ' · last checked ' + formatDateTime(connection.tested_at) : ''}
         </p>
       )}
 

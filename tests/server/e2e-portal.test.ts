@@ -81,3 +81,12 @@ test('no em dash in text the portal or the widget can show',async()=>{
   .filter(({line})=>line.includes('—')&&!/^\s*(\/\/|\*|\/\*)/.test(line)).map(({path,index,line})=>path.slice(process.cwd().length+1)+':'+(index+1)+' '+line.trim().slice(0,80));
  assert.deepEqual(found,[]);
 });
+
+test('portal dates never follow the browser locale (DD/MM/YYYY, not MM/DD/YYYY on a US machine)',async()=>{
+ // Break: Knowledge ("Checked …"), Enquiry setup publish times, Calendar bookings and connection checks used
+ // new Date(x).toLocaleString(), which shows 12/7/2026 in a US-English browser. They now use formatDateTime.
+ const {readdirSync,readFileSync,statSync}=await import('node:fs');
+ const walk=(folder:string):string[]=>readdirSync(folder).flatMap(name=>{const path=join(folder,name);return statSync(path).isDirectory()?walk(path):/\.jsx?$/.test(name)?[path]:[];});
+ const found=walk(join(process.cwd(),'src')).filter(path=>/new Date\([^\n]*?\)\.toLocale(?:Date|Time)?String\(\s*\)/.test(readFileSync(path,'utf8'))).map(path=>path.slice(process.cwd().length+1));
+ assert.deepEqual(found,[]);
+});
