@@ -26,6 +26,7 @@ export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
 import {liveEngineEnabled} from './live-switch.ts';
+import {redactCardNumbers,CARD_REMOVED} from './card-data.ts';
 export {liveEngineEnabled};
 
 // Business-confirmed answers from the Instant replies page.
@@ -72,7 +73,10 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    return {step:String(step.purpose||'').slice(0,300),ask_next:allowedFollowUps(step,self.state).map(conceptLabel).slice(0,3),
     example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
   },
-  record:async(entries:any[])=>{
+  record:async(recorded:any[])=>{
+   // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
+   const entries=recorded.map(e=>({...e,value:redactCardNumbers(String(e?.value??''))})).filter(e=>e.value&&e.value!==CARD_REMOVED);
+   if(!entries.length)return;
    const said=visitor();
    apply((s:any)=>recordFacts(s,entries.map(e=>({concept:e.concept,value:e.value,raw:said.text,inputSeq:said.at,reason:'live'})),{messageId:said.id,channel}).state);
    const keyed=entries.filter(e=>e.key);
@@ -154,7 +158,7 @@ export async function liveChatTurn(ctx:any){
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
   timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};

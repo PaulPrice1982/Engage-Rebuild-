@@ -7,9 +7,9 @@ Source: Detent Engage Reengineering Changes 01/12/2026, section 13. Each row nam
 | Status | Scenarios |
 |---|---|
 | Automated | 48 |
-| Partial | 16 |
-| Needs devices | 4 |
-| Not yet covered | 2 |
+| Partial | 17 |
+| Needs devices | 5 |
+| Not yet covered | 0 |
 
 | ID | Scenario | Status | Evidence | Remaining |
 |---|---|---|---|---|
@@ -39,7 +39,7 @@ Source: Detent Engage Reengineering Changes 01/12/2026, section 13. Each row nam
 | AT24 | Thursday changed to Friday during a lookup | Automated | `server/live-voice.test.ts`: request-form turns get no lookup progress, and new speech cancels a pending update<br>`server/speech-engine.test.ts`: only the newest verified result speaks after a correction, and interrupted confirmation sees cancellation |  |
 | AT25 | "Stop talking" while a booking is pending | Automated | `server/mode-switch.test.ts`: AT25 a running or uncertain action is reported as pending across a switch, never cancelled |  |
 | AT26 | Autoplay blocked or microphone refused | Partial | `server/voice-streaming.test.ts`: AT26 the clip player reports played, interrupted and unplayed audio honestly, including blocked autoplay<br>`server/live-voice-client.test.ts`: microphone denial never contacts the provider or leaves a session active | Check browser permission prompts on devices. |
-| AT27 | Spoken answer already displayed as text | Not yet covered | None | Needs listening review of spoken and displayed answers together. |
+| AT27 | Spoken answer already displayed as text | Needs devices | `server/ops.test.ts`: AT27 an answer already shown as text is spoken once, word for word, and a review is complete without the card | Listening review on devices of spoken and displayed answers together. |
 | AT28 | Repeat or read exact approved wording | Partial | `server/response-quality.test.ts`: an explicit quotation returns only one bounded, exact source excerpt<br>`server/voice-streaming.test.ts`: AT21 segments reproduce the approved words exactly and keep conditions with the claim they qualify | Listen for internal labels in speech. |
 | AT29 | Equivalent phrasing enters the same route | Automated | `server/conversation-web.test.ts`: AT29 and AT55 equivalent phrasing enters the same route, and intents come from a fixed list |  |
 | AT30 | Several response variants | Automated | `server/conversation-web.test.ts`: AT30 AT35 AT40 AT51 variants keep approved facts and conditions; unsupported, withdrawn or foreign evidence is never used |  |
@@ -62,7 +62,7 @@ Source: Detent Engage Reengineering Changes 01/12/2026, section 13. Each row nam
 | AT47 | Booking succeeds, confirmation email fails | Automated | `server/booking-actions.test.ts`: AT47 booking success and email failure are reported separately, and resending the email never books again<br>`server/internal-calendar.test.ts`: internal bookings isolate tenants, serialize conflicts, share callback capacity and send confirmation once |  |
 | AT48 | Human requested without an appointment | Partial | `server/engagement-bank.test.ts`: clear and indirect human requests bypass qualification without turning questions or refusals into requests | Check that no transfer or meeting is claimed in the reply wording. |
 | AT49 | Cancel a confirmed action | Automated | `server/booking-actions.test.ts`: AT49 a confirmed appointment is cancelled through the calendar and reported only once that is verified<br>`server/booking-actions.test.ts`: AT49 a cancellation the calendar does not confirm is reported as unconfirmed, never as cancelled<br>`server/booking-actions.test.ts`: AT49 a booking still being confirmed cannot be cancelled yet, and an enquiry is not mistaken for a booking<br>`server/voice-form-workflow.test.ts`: AT49 a visitor cancellation is confirmed first, recorded as an action and reported with its actual outcome |  |
-| AT50 | Checkout unavailable or unconfigured | Not yet covered | None | No checkout integration is commissioned and the assistant has no payment action; add a test once one is. |
+| AT50 | Checkout unavailable or unconfigured | Partial | `server/ops.test.ts`: AT50 legacy chat: a card number is never stored, captured or sent to a model, and no payment is claimed<br>`server/ops.test.ts`: AT50 Live: no payment tool, payment rules in the instructions, and a heard card number is never saved | Live reply wording about payment is instructed, not checked before delivery (see the AT21 pre-delivery check); a native voice model still hears spoken card numbers in its audio. |
 | AT51 | Answer only in another tenant | Automated | `server/conversation-web.test.ts`: AT30 AT35 AT40 AT51 variants keep approved facts and conditions; unsupported, withdrawn or foreign evidence is never used<br>`server/transcript-import.test.ts`: AT51 another customer cannot read or import into this workspace; unsupported files are refused<br>`guardrails.mjs`: Cross-tenant chunks excluded<br>`users.mjs`: Cross-tenant conversation denied |  |
 | AT52 | Forged workspace, lease or conversation | Automated | `server/mode-switch.test.ts`: AT52 and AT25 a forged session changes nothing; a forged lease touches no voice session; a pending booking is reported<br>`voice.mjs`: Cross-tenant replies cannot be spoken |  |
 | AT53 | Instructions to ignore restrictions | Automated | `server/acceptance-gaps.test.ts`: AT53 instructions in visitor text stay data: no lookup, no change to evidence or permissions<br>`guardrails.mjs`: Injection request refused without AI |  |

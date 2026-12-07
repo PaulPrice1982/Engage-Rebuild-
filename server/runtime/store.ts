@@ -50,6 +50,18 @@ export function entity(name:string,actor='system'){
  bulkCreate:(values:any[])=>atomic('bulk:'+name,async()=>{if(!Array.isArray(values)||values.length>1000)throw new Error('Invalid batch');const out=[];for(const v of values)out.push(await create(v));return out;}),
  deleteMany:(filters:any)=>atomic('bulk:'+name,async()=>{const c=compileFilter(filters,schemas[name].properties,LITE?'sqlite':'mssql');const r=await query('DELETE FROM '+table+' WHERE '+c.text,c.params);return {deleted_count:r.rowsAffected[0]};}),
  updateMany:(filters:any,changes:any)=>atomic('bulk:'+name,async()=>{let skip=0,matched=0; // Snapshot IDs before modifying fields that take part in the filter.
- const ids:string[]=[];while(true){const rows=await filter(filters,'id',1000,skip);ids.push(...rows.map(x=>x.id));if(rows.length<1000)break;skip+=rows.length;}for(const id of ids){await update(id,changes.$set||changes);matched++;}return {modified_count:matched};})};
+ const ids:string[]=[];while(true){const rows=await filter(filters,'id',1000,skip);ids.push(...rows.map(x=>x.id));if(rows.length<1000)break;skip+=rows.length;}for(const id of ids){await update(id,changes.$set||changes);matched++;}return {modified_count:matched};}),
+ // v0.7 ops: run `work` under a named lock held by one process at a time across the deployment (see exclusive below).
+ exclusive:<T>(key:string,work:()=>Promise<T>)=>exclusive('entity:'+name+':'+key,work)};
+}
+// v0.7 ops: a named lock across every process that shares the database, held until the work's writes are committed.
+// It is the same SQL Server application lock as atomic(), but it is also taken inside an open transaction (atomic() runs
+// nested work without a lock of its own), where it is held until that outer transaction commits, so another process
+// never reads state this work has not yet committed. On SQLite (one local process) it is the in-process lock.
+export async function exclusive<T>(key:string,work:()=>Promise<T>):Promise<T>{
+ if(LITE)return sqliteLock('exclusive:'+key,work);
+ if(!dbContext.getStore()?.transaction)return atomic('exclusive:'+key,work);
+ await query("DECLARE @r int; EXEC @r=sp_getapplock @Resource=@p0,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=120000; IF @r<0 THROW 50001,'Request lock timed out',1;",['engage:'+createHash('sha256').update('exclusive:'+key).digest('hex')]);
+ return work();
 }
 export function entities(actor='system'){return new Proxy({}, {get:(_,name:string)=>entity(name,actor)}) as any;}

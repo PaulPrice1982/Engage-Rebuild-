@@ -19,6 +19,11 @@ foreach ($app in $apps) {
   $staged = "C:\DetentDeploy\runners\$app\backend-staging$stageSuffix\$version"
   if (!(Test-Path -LiteralPath "$appRoot\.env")) { throw "$displayName has not been installed yet." }
   $service = Get-Service -Name $serviceName -ErrorAction Stop
+  # Spec v3.1 SCALE-02: Engage's background worker service (installed by Install-Application-Backends.ps1) is stopped,
+  # updated and started with the API. An installation without one keeps the single-process layout.
+  $workerName = if ($Environment -eq 'Dev') { "Detent$($displayName)DevWorker" } else { "Detent$($displayName)Worker" }
+  $worker = if ($app -eq 'engage') { Get-Service -Name $workerName -ErrorAction SilentlyContinue } else { $null }
+  if ($app -eq 'engage' -and !$worker) { Write-Warning "$workerName is not installed; background jobs keep running inside the API. Run Install-Application-Backends.ps1 to add the worker service." }
   if ($app -eq 'recover') {
     $source = "$staged\backend"
     if (!(Test-Path -LiteralPath "$source\server\smtp-settings.mjs")) { Expand-Archive -LiteralPath "$staged\recover-iis.zip" -DestinationPath $staged -Force }
@@ -65,6 +70,7 @@ try{const ddl=await readFile(process.argv[1],'utf8');await tx.begin();begun=true
   New-Item -ItemType Directory -Path $backup -Force | Out-Null
   Stop-Service -Name $serviceName
   $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
+  if ($worker) { Stop-Service -Name $workerName; $worker.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(60)) }
   try {
     foreach ($folder in $folders) {
       & robocopy.exe (Join-Path $appRoot $folder) (Join-Path $backup $folder) /E /XJ /R:2 /W:2 /NFL /NDL /NJH /NJS
@@ -76,6 +82,7 @@ try{const ddl=await readFile(process.argv[1],'utf8');await tx.begin();begun=true
     }
   } catch {
     Start-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($worker) { Start-Service -Name $workerName -ErrorAction SilentlyContinue }
     throw "Backend update failed. Previous code: $backup"
   }
   # Dependencies can retain the installing administrator's ACLs (including pnpm
@@ -87,6 +94,11 @@ try{const ddl=await readFile(process.argv[1],'utf8');await tx.begin();begun=true
   $serviceSid = $serviceIdentity.Translate([Security.Principal.SecurityIdentifier]).Value
   & icacls.exe $appRoot /grant "*${serviceSid}:RX" /T /C /L /Q
   if ($LASTEXITCODE -ne 0) { throw "Could not repair $displayName service read access. The service remains stopped; check the icacls errors above." }
+  if ($worker) {
+    $workerSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$workerName")).Translate([Security.Principal.SecurityIdentifier]).Value
+    & icacls.exe $appRoot /grant "*${workerSid}:RX" /T /C /L /Q
+    if ($LASTEXITCODE -ne 0) { throw "Could not repair $workerName read access. The services remain stopped; check the icacls errors above." }
+  }
   Start-Service -Name $serviceName
   $healthPath = if ($app -eq 'engage') { '/api/health/ready' } else { '/api/health' }
   $port = if ($app -eq 'engage') { 3001 } else { 3002 }
@@ -97,6 +109,7 @@ try{const ddl=await readFile(process.argv[1],'utf8');await tx.begin();begun=true
     Start-Sleep -Seconds 2
   }
   if (!$ready) { throw "The updated $displayName API did not become ready. Check $dataRoot\logs. Previous code: $backup" }
+  if ($worker) { Start-Service -Name $workerName; (Get-Service -Name $workerName).WaitForStatus('Running',[TimeSpan]::FromSeconds(30)) }
   if ($app -eq 'engage') {
     $callbackAction = New-ScheduledTaskAction -Execute $node -Argument '--env-file=.env --import tsx scripts/recover-callbacks.ts' -WorkingDirectory $appRoot
     $callbackTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)

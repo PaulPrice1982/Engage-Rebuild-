@@ -17,12 +17,15 @@ async function call(token:string,url:string,options:any={}){
 const graphTime=(v:any)=>{const raw=String(v?.dateTime||'');const iso=/Z$|[+-]\d\d:\d\d$/.test(raw)?raw:raw+'Z';if(!Number.isFinite(Date.parse(iso)))throw Error('Calendar returned an invalid time.');return new Date(iso).toISOString();};
 export function reservationResult(event:any,provider:string){if(event?.status==='cancelled'||event?.isCancelled)return {...event,cancelled:true};const start=provider==='google-calendar'?event?.start?.dateTime:graphTime(event?.start),end=provider==='google-calendar'?event?.end?.dateTime:graphTime(event?.end);if(!event?.id||!Number.isFinite(Date.parse(start))||!Number.isFinite(Date.parse(end)))throw Error('Calendar reservation could not be verified.');return {id:event.id,start_utc:new Date(start).toISOString(),end_utc:new Date(end).toISOString()};}
 export function eventIdentity(id:string){return hash('engage-callback:'+id).slice(0,40);}
-export async function calendarClient(config:any){
+// probe:true is the publish-time check of a calendar set-up. An internal calendar may be published while the
+// workspace is still paused (onboarding finishes paused, and the customer switches the assistant on later); bookings
+// themselves (probe false) still need an active workspace.
+export async function calendarClient(config:any,{probe=false}:{probe?:boolean}={}){
  if(config.provider==='internal'){
   const workspaceId=config.host_workspace_id;
   // v0.7 handoff stream: a team calendar person without their own connected calendar has an internal calendar of their own, 'internal:<workspace>:<person>'.
   const host=String(config.host_account_id||'');if(!workspaceId||!(host==='internal:'+workspaceId||/^internal:[^:]+:[A-Za-z0-9_-]{1,64}$/.test(host)&&host.startsWith('internal:'+workspaceId+':')))throw Error('Internal calendar is not configured.');
-  const ws=await entity('Workspace').get(workspaceId);if(ws.status!=='active'||(ws.customer_state&&ws.customer_state!=='active'))throw Error('Calendar is unavailable.');
+  const ws=await entity('Workspace').get(workspaceId);if((ws.status!=='active'&&!(probe&&ws.status==='paused'))||(ws.customer_state&&ws.customer_state!=='active'))throw Error('Calendar is unavailable.');
   const rows=async()=>{const list=await entity('CallbackRequest').filter({workspace_id:workspaceId,host_account_id:host},undefined,10000);if(list.length===10000)throw Error('Calendar capacity requires review.');return list;};
   const event=(row:any)=>row.internal_reserved&&row.status!=='Cancelled'?{id:'internal:'+row.id,start_utc:row.start,end_utc:row.reserved_end}:null;
   return {

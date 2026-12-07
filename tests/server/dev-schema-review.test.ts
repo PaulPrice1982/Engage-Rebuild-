@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {reviewDevSchema,readDevSchemaReview,schemaHash} from '../../server/runtime/dev-schema-review.mjs';
+import {reviewDevSchema,readDevSchemaReview,schemaHash,REVIEWED_MIGRATIONS} from '../../server/runtime/dev-schema-review.mjs';
 const read=file=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
 // CH14: the package now carries two reviewed migrations (002 and 003), so the review input includes both.
 // Spec v3.1: a third reviewed migration (004) ships, so the package input includes it too.
@@ -69,7 +69,10 @@ test('CH14 migration 003 is reviewed on its own checksum and table list, and the
 test('CH14 the Dev installer ships migration 003, records it and waits for the transcript store to report ready',()=>{
  const installer=read('deploy/Apply-Dev-Voice.ps1');
  assert.match(installer,/'database\\003-transcript-import\.sql'/);
- assert.match(installer,/foreach \(\$migration in @\('002-dev-knowledge-telemetry','003-transcript-import'\)\)/);
+ // v0.7 ops: the receipt list names every reviewed migration (it stopped at 003 while 004 to 013 shipped).
+ const names=REVIEWED_MIGRATIONS.map(item=>item.file.replace(/^database\/|\.sql$/g,''));
+ assert.ok(installer.includes("foreach ($migration in @("+names.map(name=>"'"+name+"'").join(',')+"))"),'The installer records a receipt for every reviewed migration');
+ for(const item of REVIEWED_MIGRATIONS)assert.ok(installer.includes("'"+item.file.replace('/','\\')+"'"),'The installer requires '+item.file+' in the package');
  assert.match(installer,/-contains 'transcript-import-store-v1'/);
  assert.match(read('server/app.ts'),/SELECT TOP 1 id FROM \[engage\]\.\[TranscriptImport\][^\n]*'transcript-import-store-v1'/);
 });
