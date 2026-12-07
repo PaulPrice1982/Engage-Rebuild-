@@ -196,6 +196,13 @@
     "reviewed_at": "2026-12-07"
   },
   {
+    "key": "calendar-appointment-handling",
+    "category": "Calendar",
+    "title": "How appointment requests are handled",
+    "body": "Choose how the assistant handles appointment and callback requests at the top of the Calendar page, under How appointment requests are handled. There are two options.\nBook into our Outlook diary: visitors pick a real free time and the appointment is written straight into your connected Outlook diary. Callbacks are booked the same way. You can only choose this once your Outlook diary is connected and published under Working hours, and Engage has read it successfully. Engage reads the diary when you choose the option; if it cannot, nothing changes and you are told why.\nEnquiry form only: no times are ever offered, in the chat window or by voice. Visitors fill in the enquiry form, your team gets the handover email and the request appears in the Command Centre for you to arrange the time. The assistant does not ask anything the form already asks, such as name, email address, phone number or preferred time.\nUntil you choose, an Outlook or Google diary gets Enquiry form only. Engage's own internal calendar keeps offering times as before.\nIf your Outlook diary stops working later, for example because its sign-in can no longer be refreshed, visitors automatically get the enquiry form and no times are offered. The Calendar page shows the date and time it happened. Reconnect Outlook under Working hours, then choose Book into our Outlook diary again; Engage reads the diary again before switching back.\nEvery change records who made it and when, shown under the options and kept in the audit log. Detent staff can see your choice but cannot change it.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
     "key": "calendar-hours",
     "category": "Calendar",
     "title": "Set weekly days and opening hours",

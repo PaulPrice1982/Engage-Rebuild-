@@ -101,6 +101,9 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
+ // BOOKING METHOD follows the customer's choice of how appointment requests are handled (Command Centre).
+ if(booking?.appointments==='enquiry')lines.push('BOOKING METHOD: this business takes appointment and callback requests by enquiry form only. Never offer, suggest or promise a date or time, and never say anything is booked: the team contacts the visitor to arrange it. Do not ask anything the form asks (name, email address, phone number, preferred time or what they need); the form collects it.');
+ else if(booking?.appointments==='diary')lines.push('BOOKING METHOD: this business books appointments into its own diary. When booking_options returns the form, the visitor chooses a free time in it. Never say a time is booked until they have confirmed it there.');
  if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
  if(known)lines.push('WHAT THIS VISITOR HAS ALREADY TOLD YOU IN THIS CONVERSATION:\n'+clean(known,1200));
  return lines.join('\n\n');

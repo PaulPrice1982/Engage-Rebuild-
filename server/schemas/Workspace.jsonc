@@ -361,6 +361,30 @@
     "openai_project_id": {
       "type": "string",
       "description": "v0.7 cost: the customer's own OpenAI project (proj_...), so the OpenAI Costs API gives its exact actual cost. Staff-edited, audited."
+    },
+    "appointment_handling": {
+      "type": "string",
+      "description": "How appointment requests are handled, the customer's choice: diary (book into the connected Outlook diary, chosen only after a test read) or enquiry (enquiry form only, no times). Absent: enquiry for an Outlook or Google diary, unchanged for the internal calendar. Audited.",
+      "enum": [
+        "diary",
+        "enquiry"
+      ]
+    },
+    "appointment_handling_changed_at": {
+      "type": "string",
+      "description": "When the appointment handling choice last changed"
+    },
+    "appointment_handling_changed_by": {
+      "type": "string",
+      "description": "Who last changed the appointment handling choice"
+    },
+    "diary_unavailable_at": {
+      "type": "string",
+      "description": "Set when the chosen diary's sign-in could not be refreshed: visitors get the enquiry form until the diary is tested again. Empty when working"
+    },
+    "diary_unavailable_reason": {
+      "type": "string",
+      "description": "Plain reason the diary was marked unavailable (no provider details)"
     }
   },
   "required": [

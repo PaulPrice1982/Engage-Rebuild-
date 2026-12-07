@@ -6,8 +6,9 @@ import {HttpError,fail} from '../../runtime/errors.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace,findWorkspaceByKey} from '../../shared/access.ts';
 import {widgetAccess,digestToken,newToken,normaliseOrigin} from '../../shared/guardrails.ts';
-import {callbackDraft,callbackSnapshot,platformDefault,saveCallbackDraft} from '../../shared/callback-config.ts';
-import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES,TYPE_KEY,appointmentConversation,appointmentTypes,withAppointmentTypes,forAppointmentType} from '../../shared/callback-schema.ts';
+import {callbackDraft,callbackSnapshot,platformDefault,saveCallbackDraft,publishedCallback} from '../../shared/callback-config.ts';
+import {handlingStatus,setAppointmentHandling} from '../../shared/appointment-handling.ts';
+import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES,TYPE_KEY,appointmentConversation,appointmentTypes,withAppointmentTypes,forAppointmentType,appointmentHandling,enquiryOnly} from '../../shared/callback-schema.ts';
 import {createCallback,offerSlots,publicResult,recoverCallback,reserveCallback,audit} from '../../shared/callback-service.ts';
 import {calendarClient} from '../../shared/callback-calendar.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
@@ -26,10 +27,12 @@ export default async function(req:Request){try{
   const baseConfig=await atomic('callback-session:'+conversation.id,async()=>{const row=await entity('Conversation').get(conversation.id);if(row.callback_config)return row.callback_config;const snapshot=await callbackSnapshot(ws.id);await entity('Conversation').update(row.id,{callback_config:snapshot});return snapshot;});
   const bank=await handoffConfig(client.asServiceRole,ws,conversation),team=teamHandover(conversation.voice_form?.config?.team_handover||bank?.meta?.team_handover);
   // v0.7 handoff stream: team calendars route the meeting to a named person (server/shared/team-calendars.ts); unchanged when none are set.
-  const routed=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
+  const teamRouted=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
   // Appointment types (release candidate 2): an appointment asks for its type when there is a choice, and its length
   // comes from that type. Callbacks and businesses without types are unchanged. The older one-question-at-a-time voice
   // form (no Live engine) keeps the single length: it checks times before it could ask the type.
+  // The customer's choice: under "Enquiry form only" (or while the diary is unavailable) no times are offered or booked.
+  const routed=appointmentHandling(ws,teamRouted)==='diary'?teamRouted:enquiryOnly(teamRouted);
   const appointment=appointmentConversation(conversation,routed)&&!conversation.voice_form;
   const config=appointment?forAppointmentType(withAppointmentTypes(routed),body.answers?.[TYPE_KEY]):routed;
   const types=appointment?appointmentTypes(routed):[];
@@ -53,6 +56,11 @@ export default async function(req:Request){try{
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
  const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};
  if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
+ // How appointment requests are handled (Command Centre): read, or change with a test read of the diary. Audited.
+ if(body.action==='handling')return Response.json({handling:handlingStatus(ws,await publishedCallback(ws.id))});
+ if(body.action==='setHandling'&&user.role==='admin')fail(403,'This is the customer\'s choice. Detent staff can see it but not change it.');
+ if(body.action==='setHandling')return Response.json({handling:await atomic('callback-config:'+ws.id,async()=>setAppointmentHandling(client.asServiceRole,{workspace:await entity('Workspace').get(ws.id),published:await publishedCallback(ws.id),value:body.value,actor:String(user.email||user.id),
+  testRead:async(config:any)=>{const calendar=await calendarClient(config);await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}}))});
  if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
   const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;
   const availabilityKeys=['provider','timezone','duration','appointment_types','buffer','notice_hours','horizon_days','hours'];

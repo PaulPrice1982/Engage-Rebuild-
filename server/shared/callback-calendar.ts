@@ -3,6 +3,7 @@ import {atomic,entity,dbContext} from '../runtime/store.ts';
 import {zoneParts,normaliseHours,slotLabel} from './calendar.ts';
 import {hash} from './callback-schema.ts';
 import {fail} from '../runtime/errors.ts';
+import {fallBackToEnquiryForm} from './appointment-handling.ts';
 export async function blockedTimes(workspaceId:string){
  if(!workspaceId)return [];const rows=await entity('CalendarException').filter({workspace_id:workspaceId,scope:'callback',active:true},'start_utc',10000);if(rows.length===10000)throw Error('Unavailable time requires review.');return rows.map(row=>({id:row.id,start:row.start_utc,end:row.end_utc,note:row.note||'',allDay:row.all_day===true}));
 }
@@ -43,7 +44,9 @@ export async function calendarClient(config:any){
  }
 
  if(config.host_workspace_id){const ws=await entity('Workspace').get(config.host_workspace_id).catch(()=>null),host=await entity('AuthAccount').get(config.host_account_id).catch(()=>null);if(!ws||ws.status!=='active'||!host||host.disabled||(![ws.owner_email,...(ws.admin_emails||[])].map(v=>String(v).toLowerCase()).includes(String(host.email).toLowerCase())&&host.role!=='admin'))throw Error('Callback host access was revoked.');}
- const token=await dbContext.run(undefined,()=>atomic('callback-token:'+config.host_account_id+':'+config.provider,()=>callbackCalendarToken(config.host_account_id,config.provider)));
+ // A diary whose sign-in cannot be refreshed puts the visitor experience back on the enquiry form (appointment-handling.ts).
+ const token=await dbContext.run(undefined,()=>atomic('callback-token:'+config.host_account_id+':'+config.provider,()=>callbackCalendarToken(config.host_account_id,config.provider)))
+  .catch(async(error:any)=>{await fallBackToEnquiryForm(String(config.host_workspace_id||''),'The diary sign-in could not be refreshed.');throw error;});
  return {
   busy:async(start:string,end:string)=>{
    if(config.provider==='google-calendar'){

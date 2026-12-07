@@ -40,6 +40,22 @@ export function validateConfig(raw:any){
 export const TYPE_KEY='appointment_type';
 // An appointment (not a callback): a voice form booking into the internal calendar, or a Live-opened appointment form.
 export function appointmentConversation(conversation:any,config:any){return (conversation?.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal')||(!!conversation?.live_booking_at&&conversation.guided_request_type==='appointment'&&config.provider!=='manual');}
+// How appointment requests are handled (the customer's choice in the Command Centre, Workspace.appointment_handling):
+//  - 'diary': "Book into our Outlook diary". Visitors pick a real free time and it is written into the connected diary
+//    (callbacks too). Only chosen after the diary is connected and a test read succeeds (server/shared/appointment-handling.ts).
+//  - 'enquiry': "Enquiry form only". No times are ever offered; the visitor fills the enquiry form and the team follows up.
+// While the diary is marked unavailable (its sign-in could not be refreshed) visitors get the enquiry form automatically.
+// Not chosen yet: an Outlook or Google diary gets the enquiry form until the customer chooses the diary; Engage's own
+// internal calendar keeps offering times as before, as it has no outside sign-in to fail.
+export const APPOINTMENT_HANDLING=['diary','enquiry'] as const;
+export function appointmentHandling(workspace:any,config:any):'diary'|'enquiry'{
+ const chosen=workspace?.appointment_handling;
+ if(chosen==='enquiry')return 'enquiry';
+ if(chosen==='diary')return workspace?.diary_unavailable_at?'enquiry':'diary';
+ return config?.provider==='internal'?'diary':'enquiry';
+}
+// The visitor side of the choice: under the enquiry form the calendar settings are treated as manual (no times).
+export const enquiryOnly=(config:any)=>({...config,provider:'manual',host_account_id:''});
 export function validTypes(raw:any){
  if(raw==null||raw==='')return [];
  if(!Array.isArray(raw)||raw.length>10)throw Error('Use at most 10 appointment types.');

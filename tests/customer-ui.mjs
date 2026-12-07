@@ -32,6 +32,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
  'CalendarGrid','MiniMonth','CalendarLegend',
+ // How appointment requests are handled: the Calendar page renders the choice as a child component; stubbed like every other child (checked below).
+ 'AppointmentHandling',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
  'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
@@ -349,6 +351,28 @@ const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{..
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
 // Several knowledge files at once: uploaded one by one with progress; spreadsheets, CSV and zip files go to the
 // server; a refused file (example conversations) is reported without stopping the others.
+// How appointment requests are handled: the customer's choice, with a plain explanation of each option. The diary option
+// is unavailable, with the reason, until a diary is published; choosing calls the server, which does the test read.
+{const {mount:mountUi,nodes:all,words:text,flush:settle}=uiMount;const calls=[];let reply={chosen:'',effective:'enquiry',provider:'',diary:'',changed_at:'',changed_by:'',unavailable:null,diaryReason:'Connect your Outlook diary in the calendar settings below and publish them first.'};
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='setHandling'){reply={...reply,chosen:body.value,effective:body.value,changed_at:'2026-12-07T21:05:00Z',changed_by:'owner@example.invalid'};}return {data:{handling:reply}};};
+ const view=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});const props={workspace:{id:'w1'}};
+ view.render(props);await settle();let tree=view.render(props);
+ const radio=value=>all(tree).find(n=>n.type==='input'&&n.props.value===value);
+ check(calls[0]?.name==='manageCallbacks'&&calls[0].body.action==='handling','the choice is read from the server');
+ check(text(tree).includes('Book into our Outlook diary')&&text(tree).includes('Enquiry form only')&&text(tree).includes('No times are ever offered'),'both options are shown with a plain explanation');
+ check(radio('diary').props.disabled===true&&text(tree).includes('Not available yet: Connect your Outlook diary'),'the diary option explains why it is unavailable');
+ reply={...reply,provider:'outlook',diary:'Outlook',diaryReason:''};const ready=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ ready.render(props);await settle();tree=ready.render(props);check(radio('diary').props.disabled===false,'a connected diary can be chosen');
+ await radio('diary').props.onChange();await settle();tree=ready.render(props);
+ check(calls.at(-1).body.action==='setHandling'&&calls.at(-1).body.value==='diary','choosing the diary asks the server, which reads the diary first');
+ check(text(tree).includes('Last changed 07/12/2026 21:05 by owner@example.invalid'),'who changed it and when, as DD/MM/YYYY');
+ reply={...reply,unavailable:{at:'2026-12-07T22:00:00Z',reason:'The diary sign-in could not be refreshed.'},effective:'enquiry'};const fallen=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ fallen.render(props);await settle();tree=fallen.render(props);check(all(tree).some(n=>n.props?.role==='alert'&&/stopped working on 07\/12\/2026 22:00/.test(text(n))),'a diary that stopped working is shown with when it happened');
+ const staffView=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ staffView.render({...props,readOnly:true});await settle();tree=staffView.render({...props,readOnly:true});
+ check(['diary','enquiry'].every(v=>radio(v).props.disabled===true),'the Detent staff console shows the choice read-only');
+ check(!/\u2014/.test(fs.readFileSync('src/components/calendar/AppointmentHandling.jsx','utf8')),'no em dashes in the wording');
+}
 {const uploads=[];let pending=null,saved=0;
  const multi=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast(){}}),base44:{functions:{invoke:async(name,body)=>{
   uploads.push({name,file:body instanceof FormData?body.get('file').name:body.fileName,title:body instanceof FormData?body.get('title'):body.title});

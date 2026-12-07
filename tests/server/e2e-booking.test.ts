@@ -118,7 +118,7 @@ test('typed callback request: the callback form offers calendar times, reserves 
 // events, pages /me/calendarView two events at a time over @odata.nextLink, accepts only the current access token, and
 // can fail the next matching request with a chosen status or "lose" the response to an event it did create.
 const GRAPH='https://graph.microsoft.com/v1.0';
-const graph:any={events:[],failNext:[],loseNextPost:false,me:'',token:'',issued:0,refreshes:0,posts:0,deletes:0,pages:0,codes:[]};
+const graph:any={events:[],failNext:[],failRefresh:false,loseNextPost:false,me:'',token:'',issued:0,refreshes:0,posts:0,deletes:0,pages:0,codes:[]};
 const realFetch=globalThis.fetch;
 const graphTime=(iso:string)=>({dateTime:new Date(iso).toISOString().replace('Z','').replace(/\.(\d{3})$/,'.$10000'),timeZone:'UTC'});
 const json=(status:number,body:any)=>new Response(status===204?null:JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
@@ -128,7 +128,7 @@ globalThis.fetch=(async(input:any,init:any={})=>{
   const form=new URLSearchParams(String(init.body||''));
   assert.match(url.pathname,/^\/organizations\/oauth2\/v2\.0\/token$/);assert.equal(form.get('client_id'),'e2e-client');
   if(form.get('grant_type')==='authorization_code'){graph.codes.push(form.get('code'));assert.ok(form.get('code_verifier'),'PKCE verifier sent');}
-  else{assert.equal(form.get('grant_type'),'refresh_token');assert.equal(form.get('refresh_token'),'refresh-1');graph.refreshes++;}
+  else{assert.equal(form.get('grant_type'),'refresh_token');assert.equal(form.get('refresh_token'),'refresh-1');if(graph.failRefresh)return json(400,{error:'invalid_grant'});graph.refreshes++;}
   graph.token='graph-access-'+(++graph.issued);
   return json(200,{token_type:'Bearer',access_token:graph.token,refresh_token:'refresh-1',expires_in:3600,scope:'Calendars.ReadWrite User.Read offline_access'});
  }
@@ -190,6 +190,9 @@ async function outlookBridal(){
  const published=await staff('manageCallbacks',{action:'publish'});
  assert.equal(published.status,200,JSON.stringify(published.data));
  assert.equal(published.data.published.config.provider,'outlook');
+ // The customer chooses to book into the Outlook diary: allowed now it is connected and a test read succeeds.
+ const chosen=await staff('manageCallbacks',{action:'setHandling',value:'diary'});
+ assert.equal(chosen.status,200,JSON.stringify(chosen.data));assert.equal(chosen.data.handling.effective,'diary');
  outlookSeed={workspace,staff};return outlookSeed;
 }
 
@@ -635,4 +638,117 @@ test('internal calendar: staff confirmation is unchanged (internal booking, conf
  assert.equal(confirmed.status,200,JSON.stringify(confirmed.data));
  assert.equal(confirmed.data.booking.provider,'internal');assert.equal(confirmed.data.booking.reservation_state,'reserved');assert.equal(confirmed.data.message,undefined);
  assert.equal((await store.entity('LeadRequest').get(lead.id)).callback_state,'confirmed');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// How appointment requests are handled: the customer's choice in the Command Centre. (A) "Book into our Outlook diary"
+// offers real free times; (B) "Enquiry form only" never offers a time. Default (B) for an Outlook diary until it is
+// connected, tested and chosen; a diary whose sign-in cannot be refreshed falls back to (B) on its own.
+const {buildInstructions}=await import('../../server/shared/live-brain.ts');
+const {appointmentHandling}=await import('../../server/shared/callback-schema.ts');
+// These tests add visitor turns to the shared Outlook workspace within the same minute as the tests above, so its
+// per-minute message limit is raised for them (the limit itself is covered by the admission tests).
+async function busyOutlook(){const seed=await outlookBridal();process.env.ENGAGE_MAX_MINUTE_MESSAGES='500';await store.entity('Workspace').update(seed.workspace.id,{minute_message_limit:500});return seed;}
+async function adminConsole(workspaceId:string){
+ const email='staff-'+randomUUID().slice(0,8)+'@detent-e2e.invalid';
+ await store.entity('AuthAccount').create({email,password_hash:(await store.entity('AuthAccount').filter({email:BRIDAL_OWNER}))[0].password_hash,role:'admin',verified:true,session_version:randomUUID(),full_name:'Detent staff'});
+ return owner(workspaceId,email);
+}
+
+test('appointment handling: an Outlook diary that is published but not chosen gets the enquiry form, with no times on any surface',async()=>{
+ const {workspace,staff}=await busyOutlook();
+ await store.entity('Workspace').update(workspace.id,{appointment_handling:'enquiry'});
+ try{
+  // Absent choice: an Outlook or Google diary is enquiry-only; the internal calendar keeps its times (existing customers).
+  assert.equal(appointmentHandling({},{provider:'outlook'}),'enquiry');assert.equal(appointmentHandling({},{provider:'internal'}),'diary');
+  assert.equal(appointmentHandling({appointment_handling:'diary',diary_unavailable_at:'2026-12-07T10:00:00Z'},{provider:'outlook'}),'enquiry');
+  const listed=await staff('manageCallbacks',{action:'handling'});
+  assert.equal(listed.status,200);assert.equal(listed.data.handling.effective,'enquiry');assert.equal(listed.data.handling.provider,'outlook');
+  // Widget and Live text: the appointment form is the enquiry form (not bookable), and no times are offered.
+  const posts=graph.posts;
+  const v=visitor(workspace.embed_key);
+  const turn=await v.say('Hello, can I book a bridal appointment please?');
+  assert.equal(turn.data.bd?.requestType,'appointment',JSON.stringify(turn.data).slice(0,600));assert.notEqual(turn.data.bd?.bookable,true,'the enquiry form, not the diary form');
+  // A callback asks no time either: the calendar settings are treated as manual.
+  const c=visitor(workspace.embed_key);await c.say('Could you call me back please?');
+  const times=await c.call('manageCallbacks',{action:'availability'});
+  assert.equal(times.status,200);assert.deepEqual(times.data.slots,[]);assert.match(times.data.reason,/team will arrange/);
+  // A time made up by the visitor is refused; a request without one is saved for the team.
+  const forced=await c.call('manageCallbacks',{action:'submit',name:'Ivy Moss',email:'ivy@example.invalid',phone:'07700900333',answers:{appointment_type:'Fitting'},start:new Date(Date.now()+3*86400000).toISOString(),idempotencyKey:randomUUID(),consent:true,confirmed:true});
+  assert.notEqual(forced.data.status,'Scheduled');
+  const request=await c.call('manageCallbacks',{action:'submit',name:'Ivy Moss',email:'ivy@example.invalid',phone:'07700900333',answers:{appointment_type:'Fitting'},preferredTime:'Weekday morning',idempotencyKey:randomUUID(),consent:true,confirmed:true});
+  assert.equal(request.status,200,JSON.stringify(request.data));assert.notEqual(request.data.status,'Scheduled');
+  assert.equal(graph.posts,posts,'nothing is written to Outlook');
+  // Live's BOOKING METHOD rule follows the choice, and keeps to what the form asks.
+  const enquiry=buildInstructions({workspace,booking:{method:'callback_request',appointments:'enquiry'}});
+  assert.match(enquiry,/BOOKING METHOD: this business takes appointment and callback requests by enquiry form only\. Never offer, suggest or promise a date or time/);
+  assert.match(enquiry,/Do not ask anything the form asks/);
+  assert.match(buildInstructions({workspace,booking:{method:'callback_request',appointments:'diary'}}),/BOOKING METHOD: this business books appointments into its own diary/);
+ }finally{await store.entity('Workspace').update(workspace.id,{appointment_handling:'diary'});}
+});
+
+test('appointment handling: the diary can be chosen only when it is connected and a test read succeeds; every change is audited',async()=>{
+ // No published diary: the option is unavailable and says why.
+ const {workspace:plain}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_bridal_handling_0001',owner:'handling@bridal-e2e.invalid',calendar:false});
+ const customer=await owner(plain.id,'handling@bridal-e2e.invalid');
+ const status=await customer('manageCallbacks',{action:'handling'});
+ assert.equal(status.data.handling.provider,'');assert.match(status.data.handling.diaryReason,/Connect your Outlook diary/);
+ const refused=await customer('manageCallbacks',{action:'setHandling',value:'diary'});
+ assert.equal(refused.status,409);assert.match(refused.data.error,/Connect your Outlook diary/);
+ assert.equal((await store.entity('Workspace').get(plain.id)).appointment_handling,undefined,'nothing changed');
+ // Outlook connected but the test read fails: refused with a plain reason, the choice is unchanged.
+ const {workspace,staff}=await busyOutlook();
+ const enquiry=await staff('manageCallbacks',{action:'setHandling',value:'enquiry'});
+ assert.equal(enquiry.status,200);assert.equal(enquiry.data.handling.chosen,'enquiry');assert.equal(enquiry.data.handling.changed_by,DIARY);
+ assert.match(enquiry.data.handling.changed_at,/^\d{4}-\d{2}-\d{2}T/);
+ graph.failNext.push({method:'GET',path:'/me/calendarView',status:503});
+ const failedRead=await staff('manageCallbacks',{action:'setHandling',value:'diary'});
+ assert.equal(failedRead.status,409);assert.match(failedRead.data.error,/could not read your Outlook diary/);
+ assert.equal((await store.entity('Workspace').get(workspace.id)).appointment_handling,'enquiry');
+ // The test read succeeds: the diary is chosen.
+ const chosen=await staff('manageCallbacks',{action:'setHandling',value:'diary'});
+ assert.equal(chosen.status,200);assert.equal(chosen.data.handling.effective,'diary');
+ const audits=(await store.entity('StaffAuditEvent').filter({workspace_id:workspace.id})).filter((e:any)=>e.action==='appointment_handling.set');
+ assert.ok(audits.length>=2,'each change is in the audit log');
+ const last=audits.sort((a:any,b:any)=>a.at.localeCompare(b.at)).at(-1);
+ assert.equal(last.actor,DIARY);assert.deepEqual(JSON.parse(last.detail).after,{chosen:'diary',effective:'diary'});
+ // Detent staff console: shows the customer's choice, read-only.
+ const detent=await adminConsole(workspace.id);
+ const seen=await detent('manageCallbacks',{action:'handling'});
+ assert.equal(seen.status,200);assert.equal(seen.data.handling.chosen,'diary');
+ const blocked=await detent('manageCallbacks',{action:'setHandling',value:'enquiry'});
+ assert.equal(blocked.status,403);assert.match(blocked.data.error,/customer's choice/);
+ assert.equal((await store.entity('Workspace').get(workspace.id)).appointment_handling,'diary');
+ assert.equal(await customer('manageCallbacks',{action:'setHandling',value:'maybe'}).then(r=>r.status),400);
+});
+
+test('appointment handling: when the Outlook sign-in cannot be refreshed, visitors fall back to the enquiry form until the diary is tested again',async()=>{
+ const {workspace,staff}=await busyOutlook();
+ const [connection]=await store.entity('OAuthConnection').filter({provider:'outlook'});
+ await store.entity('OAuthConnection').update(connection.id,{expires_at:new Date(Date.now()-60_000).toISOString()});
+ graph.failRefresh=true;
+ try{
+  const v=visitor(workspace.embed_key);await v.say('Call me back please');
+  const failed=await v.call('manageCallbacks',{action:'availability'});
+  assert.equal(failed.status,200,JSON.stringify(failed.data));assert.deepEqual(failed.data.slots,[]);
+  const marked=await store.entity('Workspace').get(workspace.id);
+  assert.ok(marked.diary_unavailable_at,'the diary is marked unavailable');assert.equal(marked.appointment_handling,'diary','the customer\'s choice is kept');
+  assert.doesNotMatch(JSON.stringify(marked),/refresh-1|graph-access-|invalid_grant/,'no credential or provider detail is stored');
+  // Every surface now behaves as the enquiry form: Live offers the enquiry form and no times are offered.
+  const w=visitor(workspace.embed_key);
+  const turn=await w.say('Hello, can I book a bridal appointment please?');
+  assert.notEqual(turn.data.bd?.bookable,true);
+  const c=visitor(workspace.embed_key);await c.say('Could you call me back please?');
+  const none=await c.call('manageCallbacks',{action:'availability'});
+  assert.deepEqual(none.data.slots,[]);assert.match(none.data.reason,/team will arrange/);
+  const shown=await staff('manageCallbacks',{action:'handling'});
+  assert.equal(shown.data.handling.effective,'enquiry');assert.ok(shown.data.handling.unavailable?.at);
+  // Choosing the diary again needs a working read: refused while the sign-in still fails.
+  assert.equal((await staff('manageCallbacks',{action:'setHandling',value:'diary'})).status,409);
+ }finally{graph.failRefresh=false;}
+ const again=await staff('manageCallbacks',{action:'setHandling',value:'diary'});
+ assert.equal(again.status,200,JSON.stringify(again.data));assert.equal(again.data.handling.effective,'diary');assert.equal(again.data.handling.unavailable,null);
+ const v=visitor(workspace.embed_key);await v.say('Call me back please');
+ const times=await v.call('manageCallbacks',{action:'availability'});
+ assert.ok(times.data.slots.length>0,'times are offered again');
 });
