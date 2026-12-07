@@ -14,6 +14,8 @@ export const UNLOCKED=new Set([
  'chatWithAgent','switchConversationMode','manageCallbacks','manageInternalCalendar','converseWithAgent','askDetent','manageCustomerOnboarding','manageBridalSpeechEngine',
  // v3.1: an upload only stages files and queues a job; the worker indexes under per-source locks (shared/jobs.ts).
  'ingestDocument','manageJobs',
+ // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
+ 'manageGuidanceRetirement',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','recordDisplayTiming','recordBookingLinkClick',
 ]);

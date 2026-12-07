@@ -28,6 +28,7 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
   const { toast } = useToast();
@@ -35,6 +36,14 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
   const [saving, setSaving] = useState(false);
   // Knowledge: Suggested improvements opens as a side panel from the Knowledge toolbar.
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  // Spec v3.1 MIG-01: Suggested behaviour updates are retired. The old panel appears only when the running backend
+  // confirms the feature is still on (the 'off' rollback stage, or a backend from before v3.1); hidden until known.
+  const [behaviourUpdates, setBehaviourUpdates] = useState(false);
+  useEffect(() => {
+    let live = true;
+    loadBackendCapabilities().then((set) => { if (live) setBehaviourUpdates(!readinessUnreachable(set) && !set.has('behaviour-updates-retired-v1')); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   useWorkspaceSidebar(workspace,adminMode);
   const [searchParams]=useSearchParams();
   const section=currentWorkspaceSection(searchParams.get('section'),adminMode);
@@ -98,9 +107,9 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
-        {section==='knowledge'&&<div className={'ep-screen'+(suggestionsOpen?' ep-has-panel':'')}>
-          <div><KnowledgePanel key={ws.id} workspace={ws} onWorkspaceChange={update} suggestionsOpen={suggestionsOpen} onSuggestions={()=>setSuggestionsOpen(open=>!open)} /></div>
-          <div hidden={!suggestionsOpen}><LearningPanel key={ws.id+':'+ws.sector_learning_opt_in} workspace={ws} asPanel onClose={()=>setSuggestionsOpen(false)} /></div>
+        {section==='knowledge'&&<div className={'ep-screen'+(suggestionsOpen&&behaviourUpdates?' ep-has-panel':'')}>
+          <div><KnowledgePanel key={ws.id} workspace={ws} onWorkspaceChange={update} suggestionsOpen={suggestionsOpen} onSuggestions={behaviourUpdates?()=>setSuggestionsOpen(open=>!open):undefined} /></div>
+          {behaviourUpdates&&<div hidden={!suggestionsOpen}><LearningPanel key={ws.id+':'+ws.sector_learning_opt_in} workspace={ws} asPanel onClose={()=>setSuggestionsOpen(false)} /></div>}
         </div>}
         {section==='agent'&&<div>
           <AgentPanel workspace={ws} onWorkspaceChange={update} />

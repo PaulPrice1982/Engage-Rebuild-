@@ -24,7 +24,9 @@ function mount(file,name,globals){
 }
 const componentNames=['RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
- 'UploadJobs'];
+ 'UploadJobs',
+ // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
+ 'SuggestionsDrawer','Lightbulb'];
 const components=Object.fromEntries(componentNames.map(name=>[name,name]));
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];

@@ -2,6 +2,7 @@
 // Guidance shapes wording only. Facts still come exclusively from approved, retrieved records.
 import {ASSISTANT_LOCALE} from './tenant-preferences.mjs';
 import {capabilityEnabled} from './capabilities.ts';
+import {guidanceStage,permittedGuidance} from './guidance-retirement.ts';
 
 export const SECTORS = [
   {
@@ -194,7 +195,9 @@ export async function adoptedGuidance(service, workspaceId) {
    const present=new Set(allowed.map(item=>item.insight_id));
    for(const insight of Array.isArray(published)?published:published?.items||[])if(!present.has(insight.id)&&!excluded.has(insight.id))allowed.push({id:'shared:'+insight.id,insight_id:insight.id,origin:'sector_learning',status:'adopted',title:insight.title,guidance:insight.guidance});
   }
-  return allowed;
+  // Spec v3.1 MIG-03: the single gate for every channel (Live text, Live voice and the older engine). Once retirement
+  // is signed off only safety guidance is still given to the assistant; before that, adopted guidance is unchanged.
+  return permittedGuidance(allowed, await guidanceStage(service));
 }
 // Conversation-only prompts are selected from server-owned or explicitly saved client questions.
 // Business facts remain the verified source excerpts; persona never authorises invented facts.

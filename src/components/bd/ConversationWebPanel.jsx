@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw} from 'lucide-react';
+import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
@@ -7,6 +7,8 @@ import {describeChange,linesToList,listToLines,withNode,fileToBase64} from '@/li
 import {OUTCOME_LABELS,testedPath} from '@/lib/conversationFlow';
 import ConversationFlowDesigner from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
+import SuggestionsDrawer from '@/components/SuggestionsDrawer';
+import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
 // version, simulate without side effects, approve, publish and restore. Shown only when the workspace has the
@@ -15,6 +17,7 @@ export default function ConversationWebPanel({workspace}){
  const {toast}=useToast();
  const [progress,setProgress]=useState(''),[generateCount,setGenerateCount]=useState(10),[tone,setTone]=useState('');
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [suggest,setSuggest]=useState(false),[fromProposals,setFromProposals]=useState([]);
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
  const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');}};
@@ -49,10 +52,14 @@ export default function ConversationWebPanel({workspace}){
  const selectRoutes=(job,value)=>setChosen(previous=>({...previous,...Object.fromEntries((job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>[job.id+item.id,value]))}));
 
  return <section aria-label="Conversation Web" className="space-y-6 border-t border-border pt-6">
+  <SuggestionsDrawer kind="flow" open={suggest} call={call} listAction="flow_proposals" draftRevision={view.revision} onClose={()=>setSuggest(false)}
+   onDrafted={()=>{void load();}} onPreview={(graph,id)=>{setDraft(graph);setFromProposals(list=>[...new Set([...list,id])]);setSuggest(false);toast({title:'Suggested flow opened in the editor. Save the draft to keep it.'});}}/>
+  {fromProposals.length>0&&<p role="status" className="rounded-md border border-amber-500 p-3 text-sm">Showing {fromProposals.length} suggested flow{fromProposals.length===1?'':'s'} in the editor. Nothing is saved until you press Save draft.</p>}
   <div className="flex flex-wrap items-start justify-between gap-4">
    <div><h2 className="text-xl font-semibold">Conversation Web</h2><p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
    <div className="flex flex-wrap gap-2">
-    <Button type="button" variant="outline" disabled={busy} onClick={()=>run(()=>call('save',{graph:draft,expectedRevision:view.revision}),'Draft saved')}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
+    <Button type="button" className={AMBER_BUTTON} disabled={busy} onClick={()=>setSuggest(true)}><Lightbulb className="mr-1.5 h-4 w-4"/>Suggested flows</Button>
+    <Button type="button" variant="outline" disabled={busy} onClick={async()=>{const out=await run(()=>call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals}),'Draft saved');if(out?.saved)setFromProposals([]);}}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
     {view.separation&&<Button type="button" variant="outline" disabled={busy} onClick={()=>run(()=>call('approve',{expectedRevision:view.revision}),'Draft approved')}><CheckCircle2 className="mr-1.5 h-4 w-4"/>Approve</Button>}
     <Button type="button" disabled={busy||view.blockers.length>0} onClick={()=>run(()=>call('publish',{expectedRevision:view.revision}),'Conversation Web published')}><Rocket className="mr-1.5 h-4 w-4"/>Publish</Button>
    </div>

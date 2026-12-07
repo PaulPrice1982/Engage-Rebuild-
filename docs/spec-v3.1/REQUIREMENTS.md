@@ -224,6 +224,26 @@ WP2 load comparison (simulated provider, 300 users, 3 turns, 2 tenants; millisec
 Instant answers still miss the 1 s deadline because every turn goes through the full generation path. The
 answer-first path (WP4) is what closes that gap.
 
+### WP3: retire behaviour updates, shared analysis, Suggested quick replies and Suggested flows (2026.12.07v0.4)
+
+| ID | Status | Evidence |
+|---|---|---|
+| MIG-01 | Implemented and verified | Panel and button hidden when readiness reports `behaviour-updates-retired-v1`; generate, adopt, edit, adopt_sector, restore and sector publish return 410 (spec31-retirement, workspace-navigation.mjs) |
+| MIG-02 | Implemented and verified | Caller inventory as a test: only five server files may read the three tables; GuidanceArchive holds every original record; nothing deleted; repeat-safe (spec31-retirement) |
+| MIG-03 | Implemented and verified; production sign-off is an action for Tom | Classifier (safety, factual, journey, style, obsolete); facts to knowledge drafts, journeys to flow proposals, safety kept; `retired` needs every record archived and a recorded sign-off; rollback by panel, CLI or `ENGAGE_GUIDANCE_RETIREMENT` (spec31-retirement) |
+| ANA-01 | Implemented and verified | Eligibility, exclusions counted (test, erased, empty, spam, duplicate, over cap), redaction, 90-day lookback, 1,000 cap (spec31-proposals) |
+| ANA-02 | Implemented and verified | Clusters with distinct counts, unanswered, next questions, abandonment; existing replies, warm list and flow phrases not proposed again; sample size and date range shown |
+| ANA-03 | Implemented and verified | `conversation_analysis` background job, checkpoint per 100 conversations, one active run per customer, progress and last run in both drawers; dismissed stays dismissed unless at least 1.5 times and 5 more conversations |
+| QQ-01, QQ-01a, QQ-01b | Implemented and verified | Amber button and right drawer; server-side search, status filter, sort, paging and counts (spec31-proposals, spec31-ui.mjs) |
+| QQ-01c | Implemented and verified (see departure 7) | Per-item revision, duplicate, disabled-question, needs-answer and evidence checks |
+| QQ-02 | Implemented and verified | Supply answer creates a knowledge draft with provenance; never auto-approved; ready only after approval |
+| QQ-03 | Implemented and verified | Per-item results; failures stay selected; idempotency key returns the first result; audit trail on each proposal |
+| QQ-04 | Implemented and verified | New actions in manageInstantReplies; accepted replies keep aliases, evidence and fingerprint; `instant_reply_version` bumps on change |
+| QQ-proof | Text path covered by tests here; browser and voice run unverified | Voice needs the live provider (blocked here) |
+| FLOW-01, FLOW-02, FLOW-02a | Implemented and verified | Amber button and drawer; preview, simulate and Open in editor write nothing (spec31-proposals, spec31-ui.mjs) |
+| FLOW-02b, FLOW-02c | Implemented and verified | Approve into draft only, at the revision seen, clears approval; publishing unchanged and separate |
+| FLOW-02d, FLOW-04, FLOW-05 | Planned for WP4 | Publication blockers for linked replies and the node-existence guard land with the answer-first runtime |
+
 ## Departures
 
 1. **Rate limits moved to a shared store.** The per-IP limits (API 300 a minute, sign-in 40 per 15 minutes, each
@@ -239,3 +259,13 @@ answer-first path (WP4) is what closes that gap.
    SQL Server. Job claims use compare-and-set and stay safe either way.
 5. **STORAGE_PATH must be shared** when workers run on a different machine from the web processes, because uploads
    are staged there before the worker reads them.
+6. **Retirement defaults to Archived, not Retired.** On upgrade customers stop seeing and creating behaviour updates
+   at once, but guidance they already adopted keeps applying, so visitors see no change. Moving to Retired (only
+   safety rules still applied) needs every record archived and a named sign-off, as the specification requires.
+7. **The evidence check covers figures and claim words, not every phrase.** A proposed or edited answer is refused if
+   it states a figure, or a claim such as free, guaranteed, same day or full refund, that approved knowledge does not
+   contain. A full sentence-level entailment check would need a model call on the approval path; that is not done.
+8. **Proposed answers are extracts only.** When approved knowledge has a sentence that answers the question it is
+   copied word for word. Otherwise the suggestion is marked Needs an answer. No wording is generated.
+9. **The classifier for old guidance is rule-based.** Classification uses fixed patterns, so it is repeatable and can
+   be reviewed before sign-off; Detent staff see the counts per class in the retirement panel.

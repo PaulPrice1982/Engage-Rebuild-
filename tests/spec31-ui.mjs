@@ -1,4 +1,5 @@
-// Spec v3.1 console checks: background upload progress (UP-02, UP-03, SYNC-03, SYNC-T1).
+// Spec v3.1 console checks: background upload progress (UP-02, UP-03, SYNC-03, SYNC-T1), and the Suggested quick replies
+// and Suggested flows drawers (QQ-01 to QQ-05, FLOW-01 to FLOW-04).
 import assert from 'node:assert/strict';
 import {mount,nodes,words,flush,byText} from './helpers/ui-mount.mjs';
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
@@ -57,5 +58,69 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(toasts.at(-1)?.includes('Upload received')&&saved===1&&openState===false,'a queued upload is reported as received and being read, not as imported');
  mode='dropped';openState=true;await submit();
  check(toasts.at(-1)?.includes('Upload received')&&toasts.length===2,'a dropped connection is checked against the server (by request id) before anything is reported');
+}
+// 4. Suggested quick replies: server-side list, per-item results, failures stay selected, one idempotency key per attempt.
+{
+ const drawerGlobals={...components,Search:'Search',X:'X',formatDate:v=>String(v).slice(0,10)};
+ const item=(id,status,extra={})=>({id,type:'quick_reply',status,title:'Question '+id,canonical_intent:'Question '+id,aliases:['Other '+id],distinct_count:6,sample_count:10,unanswered_count:2,date_range:{from:'2026-11-01',to:'2026-12-01'},
+  proposed_answer:status==='ready'?'Answer '+id:'',knowledge_refs:status==='ready'?[{source_id:'s',title:'Visiting us'}]:[],missing_facts:status==='needs_answer'?[{question:'Question '+id,reason:'Your approved knowledge does not answer this yet.'}]:[],excerpts:['said '+id],revision:2,...extra});
+ let accepted=new Set(),calls=[],acceptResponse=null;
+ const list=()=>({items:[item('a',accepted.has('a')?'accepted':'ready'),item('b','ready'),item('c','needs_answer')],matching:3,page:1,pages:2,pageSize:20,counts:{total:3,open:3,ready:2,needs_answer:1,accepted:0,dismissed:0},job:null,lastRun:{finished_at:'2026-12-07T10:00:00Z',result:{conversations:10}}});
+ const call=async(action,body)=>{calls.push({action,body});
+  if(action==='proposals')return list();
+  if(action==='accept'){if(acceptResponse)return acceptResponse;accepted.add('a');return {results:[{id:'a',outcome:'accepted',message:'Accepted.'},{id:'b',outcome:'unsupported',message:'This answer says "free", which your approved knowledge does not.'}],accepted:1};}
+  if(action==='supply')return {ok:true,message:'Added to your knowledge as a draft.'};
+  throw new Error('unexpected '+action);};
+ const drawer=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',drawerGlobals);
+ const props={kind:'quick_reply',open:true,call,listAction:'proposals',onClose(){}};
+ drawer.render(props);await flush();let tree=drawer.render(props);
+ check(calls[0].action==='proposals'&&calls[0].body.status==='open'&&calls[0].body.page===1&&calls[0].body.pageSize===20,'the drawer asks the server for one page of open suggestions');
+ check(words(tree).includes('Asked in 6 of 10 conversations')&&words(tree).includes('Page 1 of 2 · 3 suggestions'),'sample size, date range and accurate paging come from the server');
+ const box=id=>nodes(tree).find(n=>n.props?.['aria-label']==='Select Question '+id);
+ check(box('c').props.disabled===true,'a suggestion that needs an answer cannot be accepted');
+ box('a').props.onChange();tree=drawer.render(props);box('b').props.onChange();tree=drawer.render(props);
+ check(words(tree).includes('2 selected'),'items can be selected');
+ await byText(tree,'Accept selected').props.onClick();await flush();tree=drawer.render(props);
+ const acceptCall=calls.find(c=>c.action==='accept');
+ check(acceptCall.body.ids.join(',')==='a,b'&&acceptCall.body.revisions.a===2&&acceptCall.body.idempotencyKey,'accept sends the ids, the revisions seen and an idempotency key');
+ check(words(tree).includes('1 accepted. 1 could not be used')&&words(tree).includes('1 selected'),'the result is per item and the failure stays selected');
+ check(words(tree).includes('your approved knowledge does not'),'the reason for the failure is shown against the item');
+ check(nodes(tree).find(n=>n.props?.['data-status']&&words(n).includes('Question a')).props['data-status']==='accepted','accepted is shown only after the server reports it');
+ byText(tree,'Supply answer').props.onClick();tree=drawer.render(props);
+ nodes(tree).find(n=>n.props?.['aria-label']==='Your answer to Question c').props.onChange({target:{value:'We charge £45.'}});tree=drawer.render(props);
+ await byText(tree,'Add to knowledge').props.onClick();await flush();tree=drawer.render(props);
+ check(calls.some(c=>c.action==='supply'&&c.body.id==='c'&&c.body.answer==='We charge £45.'&&c.body.expectedRevision===2),'a missing fact is supplied with the revision seen');
+ check(words(tree).includes('Added to your knowledge as a draft.'),'the drawer says the answer waits for approval as knowledge');
+ const errorCall=async(action)=>{if(action==='accept'){const e=new Error('500');e.response={data:{error:'Instant replies could not be updated. Please try again.'}};throw e;}return list();};
+ const failing=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',drawerGlobals);
+ const fprops={...props,call:errorCall};failing.render(fprops);await flush();tree=failing.render(fprops);
+ nodes(tree).find(n=>n.props?.['aria-label']==='Select Question b').props.onChange();tree=failing.render(fprops);
+ await byText(tree,'Accept selected').props.onClick();await flush();tree=failing.render(fprops);
+ check(nodes(tree).some(n=>n.props?.role==='alert')&&words(tree).includes('1 selected')&&!words(tree).includes('accepted.'),'a failed request shows the error and keeps the selection; nothing is shown as accepted');
+}
+// 5. Suggested flows: preview opens in the editor without saving; approval goes into the draft at the revision seen.
+{
+ const flowItem={id:'f1',type:'flow',status:'ready',title:'Visitors who ask about fittings',canonical_intent:'fitting',aliases:[],distinct_count:5,sample_count:10,unanswered_count:1,date_range:{},
+  graph_patch:{entry:'s-a',items:[{id:'i1',label:'How much is a fitting?'},{id:'i2',label:'Can I book one?'}],edges:[]},missing_facts:[],ambiguities:['After "fitting", visitors went two ways about equally often.'],excerpts:[],revision:1};
+ let calls=[],drafted=null,previewed=null;
+ const call=async(action,body)=>{calls.push({action,body});
+  if(action==='flow_proposals')return {items:[flowItem],matching:1,page:1,pages:1,pageSize:20,counts:{total:1,open:1,ready:1},job:{status:'processing',stage:'reading conversations',progress:{percent:40}},lastRun:null};
+  if(action==='preview_proposal')return {valid:true,errors:[],added:{nodes:['s-a','s-b'],edges:['e']},graph:{nodes:[1,2]}};
+  if(action==='simulate')return {reached:2,expected:2,writes:false};
+  if(action==='apply_proposals')return {results:[{id:'f1',outcome:'drafted',message:'Added to your draft.'}],drafted:1,revision:8};
+  throw new Error('unexpected '+action);};
+ const drawer=mount('src/components/SuggestionsDrawer.jsx','SuggestionsDrawer',{...components,Search:'Search',X:'X',formatDate:v=>String(v)});
+ const props={kind:'flow',open:true,call,listAction:'flow_proposals',draftRevision:7,onClose(){},onDrafted:out=>{drafted=out;},onPreview:(graph,id)=>{previewed={graph,id};}};
+ drawer.render(props);await flush();let tree=drawer.render(props);
+ check(words(tree).includes('Reading conversations · 40%')&&byText(tree,'Analysing…').props.disabled===true,'analysis progress is the server’s, and a second run cannot be started while one runs');
+ check(words(tree).includes('How much is a fitting?')&&words(tree).includes('two ways about equally often'),'the steps and any ambiguity are shown');
+ await byText(tree,'Simulate').props.onClick();await flush();tree=drawer.render(props);
+ check(words(tree).includes('reached 2 of 2 steps. Nothing was saved.'),'simulation reports the path and writes nothing');
+ await byText(tree,'Open in editor').props.onClick();await flush();
+ check(previewed?.id==='f1'&&previewed.graph.nodes.length===2&&!calls.some(c=>c.action==='apply_proposals'),'open in editor loads the preview without saving');
+ tree=drawer.render(props);nodes(tree).find(n=>n.props?.['aria-label']==='Select Visitors who ask about fittings').props.onChange();tree=drawer.render(props);
+ await byText(tree,'Approve into draft').props.onClick();await flush();tree=drawer.render(props);
+ check(calls.find(c=>c.action==='apply_proposals').body.expectedRevision===7&&drafted?.revision===8,'approval goes into the draft at the revision the editor saw');
+ check(words(tree).includes('1 added to your draft.'),'the drawer reports what was added; publishing stays a separate step');
 }
 console.log(checks+' spec v3.1 console checks passed.');

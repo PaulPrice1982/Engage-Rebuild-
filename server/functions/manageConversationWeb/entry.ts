@@ -13,6 +13,8 @@ import {publicationBlockers,publishVersion,simulate,digest} from '../../shared/c
 import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/transcript-store.ts';
 import {tenantCapability} from '../../shared/capabilities.ts';
 import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
+import {enqueueJob,publicJob} from '../../shared/jobs.ts';
+import {listProposals,lastAnalysis,previewFlow,simulateFlow,applyFlowProposals,markDrafted,changeProposal} from '../../shared/proposals.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
 
@@ -51,6 +53,31 @@ export default async function(req:Request){
    const expect=()=>Number.isInteger(body.expectedRevision)&&body.expectedRevision===revision;
    const stale=()=>fail('Someone else changed this draft. Reload it and try again.',409,{revision});
    if(body.action==='get')return Response.json(state());
+   // Spec v3.1 FLOW-01 to FLOW-04: Suggested flows. Preview and simulation never write; approval goes into the draft only.
+   if(body.action==='generate'){
+    const {job,duplicate}=await enqueueJob({workspace,user,type:'conversation_analysis',requestId:String(body.requestId||'').slice(0,80)});
+    return Response.json({job,duplicate});
+   }
+   if(body.action==='flow_proposals'){
+    const [list,last]=await Promise.all([listProposals(service,workspace,{type:'flow',q:body.q,status:body.status,sort:body.sort,page:body.page,pageSize:body.pageSize}),lastAnalysis(service,workspace.id)]);
+    return Response.json({...list,job:publicJob(last.active),lastRun:last.finished?{finished_at:last.finished.finished_at,result:last.finished.result||null}:null});
+   }
+   if(body.action==='preview_proposal'||(body.action==='simulate'&&body.proposalId)){
+    const proposal=await service.entities.ConversationProposal.get(String(body.proposalId||'')).catch(()=>null);
+    if(!proposal||proposal.workspace_id!==workspace.id||proposal.type!=='flow')return fail('This suggestion no longer exists. Refresh the list.',404);
+    if(body.action==='preview_proposal')return Response.json({...previewFlow(graph,proposal,ev),revision});
+    return Response.json(simulateFlow(graph,proposal,ev,body.messages));
+   }
+   if(body.action==='apply_proposals'){
+    if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
+    if(!expect())return stale();
+    const result=await applyFlowProposals(service,workspace,{record,graph,revision,ids:body.ids,actor:email,known:ev,saveDraftGraph});
+    return Response.json({results:result.results,drafted:result.drafted,revision:result.revision,validation:result.graph?validateGraph(result.graph,{sourceIds:ev.sourceIds}):null});
+   }
+   if(['dismiss_proposal','restore_proposal'].includes(body.action)){
+    const result:any=await changeProposal(service,workspace,{id:body.id,action:body.action==='dismiss_proposal'?'dismiss':'restore',expectedRevision:body.expectedRevision,actor:email});
+    return result.error?fail(result.error,result.status):Response.json(result);
+   }
    if(body.action==='simulate'){
     const target=body.useDraft===false?published?.conversation_web:graph;
     if(!target)return fail('There is nothing to simulate yet.',400);
@@ -64,7 +91,8 @@ export default async function(req:Request){
     await saveDraftGraph(service,record,next,revision+1);
     // Any edit invalidates an earlier approval.
     await service.entities.BDConfigVersion.update(record.id,{conversation_web_edited_by:email,conversation_web_approval:null});
-    return Response.json({saved:true,revision:revision+1,validation:validateGraph(next,{sourceIds:ev.sourceIds})});
+    const drafted=await markDrafted(service,workspace,body.fromProposalIds,{revision:revision+1,actor:email});
+    return Response.json({saved:true,drafted,revision:revision+1,validation:validateGraph(next,{sourceIds:ev.sourceIds})});
    }
    if(body.action==='approve'){
     if(!allowed(workspace,user,'reviewers'))return fail('You do not have permission to approve the Conversation Web.',403);

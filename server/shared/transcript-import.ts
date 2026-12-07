@@ -129,7 +129,7 @@ export function redactTurns(turns:any[]){
  return {turns:redacted,report,byTurn};
 }
 
-const CONCEPTS:[string,RegExp][]=[
+export const CONCEPTS:[string,RegExp][]=[
  ['purchase.budget',/\b(?:budget|spend|afford)\b|£\s?\d/i],['booking.preferred_time',/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next week|morning|afternoon)\b/i],
  ['purchase.timeframe',/\b(?:when|how soon|timeline|start date|by (?:spring|summer|autumn|winter))\b/i],['service.need',/\b(?:need|looking for|want|interested in)\b/i],
 ];

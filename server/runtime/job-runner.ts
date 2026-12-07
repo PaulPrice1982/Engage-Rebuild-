@@ -4,14 +4,23 @@
 import {entities} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {PROCESS_ID} from './coordination.ts';
-import {claimNextJob,runUploadJob,LeaseLost,mutateJob} from '../shared/jobs.ts';
+import {claimNextJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob} from '../shared/jobs.ts';
 import {readUpload,noSourceMessage,sourceFields} from '../shared/knowledge-ingest.ts';
-import {indexKnowledge,activateSources} from '../shared/knowledge.ts';
+import {indexKnowledge,activateSources,createKnowledgeDraft} from '../shared/knowledge.ts';
+import {archiveWorkspaceGuidance} from '../shared/guidance-retirement.ts';
+import {runConversationAnalysis} from '../shared/conversation-analysis.ts';
+import {analysisSources} from '../shared/proposals.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
 export const registerJobHandler=(type:string,handler:JobHandler)=>{handlers.set(type,handler);};
 registerJobHandler('knowledge_upload',(job,{service,owner})=>runUploadJob(job,{service,owner,extract:extractDocument,readUpload,noSourceMessage,sourceFields,indexKnowledge,activateSources}));
+// Spec v3.1 MIG-02: copies one workspace's behaviour updates into GuidanceArchive and creates their replacements.
+// Spec v3.1 ANA-03: the shared analysis behind Suggested quick replies and Suggested flows.
+registerJobHandler('conversation_analysis',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The conversations could not be analysed. Try again.',
+ work:(workspace,context)=>runConversationAnalysis(service,workspace,{...context,payload:{...context.payload,run:job.queued_at}},analysisSources(service,workspace))}));
+registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The behaviour updates could not be archived. Try again.',
+ work:async(workspace,context)=>{await context.step('archiving',{done:0,total:1});const report=await archiveWorkspaceGuidance(service,workspace,{actor:job.requested_by||'guidance-migration',run:job.queued_at,createKnowledgeDraft});return {...report,counts:{archived:report.archived}};}}));
 
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});

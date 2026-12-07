@@ -72,8 +72,8 @@
   {
     "key": "knowledge-improvements",
     "category": "Knowledge",
-    "title": "Daily improvements and shared learning",
-    "body": "On the Knowledge page, choose Suggested improvements to open the suggestions panel beside your sources; close it with ×. Find suggestions runs an immediate analysis of recent conversations. Daily analysis also prepares suggestions when retained conversation signals change. Review the evidence and adopt useful guidance; suggestions are not automatically verified business facts.\nShared sector learning uses anonymised topic categories from participating businesses. It can draft a general behavioural improvement from one participating business after activity produces categories. Raw conversations, visitor identities, customer names and business facts are not sent to the shared sector model. Detent staff review and publish each draft.\nShare anonymised patterns defaults to On for new customers and is managed only by Detent on the command-centre customer record. It is hidden from the customer Knowledge page, and customer users cannot change it through the API. Existing explicit Off settings are preserved.\nA customer can adopt a published shared improvement from Knowledge → Shared sector improvements, on the same page as Suggested improvements. Adopted guidance applies to that customer's matching sector and does not override its instructions, approved facts or safety rules. This guidance shapes replies inside Engage. In Dev, Engage also uses reviewed conversation patterns drawn from original example dialogues to keep context, handle corrections and ask one useful next question when appropriate. The examples add no business facts. The underlying model is not retrained.\n\nFind suggestions now uses your approved knowledge as well as your conversations, and works from knowledge alone before you have conversations. Each suggestion can be edited before you choose Adopt, and adopted guidance can be edited later. To adopt several at once, tick each suggestion and choose Adopt selected; each is adopted with the wording shown. Suggestions you have not acted on are kept until you adopt or dismiss them.",
+    "title": "Suggested improvements have been replaced",
+    "body": "Suggested improvements (the behaviour updates panel on the Knowledge page) has been replaced by two clearer tools: Suggested quick replies on the Instant replies page and Suggested flows on the Conversation flows page. Both come from the same analysis of your real visitor conversations.\n- Nothing you adopted has been lost. Every behaviour update was copied to an archive before the panel was removed.\n- Facts in your old guidance were turned into knowledge drafts. Approve them on the Knowledge page if they are still right.\n- Guidance that described a conversation journey became a Suggested flow you can review.\n- Safety rules, such as never giving medical advice, still apply.\n- Until Detent signs off the change, your adopted guidance keeps working exactly as before. After sign-off only safety rules are still applied, and your quick replies, flows and knowledge do the rest.",
     "reviewed_at": "2026-12-07"
   },
   {
@@ -585,6 +585,20 @@
     "category": "Usage",
     "title": "Message limits for busy websites",
     "body": "Each assistant has two message limits that protect it from runaway use: messages a minute (20 by default) and messages a day (500 by default). One visitor can also send up to 12 messages a minute, so a single visitor cannot use up the whole allowance for everyone else.\n- When a limit is reached, the visitor sees a short message asking them to wait, and nothing they typed is lost. The limits reset on their own at the start of the next minute or day.\n- Detent staff can raise both limits in the Command Centre (Detent staff controls) for a customer with a busy website, up to the maximum shown next to each field. Ask your Detent contact if you expect a large spike in visitors, for example around a campaign.\n- The limits apply across every server running your assistant, so adding capacity does not quietly raise them.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "suggested-quick-replies",
+    "category": "Assistant",
+    "title": "Suggested quick replies",
+    "body": "On the Instant replies page, choose Suggested quick replies (the amber button). A panel opens on the right with questions your visitors keep asking that do not have an instant reply yet.\n- Press Analyse conversations to look at up to 1,000 of your conversations from the last 90 days. It runs in the background, so you can keep working. Test conversations, empty ones, erased ones and likely spam are left out.\n- Each suggestion shows how many conversations asked it, over which dates, and other ways visitors worded it.\n- Answers are copied word for word from your approved knowledge. Nothing is made up.\n- If your knowledge does not answer a question, it is marked Needs an answer. Choose Supply answer and type it in. Your answer is added to your knowledge as a draft; once you approve it on the Knowledge page, the suggestion can be accepted.\n- Tick the suggestions you want and choose Accept selected. Each one shows its own result. Any that could not be used stay ticked with the reason, for example a price that is not in your approved knowledge.\n- Dismissed suggestions stay dismissed unless many more visitors start asking the same thing.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "suggested-flows",
+    "category": "Enquiry setup",
+    "title": "Suggested flows",
+    "body": "On the Conversation flows page, choose Suggested flows (the amber button). It shows the paths visitors commonly take, for example asking about a fitting and then how to book one.\n- Simulate runs a pretend visitor through the suggested flow. Nothing is saved.\n- Open in editor shows the flow in your draft so you can change it. It is only kept when you press Save draft.\n- Approve into draft adds the ticked flows to your draft. Your live assistant does not change until you publish, and publishing still needs every check to pass.\n- Where visitors went two ways about equally often, or a step needs a fact your knowledge does not have, the suggestion says so.",
     "reviewed_at": "2026-12-07"
   }
 ]

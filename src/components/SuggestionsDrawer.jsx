@@ -1,0 +1,210 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Search, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/textarea';
+import { formatDate } from '@/lib/format';
+
+// Spec v3.1 QQ-01 to QQ-05 and FLOW-01 to FLOW-04: the right-hand drawer for Suggested quick replies and Suggested
+// flows. Both come from one analysis of real visitor conversations, which runs in the background.
+// Search, filter, sort and paging happen on the server, so counts are accurate however many suggestions there are.
+// Nothing is shown as accepted or added to the draft until the server has saved it; each item reports its own result
+// and items that could not be used stay selected.
+const STATUS_LABEL = { ready: 'Ready', needs_answer: 'Needs an answer', accepted: 'Accepted', drafted: 'In your draft', dismissed: 'Dismissed', superseded: 'Replaced' };
+const FILTERS = { quick_reply: ['open', 'ready', 'needs_answer', 'accepted', 'dismissed', 'all'], flow: ['open', 'ready', 'drafted', 'dismissed', 'all'] };
+const FILTER_LABEL = { open: 'Open', all: 'All', ...STATUS_LABEL };
+const SORTS = { rank: 'Most useful first', conversations: 'Most conversations', unanswered: 'Most unanswered', recent: 'Most recent', title: 'A to Z' };
+const STAGE = { queued: 'Waiting to start', collecting: 'Finding conversations', 'reading conversations': 'Reading conversations', 'saving suggestions': 'Saving suggestions' };
+const readError = (error) => error?.response?.data?.error || error?.data?.error || error?.message || 'That could not be completed. Please try again.';
+const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+
+export default function SuggestionsDrawer({ kind, open, onClose, call, listAction, draftRevision = null, onPreview = null, onDrafted = null }) {
+  const flow = kind === 'flow';
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('open');
+  const [sort, setSort] = useState('rank');
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState([]);
+  const [results, setResults] = useState({});
+  const [supplying, setSupplying] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [detail, setDetail] = useState({});
+  const acceptKey = useRef('');
+
+  const load = useCallback(async () => {
+    const next = await call(listAction, { q: search, status, sort, page, pageSize: 20 });
+    setData(next);
+    return next;
+  }, [call, listAction, search, status, sort, page]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let stop = false;
+    load().catch((err) => !stop && setError(readError(err)));
+    return () => { stop = true; };
+  }, [open, load]);
+
+  // While the analysis runs, check its progress every few seconds; the list reloads once it has finished.
+  const running = !!data?.job && ['queued', 'processing', 'cancel_requested'].includes(data.job.status);
+  useEffect(() => {
+    if (!open || !running) return undefined;
+    const timer = setInterval(() => { load().catch(() => {}); }, 3000);
+    return () => clearInterval(timer);
+  }, [open, running, load]);
+
+  if (!open) return null;
+
+  const items = data?.items || [];
+  const counts = data?.counts || {};
+  const selectable = (item) => item.status === 'ready';
+  const toggle = (id) => setSelected((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+  const run = async (label, work) => {
+    setBusy(label); setError(''); setNotice('');
+    try { return await work(); } catch (err) { setError(readError(err)); return null; } finally { setBusy(''); }
+  };
+
+  const analyse = () => run('generate', async () => {
+    const out = await call('generate', { requestId: newKey() });
+    setNotice(out.message || (out.duplicate ? 'An analysis is already running.' : 'Analysing your conversations in the background.'));
+    await load();
+  });
+
+  const applySelected = () => run('apply', async () => {
+    const ids = selected.slice();
+    // One key per attempt: pressing again after a network error returns the first result rather than repeating it.
+    if (!acceptKey.current) acceptKey.current = newKey();
+    const out = flow
+      ? await call('apply_proposals', { ids, expectedRevision: draftRevision })
+      : await call('accept', { ids, revisions: Object.fromEntries(items.filter((i) => ids.includes(i.id)).map((i) => [i.id, i.revision])), idempotencyKey: acceptKey.current });
+    acceptKey.current = '';
+    const byId = Object.fromEntries((out.results || []).map((r) => [r.id, r]));
+    setResults(byId);
+    const ok = (out.results || []).filter((r) => r.outcome === (flow ? 'drafted' : 'accepted')).map((r) => r.id);
+    setSelected(ids.filter((id) => !ok.includes(id)));
+    const failed = ids.length - ok.length;
+    setNotice((flow ? ok.length + ' added to your draft.' : ok.length + ' accepted.') + (failed ? ' ' + failed + ' could not be used; they are still selected with the reason shown.' : ''));
+    if (flow && ok.length) onDrafted?.(out);
+    await load();
+  });
+
+  const change = (item, action, extra = {}) => run(action + item.id, async () => {
+    const out = await call(action, { id: item.id, expectedRevision: item.revision, ...extra });
+    setNotice(out.message || (action.startsWith('dismiss') ? 'Dismissed.' : action.startsWith('restore') ? 'Restored.' : 'Saved.'));
+    setSupplying(''); setAnswer('');
+    await load();
+  });
+
+  const preview = (item, action) => run(action + item.id, async () => {
+    const out = await call(action, { proposalId: item.id });
+    setDetail((current) => ({ ...current, [item.id]: { ...(current[item.id] || {}), [action]: out } }));
+    return out;
+  });
+
+  const title = flow ? 'Suggested flows' : 'Suggested quick replies';
+  const last = data?.lastRun;
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={onClose}>
+      <aside role="dialog" aria-modal="true" aria-label={title} className="flex h-full w-full max-w-2xl flex-col overflow-hidden bg-background shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <header className="flex items-start justify-between gap-3 border-b p-4">
+          <div>
+            <h2 className="text-lg font-semibold">{title}</h2>
+            <p className="text-xs text-muted-foreground">
+              {flow ? 'Common paths visitors take, ready to add to your draft Conversation Web. Nothing goes live until you publish.'
+                : 'Questions your visitors keep asking, with answers taken word for word from your approved knowledge.'}
+              {last?.finished_at ? ' Last analysed ' + formatDate(last.finished_at) + (last.result?.conversations !== undefined ? ' from ' + last.result.conversations + ' conversations.' : '.') : ' Not analysed yet.'}
+            </p>
+          </div>
+          <button type="button" aria-label={'Close ' + title} className="rounded p-1 hover:bg-muted" onClick={onClose}><X className="h-5 w-5" /></button>
+        </header>
+
+        <div className="space-y-3 border-b p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" disabled={!!busy || running} onClick={analyse}>{running ? 'Analysing…' : 'Analyse conversations'}</Button>
+            {running && <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{STAGE[data.job.stage] || 'Working'} · {data.job.progress?.percent ?? 0}%</span>}
+          </div>
+          <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setPage(1); setSearch(query.trim()); }}>
+            <label className="ep-search flex-1"><span className="sr-only">Search suggestions</span><Search aria-hidden="true" />
+              <input className="ep-field" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search questions, wordings or answers…" />
+            </label>
+            <label><span className="sr-only">Status</span>
+              <select className="ep-field" value={status} onChange={(e) => { setPage(1); setStatus(e.target.value); }}>
+                {FILTERS[kind].map((key) => <option key={key} value={key}>{FILTER_LABEL[key]} ({counts[key] ?? counts.total ?? 0})</option>)}
+              </select>
+            </label>
+            <label><span className="sr-only">Sort</span>
+              <select className="ep-field" value={sort} onChange={(e) => setSort(e.target.value)}>
+                {Object.entries(SORTS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+              </select>
+            </label>
+          </form>
+          {notice && <p role="status" className="ep-notice">{notice}</p>}
+          {error && <p role="alert" className="ep-error">{error}</p>}
+          {!!selected.length && <div className="flex flex-wrap items-center gap-2">
+            <span className="ep-count" role="status">{selected.length} selected</span>
+            <Button size="sm" disabled={!!busy || (flow && !Number.isInteger(draftRevision))} onClick={applySelected}>
+              {busy === 'apply' && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}{flow ? 'Approve into draft' : 'Accept selected'}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setSelected([])}>Clear selection</Button>
+          </div>}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4">
+          {!data ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading suggestions…</p>
+            : !items.length ? <p className="ep-empty">{counts.total ? 'No suggestions match.' : 'No suggestions yet. Press Analyse conversations once your assistant has had some real conversations.'}</p>
+              : <ul aria-label={title} className="space-y-3">
+                {items.map((item) => {
+                  const result = results[item.id];
+                  const d = detail[item.id] || {};
+                  return (
+                    <li key={item.id} className="rounded-lg border p-3" data-status={item.status}>
+                      <div className="flex items-start gap-3">
+                        <input type="checkbox" className="ep-check mt-1" aria-label={'Select ' + item.title} disabled={!selectable(item)} checked={selected.includes(item.id)} onChange={() => toggle(item.id)} />
+                        <div className="min-w-0 flex-1 space-y-1 text-sm">
+                          <div className="flex flex-wrap items-center gap-2"><strong className="break-words">{item.title}</strong><span className="ep-badge">{STATUS_LABEL[item.status] || item.status}</span></div>
+                          <p className="text-xs text-muted-foreground">Asked in {item.distinct_count} of {item.sample_count} conversations{item.unanswered_count ? ', unanswered ' + item.unanswered_count + ' times' : ''}{item.date_range?.from ? ' · ' + formatDate(item.date_range.from) + ' to ' + formatDate(item.date_range.to) : ''}</p>
+                          {item.renewal_reason && <p className="text-xs">{item.renewal_reason}</p>}
+                          {!flow && item.proposed_answer && <p className="whitespace-pre-line rounded bg-muted/50 p-2">{item.proposed_answer}</p>}
+                          {!flow && item.knowledge_refs?.[0] && <p className="text-xs text-muted-foreground">From your approved knowledge{item.knowledge_refs[0].title ? ': ' + item.knowledge_refs[0].title : ''}</p>}
+                          {flow && <ol className="list-decimal pl-5">{(item.graph_patch?.items || []).map((step) => <li key={step.id}>{step.label}</li>)}</ol>}
+                          {!!item.aliases?.length && <p className="text-xs text-muted-foreground">Also asked as: {item.aliases.slice(0, 5).join(' · ')}</p>}
+                          {item.missing_facts?.map((fact, i) => <p key={i} className="ep-row-note">Missing: {fact.question}. {fact.reason}</p>)}
+                          {item.ambiguities?.map((text, i) => <p key={i} className="ep-row-note">{text}</p>)}
+                          {result && <p role="status" className={result.outcome === 'accepted' || result.outcome === 'drafted' ? 'ep-notice' : 'ep-error'}>{result.message}{result.errors?.length ? ' ' + result.errors.join(' ') : ''}</p>}
+                          {d.preview_proposal && <p className="text-xs">{d.preview_proposal.valid ? 'Adds ' + d.preview_proposal.added.nodes.length + ' steps and ' + d.preview_proposal.added.edges.length + ' connections to your draft.' : 'Would not be valid: ' + d.preview_proposal.errors.join(' ')}</p>}
+                          {d.simulate && <p className="text-xs">Simulated visitor reached {d.simulate.reached} of {d.simulate.expected} steps. Nothing was saved.</p>}
+                          {supplying === item.id && <div className="space-y-2">
+                            <Textarea aria-label={'Your answer to ' + item.title} rows={3} value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="The answer visitors should receive" />
+                            <p className="text-xs text-muted-foreground">This is added to your knowledge as a draft. Once you approve it on the Knowledge page, this suggestion can be accepted.</p>
+                            <div className="flex gap-2"><Button size="sm" disabled={!!busy || answer.trim().length < 2} onClick={() => change(item, 'supply', { answer })}>Add to knowledge</Button><Button size="sm" variant="ghost" onClick={() => setSupplying('')}>Cancel</Button></div>
+                          </div>}
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {!flow && item.status === 'needs_answer' && supplying !== item.id && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => { setSupplying(item.id); setAnswer(item.proposed_answer || ''); }}>Supply answer</Button>}
+                            {flow && item.status === 'ready' && <>
+                              <Button size="sm" variant="outline" disabled={!!busy} onClick={async () => { const out = await preview(item, 'preview_proposal'); if (out?.valid) onPreview?.(out.graph, item.id); }}>Open in editor</Button>
+                              <Button size="sm" variant="outline" disabled={!!busy} onClick={() => preview(item, 'simulate')}>Simulate</Button>
+                            </>}
+                            {['ready', 'needs_answer'].includes(item.status) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, flow ? 'dismiss_proposal' : 'dismiss')}>Dismiss</Button>}
+                            {item.status === 'dismissed' && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, 'restore_proposal')}>Restore</Button>}
+                          </div>
+                          {!!item.excerpts?.length && <details className="text-xs"><summary className="cursor-pointer">What visitors said</summary><ul className="mt-1 list-disc pl-5">{item.excerpts.map((x, i) => <li key={i}>{x}</li>)}</ul></details>}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>}
+        </div>
+
+        {data && data.pages > 1 && <footer className="flex items-center justify-between border-t p-3 text-sm">
+          <Button size="sm" variant="outline" disabled={page <= 1 || !!busy} onClick={() => setPage(page - 1)}>Previous</Button>
+          <span>Page {data.page} of {data.pages} · {data.matching} suggestions</span>
+          <Button size="sm" variant="outline" disabled={page >= data.pages || !!busy} onClick={() => setPage(page + 1)}>Next</Button>
+        </footer>}
+      </aside>
+    </div>
+  );
+}

@@ -1,3 +1,6 @@
+// Spec v3.1 MIG-01: Suggested behaviour updates are retired by default. These checks cover the old feature, which must
+// still work in the 'off' rollback stage, so they run in that stage (changed because the default changed).
+process.env.ENGAGE_GUIDANCE_RETIREMENT='off';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Info, Loader2, Pencil, RefreshCw, Search, Undo2, X } from 'lucide-react';
+import { Check, Info, Lightbulb, Loader2, Pencil, RefreshCw, Search, Undo2, X } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import RowMenu from '@/components/portal/RowMenu';
+import SuggestionsDrawer from '@/components/SuggestionsDrawer';
+
+export const AMBER_BUTTON = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 
 // The common questions the assistant answers straight away, what it says, and the business's decision on each.
 // Layout follows the Engage v1.3 record list: search and status filter, tick boxes with select all, bulk actions and a
@@ -30,6 +33,7 @@ export default function InstantRepliesPanel({ workspace }) {
   const [selected, setSelected] = useState([]);
   const [expanded, setExpanded] = useState('');
   const [showInfo, setShowInfo] = useState(true);
+  const [suggestions, setSuggestions] = useState(false);
 
   const call = useCallback(async (action, payload = {}) => {
     const response = await base44.functions.invoke('manageInstantReplies', { workspaceId: workspace.id, action, ...payload });
@@ -120,7 +124,10 @@ export default function InstantRepliesPanel({ workspace }) {
 
   return (
     <section>
+      <SuggestionsDrawer kind="quick_reply" open={suggestions} call={call} listAction="proposals"
+        onClose={() => { setSuggestions(false); load().catch(() => {}); }} />
       <div className="ep-toolbar">
+        <Button className={AMBER_BUTTON} disabled={!!busy} onClick={() => setSuggestions(true)}><Lightbulb className="mr-2 h-4 w-4" />Suggested quick replies</Button>
         <Button variant="outline" disabled={!!busy || state.live === false} onClick={refresh}>
           {busy === 'refresh:' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
           Refresh

@@ -5,6 +5,7 @@ import { asList } from '../../shared/guardrails.ts';
 import { generateEvidence } from '../../shared/ai.ts';
 import { scanConversations, topicCounts, knowledgeDigest } from '../../shared/learning.ts';
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
+import { guidanceStage, behaviourUpdatesAvailable, RETIRED_MESSAGE } from '../../shared/guidance-retirement.ts';
 
 const SCHEMA = {
   type: 'object',
@@ -71,6 +72,11 @@ export default async function(req) {
     if(auth.error) return Response.json({error:auth.error},{status:auth.status});
     const workspace = auth.workspace;
     const now = new Date().toISOString();
+    // Spec v3.1 MIG-01: once retirement starts, behaviour updates can no longer be generated, adopted, edited or
+    // restored. Listing still shows what was adopted (read only), and retiring an item is still allowed.
+    const stage = await guidanceStage(service);
+    if(!behaviourUpdatesAvailable(stage) && ['analyse','adopt','edit_guidance','adopt_sector','restore'].includes(body.action))
+      return Response.json({error:RETIRED_MESSAGE,retired:true,stage},{status:410});
 
     if(body.action === 'list') {
       const [insights, guidance, sector] = await Promise.all([
@@ -82,6 +88,8 @@ export default async function(req) {
       ]);
       const guidanceList = asList(guidance);
       const adoptedIds = new Set(guidanceList.filter(item=>item.status==='adopted').map(item=>item.insight_id).filter(Boolean));
+      if(!behaviourUpdatesAvailable(stage)) return Response.json({retired:true,stage,message:RETIRED_MESSAGE,insights:[],sectorInsights:[],
+        guidance:guidanceList.filter(item=>item.status==='adopted'),participation:workspace.sector_learning_opt_in === true,sector:workspace.sector || ''});
       return Response.json({
         insights: asList(insights),
         guidance: guidanceList,
@@ -144,9 +152,8 @@ export default async function(req) {
         ? {status:'retired',retired_by:user.email,retired_at:now}
         : {status:'adopted',retired_by:'',retired_at:''};
       await service.entities.AgentGuidance.update(guidance.id,changes);
-      if(guidance.insight_id && guidance.origin !== 'sector_learning') {
-        await service.entities.LearningInsight.update(guidance.insight_id,body.action === 'retire' ? {status:'retired'} : {status:'adopted'});
-      }
+      // LearningInsight has no 'retired' status (writing one failed after the guidance was already saved, a pre-v3.1
+      // defect): the suggestion stays 'adopted' and only the guidance record changes.
       return Response.json({ok:true,guidance:{...guidance,...changes}});
     }
 

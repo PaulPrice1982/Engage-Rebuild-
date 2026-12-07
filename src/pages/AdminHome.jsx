@@ -1,5 +1,6 @@
 import TelemetryDashboard from '@/components/TelemetryDashboard';
 import PlatformControlsPanel from '@/components/admin/PlatformControlsPanel';
+import GuidanceRetirementPanel from '@/components/admin/GuidanceRetirementPanel';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
@@ -59,6 +60,7 @@ export default function AdminHome() {
 
       <div className="mt-8"><TelemetryDashboard platform/></div>
       <div className="mt-8"><PlatformControlsPanel/></div>
+      <div className="mt-8"><GuidanceRetirementPanel/></div>
       <div className="mt-10 grid gap-10 ">
         <section>
           <div className="flex items-center justify-between">

@@ -281,7 +281,7 @@ export function buildContext(chunks, maxChars = 7000) {
 // Spec v3.1 UP-01c/d (background uploads): activate:false leaves the source in 'processing' (never used by the assistant)
 // so every source from one upload goes live together through activateSources; writeBatch(source, run) wraps each
 // batch of 100 chunks (the worker holds a short per-source lock there) and onBatch reports progress.
-export async function indexKnowledge(base44, workspace, { title, type, text, sourceUrl = '', fileUri = '', fileName = '', pageUrls = [], chunks: provided = null }, { activate = true, writeBatch = null, onBatch = null, onCreated = null }: any = {}) {
+export async function indexKnowledge(base44, workspace, { title, type, text, sourceUrl = '', fileUri = '', fileName = '', pageUrls = [], chunks: provided = null }, { activate = true, writeBatch = null, onBatch = null, onCreated = null, review = false, provenance = null }: any = {}) {
   const chunks = Array.isArray(provided) ? provided.map((chunk) => String(chunk || '').trim()).filter(Boolean) : chunkText(text);
   const source = await base44.asServiceRole.entities.KnowledgeSource.create({
     workspace_id: workspace.id,
@@ -298,6 +298,7 @@ export async function indexKnowledge(base44, workspace, { title, type, text, sou
     error_message: chunks.length ? '' : 'No readable text was found in this source.',
     char_count: String(text || '').length,
     chunk_count: chunks.length,
+    ...(provenance ? { provenance } : {}),
   });
 
   // The worker records the new source in its checkpoint before any chunk is written, so a crash never orphans it.
@@ -321,7 +322,8 @@ export async function indexKnowledge(base44, workspace, { title, type, text, sou
     }
     if (!activate) return {...source, status: chunks.length ? 'processing' : 'failed'};
     // A workspace admin may allow successfully read imports to go live without a review step.
-    const approval = workspace.auto_approve_sources === true && chunks.length > 0
+    // review:true (a knowledge draft made from a suggestion) always waits for the business to approve it.
+    const approval = workspace.auto_approve_sources === true && chunks.length > 0 && !review
       ? {approved:true, approved_by:'Automatic approval (workspace setting)', approved_at:new Date().toISOString()}
       : {};
     await base44.asServiceRole.entities.KnowledgeSource.update(source.id, {...approval, status: chunks.length ? 'ready' : 'failed'});
@@ -341,4 +343,10 @@ export async function activateSources(base44, workspace, ids: string[]) {
   const out = [];
   for (const id of ids) out.push(await base44.asServiceRole.entities.KnowledgeSource.update(id, {...approval, status:'ready'}));
   return out;
+}
+
+// Spec v3.1 QQ-02 and MIG-03: a knowledge draft with its provenance. It is never approved automatically, whatever the
+// workspace's auto approve setting: it goes through the existing approval on the Knowledge page like any source.
+export async function createKnowledgeDraft(service, workspace, { title, text, provenance }) {
+  return indexKnowledge({ asServiceRole: service }, workspace, { title: String(title || 'Knowledge draft').slice(0, 120), type: 'text', text: String(text || '') }, { review: true, provenance });
 }

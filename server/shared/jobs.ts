@@ -210,6 +210,35 @@ export async function runUploadJob(claimed:any,{service,extract,owner=PROCESS_ID
   error:status==='failed'?(files[0]?.error||'Nothing in this upload could be added.'):'',result:{sources:files.flatMap(f=>(f.sources||[]).filter((s:any)=>s.live).map((s:any)=>({id:s.id,title:s.title,chunk_count:s.chunk_count})))},event:{kind:status}});
 }
 
+// Spec v3.1 ANA-03 and MIG-02: a job that is not an upload (conversation analysis, guidance archive). work() gets the
+// workspace and a context whose step() saves a checkpoint and progress under the lease (and throws LeaseLost if
+// another worker took the job over); cancelled() is true once the business asked to cancel. A restart resumes from
+// the last checkpoint. The result is stored on the job; a thrown error ends it as failed with a safe message.
+export async function runCheckpointedJob(claimed:any,{service,owner=PROCESS_ID,work,failure='This job could not be completed. Try again.'}:{service:any,owner?:string,work:(workspace:any,context:any)=>Promise<any>,failure?:string}){
+ let job=claimed;
+ const workspace=await service.entities.Workspace.get(job.workspace_id).catch(()=>null);
+ if(!workspace)return finish(job.id,owner,{status:'failed',stage:'failed',error:'This customer no longer exists.',event:{kind:'failed'}});
+ const context={
+  checkpoint:{...(job.checkpoint||{})},
+  payload:job.payload||{},
+  cancelled:()=>job.status==='cancel_requested',
+  step:async(stage:string,{done,total,checkpoint}:{done?:number,total?:number,checkpoint?:any}={})=>{
+   if(checkpoint)context.checkpoint={...context.checkpoint,...checkpoint};
+   job=await heartbeat(job.id,owner,{stage,checkpoint:context.checkpoint,...(Number.isFinite(done)&&Number.isFinite(total)?{progress:{done,total}}:{})});
+   return job;
+  },
+ };
+ let result;
+ try{result=await work(workspace,context);}
+ catch(error){
+  if(error instanceof LeaseLost)throw error;
+  return finish(job.id,owner,{status:'failed',stage:'failed',error:safeError(error,failure),event:{kind:'failed'}});
+ }
+ if(context.cancelled())return finish(job.id,owner,{status:'cancelled',stage:'cancelled',event:{kind:'cancelled'}});
+ const total=Math.max(1,Number(job.progress?.total)||1);
+ return finish(job.id,owner,{status:'completed',stage:'completed',progress:{done:total,total},result:result??null,counts:result?.counts||job.counts||{},event:{kind:'completed'}});
+}
+
 // Customer actions on a job.
 export async function cancelJob(id:string){
  return mutateJob(id,(job:any)=>{

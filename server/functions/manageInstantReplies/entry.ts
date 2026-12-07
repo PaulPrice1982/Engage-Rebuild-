@@ -12,6 +12,8 @@ import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, rea
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
 import { instantReplies, setInstantReply, unsupportedFigures, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
 import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
+import { enqueueJob, publicJob } from '../../shared/jobs.ts';
+import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal } from '../../shared/proposals.ts';
 
 const ANSWER_PREVIEW = 2000;
 const LIVE_HELP = 'Instant replies are prepared once your assistant is live on your website. Add your website address under Add to website first.';
@@ -82,6 +84,32 @@ export default async function (req) {
 
     if (body.action === 'list') {
       return Response.json({ items: await listItems(service, workspace), live: canWarm(workspace), message: canWarm(workspace) ? '' : LIVE_HELP });
+    }
+
+    // Spec v3.1 QQ-01 to QQ-05: Suggested quick replies from the shared conversation analysis.
+    if (body.action === 'generate') {
+      const { job, duplicate } = await enqueueJob({ workspace, user, type: 'conversation_analysis', requestId: String(body.requestId || '').slice(0, 80) });
+      return Response.json({ job, duplicate, message: duplicate ? 'An analysis is already running.' : 'Analysing your conversations. You can keep working; suggestions appear here when it finishes.' });
+    }
+    if (body.action === 'proposals') {
+      const [list, last] = await Promise.all([
+        listProposals(service, workspace, { type: 'quick_reply', q: body.q, status: body.status, sort: body.sort, page: body.page, pageSize: body.pageSize }),
+        lastAnalysis(service, workspace.id),
+      ]);
+      return Response.json({ ...list, job: publicJob(last.active), lastRun: last.finished ? { finished_at: last.finished.finished_at, result: last.finished.result || null } : null });
+    }
+    if (body.action === 'accept') {
+      const result = await acceptQuickReplies(service, workspace, { ids: body.ids, revisions: body.revisions || {}, actor: String(user.email || ''), idempotencyKey: body.idempotencyKey });
+      return Response.json({ ok: true, ...result });
+    }
+    if (body.action === 'supply') {
+      const result = await supplyAnswer(service, workspace, { id: body.id, answer: body.answer, expectedRevision: body.expectedRevision, actor: String(user.email || '') });
+      return result.error ? Response.json(result, { status: result.status }) : Response.json(result);
+    }
+    if (['proposal_edit', 'dismiss', 'restore_proposal'].includes(body.action)) {
+      const action = body.action === 'proposal_edit' ? 'edit' : body.action === 'dismiss' ? 'dismiss' : 'restore';
+      const result = await changeProposal(service, workspace, { id: body.id, action, expectedRevision: body.expectedRevision, actor: String(user.email || ''), answer: body.answer, aliases: body.aliases, title: body.title });
+      return result.error ? Response.json(result, { status: result.status }) : Response.json(result);
     }
 
     if (body.action === 'refresh') {

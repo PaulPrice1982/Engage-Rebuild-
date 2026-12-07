@@ -9,11 +9,16 @@ import {runDailyMaintenance} from '../shared/daily-maintenance.ts';
 import {analyseWorkspace} from '../functions/manageLearning/entry.ts';
 import {generateSectorDrafts} from '../functions/manageSectorLearning/entry.ts';
 import {onlyOne} from './coordination.ts';
+import {guidanceStage} from '../shared/guidance-retirement.ts';
+import {enqueueJob} from '../shared/jobs.ts';
 export function startDailyMaintenance(){
  if(process.env.PUBLIC_ORIGIN!=='https://engage-dev.mialab.co.uk'||process.env.SQL_DATABASE!=='Detent-Engage-Dev'||Number(process.env.PORT)!==3003)return ()=>{};
  const service={entities:entities('daily-maintenance'),integrations},client={asServiceRole:service};
  const jobs=[
-  ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>storeWebsitePage(client,ws,source,page,now),analyse:ws=>analyseWorkspace(service,ws,'daily-maintenance'),generate:sector=>generateSectorDrafts(service,sector,'daily-maintenance'),log:(event,id)=>console.error(JSON.stringify({event,id}))})],
+  ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>storeWebsitePage(client,ws,source,page,now),// Spec v3.1 MIG-01: once retirement starts no new behaviour updates or shared sector guidance are generated; the
+ // daily pass archives the workspace's records instead (a background job; repeating it is harmless).
+ analyse:async ws=>(await guidanceStage(service))==='off'?analyseWorkspace(service,ws,'daily-maintenance'):(await enqueueJob({workspace:ws,type:'guidance_migration'}).catch(()=>null),Response.json({retired:true})),
+ generate:async sector=>(await guidanceStage(service))==='off'?generateSectorDrafts(service,sector,'daily-maintenance'):Response.json({retired:true}),log:(event,id)=>console.error(JSON.stringify({event,id}))})],
   // Detent Memory: relearn from each active workspace's recent conversations; pre-answer newly learned questions.
   ['detent_memory',async()=>{const {refreshMemory}=await import('../shared/detent-memory.ts');const {activeConfig}=await import('../shared/bd.ts');const {scheduleAnswerWarm}=await import('../shared/speech-prewarm.ts');
    let refreshed=0,learned=0;

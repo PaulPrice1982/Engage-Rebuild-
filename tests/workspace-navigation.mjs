@@ -84,8 +84,11 @@ nextCleanup();
 
 const panels=['TelemetryDashboard','TenantPreferences','ConnectionsMarketplace','CustomerDataSettings','CustomerLearningSettings','SmallTalkStaffSettings','StaffControlsPanel','LeadsInbox','Button','StatusPill','CustomerActions','WorkspaceUsers','TenantAISettings','KnowledgePanel','AgentPlayground','AgentPanel','EmbedPanel','ConversationsPanel','LearningPanel','AgentInstructionsPanel','BdSetupPanel','ConversationFlowsPage','LeadsPanel','CalendarPanel','InstantRepliesPanel'];
 let query='?section=ai';
+// Spec v3.1 MIG-01: what the running backend reports. Retired by default in v3.1.
+let backendReadiness=new Set(['behaviour-updates-retired-v1']);
 const consoleView=mount('src/components/WorkspaceConsole.jsx','WorkspaceConsole',{
  ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,
+ loadBackendCapabilities:async()=>backendReadiness,readinessUnreachable:()=>false,
 });
 const workspace={id:'synthetic',business_name:'Test workspace',status:'active'};
 for(const section of workspaceSections(true)){
@@ -99,7 +102,15 @@ for(const [section,panel]of [['users','WorkspaceUsers'],['ai','TenantAISettings'
 }
 tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='SmallTalkStaffSettings'),'staff see the small talk rule');
 query='?section=ai';tree=consoleView.render({workspace,adminMode:true});check(nodes(tree).some(n=>n.type==='StaffControlsPanel'),'staff see the feature switches under AI & voice');
-query='?section=knowledge';tree=consoleView.render({workspace,adminMode:false});check(nodes(tree).some(n=>n.type==='LearningPanel'),'suggested improvements are on Knowledge');
+// Changed for spec v3.1 MIG-01 (the old check expected the panel unconditionally; the feature is now retired): the
+// behaviour-updates panel shows only when the backend confirms the feature is on, which is the 'off' rollback stage.
+query='?section=knowledge';tree=consoleView.render({workspace,adminMode:false});await Promise.resolve();tree=consoleView.render({workspace,adminMode:false});
+check(!nodes(tree).some(n=>n.type==='LearningPanel')&&nodes(tree).find(n=>n.type==='KnowledgePanel').props.onSuggestions===undefined,'retired: no behaviour updates on Knowledge');
+backendReadiness=new Set(['shared-coordination-v1']);const rollbackView=mount('src/components/WorkspaceConsole.jsx','WorkspaceConsole',{
+ ...Object.fromEntries(panels.map(name=>[name,name])),RegionalContext:{Provider:'RegionalProvider'},useToast:()=>({toast(){}}),useWorkspaceSidebar(){},useSearchParams:()=>[new URLSearchParams(query)],currentWorkspaceSection,
+ loadBackendCapabilities:async()=>backendReadiness,readinessUnreachable:()=>false});
+rollbackView.render({workspace,adminMode:false});await new Promise(resolve=>setTimeout(resolve,0));tree=rollbackView.render({workspace,adminMode:false});
+check(nodes(tree).some(n=>n.type==='LearningPanel'),'rollback stage: suggested improvements are on Knowledge again');
 query='?section=conversations';tree=consoleView.render({workspace,adminMode:false});check(!nodes(tree).some(n=>n.type==='LearningPanel'),'Conversations no longer contains improvement controls');
 check(currentWorkspaceSection('crm',false)==='leads','old callback bookmarks resolve to combined Leads area');
 console.log(checks+' workspace navigation checks passed');

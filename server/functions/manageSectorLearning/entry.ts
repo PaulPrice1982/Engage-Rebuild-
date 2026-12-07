@@ -4,6 +4,7 @@ import { createClientFromRequest } from '../../runtime/client.ts';
 import { asList } from '../../shared/guardrails.ts';
 import { SECTOR_KEYS, sectorTemplate } from '../../shared/persona.ts';
 import { scanConversations, clientTopics, aggregateTopics } from '../../shared/learning.ts';
+import { guidanceStage, behaviourUpdatesAvailable, RETIRED_MESSAGE } from '../../shared/guidance-retirement.ts';
 
 // Aggregation thresholds: one client's wording can never become a sector insight.
 const MIN_CLIENTS = 1;
@@ -51,6 +52,10 @@ export default async function(req) {
     const service = base44.asServiceRole;
     const now = new Date().toISOString();
 
+    // Spec v3.1 MIG-01: published sector guidance is added to every opted-in business without adoption, so no new
+    // sector guidance is generated or published once retirement starts. Retiring and deleting still work.
+    const stage = await guidanceStage(service);
+    if(!behaviourUpdatesAvailable(stage) && ['generate','publish'].includes(body.action)) return Response.json({error:RETIRED_MESSAGE,retired:true,stage},{status:410});
     if(body.action === 'list') {
       const counts = await Promise.all(SECTOR_KEYS.map(key=>service.entities.Workspace.count({sector:key,sector_learning_opt_in:true,customer_state:{$nin:['deleted','archived','suspended']}})));
       const participation = Object.fromEntries(SECTOR_KEYS.map((key,index)=>[key,counts[index]||0]));
