@@ -76,8 +76,9 @@ await closeDatabase();
 // Text rules for every page: UK English, DD/MM/YYYY, no em dashes.
 const US_SPELLINGS=/\b(color|colors|organization|organizations|organize|organized|authorize|authorized|authorization|behavior|canceled|canceling|center|centers|catalog|license|analyze|analyzed|customize|customized|prioritize|favorite|labeled|initialize|initialized|optimize|optimized|summarize|summarized|recognize|recognized|personalize|personalized|utilize|minimize|maximize)\b/i;
 async function textRules(page,label){
- // Visible text without form controls (time zone names such as America/North_Dakota/Center are proper names).
- const text=await page.evaluate(()=>{const main=document.querySelector('#console-main')||document.body;const copy=main.cloneNode(true);copy.querySelectorAll('select,option,textarea,input,script,style,[hidden]').forEach(node=>node.remove());document.body.appendChild(copy);copy.style.position='absolute';copy.style.left='-99999px';const out=copy.innerText;copy.remove();return out;});
+ // Visible text without form controls (time zone names such as America/North_Dakota/Center are proper names) or code
+ // blocks (the Add to website installation code is code, not wording).
+ const text=await page.evaluate(()=>{const main=document.querySelector('#console-main')||document.body;const copy=main.cloneNode(true);copy.querySelectorAll('select,option,textarea,input,script,style,pre,code,[hidden]').forEach(node=>node.remove());document.body.appendChild(copy);copy.style.position='absolute';copy.style.left='-99999px';const out=copy.innerText;copy.remove();return out;});
  check(!/—/.test(text),label+': no em dash'+(/—/.test(text)?' (found: "'+text.slice(Math.max(0,text.indexOf('—')-60),text.indexOf('—')+40).replace(/\s+/g,' ')+'")':''));
  const us=text.match(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)?.filter(d=>Number(d.split('/')[1])>12);
  check(!us?.length,label+': dates are DD/MM/YYYY'+(us?.length?' (found '+us.join(', ')+')':''));
