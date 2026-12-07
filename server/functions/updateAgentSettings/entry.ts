@@ -7,6 +7,7 @@ import {normaliseAssistantBehaviour,readAssistantBehaviour} from '../../shared/a
 import {capabilityEnabled,tenantCapability} from '../../shared/capabilities.ts';
 import {SMALL_TALK_MODES,smallTalkMode} from '../../shared/small-talk.ts';
 import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
+import {applySectorPreset} from '../../shared/sector-preset.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
@@ -69,6 +70,8 @@ export default async function(req) {
   // v0.7: a change made by Detent staff on a customer's behalf is in the staff audit log; customers' own edits are not.
   if(user.role==='admin'){const diff=changedFields(auth.workspace,changes,Object.keys(changes));if(diff.changed.length)await auditStaff(base44.asServiceRole,user,{workspaceId:auth.workspace.id,action:'customer.settings_saved_by_staff',before:diff.before,after:diff.after});}
   const workspace={...auth.workspace,...changes};
+  // v0.7 bridal stream: choosing a sector with a preset (Bridal) adds its starter guidance and enquiry questions.
+  if(changes.sector&&changes.sector!==(auth.workspace.sector||''))await applySectorPreset(base44.asServiceRole,workspace,user.email);
   const guidance=await adoptedGuidance(base44.asServiceRole,workspace.id);
   return Response.json({workspace,profile:effectiveProfile(workspace,guidance),smallTalk:{...smallTalk,enabled:workspace.small_talk===true,mode:smallTalkMode(workspace)}});
  } catch {return Response.json({error:'Settings could not be saved.'},{status:500});}
