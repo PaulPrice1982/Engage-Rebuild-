@@ -107,7 +107,7 @@ test('Shop or proactive messages switched on fails the day-one scope check',asyn
 test('production schema tool: package review passes and covers every reviewed table',async()=>{
  const review=await reviewPackage();
  assert.equal(review.migrations.length,REVIEWED_MIGRATIONS.length);
- assert.equal(review.migrations.at(-1).file,'database/016-detent-actions.sql');
+ assert.equal(review.migrations.at(-1).file,'database/022-scale-indexes.sql');
  const tables=schemaTables(read('database/001-initial.sql'));
  for(const name of ALL_FEATURE_TABLES)assert.ok(tables.includes(name),name);
  assert.equal(new Set(tables).size,tables.length);
