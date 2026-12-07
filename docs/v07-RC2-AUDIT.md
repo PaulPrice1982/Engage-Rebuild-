@@ -287,6 +287,18 @@ fix-live bfb11ea gate: 1023 tests, 1021 pass, 0 fail, 2 cancelled (Node 22); lin
 | D16 | Not in `docs/v07-QA-JOURNEYS.md` (D1 to D15 only) |
 | CRLF, em dashes, help | PASS |
 
+### Pre-audit 6: fix-threads f2cdadd (code read; 07/12/2026, about 00:10 UTC)
+
+| H-25 check | Result |
+|---|---|
+| One offer per topic | PARTIAL. Typed is enforced by the server (`offered` saved in `conversation_state`). On voice, the offer is recorded only if the reply matches the `noteSpokenOffer` regex; other wording allows a second offer. No voice end-to-end test |
+| Never with form, guard, minor, safeguarding, stop, answer-only or handover | **FAIL: answer-only is not blocked** (verified: typed `quiet` at `live-chat.ts:211` and voice `offersAllowed` at `live-voice.ts:343` omit the engagement mode; the legacy path has no `holdQualification` check). `keptBd` is not excluded. Voice form stacking: the saved instructions never carry both blocks. But in the turn where `booking_options` opens a form, the pre-tool instructions can still hold "Not yet offered"; only a prose rule prevents stacking, and there is no server strip and no voice test |
+| Voice block refreshed every turn and after guards | PASS (unit level) |
+| Answer cache | PASS (one offer on a cache hit) |
+| Command Centre, help, setting | PARTIAL: topics show as one line in the open conversation. Help `conversation-topics` has `reviewed_at` 2026-12-08, which is a future date. Default on; switched off in Assistant > Conversation behaviour |
+| Overlap with fix-live | `live-turn-plan.ts:132-133` route-resume wording is a second go-back mechanism; two go-back prompts are possible in one typed reply |
+| Hygiene | PASS (CRLF, JSON, no schema change, no em dashes) |
+
 ## Findings
 
 _Final audit._
