@@ -11,13 +11,14 @@ export const HISTORY_REPLAY=16;
 type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean,workspaceId?:string,visitorKey?:string,inFlight?:number};
 const sessions=new Map<string,Session>();
 
-// v0.7 limits: open Live text sockets are capped per customer and per visitor in each serving process
-// (ENGAGE_LIVE_TEXT_PER_CUSTOMER, default 500; ENGAGE_LIVE_TEXT_PER_VISITOR, default 2). At a cap the least recently
-// used idle socket is closed first; its conversation loses nothing (the next message replays its history into a new
-// socket). Only when every socket at the cap is mid-reply is the new turn refused, and only past twice the customer
-// cap (a burst of genuine visitors is still answered) or past the visitor cap (one visitor holding several busy
-// conversations is a script).
-export const liveTextCaps=(env:any=process.env)=>({customer:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_CUSTOMER))||500),visitor:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_VISITOR))||2)});
+// v0.7 limits: our own caps never turn a genuine visitor away. Per customer there is no cap on open Live text sockets by
+// default (each customer is designed for 5,000 simultaneous typed conversations); staff are alerted once a day when a
+// customer reaches ENGAGE_LIVE_TEXT_ALERT (default 4,000, 80%) in one process. ENGAGE_LIVE_TEXT_PER_CUSTOMER sets an
+// optional cap (0 or unset: none). Per visitor, ENGAGE_LIVE_TEXT_PER_VISITOR (default 2): the least recently used idle
+// socket is closed first, and its conversation loses nothing (the next message replays its history into a new socket).
+// Only one visitor holding more busy conversations than that at once (a script) is refused.
+export const liveTextCaps=(env:any=process.env)=>({customer:Math.max(0,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_CUSTOMER))||0),visitor:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_VISITOR))||2),
+ alert:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_ALERT))||4000)});
 export function makeRoom(workspaceId:string,visitorKey:string,caps=liveTextCaps()){
  const open=(match:(s:Session)=>boolean)=>[...sessions.entries()].filter(([,s])=>!s.closed&&match(s));
  const trim=(match:(s:Session)=>boolean,cap:number)=>{
@@ -26,7 +27,16 @@ export function makeRoom(workspaceId:string,visitorKey:string,caps=liveTextCaps(
   return rows.length;
  };
  if(visitorKey&&trim(s=>s.workspaceId===workspaceId&&s.visitorKey===visitorKey,caps.visitor)>=caps.visitor)throw Object.assign(Error('Live is busy for this visitor'),{liveBusy:'visitor'});
- if(workspaceId&&trim(s=>s.workspaceId===workspaceId,caps.customer)>=caps.customer*2)throw Object.assign(Error('Live is busy for this customer'),{liveBusy:'customer'});
+ if(workspaceId&&caps.customer>0&&trim(s=>s.workspaceId===workspaceId,caps.customer)>=caps.customer)throw Object.assign(Error('Live is busy for this customer'),{liveBusy:'customer'});
+ const customerOpen=workspaceId?open(s=>s.workspaceId===workspaceId).length:0;
+ if(workspaceId&&customerOpen+1>=caps.alert)void liveTextAlert(workspaceId,customerOpen+1,caps.alert);
+ return customerOpen;
+}
+// Lazily loaded so this module stays free of the database for its unit tests.
+async function liveTextAlert(workspaceId:string,open:number,alert:number){
+ try{console.warn(JSON.stringify({event:'live_text_customer_alert',workspace_id:workspaceId,open,alert}));
+  const [{raiseAlert},{entity}]=await Promise.all([import('./usage-limits.ts'),import('../runtime/store.ts')]);
+  await raiseAlert({entities:{UsageAlert:entity('UsageAlert')}},{id:workspaceId},{kind:'typed_connections',threshold:alert,detail:{open}});}catch{}
 }
 export const openLiveSessionsFor=(workspaceId:string)=>[...sessions.values()].filter(s=>!s.closed&&s.workspaceId===workspaceId).length;
 

@@ -21,7 +21,6 @@ const store=await import('../../server/runtime/store.ts');
 const {createApp}=await import('../../server/app.ts');
 const {useLiveVoiceTransport,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
 const {useLiveTurn}=await import('../../server/shared/live-chat.ts');
-const {LIVE_VOICE_MAX_MS}=await import('../../server/shared/live-voice.ts');
 const {classifyUsage}=await import('../../server/shared/billing.ts');
 const {STOP_REPLY,SAFEGUARDING_REPLIES}=await import('../../server/shared/visitor-safety.ts');
 const {seedBridalWorkspace,BRIDAL_OWNER}=await import('../../scripts/e2e-booking-seed.ts');
@@ -310,9 +309,9 @@ test('4. transcripts are stored as spoken, shown in the conversation history and
 // v0.7 limits: this test was written for the old behaviour (a silent 15-minute cut-off, two calls per customer, a bare
 // "Voice is busy" error). The product owner's requirement changed: no hard stop without warning, capacity sized for
 // real use, and typed chat offered when voice is full. It now checks the new behaviour.
-test('5. limits: a warned, graceful end at the customer\'s call length, ten calls per customer by default, the platform cap, typed chat when full',async()=>{
- assert.equal(LIVE_VOICE_MAX_MS,900000,'the old constant is no longer used for calls');
- const workspace=await plainWorkspace({live_voice_session_limit:2});
+test('5. limits: a warned, graceful end at the customer\'s call length, no per-customer cap by default, the platform cap, typed chat when full',async()=>{
+ assert.equal('LIVE_VOICE_MAX_MS' in await import('../../server/shared/live-voice.ts'),false,'the fixed 15-minute constant is gone');
+ const workspace=await plainWorkspace({voice_hard_cap:2});// a staff-set hard cap (none by default)
  const a=visitor(workspace.embed_key),b=visitor(workspace.embed_key),third=visitor(workspace.embed_key);
  const first=await startCall(a),second=await startCall(b);
  assert.equal(first.started.status,200);assert.equal(second.started.status,200);
@@ -334,10 +333,10 @@ test('5. limits: a warned, graceful end at the customer\'s call length, ten call
  assert.equal(first.provider.hangups,1,'the provider call is hung up at the limit');
  assert.ok(await store.entity('Conversation').get(a.session.conversationId),'the conversation is kept for typed chat');
  await second.stop();
- // A customer without its own setting has ten calls at once (it was two).
+ // A customer without a staff-set hard cap is not capped (it was two).
  const roomy=await plainWorkspace(),three=[];for(let i=0;i<3;i++)three.push(await startCall(visitor(roomy.embed_key)));
  assert.deepEqual(three.map(c=>c.started.status),[200,200,200]);for(const c of three)await c.stop();
- // Platform cap (LIVE_VOICE_MAX_SESSIONS, default 100) counts open calls across every customer and process.
+ // Platform cap (measured per-process capacity times processes; LIVE_VOICE_MAX_SESSIONS overrides) counts open calls across every customer and process.
  const other=await plainWorkspace(),held=await startCall(visitor(workspace.embed_key));
  process.env.LIVE_VOICE_MAX_SESSIONS='1';
  try{

@@ -13,7 +13,7 @@ import {admissionLimits,DAY} from './chat-admission.ts';
 
 export const MESSAGE_ALERT_KINDS=['daily_messages','message_rate','conversation_length','visitor_abuse'] as const;
 // Shown in the staff console's Usage alerts today panel (message alerts per customer, plus the platform voice cap).
-export const STAFF_FLAG_KINDS=[...MESSAGE_ALERT_KINDS,'voice_platform_capacity'] as const;
+export const STAFF_FLAG_KINDS=[...MESSAGE_ALERT_KINDS,'voice_calls','voice_platform_alert','voice_platform_capacity','typed_connections'] as const;
 export const utcDay=(now:Date=new Date())=>now.toISOString().slice(0,10);
 const listOf=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 // Alerts already recorded by this process, so a busy day costs one database read per alert, not one per message.
@@ -131,4 +131,20 @@ export async function platformVoiceFull({service,limit,open,send,now=new Date()}
  }
  await service.entities.UsageAlert.update(alert.id,{status:sent?'sent':'recorded',sent_at:sent?now.toISOString():undefined}).catch(()=>{});
  return true;
+}
+
+// v0.7 limits: early warnings for voice capacity, never refusals. A customer reaching its voice alert (default 800
+// simultaneous calls, 80% of the 1,000 it is designed for) and the platform reaching 70% of its measured capacity are
+// each logged and recorded once a UTC day, and show under Usage alerts today in the staff console.
+export async function voiceCapacityAlerts({service,workspace,admission,now=new Date()}:{service:any,workspace:any,admission:any,now?:Date}){
+ const raised:string[]=[];
+ if(admission?.alerts?.customer){
+  console.warn(JSON.stringify({event:'voice_customer_alert',workspace_id:workspace.id,open:admission.tenantOpen+1,alert:admission.tenantAlert,at:now.toISOString()}));
+  if(await raiseAlert(service,workspace,{kind:'voice_calls',threshold:admission.tenantAlert,now,detail:{open:admission.tenantOpen+1}}))raised.push('voice_calls');
+ }
+ if(admission?.alerts?.platform){
+  console.warn(JSON.stringify({event:'voice_platform_alert',open:admission.open+1,alert:admission.platformAlert,limit:admission.platform,at:now.toISOString()}));
+  if(await raiseAlert(service,{id:PLATFORM_SCOPE},{kind:'voice_platform_alert',threshold:admission.platformAlert,now,detail:{open:admission.open+1,limit:admission.platform}}))raised.push('voice_platform_alert');
+ }
+ return raised;
 }

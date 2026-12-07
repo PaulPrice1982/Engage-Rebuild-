@@ -101,8 +101,8 @@ test('an upload holding its locks does not delay a visitor turn or a settings ch
 // those numbers are alert thresholds and only the per-visitor and per-address abuse limits refuse. The assertions on the
 // old refusals and ceilings were therefore wrong and now check the new rule.
 test('chat admission: the customer allowances are alerts only; per-visitor and per-address abuse limits refuse and give hits back',async()=>{
- assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:20,address:300},'defaults (one source of truth)');
- assert.deepEqual(admissionLimits({daily_message_limit:5000,minute_message_limit:900,visitor_minute_limit:30,conversation_message_alert:200},{}),{minute:900,day:5000,conversation:200,visitor:30,address:300},'staff overrides apply');
+ assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:30,address:1000},'defaults (one source of truth)');
+ assert.deepEqual(admissionLimits({daily_message_limit:5000,minute_message_limit:900,visitor_minute_limit:30,conversation_message_alert:200},{}),{minute:900,day:5000,conversation:200,visitor:30,address:1000},'staff overrides apply');
  assert.deepEqual(admissionCeilings({ENGAGE_MAX_DAILY_MESSAGES:'10'}),{minute:10_000,day:1_000_000},'ceilings never go below the alert bounds');
  const admit=counterAdmission({hit:coord.counterHit,release:coord.counterRelease,value:coord.counterValue},{ENGAGE_VISITOR_MINUTE_LIMIT:'3',ENGAGE_ADDRESS_MINUTE_LIMIT:'100'});
  const workspace={id:'ws-admission',minute_message_limit:20,daily_message_limit:10};
