@@ -70,11 +70,14 @@ test('AT64 one visitor\'s answer generation does not hold a lock that delays ano
  const locks=keyedLock();
  let releaseA:()=>void;const aWaiting=new Promise<void>(resolve=>{releaseA=resolve;});
  let heldDuringGeneration:string[]=[];
+ // B starts once A is provably generating (was a fixed 20 ms wait: A's first turn now takes longer than that to reach the
+ // model, so A's snapshot caught B's own short admission lock, which is not a lock held by A).
+ let aGenerating:()=>void;const aStarted=new Promise<void>(resolve=>{aGenerating=resolve;});
  let calls=0;
- const ctx=await fixture({beforeAnswer:async()=>{if(++calls===1){heldDuringGeneration=[...locks.held];await aWaiting;}}});
+ const ctx=await fixture({beforeAnswer:async()=>{if(++calls===1){heldDuringGeneration=[...locks.held];aGenerating!();await aWaiting;}}});
  const options={admit:(work,key)=>locks.run(String(key),work),lock:(key,work)=>locks.run(key,work)};
  const visitorA=ctx.post(ctx.chat,{message:'Do you install garden offices?',turnId:'turn-visitor-a1'},options);
- await new Promise(resolve=>setTimeout(resolve,20));
+ await aStarted;
  const visitorB=await Promise.race([ctx.post(ctx.chat,{message:'Do you install garden studios?',turnId:'turn-visitor-b1'},options),new Promise((_,reject)=>setTimeout(()=>reject(Error('Visitor B was blocked behind visitor A')),3000))]);
  assert.equal((visitorB as Response).status,200,'Visitor B completes while visitor A is still generating');
  releaseA!();
