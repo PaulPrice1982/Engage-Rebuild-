@@ -61,7 +61,9 @@ const HELP_TERMS:Record<EntitledFeature,RegExp>={
  detent_actions_v1:/detent actions?\b/i,
  commerce_v1:/shop and payments|basket|secure payment page|buy through the assistant/i,
 };
-export const staffOnlyGuide=(article:{category?:string,body?:string})=>article?.category==='Detent staff'||/^Detent staff only\b/.test(String(article?.body||''));
+// The Bridal Dev demo comparison is a Detent-only demo guide (it describes a provider choice customers do not have).
+export const STAFF_ONLY_GUIDES=['bridal-realtime-voice-comparison'];
+export const staffOnlyGuide=(article:{key?:string,category?:string,body?:string})=>STAFF_ONLY_GUIDES.includes(String(article?.key||''))||article?.category==='Detent staff'||/^Detent staff only\b/.test(String(article?.body||''));
 export function planHelpBody(workspace:any,body:string,env:any=process.env){
  const off=ENTITLED_FEATURES.filter(key=>!featureEntitled(workspace,key,env)).map(key=>HELP_TERMS[key]);
  if(!off.length)return body;

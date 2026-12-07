@@ -10,7 +10,7 @@ export default async function(req:Request){try{
  if(!await helpAccess(service,user,body.workspaceId))return Response.json({error:'Ask Detent is available to active customer portal accounts.'},{status:403});
  // v0.7 day-one gating: customers do not see guides for features that are not part of their plan; Detent staff see all.
  const workspace=user.role==='admin'?null:await service.entities.Workspace.get(String(body.workspaceId)).catch(()=>null);
- const hide=(key:string,article?:any)=>!!workspace&&(hiddenHelpKey(workspace,key)||staffOnlyGuide(article||{}));
+ const hide=(key:string,article?:any)=>!!workspace&&(hiddenHelpKey(workspace,key)||staffOnlyGuide({...(article||{}),key}));
  const rewrite=(text:string)=>workspace?planHelpBody(workspace,text):text;
  if(body.action==='list'||body.action==='adminList')return Response.json({articles:await helpLibrary(service,body.action==='adminList',hide,rewrite)});
  if(body.action==='ask'){const result=await answerHelp(service,user,body,hide,rewrite);return Response.json(result,{status:result.limited?429:200});}
