@@ -37,10 +37,11 @@ export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream
 }
 
 // The side-connection logic: lookups, saving and turns for the widget. Pure enough to test with a fake session.
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core=''}:{
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[]})=>Promise<any>,
- onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string}){
+ onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
+ classify?:(question:string,lookups:number)=>string}){
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false;
  // Lookups from earlier in this call: a figure found then is not new when Live repeats it.
  const earlier:string[]=[];
@@ -48,7 +49,8 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  const samples={useful:[] as number[],holding:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
  const finish=async(text:string,interrupted:boolean)=>{
   await Promise.race([visitorSaved,new Promise(resolve=>setTimeout(resolve,1500))]);
-  const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{})};
+  const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
+   ...(classify?{response_class:classify(question,lookups.length)}:{})};
   const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
   const reply=await saveAgent({text,interrupted,timings,audit,lookups}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});

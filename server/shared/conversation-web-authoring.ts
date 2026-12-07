@@ -10,13 +10,16 @@ export const TOOLS=['check_availability','create_booking','send_email','submit_r
 export const digest=(value:any)=>createHash('sha256').update(JSON.stringify(value??null)).digest('hex');
 
 // Plain-language reasons that stop publication.
-export function publicationBlockers({graph,sourceIds,imports=[],published,separation=false,approval=null,revision=0,editor='',publisher=''}:any){
+export function publicationBlockers({graph,sourceIds,imports=[],published,separation=false,approval=null,revision=0,editor='',publisher='',replies=null}:any){
  const blockers:string[]=[];
  if(!published)blockers.push('Publish your enquiry setup first. The Conversation Web is published together with it.');
  if(!graph)blockers.push('There is no draft Conversation Web to publish yet.');
  else{
   blockers.push(...validateGraph(graph,{sourceIds}).errors);
   for(const node of graph.nodes||[])if(node.tools!==undefined&&(!Array.isArray(node.tools)||node.tools.some((t:any)=>!TOOLS.includes(t))))blockers.push('Node '+node.id+' uses an action that is not available.');
+  // Spec v3.1 FLOW-02d: a step linked to a Suggested quick reply needs that reply to still be active (accepted, not removed).
+  if(Array.isArray(replies)){const active=new Set(replies.filter((r:any)=>r?.proposal_id&&['confirmed','edited'].includes(r.status)).map((r:any)=>r.proposal_id));
+   for(const node of graph.nodes||[])for(const id of Array.isArray(node.linked_reply_ids)?node.linked_reply_ids:[])if(!active.has(id))blockers.push('Step '+node.id+' is linked to a quick reply that is no longer active. Accept it again on the Instant replies page, or remove the link.');}
  }
  for(const job of imports)for(const item of job?.proposal?.items||[])if(item.kind==='conflict'&&!(job.resolved_items||[]).includes(item.id)&&(job.merged_items||[]).length)
   blockers.push('A transcript you used ('+job.file_name+') states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain. Review it and mark it resolved before publishing.');

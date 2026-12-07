@@ -34,7 +34,8 @@ import {deviceClass,createTurnTakingStats} from '../shared/turn-taking.ts';
 import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
-import {liveEngineEnabled,liveTools,liveConversationPatch,approvedAnswers} from '../shared/live-chat.ts';
+import {liveEngineEnabled,liveTools,liveConversationPatch} from '../shared/live-chat.ts';
+import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
 import {buildInstructions,exampleExchanges,liveModel} from '../shared/live-brain.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER} from './live-brain-voice.ts';
 import {handoffConfig} from '../shared/handoff.ts';
@@ -287,7 +288,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const opening=voiceOpening(conversation,{formQuestion:'',greeting:assistantOpening(behaviour),known});
  const guidance=(Array.isArray(guidanceRows)?guidanceRows:[]).map((row:any)=>String(row?.guidance||'')).filter(Boolean);
  const core=await liveCorePack(service,workspace.id).catch(()=>'');
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:approvedAnswers(workspace),channel:'voice',booking:live.booking,known:factsContext(live.state),core});
+ // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
+ const liveApproved=await liveApprovedAnswers(service,workspace).catch(()=>[]);
+ const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core});
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
@@ -300,7 +303,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   if(!dependencies.Socket)try{usageRecord=await entity('AgentUsage').create({workspace_id:workspace.id,provider:'openai',model:liveModel(),operation:'live_voice_session',status:'open',conversation_id:conversation.id});}catch{usageRecord=null;}
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
-  const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,
+  const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
    saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,sources:[],grounded:false});
     lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};return message;},
    saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{
@@ -312,7 +315,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});
      const learned=live.ops.length>0;live.ops.length=0;live.bd=null;
      // Live keeps what the visitor has told it up to date for the rest of the call.
-     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:approvedAnswers(workspace),channel:'voice',booking:live.booking,known:factsContext(live.state),core})}});});
+     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core})}});});
     return {messageId:message.id,sources,grounded,bd};},
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});

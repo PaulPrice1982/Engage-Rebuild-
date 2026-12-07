@@ -14,7 +14,8 @@ import {listImports,saveImport,draftGraph,saveDraftGraph} from '../../shared/tra
 import {tenantCapability} from '../../shared/capabilities.ts';
 import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 import {enqueueJob,publicJob} from '../../shared/jobs.ts';
-import {listProposals,lastAnalysis,previewFlow,simulateFlow,applyFlowProposals,markDrafted,changeProposal} from '../../shared/proposals.ts';
+import {instantReplies} from '../../shared/instant-replies.ts';
+import {listProposals,lastAnalysis,previewFlow,simulateFlow,applyFlowProposals,markDrafted,changeProposal,activeReplyIds} from '../../shared/proposals.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
 
@@ -46,7 +47,7 @@ export default async function(req:Request){
    const published=versions.find((v:any)=>v.status==='published')||null;
    const ev=await evidence(service,workspace.id);
    const state=()=>({graph,revision,live:published?.conversation_web||null,validation:graph?validateGraph(graph,{sourceIds:ev.sourceIds}):{valid:false,errors:[]},approval:record.conversation_web_approval||null,editedBy:record.conversation_web_edited_by||'',separation,
-    blockers:publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email}),
+    blockers:publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email,replies:instantReplies(workspace)}),
     history:versions.map((v:any)=>({version:v.version,status:v.status,published_at:v.published_at||'',published_by:v.published_by||'',hasWeb:!!v.conversation_web,publication:v.conversation_web_publication||null})),
     imports:imports.map((job:any)=>({id:job.id,file_name:job.file_name,status:job.status,conversations:job.conversations||1,generated:job.generated===true,created_at:job.created_at,flags:job.flags,redaction:job.redaction,proposal:job.proposal,merged_items:job.merged_items||[],resolved_items:job.resolved_items||[],answered_items:job.answered_items||[]})),
     sources:ev.sources.map((s:any)=>({id:s.id,title:s.title||'Approved knowledge'}))});
@@ -65,13 +66,13 @@ export default async function(req:Request){
    if(body.action==='preview_proposal'||(body.action==='simulate'&&body.proposalId)){
     const proposal=await service.entities.ConversationProposal.get(String(body.proposalId||'')).catch(()=>null);
     if(!proposal||proposal.workspace_id!==workspace.id||proposal.type!=='flow')return fail('This suggestion no longer exists. Refresh the list.',404);
-    if(body.action==='preview_proposal')return Response.json({...previewFlow(graph,proposal,ev),revision});
-    return Response.json(simulateFlow(graph,proposal,ev,body.messages));
+    if(body.action==='preview_proposal')return Response.json({...previewFlow(graph,proposal,{...ev,activeReplyIds:activeReplyIds(workspace)}),revision});
+    return Response.json(simulateFlow(graph,proposal,{...ev,activeReplyIds:activeReplyIds(workspace)},body.messages));
    }
    if(body.action==='apply_proposals'){
     if(!allowed(workspace,user,'editors'))return fail('You do not have permission to edit the Conversation Web.',403);
     if(!expect())return stale();
-    const result=await applyFlowProposals(service,workspace,{record,graph,revision,ids:body.ids,actor:email,known:ev,saveDraftGraph});
+    const result=await applyFlowProposals(service,workspace,{record,graph,revision,ids:body.ids,actor:email,known:{...ev,activeReplyIds:activeReplyIds(workspace)},saveDraftGraph});
     return Response.json({results:result.results,drafted:result.drafted,revision:result.revision,validation:result.graph?validateGraph(result.graph,{sourceIds:ev.sourceIds}):null});
    }
    if(['dismiss_proposal','restore_proposal'].includes(body.action)){
@@ -122,7 +123,7 @@ export default async function(req:Request){
    if(body.action==='publish'){
     if(!allowed(workspace,user,'publishers'))return fail('You do not have permission to publish the Conversation Web.',403);
     if(!expect())return stale();
-    const blockers=publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email});
+    const blockers=publicationBlockers({graph,sourceIds:ev.sourceIds,imports,published,separation,approval:record.conversation_web_approval,revision,editor:record.conversation_web_edited_by||'',publisher:email,replies:instantReplies(workspace)});
     if(blockers.length)return fail('Resolve these before publishing.',400,{blockers});
     const approval=separation?record.conversation_web_approval:{revision,digest:digest(graph),by:email,at:new Date().toISOString()};
     const publication={draft_revision:revision,digest:digest(graph),published_by:email,approved_by:approval.by,approved_at:approval.at,

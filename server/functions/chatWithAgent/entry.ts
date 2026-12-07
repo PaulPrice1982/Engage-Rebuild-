@@ -20,6 +20,7 @@ import {similarQuestion,warmCandidates} from '../../shared/instant-match.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
+import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
 import {createStreamedAnswer,priceReview,streamedUnitCheck,streamingAnswersEnabled,streamingSchema,turnPriceFacts} from '../../shared/streamed-answer.ts';
 import {ANSWER_MAX_OUTPUT_TOKENS,CATALOGUE_RETRIEVAL,answerRecords,answerSchema,buildAnswerPrompt,catalogueQuestion,promptPassages} from '../../shared/answer-prompt.ts';
@@ -35,7 +36,7 @@ import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
 import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
-import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent} from '../../shared/conversation-web.ts';
+import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent,guardPosition} from '../../shared/conversation-web.ts';
 import {memoryStart,memoryConsentUpdate,forgetRequested,forgetTurn,welcomeBack,withoutRecalled,answeredState,recalledFacts} from '../../shared/visitor-memory.ts';
 import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_TALK_STATUS} from '../../shared/small-talk.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
@@ -155,6 +156,40 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   if(volunteered.length)applyState(s=>recordFacts(s,volunteered,factOptions).state);
   const [guardrails,behaviour]=await Promise.all([platformGuardrails.active(),readAssistantBehaviour(service,workspace)]);
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
+  // Spec v3.1 RT-01 to RT-04: answer first. A question that matches an accepted instant reply is answered straight
+  // away, before any model call, on text and voice (server/shared/answer-first.ts). Anything else takes the full path.
+  if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
+   const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
+   if(instant?.answer){
+    const answer=instant.answer,answerReadyMs=Math.round(performance.now()-requestStarted);
+    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
+    // Released at once: the widget shows it and voice starts speaking it while the turn is recorded.
+    if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[],responseClass:'instant'});}catch{}
+    // RUN-01e: a journey the visitor is part-way through is suspended, not lost, so it can be resumed afterwards.
+    if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
+     const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
+     return setWebPosition(s,{version:instant.entry.version,route:instant.entry.route,node:instant.entry.node,stack:kept});},'route');
+    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',match:instant.how,proposal_id:instant.proposal_id,evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
+     ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
+     timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
+    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
+    response.messageId=reply.id;
+    const committed=await conversationLock(async()=>{
+     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     if(!isCurrentRevision(fresh,inputRevision))return false;
+     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
+      ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
+     return true;
+    });
+    if(committed)return Response.json(response);
+    await service.entities.Message.delete(reply.id).catch(()=>{});
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);const facts=stateOps.filter(item=>item.kind==='fact');
+     await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
+      ...(facts.length?{conversation_state:facts.reduce((next,item)=>item.op(next),readState(fresh))}:{})});});
+    return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
+   }
+  }
   const history=(conversation.message_count||0)>0 ? asList(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:guided?61:9})).filter(item=>item.id!==visitorMessage.id||!item.id).reverse() : [];
   // v0.14 ChatGPT Live: every typed turn is answered by the one Live model, with this business's knowledge, flow,
   // guidance, booking method and approved answers supplied as instructions and lookups (server/shared/live-chat.ts).
@@ -503,7 +538,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
     const knowledgeSources=asList(await service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-created_date',500));
     const check=validateGraph(graph,{sourceIds:new Set(knowledgeSources.filter(s=>s.approved===true&&!s.archived&&s.status==='ready').map(s=>s.id))});
     if(check.valid){
-     const position=webPosition(conversation),intent=classifyIntent(message),intents=classifyIntents(message);
+     const position=guardPosition(graph,webPosition(conversation)),intent=classifyIntent(message),intents=classifyIntents(message);
      const entered=selectRoute(graph,{message,intent,intents,state:visitorState});
      let route=position.route,node=position.node,stack=position.stack,resumed='';
      // P2-06: once a side route has finished, the conversation returns to the goal it suspended.
@@ -739,7 +774,7 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
   const deliveredQuestion=bd?.question&&!outstanding?(engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}:null;
   if(deliveredQuestion)applyState(s=>recordQuestion(s,{key:bd.question.key,concept:conceptFor(deliveredQuestion),wording:bd.question.wording,messageId:questionMessage?.id||reply.id,channel}).state,'question');
   if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state,'question');
-  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1'};
+  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified'};
   // Commit against the freshly read record: counts and state are applied to what is stored now, not to the
   // copy read when the turn began, and the turn's outcome is recorded for retries.
   const committed=await conversationLock(async()=>{

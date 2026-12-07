@@ -6,7 +6,7 @@
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
 import {liveTextTurn} from './live-text.ts';
 import {recordFacts,factsContext,readState} from './conversation-state.ts';
-import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled} from './conversation-web.ts';
+import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
@@ -35,6 +35,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>()};
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
+ if(graph)self.position=guardPosition(graph,self.position);
  self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
@@ -101,7 +102,7 @@ export async function liveChatTurn(ctx:any){
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
- const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:live.bd,questionMessageId:'',answerVersion:'live-v1',...(result?.simulated?{simulated:true}:{})};
+ const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:live.bd,questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{})};
  const committed=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
   if(!isCurrentRevision(fresh,inputRevision))return false;

@@ -242,7 +242,71 @@ answer-first path (WP4) is what closes that gap.
 | QQ-proof | Text path covered by tests here; browser and voice run unverified | Voice needs the live provider (blocked here) |
 | FLOW-01, FLOW-02, FLOW-02a | Implemented and verified | Amber button and drawer; preview, simulate and Open in editor write nothing (spec31-proposals, spec31-ui.mjs) |
 | FLOW-02b, FLOW-02c | Implemented and verified | Approve into draft only, at the revision seen, clears approval; publishing unchanged and separate |
-| FLOW-02d, FLOW-04, FLOW-05 | Planned for WP4 | Publication blockers for linked replies and the node-existence guard land with the answer-first runtime |
+| FLOW-02d, FLOW-04, FLOW-05 | See WP4 below | |
+
+### WP4 and WP5: answer-first runtime, flow entry, load evidence and handoff (2026.12.07v0.5)
+
+| ID | Status | Evidence |
+|---|---|---|
+| RUN-01 | Implemented and verified | server/shared/answer-first.ts reads the same conversation state and published graph as the full path (spec31-answer-first) |
+| RUN-01a | Implemented and verified | Workspace resolved server-side from the key; replies come from that workspace record only; approved-knowledge cache keyed per workspace and knowledge revision |
+| RUN-01b | Implemented and verified | Exact match on question or alias, else the strict similarQuestion matcher (negation, numbers, fact words must agree); a removed question never matches (spec31-answer-first test 1). The existing calibration tests for similarQuestion still pass |
+| RUN-01c | Implemented and verified | Figures and claim words re-checked against approved knowledge on every use; withdrawn evidence falls through to the full path (test 5). Live voice is given only replies that pass the same check (test 9). See departure 7 for the limit of the check |
+| RUN-01d | Implemented and verified | Entry by linked reply id or by the entry step's aliases; the next turn continues from that step (test 6) |
+| RUN-01e | Implemented and verified | A journey in progress is suspended onto the stack when a linked reply enters another route (test 8); an unlinked side question leaves the journey where it was (test 10). Active forms and booking steps are never interrupted (test 2) |
+| RUN-02 | Text and application voice: implemented and verified. ChatGPT Live voice: implemented, unverified | Same handler and early-release hook for application voice (test 4). Live voice speaks through the provider, so see departure 10 |
+| RUN-03 | Implemented and verified | One module (answer-first.ts) shared by text, application voice and Live voice; no second store |
+| RUN-worked | Implemented and verified (text) | Test 10: side question answered instantly mid-journey, journey kept. Known-fact skipping is the existing selector, covered by conversation-web and flexible-web tests |
+| PERF-01 | Text: met locally for instant at 300 users (0 misses), not met under burst or at 1,000 users. Voice: unverified | Table below. Target-environment run is action T5, real voice T6 |
+| PERF-02, PERF-03 | Implemented; text verified, voice unverified | `responseClass` in every chat response; `answer_ready_ms` in the instant turn trace; Live voice records `speech_end_to_audio_ms` and `response_class`; scripts/load/voice-probe.mjs summarises them |
+| PERF-04 | Implemented and verified | qualify.mjs reports p50, p95, p99, max and misses per channel and class; voice-probe.mjs for voice |
+| PERF-05 | Verified locally | WP4 is faster than the baseline in every row below |
+| CAP-01, CAP-02 | Local stages 300 and 1,000 run; 3,000 and the target environment unverified | evidence/wp4-300-o.json, wp4-300-b.json, wp4-1000-o.json |
+| FLOW-02d | Implemented and verified | Publication is blocked while a step links to a quick reply that is not confirmed or edited; flows approved into the draft link only to live replies (test 7) |
+| FLOW-04 | Implemented and verified | guardPosition: a stored step that no longer exists restarts the route at its entry, or leaves the route (test 7) |
+| FLOW-05 | Implemented and verified | Publish response unchanged (activation in the same transaction); staged uploads invisible until activation (WP2) |
+| SCALE-05 | Partly | Approved-knowledge cache per workspace with revision key and 30 s expiry; bounded job queues (WP2). No prewarm beyond the existing core pack |
+| SCALE-06 | Unverified; script supplied | scripts/load/quota-check.mjs; action A1 |
+| SCALE-07 | Implemented and verified | Instant turns commit under the conversation lock and are discarded (409) if a newer message superseded them; admission rejects counted (WP2) |
+
+WP4 load runs (simulated provider, ENGAGE_PROVIDER_STUB=on, one SQLite process, 3 turns per visitor; milliseconds to the
+first meaningful answer, measured by the client):
+
+| Run | Class | Turns | p50 | p95 | p99 | Max | Deadline misses | Errors / rejects |
+|---|---|---|---|---|---|---|---|---|
+| 300 overlapping | Instant | 450 | 5 | 17 | 27 | 83 | 0 | 0 / 0 |
+| 300 overlapping | Verified | 450 | 1178 | 1399 | 1480 | 1496 | 0 | 0 / 0 |
+| 300 burst | Instant | 448 | 492 | 946 | 975 | 981 | 0 | 0 / 0 |
+| 300 burst | Verified | 452 | 1793 | 2171 | 2309 | 2326 | 88 | 0 / 0 |
+| 1,000 overlapping, 2 tenants | Instant | 1537 | 46 | 283 | 1073 | 1740 | 20 | 0 / 0 |
+| 1,000 overlapping, 2 tenants | Verified | 1463 | 1334 | 2126 | 2816 | 3145 | 89 | 0 / 0 |
+
+Against the baseline (300 overlapping: instant p50 1388 ms with 452 of 461 misses) instant answers are now about 280
+times faster at the median and every one is inside 1 s at 300 users. The remaining misses are all in runs where
+every visitor submits at once, or at 1,000 users, on a single SQLite process with a simulated model delay. Those runs
+do not meet the zero-miss qualification rule. Whether the real deployment meets it (SQL Server, two or more web
+processes, real provider) can only be shown by the target-environment run (action T5). It is not claimed here.
+
+## Omission audit (final, 2026.12.07v0.5)
+
+Every row in this file, with its final status. **Verified** = implemented and proved by a test or run in this
+environment. **Unverified** = implemented, but the proof needs the target environment, real voice or a person.
+
+| Group | Verified | Unverified or blocked (and who) |
+|---|---|---|
+| Binding priorities | P0-speed (suite plus load), P0-sync, P0-isolation (local), P1-boards, DOC-use | P0-isolation at scale (T5) |
+| 1. Performance | PERF-02 to PERF-05 for text | PERF-01 zero misses under burst and at 1,000+ (T5); all voice timing (T6); CAP-01 and CAP-02 at 3,000 (T5) |
+| 2. Runtime | RUN-01, 01a to 01e, RUN-03, RUN-worked, RUN-02 for text and application voice | RUN-02 for ChatGPT Live voice (T6, departure 10) |
+| 3. Uploads | UP-01, 01a to 01e, UP-02 to UP-04 | None |
+| 4. Consistency | SYNC-01, T1 to T6, SYNC-02, SYNC-03, SYNC-05 | SYNC-04 other-tab convergence is by refresh and polling while a job runs, not push (departure 12) |
+| 5. Analysis and retirement | MIG-01, MIG-02, ANA-01 to ANA-03, DATA-01 | MIG-03 move to Retired needs sign-off (A2) |
+| 6. Quick replies | QQ-01, 01a to 01c, QQ-02 to QQ-04 | QQ-proof browser run with voice (T6) |
+| 7. Flows | FLOW-01, 02, 02a to 02d, FLOW-03 to FLOW-05 | FLOW-proof voice (T6) |
+| 8. Serving | SCALE-01 to 03, 07 to 09; SCALE-04 metrics | SCALE-04 sizing (T4); SCALE-05 partly (prewarm); SCALE-06 quotas (A1); SCALE-02 on the target (T3) |
+| 9. Acceptance | TEST-01, TEST-F1, TEST-F3, TEST-F5; TEST-F2 and TEST-F4 for text; CAP-M3 locally; TEST-03 harness | CAP-M1, M2, M4 and TEST-02 (T5, T6); TEST-F2 voice (T6) |
+| 10. Gates | G1, G2 | G3 (T5); G4 release sign-off (A3) |
+| Appendices | FIG-A1, FIG-A2, FIG-B (no example facts seeded), FIG-B-boundary, C-01 to C-13 mapped to rows above, C-interp | None |
+| Report | docs/spec-v3.1/COMPLETION-REPORT.md and OPERATIONS.md | |
 
 ## Departures
 
@@ -269,3 +333,15 @@ answer-first path (WP4) is what closes that gap.
    copied word for word. Otherwise the suggestion is marked Needs an answer. No wording is generated.
 9. **The classifier for old guidance is rule-based.** Classification uses fixed patterns, so it is repeatable and can
    be reviewed before sign-off; Detent staff see the counts per class in the retirement panel.
+10. **ChatGPT Live voice is answered first by Live itself, not by Engage.** In a Live call the browser's audio goes
+    straight to the provider and Live speaks its own reply, so Engage cannot put the instant reply in front of it.
+    Instead Live is given only the accepted replies that pass the evidence check at call start, it answers them
+    without a lookup, and each spoken turn records its class and speech-end-to-audio time. Spoken onset is therefore
+    bounded by the provider's response time and is unverified until measured on real calls (action T6). The
+    application-voice path (transcribe, answer, speak) uses the Engage instant path directly.
+11. **Build 2026.12.07v0.4 has a colon after the version in its commit subject**, against docs/COMMIT_VERSIONS.md.
+    Rewriting a pushed commit needs a force-push, which is not done from this session. Later commits follow the rule.
+    Tom can reword it when merging (action T7).
+12. **Other tabs converge by refresh, not push.** The drawers poll while an analysis job runs and reload on open;
+    there is no server push to other open tabs. Runtime always reads the current reply list and published version, so
+    visitors never see a stale reply.

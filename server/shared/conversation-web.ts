@@ -219,6 +219,15 @@ export function webPosition(conversation:any){
  const raw=readState(conversation) as any;const web=raw.web||{};
  return {version:Number(web.version)||0,route:String(web.route||''),node:String(web.node||''),stack:Array.isArray(web.stack)?web.stack:[]};
 }
+// Spec v3.1 FLOW-04: a stored position never points at a step the graph no longer has. A conversation is pinned to the
+// version it started on, so this only matters if a record is edited by hand or a pinned version is replaced; the
+// visitor then restarts the route at its entry step, or leaves the route if that is gone too.
+export function guardPosition(graph:any,position:any){
+ const ids=new Set((graph?.nodes||[]).map((n:any)=>n.id));
+ if(!position?.node||ids.has(position.node))return position;
+ const route=(graph?.routes||[]).find((r:any)=>r.id===position.route&&ids.has(r.entry));
+ return route?{...position,node:route.entry,stack:(position.stack||[]).filter((s:any)=>ids.has(s?.node))}:{...position,route:'',node:'',stack:(position.stack||[]).filter((s:any)=>ids.has(s?.node))};
+}
 export function setWebPosition(state:any,position:any){return {...state,web:{version:position.version,route:position.route,node:position.node,stack:position.stack||[]},state_version:(Number(state.state_version)||0)+1};}
 
 export const webEnabled=(workspace:any,config:any)=>tenantCapability(workspace,CAPABILITY)&&isObject(config?.meta?.conversation_web);

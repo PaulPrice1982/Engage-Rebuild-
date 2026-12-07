@@ -244,10 +244,11 @@ export async function changeProposal(service:any,workspace:any,{id,action,expect
 }
 
 // ---------- flows ----------
+export const activeReplyIds=(workspace:any)=>new Set<string>(instantReplies(workspace).filter(r=>r.proposal_id&&['confirmed','edited'].includes(r.status)).map(r=>r.proposal_id!));
 // Applies one flow proposal to a graph: new steps are added (existing steps gain the extra wordings), only the first
 // step becomes an entry route, and the observed moves become connections. Linked quick replies are recorded on the
 // entry step so the runtime can enter the flow from an accepted reply's question or aliases.
-export function patchGraph(graph:any,proposal:any,{sourceIds=new Set<string>()}:{sourceIds?:Set<string>}={}){
+export function patchGraph(graph:any,proposal:any,{sourceIds=new Set<string>(),activeReplyIds}:{sourceIds?:Set<string>,activeReplyIds?:Set<string>}={}){
  const patch=proposal?.graph_patch||{};const items=Array.isArray(patch.items)?patch.items:[];
  if(!items.length)return {graph,valid:false,errors:['This suggestion has no steps.'],added:{nodes:[],edges:[]}};
  const before=new Set<string>((graph?.nodes||[]).map((n:any)=>n.id));const routesBefore=new Set<string>((graph?.routes||[]).map((r:any)=>r.id));
@@ -262,19 +263,21 @@ export function patchGraph(graph:any,proposal:any,{sourceIds=new Set<string>()}:
  const entry=next.nodes.find((n:any)=>n.id===patch.entry);
  if(entry){
   entry.aliases=[...new Set([...(entry.aliases||[]),...(proposal.aliases||[])].map((a:any)=>clean(a,300)).filter(Boolean))].slice(0,20);
-  entry.linked_reply_ids=[...new Set([...(entry.linked_reply_ids||[]),...(proposal.linked_reply_ids||[])])].slice(0,20);
+  // Only quick replies that are live now are linked; publication is blocked if a linked reply is later removed (FLOW-02d).
+  const linked=(proposal.linked_reply_ids||[]).filter((id:string)=>!activeReplyIds||activeReplyIds.has(id));
+  entry.linked_reply_ids=[...new Set([...(entry.linked_reply_ids||[]),...linked])].slice(0,20);
   entry.proposal_id=proposal.id;
  }
  const check=validateGraph(next,{sourceIds});
  return {graph:next,valid:check.valid,errors:check.errors,added:{nodes:next.nodes.filter((n:any)=>!before.has(n.id)).map((n:any)=>n.id),edges:addedEdges},entry:patch.entry};
 }
 
-export function previewFlow(graph:any,proposal:any,known:{sourceIds:Set<string>}){
+export function previewFlow(graph:any,proposal:any,known:{sourceIds:Set<string>,activeReplyIds?:Set<string>}){
  const result=patchGraph(graph,proposal,known);
  return {valid:result.valid,errors:result.errors,added:result.added,entry:result.entry,graph:result.graph,ambiguities:proposal.ambiguities||[],missing_facts:proposal.missing_facts||[]};
 }
 
-export function simulateFlow(graph:any,proposal:any,known:{sourceIds:Set<string>,sources:any[],chunks:any[]},messages?:string[]){
+export function simulateFlow(graph:any,proposal:any,known:{sourceIds:Set<string>,sources:any[],chunks:any[],activeReplyIds?:Set<string>},messages?:string[]){
  const result=patchGraph(graph,proposal,known);
  const steps=(proposal.graph_patch?.items||[]).map((i:any)=>String(i.phrases?.[0]||i.label||''));
  const said=Array.isArray(messages)&&messages.length?messages.map(m=>String(m||'').slice(0,1200)).slice(0,20):steps;
@@ -284,7 +287,7 @@ export function simulateFlow(graph:any,proposal:any,known:{sourceIds:Set<string>
 }
 
 // Approve into the draft. The caller holds the Conversation Web draft lock and has checked the revision.
-export async function applyFlowProposals(service:any,workspace:any,{record,graph,revision,ids,actor,known,saveDraftGraph}:{record:any,graph:any,revision:number,ids:string[],actor:string,known:{sourceIds:Set<string>},saveDraftGraph:(service:any,record:any,graph:any,revision:number)=>Promise<any>}){
+export async function applyFlowProposals(service:any,workspace:any,{record,graph,revision,ids,actor,known,saveDraftGraph}:{record:any,graph:any,revision:number,ids:string[],actor:string,known:{sourceIds:Set<string>,activeReplyIds?:Set<string>},saveDraftGraph:(service:any,record:any,graph:any,revision:number)=>Promise<any>}){
  const wanted=[...new Set((Array.isArray(ids)?ids:[]).map(String))].slice(0,20);
  const all=await allProposals(service,workspace.id,'flow');const byId=new Map(all.map((p:any)=>[p.id,p]));
  let working=graph;const results:any[]=[];const drafted:any[]=[];
