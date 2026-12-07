@@ -52,12 +52,15 @@ export default async function (req) {
       // appointment type, checked against the published calendar settings. Only sent by the enquiry-only form.
       let formAnswers = null, formLabels = {};
       if (published && ((body.answers && typeof body.answers === 'object') || body.appointmentType)) {
-        const typed = typedAnswers(published, body.answers || {});
+        // The wedding date the enquiry form asks a bridal business when its own questions ask no date: optional, a real date.
+        const ownDate = (published.fields || []).some((f) => f.key === 'wedding_date' || f.type === 'date');
+        const extraFields = ownDate ? [] : [{ key: 'wedding_date', label: 'Wedding date', type: 'date', required: false, max_length: 10 }];
+        const typed = typedAnswers({ ...published, fields: [...(published.fields || []), ...extraFields] }, body.answers || {});
         if (Object.keys(typed.errors).length) return Response.json({ error: 'Check the highlighted details.', fields: typed.errors }, { status: 400 });
         const types = appointmentTypes(published), chosenType = types.find((t) => t.label.toLowerCase() === String(body.appointmentType || '').trim().toLowerCase());
         if (body.appointmentType && !chosenType) return Response.json({ error: 'Choose an appointment type from the list.', fields: { [TYPE_KEY]: 'Choose an appointment type from the list.' } }, { status: 400 });
         formAnswers = { ...typed.values, ...(chosenType ? { [TYPE_KEY]: chosenType.label } : {}) };
-        formLabels = { ...Object.fromEntries((published.fields || []).map((f) => [f.key, clean(f.label, 120)])), ...(chosenType ? { [TYPE_KEY]: 'Appointment type' } : {}) };
+        formLabels = { ...Object.fromEntries([...(published.fields || []), ...extraFields].map((f) => [f.key, clean(f.label, 120)])), ...(chosenType ? { [TYPE_KEY]: 'Appointment type' } : {}) };
       }
 
       const details = clean(body.details, 2000), company = clean(body.company, 120);

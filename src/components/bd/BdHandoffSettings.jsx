@@ -1,4 +1,5 @@
 import TeamHandoverEditor from './TeamHandoverEditor';
+import AppointmentHandling from '@/components/calendar/AppointmentHandling';
 import { Link } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -8,12 +9,13 @@ import { Label } from '@/components/ui/label';
 // Whether visitors pick a time is decided in one place: Calendar, How appointment requests are handled ("Book into our
 // Outlook diary" or "Enquiry form only"). This control no longer contradicts it (QA D2): the first option follows that
 // setting, and an older saved "calendar" or "callback_request" value both read as it. The booking link stays a choice.
+// The same switch (How appointment requests are handled) is shown and changed right here too, so there is one setting.
 const METHODS = [
-  ['callback_request', 'Use my Calendar setting', 'Follows How appointment requests are handled on the Calendar page: Book into our Outlook diary offers real free times, Enquiry form only never offers a time and your team arranges it.'],
+  ['callback_request', 'Use How appointment requests are handled', 'One setting, shown below and on the Calendar page: Book into our diary offers real free times, Enquiry form only never offers a time and your team arranges it.'],
   ['booking_link', 'Send my booking link', 'Open your booking page in a new tab. The click is counted as an outcome.'],
 ];
 
-export default function BdHandoffSettings({ meta, onChange, onSaveTeam }) {
+export default function BdHandoffSettings({ workspace = null, meta, onChange, onSaveTeam }) {
   const set = (patch) => onChange({ ...meta, ...patch });
   const saved = meta.booking_mode_requested || meta.booking_mode || 'callback_request';
   const method = saved === 'booking_link' ? 'booking_link' : 'callback_request';
@@ -32,6 +34,7 @@ export default function BdHandoffSettings({ meta, onChange, onSaveTeam }) {
               </label>
             ))}
           </fieldset>
+          {method !== 'booking_link' && workspace?.id && <AppointmentHandling workspace={workspace} />}
           {method === 'booking_link' && (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">

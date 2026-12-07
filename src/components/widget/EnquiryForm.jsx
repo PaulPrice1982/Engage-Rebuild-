@@ -2,9 +2,10 @@ import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 // The visitor's own time zone travels with the request (as the booking review does), so a business whose questions
 // require a time zone can still accept this form, which has no time zone box.
-// The server records the shop's own time zone on the request (QA D14); the visitor's is still sent for older servers.
-const browserTimezone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}};
+// The server records the shop's own time zone on the request (QA D14), so the visitor's browser time zone is not sent.
 const box='w-full rounded border p-2';
+// A bridal or wedding business is asked the wedding date (optional) unless its own questions already ask a date.
+const WEDDING_DATE={key:'wedding_date',label:'Wedding date',type:'date',required:false,max_length:10};
 // The business's own questions from its callback form (for example a wedding date) and its appointment types, so an
 // enquiry-only request carries the same details as a booking (QA D14). Plain controls; no times are offered here.
 // Called as a plain function (not a component) so each box sits directly in the form.
@@ -22,13 +23,13 @@ export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=fa
  useEffect(()=>{setContact(c=>{const next={...c};let changed=false;for(const key of ['name','email','phone','preferredTime','details'])if(prefill?.[key]&&!c[key].trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:c;});},[prefill?.name,prefill?.email,prefill?.phone,prefill?.preferredTime,prefill?.details]);
  const [open,setOpen]=useState(autoOpen),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const [extra,setExtra]=useState({fields:[],types:[]}),[answers,setAnswers]=useState({}),[appointmentType,setAppointmentType]=useState('');
- useEffect(()=>{if(!autoOpen)return;let active=true;base44.functions.invoke('manageCallbacks',{action:'context',key:workspaceKey,hostOrigin,...session()}).then(r=>{const c=r?.data?.config;if(active&&c)setExtra({fields:Array.isArray(c.fields)?c.fields:[],types:appointment&&Array.isArray(c.enquiry_types)?c.enquiry_types:[]});}).catch(()=>{});return()=>{active=false;};},[autoOpen]);
+ useEffect(()=>{if(!autoOpen)return;let active=true;base44.functions.invoke('manageCallbacks',{action:'context',key:workspaceKey,hostOrigin,...session()}).then(r=>{const c=r?.data?.config;if(active&&c){const fields=Array.isArray(c.fields)?c.fields:[];setExtra({fields:c.wedding_date===true&&!fields.some(f=>f.type==='date')?[...fields,WEDDING_DATE]:fields,types:appointment&&Array.isArray(c.enquiry_types)?c.enquiry_types:[]});}}).catch(()=>{});return()=>{active=false;};},[autoOpen]);
  const visible=f=>!f.condition||String(answers[f.condition.key]??'')===String(f.condition.equals);
  const submit=async event=>{
   event.preventDefault();setBusy(true);setError('');
   const values=new FormData(event.currentTarget);
   try{const data=(await base44.functions.invoke('manageLeadRequest',{action:'submit',key:workspaceKey,hostOrigin,...session(),
-   name:values.get('name'),email:values.get('email'),phone:values.get('phone'),details:values.get('details'),preferredTime:values.get('preferred'),timezone:browserTimezone(),...(extra.fields.length||extra.types.length?{answers:Object.fromEntries(Object.entries(answers).filter(([key])=>extra.fields.some(f=>f.key===key&&visible(f)))),...(appointmentType?{appointmentType}:{})}:{}),requestType:autoOpen?requestType:values.get('type'),consent:values.get('consent')==='on'})).data;setMessage(data.message);setOpen(false);onDone?.(data.message);}
+   name:values.get('name'),email:values.get('email'),phone:values.get('phone'),details:values.get('details'),preferredTime:values.get('preferred'),...(extra.fields.length||extra.types.length?{answers:Object.fromEntries(Object.entries(answers).filter(([key])=>extra.fields.some(f=>f.key===key&&visible(f)))),...(appointmentType?{appointmentType}:{})}:{}),requestType:autoOpen?requestType:values.get('type'),consent:values.get('consent')==='on'})).data;setMessage(data.message);setOpen(false);onDone?.(data.message);}
   catch(e){setError(e?.response?.data?.error||'Could not save your request. Please retry.');}finally{setBusy(false);}
  };
  return <section className="border-t px-4 py-2 text-xs">

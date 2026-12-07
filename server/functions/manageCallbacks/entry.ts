@@ -18,6 +18,8 @@ const calendarHealth=()=>import('../../shared/calendar-health.ts');
 const handlingModule=()=>import('../../shared/appointment-handling.ts');
 const calendarNeedsReconnect=(ws:any)=>ws?.calendar_health?.state==='reconnect_needed';
 
+// A bridal or wedding business: its enquiry form asks the wedding date (optional) unless its own questions ask a date.
+const WEDDING_BUSINESS=/bridal|wedding|bride/i;
 const RECONNECT_REASON='Our diary cannot be checked just now, so no times can be shown. Send your details and the team will arrange a time with you.';
 export default async function(req:Request){try{
  const body=await req.json(),client=createClientFromRequest(req);
@@ -41,7 +43,7 @@ export default async function(req:Request){try{
   const appointment=appointmentConversation(conversation,routed)&&!conversation.voice_form;
   const config=appointment?forAppointmentType(withAppointmentTypes(routed),body.answers?.[TYPE_KEY]):routed;
   const types=appointment?appointmentTypes(routed):[];
-  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types,enquiry_types:appointmentTypes(teamRouted).map((t:any)=>({label:t.label}))}});
+  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types,manual:config.provider==='manual',wedding_date:WEDDING_BUSINESS.test(String(ws.sector||ws.business_sector||'')+' '+String(ws.business_name||'')),enquiry_types:appointmentTypes(teamRouted).map((t:any)=>({label:t.label}))}});
   if(body.action==='availability'){
    if(types.length>1&&!config.appointment_type)return Response.json({error:'Choose the appointment type first.',fields:{[TYPE_KEY]:'Choose the appointment type first.'}},{status:400});
    if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');

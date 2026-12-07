@@ -717,6 +717,19 @@ test('appointment handling: (B) on a published Outlook diary: the widget and Liv
   const request=await c.call('manageCallbacks',{action:'submit',name:'Ivy Moss',email:'ivy@example.invalid',phone:'07700900333',answers:{appointment_type:'Fitting'},preferredTime:'Weekday morning',idempotencyKey:randomUUID(),consent:true,confirmed:true});
   assert.equal(request.status,200,JSON.stringify(request.data));assert.notEqual(request.data.status,'Scheduled');
   assert.equal(graph.posts,posts,'nothing is written to Outlook');
+  // The callback form under (B) has no "Check callback times" step (manual), and a bridal shop's enquiry form asks the
+  // wedding date, optional, when its own questions ask no date (QA D14).
+  const ctx=await c.call('manageCallbacks',{action:'context'});
+  assert.equal(ctx.data.config.manual,true,'the callback form skips the times step');assert.equal(ctx.data.config.wedding_date,true);
+  const e=visitor(workspace.embed_key);await e.say('Hello, can I book a bridal appointment please?');
+  const lead=(body:any)=>e.call('manageLeadRequest',{action:'submit',name:'Mia Lane',email:'mia@example.invalid',phone:'07700900888',details:'Bridal appointment',requestType:'booking',consent:true,...body});
+  assert.equal((await lead({answers:{appointment_type:'Fitting',wedding_date:'12/06/2027'}})).status,400,'a wedding date must be a real date');
+  const noDate=await lead({answers:{appointment_type:'Fitting'}});
+  assert.equal(noDate.status,200,'the wedding date is optional: '+JSON.stringify(noDate.data));
+  const dated=await lead({answers:{appointment_type:'Fitting',wedding_date:'2027-06-12'}});
+  assert.equal(dated.status,200,JSON.stringify(dated.data));
+  const row=await store.entity('LeadRequest').get(dated.data.id);
+  assert.equal(row.answers.wedding_date,'2027-06-12');assert.equal(row.answer_labels.wedding_date,'Wedding date');assert.equal(row.timezone,'Europe/London');
  }finally{assert.equal((await staff('manageCallbacks',{action:'setHandling',value:'diary'})).status,200);}
 });
 
