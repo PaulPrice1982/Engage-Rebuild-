@@ -7,7 +7,7 @@ import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from '.
 import {liveTextTurn} from './live-text.ts';
 import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
 import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
-import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
+import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
@@ -278,6 +278,8 @@ export async function liveChatTurn(ctx:any){
    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response})});
   return true;
  });
+ // v0.7 (auditor B5): a voice call open on this conversation hears about a form opened here straight away.
+ if(committed&&live.formDirty)announceFormChange(conversation.id);
  if(!committed){
   // A newer message replaced this turn: facts the visitor gave are kept; the reply is withdrawn (as the previous engine did).
   await service.entities.Message.delete(reply.id).catch(()=>{});
