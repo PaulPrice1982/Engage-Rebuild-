@@ -57,6 +57,15 @@
         "ProcessLease",
         "RateCounter"
       ]
+    },
+    {
+      "file": "database/015-proactive-messages.sql",
+      "sha256": "e8a7af98ebb0bcaf39531d77f91b8004f8f982662849cd6fb73d9efcd6273ffd",
+      "tables": [
+        "ProactiveMessage",
+        "ProactiveStat"
+      ],
+      "rollback": "database/rollback/015-proactive-messages.sql (manual; refuses while either table holds rows)"
     }
   ],
   "existingTableChanges": [

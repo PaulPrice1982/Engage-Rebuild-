@@ -43,6 +43,7 @@ import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
 import {scanAdmission} from '../../shared/chat-admission.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
+import {proactiveRouteEntry} from '../../shared/proactive.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
  return previous?.role==='agent'&&previous.content===unclearAppointmentOffer&&/^(?:yes(?:[, ]+please)?|please do|sure|okay|ok|go ahead)[.! ]*$/i.test(message);
@@ -540,7 +541,8 @@ export default async function(req,{admit=(work,_key=undefined)=>work(),admission
     const check=validateGraph(graph,{sourceIds:new Set(knowledgeSources.filter(s=>s.approved===true&&!s.archived&&s.status==='ready').map(s=>s.id))});
     if(check.valid){
      const position=guardPosition(graph,webPosition(conversation)),intent=classifyIntent(message),intents=classifyIntents(message);
-     const entered=selectRoute(graph,{message,intent,intents,state:visitorState});
+     // v0.7: a proactive message linked to a journey starts that route on the visitor's first turn (shared/proactive.ts).
+     const entered=selectRoute(graph,{message,intent,intents,state:visitorState})||proactiveRouteEntry(graph,body.proactive,position);
      let route=position.route,node=position.node,stack=position.stack,resumed='';
      // P2-06: once a side route has finished, the conversation returns to the goal it suspended.
      if(!entered&&route&&node&&stack.length&&finished(graph,node)){const back=resumeRoute(stack);if(back.resume){route=back.resume.route;node=back.resume.node;stack=back.stack;resumed=route;}}

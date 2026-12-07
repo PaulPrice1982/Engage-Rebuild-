@@ -1,0 +1,97 @@
+{
+  "name": "ProactiveMessage",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "priority": {
+      "type": "number"
+    },
+    "text_a": {
+      "type": "string"
+    },
+    "text_b": {
+      "type": "string"
+    },
+    "ab_test": {
+      "type": "boolean"
+    },
+    "quick_replies": {
+      "type": "array"
+    },
+    "journey_route": {
+      "type": "string"
+    },
+    "journey_label": {
+      "type": "string"
+    },
+    "voice_invite": {
+      "type": "boolean"
+    },
+    "match": {
+      "type": "string",
+      "enum": [
+        "all",
+        "any"
+      ]
+    },
+    "conditions": {
+      "type": "array"
+    },
+    "once_per_visitor": {
+      "type": "boolean"
+    },
+    "once_per_session": {
+      "type": "boolean"
+    },
+    "cooldown_days": {
+      "type": "number"
+    },
+    "template_key": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "number"
+    },
+    "updated_by": {
+      "type": "string"
+    },
+    "updated_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "name",
+    "text_a"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

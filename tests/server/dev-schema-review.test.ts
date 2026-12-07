@@ -5,9 +5,10 @@ import {reviewDevSchema,readDevSchemaReview,schemaHash} from '../../server/runti
 const read=file=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
 // CH14: the package now carries two reviewed migrations (002 and 003), so the review input includes both.
 // Spec v3.1: a third reviewed migration (004) ships, so the package input includes it too.
-const input=()=>({sourceSchema:read('database/001-initial.sql'),installedSchema:read('tests/fixtures/engage-schema-before-features.sql'),migration:read('database/002-dev-knowledge-telemetry.sql'),migrations:{'database/003-transcript-import.sql':read('database/003-transcript-import.sql'),'database/004-spec-v31.sql':read('database/004-spec-v31.sql')},manifest:JSON.parse(read('deploy/dev-schema-review.json'))});
+// v0.7: migration 015 (proactive messages) ships as well, so it is added to the package input the same way.
+const input=()=>({sourceSchema:read('database/001-initial.sql'),installedSchema:read('tests/fixtures/engage-schema-before-features.sql'),migration:read('database/002-dev-knowledge-telemetry.sql'),migrations:{'database/003-transcript-import.sql':read('database/003-transcript-import.sql'),'database/004-spec-v31.sql':read('database/004-spec-v31.sql'),'database/015-proactive-messages.sql':read('database/015-proactive-messages.sql')},manifest:JSON.parse(read('deploy/dev-schema-review.json'))});
 test('reviewed Dev migration accepts the installed baseline and harmless Windows line endings',()=>{
- const original=input(),result=reviewDevSchema(original);assert.equal(result.tables.length,15);// CH14: 8 feature tables plus TranscriptImport; v3.1: plus the 6 coordination, job and proposal tables
+ const original=input(),result=reviewDevSchema(original);assert.equal(result.tables.length,17);// CH14: 8 feature tables plus TranscriptImport; v3.1: plus the 6 coordination, job and proposal tables; v0.7: plus ProactiveMessage and ProactiveStat
  assert.equal(reviewDevSchema({...original,installedSchema:'\uFEFF'+original.installedSchema.replace(/\r?\n/g,'\r\n')}).installedHash,result.installedHash);
  assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:original.sourceSchema}));
 });
@@ -19,7 +20,7 @@ test('unknown schemas, changed migration files and destructive SQL remain blocke
 });
 test('staging may defer only permission-denied baseline reads; installation and package checks remain strict',async()=>{
  const original=input();let deniedCode='EPERM',tamper=false;
- const read=async file=>{if(file.includes('installed-app'))throw Object.assign(Error('restricted installed baseline'),{code:deniedCode});if(file.endsWith('dev-schema-review.json'))return JSON.stringify(original.manifest);if(file.endsWith('002-dev-knowledge-telemetry.sql'))return original.migration;if(file.endsWith('003-transcript-import.sql'))return original.migrations['database/003-transcript-import.sql'];if(file.endsWith('004-spec-v31.sql'))return original.migrations['database/004-spec-v31.sql'];return original.sourceSchema+(tamper?'\n-- changed':'');};
+ const read=async file=>{if(file.includes('installed-app'))throw Object.assign(Error('restricted installed baseline'),{code:deniedCode});if(file.endsWith('dev-schema-review.json'))return JSON.stringify(original.manifest);if(file.endsWith('002-dev-knowledge-telemetry.sql'))return original.migration;if(file.endsWith('003-transcript-import.sql'))return original.migrations['database/003-transcript-import.sql'];if(file.endsWith('004-spec-v31.sql'))return original.migrations['database/004-spec-v31.sql'];if(file.endsWith('015-proactive-messages.sql'))return original.migrations['database/015-proactive-messages.sql'];return original.sourceSchema+(tamper?'\n-- changed':'');};
  await assert.rejects(readDevSchemaReview('source-package','installed-app',{read}),/restricted/);
  assert.equal((await readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true})).deferred,true);
  tamper=true;await assert.rejects(readDevSchemaReview('source-package','installed-app',{read,allowDeferredRead:true}),/staged SQL/);
@@ -54,7 +55,7 @@ test('CH14 migration 003 is reviewed on its own checksum and table list, and the
  assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:read('tests/fixtures/engage-schema-before-transcript-import.sql')}),'The current Dev baseline upgrades');
  assert.doesNotThrow(()=>reviewDevSchema({...original,installedSchema:original.sourceSchema}),'A fresh install with the table is a reviewed baseline for the next release');
  assert.throws(()=>reviewDevSchema({...original,migrations:{}}),/missing from the package/);
- const keep={'database/004-spec-v31.sql':original.migrations['database/004-spec-v31.sql']};
+ const keep={'database/004-spec-v31.sql':original.migrations['database/004-spec-v31.sql'],'database/015-proactive-messages.sql':original.migrations['database/015-proactive-messages.sql']};
  assert.throws(()=>reviewDevSchema({...original,migrations:{...keep,[file]:text+'\n-- changed'}}),/checksum/);
  const extra=text+'\nCREATE TABLE [engage].[Unreviewed] ([id] nvarchar(64) NOT NULL PRIMARY KEY);';
  const reseal=(sql,tables=['TranscriptImport'])=>({...original,migrations:{...keep,[file]:sql},manifest:{...original.manifest,migrations:[original.manifest.migrations[0],{...original.manifest.migrations[1],sha256:schemaHash(sql),tables},...original.manifest.migrations.slice(2)]}});

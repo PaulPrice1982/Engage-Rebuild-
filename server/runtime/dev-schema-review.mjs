@@ -8,6 +8,7 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/002-dev-knowledge-telemetry.sql',lock:'dev-knowledge-telemetry-schema-v1',tables:['AgentUsage','ArchiveAccessAudit','CommercialRequest','ConversationArchive','CustomerErasure','IntegrationCatalog','IntegrationSuggestion','UsageAlert']},
  {file:'database/003-transcript-import.sql',lock:'transcript-import-schema-v1',tables:['TranscriptImport']},
  {file:'database/004-spec-v31.sql',lock:'spec-v31-schema-v1',tables:['BackgroundJob','ConversationProposal','GuidanceArchive','IdempotencyRecord','ProcessLease','RateCounter']},
+ {file:'database/015-proactive-messages.sql',lock:'proactive-messages-schema-v1',tables:['ProactiveMessage','ProactiveStat']},
 ];
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;
 export const ALL_FEATURE_TABLES=REVIEWED_MIGRATIONS.flatMap(item=>item.tables);
