@@ -16,6 +16,8 @@
 //  - Whatever happens to the epoch (a write made outside the store, an unreadable epoch row), no entry is used for
 //    longer than ENTRY_TTL_MS, and while the epoch cannot be read only for FALLBACK_TTL_MS.
 // Callers receive a copy, so a handler that changes the object it was given cannot change the cache.
+// ENGAGE_CONFIG_CACHE=off is the rollback switch: every read goes to the database again, as before v0.7. It is read
+// on each call, so it also takes effect without a restart in tests.
 import {createHash} from 'node:crypto';
 import {query,entity,onEntityWrite} from './store.ts';
 import {sqliteEnabled} from './store-sqlite.ts';
@@ -74,7 +76,9 @@ function remember(key:string,value:any){
  entries.set(key,{value,at:Date.now(),bytes:size});bytes+=size;
  while(entries.size>MAX_ENTRIES||bytes>MAX_BYTES){const first=entries.keys().next().value as string;bytes-=entries.get(first)!.bytes;entries.delete(first);}
 }
+export const configCacheEnabled=(env:any=process.env)=>String(env.ENGAGE_CONFIG_CACHE||'on').toLowerCase()!=='off';
 async function cached(key:string,load:()=>Promise<any>){
+ if(!configCacheEnabled()){configCacheStats.misses++;return load();}
  await revalidate();
  const held=entries.get(key),now=Date.now();
  if(held&&now-held.at<(epochFailed?FALLBACK_TTL_MS:ENTRY_TTL_MS)){configCacheStats.hits++;entries.delete(key);entries.set(key,held);return held.value==null?null:structuredClone(held.value);}
