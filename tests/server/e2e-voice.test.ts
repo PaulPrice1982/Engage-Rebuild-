@@ -279,7 +279,7 @@ test('3. guards on voice: a spoken card number is never stored and payment is re
  const agent=stored.filter((m:any)=>m.role==='agent').map((m:any)=>m.content);
  assert.ok(agent.includes(STOP_REPLY)&&agent.includes(SAFEGUARDING_REPLIES.minor),'the fixed replies are what is stored');
  assert.ok(!agent.some((t:string)=>/noted your card|What style|anything else\?/.test(t)),'Live\'s unguarded replies are not stored');
- const audit=await store.entity('ConversationAudit').filter({conversation_id:v.session.conversationId}).catch(()=>[]);
+ const audit=await store.entity('ConversationAuditEvent').filter({conversation_id:v.session.conversationId});
  assert.ok(audit.length>=3,'each guarded turn is audited');
  await c.stop();
 });
