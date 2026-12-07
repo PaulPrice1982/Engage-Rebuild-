@@ -11,6 +11,7 @@ import BookingLinkButton from './BookingLinkButton';
 import BdAvailability from './BdAvailability';
 import BdBookingReview from './BdBookingReview';
 import BdBookingStatus from './BdBookingStatus';
+import ShopPanel from './ShopPanel';
 import useVoiceConversation from './useVoiceConversation';
 import useLiveVoiceConversation from './useLiveVoiceConversation';
 import { widgetHostOrigin } from '@/lib/widget-origin';
@@ -71,6 +72,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [error, setError] = useState('');
   const [bd, setBd] = useState(null);
   const [slot, setSlot] = useState(null);
+  // v0.7 commerce: the conversation's shop state (products shown, basket, order), always as the server last reported it.
+  const [commerce, setCommerce] = useState(null);
+  const shopTurnRef = useRef(false);
   const [changing, setChanging] = useState(false);
   const [appointmentClosePending, setAppointmentClosePending] = useState(false);
   const appointmentCloseTimer = useRef(0);
@@ -116,6 +120,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             setMessages([...opening(),...(data.messages||[]),...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
             if(testHarness){const history=data.messages||[];history.forEach((message,index)=>{if(message.role==='agent'&&message.test_trace)onTestTrace?.({question:[...history.slice(0,index)].reverse().find(item=>item.role==='visitor')?.content||'Previous test question',answer:message.content,trace:message.test_trace,createdAt:message.created_date});});}
             setBd(data.bd||null);
+            if(config.commerce?.enabled)base44.functions.invoke('shopWithAgent',{action:'state',key:workspaceKey,hostOrigin,conversationId:saved.id,sessionToken:saved.token}).then(({data:shop})=>{if(shop?.commerce)setCommerce(shop.commerce);}).catch(()=>{});
           })
           .catch(err=>{
             if(err?.response?.status===403){conversationRef.current=null;tokenRef.current='';sessionStorage.removeItem('detent_session_'+workspaceKey);}
@@ -133,7 +138,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, [messages, busy, slowReply]);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
-    let next=Math.floor(Math.random()*holdingLines.length);if(next===lastHolding.current)next=(next+1)%holdingLines.length;lastHolding.current=next;setHoldingLine(holdingLines[next]);
+    let next=Math.floor(Math.random()*holdingLines.length);if(next===lastHolding.current)next=(next+1)%holdingLines.length;lastHolding.current=next;setHoldingLine(shopTurnRef.current?'Checking with the shop…':holdingLines[next]);
     const timer=setTimeout(()=>setSlowReply(true),500);
     return ()=>clearTimeout(timer);
   }, [busy]);
@@ -152,6 +157,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const ask = async (text, inputMode = 'text',fieldEdits=undefined,editedVersion=undefined) => {
     if (text.trim().length < (bd?.voiceForm?.active?1:2) || busyRef.current) throw new Error('Please wait for the current answer.');
     cancelAppointmentClose();
+    shopTurnRef.current=!!config.commerce?.enabled&&/\b(?:buy|order|basket|price|cost|stock|sell|have you got|do you have|checkout|pay|add|remove)\b/i.test(text);
     busyRef.current = true; setError(''); setBusy(true);
     setMessages(prev=>[...prev,{role:'visitor',content:text}]);
     const sentAt=now();
@@ -195,6 +201,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
       setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
+      if(data.commerce)setCommerce(previous=>({...(previous||{}),...data.commerce}));
       setChanging(false);
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
       return {...data,sessionToken:tokenRef.current};
@@ -227,6 +234,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
       setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,sources:reply.sources||[]}]:receipt?[{role:'agent',content:receipt}]:[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
+      if(reply.commerce)setCommerce(previous=>({...(previous||{}),...reply.commerce}));
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
         setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
         if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
@@ -369,7 +377,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:'smooth',block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
       </div>
 
-      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setSlot(null);setChanging(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setCommerce(null);setSlot(null);setChanging(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      {commerce?.enabled && <ShopPanel commerce={commerce} workspaceKey={workspaceKey} hostOrigin={hostOrigin} inputMode={voiceActive?'voice':'text'} disabled={busy} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onChange={setCommerce} onMessage={content=>setMessages(prev=>prev[prev.length-1]?.content===content?prev:[...prev,{role:'agent',content}])}/>}
       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
         <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
       )}

@@ -28,6 +28,8 @@ import AgentInstructionsPanel from '@/components/agent/AgentInstructionsPanel';
 import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
+import ShopPaymentsSettings from '@/components/commerce/ShopPaymentsSettings';
+import CommerceOrdersPanel from '@/components/commerce/CommerceOrdersPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
@@ -116,6 +118,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
+        {section==='shop'&&<div><ShopPaymentsSettings workspace={ws}/></div>}
+        {section==='orders'&&<div>{adminMode&&<CommerceOrdersPanel workspace={ws}/>}</div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}

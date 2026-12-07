@@ -76,6 +76,8 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   await entity('TranscriptImport').deleteMany({workspace_id:workspace.id});
   await atomic('rollback-003',()=>batches(rollback));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'An empty table is removed');
+  // v0.7: migration 011 is rolled back first with its own script (test updated because the package now carries it).
+  await atomic('rollback-011',async()=>batches(await read('database/rollback/011-commerce.sql')));
   // Migration 004 is rolled back with its own script, which also refuses tables that hold rows.
   await atomic('rollback-004',async()=>batches(await read('database/rollback/004-spec-v31.sql')));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'The empty v3.1 tables are removed');

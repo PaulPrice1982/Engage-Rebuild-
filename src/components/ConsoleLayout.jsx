@@ -2,12 +2,12 @@ import ReleaseVersion from './ReleaseVersion';
 import {useCallback,useEffect,useMemo,useState} from 'react';
 import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
-import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,Mail,MessageSquare,MessagesSquare,Phone,ShieldCheck,UserRoundCog,Users,Zap} from 'lucide-react';
+import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,Mail,MessageSquare,MessagesSquare,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,Zap} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
-const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users,Zap};
+const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,Receipt,ShoppingBasket,UserRoundCog,Users,Zap};
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status==='active'?'Live':'Assistant paused'):'';
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();

@@ -8,12 +8,13 @@ import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
 import {startMemoryAndWarm} from './runtime/memory-and-warm.ts';
 import {startJobRunner} from './runtime/job-runner.ts';
 import {startHousekeeping} from './runtime/housekeeping.ts';
+import {startCommerceSchedule} from './runtime/commerce-schedule.ts';
 import {PROCESS_ID} from './runtime/coordination.ts';
 const stopJobs=startJobRunner();
 // The runner's poll timers do not hold the process open (so the API process can exit cleanly); the worker has nothing
 // else to do, so it holds itself open until it is told to stop.
 const keepAlive=setInterval(()=>{},60_000);
-const schedules=String(process.env.ENGAGE_WORKER_SCHEDULES||'on').toLowerCase()==='off'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping()];
+const schedules=String(process.env.ENGAGE_WORKER_SCHEDULES||'on').toLowerCase()==='off'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping(),startCommerceSchedule()];
 console.log(JSON.stringify({event:'worker_started',process:PROCESS_ID}));
 let stopping=false;
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{if(stopping)return;stopping=true;clearInterval(keepAlive);schedules.forEach(stop=>stop());

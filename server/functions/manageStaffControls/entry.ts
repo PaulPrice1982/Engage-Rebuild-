@@ -27,6 +27,7 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
  native_voice_v1:{label:'Continuous voice (pilot)',detail:'Natural, always-listening voice with interruptions and short acknowledgements.'},
  native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
  small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
+ commerce_v1:{label:'Shop and payments',detail:'The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
 };
 // The tenant capabilities this screen switches. streaming_answers_v1 is a tenant capability kept for reporting only
 // (streaming follows STREAM_ANSWERS and streaming_answers_off), so it has no switch here: listing it showed a blank

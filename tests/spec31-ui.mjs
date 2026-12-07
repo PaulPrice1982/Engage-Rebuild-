@@ -213,4 +213,48 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// v0.7 commerce: Settings > Shop and payments, and the staff Orders page. Credentials are never shown back (only
+// whether set and their last four characters); purchases cannot be switched on until the settings can take an order;
+// switching purchases off keeps the assistant answering.
+{
+ const settings={purchases_enabled:false,store_provider:'test',payment_mode:'stripe_checkout',reservation_minutes:15,payment_timeout_minutes:30,upsell_enabled:true,terms_url:'',returns_url:'',shopify_shop_domain:null,stripe_publishable_key:null,stripe_live_mode:null,
+  stripe_secret_set:false,stripe_secret_hint:'',stripe_webhook_secret_set:false,stripe_webhook_secret_hint:'',shopify_token_set:false,shopify_token_hint:'',shopify_webhook_secret_set:false,shopify_webhook_secret_hint:'',test_webhook_secret_set:true,test_webhook_secret_hint:'••••abcd'};
+ const view=(patch={},ready={ready:false,problems:['Connect Stripe.','Add the Stripe webhook signing secret.']})=>({settings:{...settings,...patch},readiness:ready,manifests:{},paymentModes:[{id:'stripe_checkout',label:'Stripe hosted Checkout (retailer’s Stripe account)'},{id:'test_payment',label:'Test payments (no money moves)'}],limits:{reservation_minutes:[5,120,15],payment_timeout_minutes:[5,120,30]},webhooks:{stripe:'https://engage.example/api/commerce/webhooks/stripe/w1',shopify:'https://engage.example/api/commerce/webhooks/shopify/w1'},staff:false});
+ let current=view(),calls=[];
+ const invoke=async(name,body)=>{calls.push(body);if(body.action==='get')return {data:current};if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'',pending_number:'D1001',state:'paid',state_label:'Paid',total:'£28.95'}]}};
+  if(body.action==='connectStripe'){current=view({stripe_secret_set:true,stripe_secret_hint:'••••7890',stripe_webhook_secret_set:true},{ready:true,problems:[]});return {data:current};}
+  if(body.action==='save'){current=view({...current.settings,...body.settings},current.readiness);return {data:current};}throw new Error('unexpected '+body.action);};
+ const page=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke}}});
+ const props={workspace:{id:'w1'}};
+ let tree=page.render(props);await flush();await flush();tree=page.render(props);
+ check(words(tree).includes('Purchases are off')&&words(tree).includes('Connect Stripe.'),'Shop and payments shows why purchases cannot be switched on yet');
+ check(byText(tree,'Switch purchases on').props.disabled===true,'purchases cannot be switched on until the settings can take an order');
+ check(words(tree).includes('still answers questions about products, stock and orders'),'the page says switching purchases off keeps the assistant answering');
+ check(words(tree).includes('https://engage.example/api/commerce/webhooks/stripe/w1'),'the Stripe webhook address to add is shown');
+ check(words(tree).includes('D1001')&&words(tree).includes('waiting for the store')&&!words(tree).includes('#1001'),'a paid order shows its pending number until the store confirms');
+ const secretInput=nodes(tree).find(n=>n.type==='input'&&String(n.props.placeholder||'').startsWith('rk_live_'));
+ check(secretInput.props.type==='password'&&secretInput.props.autoComplete==='off','the Stripe key field hides what is typed');
+ secretInput.props.onChange({target:{value:'sk_test_1234567890'}});tree=page.render(props);
+ const form=nodes(tree).find(n=>n.type==='form'&&words(n).includes('Check and connect Stripe'));
+ await form.props.onSubmit({preventDefault(){}});await flush();tree=page.render(props);
+ check(calls.some(c=>c.action==='connectStripe'&&c.secretKey==='sk_test_1234567890'),'the key is sent once to be checked and stored');
+ check(words(tree).includes('Stripe connected.')&&words(tree).includes('••••7890')&&!words(tree).includes('sk_test_1234567890'),'only the last four characters are shown back');
+ check(nodes(tree).filter(n=>n.type==='input'&&n.props.type==='password').every(n=>n.props.value===''),'the key fields are cleared after connecting');
+ check(byText(tree,'Switch purchases on').props.disabled===false,'once ready, purchases can be switched on');
+ await byText(tree,'Switch purchases on').props.onClick();await flush();tree=page.render(props);
+ check(calls.at(-1).action==='save'&&calls.at(-1).settings.purchases_enabled===true&&words(tree).includes('Purchases are on'),'switching purchases on is saved on its own');
+ const off=mount('src/components/commerce/ShopPaymentsSettings.jsx','ShopPaymentsSettings',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(new Error('off'),{response:{data:{error:'off',featureOff:true}}});}}}});
+ let offTree=off.render(props);await flush();await flush();offTree=off.render(props);
+ check(words(offTree).includes('not switched on for this workspace'),'without the feature flag the page says so and offers nothing to change');
+ const staffInvoke=async(name,body)=>{calls.push(body);if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'#1001',pending_number:'D1001',state:'complete',state_label:'Complete',total:'£28.95',payment_mode:'stripe_checkout',cancel_reason:'',store_status:'confirmed'}]}};
+  if(body.action==='exceptions')return {data:{exceptions:[{id:'x1',kind:'paid_not_confirmed',order_id:'o2',provider_ref:'pi_1',store_ref:'',detail:'Paid, but the store has not confirmed the order.',amount:'£12.50',status:'open',detected_at:'2026-12-07T12:00:00Z'}]}};
+  if(body.action==='order')return {data:{order:{id:'o1',order_number:'#1001',pending_number:'D1001',store_order_id:'s1',transaction_id:'pi_1',payment_sessions:[{id:'cs_1',attempt:1,status:'paid'}]},events:[{at:'2026-12-07T12:00:00Z',from:'',to:'draft',event:'consent_given',source:'visitor',detail:'{}'}],trailIntact:true}};
+  if(body.action==='resolveException')return {data:{exception:{id:'x1',status:'resolved'}}};throw new Error('unexpected '+body.action);};
+ const staff=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:staffInvoke}}});
+ let staffTree=staff.render(props);await flush();await flush();await flush();staffTree=staff.render(props);
+ check(words(staffTree).includes('Paid, store has not confirmed, £12.50')&&words(staffTree).includes('#1001'),'staff see orders and reconciliation exceptions');
+ check(byText(staffTree,'Mark resolved').props.disabled===true,'an exception cannot be resolved without saying what was done');
+ await byText(staffTree,'Trail').props.onClick();staffTree=staff.render(props);
+ check(words(staffTree).includes('Audit trail intact.')&&words(staffTree).includes('start to draft (consent given), by visitor'),'staff can read an order’s audit trail');
+}
 console.log(checks+' spec v3.1 console checks passed.');

@@ -360,3 +360,59 @@ const failing=mount('src/components/admin/SmallTalkStaffSettings.jsx','SmallTalk
 let failingTree=failing.render(staffProps);await flush();failingTree=failing.render(staffProps);
 check(words(failingTree).includes('Environment small_talk_v1: could not be checked'),'an unreadable environment status is shown as unknown, not off');
 console.log('9 small talk staff rule checks passed.');
+
+// v0.7 commerce: the shop inside the chat window (ShopPanel). Product cards with live price and stock, an editable
+// basket, explicit consent for the exact total, the secure payment hand-off and the confirmation. No card fields.
+{
+ const shopUi=await import('./helpers/ui-mount.mjs');
+ let shopChecks=0;const shopCheck=(value,label)=>{assert.ok(value,label);shopChecks++;};
+ const calls=[],opened=[];let reply={result:{ok:true},commerce:null};
+ const icons=Object.fromEntries(['Loader2','Minus','Plus','ShoppingBasket','Trash2'].map(name=>[name,name]));
+ const shopWindow={addEventListener(){},removeEventListener(){},setInterval:()=>1,clearInterval(){},open:(url,target)=>opened.push([url,target]),location:{origin:'https://engage.example'}};
+ const panel=shopUi.mount('src/components/widget/ShopPanel.jsx','ShopPanel',{...icons,lazy:()=>'StripePayment',Suspense:'Suspense',window:shopWindow,base44:{functions:{invoke:async(name,body)=>{calls.push([name,body]);return {data:reply};}}}});
+ const products=[{product_id:'test-mug',title:'Stoneware mug',description:'Hand-glazed.',image_url:'',variants:[
+  {variant_id:'test-mug-blue',variant_title:'Blue',price:'£12.50',available:12,purchasable:true,checked_at:'2026-12-07T12:00:00Z'},
+  {variant_id:'test-mug-green',variant_title:'Green',price:'£12.50',available:0,purchasable:false,checked_at:'2026-12-07T12:00:00Z'}]}];
+ const base={workspaceKey:'k',hostOrigin:'https://shop.example',session:()=>({conversationId:'c1',sessionToken:'t1'}),onChange(){},onMessage(){}};
+ const buttons=tree=>shopUi.nodes(tree).filter(n=>n.type==='button');
+ const button=(tree,text)=>buttons(tree).find(n=>shopUi.words(n).includes(text)||String(n.props['aria-label']||'').includes(text));
+ let tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,products,basket:null}});
+ shopCheck(shopUi.words(tree).includes('£12.50')&&shopUi.words(tree).includes('In stock')&&shopUi.words(tree).includes('Out of stock'),'product cards show the live price and stock');
+ shopCheck(button(tree,'Add Stoneware mug Green').props.disabled===true&&button(tree,'Add Stoneware mug Blue').props.disabled===false,'an out of stock option cannot be added');
+ await button(tree,'Add Stoneware mug Blue').props.onClick();
+ shopCheck(calls.at(-1)[0]==='shopWithAgent'&&calls.at(-1)[1].tool==='basket_add'&&calls.at(-1)[1].args.variant_id==='test-mug-blue'&&calls.at(-1)[1].sessionToken==='t1'&&!('price' in calls.at(-1)[1].args),'Add sends only the item and the session, never a price');
+ const basket={id:'b1',version:3,status:'open',item_count:2,lines:[{line_id:'l1',variant_id:'test-mug-blue',title:'Stoneware mug',variant_title:'Blue',quantity:2,unit_price:'£12.50',line_total:'£25.00'}],offers:[{variant_id:'test-coasters-natural',title:'Cork coasters (set of 4)',variant_title:'Natural',price:'£9.00',reason:'Often bought with stoneware mug'}],price_changes:[],unavailable:[],delivery_problem:'',quote:null,customer:null};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,products:[],basket}});
+ shopCheck(shopUi.words(tree).includes('Your basket (2 items)')&&shopUi.words(tree).includes('Cork coasters (set of 4) at £9.00'),'the basket and a transparent suggestion with its price are shown');
+ await button(tree,'One more Stoneware mug').props.onClick();
+ shopCheck(calls.at(-1)[1].tool==='basket_update'&&calls.at(-1)[1].args.quantity===3&&calls.at(-1)[1].args.expected_version===3,'quantity changes carry the basket version');
+ await button(tree,'No thanks').props.onClick();shopCheck(calls.at(-1)[1].tool==='decline_offer','declining the suggestion is one tap');
+ const quote={hash:'a'.repeat(32),subtotal:'£25.00',delivery:'£3.95',delivery_label:'Standard delivery (2 to 4 working days)',tax:'£4.83',tax_included:true,total:'£28.95',currency:'GBP',valid_until:'2026-12-07T12:10:00Z',terms_url:'https://shop.example/terms',returns_url:'',needs_details:false};
+ const quoted={...basket,offers:[],quote,customer:{name:'Sam Patel',email:'sam@example.com',address1:'1 High Street',city:'York',postcode:'YO1 7HH'}};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted}});
+ const place=button(tree,'Place order for £28.95');
+ shopCheck(place&&place.props.disabled===true,'Place order stays disabled until the visitor ticks the exact total');
+ shopCheck(shopUi.words(tree).includes('I want to buy these items for £28.95')&&shopUi.words(tree).includes('including VAT of £4.83')&&shopUi.words(tree).includes('Card details are never asked for in this chat'),'the summary states the total, VAT and that no card details are taken here');
+ shopUi.nodes(tree).find(n=>n.type==='input'&&n.props.type==='checkbox').props.onChange({target:{checked:true}});
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted}});
+ await button(tree,'Place order for £28.95').props.onClick();
+ shopCheck(calls.at(-1)[1].tool==='give_consent'&&calls.at(-1)[1].args.quote_hash===quote.hash&&calls.at(-1)[1].args.confirm===true,'consent is sent for this exact summary');
+ shopCheck(!shopUi.nodes(tree).some(n=>n.type==='input'&&/card|cvc|cvv|expiry/i.test(JSON.stringify(n.props))),'there is no card field in the chat');
+ const order={id:'o1',state:'reserved',state_label:'Reserved',total:'£28.95',pending_number:'D1001',order_number:'',lines:[{title:'Stoneware mug',variant_title:'Blue',quantity:2,unit_price:'£12.50'}]};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,status:'checkout'},order,next:{type:'redirect',provider:'stripe',url:'https://checkout.stripe.com/c/pay/cs_test',message:'Your items are held until 07/12/2026 12:15. Pay on the secure payment page, which opens in a new tab. Come back to this chat afterwards.'}}});
+ button(tree,'Pay £28.95 securely').props.onClick();
+ shopCheck(opened[0]?.[0]==='https://checkout.stripe.com/c/pay/cs_test'&&shopUi.words(tree).includes('held until 07/12/2026 12:15'),'payment opens Stripe’s page in a new tab and the hold time is shown as DD/MM/YYYY');
+ shopCheck(!!button(tree,'Cancel order'),'the visitor can cancel while the payment page is open');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,lines:[]},order:{...order,state:'paid',state_label:'Paid'},next:{type:'pending_confirmation',message:'Payment received. Your order is waiting for confirmation from the store.'}}});
+ shopCheck(shopUi.words(tree).includes('waiting for the shop to confirm')&&!shopUi.words(tree).includes('#1001'),'paid but unconfirmed shows pending, never a made-up order number');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,lines:[]},order:{...order,state:'complete',state_label:'Complete',order_number:'#1001'},next:{type:'confirmed',message:'Your order is confirmed. Order number #1001.'}}});
+ shopCheck(shopUi.words(tree).includes('Your order #1001')&&shopUi.words(tree).includes('The shop will email your confirmation'),'the confirmed order shows the store’s own number');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted,order:{...order,state:'payment_failed',state_label:'Payment failed'},next:{type:'payment_failed',can_retry:true,message:'The payment did not go through.'}}});
+ await button(tree,'Try again').props.onClick();shopCheck(calls.at(-1)[1].tool==='retry_payment'&&calls.at(-1)[1].args.order_id==='o1','a failed payment can be retried');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:false,products,basket:null}});
+ shopCheck(shopUi.words(tree).includes('switched off')&&button(tree,'Add Stoneware mug Blue').props.disabled===true,'with purchases off the products still show but cannot be added');
+ shopCheck(panel.render({...base,commerce:{enabled:false}})===null,'nothing is shown when the shop is not enabled');
+ const poll=shopUi.mount('src/components/widget/ShopPanel.jsx','shouldPoll',{...icons,lazy:()=>'StripePayment',window:shopWindow,base44:{}});
+ shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
+ console.log(shopChecks+' chat shop checks passed.');
+}

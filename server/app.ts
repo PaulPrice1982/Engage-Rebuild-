@@ -26,6 +26,7 @@ import {guidedHandoffEnabled} from './shared/handoff.ts';
 import {initializeBridalSpeechEngine} from './runtime/speech-engine-settings.ts';
 import {answerCacheOptions} from './shared/answer-cache.ts';
 import {withEarlyAnswer} from './shared/early-answer.ts';
+import {registerCommerceRoutes} from './shared/commerce/routes.ts';
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -71,6 +72,8 @@ export async function createApp(){
  app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
  app.get('/api/oauth/:provider/start',(req,res)=>execute(req,res,r=>oauthStart(String(req.params.provider),r)));
  app.get('/api/oauth/:provider/callback',(req,res)=>execute(req,res,r=>oauthCallback(String(req.params.provider),r)));
+ // v0.7 commerce: signed provider webhooks, the payment return page and the built-in test payment pages.
+ registerCommerceRoutes(app);
  app.use('/api',(_req,res)=>res.status(404).json({error:'Unknown API route.'}));
  app.use((error:any,_req:any,res:any,_next:any)=>res.status(error.status===413?413:400).json({error:error.status===413?'Upload is too large.':'Invalid request.'}));
  return app;

@@ -15,13 +15,16 @@ export const WORKSPACE_SECTIONS=[
  {id:'preview',label:'Try assistant',icon:'MessagesSquare'},
  {id:'embed',label:'Add to website',icon:'Code2'},
  {id:'conversations',label:'Conversations',icon:'History'},
+ // v0.7 commerce: the retailer's store and payment settings, and (Detent staff) the customer's orders and exceptions.
+ {id:'shop',label:'Shop and payments',icon:'ShoppingBasket'},
+ {id:'orders',label:'Orders',icon:'Receipt',staff:true},
 ];
 export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
 export const ADMIN_WORKSPACE_GROUPS=[
  {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['leads','bd','flows','calendar']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations']},
- {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','data']},
+ {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','shop','orders','data']},
 ];
 export function currentWorkspaceSection(value,adminMode){if(value==='crm')value='leads';return workspaceSections(adminMode).some(item=>item.id===value)?value:'dashboard';}
 // Customer portal layout (Engage v1.3 design): three groups, with Settings expandable. Conversations, Try assistant and
@@ -30,7 +33,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 export const PORTAL_GROUPS=[
  {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
  {id:'growth',label:'Growth',sections:['bd','leads','calendar']},
- {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','conversations','preview','embed']},
+ {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','shop','conversations','preview','embed']},
 ];
 // Page heading and one-line description shown in the portal header for each section.
 export const SECTION_COPY={
@@ -47,6 +50,7 @@ export const SECTION_COPY={
  conversations:['Conversations','Review conversations and spot where the assistant can improve.'],
  preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],
  embed:['Add to website','Install the assistant on your website and check the launcher.'],
+ shop:['Shop and payments','Connect your store and payments, and choose whether visitors can buy through the assistant.'],
  help:['Ask Detent','Ask a question about Engage or browse the help library.'],
 };
 // Staff view of a customer workspace (Command Centre). Staff see the same portal groups as the customer, then a Staff
@@ -57,4 +61,5 @@ export const STAFF_SECTION_COPY={
  data:['Usage & data','Set usage alerts, data retention and upgrade or credit requests for this customer.'],
  users:['Team access','Manage who in this customer’s business can sign in to the workspace.'],
  ai:['AI & voice','Choose the answer provider, voice and feature switches for this customer.'],
+ orders:['Orders','This customer’s assistant orders, their audit trails and reconciliation exceptions.'],
 };

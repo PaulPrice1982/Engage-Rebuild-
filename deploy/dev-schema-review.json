@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
+  "sourceSchemaSha256": "b69b7a267910cb80c72a4d43c1756faa83f8b9dcbb8603de3a2bcac29e052555",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -21,6 +21,10 @@
     {
       "sha256": "f0c4d798d0d5800684abcd2d8127c0352fc12b7dad575c46eb4a1c12a182f68b",
       "description": "Fresh-install baseline with the spec v3.1 tables (2026.12.07)"
+    },
+    {
+      "sha256": "b69b7a267910cb80c72a4d43c1756faa83f8b9dcbb8603de3a2bcac29e052555",
+      "description": "Fresh-install baseline with the commerce tables (v0.7, 2026.12.07)"
     }
   ],
   "migrations": [
@@ -57,6 +61,20 @@
         "ProcessLease",
         "RateCounter"
       ]
+    },
+    {
+      "file": "database/011-commerce.sql",
+      "sha256": "b5cabb134c4be85c8eb207c626d7ecbb9c6810a5a3643cf9ad2b0ed0661a2fc8",
+      "tables": [
+        "CommerceBasket",
+        "CommerceException",
+        "CommerceOrder",
+        "CommerceOrderEvent",
+        "CommerceSettings",
+        "CommerceTestRecord",
+        "CommerceWebhookEvent"
+      ],
+      "rollback": "database/rollback/011-commerce.sql (manual; refuses while any commerce table holds rows)"
     }
   ],
   "existingTableChanges": [
