@@ -9,6 +9,7 @@ import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
+import {markScrollCue,showCurrentSection} from '@/lib/navScrollCue';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
 export default function ConsoleLayout(){
@@ -18,6 +19,15 @@ export default function ConsoleLayout(){
  // Staff links follow what the running server reports, not the build label, so a feature the server has switched on
  // is never hidden from the menu.
  const [backend,setBackend]=useState(null);
+ // L2: keep each section menu's edge fade in step with scrolling and the window size, after every navigation.
+ useEffect(()=>{
+  if(typeof document==='undefined')return undefined;
+  const navs=[...document.querySelectorAll('nav.ep-nav')];
+  const update=()=>navs.forEach(markScrollCue);
+  navs.forEach(nav=>{showCurrentSection(nav);nav.addEventListener('scroll',update,{passive:true});});
+  window.addEventListener('resize',update);update();
+  return ()=>{navs.forEach(nav=>nav.removeEventListener('scroll',update));window.removeEventListener('resize',update);};
+ });
  useEffect(()=>{if(!platformMode)return;let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[platformMode]);
  // The customer sidebar keeps the last workspace it was shown, so Ask Detent (which has no workspace page) still shows
  // the workspace name and its sections.

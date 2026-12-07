@@ -1017,5 +1017,15 @@ console.log('9 small talk staff rule checks passed.');
  check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
  check(/<main className="min-h-screen/.test(fs.readFileSync('src/components/AuthLayout.jsx','utf8')),'L5: the sign-in pages have a main landmark');
  check(['src/components/widget/WidgetChat.jsx','src/components/widget/BdAvailability.jsx'].every(f=>!/[" ]animate-spin/.test(fs.readFileSync(f,'utf8'))),'L4: the chat\'s spinners stop when the visitor asks for reduced motion');
+ // L2: the phone section menu marks the edge with more sections beyond it, and brings the current section into view.
+ const {markScrollCue,showCurrentSection}=await import('../src/lib/navScrollCue.js');
+ const navAt=(scrollLeft,clientWidth,scrollWidth)=>({scrollLeft,clientWidth,scrollWidth,dataset:{}});
+ const cues=[navAt(0,372,1227),navAt(400,372,1227),navAt(855,372,1227),navAt(0,240,240)].map(nav=>{markScrollCue(nav);return nav.dataset.more;});
+ check(cues.join(',')==='right,both,left,','L2: the menu fades on the side that has more sections, and not at all when everything fits');
+ const strip={scrollLeft:0,clientWidth:372,scrollWidth:1227,querySelector:()=>({getBoundingClientRect:()=>({left:900,right:980})}),getBoundingClientRect:()=>({left:0,right:372})};
+ showCurrentSection(strip);
+ check(strip.scrollLeft===884,'L2: a current section past the edge is scrolled into view');
+ const portalCss=fs.readFileSync('src/styles/engage-portal.css','utf8');
+ check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
  console.log(a11yChecks+' accessibility checks passed.');
 }
