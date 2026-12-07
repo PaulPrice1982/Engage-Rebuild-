@@ -213,4 +213,28 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  list=['other step'];box.render({list,onList});tree=box.render({list,onList});
  check(tree.props.value==='other step','switching to another step shows that step\'s phrases');
 }
+// 9. Spec v3.2 D2: a journey built from uploaded conversations renders in the visual flow designer: steps left to right in
+// conversation order, the branch condition in plain English, and a step that needs a fact marked.
+{
+ const graph={routes:[{id:'dresses',label:'Dress appointments',entry:'dresses-opening'}],
+  nodes:[{id:'dresses-opening',purpose:'Opens an enquiry about dress appointments',intents:['other'],phrases:['Hi, I need a wedding dress.'],follow_up_concepts:['purchase.timeframe'],journey:{type:'Dress appointments',key:'opening',conversations:10,of:10,variations:0}},
+   {id:'dresses-timeframe',purpose:'Says when they need it',phrases:['12 June 2027.'],follow_up_concepts:['purchase.budget']},
+   {id:'dresses-budget',purpose:'Says what they want to spend',phrases:['Around £1,200.'],follow_up_concepts:[]},
+   {id:'dresses-ask-pricing',purpose:'Asks about prices',phrases:['How much are your dresses?'],needs_facts:['A price or figure that is not in your approved knowledge']}],
+  edges:[{id:'e1',from:'dresses-opening',to:'dresses-timeframe',priority:0,on:'visitor_input'},{id:'e2',from:'dresses-opening',to:'dresses-ask-pricing',priority:99,on:'visitor_input',when:[{fact:'memory.visitor_asked',op:'eq',value:'pricing'}]},
+   {id:'e3',from:'dresses-timeframe',to:'dresses-budget',priority:0,on:'visitor_input'}]};
+ const icons=Object.fromEntries(['AlertTriangle','ArrowDown','ArrowUp','CalendarClock','ExternalLink','MessageSquare','PhoneCall','Plus','Trash2','GitBranch','X','Button'].map(n=>[n,n]));
+ const designer=mount('src/components/bd/ConversationFlowDesigner.jsx','ConversationFlowDesigner',{...icons,...flowLib});
+ const tree=designer.render({graph,selected:'',onSelect(){},onChange(){}});
+ const boxes=nodes(tree).filter(n=>n.type==='g'&&String(n.props['aria-label']||'').startsWith('Step: '));
+ const x=label=>Number(/translate\((\d+)/.exec(boxes.find(b=>b.props['aria-label']==='Step: '+label).props.transform)[1]);
+ check(boxes.length===4&&x('Opens an enquiry about dress appointments')<x('Says when they need it')&&x('Says when they need it')<x('Says what they want to spend'),'journey steps are drawn left to right in conversation order');
+ check(words(tree).includes('If the visitor asks about prices'),'the branch shows its condition from what visitors said');
+ check(words(tree).includes('Needs a fact')&&nodes(tree).some(n=>n.type==='AlertTriangle'),'a step that needs a fact from approved knowledge is marked');
+ check(words(tree).includes('Dress appointments'),'the journey is its own band, named after the conversation type');
+ const summary=webView.journeySummary({status:'completed',result:{counts:{conversations:30},journeys:[{steps:7},{steps:5}],skipped:[]}});
+ check(summary==='30 conversations read. 2 journeys with 12 steps added to your draft as Not published. Review each one on the Flow tab, then publish.','the finished upload says what was added and that it is not published');
+ let polls=0;const done=await webView.waitForJob(async()=>({data:{job:{id:'j',status:++polls<3?'processing':'completed',progress:{percent:50}}}}),'w1','j',{sleep:async()=>{}});
+ check(done.status==='completed'&&polls===3,'the screen follows the background job until it finishes');
+}
 console.log(checks+' spec v3.1 console checks passed.');

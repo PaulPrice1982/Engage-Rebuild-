@@ -47,6 +47,27 @@ export const listToLines=list=>(Array.isArray(list)?list:[]).join('\n');
 // Replace one node in a graph without mutating the original.
 export function withNode(graph,id,patch){return {...graph,nodes:(graph.nodes||[]).map(node=>node.id===id?{...node,...patch}:node)};}
 
+// Spec v3.2 D2: waits for a background job (journeys built from uploaded conversations) to finish, reporting progress.
+// invoke is base44.functions.invoke; the wait gives up after about ten minutes and the job carries on in the background.
+export const JOB_DONE=['completed','partially_failed','failed','cancelled'];
+export async function waitForJob(invoke,workspaceId,jobId,{onProgress=null,intervalMs=1500,maxPolls=400,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+ for(let poll=0;poll<maxPolls;poll++){
+  const {data}=await invoke('manageJobs',{action:'get',workspaceId,jobId});
+  const job=data?.job;
+  if(job){if(typeof onProgress==='function')onProgress(job);if(JOB_DONE.includes(job.status))return job;}
+  await sleep(intervalMs);
+ }
+ return null;
+}
+// What a finished journey job did, in one sentence.
+export function journeySummary(job){
+ if(!job)return 'Your conversations are still being turned into journeys. They will appear in your Conversation Web list when ready.';
+ if(job.status!=='completed')return job.error||'The conversations could not be turned into journeys. Nothing was changed; try again.';
+ const result=job.result||{},journeys=result.journeys||[],skipped=result.skipped||[];
+ const steps=journeys.reduce((n,j)=>n+(j.steps||0),0),conversations=result.counts?.conversations||0;
+ const text=conversations+' conversation'+(conversations===1?'':'s')+' read. '+(journeys.length?journeys.length+' journey'+(journeys.length===1?'':'s')+' with '+steps+' step'+(steps===1?'':'s')+' added to your draft as Not published. Review each one on the Flow tab, then publish.':'No journeys were added.');
+ return skipped.length?text+' '+skipped.length+' left out: '+skipped[0].reason:text;
+}
 export async function fileToBase64(file){
  const bytes=new Uint8Array(await file.arrayBuffer());let binary='';
  for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));

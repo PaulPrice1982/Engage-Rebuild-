@@ -10,6 +10,7 @@ import {indexKnowledge,activateSources,createKnowledgeDraft} from '../shared/kno
 import {archiveWorkspaceGuidance} from '../shared/guidance-retirement.ts';
 import {runConversationAnalysis} from '../shared/conversation-analysis.ts';
 import {analysisSources} from '../shared/proposals.ts';
+import {runJourneyImport} from '../shared/journey-import.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -19,6 +20,9 @@ registerJobHandler('knowledge_upload',(job,{service,owner})=>runUploadJob(job,{s
 // Spec v3.1 ANA-03: the shared analysis behind Suggested quick replies and Suggested flows.
 registerJobHandler('conversation_analysis',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The conversations could not be analysed. Try again.',
  work:(workspace,context)=>runConversationAnalysis(service,workspace,{...context,payload:{...context.payload,run:job.queued_at}},analysisSources(service,workspace))}));
+// Spec v3.2 D2: uploaded conversations become step-by-step draft journeys in the Conversation Web.
+registerJobHandler('journey_import',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The conversations could not be turned into journeys. Nothing was changed; try again.',
+ work:(workspace,context)=>runJourneyImport(service,workspace,job,context)}));
 registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The behaviour updates could not be archived. Try again.',
  work:async(workspace,context)=>{await context.step('archiving',{done:0,total:1});const report=await archiveWorkspaceGuidance(service,workspace,{actor:job.requested_by||'guidance-migration',run:job.queued_at,createKnowledgeDraft});return {...report,counts:{archived:report.archived}};}}));
 

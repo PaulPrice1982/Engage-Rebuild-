@@ -16,7 +16,7 @@ import {randomBytes} from 'node:crypto';
 import {entity,atomic} from '../runtime/store.ts';
 import {PROCESS_ID,casUpdate} from '../runtime/coordination.ts';
 
-export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration'] as const;
+export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import'] as const;
 export const TERMINAL=['completed','partially_failed','failed','cancelled'];
 export const ACTIVE=['queued','processing','cancel_requested'];
 export const jobLimits=(env:any=process.env)=>({
@@ -27,6 +27,8 @@ export const jobLimits=(env:any=process.env)=>({
  keepDays:Math.max(1,Math.floor(Number(env.ENGAGE_JOB_KEEP_DAYS))||7),
 });
 const jobRoot=()=>path.resolve(process.env.STORAGE_PATH||'var/uploads','jobs');
+// Where a job's saved file is (spec v3.2 D2: journey imports read their files here).
+export const jobFilePath=(job:any,index:number)=>path.join(jobRoot(),String(job?.payload?.dir||''),String(index));
 const jobs=()=>entity('BackgroundJob');
 const now=()=>new Date().toISOString();
 // Errors shown to customers never carry internal detail (stack, SQL, paths).
@@ -61,7 +63,8 @@ export async function mutateJob(id:string,change:(job:any)=>any){
 }
 
 // Saves the files and records the job. A repeated request with the same request id returns the first job.
-export async function enqueueUpload({workspace,user,requestId='',files}:{workspace:any,user:any,requestId?:string,files:{name:string,title?:string,bytes:Buffer}[]}){
+// type and payload let another file job (spec v3.2 D2 'journey_import') use the same saving and recovery.
+export async function enqueueUpload({workspace,user,requestId='',files,type='knowledge_upload',payload={}}:{workspace:any,user:any,requestId?:string,files:{name:string,title?:string,format?:string,bytes:Buffer}[],type?:string,payload?:any}){
  const token=randomBytes(12).toString('hex'),dir=path.join(jobRoot(),token);
  await mkdir(dir,{recursive:true});
  try{
@@ -72,11 +75,11 @@ export async function enqueueUpload({workspace,user,requestId='',files}:{workspa
     if(existing){await rm(dir,{recursive:true,force:true});return {job:publicJob(existing),duplicate:true};}
    }
    const limits=jobLimits();
-   const job=await jobs().create({workspace_id:workspace.id,type:'knowledge_upload',status:'queued',stage:'queued',requested_by:String(user?.email||'').slice(0,254),
+   const job=await jobs().create({workspace_id:workspace.id,type,status:'queued',stage:'queued',requested_by:String(user?.email||'').slice(0,254),
     request_id:requestId,idempotency_key:requestId?workspace.id+':'+requestId:'',queued_at:now(),attempts:0,max_attempts:limits.maxAttempts,
-    files:files.map((file,index)=>({index,name:file.name,title:file.title||'',size:file.bytes.length,stage:'queued',error:'',sources:[]})),
+    files:files.map((file,index)=>({index,name:file.name,title:file.title||'',...(file.format?{format:file.format}:{}),size:file.bytes.length,stage:'queued',error:'',sources:[]})),
     counts:{files:files.length,files_done:0,files_failed:0,sources:0,chunks:0},progress:{done:0,total:files.length+1},
-    payload:{dir:token},checkpoint:{},events:[{at:now(),kind:'queued'}]});
+    payload:{...payload,dir:token},checkpoint:{},events:[{at:now(),kind:'queued'}]});
    return {job:publicJob(job),duplicate:false};
   });
  }catch(error){await rm(dir,{recursive:true,force:true}).catch(()=>{});throw error;}

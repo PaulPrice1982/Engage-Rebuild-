@@ -2,7 +2,7 @@
 // enquiry configuration version: the live settings and questions are copied unchanged and the approved graph
 // snapshot is added with a publication record. Existing conversations stay on the version they are pinned to.
 import {createHash} from 'node:crypto';
-import {validateGraph,selectRoute,advance,allowedFollowUps,selectVariant,classifyIntent} from './conversation-web.ts';
+import {validateGraph,selectRoute,advance,allowedFollowUps,selectVariant,classifyIntent,noteVisitorAsked} from './conversation-web.ts';
 import {recordFacts,contactStatements,readState} from './conversation-state.ts';
 import {list} from './bd.ts';
 
@@ -61,6 +61,7 @@ export function simulate(graph:any,messages:string[],{sources=[],chunks=[]}:any=
   const text=String(message||'').slice(0,1200),intent=classifyIntent(text);
   const facts=contactStatements(text).filter(item=>item.value).map(item=>({concept:item.concept,value:item.value}));
   if(facts.length)state=recordFacts(state,facts,{channel:'simulation'}).state;
+  state=noteVisitorAsked(state,text);
   const entered=selectRoute(graph,{message:text,intent,state});
   if(entered&&entered.id!==route){route=entered.id;node=entered.entry;}
   const current=route?advance(graph,node,state,{visitorInput:!entered}).node:null;

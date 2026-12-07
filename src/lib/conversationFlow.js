@@ -10,7 +10,11 @@ export const CONCEPT_LABELS={
  'purchase.stage':'How ready they are to buy','purchase.timeframe':'When they need it','purchase.budget':'Budget',
  'contact.name':'Name','contact.email':'Email address','contact.phone':'Phone number','contact.company':'Business name',
  'booking.preferred_time':'Preferred appointment time','booking.meeting_format':'Type of appointment','handoff.notes':'Anything else for the team',
+ 'custom.size':'Size','memory.visitor_asked':'What the visitor asked about',
 };
+// Spec v3.2 D2: branches built from uploaded conversations follow what the visitor asked about, in plain words.
+export const ASKED_ABOUT={pricing:'prices',service:'what is offered',comparison:'comparing options',concern:'a worry or problem',availability:'availability',appointment:'booking an appointment',
+ correction:'a correction',topic_change:'something else',unknown_question:'an unusual question',regulated_advice:'advice the business cannot give',other:'something else'};
 export function conceptLabel(concept){
  const key=String(concept||'');
  if(CONCEPT_LABELS[key])return CONCEPT_LABELS[key];
@@ -36,6 +40,7 @@ export const OUTCOME_LABELS={'':'Use my business-wide booking setting',calendar:
 export function describeConditions(when){
  const parts=(Array.isArray(when)?when:[]).map(c=>{
   const what=conceptLabel(c.fact);
+  if(c.fact==='memory.visitor_asked'&&c.op==='eq')return 'the visitor asks about '+(ASKED_ABOUT[c.value]||String(c.value||'').replace(/_/g,' '));
   switch(c.op){case 'exists':return what+' is known';case 'missing':return what+' is not known yet';case 'declined':return 'they declined to give '+what.toLowerCase();
    case 'unknown':return 'they don’t know '+what.toLowerCase();case 'eq':return what+' is '+c.value;case 'neq':return what+' is not '+c.value;
    case 'in':return what+' is one of '+(c.value||[]).join(', ');case 'gt':return what+' is more than '+c.value;case 'lt':return what+' is less than '+c.value;default:return what;}

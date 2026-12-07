@@ -10,7 +10,8 @@
       "enum": [
         "knowledge_upload",
         "conversation_analysis",
-        "guidance_migration"
+        "guidance_migration",
+        "journey_import"
       ]
     },
     "status": {
