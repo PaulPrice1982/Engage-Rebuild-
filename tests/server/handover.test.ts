@@ -117,7 +117,7 @@ test('a booking enquiry produces one handover email with the brief, the prospect
  const mail:any=await waitFor(()=>mailsTo(TEAM,before)[0]);
  assert.ok(mail,'the confirmed address is emailed');
  assert.equal(mailsTo(BRIDAL_OWNER,before).filter((m:any)=>/New appointment request/.test(m.subject)).length,0,'not the fallback chain once an address is confirmed');
- assert.match(mail.subject,/^New appointment request: Amelia, .*\(Ivory Lane Bridal, ref [A-Z0-9-]+\)$/);
+ assert.match(mail.subject,/^New appointment request: Amelia(?:, [^(]+)? \(Ivory Lane Bridal, ref [A-Z0-9-]+\)$/);assert.doesNotMatch(mail.subject,/callback/i,'the default callback service label never names an appointment (v0.7 QA)');
  assert.match(mail.body,/HANDOVER BRIEF/);assert.match(mail.body,/PROSPECT DETAILS/);assert.match(mail.body,/CONVERSATION HISTORY/);
  assert.match(mail.body,/Name: Amelia Rose/);assert.match(mail.body,/Email: amelia@example\.invalid/);assert.match(mail.body,/Phone: 07700 900123/);
  assert.match(mail.body,/Preferred time: Saturday morning/);

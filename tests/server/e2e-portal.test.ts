@@ -59,19 +59,6 @@ test('an internal calendar still refuses bookings while its workspace is paused'
  await assert.rejects(()=>calendarClient(config,{probe:true}),/Calendar is unavailable/,'a suspended customer is never probed as available');
 });
 
-test('checking who is signed in does not use up the sign-in attempt limit; real attempts still do',async()=>{
- // Break: the browser run was signed out part way through. Every portal page load and every widget load asks
- // /api/auth/me, and the sign-in limit (40 per 15 minutes per address) counted those, so the 41st page view from one
- // address (for example a shop testing its own website) answered 429 and the portal showed the sign-in page.
- const email='limit@e2e.invalid',token=await signIn(email),root=await start();
- for(let i=0;i<45;i++){const r=await fetch(root+'/api/auth/me',{headers:{Authorization:'Bearer '+token}});assert.equal(r.status,200,'me call '+(i+1));}
- const good=await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
- assert.equal(good.status,200,'a real sign-in still works after many "who am I" checks');
- const statuses:number[]=[];
- for(let i=0;i<45;i++)statuses.push((await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'nobody'+i+'@e2e.invalid',password:'wrong-password-1234'})})).status);
- assert.ok(statuses.includes(429),'repeated failed sign-ins are still limited');
-});
-
 test('opening Shop and payments with commerce off is a normal answer, and changes are still refused',async()=>{
  // Break: the page showed "not switched on" correctly but its first read was a 403, which the browser logs as a
  // console error on every visit for every customer without commerce (the default).
@@ -102,4 +89,18 @@ test('portal dates never follow the browser locale (DD/MM/YYYY, not MM/DD/YYYY o
  const walk=(folder:string):string[]=>readdirSync(folder).flatMap(name=>{const path=join(folder,name);return statSync(path).isDirectory()?walk(path):/\.jsx?$/.test(name)?[path]:[];});
  const found=walk(join(process.cwd(),'src')).filter(path=>/new Date\([^\n]*?\)\.toLocale(?:Date|Time)?String\(\s*\)/.test(readFileSync(path,'utf8'))).map(path=>path.slice(process.cwd().length+1));
  assert.deepEqual(found,[]);
+});
+
+// Kept last (v0.7 QA merge): its 45 failed sign-ins use up this address's sign-in limit, so a later test's sign-in would get 429.
+test('checking who is signed in does not use up the sign-in attempt limit; real attempts still do',async()=>{
+ // Break: the browser run was signed out part way through. Every portal page load and every widget load asks
+ // /api/auth/me, and the sign-in limit (40 per 15 minutes per address) counted those, so the 41st page view from one
+ // address (for example a shop testing its own website) answered 429 and the portal showed the sign-in page.
+ const email='limit@e2e.invalid',token=await signIn(email),root=await start();
+ for(let i=0;i<45;i++){const r=await fetch(root+'/api/auth/me',{headers:{Authorization:'Bearer '+token}});assert.equal(r.status,200,'me call '+(i+1));}
+ const good=await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});
+ assert.equal(good.status,200,'a real sign-in still works after many "who am I" checks');
+ const statuses:number[]=[];
+ for(let i=0;i<45;i++)statuses.push((await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'nobody'+i+'@e2e.invalid',password:'wrong-password-1234'})})).status);
+ assert.ok(statuses.includes(429),'repeated failed sign-ins are still limited');
 });

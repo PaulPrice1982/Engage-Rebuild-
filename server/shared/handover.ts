@@ -23,6 +23,7 @@ import {redactCardNumbers} from './card-data.ts';
 import {ROUTES,DIMENSION_LABELS} from './qualification-criteria.ts';
 import {enqueueJob} from './jobs.ts';
 import {recordConversationAudit} from './conversation-audit.ts';
+import {isFormEvidence,formEvidenceText} from './form-evidence.ts';
 
 export const MAX_RECIPIENTS=5;
 export const CONFIRM_DAYS=7;
@@ -155,6 +156,7 @@ export function handoverKind(kind:string,row:any){
  if(/callback/i.test(String(row.request_type||''))||row.callback_state&&row.callback_state!=='none')return 'callback';
  return 'enquiry';
 }
+export const BOOKED_LABELS:Record<string,string>={appointment:'New appointment booked',callback:'New callback booked'};
 export const KIND_LABELS:Record<string,string>={appointment:'New appointment request',callback:'New callback request',enquiry:'New enquiry',person:'Visitor asked for a person'};
 
 // Gathers everything a handover needs. Returns null when the record is missing or belongs to another workspace.
@@ -185,6 +187,8 @@ export async function gatherHandover(service:any,{workspace,kind,id}:{workspace:
 export function transcriptLines(ctx:any){
  return ctx.messages.filter((m:any)=>String(m.content||'').trim()).map((m:any)=>{
   const voice=m.turn_trace?.channel==='voice'||m.channel==='voice'||m.input_mode==='voice';
+  // v0.7 QA: the line saved when the visitor sent a form is shown as the form, not as something the visitor said.
+  if(isFormEvidence(m))return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker:'Form',role:'form',voice:false,text:redactCardNumbers(formEvidenceText(m)).slice(0,4000)};
   const speaker=m.role==='visitor'?'Visitor'+(voice?' (voice, as transcribed)':''):m.author_kind==='person'?clean(m.live_author||'Team member',80)+' (team)':m.live_notice?'Notice':'Assistant'+(voice?' (voice)':'');
   return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker,role:m.role==='visitor'?'visitor':m.author_kind==='person'?'person':'assistant',voice,text:redactCardNumbers(String(m.content||'')).slice(0,4000)};
  });
@@ -197,7 +201,7 @@ export function prospectDetails(ctx:any){
  if(r.start)add(ctx.type==='appointment'?'Booked slot':'Callback time',formatWhen(r.start,ctx.timezone)+' ('+ctx.timezone+')');
  add('Preferred time',r.preferred_time);
  if(Array.isArray(r.preferred_windows))add('Preferred windows',r.preferred_windows);
- add('Service',r.service_label);add('Need',r.need);add('Product',r.product);add('Timeframe',r.timeframe);
+ add('Service',ctx.type==='appointment'&&/callback/i.test(String(r.service_label||''))?'':r.service_label);// v0.7 QA: see handoverSubjectadd('Need',r.need);add('Product',r.product);add('Timeframe',r.timeframe);
  const shown=new Set(['name','email','phone','company','preferred_time','need','product','timeframe','service_label']);
  for(const [key,value] of Object.entries(ctx.answers))if(!shown.has(key))add(labelFor(key,ctx.labels),value);
  add('Details',r.details);
@@ -287,12 +291,17 @@ const shortFact=(value:any)=>clean(valueText(value),40).replace(/[.,;:]+$/,'');
 export function handoverSubject(ctx:any){
  const r=ctx.record,a=ctx.answers;
  const facts:string[]=[];
- const service=shortFact(r.service_label||a.appointment_type||a.service||r.need||r.product||a.need||'');
+ // v0.7 QA: the default service label ("specialist callback") never describes an appointment, so the appointment
+ // type the visitor chose is used instead.
+ const label=ctx.type==='appointment'&&/callback/i.test(String(r.service_label||''))?'':r.service_label;
+ const service=shortFact(label||a.appointment_type||a.service||r.need||r.product||a.need||'');
  if(service)facts.push(service.charAt(0).toLowerCase()===service.charAt(0)?service:service.charAt(0).toLowerCase()+service.slice(1));
  const dateKey=Object.keys(a).find(k=>/wedding|event/i.test(k+' '+(ctx.labels[k]||''))&&/date|month|when/i.test(k+' '+(ctx.labels[k]||'')));
  if(dateKey&&shortFact(a[dateKey]))facts.push(shortFact(a[dateKey])+(/wedding/i.test(dateKey+' '+(ctx.labels[dateKey]||''))?' wedding':''));
  const ref=String(r.id).slice(-8).toUpperCase();
- return (ctx.safeguarding?'[Handle with care] ':'')+KIND_LABELS[ctx.type]+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
+ // v0.7 QA: a time already reserved in the calendar is a booking, not a request.
+ const booked=ctx.kind==='CallbackRequest'&&!!r.start&&r.status==='Scheduled'&&(ctx.type==='appointment'||ctx.type==='callback');
+ return (ctx.safeguarding?'[Handle with care] ':'')+(booked?BOOKED_LABELS[ctx.type]:KIND_LABELS[ctx.type])+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
 export function handoverEmail(ctx:any,brief:any){
  const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id);

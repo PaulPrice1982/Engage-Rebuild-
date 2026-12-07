@@ -53,7 +53,7 @@ export async function createCallback(workspace:any,conversation:any,config:any,b
    start:slot?.start||'',end:slot?.end||'',reserved_end:slot?.reserved_end||'',timezone:config.timezone,host_account_id:slot?config.host_account_id:'',provider:slot?config.provider:'manual',
    status:'New',reservation_state:slot?'processing':'none',attempts:slot?1:0,processing_until:new Date(Date.now()+600000).toISOString(),next_attempt_at:new Date(Date.now()+180000).toISOString(),consent_at:new Date().toISOString(),source:'widget',marketing_opt_in:body.marketingOptIn===true});
   await entity('Conversation').update(conversation.id,{callback_request_ids:[...new Set([...(conversation.callback_request_ids||[]),row.id])].slice(-10),bd_state:'requested'});
-  await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'visitor',content:'Reviewed callback details and gave consent for callback follow-up. Request reference '+row.id+'.',callback_request_id:row.id,sources:[],grounded:false});
+  await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'visitor',content:'Sent the '+(appointment?'appointment':'callback')+' form with their name, email address and phone number, and agreed to share them and this conversation with the team.',callback_request_id:row.id,sources:[],grounded:false});
   await audit(row,'Request received');return {row,created:true};
  });
  result.row=await assignHandover({entities:{Workspace:entity('Workspace'),CallbackRequest:entity('CallbackRequest')}},workspace.id,'CallbackRequest',result.row,config.team_handover,answers.values,atomic);
