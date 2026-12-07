@@ -8,8 +8,27 @@ export const IDLE_MS=3*60*1000;
 export const TURN_TIMEOUT_MS=20_000;
 export const HISTORY_REPLAY=16;
 
-type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean};
+type Session={send:(event:any)=>void,nextDone:()=>Promise<any>,close:()=>void,lastUsed:number,busy:Promise<any>,closed:boolean,workspaceId?:string,visitorKey?:string,inFlight?:number};
 const sessions=new Map<string,Session>();
+
+// v0.7 limits: open Live text sockets are capped per customer and per visitor in each serving process
+// (ENGAGE_LIVE_TEXT_PER_CUSTOMER, default 100; ENGAGE_LIVE_TEXT_PER_VISITOR, default 2). At a cap the least recently
+// used idle socket is closed first; its conversation loses nothing (the next message replays its history into a new
+// socket). Only when every socket at the cap is mid-reply is the new turn refused, and only past twice the customer
+// cap (a burst of genuine visitors is still answered) or past the visitor cap (one visitor holding several busy
+// conversations is a script).
+export const liveTextCaps=(env:any=process.env)=>({customer:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_CUSTOMER))||100),visitor:Math.max(1,Math.floor(Number(env.ENGAGE_LIVE_TEXT_PER_VISITOR))||2)});
+export function makeRoom(workspaceId:string,visitorKey:string,caps=liveTextCaps()){
+ const open=(match:(s:Session)=>boolean)=>[...sessions.entries()].filter(([,s])=>!s.closed&&match(s));
+ const trim=(match:(s:Session)=>boolean,cap:number)=>{
+  let rows=open(match);
+  for(const [id,s] of rows.filter(([,s])=>!s.inFlight).sort((a,b)=>a[1].lastUsed-b[1].lastUsed)){if(rows.length<cap)break;s.close();sessions.delete(id);rows=open(match);}
+  return rows.length;
+ };
+ if(visitorKey&&trim(s=>s.workspaceId===workspaceId&&s.visitorKey===visitorKey,caps.visitor)>=caps.visitor)throw Object.assign(Error('Live is busy for this visitor'),{liveBusy:'visitor'});
+ if(workspaceId&&trim(s=>s.workspaceId===workspaceId,caps.customer)>=caps.customer*2)throw Object.assign(Error('Live is busy for this customer'),{liveBusy:'customer'});
+}
+export const openLiveSessionsFor=(workspaceId:string)=>[...sessions.values()].filter(s=>!s.closed&&s.workspaceId===workspaceId).length;
 
 // Opens a Realtime WebSocket in text mode. Socket is injectable for tests.
 // toolDefinitions: extra tools registered for this workspace (v0.7 Detent Actions), offered after the four lookups.
@@ -40,12 +59,14 @@ const timeout=<T>(work:Promise<T>,ms:number)=>new Promise<T>((resolve,reject)=>{
 
 const toolKey=(definitions:any)=>(Array.isArray(definitions)?definitions:[]).map((d:any)=>String(d?.name||'')).join(',');
 // One typed turn. history: earlier messages of THIS conversation only ({role:'visitor'|'agent',content}).
-export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions}:{conversationId:string,apiKey:string,instructions:string,
- history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[]}){
+export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions,workspaceId='',visitorKey=''}:{conversationId:string,apiKey:string,instructions:string,
+ history?:{role:string,content:string}[],userText:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[],workspaceId?:string,visitorKey?:string}){
  sweep(now());
  let session=sessions.get(conversationId);
  if(!session||session.closed){
+  makeRoom(workspaceId,visitorKey);// v0.7 limits
   session=await open({apiKey,instructions,...(toolDefinitions?.length?{toolDefinitions}:{})});
+  session.workspaceId=workspaceId;session.visitorKey=visitorKey;session.inFlight=0;
   sessions.set(conversationId,session);
   for(const message of history.slice(-HISTORY_REPLAY)){
    const text=String(message.content||'').trim();if(!text)continue;
@@ -60,9 +81,10 @@ export async function liveTextTurn({conversationId,apiKey,instructions,history=[
  const current=session;
  // One turn at a time per conversation.
  const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:current.nextDone,userText,tools,onHolding}),TURN_TIMEOUT_MS));
- current.busy=result.catch(()=>{});current.lastUsed=now();
+ current.busy=result.catch(()=>{});current.lastUsed=now();current.inFlight=(current.inFlight||0)+1;
  try{return await result;}
  catch(error){current.close();sessions.delete(conversationId);throw error;}
+ finally{current.inFlight=Math.max(0,(current.inFlight||1)-1);current.lastUsed=now();}
 }
 
 export function sweep(at=Date.now()){for(const [id,session] of sessions)if(session.closed||at-session.lastUsed>IDLE_MS){session.close();sessions.delete(id);}}

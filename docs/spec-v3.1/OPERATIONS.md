@@ -40,8 +40,13 @@ All are environment variables, read at start-up. Restart the processes after a c
 | `ENGAGE_ANALYSIS_CAP` | 1000 | Most conversations read by one analysis run | |
 | `ENGAGE_ANALYSIS_LOOKBACK_DAYS` | 90 | Analysis window | |
 | `ENGAGE_ANALYSIS_MIN_CONVERSATIONS` | 2 | Distinct conversations before a question is proposed | |
-| `ENGAGE_VISITOR_MINUTE_LIMIT` | 12 | Messages a minute per visitor | |
-| `ENGAGE_MAX_MINUTE_MESSAGES`, `ENGAGE_MAX_DAILY_MESSAGES` | 20, 500 | Ceilings for a workspace's own minute and day limits | |
+| `ENGAGE_VISITOR_MINUTE_LIMIT` | 12 | Messages a minute per visitor (abuse limit; staff can set `visitor_minute_limit` per customer) | v0.7: the only per-visitor refusal |
+| `ENGAGE_ADDRESS_MINUTE_LIMIT` | 60 | Messages a minute per network address (abuse limit) | v0.7 |
+| `ENGAGE_MAX_MINUTE_MESSAGES`, `ENGAGE_MAX_DAILY_MESSAGES` | 10,000, 1,000,000 | Upper bounds staff can set for a customer's minute and day alert thresholds | v0.7: alerts only, never stops |
+| `LIVE_VOICE_MAX_SESSIONS` | 100 | Simultaneous voice calls across the platform | v0.7 (was 30); bounded by `ENGAGE_VOICE_PLATFORM_CEILING` (1,000) |
+| `ENGAGE_VOICE_TENANT_CEILING` | 50 | Most simultaneous calls staff can give one customer (customer default 10, was 2) | v0.7 |
+| `ENGAGE_VOICE_CALL_MINUTES` | 20 | Voice call length for customers without their own `voice_call_minutes` (5 to 120) | v0.7 (was a fixed 15) |
+| `ENGAGE_LIVE_TEXT_PER_CUSTOMER`, `ENGAGE_LIVE_TEXT_PER_VISITOR` | 100, 2 | Open ChatGPT Live typed-chat connections per process | v0.7 |
 | `SQL_POOL_MAX` | 20 | Connections per process | |
 | `STORAGE_PATH` | ./storage | Upload staging, which must be shared across machines | |
 

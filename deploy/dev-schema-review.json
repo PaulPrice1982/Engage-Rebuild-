@@ -181,6 +181,14 @@
         "OperationsSnapshot",
         "PilotSettings"
       ]
+    },
+    {
+      "file": "database/024-voice-capacity.sql",
+      "sha256": "fa485b4a1d0ac76c073750d3627741c647c9cc9804b27c6c15b23ce2f6e32742",
+      "tables": [],
+      "indexOn": [
+        "ProcessLease"
+      ]
     }
   ],
   "existingTableChanges": [

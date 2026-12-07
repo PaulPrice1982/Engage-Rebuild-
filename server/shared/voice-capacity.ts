@@ -1,19 +1,30 @@
-// CH12 voice admission. Limits are explicit: a platform limit (LIVE_VOICE_MAX_SESSIONS, default 30) and a
-// per-customer limit (workspace.live_voice_session_limit, default 2, at most 10). The caller reserves a slot
+// CH12 voice admission. Limits are explicit: a platform limit and a per-customer limit. The caller reserves a slot
 // synchronously after a successful check, before any provider setup, so simultaneous starts cannot both pass.
-export const DEFAULT_PLATFORM_SESSIONS=30;
-export const DEFAULT_TENANT_SESSIONS=2;
+//
+// v0.7 limits: the defaults are sized for real use (they were 30 calls for the platform and 2 per customer).
+//  - Platform: LIVE_VOICE_MAX_SESSIONS (default 100) simultaneous calls across every serving process, at most
+//    ENGAGE_VOICE_PLATFORM_CEILING (default 1,000). Set it to what the OpenAI account's Realtime rate limits allow.
+//  - Per customer: the customer's live_voice_session_limit (Detent staff, default 10), at most
+//    ENGAGE_VOICE_TENANT_CEILING (default 50).
+//  - Call length: the customer's voice_call_minutes (Detent staff, default ENGAGE_VOICE_CALL_MINUTES or 20, from 5 to
+//    120). The visitor is warned, spoken and on screen, two minutes before the end (shared/voice-timer.ts).
+// When a limit is full the visitor is offered typed chat straight away (VOICE_BUSY_LINE); the voice button stays usable.
+export const DEFAULT_PLATFORM_SESSIONS=100;
+export const DEFAULT_TENANT_SESSIONS=10;
+export const DEFAULT_CALL_MINUTES=20,CALL_MINUTE_BOUNDS=[5,120] as const;
+export const VOICE_BUSY_LINE='All our voice lines are busy just now. Type your question here and I will answer straight away, or try voice again in a few minutes.';
 const clamp=(value:number,min:number,max:number)=>Math.min(max,Math.max(min,value));
-
-// v0.7 scale START: the bounds (200 calls on the platform, 10 per customer) stay the defaults, but a deployment sized for
-// thousands of simultaneous calls raises them with ENGAGE_VOICE_PLATFORM_CEILING and ENGAGE_VOICE_TENANT_CEILING
-// (docs/SCALING.md). The limits themselves are still LIVE_VOICE_MAX_SESSIONS and each customer's live_voice_session_limit.
 const ceiling=(value:any,fallback:number,max:number)=>clamp(Math.floor(Number(value))||fallback,fallback,max);
 export function voiceLimits(workspace:any,env:any=process.env){
- const platformMax=ceiling(env.ENGAGE_VOICE_PLATFORM_CEILING,200,100_000),tenantMax=ceiling(env.ENGAGE_VOICE_TENANT_CEILING,10,10_000);
+ const platformMax=ceiling(env.ENGAGE_VOICE_PLATFORM_CEILING,1000,100_000),tenantMax=ceiling(env.ENGAGE_VOICE_TENANT_CEILING,50,10_000);
  return {platform:clamp(Number(env.LIVE_VOICE_MAX_SESSIONS)||DEFAULT_PLATFORM_SESSIONS,1,platformMax),tenant:clamp(Number(workspace?.live_voice_session_limit)||DEFAULT_TENANT_SESSIONS,1,tenantMax)};
 }
-// v0.7 scale END
+export const tenantVoiceCeiling=(env:any=process.env)=>ceiling(env.ENGAGE_VOICE_TENANT_CEILING,50,10_000);
+// One call's length in milliseconds, for both the server's timers and the browser's (the start response carries it).
+export function voiceCallLimitMs(workspace:any,env:any=process.env){
+ const platformDefault=clamp(Math.floor(Number(env.ENGAGE_VOICE_CALL_MINUTES))||DEFAULT_CALL_MINUTES,CALL_MINUTE_BOUNDS[0],CALL_MINUTE_BOUNDS[1]);
+ return clamp(Math.floor(Number(workspace?.voice_call_minutes))||platformDefault,CALL_MINUTE_BOUNDS[0],CALL_MINUTE_BOUNDS[1])*60_000;
+}
 
 export function voiceAdmission(entries:any[],workspace:any,env:any=process.env){
  const limits=voiceLimits(workspace,env),open=entries.filter(entry=>!entry.closed),tenantOpen=open.filter(entry=>entry.workspaceId===workspace?.id).length;
