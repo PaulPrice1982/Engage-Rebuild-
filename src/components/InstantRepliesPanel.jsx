@@ -86,6 +86,9 @@ export default function InstantRepliesPanel({ workspace }) {
       return true;
     } catch (err) {
       setError(readError(err));
+      // Someone else changed this reply (409): the server sends the list as it is now, so the page shows their version.
+      const latest = err?.response?.data?.items;
+      if (Array.isArray(latest)) setState((current) => ({ ...current, items: latest }));
       return false;
     } finally {
       setBusy('');
@@ -97,7 +100,9 @@ export default function InstantRepliesPanel({ workspace }) {
   };
 
   const save = async (question) => {
-    if (await act('edit', { question, answer: draft }, 'Your reply is saved. Visitors who ask this now get your wording.')) setEditing(null);
+    // expectedUpdatedAt: the version this page showed, so a colleague's edit to the same reply is never overwritten.
+    const shown = (state?.items || []).find((item) => item.question === question);
+    if (await act('edit', { question, answer: draft, expectedUpdatedAt: String(shown?.updated_at || '') }, 'Your reply is saved. Visitors who ask this now get your wording.')) setEditing(null);
   };
 
   if (error && !state) return <p role="alert" className="ep-error">{error}</p>;

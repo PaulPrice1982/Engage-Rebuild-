@@ -4,7 +4,8 @@
 import {entities} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {PROCESS_ID} from './coordination.ts';
-import {claimNextJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob} from '../shared/jobs.ts';
+import {claimNextJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob,failStuckJobs} from '../shared/jobs.ts';
+import {invalidateAnswerCache} from '../shared/answer-cache.ts';
 import {readUpload,noSourceMessage,sourceFields} from '../shared/knowledge-ingest.ts';
 import {indexKnowledge,activateSources,createKnowledgeDraft} from '../shared/knowledge.ts';
 import {archiveWorkspaceGuidance} from '../shared/guidance-retirement.ts';
@@ -16,7 +17,13 @@ import {runCustomerExport} from '../shared/customer-export.ts';
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
 export const registerJobHandler=(type:string,handler:JobHandler)=>{handlers.set(type,handler);};
-registerJobHandler('knowledge_upload',(job,{service,owner})=>runUploadJob(job,{service,owner,extract:extractDocument,readUpload,noSourceMessage,sourceFields,indexKnowledge,activateSources}));
+registerJobHandler('knowledge_upload',async(job,{service,owner})=>{
+ const done=await runUploadJob(job,{service,owner,extract:extractDocument,readUpload,noSourceMessage,sourceFields,indexKnowledge,activateSources});
+ // v0.7 uploads: the reply path finds new approved knowledge through the knowledge revision (read on every instance),
+ // so nothing waits for this; clearing the stored answers only removes entries that could no longer be served.
+ if(['completed','partially_failed'].includes(done?.status))invalidateAnswerCache(job.workspace_id);
+ return done;
+});
 // Spec v3.1 MIG-02: copies one workspace's behaviour updates into GuidanceArchive and creates their replacements.
 // Spec v3.1 ANA-03: the shared analysis behind Suggested quick replies and Suggested flows.
 registerJobHandler('conversation_analysis',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The conversations could not be analysed. Try again.',
@@ -46,9 +53,11 @@ export async function runOneJob({owner=PROCESS_ID,service={entities:entities('wo
 }
 
 export function startJobRunner({concurrency=Math.max(1,Math.floor(Number(process.env.ENGAGE_WORKER_CONCURRENCY))||1),pollMs=Math.max(200,Number(process.env.ENGAGE_WORKER_POLL_MS)||1000)}:{concurrency?:number,pollMs?:number}={}){
- let stopped=false,active=0;const idle:(()=>void)[]=[];
+ let stopped=false,active=0,swept=0;const idle:(()=>void)[]=[];
  const lane=async()=>{
   while(!stopped){
+   // v0.7 uploads: once a minute, stop jobs that are past their deadline in any workspace (shared/jobs.ts failStuckJobs).
+   if(Date.now()-swept>60_000){swept=Date.now();await failStuckJobs().catch(()=>{});}
    active++;let ran=null;
    try{ran=await runOneJob();}catch{ran=null;}finally{active--;}
    if(!active)idle.splice(0).forEach(resolve=>resolve());

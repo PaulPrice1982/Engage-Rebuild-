@@ -377,6 +377,22 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
  check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
+// v0.7 uploads: a source the server is still reading is never shown as awaiting approval or in use, and a save is
+// reported as in use only when the server says the saved source is approved and ready.
+{const rowsPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name)=>name==='getWorkspaceData'?{data:{items:[
+  {id:'p',title:'Brochure',status:'processing',approved:false},{id:'r',title:'Prices',status:'ready',approved:true},{id:'w',title:'Hours',status:'ready',approved:false}]}}:{data:{}}}}});
+ rowsPanel.render(props());await flush();const view=rowsPanel.render(props());
+ const badge=title=>words(nodes(view).find(n=>n.type==='li'&&words(n).includes(title)).children.find(c=>c?.props?.className==='ep-row-actions')||'');
+ check(badge('Brochure').includes('Uploaded, processing')&&!badge('Brochure').includes('Awaiting approval')&&!badge('Brochure').includes('In use'),'a source still being read says Uploaded, processing');
+ check(badge('Prices').includes('In use')&&badge('Hours').includes('Awaiting approval'),'In use only for approved, ready knowledge');
+ for(const [source,expected] of [[{id:'t',status:'ready',approved:false},'Text saved. Review and approve it to put it in use.'],[{id:'t',status:'ready',approved:true},'Text saved and in use by your assistant.']]){
+  const toasts=[];const textDialog=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast:t=>toasts.push(t.title)}),base44:{functions:{invoke:async(name,body)=>{toasts.push('request:'+name+':'+(body.requestId?'id':''));return {data:{source}};}}}});
+  const tp={workspace:{id:'tenant-a'},sources:[],open:true,onOpenChange(){},onSaved(){}};
+  let tv=textDialog.render(tp);nodes(tv).find(n=>n.type==='Tabs').props.onValueChange('text');tv=textDialog.render(tp);
+  const form=nodes(tv).find(n=>n.type==='form'&&nodes(n).some(i=>i.type==='Textarea'));
+  await form.props.onSubmit({preventDefault(){}});
+  check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.

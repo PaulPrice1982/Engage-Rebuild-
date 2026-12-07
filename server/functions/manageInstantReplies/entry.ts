@@ -10,7 +10,7 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import { collectWarmQuestions, warmEnabled, warmOrigin } from '../../shared/answer-warm.ts';
 import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, readEvidence } from '../../shared/answer-cache.ts';
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
-import { instantReplies, setInstantReply, unsupportedFigures, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
+import { instantReplies, instantReplyFor, setInstantReply, unsupportedFigures, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
 import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
 import { enqueueJob, publicJob } from '../../shared/jobs.ts';
 import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal } from '../../shared/proposals.ts';
@@ -146,10 +146,22 @@ export default async function (req) {
       change = { status: null };
     }
 
-    const instant_replies = setInstantReply(workspace, item.question, { ...change, actor: String(user.email || ''), now });
-    await service.entities.Workspace.update(workspace.id, { instant_replies });
-    const updated = { ...workspace, instant_replies };
-    return Response.json({ ok: true, items: await listItems(service, updated) });
+    // v0.7 uploads: two people editing at once. The decision is written into the workspace as it is now (read again
+    // under the workspace's instant-replies lock), so a colleague's change to another question is never lost. When
+    // the page sends expectedUpdatedAt (the question's updated_at it showed) and someone has changed that same
+    // question since, nothing is written and the page is told to reload.
+    const lock = typeof service.atomic === 'function' ? service.atomic : (_key, work) => work();
+    const outcome = await lock('instant-replies:' + workspace.id, async () => {
+      const current = { ...workspace, ...((await service.entities.Workspace.get(workspace.id).catch(() => null)) || {}) };
+      if (typeof body.expectedUpdatedAt === 'string' && String(instantReplyFor(current, item.question)?.updated_at || '') !== body.expectedUpdatedAt) {
+        return { conflict: current };
+      }
+      const instant_replies = setInstantReply(current, item.question, { ...change, actor: String(user.email || ''), now });
+      await service.entities.Workspace.update(workspace.id, { instant_replies });
+      return { updated: { ...current, instant_replies } };
+    });
+    if (outcome.conflict) return Response.json({ error: 'Someone else changed this reply while you were editing. Your change was not saved. The list now shows their version; make your change again if it is still needed.', items: await listItems(service, outcome.conflict) }, { status: 409 });
+    return Response.json({ ok: true, items: await listItems(service, outcome.updated) });
   } catch {
     return Response.json({ error: 'Instant replies could not be updated. Please try again.' }, { status: 500 });
   }

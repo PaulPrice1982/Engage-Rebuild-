@@ -1,60 +1,64 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {Loader2} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
+import {jobsFeed,isActive,jobState,statusLine,fileLine,stepText,resultLine,deadlineLine} from '@/lib/workspaceJobs';
 
-// Spec v3.1 UP-02/UP-03: uploads being read in the background, from the server's own record of each job.
-// The list is read from the server, so it survives a reload, a second tab or a dropped connection; it is polled while
-// any job is active. A job only shows "Added" once the server reports it finished; progress never shows 100% early.
-// Cancel and Retry are sent to the server and the panel shows the result the server returns.
-const STAGE={queued:'Waiting',starting:'Starting',reading:'Reading',indexing:'Indexing',indexed:'Added',failed:'Could not be added',refused:'Refused'};
-const STATUS={queued:'Waiting to start',processing:'Reading',cancel_requested:'Cancelling…',completed:'Added',partially_failed:'Partly added',failed:'Not added',cancelled:'Cancelled'};
-const ACTIVE=['queued','processing','cancel_requested'];
-const RECENT_MS=30*60*1000;
+// Spec v3.1 UP-02/UP-03, v0.7 uploads: uploads being worked on in the background, from the server's own record of each
+// job. Every panel on a page shares one feed (src/lib/workspaceJobs.js), so the page makes one request for all of the
+// workspace's jobs, polls with backoff only while something is active, and stops when nothing is. The list survives a
+// reload, a second tab, another member of staff and another server, because it is only ever the server's record.
+// Nothing is called ready before the server says so, and "In use by your assistant" only when the server reports
+// the assistant's reply path uses it. Cancel, Retry and Remove are sent to the server and the panel shows its answer.
+// types: which job types this panel shows (default knowledge uploads).
+const TERMINAL=state=>['ready','partly_failed','failed','cancelled'].includes(state);
+const TYPE_TITLE={knowledge_upload:'Knowledge upload',journey_import:'Conversations to journeys',conversation_analysis:'Conversation analysis',customer_export:'Data export'};
 
-export default function UploadJobs({workspace,onFinished,refreshKey=0}){
- const [jobs,setJobs]=useState([]),[error,setError]=useState(''),[pending,setPending]=useState({}),[offline,setOffline]=useState(false);
- const known=useRef(new Map());
- const load=useCallback(async()=>{
-  try{
-   const {data}=await base44.functions.invoke('manageJobs',{action:'list',workspaceId:workspace.id,type:'knowledge_upload',limit:20});
-   const list=(data?.jobs||[]).filter(job=>ACTIVE.includes(job.status)||Date.now()-Date.parse(job.finished_at||job.updated_date||0)<RECENT_MS);
-   // Tell the knowledge list to reload once a job this tab saw as active has finished.
-   let finished=false;for(const job of list){const before=known.current.get(job.id);if(before&&ACTIVE.includes(before)&&!ACTIVE.includes(job.status))finished=true;known.current.set(job.id,job.status);}
-   setJobs(list);setOffline(false);if(finished)onFinished?.();
-  }catch{setOffline(true);}
- },[workspace.id,onFinished]);
- useEffect(()=>{load();},[load,refreshKey]);
- const active=jobs.some(job=>ACTIVE.includes(job.status));
- useEffect(()=>{if(!active)return;const timer=setInterval(load,2000);return()=>clearInterval(timer);},[active,load]);
- useEffect(()=>{const onFocus=()=>load();window.addEventListener('focus',onFocus);return()=>window.removeEventListener('focus',onFocus);},[load]);
+export default function UploadJobs({workspace,onFinished,refreshKey=0,types=['knowledge_upload'],title='Uploads'}){
+ const feed=useMemo(()=>jobsFeed(base44.functions,workspace.id),[workspace.id]);
+ const [snapshot,setSnapshot]=useState(feed.state),[error,setError]=useState(''),[pending,setPending]=useState({});
+ const known=useRef(new Map()),finishedRef=useRef(onFinished);
+ finishedRef.current=onFinished;
+ useEffect(()=>feed.subscribe(next=>{
+  // Tell the page to reload its lists once a job this tab saw as active has finished.
+  let finished=false;
+  for(const job of next.jobs){const before=known.current.get(job.id);if(before&&!TERMINAL(before)&&TERMINAL(jobState(job)))finished=true;known.current.set(job.id,jobState(job));}
+  setSnapshot(next);if(finished)finishedRef.current?.();
+ }),[feed]);
+ useEffect(()=>{void feed.refresh();},[feed,refreshKey]);
+ useEffect(()=>{const onFocus=()=>{void feed.refresh();};window.addEventListener('focus',onFocus);return()=>window.removeEventListener('focus',onFocus);},[feed]);
+ const jobs=(snapshot.jobs||[]).filter(job=>types.includes(job.type));
  const act=async(job,action)=>{
   setError('');setPending(p=>({...p,[job.id]:action}));
-  try{const {data}=await base44.functions.invoke('manageJobs',{action,workspaceId:workspace.id,jobId:job.id});setJobs(list=>list.map(item=>item.id===job.id?data.job:item));known.current.set(job.id,data.job.status);}
-  catch(err){const data=err?.response?.data;setError(data?.error||(action==='cancel'?'The upload could not be cancelled.':'The upload could not be retried.'));if(data?.job)setJobs(list=>list.map(item=>item.id===job.id?data.job:item));}
+  try{const {data}=await base44.functions.invoke('manageJobs',{action,workspaceId:workspace.id,jobId:job.id});known.current.set(job.id,jobState(data.job));feed.put(data.job);}
+  catch(err){const data=err?.response?.data;setError(data?.error||(action==='cancel'?'The upload could not be cancelled.':action==='remove'?'The upload could not be removed.':'The upload could not be retried.'));if(data?.job)feed.put(data.job);}
   finally{setPending(p=>{const next={...p};delete next[job.id];return next;});}
  };
- if(!jobs.length)return offline?<p role="status" className="ep-notice">Upload progress could not be checked. Retrying…</p>:null;
- return <section aria-label="Uploads in progress" className="ep-card mb-4 space-y-3">
-  <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Uploads</h3>{offline&&<span role="status" className="text-xs text-muted-foreground">Reconnecting…</span>}</div>
+ if(!jobs.length)return snapshot.offline?<p role="status" className="ep-notice">Upload progress could not be checked. Retrying…</p>:null;
+ return <section aria-label={title} className="ep-card mb-4 space-y-3">
+  <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">{title}</h3>{snapshot.offline&&<span role="status" className="text-xs text-muted-foreground">Reconnecting… The last status from the server is shown.</span>}</div>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  <ul className="space-y-3">{jobs.map(job=>{const busy=!!pending[job.id];return <li key={job.id} className="rounded border p-3" data-status={job.status}>
+  <ul className="space-y-3">{jobs.map(job=>{const busy=!!pending[job.id],state=jobState(job),names=(job.files||[]).map(f=>f.name).join(', ')||TYPE_TITLE[job.type]||'Upload';
+   const result=resultLine(job),deadline=deadlineLine(job);
+   return <li key={job.id} className="rounded border p-3" data-status={job.status} data-state={state}>
    <div className="flex flex-wrap items-center justify-between gap-2">
-    <div className="text-sm"><strong>{job.files.map(f=>f.name).join(', ')}</strong> <span className="ml-1 text-muted-foreground">{STATUS[job.status]||job.status}</span></div>
+    <div className="text-sm"><strong>{names}</strong> <span className="ml-1 text-muted-foreground" role="status">{statusLine(job,{autoApprove:workspace.auto_approve_sources===true})}</span></div>
     <div className="flex gap-2">
      {job.can_cancel&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>act(job,'cancel')}>{pending[job.id]==='cancel'?'Cancelling…':'Cancel'}</Button>}
      {job.can_retry&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>act(job,'retry')}>{pending[job.id]==='retry'?'Retrying…':'Retry failed files'}</Button>}
+     {job.can_remove&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>act(job,'remove')}>{pending[job.id]==='remove'?'Removing…':state==='ready'?'Hide':'Remove'}</Button>}
     </div>
    </div>
-   {ACTIVE.includes(job.status)&&<div className="mt-2 flex items-center gap-2"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin"/><progress className="h-2 w-full" max={100} value={job.progress.percent} aria-label={'Progress for '+job.files.map(f=>f.name).join(', ')}/><span className="text-xs tabular-nums">{job.progress.percent}%</span></div>}
-   <ul className="mt-2 space-y-1 text-xs">{job.files.map(file=><li key={file.index}>
-    <span className="font-medium">{file.name}</span>: {STAGE[file.stage]||file.stage}
-    {file.chunks_total>0&&file.stage==='indexing'?' ('+file.chunks_done+' of '+file.chunks_total+' passages)':''}
-    {file.sources.length>0&&file.stage==='indexed'?' as '+file.sources.length+(file.sources.length===1?' source':' sources')+(file.sources.every(s=>s.live)?'':' (not yet live)'):''}
+   {isActive(job)&&state!=='cancelling'&&<div className="mt-2 flex items-center gap-2"><Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin"/><progress className="h-2 w-full" max={100} value={job.progress?.percent||0} aria-label={'Progress for '+names}/><span className="text-xs tabular-nums">{job.progress?.percent||0}%</span></div>}
+   {state==='processing'&&<p className="mt-1 text-xs text-muted-foreground">Step: {stepText(job.stage)}</p>}
+   {deadline&&<p className="mt-1 text-xs text-muted-foreground">{deadline}</p>}
+   {job.error&&!isActive(job)&&<p className="mt-1 text-xs text-destructive">{job.error}</p>}
+   {(job.files||[]).length>0&&<ul className="mt-2 space-y-1 text-xs">{job.files.map(file=><li key={file.index}>
+    <span className="font-medium">{file.name}</span>: {fileLine(file,job)}
     {file.error&&<span className="block text-destructive">{file.error}</span>}
-    {[...file.refused.map(r=>r.file+': '+r.message),...file.skipped.map(s=>s.file+': '+s.reason)].map(note=><span key={note} className="block text-muted-foreground">{note}</span>)}
-   </li>)}</ul>
-   {job.status==='completed'&&<p className="mt-2 text-xs text-muted-foreground">Review and approve the new knowledge below before your assistant uses it{workspace.auto_approve_sources?' (auto approve is on, so it is already approved)':''}.</p>}
+    {[...(file.refused||[]).map(r=>r.file+': '+r.message),...(file.skipped||[]).map(s=>s.file+': '+s.reason)].map(note=><span key={note} className="block text-muted-foreground">{note}</span>)}
+   </li>)}</ul>}
+   {result&&<p className="mt-2 text-xs">{result}</p>}
   </li>;})}</ul>
  </section>;
 }
