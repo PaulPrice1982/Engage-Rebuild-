@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import * as uiMount from './helpers/ui-mount.mjs';
+import * as calendarGrid from '../src/lib/calendarGrid.js';
+import {mount as calMount,nodes as calNodes,words as calWords} from './helpers/ui-mount.mjs';
 const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
 const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'?tree:'';
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -28,6 +30,8 @@ const componentNames=['RowMenu','Search','Info','Sparkles','UploadAndGoPanel','B
  'UploadJobs',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
+ // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
+ 'CalendarGrid','MiniMonth','CalendarLegend',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
  'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
@@ -448,4 +452,77 @@ console.log('9 small talk staff rule checks passed.');
  tree=confirmView.render(cprops);ok(all(tree)[0].props.role==='dialog'&&all(tree).some(n=>n.type==='Textarea'&&n.props['aria-label']==='Reason (optional)'),'the confirmation is a dialog with an optional reason');
  all(tree).find(n=>n.type==='Textarea').props.onChange({target:{value:'Closed today'}});tree=confirmView.render(cprops);uiMount.byText(tree,'Switch off').props.onClick();ok(confirmed==='Closed today','the reason typed is sent with the confirmation');
  console.log(switchChecks+' kill switch console and chat checks passed.');
+}
+// Spec v3.2 E1: Outlook-style calendar. Grid placement maths (including both BST changes), closed-hours shading, the mounted
+// hours grid and the Calendar page's views, navigation and click-to-add, with seeded hours (Saturday shorter, Sunday closed),
+// two bookings and one block.
+{
+ const z='Europe/London',hours=['1:09:00-17:00','2:09:00-17:00','3:09:00-17:00','4:09:00-17:00','5:09:00-17:00','6:10:00-16:00'];
+ let e1=0;const ok=(value,label)=>{check(value,label);e1++;};
+ const at=(start,end,key)=>{const p=calendarGrid.placement(start,end,key,z);return p&&[p.top,p.height].join('/');};
+ ok(at('2026-12-08T10:00:00Z','2026-12-08T11:30:00Z','2026-12-08')==='600/90','a winter booking sits at its local time and length');
+ ok(at('2026-03-28T09:00:00Z','2026-03-28T10:00:00Z','2026-03-28')==='540/60'&&at('2026-03-29T09:00:00Z','2026-03-29T10:00:00Z','2026-03-29')==='600/60','09:00 UTC moves from 09:00 to 10:00 on the grid when BST starts');
+ ok(at('2026-10-24T09:00:00Z','2026-10-24T10:00:00Z','2026-10-24')==='600/60'&&at('2026-10-25T10:00:00Z','2026-10-25T11:00:00Z','2026-10-25')==='600/60','10:00 local is the same grid row either side of BST ending');
+ ok(at('2026-03-29T00:30:00Z','2026-03-29T01:30:00Z','2026-03-29')==='30/120','a booking across the skipped hour runs from 00:30 GMT to 02:30 BST on the wall clock');
+ ok(at('2026-10-25T00:30:00Z','2026-10-25T01:30:00Z','2026-10-25')==='90/60','a booking in the repeated hour keeps its real length');
+ ok((calendarGrid.dayEnd('2026-03-29',z)-calendarGrid.dayStart('2026-03-29',z))/3600000===23&&(calendarGrid.dayEnd('2026-10-25',z)-calendarGrid.dayStart('2026-10-25',z))/3600000===25,'BST change days are 23 and 25 hours long');
+ ok(new Date(calendarGrid.zonedToUtc('2026-03-29',600,z)).toISOString()==='2026-03-29T09:00:00.000Z'&&new Date(calendarGrid.zonedToUtc('2026-03-28',600,z)).toISOString()==='2026-03-28T10:00:00.000Z','a clicked 10:00 slot is saved as the right UTC time on both sides of BST starting');
+ ok(new Date(calendarGrid.zonedToUtc('2026-10-25',90,z)).toISOString()==='2026-10-25T00:30:00.000Z','a repeated local time resolves to its first occurrence');
+ ok(at('2026-12-07T23:00:00Z','2026-12-08T01:00:00Z','2026-12-07')==='1380/60'&&at('2026-12-07T23:00:00Z','2026-12-08T01:00:00Z','2026-12-08')==='0/60'&&at('2026-12-09T10:00:00Z','2026-12-09T11:00:00Z','2026-12-08')===null,'items crossing midnight are split across days and other days are untouched');
+ const closed=key=>calendarGrid.closedRanges(calendarGrid.openRanges(key,hours,z,z)).map(r=>r.map(calendarGrid.clock).join('-')).join(',');
+ ok(closed('2026-12-07')==='00:00-09:00,17:00-24:00'&&closed('2026-12-12')==='00:00-10:00,16:00-24:00'&&closed('2026-12-13')==='00:00-24:00','closed hours come from working hours, and a day with no hours is closed all day');
+ ok(closed('2026-03-29')==='00:00-24:00'&&calendarGrid.openRanges('2026-03-30',hours,z,z)[0].join('-')==='540-1020','working hours stay 09:00 to 17:00 local after BST starts');
+ ok(calendarGrid.openRanges('2026-12-07',hours,z,'America/New_York')[0].join('-')==='240-720','hours set in one timezone are shaded at the right time in another display timezone');
+ ok(calendarGrid.viewDays('workweek','2026-12-10').join()==='2026-12-07,2026-12-08,2026-12-09,2026-12-10,2026-12-11'&&calendarGrid.viewDays('week','2026-12-13').length===7&&calendarGrid.viewDays('week','2026-12-13')[0]==='2026-12-07'&&calendarGrid.viewDays('day','2026-12-13').join()==='2026-12-13','Day, Work week and Week views show Monday-first days');
+ ok(calendarGrid.monthMatrix('2026-12-15')[0][0]==='2026-11-30'&&calendarGrid.monthMatrix('2026-12-15').flat().length===42&&calendarGrid.addMonths('2027-01-31',1)==='2027-02-01','the month mini-calendar covers whole Monday-first weeks');
+ ok(calendarGrid.statusTone({status:'Scheduled',reservation:'reserved'})==='confirmed'&&calendarGrid.statusTone({status:'New',reservation:'unknown'})==='awaiting'&&calendarGrid.statusTone({status:'Cancelled'})==='cancelled','bookings are coloured confirmed, awaiting confirmation or cancelled');
+ ok(calendarGrid.nowMinutes('2026-12-07',z,Date.parse('2026-12-07T14:20:00Z'))===860&&calendarGrid.nowMinutes('2026-12-08',z,Date.parse('2026-12-07T14:20:00Z'))===null&&calendarGrid.nowMinutes('2026-07-01',z,Date.parse('2026-07-01T14:20:00Z'))===920,'the Today line uses local time, including BST');
+ const cols=calendarGrid.layoutColumns([{top:600,height:60},{top:630,height:60},{top:700,height:10}]);
+ ok(cols[0].columns===2&&cols[1].column===1&&cols[2].columns===1,'overlapping items sit side by side');
+ const data={hours,timezone:z,displayTimezone:z,
+  items:[{id:'b1',start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:30:00.000Z',name:'Sarah Jones',service:'Initial consultation',status:'Scheduled',reservation:'reserved',provider:'internal'},{id:'b2',start:'2026-12-10T14:30:00.000Z',end:'2026-12-10T15:15:00.000Z',name:'Amira Khan',service:'Dress fitting',status:'New',reservation:'unknown',provider:'internal'},{id:'b3',start:'2026-12-11T11:00:00.000Z',end:'2026-12-11T12:00:00.000Z',name:'Old booking',service:'Callback',status:'Cancelled',provider:'internal'}],
+  blocks:[{id:'k1',start:'2026-12-09T12:00:00.000Z',end:'2026-12-09T14:00:00.000Z',note:'Staff training',allDay:false}],
+  availability:{busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
+ const opened=[],blocked=[],slots=[];
+ const grid=calMount('src/components/calendar/CalendarGrid.jsx','CalendarGrid',{...calendarGrid});
+ const days=calendarGrid.viewDays('week','2026-12-07');
+ const gridTree=grid.render({days,data,zone:z,hoursZone:z,today:'2026-12-07',onSlot:slot=>slots.push(slot),onOpenBooking:item=>opened.push(item),onOpenBlock:block=>blocked.push(block)});
+ const dayNode=key=>calNodes(gridTree).find(n=>n.props['data-day']===key),inDay=(key,kind)=>calNodes(dayNode(key)).filter(n=>n.props['data-kind']===kind);
+ const sarah=inDay('2026-12-08','booking')[0],amira=inDay('2026-12-10','booking')[0],block=inDay('2026-12-09','block')[0];
+ ok(sarah.props['data-top']===600&&sarah.props['data-height']===90&&sarah.props.style.top==='480px'&&sarah.props.style.height==='72px'&&sarah.props['data-tone']==='confirmed'&&calWords(sarah).includes('Sarah Jones')&&calWords(sarah).includes('Initial consultation'),'the confirmed booking is drawn on Tuesday 10:00 to 11:30 with name and service');
+ ok(amira.props['data-top']===870&&amira.props['data-height']===45&&amira.props['data-tone']==='awaiting'&&calWords(amira).includes('Dress fitting'),'the awaiting booking is drawn on Thursday 14:30 to 15:15');
+ ok(block.props['data-top']===720&&block.props['data-height']===120&&block.props.className.includes('ep-cal-blocked')&&calWords(block).includes('Staff training'),'blocked time is a hatched block on Wednesday 12:00 to 14:00');
+ const cancelled=inDay('2026-12-11','booking')[0],busy=inDay('2026-12-11','busy');
+ ok(cancelled.props['data-tone']==='cancelled'&&cancelled.props.className.includes('ep-cal-cancelled'),'a cancelled booking is still drawn, faded');
+ ok(busy.length===1&&busy[0].props['data-top']===900&&calWords(busy[0])==='Busy'&&!inDay('2026-12-08','busy').length,'connected-calendar busy time is grey with no details, and a booking\'s own hold is not drawn twice');
+ const closedNodes=key=>calNodes(dayNode(key)).filter(n=>n.props['data-closed']).map(n=>n.props['data-closed']).join(',');
+ ok(closedNodes('2026-12-13')==='00:00-24:00'&&closedNodes('2026-12-12')==='00:00-10:00,16:00-24:00'&&closedNodes('2026-12-07')==='00:00-09:00,17:00-24:00','closed hours are shaded from working hours, with Sunday closed all day');
+ ok(calWords(calNodes(gridTree).find(n=>n.props.role==='columnheader'&&calWords(n).includes('13/12'))).includes('Closed'),'a closed day is labelled in its header');
+ sarah.props.onClick();block.props.onClick();
+ ok(opened[0]?.id==='b1'&&blocked[0]?.id==='k1','clicking a booking opens it and clicking blocked time opens the block');
+ calNodes(dayNode('2026-12-07')).find(n=>n.props.className==='ep-cal-hit').props.onClick({clientY:100+11*48+20,currentTarget:{getBoundingClientRect:()=>({top:100})}});
+ ok(slots[0]?.key==='2026-12-07'&&slots[0].minutes===660&&slots[0].displayLocal==='2026-12-07T11:00'&&slots[0].hoursLocal==='2026-12-07T11:00'&&slots[0].hoursEndLocal==='2026-12-07T12:00','clicking an empty slot offers that half hour');
+ const panelCalls=[];const panelView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async(name,body)=>{panelCalls.push(body);return {data};}}}});
+ const ws={id:'tenant-cal',display_timezone:z};let panel=panelView.render({workspace:ws});await flush();panel=panelView.render({workspace:ws});
+ const gridProps=()=>calNodes(panel).find(n=>n.type==='CalendarGrid').props,press=label=>{calNodes(panel).find(n=>(n.type==='Button'||n.type==='button')&&calWords(n)===label).props.onClick();panel=panelView.render({workspace:ws});};
+ const first=gridProps().days;
+ ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
+ const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
+ ok(panelCalls[0].action==='list'&&from<=calendarGrid.dayStart(first[0],z)&&to>=calendarGrid.dayEnd(first[6],z)&&to-from<=31*86400000,'the page loads every shown day within the 31-day list limit');
+ press('Work week');ok(gridProps().days.length===5&&gridProps().days[0]===first[0],'Work week shows Monday to Friday');
+ press('Day');const day=gridProps().days[0];press('Next');ok(gridProps().days.length===1&&gridProps().days[0]===calendarGrid.addDays(day,1),'Day view and Next move one day');
+ press('Previous');press('Previous');ok(gridProps().days[0]===calendarGrid.addDays(day,-1),'Previous moves back');
+ calNodes(panel).find(n=>n.type==='MiniMonth').props.onPick('2027-01-15');panel=panelView.render({workspace:ws});ok(gridProps().days[0]==='2027-01-15','the mini-calendar jumps to a date');
+ press('Today');ok(gridProps().days[0]===calendarGrid.dayKeyOf(Date.now(),z),'Today returns to the current day');
+ gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});ok(calWords(panel).includes('07/12/2026 at 11:00'),'an empty-slot click asks whether to add a booking or block time');
+ press('New booking');const bookingNode=calNodes(panel).find(n=>n.type?.name==='BookingDialog');ok(bookingNode?.props.lead.localStart==='2026-12-07T11:00'&&bookingNode.props.timezone===z,'New booking opens the booking form at the clicked time');
+ bookingNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
+ const blockNode=calNodes(panel).find(n=>n.type?.name==='UnavailableDialog');ok(blockNode?.props.initial.date==='2026-12-07'&&blockNode.props.initial.start==='11:00'&&blockNode.props.initial.end==='12:00','Block time opens the unavailable-time form for that hour');
+ blockNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onOpenBooking(data.items[2]);panel=panelView.render({workspace:ws});
+ ok(calWords(panel).includes('Cancelled')&&!calNodes(panel).some(n=>n.type==='Button'&&calWords(n)==='Cancel booking'),'a cancelled booking opens without a second cancel action');
+ gridProps().onOpenBooking(data.items[0]);panel=panelView.render({workspace:ws});press('Cancel booking');press('Confirm cancellation');await flush();
+ ok(panelCalls.some(body=>body.action==='cancel'&&body.bookingId==='b1'),'the existing cancel action still works from a booking opened on the grid');
+ gridProps().onOpenBlock(data.blocks[0]);panel=panelView.render({workspace:ws});press('Remove block');await flush();
+ ok(panelCalls.some(body=>body.action==='unblock'&&body.blockId==='k1'),'the existing remove-block action still works from blocked time on the grid');
+ console.log(e1+' Outlook-style calendar checks passed.');
 }
