@@ -9,14 +9,18 @@ import { formatDate } from '@/lib/format';
 // UI prototype (07/12/2026): by default the panel is docked beside the list. The parent page places it as the second
 // column of an `.ep-screen.ep-has-panel` grid, so the list narrows and nothing is dimmed. `docked={false}` keeps the
 // older full-height overlay for any caller that still wants it.
+// v0.7 knowledge stream: kind="knowledge" is the Knowledge page's Find suggestions panel. It lists the same analysis's
+// questions that approved knowledge does not answer yet (quick replies that need an answer), from live conversations
+// and from uploaded transcripts and spreadsheets. Supply answer adds the fact to knowledge as a draft to approve; there
+// is nothing to accept here.
 // Search, filter, sort and paging happen on the server, so counts are accurate however many suggestions there are.
 // Nothing is shown as accepted or added to the draft until the server has saved it; each item reports its own result
 // and items that could not be used stay selected.
 const STATUS_LABEL = { ready: 'Ready', needs_answer: 'Needs an answer', accepted: 'Accepted', drafted: 'In your draft', dismissed: 'Dismissed', superseded: 'Replaced' };
-const FILTERS = { quick_reply: ['open', 'ready', 'needs_answer', 'accepted', 'dismissed', 'all'], flow: ['open', 'ready', 'drafted', 'dismissed', 'all'] };
+const FILTERS = { quick_reply: ['open', 'ready', 'needs_answer', 'accepted', 'dismissed', 'all'], flow: ['open', 'ready', 'drafted', 'dismissed', 'all'], knowledge: ['needs_answer', 'dismissed', 'all'] };
 const FILTER_LABEL = { open: 'Open', all: 'All', ...STATUS_LABEL };
 const SORTS = { rank: 'Most useful first', conversations: 'Most conversations', unanswered: 'Most unanswered', recent: 'Most recent', title: 'A to Z' };
-const STAGE = { queued: 'Waiting to start', collecting: 'Finding conversations', 'reading conversations': 'Reading conversations', 'saving suggestions': 'Saving suggestions' };
+const STAGE = { queued: 'Waiting to start', collecting: 'Finding conversations', 'reading conversations': 'Reading conversations', 'reading uploaded conversations': 'Reading uploaded conversations', 'saving suggestions': 'Saving suggestions' };
 const AMBER = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 const readError = (error) => error?.response?.data?.error || error?.data?.error || error?.message || 'That could not be completed. Please try again.';
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
@@ -26,13 +30,14 @@ const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 
 export default function SuggestionsDrawer({ kind, open, onClose, call, listAction, draftRevision = null, onPreview = null, onDrafted = null, docked = true }) {
   const flow = kind === 'flow';
+  const gaps = kind === 'knowledge';
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('open');
+  const [status, setStatus] = useState(kind === 'knowledge' ? 'needs_answer' : 'open');
   const [sort, setSort] = useState('rank');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState([]);
@@ -86,7 +91,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
 
   const items = data?.items || [];
   const counts = data?.counts || {};
-  const selectable = (item) => item.status === 'ready';
+  const selectable = (item) => !gaps && item.status === 'ready';
   const toggle = (id) => setSelected((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
   const run = async (label, work) => {
     setBusy(label); setError(''); setNotice('');
@@ -130,7 +135,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
     return out;
   });
 
-  const title = flow ? 'Suggested flows' : 'Suggested quick replies';
+  const title = flow ? 'Suggested flows' : gaps ? 'Knowledge suggestions' : 'Suggested quick replies';
   const last = data?.lastRun;
   // An open quick reply whose answer is backed by approved knowledge can have its wording changed before it is added.
   const canEditAnswer = (item) => !flow && ['ready', 'needs_answer'].includes(item.status) && !!item.proposed_answer && !!item.knowledge_refs?.length;
@@ -144,6 +149,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
           <p className="ep-panel-intro">Review the proposed items before adding them.</p>
           <p className="ep-suggest-meta">
             {flow ? 'Common paths visitors take. Nothing goes live until you publish.'
+              : gaps ? 'Questions from your conversations and uploaded transcripts and spreadsheets that your approved knowledge does not answer yet. Supply an answer to add it to your knowledge as a draft.'
               : 'Questions your visitors keep asking, with answers taken word for word from your approved knowledge.'}
             {last?.finished_at ? ' Last analysed ' + formatDate(last.finished_at) + (last.result?.conversations !== undefined ? ' from ' + last.result.conversations + ' conversations.' : '.') : ' Not analysed yet.'}
           </p>
@@ -181,7 +187,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
 
       <div className="ep-suggest-body">
         {!data ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading suggestions…</p>
-          : !items.length ? <p className="ep-empty">{counts.total ? 'No suggestions match.' : 'No suggestions yet. Press Analyse conversations once your assistant has had some real conversations.'}</p>
+          : !items.length ? <p className="ep-empty">{counts.total ? 'No suggestions match.' : 'No suggestions yet. Press Analyse conversations once your assistant has had some real conversations, or upload example conversations in Upload and go.'}</p>
             : <ul aria-label={title} className="ep-suggest-list">
               {items.map((item) => {
                 const result = results[item.id];
@@ -194,7 +200,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
                       <input type="checkbox" className="ep-check mt-0.5" aria-label={'Select ' + item.title} disabled={!selectable(item)} checked={chosen} onChange={() => toggle(item.id)} />
                       <div className="min-w-0 flex-1 space-y-1 text-sm">
                         <div className="flex flex-wrap items-center gap-2"><strong className="break-words">{item.title}</strong><span className="ep-badge">{STATUS_LABEL[item.status] || item.status}</span></div>
-                        <p className="text-xs text-muted-foreground">Asked in {item.distinct_count} of {item.sample_count} conversations{item.unanswered_count ? ', unanswered ' + item.unanswered_count + ' times' : ''}{item.date_range?.from ? ' · ' + formatDate(item.date_range.from) + ' to ' + formatDate(item.date_range.to) : ''}</p>
+                        <p className="text-xs text-muted-foreground">Asked in {item.distinct_count} of {item.sample_count} conversations{item.imported_count ? ' (' + item.imported_count + ' uploaded)' : ''}{item.unanswered_count ? ', unanswered ' + item.unanswered_count + ' times' : ''}{item.date_range?.from ? ' · ' + formatDate(item.date_range.from) + ' to ' + formatDate(item.date_range.to) : ''}</p>
                         {item.renewal_reason && <p className="text-xs">{item.renewal_reason}</p>}
 
                         {!flow && (item.proposed_answer || editing === item.id) && <div className="ep-proposed">
@@ -254,10 +260,10 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
       </div>
 
       <footer className="ep-suggest-foot">
-        <Button size="sm" variant="outline" onClick={onClose}>Cancel</Button>
-        <Button size="sm" className={AMBER} disabled={!selected.length || !!busy || (flow && !Number.isInteger(draftRevision))} onClick={applySelected}>
+        <Button size="sm" variant="outline" onClick={onClose}>{gaps ? 'Close' : 'Cancel'}</Button>
+        {!gaps && <Button size="sm" className={AMBER} disabled={!selected.length || !!busy || (flow && !Number.isInteger(draftRevision))} onClick={applySelected}>
           {busy === 'apply' && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}{addLabel}
-        </Button>
+        </Button>}
       </footer>
     </>
   );

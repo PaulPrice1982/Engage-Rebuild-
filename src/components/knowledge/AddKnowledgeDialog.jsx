@@ -11,15 +11,22 @@ import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/use-toast';
 import WebsiteManager from './WebsiteManager';
 
+// v0.7 uploads: one id per save, sent with the request, so a resend returns the first result instead of a copy.
+const newRequestId = () => (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2)).replace(/-/g, '');
+// What the server reported for a save that finished in the request: in use only when it is approved and ready.
+const savedMessage = (what, source) => source?.approved === true && source?.status === 'ready'
+  ? what + ' saved and in use by your assistant.'
+  : what + ' saved. Review and approve it to put it in use.';
+
 // Plain text files are read in the browser. Everything else (PDF, Word, spreadsheets, CSV and zip files) is read on
 // the server, which also keeps spreadsheet and CSV rows whole and refuses example conversations.
 const TEXT_FILE = /\.(txt|md|markdown|json|html?)$/i;
-const UPLOADABLE = /\.(pdf|docx|xlsx|csv|zip|txt|md|markdown|json|html?)$/i;
-const ACCEPT = '.pdf,.docx,.xlsx,.csv,.zip,.txt,.md,.markdown,.json,.html,.htm';
+const UPLOADABLE = /\.(pdf|docx|xlsx|xls|csv|zip|txt|md|markdown|json|html?)$/i;
+const ACCEPT = '.pdf,.docx,.xlsx,.xls,.csv,.zip,.txt,.md,.markdown,.json,.html,.htm';
 const MB = 1024 * 1024;
 // Largest file accepted for each type, matching the server.
-const uploadLimit = (name) => /\.zip$/i.test(name) ? 60 * MB : /\.(xlsx|csv)$/i.test(name) ? 20 * MB : 10 * MB;
-const limitLabel = (name) => /\.zip$/i.test(name) ? '60 MB' : /\.(xlsx|csv)$/i.test(name) ? '20 MB' : '10 MB';
+const uploadLimit = (name) => /\.zip$/i.test(name) ? 60 * MB : /\.(xlsx|xls|csv)$/i.test(name) ? 20 * MB : 10 * MB;
+const limitLabel = (name) => /\.zip$/i.test(name) ? '60 MB' : /\.(xlsx|xls|csv)$/i.test(name) ? '20 MB' : '10 MB';
 
 const readError = (error) =>
   error?.response?.data?.error || error?.data?.error || error?.message || 'Something went wrong. Please try again.';
@@ -66,8 +73,10 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     setError('');
     setBusy(true);
     try {
-      await base44.functions.invoke('ingestText', { workspaceId: workspace.id, title, content });
-      finish('Text imported — review and approve it to go live');
+      // v0.7 uploads: the text is indexed before the server answers, so the message says what the server reports;
+      // the request id makes a double click or resend return the same source.
+      const { data } = await base44.functions.invoke('ingestText', { workspaceId: workspace.id, title, content, requestId: newRequestId() });
+      finish(savedMessage('Text', data?.source));
     } catch (err) {
       setError(readError(err));
       setBusy(false);
@@ -76,18 +85,19 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
 
   // One file at a time, so a large batch shows its progress and one failure does not stop the rest.
   const uploadOne = async (file, fileTitle) => {
-    if (!UPLOADABLE.test(file.name)) throw new Error('Use a PDF, Word, spreadsheet (.xlsx), CSV, zip, text or HTML file.');
+    if (!UPLOADABLE.test(file.name)) throw new Error('Use a PDF, Word, Excel spreadsheet (.xlsx or .xls), CSV, zip, text or HTML file.');
     if (file.size > uploadLimit(file.name)) throw new Error('Use a file smaller than ' + limitLabel(file.name) + '. Split larger files before uploading.');
     if (TEXT_FILE.test(file.name)) {
       const text = await file.text();
-      await base44.functions.invoke('ingestText', {
+      const { data } = await base44.functions.invoke('ingestText', {
         workspaceId: workspace.id,
         title: fileTitle,
         content: text,
         type: 'document',
         fileName: file.name,
-      });
-      return { added: 1, notes: [] };
+        requestId: newRequestId(),
+      }) || {};
+      return { added: 1, notes: [], inUse: data?.source?.approved === true && data?.source?.status === 'ready' };
     }
     const form = new FormData();
     form.set('workspaceId', workspace.id);
@@ -95,7 +105,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     form.set('file', file);
     // Spec v3.1: the server queues the file and answers at once with a job; the same request id makes a resent
     // request return that job instead of a second upload.
-    const requestId = (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2)).replace(/-/g, '');
+    const requestId = newRequestId();
     form.set('requestId', requestId);
     let response;
     try {
@@ -108,7 +118,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
       return { queued: true, added: 0, notes: [] };
     }
     const data = response?.data || {};
-    if (data.job) return { queued: true, added: 0, notes: [] };
+    if (data.job) return { queued: true, added: 0, notes: data.same_content ? ['This file was already uploaded. The existing upload is shown under Uploads instead of a second copy.'] : [] };
     const notes = [...(data.refused || []).map((item) => item.file + ': ' + item.message), ...(data.skipped || []).map((item) => item.file + ': ' + item.reason)];
     return { added: data.sources?.length || 1, notes };
   };
@@ -130,7 +140,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
         const result = await uploadOne(file, files.length === 1 ? (title || file.name) : file.name);
         added += result.added;
         if (result.queued) queued += 1;
-        outcome.push({ file: file.name, ok: true, notes: result.notes });
+        outcome.push({ file: file.name, ok: true, queued: !!result.queued, inUse: !!result.inUse, notes: result.notes });
       } catch (err) {
         outcome.push({ file: file.name, ok: false, message: readError(err) });
       }
@@ -140,7 +150,8 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     if (!failed.length && !outcome.some((item) => item.notes?.length)) {
       finish(queued
         ? (queued === 1 ? 'Upload received. It is being read now; progress shows under Uploads.' : queued + ' uploads received. They are being read now; progress shows under Uploads.')
-        : added === 1 ? 'Document imported — review and approve it to go live' : added + ' sources imported — review and approve them to go live');
+        : outcome.every((item) => item.inUse) ? (added === 1 ? 'Document saved and in use by your assistant.' : added + ' sources saved and in use by your assistant.')
+        : added === 1 ? 'Document saved. Review and approve it to put it in use.' : added + ' sources saved. Review and approve them to put them in use.');
       return;
     }
     // Something needs the owner's attention: keep the dialog open and show what happened to each file.
@@ -171,7 +182,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
     }
   };
 
-  const saveWebsite=async()=>{setBusy(true);setError('');try{await base44.functions.invoke('ingestWebsite',{workspaceId:workspace.id,url:pagePreview.url,title:pagePreview.title,content:pagePreview.text});finish('Website page imported — review and approve it to go live');}catch(err){setError(readError(err));setBusy(false);}};
+  const saveWebsite=async()=>{setBusy(true);setError('');try{const {data}=await base44.functions.invoke('ingestWebsite',{workspaceId:workspace.id,url:pagePreview.url,title:pagePreview.title,content:pagePreview.text,requestId:newRequestId()})||{};finish(savedMessage('Website page',data?.source));}catch(err){setError(readError(err));setBusy(false);}};
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy&&!websiteBusy) { onOpenChange(next); if (!next) reset(); } }}>
@@ -231,7 +242,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                   onChange={(event) => { setFiles(Array.from(event.target.files || [])); setResults([]); setError(''); }}
                 />
                 <p className="text-xs text-muted-foreground">
-                  PDF, Word, Excel spreadsheet (.xlsx), CSV, text or HTML, or a zip of them. You can choose several files at once.
+                  PDF, Word, Excel spreadsheet (.xlsx or .xls), CSV, text or HTML, or a zip of them. You can choose several files at once.
                   Each spreadsheet sheet becomes its own source and every row is kept together. PDF and Word up to 10 MB,
                   spreadsheets and CSV up to 20 MB, zip files up to 60 MB with at most 50 files. Files are kept private to your workspace.
                 </p>
@@ -254,7 +265,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                 <ul aria-label="Upload results" className="space-y-1 rounded-lg border p-3 text-sm">
                   {results.map((item, index) => (
                     <li key={item.file + index}>
-                      <span className="font-medium">{item.file}</span>: {item.ok ? 'added for review' : item.message}
+                      <span className="font-medium">{item.file}</span>: {!item.ok ? item.message : item.queued ? 'uploaded, processing (progress shows under Uploads)' : item.inUse ? 'saved, in use by your assistant' : 'saved, awaiting approval'}
                       {item.notes?.map((note, n) => <span key={n} className="block text-xs text-muted-foreground">{note}</span>)}
                     </li>
                   ))}

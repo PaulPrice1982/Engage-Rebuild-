@@ -170,6 +170,14 @@
       "rollback": "database/rollback/016-detent-actions.sql (manual; refuses while any table holds rows)"
     },
     {
+      "file": "database/018-seller-profile.sql",
+      "sha256": "a244faf580f5e6831edb5873d4d8467a8619be3798522cba2d29b1fbeb47e271",
+      "tables": [
+        "SellerProfile"
+      ],
+      "rollback": "database/rollback/018-seller-profile.sql (manual; refuses while any table holds rows)"
+    },
+    {
       "file": "database/022-scale-indexes.sql",
       "sha256": "186e62d5dd6b87ad34b74dd7315db53bcf0bc9c5942507ed3a3547b86e5c79f8",
       "tables": [],

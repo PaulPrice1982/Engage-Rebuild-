@@ -22,6 +22,8 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/015-proactive-messages.sql',lock:'proactive-messages-schema-v1',tables:['ProactiveMessage','ProactiveStat']},
  // v0.7 Detent Actions: customer-configured actions, their MCP servers, run history and the plan limit.
  {file:'database/016-detent-actions.sql',lock:'detent-actions-schema-v1',tables:['DetentAction','DetentActionPolicy','DetentActionRun','DetentActionServer']},
+ // v0.7 seller: the draft and published "Your best seller" style profile per workspace (style only, no facts).
+ {file:'database/018-seller-profile.sql',lock:'seller-profile-schema-v1',tables:['SellerProfile']},
  // v0.7 scale: index-only. Creates no table; may only add indexed idx_ lookup columns and indexes to the tables named.
  {file:'database/022-scale-indexes.sql',lock:'scale-indexes-v1',tables:[],indexOn:['AgentUsage','BackgroundJob','Conversation','Message','OperationsSnapshot','PilotSettings'],
   indexes:['IX_BackgroundJob_status','IX_PilotSettings_name','IX_OperationsSnapshot_scope','IX_Message_workspace_created','IX_Conversation_workspace_created','IX_AgentUsage_workspace_created']},
