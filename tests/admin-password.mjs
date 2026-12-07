@@ -17,7 +17,7 @@ async function load(path){
 }
 const check=(value,label)=>{assert.ok(value,label);checks++;};
 let nativeUser={id:'owner',email:'owner@example.com',role:'admin'},serial=0;
-const tables={AdminCredential:[],AdminSession:[],Workspace:[{id:'ws1',business_name:'Sample',owner_email:'client@example.com',status:'active',customer_state:'active'}],KnowledgeSource:[],Conversation:[],Message:[],PilotSettings:[]};
+const tables={AdminCredential:[],AdminSession:[],Workspace:[{id:'ws1',business_name:'Sample',owner_email:'client@example.com',status:'active',customer_state:'active'}],KnowledgeSource:[],Conversation:[],Message:[],PilotSettings:[],StaffAuditEvent:[]};
 function match(row,q){return Object.entries(q||{}).every(([key,value])=>row[key]===value);}
 const entities=Object.fromEntries(Object.entries(tables).map(([name,rows])=>[name,{
  get:async id=>{const row=rows.find(r=>r.id===id);if(!row)throw Error('missing');return {...row};},
@@ -45,6 +45,7 @@ check(r.status===200&&r.data.result[0].id==='ws1','Custom admin can load command
 check((await call(gateway,{_adminSession:token,entity:'AdminCredential',operation:'list'})).status===400,'Gateway cannot expose credential hashes');
 check((await call(gateway,{_adminSession:token,entity:'Workspace',operation:'update',args:['ws1',{owner_email:'attacker@example.com'}]})).status===400,'Gateway rejects arbitrary ownership mutations');
 check((await call(gateway,{_adminSession:token,entity:'Workspace',operation:'update',args:['ws1',{status:'paused'}]})).status===200,'Custom admin can pause a live assistant');
+check(tables.StaffAuditEvent.some(event=>event.workspace_id==='ws1'&&event.action==='kill_switch.detent.off'&&event.actor==='coadmin@example.com'),'Pausing through the gateway is the audited Detent switch');
 check((await call(gateway,{_adminSession:'bad',entity:'Workspace',operation:'list'})).status===401,'Invalid delegated session cannot access admin data');
 check((await call(manage,{_adminSession:token,action:'issue',email:'secondadmin@example.com',password:'synthetic-new-admin-password-123'})).status===200,'Authorised super admin can issue another scoped administrator');
 nativeUser={role:'user',email:'client@example.com'};

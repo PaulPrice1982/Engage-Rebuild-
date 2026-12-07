@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {formatDate} from '@/lib/format';
+import {PlatformSwitchCard} from '@/components/AssistantSwitch';
 
 // Detent only. What this environment allows (ENGAGE_CAPABILITIES), provider readiness, the server switches that
 // affect speed, and the queue of customer upgrade and credit requests. Read-only: the environment is changed in the
@@ -15,10 +16,12 @@ export default function PlatformControlsPanel(){
   base44.functions.invoke('manageStaffControls',{action:'platform'}).then(({data})=>{if(current)setPlatform(data);}).catch(err=>{if(current)setError(err?.response?.data?.error||'Platform settings could not be loaded.');});
   base44.functions.invoke('manageStaffControls',{action:'requests'}).then(({data})=>{if(current)setRequests(data.requests||[]);}).catch(()=>{if(current)setRequests([]);});
   return()=>{current=false;};},[]);
- if(error)return <p role="alert" className="text-sm text-destructive">{error}</p>;
- if(!platform)return <p className="text-sm text-muted-foreground">Loading platform settings…</p>;
+ // The platform kill switch loads on its own, so it is there even when the rest of this panel cannot load.
+ if(error||!platform)return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings"><PlatformSwitchCard/>{error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p className="text-sm text-muted-foreground">Loading platform settings…</p>}</section>;
  const open=(requests||[]).filter(item=>item.status!=='closed'&&item.status!=='resolved');
  return <section className="grid gap-5 lg:grid-cols-2" aria-label="Platform settings">
+  {/* Spec v3.2 C1: the whole-platform kill switch comes first, so it can be found quickly. */}
+  <PlatformSwitchCard/>
   <article className="rounded-lg border p-5"><h3 className="font-semibold">Features allowed in this environment</h3>
    <p className="mt-1 text-xs text-muted-foreground">{platform.configured?'Set by ENGAGE_CAPABILITIES. Setting it replaces the defaults, so list every feature this environment needs.':'ENGAGE_CAPABILITIES is not set, so the built-in defaults for this address apply.'} Customer features also need switching on for each customer under AI & voice.</p>
    <ul className="mt-3 grid gap-1 text-sm sm:grid-cols-2">{platform.capabilities.map(item=><li key={item.key} className="flex items-center justify-between gap-2 rounded border px-3 py-1.5"><span>{NAMES[item.key]||item.key}{item.tenant?<span className="text-xs text-muted-foreground"> · per customer</span>:''}</span><span className={item.enabled?'text-emerald-700':'text-muted-foreground'}>{on(item.enabled)}</span></li>)}</ul>

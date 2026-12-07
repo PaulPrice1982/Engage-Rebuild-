@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as uiMount from './helpers/ui-mount.mjs';
 const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
 const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'?tree:'';
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -360,3 +361,49 @@ const failing=mount('src/components/admin/SmallTalkStaffSettings.jsx','SmallTalk
 let failingTree=failing.render(staffProps);await flush();failingTree=failing.render(staffProps);
 check(words(failingTree).includes('Environment small_talk_v1: could not be checked'),'an unreadable environment status is shown as unknown, not off');
 console.log('9 small talk staff rule checks passed.');
+// Spec v3.2 C1: the kill switch in the console and in the visitor chat.
+{
+ let switchChecks=0;const ok=(value,label)=>{assert.ok(value,label);switchChecks++;};
+ const {mount:mountUi,nodes:all,words:text,flush:settle}=uiMount;
+ const ui=Object.fromEntries(['Button','Textarea'].map(n=>[n,n]));
+ const state=(patch={})=>({on:true,reason:null,customer:{on:true,changed_at:'',changed_by:'',reason:''},detent:{on:true,available:true},platform:{on:true},switchedOffByDetent:false,account:'',contact:'Contact your Detent account manager to switch it back on.',...patch});
+ let calls=[],reply=state();
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='get')return {data:{switches:reply}};if(body.action==='setCustomer'||body.action==='setDetent'){reply=state(body.on?{}:{on:false,reason:body.action==='setDetent'?'detent':'customer',customer:{on:body.action==='setDetent'||body.on,changed_at:'',changed_by:'',reason:''}});return {data:{switches:reply,workspace:{id:'w1'}}};}throw Error('unexpected '+body.action);};
+ const panel=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ let changed=null;const props={workspace:{id:'w1',status:'active'},onChange:value=>{changed=value;}};
+ panel.render(props);await settle();let tree=panel.render(props);
+ ok(calls[0].name==='manageAssistantSwitch'&&calls[0].body.action==='get'&&calls[0].body.workspaceId==='w1','the switch reads every switch from the server');
+ ok(text(tree).includes('Assistant on website: On'),'the customer sees Assistant on website: On');
+ ok(!text(tree).includes('Detent switch for this customer'),'customers do not see the Detent switch');
+ uiMount.byText(tree,'Turn off').props.onClick();tree=panel.render(props);
+ const confirmBox=()=>all(tree).find(n=>n.type?.name==='ConfirmSwitchOff');
+ ok(confirmBox()?.props.title==='Switch the assistant off on your website?'&&/Leads, bookings, history and settings are kept/.test(confirmBox().props.detail)&&calls.length===1,'turning off asks once before anything changes');
+ await confirmBox().props.onConfirm('Closed today');tree=panel.render(props);
+ const off=calls.at(-1).body;ok(off.action==='setCustomer'&&off.on===false&&off.confirm===true&&off.reason==='Closed today','confirming switches off with the optional reason');
+ ok(text(tree).includes('Assistant on website: Off')&&changed?.id==='w1','the page shows Off and passes the change on');
+ calls=[];await uiMount.byText(tree,'Turn on').props.onClick();tree=panel.render(props);
+ ok(calls.length===1&&calls[0].body.on===true&&!confirmBox(),'turning on is immediate, with no confirmation');
+ // Switched off by Detent: the customer sees why, who to contact, and cannot turn it on.
+ reply=state({on:false,reason:'detent',detent:{on:false,available:true},switchedOffByDetent:true,customer:{on:false,changed_at:'',changed_by:'',reason:''}});
+ const blocked=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ blocked.render(props);await settle();tree=blocked.render(props);
+ ok(text(tree).includes('Switched off by Detent.')&&text(tree).includes('Contact your Detent account manager'),'the customer sees "Switched off by Detent" and a contact line');
+ ok(uiMount.byText(tree,'Turn on').props.disabled===true,'the customer cannot turn on an assistant Detent has switched off');
+ const staffProps={...props,adminMode:true};const staff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ staff.render(staffProps);await settle();tree=staff.render(staffProps);
+ ok(uiMount.byText(tree,'Turn on').props.disabled===false&&text(tree).includes('Detent switch for this customer: Off')&&!!uiMount.byText(tree,'Switch on for this customer'),'Detent sees and can override both switches');
+ // The visitor chat: a refused turn ends the conversation with one line and accepts nothing more.
+ const win2={location:{origin:'https://engage-dev.example'}};win2.self=win2.top=win2;let stops=0;
+ const refused=Object.assign(new Error('refused'),{response:{status:403,data:{error:'Sorry, this chat has been switched off.',switchedOff:true}}});
+ const widget=mountUi('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win2,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win2.location.origin,cn:()=>'',notifyOff(){},useVoiceConversation:()=>({phase:'idle',start(){},stop(){stops++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){stops++;}}),base44:{functions:{invoke:async()=>{throw refused;}}}});
+ const wprops={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true},workspaceKey:'demo-key'};
+ tree=widget.render(wprops);all(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Are you open?'}});tree=widget.render(wprops);
+ await all(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}}).catch(()=>{});tree=widget.render(wprops);
+ ok(text(tree).split('Sorry, this chat has been switched off.').length===2,'the visitor sees the switched-off line once');
+ ok(all(tree).find(n=>n.props['aria-label']==='Your question').props.disabled===true&&!all(tree).some(n=>n.type==='button'&&text(n)==='Start voice conversation'),'the chat and voice controls accept nothing more');
+ ok(!all(tree).some(n=>n.props.role==='alert'),'no error box is shown');
+ const confirmView=mountUi('src/components/AssistantSwitch.jsx','ConfirmSwitchOff',{...ui});let confirmed=null;const cprops={title:'Switch off?',detail:'Detail',busy:false,onConfirm:value=>{confirmed=value;},onCancel(){}};
+ tree=confirmView.render(cprops);ok(all(tree)[0].props.role==='dialog'&&all(tree).some(n=>n.type==='Textarea'&&n.props['aria-label']==='Reason (optional)'),'the confirmation is a dialog with an optional reason');
+ all(tree).find(n=>n.type==='Textarea').props.onChange({target:{value:'Closed today'}});tree=confirmView.render(cprops);uiMount.byText(tree,'Switch off').props.onClick();ok(confirmed==='Closed today','the reason typed is sent with the confirmation');
+ console.log(switchChecks+' kill switch console and chat checks passed.');
+}

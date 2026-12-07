@@ -28,10 +28,39 @@
     },
     "status": {
       "type": "string",
+      "description": "Detent's per-customer kill switch (spec v3.2 C1, formerly Pause assistant): active is on, paused is off. Suspend, archive and onboarding also set paused",
       "enum": [
         "active",
         "paused"
       ]
+    },
+    "assistant_on_website": {
+      "type": "boolean",
+      "description": "Customer kill switch (spec v3.2 C1): false switches the assistant off on the website; absent means on"
+    },
+    "assistant_switch_changed_at": {
+      "type": "string",
+      "description": "When the customer switch last changed"
+    },
+    "assistant_switch_changed_by": {
+      "type": "string",
+      "description": "Who last changed the customer switch"
+    },
+    "assistant_switch_reason": {
+      "type": "string",
+      "description": "Optional reason given for the last customer switch change"
+    },
+    "detent_switch_changed_at": {
+      "type": "string",
+      "description": "When Detent's per-customer switch (status) last changed"
+    },
+    "detent_switch_changed_by": {
+      "type": "string",
+      "description": "Detent staff member who last changed the per-customer switch"
+    },
+    "detent_switch_reason": {
+      "type": "string",
+      "description": "Optional reason given for the last Detent switch change"
     },
     "agent_name": {
       "type": "string"

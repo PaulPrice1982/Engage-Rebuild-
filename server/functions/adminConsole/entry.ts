@@ -1,5 +1,6 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser,randomSecret} from '../../shared/pilot.ts';
+import {setDetentSwitch,SwitchError} from '../../shared/kill-switch-admin.ts';
 export default async function(req){
  try{
   const base44=createClientFromRequest(req),user=await requestUser(base44,req);
@@ -22,8 +23,9 @@ export default async function(req){
   if(body.entity==='Workspace'&&body.operation==='update'){
    const values=args[1]||{},ws=await entity.get(String(args[0]||''));
    if(!['active','paused'].includes(values.status)||Object.keys(values).some(key=>key!=='status'))return Response.json({error:'Use the dedicated settings or customer management actions.'},{status:400});
-   if(ws.customer_state&&ws.customer_state!=='active')return Response.json({error:'Reactivate or restore the customer first.'},{status:409});
-   await entity.update(ws.id,{status:values.status});return Response.json({result:{...ws,status:values.status}});
+   // Spec v3.2 C1: the status is Detent's per-customer kill switch; changing it here goes through the same audited path.
+   try{return Response.json({result:await setDetentSwitch(service,ws,{actor:String(user.email||user.id||'unknown'),on:values.status==='active',confirm:true,reason:typeof body.reason==='string'?body.reason:'',staff:true})});}
+   catch(error){if(error instanceof SwitchError)return Response.json({error:error.message},{status:error.status});throw error;}
   }
   if(body.entity==='Workspace'&&body.operation==='create'){
    const raw=args[0]||{},email=String(raw.owner_email||'').trim().toLowerCase(),name=String(raw.business_name||'').trim().slice(0,160);
