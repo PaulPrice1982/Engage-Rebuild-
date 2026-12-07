@@ -5,6 +5,8 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import {fetchWebsite} from '../../shared/website.ts';
 import { stripHtml, indexKnowledge, isPublicHttpUrl } from '../../shared/knowledge.ts';
 import {speakabilityIssues} from '../../shared/speakability.ts';
+import {idempotentSave} from '../../shared/idempotent-save.ts';
+import {recordStaffAudit} from '../../shared/staff-audit.ts';
 
 export default async function (req) {
   try {
@@ -38,23 +40,30 @@ export default async function (req) {
 
     if(body.previewOnly===true)return Response.json({preview:{title,text,url,char_count:text.length,speakability:speakabilityIssues(text)}});
 
-    const source = await indexKnowledge(base44, auth.workspace, {
-      title,
-      type: 'website',
-      text,
-      sourceUrl: url,
-      pageUrls: [url],
+    // v0.7 uploads: a resent save with the same request id returns the first source instead of a second copy.
+    const {response, repeated} = await idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_website', body.requestId, async () => {
+      const source = await indexKnowledge(base44, auth.workspace, {
+        title,
+        type: 'website',
+        text,
+        sourceUrl: url,
+        pageUrls: [url],
+      });
+      return {
+        source: {
+          id: source.id,
+          title: source.title,
+          chunk_count: source.chunk_count,
+          char_count: source.char_count,
+          pages: 1,
+          status: source.status,
+          approved: source.approved === true,
+        },
+      };
     });
+    if (user?.role === 'admin' && !repeated) await recordStaffAudit(base44.asServiceRole, { workspaceId: auth.workspace.id, actor: String(user.email || ''), action: 'knowledge.add_page', after: { source: response.source.id, url }, reason: 'Web page added as knowledge on the customer\'s behalf' }).catch(() => {});
 
-    return Response.json({
-      source: {
-        id: source.id,
-        title: source.title,
-        chunk_count: source.chunk_count,
-        char_count: source.char_count,
-        pages: 1,
-      },
-    });
+    return Response.json({ ...response, repeated });
   } catch (error) {
     return Response.json({ error: error.message }, { status: 500 });
   }

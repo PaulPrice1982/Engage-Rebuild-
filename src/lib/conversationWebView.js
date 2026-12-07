@@ -59,6 +59,10 @@ export async function waitForJob(invoke,workspaceId,jobId,{onProgress=null,inter
  }
  return null;
 }
+// v0.7 uploads: a request id for one upload, so a resent or double-clicked request returns the same job.
+export function newRequestId(){
+ return (globalThis.crypto?.randomUUID?.()||String(Date.now())+Math.random().toString(16).slice(2)).replace(/-/g,'');
+}
 // What a finished journey job did, in one sentence.
 export function journeySummary(job){
  if(!job)return 'Your conversations are still being turned into journeys. They will appear in your Conversation Web list when ready.';

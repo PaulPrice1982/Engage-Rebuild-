@@ -17,6 +17,14 @@
 //   proposals (keyed by intent) instead of duplicating them; a dismissed proposal stays dismissed unless the evidence
 //   has grown materially (at least 50% more and at least 5 more distinct conversations).
 //
+// v0.7 knowledge stream: uploaded conversations count too. Conversations the business imported (Upload and go, the
+//   Conversation Web upload, transcripts and spreadsheets in .xlsx, .xls or .csv) are kept, already redacted, as
+//   TranscriptImport rows. After the live conversations, the job reads those rows (never the original files) and adds
+//   their customer questions to the same clusters, so a new customer with no visitors yet still gets suggestions. An
+//   imported conversation never counts as unanswered or abandoned (its replies were written outside Engage), and a
+//   question found only in the business's own uploads is suggested even when it was asked once, because the business
+//   chose to upload it. Each suggestion says how many of its conversations were uploaded (imported_count).
+//
 // Proposed answers are verbatim extracts from approved knowledge only. When approved knowledge does not answer a
 // question, the proposal is marked as needing an answer and nothing is invented.
 import {createHash} from 'node:crypto';
@@ -68,9 +76,34 @@ async function loadTranscripts(service:any,workspaceId:string,ids:string[]){
  return byConversation;
 }
 
+// Conversations the business uploaded, as kept (redacted) in TranscriptImport rows: one transcript per conversation
+// number. Only live (unexpired) imports are read; at most IMPORTED_CAP conversations. Read-only.
+export const IMPORTED_CAP=1000;
+export async function importedTranscripts(service:any,workspaceId:string,{now=Date.now()}:{now?:number}={}){
+ const table=service.entities.TranscriptImport;
+ if(!table?.filter)return [];
+ const list=rows(await table.filter({workspace_id:workspaceId},'-created_date',40).catch(()=>[]))
+  .filter((row:any)=>row.workspace_id===workspaceId&&Date.parse(row.expires_at)>now&&Array.isArray(row.turns));
+ const out:{id:string,created:string,outcome:boolean,imported:boolean,messages:any[]}[]=[];
+ for(const row of list){
+  const byConversation=new Map<number,any[]>();
+  for(const turn of row.turns){
+   const role=turn?.speaker==='visitor'?'visitor':turn?.speaker==='agent'?'agent':'';
+   if(!role)continue;
+   const n=Number(turn.conversation)||1;const messages=byConversation.get(n)||[];
+   messages.push({role,content:String(turn.text||'').slice(0,2000),grounded:false});byConversation.set(n,messages);
+  }
+  for(const [n,messages] of byConversation){
+   if(out.length>=IMPORTED_CAP)return out;
+   out.push({id:'import:'+String(row.import_id||row.id)+':'+n,created:String(row.created_at||row.created_date||''),outcome:false,imported:true,messages});
+  }
+ }
+ return out;
+}
+
 // ---------- clustering ----------
-type Cluster={id:string,canonical:string,key:string,variants:string[],conversations:string[],unanswered:number,abandoned:number,outcomes:number,next:Record<string,number>,concepts:string[],excerpts:string[],first:string,last:string,intent:string};
-export function newClusterState(){return {clusters:[] as Cluster[],processed:0,excluded:{spam:0,duplicate:0,empty:0},signatures:[] as string[],dates:{from:'',to:''}};}
+type Cluster={id:string,canonical:string,key:string,variants:string[],conversations:string[],imported?:number,unanswered:number,abandoned:number,outcomes:number,next:Record<string,number>,concepts:string[],excerpts:string[],first:string,last:string,intent:string};
+export function newClusterState(){return {clusters:[] as Cluster[],processed:0,imported:0,excluded:{spam:0,duplicate:0,empty:0},signatures:[] as string[],dates:{from:'',to:''}};}
 
 function findCluster(state:any,text:string){
  const key=normaliseQuestion(text);
@@ -81,7 +114,7 @@ function findCluster(state:any,text:string){
 }
 
 // Adds one batch of transcripts to the running state. Pure apart from the state it is given, so it checkpoints.
-export function clusterBatch(state:any,transcripts:{id:string,created:string,outcome:boolean,messages:any[]}[],settings=analysisSettings()){
+export function clusterBatch(state:any,transcripts:{id:string,created:string,outcome:boolean,messages:any[],imported?:boolean}[],settings=analysisSettings()){
  for(const t of transcripts){
   const turns=redactTurns(t.messages.filter((m:any)=>['visitor','agent'].includes(m.role)).map((m:any,i:number)=>({id:'t'+i,speaker:m.role,label:m.role,text:String(m.content||'').slice(0,2000),grounded:m.grounded===true}))).turns;
   const visitor=turns.filter((turn:any)=>turn.speaker==='visitor');
@@ -90,7 +123,7 @@ export function clusterBatch(state:any,transcripts:{id:string,created:string,out
   const signature=hash(visitor.map((v:any)=>normaliseQuestion(v.text)).join('\n'));
   if(state.signatures.includes(signature)){state.excluded.duplicate++;continue;}
   state.signatures.push(signature);if(state.signatures.length>5000)state.signatures.shift();
-  state.processed++;
+  state.processed++;if(t.imported)state.imported=(state.imported||0)+1;
   if(t.created){if(!state.dates.from||t.created<state.dates.from)state.dates.from=t.created;if(!state.dates.to||t.created>state.dates.to)state.dates.to=t.created;}
   let previous:Cluster|null=null;const seen=new Set<string>();
   const questions=turns.map((turn:any,index:number)=>({turn,index})).filter(({turn}:any)=>turn.speaker==='visitor'&&questionLike(turn.text)&&turn.text.length>=4&&turn.text.length<=300);
@@ -103,14 +136,15 @@ export function clusterBatch(state:any,transcripts:{id:string,created:string,out
    }
    const c=cluster as Cluster;
    if(!c.variants.some(v=>normaliseQuestion(v)===normaliseQuestion(turn.text))&&c.variants.length<8)c.variants.push(turn.text.slice(0,200));
-   if(!seen.has(c.id)){seen.add(c.id);if(!c.conversations.includes(t.id))c.conversations.push(t.id);if(t.outcome)c.outcomes++;}
+   if(!seen.has(c.id)){seen.add(c.id);if(!c.conversations.includes(t.id)){c.conversations.push(t.id);if(t.imported)c.imported=(c.imported||0)+1;}if(t.outcome)c.outcomes++;}
    if(t.created){if(!c.first||t.created<c.first)c.first=t.created;if(!c.last||t.created>c.last)c.last=t.created;}
    const reply=turns.slice(index+1).find((x:any)=>x.speaker==='agent');
-   if(!reply||reply.grounded!==true)c.unanswered++;
+   // Replies in an uploaded conversation were not given by Engage, so they say nothing about what goes unanswered.
+   if(!t.imported&&(!reply||reply.grounded!==true))c.unanswered++;
    if(c.excerpts.length<3)c.excerpts.push(turn.text.slice(0,200));
    for(const [concept,pattern] of CONCEPTS)if(pattern.test(turn.text)&&!c.concepts.includes(concept))c.concepts.push(concept);
    if(previous&&previous.id!==c.id)previous.next[c.id]=(previous.next[c.id]||0)+1;
-   if(position===questions.length-1&&!t.outcome)c.abandoned++;
+   if(position===questions.length-1&&!t.outcome&&!t.imported)c.abandoned++;
    previous=c;
   });
  }
@@ -152,14 +186,14 @@ const rankOf=(c:Cluster)=>c.conversations.length*2+c.unanswered*3+c.abandoned;
 
 export function buildProposals(state:any,{covered,knowledge,settings=analysisSettings(),run}:{covered:{replies:string[],phrases:string[]},knowledge:ReturnType<typeof knowledgeIndex>,settings?:any,run:string}){
  const byId=new Map<string,Cluster>(state.clusters.map((c:Cluster)=>[c.id,c]));
- const eligible=state.clusters.filter((c:Cluster)=>c.conversations.length>=settings.minDistinct).sort((a:Cluster,b:Cluster)=>rankOf(b)-rankOf(a));
+ const eligible=state.clusters.filter((c:Cluster)=>c.conversations.length>=settings.minDistinct||(c.imported||0)>0).sort((a:Cluster,b:Cluster)=>rankOf(b)-rankOf(a));
  const quick:any[]=[];
  for(const c of eligible){
   if(quick.length>=settings.maxProposals)break;
   if(covers(covered.replies,c.canonical)||c.variants.some(v=>covers(covered.replies,v)))continue;
   const extract=extractAnswer(c.canonical,knowledge);
   quick.push({type:'quick_reply',intent_key:'qq:'+hash(c.key),canonical_intent:c.canonical,title:c.canonical.slice(0,200),aliases:c.variants.filter(v=>v!==c.canonical),category:c.intent,
-   excerpts:c.excerpts,evidence_refs:[{kind:'conversations',count:c.conversations.length}],distinct_count:c.conversations.length,sample_count:state.processed,unanswered_count:c.unanswered,
+   excerpts:c.excerpts,evidence_refs:[{kind:'conversations',count:c.conversations.length},...(c.imported?[{kind:'imported_conversations',count:c.imported}]:[])],distinct_count:c.conversations.length,imported_count:c.imported||0,sample_count:state.processed,unanswered_count:c.unanswered,
    date_range:{from:c.first,to:c.last},transitions:Object.entries(c.next).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([id,count])=>({to:byId.get(id)?.canonical||'',count})),
    proposed_answer:extract?.answer||'',answer_origin:extract?'approved_knowledge_extract':'',knowledge_refs:extract?.refs||[],
    missing_facts:extract?[]:[{question:c.canonical,reason:'Your approved knowledge does not answer this yet.'}],
@@ -209,7 +243,7 @@ export async function saveProposals(service:any,workspace:any,{quick,flows}:{qui
   // Accepted and drafted proposals keep their status and answer; only the evidence counts are refreshed.
   const settled=['accepted','drafted','superseded'].includes(prior.status);
   const supplied=(prior.supplied_facts||[]).length>0||prior.answer_origin==='business';
-  const patch=settled?{distinct_count:item.distinct_count,sample_count:item.sample_count,unanswered_count:item.unanswered_count,date_range:item.date_range,last_seen_at:run,analysis_run:run}
+  const patch=settled?{distinct_count:item.distinct_count,imported_count:item.imported_count||0,sample_count:item.sample_count,unanswered_count:item.unanswered_count,date_range:item.date_range,last_seen_at:run,analysis_run:run}
    :{...fields,...(supplied?{proposed_answer:prior.proposed_answer,answer_origin:prior.answer_origin,knowledge_refs:prior.knowledge_refs,missing_facts:prior.missing_facts,status:prior.status}:{}),
      ...(renewed?{status:fields.status,renewal_reason:'Seen in '+item.distinct_count+' conversations now, up from '+(prior.distinct_count||0)+' when it was dismissed.'}:{}),last_seen_at:run};
   const row=await table.update(prior.id,{...patch,revision:(Number(prior.revision)||1)+1,audit:[...(prior.audit||[]).slice(-30),{at:run,by:actor,action:renewed?'renewed':'refreshed'}]});
@@ -221,7 +255,7 @@ export async function saveProposals(service:any,workspace:any,{quick,flows}:{qui
 }
 
 // The whole job, resumable from its checkpoint. step() saves progress and the checkpoint under the job lease.
-export async function runConversationAnalysis(service:any,workspace:any,context:any,{settings=analysisSettings(),loadGraph,loadWarm=async()=>[] as string[],loadKnowledge}:{settings?:any,loadGraph:()=>Promise<any>,loadWarm?:()=>Promise<string[]>,loadKnowledge:()=>Promise<any[]>}){
+export async function runConversationAnalysis(service:any,workspace:any,context:any,{settings=analysisSettings(),loadGraph,loadWarm=async()=>[] as string[],loadKnowledge,loadImports=()=>importedTranscripts(service,workspace.id)}:{settings?:any,loadGraph:()=>Promise<any>,loadWarm?:()=>Promise<string[]>,loadKnowledge:()=>Promise<any[]>,loadImports?:()=>Promise<any[]>}){
  const run=context.payload?.run||new Date().toISOString();
  let checkpoint=context.checkpoint||{};
  if(!checkpoint.ids){
@@ -239,11 +273,19 @@ export async function runConversationAnalysis(service:any,workspace:any,context:
   await context.step('reading conversations',{done:checkpoint.next,total,checkpoint});
  }
  if(context.cancelled())return null;
+ // Uploaded conversations (transcripts and spreadsheets), once, after the live ones. Checkpointed like a batch.
+ if(!checkpoint.importsDone){
+  const imported=await loadImports().catch(()=>[]);
+  clusterBatch(checkpoint.state,imported,settings);
+  checkpoint.importsDone=true;
+  await context.step('reading uploaded conversations',{done:checkpoint.next,total,checkpoint});
+ }
+ if(context.cancelled())return null;
  const [graph,warm,chunks]=await Promise.all([loadGraph(),loadWarm(),loadKnowledge()]);
  const proposals=buildProposals(checkpoint.state,{covered:coveredQuestions({workspace,graph,warm}),knowledge:knowledgeIndex(chunks),settings,run});
  await context.step('saving suggestions',{done:total-1,total});
  const saved=await saveProposals(service,workspace,proposals,{run});
  const excluded={...checkpoint.excludedAtSelection,...Object.fromEntries(Object.entries(checkpoint.state.excluded).map(([k,v]:any)=>[k,(checkpoint.excludedAtSelection?.[k]||0)+v]))};
  return {run,conversations:checkpoint.state.processed,excluded,date_range:checkpoint.state.dates,lookback_days:settings.lookbackDays,cap:settings.cap,
-  quick_replies:proposals.quick.length,flows:proposals.flows.length,...saved,counts:{conversations:checkpoint.state.processed,proposals:proposals.quick.length+proposals.flows.length}};
+  imported_conversations:checkpoint.state.imported||0,quick_replies:proposals.quick.length,flows:proposals.flows.length,...saved,counts:{conversations:checkpoint.state.processed,proposals:proposals.quick.length+proposals.flows.length}};
 }

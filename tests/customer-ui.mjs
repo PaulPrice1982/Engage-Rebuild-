@@ -38,7 +38,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'AppointmentHandling',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
- 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
+ 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
+ // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
+ 'InstantReplyForm','InstantReplyImport'];
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
@@ -468,6 +470,47 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
  check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
+// v0.7 knowledge stream: Instant replies opens Add instant reply and Import replies; Knowledge opens Find suggestions.
+{
+ const page=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async()=>({data:{items:[],live:true}})}}});
+ const ip={workspace:{id:'tenant-a'}};let view=page.render(ip);await flush();view=page.render(ip);
+ check(words(view).includes('Press Add instant reply to write one'),'an empty list explains how to add replies');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Add instant reply')).props.onClick();view=page.render(ip);
+ const form=nodes(view).find(n=>n.type==='InstantReplyForm');
+ check(form&&typeof form.props.call==='function','Add instant reply opens the form');
+ await form.props.onSaved({message:'Your instant reply is live.',items:[{question:'Do you do alterations?',status:'edited',source:'manual',business_answer:'Yes.',kept:false,needs_check:[]}]});view=page.render(ip);
+ check(!nodes(view).some(n=>n.type==='InstantReplyForm')&&words(view).includes('Your instant reply is live.')&&words(nodes(view).find(n=>n.props['aria-label']==='Instant replies')).includes('Do you do alterations?'),'a saved reply is listed at once and the form closes');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Import replies')).props.onClick();view=page.render(ip);
+ check(nodes(view).some(n=>n.type==='InstantReplyImport'),'Import replies opens the CSV import');
+ const row=nodes(view).find(n=>n.type==='li'&&words(n).startsWith('Do you do alterations?'));
+ nodes(row).find(n=>n.type==='Button'&&words(n).endsWith('Review')).props.onClick();view=page.render(ip);
+ check(words(view).includes('Added by you with Add instant reply'),'Review says a reply was added by hand');
+ const kcalls=[];
+ const panel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name,body)=>{kcalls.push({name,body});return {data:name==='getWorkspaceData'?{items:[]}:{items:[]}};}}}});
+ const kp={workspace:{id:'tenant-a'}};let kt=panel.render(kp);await flush();kt=panel.render(kp);
+ const drawer=()=>nodes(kt).find(n=>n.type==='SuggestionsDrawer');
+ check(drawer()?.props.kind==='knowledge'&&drawer().props.open===false,'Knowledge has a Find suggestions panel, closed at first');
+ nodes(kt).find(n=>n.type==='Button'&&words(n).endsWith('Find suggestions')).props.onClick();kt=panel.render(kp);
+ check(drawer().props.open===true&&kt.props.className.includes('ep-has-panel'),'Find suggestions docks the panel beside the list');
+ await drawer().props.call('proposals',{status:'needs_answer'});
+ check(kcalls.at(-1).name==='manageInstantReplies'&&kcalls.at(-1).body.workspaceId==='tenant-a'&&kcalls.at(-1).body.action==='proposals','the panel reads the shared analysis for this workspace');
+}
+// v0.7 uploads: a source the server is still reading is never shown as awaiting approval or in use, and a save is
+// reported as in use only when the server says the saved source is approved and ready.
+{const rowsPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name)=>name==='getWorkspaceData'?{data:{items:[
+  {id:'p',title:'Brochure',status:'processing',approved:false},{id:'r',title:'Prices',status:'ready',approved:true},{id:'w',title:'Hours',status:'ready',approved:false}]}}:{data:{}}}}});
+ rowsPanel.render(props());await flush();const view=rowsPanel.render(props());
+ const badge=title=>words(nodes(view).find(n=>n.type==='li'&&words(n).includes(title)).children.find(c=>c?.props?.className==='ep-row-actions')||'');
+ check(badge('Brochure').includes('Uploaded, processing')&&!badge('Brochure').includes('Awaiting approval')&&!badge('Brochure').includes('In use'),'a source still being read says Uploaded, processing');
+ check(badge('Prices').includes('In use')&&badge('Hours').includes('Awaiting approval'),'In use only for approved, ready knowledge');
+ for(const [source,expected] of [[{id:'t',status:'ready',approved:false},'Text saved. Review and approve it to put it in use.'],[{id:'t',status:'ready',approved:true},'Text saved and in use by your assistant.']]){
+  const toasts=[];const textDialog=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast:t=>toasts.push(t.title)}),base44:{functions:{invoke:async(name,body)=>{toasts.push('request:'+name+':'+(body.requestId?'id':''));return {data:{source}};}}}});
+  const tp={workspace:{id:'tenant-a'},sources:[],open:true,onOpenChange(){},onSaved(){}};
+  let tv=textDialog.render(tp);nodes(tv).find(n=>n.type==='Tabs').props.onValueChange('text');tv=textDialog.render(tp);
+  const form=nodes(tv).find(n=>n.type==='form'&&nodes(n).some(i=>i.type==='Textarea'));
+  await form.props.onSubmit({preventDefault(){}});
+  check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.
@@ -813,4 +856,46 @@ console.log('9 small talk staff rule checks passed.');
  fine.render(props);await hFlush();
  hCheck(fine.render(props)===null,'no banner when all is well');
  console.log(hChecks+' handover UI checks passed.');
+}
+// v0.7 Your best seller page: upload with the seller's name, the audio note, traits to edit or remove, Before and After
+// samples, scores and publish against the reviewed revision. Every action goes to manageSellerProfile.
+{
+ const ui=await import('./helpers/ui-mount.mjs');
+ let sellerChecks=0;const scheck=(value,label)=>{assert.ok(value,label);sellerChecks++;};
+ const evaluation={engine:'simulated',at:'2026-12-07T10:00:00Z',cases:20,before:{style:66,facts:100,repeats:65},after:{style:100,facts:100,repeats:100},seller:{style:91},instructions_overhead:{chars:1209}};
+ const profile={id:'p1',status:'draft',revision:3,seller_name:'Bridal Consultant',source_counts:{conversations:80,emails:2},unpublished_changes:false,eval_cases:20,evaluation,
+  compiled:{chars:1177,budget:1200,included:['questions'],left_out:['humour']},
+  traits:[{key:'tone',label:'Tone and register',summary:'Warm and informal.',examples:['Oh, how exciting!'],enabled:true,edited:false},{key:'humour',label:'Humour',summary:'Rarely jokes.',examples:[],enabled:false}]};
+ const view={profile,published:null,job:null,live_available:false,audio_supported:false,audio_message:'Audio recordings are not supported yet. Upload a transcript of the call instead (text, Word or a spreadsheet).',formats:['txt','xlsx'],budget:1200};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='compare')return {data:{engine:'simulated',samples:[{visitor:'Do you have lace?',before:'Yes. What is your date? What is your budget?',after:'Oh, lovely! Yes, we do. What style do you love?',seller:'Oh, how exciting! Yes, we have lace.'}]}};
+  if(body.action==='publish')return {data:{...view,published:{revision:3,published_at:'2026-12-07T10:00:00Z',published_by:'owner@example.com',chars:1177},notice:'Published. Your assistant now uses your best seller\'s style on the website.'}};return {data:view};};
+ const icons=Object.fromEntries(['Loader2','Pencil','Power','Trash2','Upload'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/seller/BestSellerPanel.jsx','BestSellerPanel',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},fileToBase64:async()=>'AAAA',waitForJob:async()=>({status:'completed'})});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ scheck(ui.words(tree).includes('Loading your best seller'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ scheck(calls[0].name==='manageSellerProfile'&&calls[0].body.action==='get'&&calls[0].body.workspaceId==='tenant-a','the profile is read for this workspace only');
+ const text=ui.words(tree);
+ scheck(text.includes('It learns style only')&&text.includes('your files are deleted once they have been read'),'the page says it learns style only and deletes the files');
+ scheck(text.includes('Audio recordings are not supported yet'),'audio is not supported, and the page says so');
+ scheck(ui.nodes(tree).some(n=>n.type==='input'&&n.props['aria-label']==='Seller name'),'the seller\'s name can be given');
+ scheck(text.includes('Tone and register')&&text.includes('Warm and informal.')&&text.includes('Not used: Rarely jokes.'),'traits show their summary, and removed ones say so');
+ scheck(text.includes('Learned from 80 conversations and 2 written messages by Bridal Consultant')&&text.includes('Not on your website yet'),'where the profile came from, and that it is not live');
+ scheck(text.includes('How close your assistant is to your best seller')&&text.includes('66%')&&text.includes('100%')&&text.includes('simulated style check, not ChatGPT Live'),'Before and After scores, and that they are simulated');
+ scheck(text.includes('1177 of 1200 characters'),'the size of what the assistant is given');
+ await ui.byText(tree,'Remove').props.onClick();
+ scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.key==='tone'&&calls.at(-1).body.enabled===false,'a trait can be removed');
+ tree=panel.render(props);
+ const remove=ui.nodes(tree).find(n=>n.props?.['aria-label']==='Remove example 1 from Tone and register');
+ await remove.props.onClick();scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.removeExample===0,'an example can be deleted');
+ tree=panel.render(props);
+ await ui.byText(tree,'Show Before and After').props.onClick();tree=panel.render(props);
+ const compared=ui.words(tree);
+ scheck(compared.includes('Before: Yes. What is your date?')&&compared.includes('After: Oh, lovely!')&&compared.includes('Your best seller said: Oh, how exciting!'),'Before and After samples sit next to the seller\'s own reply');
+ await ui.byText(tree,'Publish to my website').props.onClick();tree=panel.render(props);
+ scheck(calls.at(-1).body.action==='publish'&&calls.at(-1).body.expectedRevision===3,'publishing sends the revision that was reviewed');
+ scheck(ui.words(tree).includes('Published on 07/12/2026')&&ui.words(tree).includes('Stop using this style'),'the published date is DD/MM/YYYY and it can be switched off');
+ console.log(sellerChecks+' best seller page checks passed.');
 }
