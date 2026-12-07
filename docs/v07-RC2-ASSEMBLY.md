@@ -10,46 +10,78 @@ that exists into a local scratch branch, and records the conflicts and planned r
 tests/server/e2e-portal.test.ts). It descends from rc1-candidate 46e525c (verified). Trials now start from 4b82e8d. At
 the real merge it goes into claude/v07-rc2 first, as a merge commit (no rebase, per the RC2 rules), before rc2-local.
 
-## Feeder status (last trial: 07/12/2026 22:49 UTC)
+**Feeder update (22:56 UTC, from the orchestrator):** eight fix branches join RC2, each based on RC1 v0.8 plus existing
+feeders, final push deadline 11:30 UTC: claude/v07-fix-tests (AT64, flakes, cancellations), fix-gating (day-one features
+off everywhere, per-customer entitlements), fix-staff (billing, audit, GDPR export), fix-booking (Outlook reliability,
+review H/M/L items), fix-limits (limits become alerts, voice time warning, capacity; may add migration 024+), fix-live
+(Live review findings), fix-qa (four-surface journey QA, small UI fixes), fix-polish (copy, em dashes, usability).
+Merge order after the four integration feeders: tests, gating, staff, booking, limits, live, qa, polish. A fix branch
+not pushed by its 11:30 deadline is merged at its latest validated push, or left out and noted. claude/v07-e2e-portal is
+final. The bookings stream adds an "Outlook diary" / "enquiry form only" customer setting on claude/v07-e2e-book by about
+10:30 UTC; it reaches RC2 through local-int (to confirm local-int carries it before the real merge).
+
+## Feeder status (last trial: 07/12/2026 22:56 UTC)
 
 | Feeder | Head | Last commit (UTC) | Done marker |
 |---|---|---|---|
-| rc2-local | 25af2d7 | 2026-12-07 22:33 | n/a |
+| rc2-local | 26ab31b | 2026-12-07 22:41 | n/a |
 | local-int | 31761bc | 2026-12-07 22:40 | no |
-| cloud-int | 48b95e9 | 2026-12-07 22:32 | no |
+| cloud-int | e40e2ca | 2026-12-07 22:55 | no |
 | cloud-int-b | 409f6eb | 2026-12-07 22:37 | no |
+| fix-tests | not pushed | | |
+| fix-gating | not pushed | | |
+| fix-staff | not pushed | | |
+| fix-booking | not pushed | | |
+| fix-limits | not pushed | | |
+| fix-live | not pushed | | |
+| fix-qa | not pushed | | |
+| fix-polish | not pushed | | |
 
+Fix branches: done at their last push before 11:30 UTC.
 Done rules: cloud-int = docs/v07-CLOUD-INTEGRATION.md; cloud-int-b = docs/v07-CLOUD-INTEGRATION-B.md;
 local-int = docs/v07-LOCAL-INTEGRATION.md; rc2-local = unchanged for 60 minutes after 11:00 UTC.
 
 ## Trial merge result (RC1 base 4b82e8d + feeders, in merge order)
 
 ```
-== rc2-local (25af2d7): clean
+== rc2-local (26ab31b): clean
 == local-int (31761bc): CONFLICTS
    server/content/engage-help.json (2 hunks)
-   server/runtime/job-runner.ts (1 hunks)
+   server/functions/manageJobs/entry.ts (1 hunks)
+   server/runtime/job-runner.ts (2 hunks)
    server/schemas/BackgroundJob.jsonc (1 hunks)
    server/shared/jobs.ts (1 hunks)
    server/shared/live-chat.ts (1 hunks)
-   src/components/bd/UploadAndGoPanel.jsx (1 hunks)
+   src/components/bd/ConversationWebPanel.jsx (1 hunks)
+   src/components/bd/UploadAndGoPanel.jsx (2 hunks)
+   src/components/knowledge/AddKnowledgeDialog.jsx (3 hunks)
    src/components/knowledge/KnowledgePanel.jsx (1 hunks)
    tests/server/e2e-portal.test.ts (1 hunks)
    tests/spec31-ui.mjs (1 hunks)
-== cloud-int (48b95e9): CONFLICTS
+== cloud-int (e40e2ca): CONFLICTS
    deploy/Apply-Dev-Voice.ps1 (2 hunks)
    deploy/dev-schema-review.json (1 hunks)
    server/app.ts (3 hunks)
    server/content/engage-help.json (1 hunks)
+   server/runtime/client.ts (1 hunks)
    server/runtime/dev-schema-review.mjs (1 hunks)
    server/runtime/live-voice.ts (2 hunks)
    server/shared/live-brain.ts (2 hunks)
    tests/server/dev-schema-review.test.ts (2 hunks)
+   tests/spec31-ui.mjs (1 hunks)
    tests/sql/dev-upgrade.test.ts (1 hunks)
 == cloud-int-b (409f6eb): CONFLICTS
    server/content/engage-help.json (1 hunks)
    src/components/knowledge/KnowledgePanel.jsx (1 hunks)
    tests/customer-ui.mjs (1 hunks)
+== fix-tests: absent
+== fix-gating: absent
+== fix-staff: absent
+== fix-booking: absent
+== fix-limits: absent
+== fix-live: absent
+== fix-qa: absent
+== fix-polish: absent
 == migrations in combined tree:
    018-seller-profile.sql
    022-scale-indexes.sql
@@ -59,6 +91,10 @@ Migration numbers: no clash so far. 018 (seller, rc2-local) and 022 (scale, clou
 and 023 (handover) are not on any feeder yet; to re-check every cycle.
 
 ## Planned resolutions
+
+The trial list above is regenerated every cycle and moves as feeders push; the notes below cover each conflict seen so
+far. Default rule for any conflict not named here: keep both sides' behaviour and tests (union), never drop a test or
+weaken an assertion, and settle real either/or choices by running both sides' tests, recording the call below.
 
 ### 1. rc2-local: merges clean onto rc1-candidate.
 
@@ -78,6 +114,8 @@ below form and booking rules, `voiceInstructions()` carries `formInstructions`).
   the handover job). Union of job types in one list: knowledge_upload, conversation_analysis, guidance_migration,
   journey_import, customer_export, seller_profile, instant_reply_import, handover; register all three handlers
   (seller_profile, instant_reply_import, handover) with their own START/END comments.
+- **server/functions/manageJobs/entry.ts, ConversationWebPanel.jsx, AddKnowledgeDialog.jsx** (rc2-local 26ab31b vs
+  local-int). Union: rc2-local's honest upload status and knowledge imports plus local-int's handover and wording.
 - **server/shared/live-chat.ts** (1 hunk). Keep local-int's `self.requestType=requestType` and rc2-local's lazy
   `import('./callback-config.ts')` loader (it avoids a load-order cycle on rc2-local); one `callbackConfig` line.
 - **tests/server/e2e-portal.test.ts**. Keep every test from both sides: the RC1 patch's sign-in limit test and
@@ -93,6 +131,7 @@ below form and booking rules, `voiceInstructions()` carries `formInstructions`).
   limits by decoded name) and replace its plain `app.use('/api/auth',sharedRateLimit(...))` with the RC1 patch's
   `authAttempts` that skips `/me` and `/logout`. Both the patch's e2e-portal test and cloud-int's security tests must
   pass.
+- **server/runtime/client.ts, tests/spec31-ui.mjs** (cloud-int e40e2ca). Union; read at the real merge.
 - **server/content/engage-help.json** (how-the-assistant-replies). Keep both sides' text; JSON rewrite rule.
 - **server/runtime/live-voice.ts**. Judgement call to settle at the real merge: local-int (live) guards voice inline in
   `saveVisitor`/`saveAgent`; cloud-int (e2e-voice) guards through the brain's `screen`/`saveGuard` hooks. Keeping both
