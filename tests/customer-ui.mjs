@@ -715,3 +715,185 @@ console.log('9 small talk staff rule checks passed.');
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
 }
+// v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in
+// requests (/api/settings, then /api/auth/me) before it could ask for its configuration, adding round trips on a phone
+// connection and printing a 401 error in every visitor's browser console. The chat never uses a console sign-in.
+{
+ let authChecks=0;const check=(value,label)=>{assert.ok(value,label);authChecks++;};
+ const authFor=pathname=>{const calls=[];const provider=uiMount.mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>null,window:{location:{pathname,search:'',href:'http://engage.test'+pathname}},sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},
+  base44:{app:{getPublicSettings:async()=>{calls.push('settings');return {};}},auth:{me:async()=>{calls.push('me');throw Object.assign(Error('Sign in to continue.'),{status:401});}},functions:{invoke:async()=>({data:{}})}}});return {provider,calls};};
+ const widget=authFor('/widget');widget.provider.render({children:'chat'});await uiMount.flush();await uiMount.flush();
+ const value=uiMount.nodes(widget.provider.render({children:'chat'})).find(n=>n.type==='Provider').props.value;
+ check(widget.calls.length===0,'the visitor chat makes no sign-in requests');
+ check(value.isLoadingAuth===false&&value.isLoadingPublicSettings===false&&!value.authError,'the visitor chat renders at once, with no sign-in error');
+ const portal=authFor('/portal');portal.provider.render({children:'console'});await uiMount.flush();await uiMount.flush();
+ check(portal.calls.join(',')==='settings,me','the console still checks the sign-in');
+ console.log(authChecks+' widget sign-in checks passed.');
+}
+// v0.7 widget e2e: on iPhone and iPad every text box in the chat was 12px or 14px, so iOS Safari zoomed the customer's
+// page whenever a visitor tapped the question box or a form field. Touch screens now get 16px boxes inside the chat.
+{
+ let zoomChecks=0;const check=(value,label)=>{assert.ok(value,label);zoomChecks++;};
+ const css=fs.readFileSync('src/index.css','utf8');
+ const coarse=/@media\s*\(pointer:\s*coarse\)\s*\{([^{}]*)\{([^{}]*)\}/.exec(css);
+ check(coarse&&/\.kb-widget textarea/.test(coarse[1])&&/\.kb-widget input/.test(coarse[1])&&/\.kb-widget select/.test(coarse[1])&&/font-size:\s*16px/.test(coarse[2]),'touch screens get 16px text boxes in the chat');
+ check(/className="kb-widget[^"]*"[^]*?<WidgetChat/.test(fs.readFileSync('src/pages/Widget.jsx','utf8')),'the visitor chat page carries the kb-widget scope');
+ console.log(zoomChecks+' widget touch text size checks passed.');
+}
+// v0.7 widget e2e: with booking off, the appointment (enquiry) form showed only "Check the highlighted details." when the
+// server refused a detail (for example a phone number that is too short) and nothing was highlighted. Each message now
+// appears under its own box, and a detail with no box (the time zone) is added to the message at the bottom.
+{
+ let formChecks=0;const check=(value,label)=>{assert.ok(value,label);formChecks++;};
+ const refused=Object.assign(Error('Request failed.'),{response:{status:400,data:{error:'Check the highlighted details.',fields:{phone:'Check the callback number.',timezone:'Choose a valid time zone, for example Europe/London.'}}}});
+ let calls=0;
+ const form=uiMount.mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:class{constructor(target){this.values=target.values;}get(key){return this.values[key]??null;}},base44:{functions:{invoke:async()=>{calls++;if(calls===1)throw refused;return {data:{message:'Your appointment request has been saved.'}};}}}});
+ const props={autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h'};
+ let tree=form.render(props);
+ const submit=()=>uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{values:{name:'Beth Green',email:'beth@example.invalid',phone:'12',details:'June wedding',consent:'on'}}});
+ await submit();tree=form.render(props);
+ const phone=uiMount.nodes(tree).find(n=>n.type==='input'&&n.props.name==='phone');
+ const phoneError=uiMount.nodes(tree).find(n=>n.props.id==='eq-error-phone');
+ check(phone.props['aria-invalid']===true&&phone.props['aria-describedby']==='eq-error-phone','the phone box is marked invalid and points to its message');
+ check(phoneError&&uiMount.words(phoneError)==='Check the callback number.'&&phoneError.props.role==='alert','the phone message is shown under the phone box');
+ check(uiMount.nodes(tree).find(n=>n.type==='input'&&n.props.name==='email').props['aria-invalid']===false,'boxes the server accepted are not marked');
+ const bottom=uiMount.nodes(tree).filter(n=>n.props.role==='alert'&&!n.props.id).map(uiMount.words).join(' ');
+ check(/Check the highlighted details\./.test(bottom)&&/time zone/.test(bottom),'a detail with no box is named in the message at the bottom');
+ await submit();tree=form.render(props);
+ check(!uiMount.nodes(tree).some(n=>n.props.id==='eq-error-phone'),'the messages clear when the request is sent again');
+ console.log(formChecks+' enquiry form field error checks passed.');
+}
+// v0.7 widget e2e (network): with the server unreachable the chat showed the browser's own "Failed to fetch" (on iPhone
+// "Load failed"), and when the configuration request stalled the chat showed a spinner for ever. A failed connection is
+// now one plain line, and a configuration that has not arrived after 20 seconds offers Try again.
+{
+ let netChecks=0;const check=(value,label)=>{assert.ok(value,label);netChecks++;};
+ const savedFetch=globalThis.fetch,savedSession=globalThis.sessionStorage;
+ globalThis.sessionStorage={getItem:()=>null};globalThis.fetch=async()=>{throw new TypeError('Failed to fetch');};
+ const client=await import('../src/api/base44Client.js');
+ const failure=await client.base44.functions.invoke('chatWithAgent',{}).catch(error=>error);
+ check(failure.message===client.NETWORK_ERROR&&failure.network===true&&!/fetch/i.test(failure.message),'an unreachable server is one plain line, not the browser\'s words');
+ globalThis.fetch=async()=>{throw Object.assign(new Error('The operation was aborted.'),{name:'AbortError'});};
+ check((await client.base44.functions.invoke('manageLiveVoice',{}).catch(error=>error)).name==='AbortError','a request the page cancelled is still reported as cancelled');
+ globalThis.fetch=savedFetch;globalThis.sessionStorage=savedSession;
+ const timers=[];let answer=null;
+ const widgetGlobals=reply=>({URLSearchParams,window:{location:{search:'?key=ek_test_0001'}},setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:id=>{if(timers[id-1])timers[id-1].cleared=true;},
+  Loader2:'Loader2',WidgetChat:'WidgetChat',widgetHostOrigin:()=>'https://shop.example',readMemoryToken:()=>'',announceProactive(){},notifyOff(){},base44:{functions:{invoke:()=>reply()}}});
+ const page=uiMount.mount('src/pages/Widget.jsx','Widget',widgetGlobals(()=>new Promise(resolve=>{answer=resolve;})));
+ let tree=page.render({});
+ check(uiMount.nodes(tree).some(n=>n.type==='Loader2'),'the chat shows a spinner while its configuration loads');
+ const wait=timers.find(t=>!t.cleared);
+ check(wait&&wait.ms===20_000,'a 20 second limit is set on the configuration');
+ wait.fn();tree=page.render({});
+ check(/taking longer than usual/.test(uiMount.words(tree))&&!uiMount.nodes(tree).some(n=>n.type==='Loader2'),'a stalled configuration ends in a plain line, not an endless spinner');
+ const retry=uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Try again');
+ check(!!retry,'Try again is offered');
+ answer({data:{status:'on',config:{agentName:'Ivy'}}});await uiMount.flush();tree=page.render({});
+ check(uiMount.nodes(tree).some(n=>n.type==='WidgetChat'),'a late answer still opens the chat');
+ const refused=uiMount.mount('src/pages/Widget.jsx','Widget',widgetGlobals(async()=>{throw Object.assign(new Error(client.NETWORK_ERROR),{network:true});}));
+ refused.render({});await uiMount.flush();tree=refused.render({});
+ check(uiMount.words(tree).includes(client.NETWORK_ERROR)&&uiMount.nodes(tree).some(n=>n.type==='button'&&uiMount.words(n)==='Try again'),'an unreachable server offers Try again');
+ console.log(netChecks+' widget network checks passed.');
+}
+// v0.7 widget e2e (kill switch): a visitor with the chat open when the switch went off saw nothing until they typed
+// again; only then was the switched-off line shown. The embed script now tells the open chat, the chat confirms with a
+// fresh check and shows the line straight away. A page cannot switch a working chat off: the chat believes only the check.
+{
+ let offChecks=0;const check=(value,label)=>{assert.ok(value,label);offChecks++;};
+ const {buildSnippet}=await import('../src/components/embed/buildSnippet.js');
+ const made=[],events={};let mounted=null,state='on';const posted=[];
+ const document={body:{appendChild:e=>{mounted=e;},removeChild:e=>{if(mounted===e)mounted=null;}},createElement:tag=>{const e={tag,style:{},children:[],attrs:{},appendChild(c){this.children.push(c);},setAttribute(k,v){this.attrs[k]=v;},focus(){}};if(tag==='iframe')e.contentWindow={postMessage:(m,origin)=>posted.push({m,origin})};made.push(e);return e;},getElementById:()=>null,addEventListener:(n,f)=>{events[n]=f;}};
+ const timers=[];const html=buildSnippet('https://app.example.com','public-demo-key');
+ vm.runInNewContext(html.slice('<script>'.length,-'</script>'.length),{document,window:{addEventListener(){}},encodeURIComponent,fetch:async()=>({ok:true,json:async()=>({status:state})}),setInterval:f=>{timers.push(f);return 1;}});
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,0));await settle();
+ made.find(n=>n.tag==='button').onclick();await settle();
+ state='off';timers[0]();await settle();
+ check(posted.some(p=>p.m==='detent:off'&&p.origin==='https://app.example.com'),'the embed script tells the open chat that the switch is off');
+ check(mounted!==null,'the open chat stays until the visitor closes it');
+ // The chat: told by its page, it checks the switch itself before showing the line.
+ const listeners={};const parent={postMessage(){}};const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener:(n,f)=>{(listeners[n]||=[]).push(f);},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ let configState='on';const asked=[];
+ const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({status:configState})};},useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
+ const tell=async(origin,source)=>{for(const f of listeners.message||[])f({source,origin,data:'detent:off'});await uiMount.flush();await uiMount.flush();tree=chat.render(props);};
+ const line='Sorry, this chat has been switched off.';
+ await tell('https://evil.example',parent);
+ check(asked.length===0&&!uiMount.words(tree).includes(line),'a message from another page is ignored');
+ await tell('https://shop.example',parent);
+ check(asked.length===1&&/\/api\/widget-config\?fresh=1&key=demo-key/.test(asked[0])&&!uiMount.words(tree).includes(line),'the chat checks the switch itself and stays on when it is on');
+ configState='off';await tell('https://shop.example',parent);
+ check(uiMount.words(tree).split(line).length===2,'with the switch off the line is shown once, without the visitor typing');
+ check(uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.disabled===true,'and the chat accepts nothing more');
+ console.log(offChecks+' kill switch open chat checks passed.');
+}
+// v0.7 widget e2e (accessibility, keyboard and screen reader): new answers were not announced (no live region on the
+// conversation), the close button was a 16 x 16 px target, Escape did nothing while focus was inside the chat (it only
+// worked on the page), and the chat scrolled smoothly to new messages even when the device asked for reduced motion.
+{
+ let a11yChecks=0;const check=(value,label)=>{assert.ok(value,label);a11yChecks++;};
+ const docListeners={};const posted=[];const parent={postMessage:(m,origin)=>posted.push({m,origin})};
+ const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener:(n,f)=>{(docListeners[n]||=[]).push(f);},removeEventListener(){}},matchMedia:query=>({matches:reduce&&/prefers-reduced-motion: reduce/.test(query)}),localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'We are open until 4pm.',conversationId:'c1',sessionToken:'t1'}})}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
+ const history=uiMount.nodes(tree).find(n=>n.props.role==='log');
+ check(history&&history.props['aria-live']==='polite'&&history.props['aria-label']==='Conversation','the conversation is a polite live log, so new answers are read out');
+ const close=uiMount.nodes(tree).find(n=>n.props['aria-label']==='Close chat');
+ check(/\bh-8\b/.test(close.props.className)&&/\bw-8\b/.test(close.props.className),'the close button is a 32 px target');
+ const scrolls=[];const end=uiMount.nodes(tree).find(n=>n.type==='div'&&n.props.ref&&!n.props.role&&!n.props.className);end.props.ref.current={scrollIntoView:o=>scrolls.push(o.behavior)};
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'When do you close?'}});tree=chat.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();tree=chat.render(props);
+ check(scrolls.length>0&&scrolls.every(b=>b==='auto'),'with reduced motion the chat jumps to the newest message without animating');
+ for(const f of docListeners.keydown||[])f({key:'Escape',defaultPrevented:false});
+ check(posted.some(p=>p.m==='detent:close'&&p.origin==='https://shop.example'),'Escape inside the chat closes it');
+ console.log(a11yChecks+' chat accessibility checks passed.');
+}
+// v0.7 widget e2e (logo): when the business's logo could not be loaded (moved, deleted or blocked), the launcher fell
+// back to the Detent mark but the chat header showed a broken image. The header now falls back to the default avatar.
+{
+ let logoChecks=0;const check=(value,label)=>{assert.ok(value,label);logoChecks++;};
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
+ const props={config:{greeting:'Hello',logoUrl:'https://logo.example/missing.png'},workspaceKey:'demo-key'};
+ const tree=widgetChat().render(props);
+ const avatar=uiMount.nodes(tree).find(n=>n.type==='img'&&n.props.src==='https://logo.example/missing.png');
+ check(typeof avatar?.props.onError==='function','the header logo has a fallback');
+ const image={src:'https://logo.example/missing.png'};avatar.props.onError({currentTarget:image});
+ check(image.src==='/brand/assistant-avatar-default.svg','a logo that fails to load is replaced by the default avatar');
+ image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
+ check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
+ console.log(logoChecks+' chat logo fallback checks passed.');
+}
+// v0.7 widget e2e (storage): the chat frame loads hidden with every page of the business's website and wrote a
+// permanent visitor id (kb_visitor_id) to the visitor's device on every page view, before they had opened the chat.
+// Nothing is written now until the visitor opens the chat, asks something or starts voice.
+{
+ let storeChecks=0;const check=(value,label)=>{assert.ok(value,label);storeChecks++;};
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
+ const saved=new Map();const local={getItem:k=>saved.has(k)?saved.get(k):null,setItem:(k,v)=>saved.set(k,String(v))};const sent=[];
+ const chat=widgetChat({localStorage:local,crypto:{randomUUID:()=>'visitor-0001'},base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}};}}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);await uiMount.flush();tree=chat.render(props);
+ check(!saved.has('kb_visitor_id'),'nothing is written to the device while the chat is closed');
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do fittings?'}});tree=chat.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const turn=sent.find(s=>/WithAgent$/.test(s.name));
+ check(saved.get('kb_visitor_id')==='visitor-0001'&&turn?.body.visitorId==='visitor-0001','the id is created when the visitor first asks something, and sent with the question');
+ saved.set('kb_visitor_id','returning-0002');sent.length=0;
+ const again=widgetChat({localStorage:local,crypto:{randomUUID:()=>'visitor-0003'},base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{answer:'Yes.',conversationId:'c2',sessionToken:'t2'}};}}}});
+ tree=again.render(props);uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'And alterations?'}});tree=again.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(sent.find(s=>/WithAgent$/.test(s.name))?.body.visitorId==='returning-0002','a returning visitor keeps their saved id');
+ console.log(storeChecks+' chat device storage checks passed.');
+}
