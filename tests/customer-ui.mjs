@@ -589,7 +589,12 @@ console.log('9 small talk staff rule checks passed.');
  press('Today');ok(gridProps().days[0]===calendarGrid.dayKeyOf(Date.now(),z),'Today returns to the current day');
  gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});ok(calWords(panel).includes('07/12/2026 at 11:00'),'an empty-slot click asks whether to add a booking or block time');
  press('New booking');const bookingNode=calNodes(panel).find(n=>n.type?.name==='BookingDialog');ok(bookingNode?.props.lead.localStart==='2026-12-07T11:00'&&bookingNode.props.timezone===z,'New booking opens the booking form at the clicked time');
- bookingNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
+ // Release candidate 2: a confirmation the connected calendar did not take is shown to staff, not reported as booked.
+ ok(bookingNode.props.provider==='internal','the booking form is told which calendar it books into');
+ await bookingNode.props.onSaved({id:'x'},'Outlook shows that time as busy, so nothing was booked. The request is still awaiting confirmation. Choose another time.');await flush();panel=panelView.render({workspace:ws});
+ ok(calWords(panel).includes('Outlook shows that time as busy, so nothing was booked.')&&!calWords(panel).includes('Booking confirmed.'),'staff see why the calendar did not take the booking');
+ gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('New booking');
+ calNodes(panel).find(n=>n.type?.name==='BookingDialog').props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
  const blockNode=calNodes(panel).find(n=>n.type?.name==='UnavailableDialog');ok(blockNode?.props.initial.date==='2026-12-07'&&blockNode.props.initial.start==='11:00'&&blockNode.props.initial.end==='12:00','Block time opens the unavailable-time form for that hour');
  blockNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onOpenBooking(data.items[2]);panel=panelView.render({workspace:ws});
  ok(calWords(panel).includes('Cancelled')&&!calNodes(panel).some(n=>n.type==='Button'&&calWords(n)==='Cancel booking'),'a cancelled booking opens without a second cancel action');

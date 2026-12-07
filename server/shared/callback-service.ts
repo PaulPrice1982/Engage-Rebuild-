@@ -19,6 +19,8 @@ function appointmentEmailNotice(state:string){
 const zoneWords=(timezone:any)=>{const zone=String(timezone||'Europe/London');return zone==='Europe/London'?'UK time':zone.replace(/_/g,' ')+' time';};
 export function publicResult(row:any){const appointment=row.appointment_kind==='appointment';return {requestId:row.id,status:row.status,pending:['processing','unknown','cancelling'].includes(row.reservation_state),message:row.reservation_state==='reserved'?(appointment?'You\'re booked in for ':'Your callback is scheduled for ')+slotLabel(row.start,row.timezone,row.config?.time_format)+' '+zoneWords(row.timezone)+(appointment?'. '+appointmentEmailNotice(row.confirmation_email_state):'. This is a callback reservation.'):row.reservation_state==='none'?(appointment?'Your appointment is not booked. The team will contact you to arrange a time.':'Your callback request has been saved. The team will contact you to arrange a time.'):'Your request has been saved, but the calendar reservation is not yet confirmed. The team will check it and follow up. Please do not assume this time is scheduled.'};}
 async function recordResult(row:any){await atomic('callback-create',async()=>{const fresh=await entity('CallbackRequest').get(row.id);if(fresh.notice_state===row.reservation_state)return;
+ // Staff bookings: the result is shown to staff on the Calendar page, not posted into the visitor's old chat.
+ if(fresh.source==='internal'||!fresh.conversation_id){await entity('CallbackRequest').update(row.id,{notice_state:row.reservation_state});return;}
  if(fresh.reservation_state!==row.reservation_state)return;const message=publicResult(fresh).message;await entity('Message').create({workspace_id:row.workspace_id,conversation_id:row.conversation_id,role:'agent',content:message,sources:[],grounded:false,callback_request_id:row.id});
  await entity('Conversation').update(row.conversation_id,{bd_state:'requested',callback_confirmation:message});await entity('CallbackRequest').update(row.id,{notice_state:row.reservation_state});});return row;}
 export async function offerSlots(config:any,range:any=null){if(config.provider==='manual'||!config.host_account_id)return {slots:[],reason:'The team will arrange a callback time with you.'};
@@ -85,6 +87,8 @@ export async function reserveCallback(request:any,clientFactory=calendarClient){
   if(!event?.id||event.start_utc!==request.start||event.end_utc!==request.reserved_end)throw Error('Calendar reservation time does not match the confirmed selection.');
   const row=await atomic('callback-create',async()=>{
    const updated=await entity('CallbackRequest').update(request.id,{event_id:event.id,status:'Scheduled',reservation_state:'reserved',processing_until:'',failure_reason:'',scheduled_at:new Date().toISOString()});
+   // A request staff confirmed from Awaiting confirmation is confirmed only now that the diary has it (also on recovery).
+   if(updated.lead_id&&updated.source==='internal')await entity('LeadRequest').update(updated.lead_id,{callback_state:'confirmed',appointment_id:updated.id,next_action:'Attend appointment',delivery_status:'Appointment confirmed in the connected calendar.'});
    await audit(updated,'Calendar reservation verified');return updated;
   });
   console.info(JSON.stringify({event:'callback_reserved',requestId:row.id,workspaceId:row.workspace_id,configVersion:row.config_version,latencyMs:Date.now()-began}));
