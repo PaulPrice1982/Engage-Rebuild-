@@ -856,3 +856,28 @@ console.log('9 small talk staff rule checks passed.');
  check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
  console.log(logoChecks+' chat logo fallback checks passed.');
 }
+// v0.7 widget e2e (storage): the chat frame loads hidden with every page of the business's website and wrote a
+// permanent visitor id (kb_visitor_id) to the visitor's device on every page view, before they had opened the chat.
+// Nothing is written now until the visitor opens the chat, asks something or starts voice.
+{
+ let storeChecks=0;const check=(value,label)=>{assert.ok(value,label);storeChecks++;};
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
+ const saved=new Map();const local={getItem:k=>saved.has(k)?saved.get(k):null,setItem:(k,v)=>saved.set(k,String(v))};const sent=[];
+ const chat=widgetChat({localStorage:local,crypto:{randomUUID:()=>'visitor-0001'},base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}};}}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);await uiMount.flush();tree=chat.render(props);
+ check(!saved.has('kb_visitor_id'),'nothing is written to the device while the chat is closed');
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do fittings?'}});tree=chat.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const turn=sent.find(s=>/WithAgent$/.test(s.name));
+ check(saved.get('kb_visitor_id')==='visitor-0001'&&turn?.body.visitorId==='visitor-0001','the id is created when the visitor first asks something, and sent with the question');
+ saved.set('kb_visitor_id','returning-0002');sent.length=0;
+ const again=widgetChat({localStorage:local,crypto:{randomUUID:()=>'visitor-0003'},base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{answer:'Yes.',conversationId:'c2',sessionToken:'t2'}};}}}});
+ tree=again.render(props);uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'And alterations?'}});tree=again.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(sent.find(s=>/WithAgent$/.test(s.name))?.body.visitorId==='returning-0002','a returning visitor keeps their saved id');
+ console.log(storeChecks+' chat device storage checks passed.');
+}
