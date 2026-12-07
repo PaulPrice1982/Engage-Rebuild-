@@ -25,7 +25,7 @@ function decodeFiles(body:any){
  if(files.length>BATCH_LIMITS.files)return {error:'Choose at most '+BATCH_LIMITS.files+' transcripts at once.',status:413};
  const decoded:{name:string,format:string,bytes:Buffer}[]=[];let total=0;
  for(const file of files){
-  const format=formatOf(file?.fileName);if(!format)return {error:'Upload .txt, .srt, .vtt, .docx or .xlsx transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',status:400};
+  const format=formatOf(file?.fileName);if(!format)return {error:'Upload .txt, .srt, .vtt, .docx, .xlsx, .xls or .csv transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',status:400};
   const encoded=String(file?.contentBase64||'');if(!encoded||encoded.length>Math.ceil(LIMITS.bytes*4/3)+8)return {error:String(file?.fileName||'A transcript').slice(0,60)+' is empty or larger than 2 MB.',status:413};
   const bytes=Buffer.from(encoded,'base64');if(bytes.length>LIMITS.bytes)return {error:String(file?.fileName||'A transcript').slice(0,60)+' is larger than 2 MB.',status:413};
   total+=bytes.length;if(total>BATCH_LIMITS.bytes)return {error:'The transcripts together are larger than 8 MB. Import them in smaller groups.',status:413};
@@ -96,7 +96,7 @@ export default async function(req:Request){
     if(previous&&body.newRevision!==true)return Response.json({import:summary(previous),duplicate:true,draft:draftGraph(record)});
     const read=await readConversationFiles(decoded);if('error' in read)return fail(String(read.error),Number(read.status));
     const {texts,topics,subtitle}=read;
-    const format=decoded.length===1?(['docx','xlsx'].includes(decoded[0].format)?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
+    const format=decoded.length===1?(['docx','xlsx','xls','csv'].includes(decoded[0].format)?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
     const name=decoded.length===1?decoded[0].name:decoded.length+' transcripts';
     const result=await buildJob({service,workspace,record,email,texts,topics,format,name,purpose:body.purpose,digest,previous});
     if(result.error)return fail(result.error,400);

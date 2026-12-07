@@ -12,7 +12,8 @@
         "conversation_analysis",
         "guidance_migration",
         "journey_import",
-        "customer_export"
+        "customer_export",
+        "instant_reply_import"
       ]
     },
     "status": {

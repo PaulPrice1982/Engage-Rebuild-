@@ -5,7 +5,7 @@ import { authorizeWorkspace } from '../../shared/access.ts';
 import { indexKnowledge } from '../../shared/knowledge.ts';
 import { readUpload, noSourceMessage, uploadCheck, sourceFields } from '../../shared/knowledge-ingest.ts';
 
-// One uploaded file: a PDF, Word document, spreadsheet (.xlsx), CSV, text, Markdown or HTML file, or a zip of them.
+// One uploaded file: a PDF, Word document, spreadsheet (.xlsx or .xls), CSV, text, Markdown or HTML file, or a zip of them.
 // Every source it produces is a draft that needs approval, as before (unless the workspace approves imports itself).
 //
 // Spec v3.1 UP-01a: when the API passes enqueue (background uploads, the default), the file is checked, saved and

@@ -37,9 +37,10 @@ export async function readConversationFiles(decoded:{name:string,format:string,b
  const texts:string[]=[],topics:string[]=[],types:string[]=[],kinds:string[]=[];let subtitle=false;
  const fail=(message:string,status=400)=>({error:message,status});
  for(const item of decoded){
-  if(item.format==='xlsx'){
+  // Spreadsheets: .xlsx, legacy .xls (v0.7) and .csv files with the same columns.
+  if(['xlsx','xls','csv'].includes(item.format)){
    let workbook:any;
-   try{workbook=workbookConversations(item.bytes);}
+   try{workbook=workbookConversations(item.bytes,item.format);}
    catch(error:any){return fail(error?.status?error.message:item.name.slice(0,60)+' could not be read. Save it as .xlsx and try again.',error?.status||400);}
    if(!workbook.report.scripts&&!workbook.report.replies)return fail(item.name.slice(0,60)+' has no sheet of conversation turns (ID, Character, Dialogue columns) or instant replies (example and response columns).');
    texts.push(...workbook.texts);topics.push(...workbook.topics);types.push(...workbook.types);kinds.push(...workbook.kinds);

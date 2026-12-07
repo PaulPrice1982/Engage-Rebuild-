@@ -2,12 +2,12 @@
 // tests) and the background worker (spec v3.1 UP-01), so both read and refuse files by exactly the same rules.
 import {knowledgeFromFile,unpackZip,UPLOAD_FILE,UPLOAD_LIMITS,CONVERSATION_REFUSAL} from './knowledge-files.ts';
 
-export const uploadSizeLimit=(name:string)=>/\.zip$/i.test(name)?UPLOAD_LIMITS.zipBytes:/\.(xlsx|csv)$/i.test(name)?UPLOAD_LIMITS.spreadsheetBytes:UPLOAD_LIMITS.documentBytes;
-export const uploadSizeLabel=(name:string)=>/\.zip$/i.test(name)?'60 MB':/\.(xlsx|csv)$/i.test(name)?'20 MB':'10 MB';
+export const uploadSizeLimit=(name:string)=>/\.zip$/i.test(name)?UPLOAD_LIMITS.zipBytes:/\.(xlsx|xls|csv)$/i.test(name)?UPLOAD_LIMITS.spreadsheetBytes:UPLOAD_LIMITS.documentBytes;
+export const uploadSizeLabel=(name:string)=>/\.zip$/i.test(name)?'60 MB':/\.(xlsx|xls|csv)$/i.test(name)?'20 MB':'10 MB';
 
 // The checks that need no parsing: they stay in the request, so a wrong file is refused at once.
 export function uploadCheck(file:any){
- if(!(file instanceof File)||!file.size||!UPLOAD_FILE.test(file.name))return 'Upload a PDF, Word, spreadsheet (.xlsx), CSV, text, HTML or zip file.';
+ if(!(file instanceof File)||!file.size||!UPLOAD_FILE.test(file.name))return 'Upload a PDF, Word, Excel spreadsheet (.xlsx or .xls), CSV, text, HTML or zip file.';
  if(file.size>uploadSizeLimit(file.name))return 'Use a file smaller than '+uploadSizeLabel(file.name)+'. Split larger files before uploading.';
  return '';
 }

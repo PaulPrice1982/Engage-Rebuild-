@@ -243,7 +243,8 @@ test('a click on the booking link is accepted after the conversation state moves
 
 test('the transcript import error lists .xlsx, and the streaming comment no longer says a capability is required',async()=>{
  const importer=await readFile(new URL('../../server/functions/importConversationTranscript/entry.ts',import.meta.url),'utf8');
- assert.match(importer,/Upload \.txt, \.srt, \.vtt, \.docx or \.xlsx transcripts/);
+ // v0.7 knowledge stream: .xls and .csv conversation files are accepted too, so the message lists them after .xlsx.
+ assert.match(importer,/Upload \.txt, \.srt, \.vtt, \.docx, \.xlsx, \.xls or \.csv transcripts/);
  const chat=await readFile(new URL('../../server/functions/chatWithAgent/entry.ts',import.meta.url),'utf8');
  assert.ok(!chat.includes('the workspace has\n      // streaming_answers_v1'));
  assert.match(chat,/off unless STREAM_ANSWERS=on; no capability is needed/);

@@ -2,6 +2,9 @@
 // business's decision on each (confirm, use its own reply, or never answer instantly). See
 // server/shared/instant-replies.ts for how the chat path honours these decisions.
 //
+// v0.7: 'add' saves a reply the business writes itself (live at once); 'import' queues a CSV of questions and answers as
+// a background job whose preview 'import_status' reads and 'import_save' applies (shared/instant-reply-import.ts).
+//
 // Read-only use of the pre-answer list (answer-warm.ts) and the kept answers (answer-cache.ts). Only the calling
 // workspace's data is read or changed. Nothing about questions or answers is logged.
 import {requestUser} from '../../shared/pilot.ts';
@@ -12,8 +15,10 @@ import { answerCacheOptions, listAnswers, normaliseQuestion, questionDigest, rea
 import { approvedWorkspaceSources, workspaceKnowledgeChunks } from '../../shared/knowledge-review.ts';
 import { instantReplies, setInstantReply, unsupportedFigures, INSTANT_REPLY_LIMITS } from '../../shared/instant-replies.ts';
 import { scheduleAnswerWarm } from '../../shared/speech-prewarm.ts';
-import { enqueueJob, publicJob } from '../../shared/jobs.ts';
-import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal } from '../../shared/proposals.ts';
+import { enqueueJob, enqueueUpload, publicJob } from '../../shared/jobs.ts';
+import { listProposals, lastAnalysis, acceptQuickReplies, supplyAnswer, changeProposal, claimCheck } from '../../shared/proposals.ts';
+import { replyProblem, evidenceMessage, applyImport, IMPORT_LIMITS } from '../../shared/instant-reply-import.ts';
+import { recordStaffAudit } from '../../shared/staff-audit.ts';
 
 const ANSWER_PREVIEW = 2000;
 const LIVE_HELP = 'Instant replies are prepared once your assistant is live on your website. Add your website address under Add to website first.';
@@ -59,6 +64,8 @@ async function listItems(service, workspace) {
       kept_answer: entry ? String(entry.answer || '').slice(0, ANSWER_PREVIEW) : '',
       kept: !!entry,
       business_answer: decision?.status === 'edited' ? decision.answer : '',
+      source: decision?.source || '',
+      aliases: decision?.aliases || [],
       confirmed_answer: decision?.status === 'confirmed' ? decision.answer : '',
       needs_check: unsupported,
       updated_at: decision?.updated_at || '',
@@ -112,6 +119,62 @@ export default async function (req) {
       return result.error ? Response.json(result, { status: result.status }) : Response.json(result);
     }
 
+    // v0.7: the business writes a reply itself. Checked and saved at once, so the next visitor who asks gets it, on text
+    // and voice. Detent staff adding one for a customer is recorded in the staff audit log.
+    if (body.action === 'add') {
+      const question = String(body.question || '').replace(/\s+/g, ' ').trim();
+      const answer = String(body.answer || '').trim();
+      const problem = replyProblem(question, answer);
+      if (problem) return Response.json({ error: problem }, { status: 400 });
+      const aliases = [...new Set((Array.isArray(body.aliases) ? body.aliases : String(body.aliases || '').split(/\r?\n/)).map((a) => String(a || '').replace(/\s+/g, ' ').trim().slice(0, INSTANT_REPLY_LIMITS.question)).filter((a) => normaliseQuestion(a) && normaliseQuestion(a) !== normaliseQuestion(question)))].slice(0, 10);
+      const check = claimCheck(answer, await approvedText(service, workspace));
+      if (!check.ok) return Response.json({ error: evidenceMessage(check), unsupported: [...check.figures, ...check.claims] }, { status: 400 });
+      const current = instantReplies(workspace);
+      const existing = current.find((row) => normaliseQuestion(row.question) === normaliseQuestion(question));
+      if (existing && existing.status !== 'removed' && body.replace !== true) return Response.json({ error: 'You already have an instant reply for this question. Edit that reply instead.', existing: existing.question }, { status: 409 });
+      if (!existing && current.length >= INSTANT_REPLY_LIMITS.entries) return Response.json({ error: 'You can have up to ' + INSTANT_REPLY_LIMITS.entries + ' instant replies. Disable or remove some first.' }, { status: 400 });
+      const instant_replies = setInstantReply(workspace, question, { status: 'edited', answer, aliases, actor: String(user.email || ''), now, source: 'manual' });
+      await service.entities.Workspace.update(workspace.id, { instant_replies, instant_reply_version: (Number(workspace.instant_reply_version) || 0) + 1 });
+      if (user.role === 'admin') await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_add', after: { question }, reason: 'Instant reply added for the customer' }).catch(() => {});
+      return Response.json({ ok: true, message: 'Your instant reply is live. Visitors who ask this now get your reply straight away.', items: await listItems(service, { ...workspace, instant_replies }) });
+    }
+
+    // v0.7: a CSV of questions and answers. The file is checked here for type and size only, then read in a background
+    // job, which stores a preview; nothing is saved until 'import_save'.
+    if (body.action === 'import') {
+      const name = String(body.fileName || '').slice(0, 120);
+      if (!/\.csv$/i.test(name)) return Response.json({ error: 'Choose a CSV file (.csv) with a Question column and an Answer column.' }, { status: 400 });
+      const encoded = String(body.contentBase64 || '');
+      const bytes = Buffer.from(encoded, 'base64');
+      if (!bytes.length) return Response.json({ error: 'The file is empty.' }, { status: 400 });
+      if (bytes.length > IMPORT_LIMITS.bytes) return Response.json({ error: 'Choose a CSV file smaller than 1 MB.' }, { status: 413 });
+      const { job, duplicate } = await enqueueUpload({ workspace, user, type: 'instant_reply_import', requestId: String(body.requestId || '').slice(0, 80), files: [{ name, format: 'csv', bytes }] });
+      return Response.json({ job, duplicate, message: 'Reading your file. The preview appears here in a moment.' }, { status: 202 });
+    }
+    const importJob = async () => {
+      const job = typeof body.jobId === 'string' ? await service.entities.BackgroundJob.get(body.jobId).catch(() => null) : null;
+      return job && job.workspace_id === workspace.id && job.type === 'instant_reply_import' ? job : null;
+    };
+    if (body.action === 'import_status') {
+      const job = await importJob();
+      if (!job) return Response.json({ error: 'This import was not found. Choose the file again.' }, { status: 404 });
+      return Response.json({ job: publicJob(job) });
+    }
+    if (body.action === 'import_save') {
+      const job = await importJob();
+      if (!job) return Response.json({ error: 'This import was not found. Choose the file again.' }, { status: 404 });
+      if (job.status !== 'completed' || !Array.isArray(job.result?.rows)) return Response.json({ error: 'The preview is not ready yet.' }, { status: 409 });
+      if (job.result.saved_at) return Response.json({ error: 'This file has already been saved.' }, { status: 409 });
+      const skip = new Set((Array.isArray(body.skipLines) ? body.skipLines : []).map(Number));
+      const rows = job.result.rows.filter((row) => !skip.has(Number(row.line)));
+      const applied = applyImport(workspace, rows, { approvedText: await approvedText(service, workspace), actor: String(user.email || ''), now });
+      if (applied.saved) await service.entities.Workspace.update(workspace.id, { instant_replies: applied.replies, instant_reply_version: (Number(workspace.instant_reply_version) || 0) + 1 });
+      await service.entities.BackgroundJob.update(job.id, { result: { ...job.result, saved_at: now, saved: applied.saved, held: applied.held }, events: [...(job.events || []).slice(-30), { at: now, kind: 'saved', saved: applied.saved }] });
+      if (user.role === 'admin' && applied.saved) await recordStaffAudit(service, { workspaceId: workspace.id, actor: String(user.email || ''), action: 'instant_reply_import', after: { saved: applied.saved, job: job.id }, reason: 'Instant replies imported for the customer from a CSV file' }).catch(() => {});
+      const message = applied.saved === 1 ? '1 instant reply saved. It is live for visitors now.' : applied.saved + ' instant replies saved. They are live for visitors now.';
+      return Response.json({ ok: true, saved: applied.saved, held: applied.held, message: message + (applied.held.length ? ' ' + applied.held.length + ' could not be saved; the reason is shown on each.' : ''), items: await listItems(service, { ...workspace, instant_replies: applied.saved ? applied.replies : instantReplies(workspace) }) });
+    }
+
     if (body.action === 'refresh') {
       if (!canWarm(workspace)) return Response.json({ error: LIVE_HELP }, { status: 400 });
       scheduleAnswerWarm(service, workspace);
@@ -139,7 +202,9 @@ export default async function (req) {
       if (unsupported.length) {
         return Response.json({ error: 'Your reply mentions ' + unsupported.join(', ') + ', which is not in your approved knowledge. Add it to your knowledge and approve it first, or take the figure out of the reply.', unsupported }, { status: 400 });
       }
-      change = { status: 'edited', answer };
+      // A reply the business wrote keeps its other wordings and where it came from when its answer is changed.
+      const before = instantReplies(workspace).find((row) => normaliseQuestion(row.question) === key);
+      change = { status: 'edited', answer, ...(before?.aliases?.length ? { aliases: before.aliases } : {}), ...(before?.source ? { source: before.source } : {}) };
     } else if (body.action === 'remove') {
       change = { status: 'removed', answer: '' };
     } else {

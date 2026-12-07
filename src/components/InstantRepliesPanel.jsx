@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Ban, EyeOff, Eye, Info, Loader2, Pencil, Plus, RefreshCw, Search, Sparkles, Undo2 } from 'lucide-react';
+import { Ban, EyeOff, Eye, FileText, Info, Loader2, Pencil, Plus, RefreshCw, Search, Sparkles, Undo2 } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import RowMenu from '@/components/portal/RowMenu';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
+import { InstantReplyForm, InstantReplyImport } from '@/components/InstantReplyTools';
 import { UsageFilters, HitsLine, byActivity, QuickActions, currentMonth } from '@/components/portal/ListParts';
 import useUsageHits, { usageKey } from '@/lib/useUsageHits';
 
@@ -14,6 +15,8 @@ export const AMBER_BUTTON = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 // Layout follows the UI prototype list page (07/12/2026): toolbar, usage month and activity, information card, select
 // all with bulk actions, rows with Review, Edit and Disable, Quick actions, and the Suggested quick replies panel docked
 // beside the list. Every action calls the existing manageInstantReplies handler.
+// v0.7: Add instant reply writes a new question and answer (live at once); Import replies reads a CSV in the background
+// and shows a preview before saving (components/InstantReplyTools.jsx).
 const STATUS = {
   automatic: 'Automatic · live',
   confirmed: 'Reviewed',
@@ -31,6 +34,8 @@ const by = (item) => [item.updated_by && 'by ' + item.updated_by, when(item.upda
 // Where the reply comes from, shown when a row is opened with Review.
 function sourceOf(item, reply) {
   if (item.status === 'removed') return 'You chose not to answer this question instantly' + (by(item) ? ' (' + by(item) + ')' : '') + '. It is answered in the normal way from your approved knowledge.';
+  if (item.status === 'edited' && item.source === 'manual') return 'Added by you with Add instant reply' + (by(item) ? ', ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
+  if (item.status === 'edited' && item.source === 'import') return 'Imported from your CSV file' + (by(item) ? ', ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
   if (item.status === 'edited') return 'Your own wording' + (by(item) ? ', saved ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
   if (item.status === 'confirmed') return 'Prepared by your assistant from your approved knowledge and marked as reviewed' + (by(item) ? ' ' + by(item) : '') + '.';
   return reply ? 'Prepared by your assistant from your approved knowledge. It is used word for word while that knowledge stays the same.'
@@ -50,6 +55,7 @@ export default function InstantRepliesPanel({ workspace }) {
   const [expanded, setExpanded] = useState([]);
   const [showInfo, setShowInfo] = useState(true);
   const [suggestions, setSuggestions] = useState(false);
+  const [tool, setTool] = useState('');
   const [month, setMonth] = useState(currentMonth());
   const [activity, setActivity] = useState('all');
   const { hits } = useUsageHits(workspace.id, 'instant', month);
@@ -152,6 +158,8 @@ export default function InstantRepliesPanel({ workspace }) {
         <section className="min-w-0">
           <div className="ep-toolbar">
             <Button className={AMBER_BUTTON} disabled={!!busy} aria-expanded={suggestions} onClick={openSuggestions}><Sparkles className="mr-2 h-4 w-4" />Suggested quick replies</Button>
+            <Button variant="outline" disabled={!!busy} aria-expanded={tool === 'add'} onClick={() => setTool(tool === 'add' ? '' : 'add')}><Plus className="mr-2 h-4 w-4" />Add instant reply</Button>
+            <Button variant="outline" disabled={!!busy} aria-expanded={tool === 'import'} onClick={() => setTool(tool === 'import' ? '' : 'import')}><FileText className="mr-2 h-4 w-4" />Import replies</Button>
             <Button variant="outline" disabled={!!busy || state.live === false} onClick={regenerate}>
               {busy === 'refresh:' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
               Regenerate replies
@@ -172,13 +180,15 @@ export default function InstantRepliesPanel({ workspace }) {
             <p>Your assistant answers these common questions straight away, from your approved knowledge. Review a reply, write your own wording, or disable a reply at any time. Any prices or figures in your own wording must already be in your approved knowledge.</p></div>
             <button type="button" className="ep-dismiss" aria-label="Hide how instant replies work" onClick={() => setShowInfo(false)}>×</button></div>}
 
+          {tool === 'add' && <InstantReplyForm call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant reply is live.'); }} />}
+          {tool === 'import' && <InstantReplyImport call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant replies are saved.'); }} />}
           {state.message && <p className="ep-info">{state.message}</p>}
           {notice && <p role="status" className="ep-notice">{notice}</p>}
           {error && <p role="alert" className="ep-error">{error}</p>}
 
           {!items.length ? (
             <p className="ep-empty">
-              No common questions yet. Add example questions to your conversation flows, or questions to your approved knowledge, then press Regenerate replies.
+              No common questions yet. Press Add instant reply to write one, Import replies to upload a CSV of questions and answers, or add questions to your approved knowledge and press Regenerate replies.
             </p>
           ) : (
             <>
@@ -269,7 +279,9 @@ export default function InstantRepliesPanel({ workspace }) {
         <SuggestionsDrawer kind="quick_reply" open={suggestions} call={call} listAction="proposals" onClose={closeSuggestions} />
       </div>
       <QuickActions items={[
-        { label: 'Add instant reply', detail: 'Choose from questions your visitors ask', icon: Plus, onClick: openSuggestions, disabled: working },
+        { label: 'Add instant reply', detail: 'Write a question and its answer', icon: Plus, onClick: () => setTool('add'), disabled: working },
+        { label: 'Import replies', detail: 'Upload a CSV of questions and answers', icon: FileText, onClick: () => setTool('import'), disabled: working },
+        { label: 'Suggested quick replies', detail: 'Choose from questions your visitors ask', icon: Sparkles, onClick: openSuggestions, disabled: working },
         { label: 'Show disabled replies', detail: 'Filter to replies you have disabled', icon: Ban, onClick: () => { setFilter('removed'); setActivity('all'); } },
       ]} />
     </>

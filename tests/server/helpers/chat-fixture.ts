@@ -55,7 +55,8 @@ export async function fixture({extract=(_prompt:string)=>({intent:'need_stated',
   '../../shared/calendar.ts':calendar,'../../shared/assistant-behaviour.mjs':behaviour,'../../shared/speech-engine.ts':speechEngine,'../../shared/bridal-exploration.ts':bridal});
  const {default:resume}=await loadSource('server/functions/resumeConversation/entry.ts',{...shared,'../../shared/voice-form.ts':voiceForm});
  const post=(handler,body,options=undefined)=>handler(new Request('https://api.example.invalid/api/functions/x',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://synthetic.example.invalid',...body})}),options);
- return {chat,resume,post,tables,prompts,answerPrompts,setPassage:(text:string)=>{passage=text;},setAnswerUnavailable:(value:boolean)=>{answerUnavailable=value;}};
+ // service is the same in-memory store the handlers use, so a test can change data through another real handler.
+ return {chat,resume,post,tables,service,prompts,answerPrompts,setPassage:(text:string)=>{passage=text;},setAnswerUnavailable:(value:boolean)=>{answerUnavailable=value;}};
 }
 
 export async function withNonGuidedOrigin(work){

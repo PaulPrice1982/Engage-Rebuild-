@@ -12,6 +12,7 @@ import {runConversationAnalysis} from '../shared/conversation-analysis.ts';
 import {analysisSources} from '../shared/proposals.ts';
 import {runJourneyImport} from '../shared/journey-import.ts';
 import {runCustomerExport} from '../shared/customer-export.ts';
+import {runInstantReplyImport} from '../shared/instant-reply-import.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -30,6 +31,10 @@ registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJo
 // v0.7 staff console: a platform owner's data export for one customer (shared/customer-export.ts).
 registerJobHandler('customer_export',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The data export could not be completed. Try again.',
  work:(workspace,context)=>runCustomerExport(service,workspace,context)}));
+
+// v0.7 knowledge stream: a CSV of instant replies is read and checked here, and its preview stored on the job.
+registerJobHandler('instant_reply_import',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The file could not be read. Nothing was changed; check it is a CSV file and try again.',
+ work:(workspace,context)=>runInstantReplyImport(service,workspace,job,context)}));
 
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});

@@ -67,7 +67,7 @@ const checkMessage=(check:{figures:string[],claims:string[]})=>'This answer says
 // ---------- the business's view ----------
 export function publicProposal(p:any){
  return {id:p.id,type:p.type,status:p.status,title:p.title||p.canonical_intent,canonical_intent:p.canonical_intent,aliases:p.aliases||[],category:p.category||'',
-  excerpts:(p.excerpts||[]).slice(0,5),distinct_count:Number(p.distinct_count)||0,sample_count:Number(p.sample_count)||0,unanswered_count:Number(p.unanswered_count)||0,
+  excerpts:(p.excerpts||[]).slice(0,5),distinct_count:Number(p.distinct_count)||0,imported_count:Number(p.imported_count)||0,sample_count:Number(p.sample_count)||0,unanswered_count:Number(p.unanswered_count)||0,
   date_range:p.date_range||{},transitions:p.transitions||[],proposed_answer:p.proposed_answer||'',answer_origin:p.answer_origin||'',knowledge_refs:(p.knowledge_refs||[]).slice(0,5),
   missing_facts:p.missing_facts||[],supplied_facts:(p.supplied_facts||[]).map((f:any)=>({source_id:f.source_id,at:f.at,by:f.by,approved:!!f.approved})),
   ambiguities:p.ambiguities||[],graph_patch:p.type==='flow'?p.graph_patch||null:undefined,linked_reply_ids:p.linked_reply_ids||[],
