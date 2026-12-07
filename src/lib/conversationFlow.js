@@ -38,6 +38,7 @@ export const OUTCOME_LABELS={'':'Use my business-wide booking setting',calendar:
 
 // Plain English for a connection's conditions.
 export function describeConditions(when){
+ if((Array.isArray(when)?when:[]).some(c=>c?.fact===CHOOSE_CONCEPT))return CHOOSE_LABEL+': this branch is not taken until you do';
  const parts=(Array.isArray(when)?when:[]).map(c=>{
   const what=conceptLabel(c.fact);
   if(c.fact==='memory.visitor_asked'&&c.op==='eq')return 'the visitor asks about '+(ASKED_ABOUT[c.value]||String(c.value||'').replace(/_/g,' '));
@@ -206,6 +207,7 @@ export function wrapText(text,perLine,maxLines){
 export function answerLabel(edge){
  const parts=conditionsOf(edge).map(c=>{
   const what=conceptLabel(c.fact),value=Array.isArray(c.value)?c.value.join(' or '):c.value;
+  if(c.fact===CHOOSE_CONCEPT)return CHOOSE_LABEL;
   if(c.fact==='memory.visitor_asked'&&c.op==='eq')return 'Asks about '+(ASKED_ABOUT[c.value]||String(c.value||'').replace(/_/g,' '));
   switch(c.op){case 'exists':return 'Gives '+lowerFirst(what);case 'missing':return what+' not known yet';case 'declined':return 'Would rather not give '+lowerFirst(what);
    case 'unknown':return 'Does not know '+lowerFirst(what);case 'eq':case 'in':return what+' is '+value;case 'neq':return what+' is not '+value;
@@ -215,7 +217,11 @@ export function answerLabel(edge){
 }
 
 // A diamond's caption: the question the step asked, in a few words. "What did they say?" is the fallback.
-export const CONCEPT_QUESTIONS={'service.need':'What are they looking for?','service.product':'Which product or service?','service.intended_use':'What is it for?',
+// A new branch from a step that asks nothing starts on this placeholder detail, read as "Choose what to ask" until the
+// business picks one. It is an ordinary detail code (valid, and never known, so the branch is not taken until then).
+export const CHOOSE_CONCEPT='custom.choose_what_to_ask',CHOOSE_LABEL='Choose what to ask';
+export const branchFact=node=>node?.follow_up_concepts?.[0]||CHOOSE_CONCEPT;
+export const CONCEPT_QUESTIONS={[CHOOSE_CONCEPT]:CHOOSE_LABEL+'?','service.need':'What are they looking for?','service.product':'Which product or service?','service.intended_use':'What is it for?',
  'purchase.stage':'How ready to buy?','purchase.timeframe':'When do they need it?','purchase.budget':'Budget given?','contact.name':'Name given?',
  'contact.email':'Email given?','contact.phone':'Phone given?','contact.company':'Business name given?','booking.preferred_time':'When would they like to come in?',
  'booking.meeting_format':'Which type of appointment?','handoff.notes':'Anything else?','custom.size':'Size given?'};
@@ -227,7 +233,7 @@ export function decisionFor(graph,nodeId){
  if(paths.length<2)return null;
  const conditional=paths.filter(edge=>conditionsOf(edge).length);
  const only=conditional.length===1&&conditionsOf(conditional[0]).length===1?conditionsOf(conditional[0])[0]:null;
- const yesNo=Boolean(only&&['exists','missing'].includes(only.op)&&paths.length===2&&!conditionsOf(paths[1]).length&&only.fact!=='memory.visitor_asked');
+ const yesNo=Boolean(only&&['exists','missing'].includes(only.op)&&paths.length===2&&!conditionsOf(paths[1]).length&&only.fact!=='memory.visitor_asked'&&only.fact!==CHOOSE_CONCEPT);
  const facts=[...new Set(conditional.flatMap(edge=>conditionsOf(edge).map(c=>c.fact)))];
  const asked=(graph.nodes||[]).find(node=>node.id===nodeId)?.follow_up_concepts?.[0];
  const question=yesNo?(CONCEPT_QUESTIONS[only.fact]?.endsWith(' given?')?CONCEPT_QUESTIONS[only.fact]:'Know '+lowerFirst(conceptLabel(only.fact))+'?')
@@ -485,6 +491,10 @@ export function visioLayout(graph,{direction='down',replies=undefined}={}){
   if(item.kind==='loop'){const sm=stepAt(t.rank)+step.M/4,run=Math.abs(item.laneC-t.c)-step.C/2;connector(edge.id,'edge',[[sm,t.c+step.C/2],[sm,item.laneC],[item.entry[0],item.laneC],item.entry],{...common,label:fits(text,run)?alongLabel(text,sm,t.c+step.C/2,1,run):laneLabel(text,sm,item.laneC,item.entry[0])});continue;}
   const drop=bottom+GAP.inner/2;connector(edge.id,'edge',[[bottom,t.c],[drop,t.c],[drop,item.laneC],[item.entry[0],item.laneC],item.entry],{...common,label:downLabel(text,bottom,t.c)});
  }
+ // Crowded journeys: a label that another branch's line runs through moves to a clearer spot on its own connector
+ // (above or below one of its runs across, or beside one of its runs down), never off its own line. Routing is
+ // unchanged; a label with nothing through it stays where it is.
+ placeLabels(connectors,shapes);
  // Group panels (one per kind of enquiry) and the overall size, with a margin all round.
  const deepest=group=>{const list=[];const w=t=>{list.push(t.kind==='end'?endAt(t.rank)+term.M/2:t.kind==='note'?stepAt(t.rank)+note.M/2:stepAt(t.rank)+step.M/2+(decisions.has(t.id)?GAP.inner+diamond.M:0));t.children.forEach(w);};group.roots.forEach(w);return Math.max(...list);};
  const panels=groups.map(group=>{const outerLanes=(outsideLanes.get(group)||0)*GAP.lane;
@@ -502,6 +512,36 @@ export function visioLayout(graph,{direction='down',replies=undefined}={}){
  for(const p of panels){p.x+=shiftX;p.y+=shiftY;}
  const width=Math.ceil(Math.max(0,...xs)+shiftX+GAP.margin),height=Math.ceil(Math.max(0,...ys)+shiftY+GAP.margin);
  return {direction:across?'right':'down',width,height,shapes,connectors,panels,anytime:links.anytime,empty:!shapes.length};
+}
+
+const LABEL_CHAR=5.8;
+const labelArea=label=>{const w=Math.max(...label.lines.map(line=>line.length))*LABEL_CHAR,h=12*label.lines.length;
+ if(label.rotate)return label.anchor==='end'?{x0:label.x-11,x1:label.x+2,y0:label.y,y1:label.y+w}:{x0:label.x-11,x1:label.x+2,y0:label.y-w,y1:label.y};
+ const x0=label.anchor==='end'?label.x-w:label.anchor==='middle'?label.x-w/2:label.x;return {x0,x1:x0+w,y0:label.y-10,y1:label.y-10+h};};
+const segmentThrough=(box,[x1,y1],[x2,y2])=>x1===x2?x1>box.x0&&x1<box.x1&&Math.max(y1,y2)>box.y0&&Math.min(y1,y2)<box.y1:y1>box.y0&&y1<box.y1&&Math.max(x1,x2)>box.x0&&Math.min(x1,x2)<box.x1;
+const boxesMeet=(a,b)=>a.x0<b.x1&&b.x0<a.x1&&a.y0<b.y1&&b.y0<a.y1;
+function placeLabels(connectors,shapes){
+ const shapeBoxes=shapes.map(shape=>({x0:shape.x,x1:shape.x+shape.w,y0:shape.y,y1:shape.y+shape.h}));
+ const placed=[];
+ const cost=(label,own)=>{const box=labelArea(label);let n=0;
+  for(const other of connectors){if(other===own)continue;for(let i=1;i<other.points.length;i++)if(segmentThrough(box,other.points[i-1],other.points[i])){n+=4;break;}}
+  for(const other of placed)if(boxesMeet(box,other))n+=3;
+  for(const shape of shapeBoxes)if(boxesMeet(box,shape))n+=5;
+  return n;};
+ for(const c of connectors){
+  if(!c.label)continue;
+  let best=c.label,score=cost(c.label,c);
+  if(score>0){
+   const line=c.label.lines.length===1?c.label.lines[0]:c.label.text,width=String(line).length*LABEL_CHAR;
+   for(let i=1;i<c.points.length&&score>0;i++){
+    const [x1,y1]=c.points[i-1],[x2,y2]=c.points[i],length=Math.hypot(x2-x1,y2-y1);if(length<width+20)continue;
+    const options=y1===y2?[{x:Math.min(x1,x2)+8,y:y1-5,anchor:'start'},{x:Math.min(x1,x2)+8,y:y1+13,anchor:'start'},{x:Math.max(x1,x2)-8,y:y1-5,anchor:'end'},{x:Math.max(x1,x2)-8,y:y1+13,anchor:'end'}]
+     :[{x:x1-3,y:Math.max(y1,y2)-14,anchor:'start',rotate:true},{x:x1+13,y:Math.max(y1,y2)-14,anchor:'start',rotate:true},{x:x1-3,y:Math.min(y1,y2)+14,anchor:'end',rotate:true},{x:x1+13,y:Math.min(y1,y2)+14,anchor:'end',rotate:true}];
+    for(const option of options){const label={text:c.label.text,lines:[String(line)],...option};const next=cost(label,c);if(next<score){best=label;score=next;}}
+   }
+  }
+  c.label=best;placed.push(labelArea(best));
+ }
 }
 
 // Text inside a shape, positioned relative to the shape's top left. Shared by the screen and the exported image.
@@ -600,7 +640,7 @@ export function addBranch(graph,from,purpose='New step'){
  const {graph:withStep,id}=addStepAfter(graph,from,purpose);
  const edge=(withStep.edges||[]).find(e=>e.from===from&&e.to===id);
  if(!edge||!hadPaths)return {graph:withStep,id,edgeId:edge?.id||''};
- return {graph:updateConnection(withStep,edge.id,{when:[{fact:node?.follow_up_concepts?.[0]||'service.need',op:'exists'}]}),id,edgeId:edge.id};
+ return {graph:updateConnection(withStep,edge.id,{when:[{fact:branchFact(node),op:'exists'}]}),id,edgeId:edge.id};
 }
 // Connect two steps by dragging. As with a new branch, a step that already has a way out gets the new path with a
 // condition to fill in.
@@ -608,7 +648,7 @@ export function connectSteps(graph,from,to){
  const had=pathsFrom(graph,from).length>0,{graph:next,id}=addConnection(graph,from,to);
  if(!id||next===graph||!had)return {graph:next,id};
  const node=(graph.nodes||[]).find(n=>n.id===from);
- return {graph:updateConnection(next,id,{when:[{fact:node?.follow_up_concepts?.[0]||'service.need',op:'exists'}]}),id};
+ return {graph:updateConnection(next,id,{when:[{fact:branchFact(node),op:'exists'}]}),id};
 }
 // A new first step for a kind of enquiry (added after the Start pill); the old first step follows it.
 export function insertStepAtStart(graph,routeId,purpose='New first step'){
