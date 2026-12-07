@@ -59,6 +59,7 @@ import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 const sessions=new Map();
 import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
 import {sqliteEnabled} from './store-sqlite.ts';
+import {PENDING_STATUS,answeredResponse} from '../shared/conversation-turns.ts';
 export async function closeLiveVoiceSessions(){
  await Promise.all([...sessions.values()].map(entry=>new Promise(resolve=>{
   if(!entry.socket||entry.socket.readyState>=2){entry.close?.();resolve(undefined);return;}
@@ -229,8 +230,8 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
     if(access.error||!await validVoiceSession(client,access.workspace,conversation.id,body.sessionToken))throw Error('Voice access ended.');
     const result=await conversationTurn(request,realtime?{...control,settleConfirmation:control?.formVersion===undefined}:control);
     if(control?.fieldEdits&&result.status===400){const error=await result.json();return {formEditErrors:error.fields||{details:error.error},answer:'Check the edited details.'};}
-    if(result.status===409){const refreshed=await voiceAccess(client,request,body);const fresh=!refreshed.error&&await validVoiceSession(client,refreshed.workspace,conversation.id,body.sessionToken);if(fresh?.voice_form){const form=formPayload(fresh.voice_form);entry.formVersion=form.version;return {...(control?.fieldEdits?{formEditErrors:{details:'The request changed. Check the latest details before editing.'}}:{}),answer:'The request changed. '+form.question,conversationId:conversation.id,sessionToken:body.sessionToken,bd:{state:form.active?'details_required':'requested',detailsRequired:form.active,qualifiedForHandoff:true,requestType:form.kind,voiceForm:form}};}}
-    if(!result.ok)throw Error('Answer unavailable');const reply=await result.json();if(!reply.knowledgeReview)entry.formVersion=reply.bd?.voiceForm?.version;return reply;
+    if(result.status===409||result.status===PENDING_STATUS){const refreshed=await voiceAccess(client,request,body);const fresh=!refreshed.error&&await validVoiceSession(client,refreshed.workspace,conversation.id,body.sessionToken);if(fresh?.voice_form){const form=formPayload(fresh.voice_form);entry.formVersion=form.version;return {...(control?.fieldEdits?{formEditErrors:{details:'The request changed. Check the latest details before editing.'}}:{}),answer:'The request changed. '+form.question,conversationId:conversation.id,sessionToken:body.sessionToken,bd:{state:form.active?'details_required':'requested',detailsRequired:form.active,qualifiedForHandoff:true,requestType:form.kind,voiceForm:form}};}}
+    if(!answeredResponse(result))throw Error('Answer unavailable');const reply=await result.json();if(!reply.knowledgeReview)entry.formVersion=reply.bd?.voiceForm?.version;return reply;
    })),
    onTurn:turn=>{
     // P2-04: an action outcome whose reply was cut off is not lost: it is spoken with the next reply.

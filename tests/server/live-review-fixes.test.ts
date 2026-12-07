@@ -216,3 +216,10 @@ test('a plain knowledge question gets the answer, never the enquiry form, even i
   });
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 });
+
+import {replayDecision,PENDING_STATUS,answeredResponse} from '../../server/shared/conversation-turns.ts';
+test('a message still being answered is reported as 202 pending (no browser error), and is never taken as an answer',()=>{
+ const decision:any=replayDecision([{id:'turn-aaaaaaaa',status:'running',at:new Date().toISOString()}],'turn-aaaaaaaa');
+ assert.equal(decision.status,202);assert.equal(decision.body.pending,true);assert.equal(PENDING_STATUS,202);
+ assert.equal(answeredResponse({ok:true,status:202}),false);assert.equal(answeredResponse({ok:true,status:200}),true);assert.equal(answeredResponse({ok:false,status:409}),false);
+});
