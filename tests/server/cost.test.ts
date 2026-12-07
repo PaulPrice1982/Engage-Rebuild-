@@ -21,7 +21,7 @@ const service={entities:store.entities('test')};
 const lock=store.atomic;
 test.after(async()=>{await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
 
-const KEY='sk-admin-FIXTURE-never-shown-0123456789';
+const KEY='sk-admin-synthetic-0000000000000000000000';
 const FX={gbpPerUsd:0.8,eurPerUsd:0.9,audPerUsd:null,date:'2026-12-04'};
 const near=(a:number|null,b:number,label:string)=>{assert.ok(a!==null&&Math.abs(a-b)<1e-9,label+': expected '+b+', got '+a);};
 const fixture=(name:string)=>JSON.parse(readFileSync(new URL('../fixtures/'+name,import.meta.url),'utf8'));
