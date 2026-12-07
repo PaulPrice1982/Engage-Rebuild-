@@ -77,7 +77,7 @@ export function switchState(ws:any,platform:PlatformSwitch,{staff=false}:{staff?
 
 // Visitor endpoints: every function a website visitor can call with the public embed key. getWidgetConfig answers
 // "off" itself; the others refuse new turns while the assistant is off (server/app.ts applies this to every request).
-export const VISITOR_FUNCTIONS=['chatWithAgent','converseWithAgent','speakAgentReply','transcribeVoice','manageLiveVoice','switchConversationMode','resumeConversation','manageLeadRequest','calendarBooking','manageCallbacks','manageVisitorMemory','recordBookingLinkClick','recordDisplayTiming','manageBridalSpeechEngine'];
+export const VISITOR_FUNCTIONS=['chatWithAgent','converseWithAgent','speakAgentReply','transcribeVoice','manageLiveVoice','switchConversationMode','resumeConversation','manageLeadRequest','calendarBooking','manageCallbacks','manageVisitorMemory','recordBookingLinkClick','recordDisplayTiming','manageBridalSpeechEngine','shopWithAgent'];
 // A live voice call may still post its status, receipts and stop while it is being ended, so those few actions pass;
 // the call itself is ended by the live voice runtime (endSwitchedOffVoice).
 const passWhileOff=(name:string,body:any)=>name==='manageLiveVoice'&&['status','stop'].includes(String(body?.action||''));
