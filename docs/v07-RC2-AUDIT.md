@@ -5,7 +5,7 @@
 | Auditor | Independent release auditor (does not build or merge) |
 | Branch | `claude/v07-rc2-audit` (this report only) |
 | Candidate | _to be filled when the parent sends the RC2 commit on `claude/v07-rc2`_ |
-| Status | **Phase 1: checklist prepared. Audit not started.** |
+| Status | **Pre-audit running on feeder heads (orchestrator instruction 23:10 UTC). Final audit on candidate commit.** |
 | Verdict | _pending_ |
 
 Rules for this audit: an assembler's report or a commit message is not evidence. Every Blocker and High below is checked against the candidate by a test run, a code read at a named line, or a browser step. Provider stub only, never a real key. Results go in the "Result" column as PASS, FAIL, ACCEPTED (with the reason and who accepted it) or NOT CHECKED (with why).
@@ -35,7 +35,7 @@ Rules for this audit: an assembler's report or a commit message is not evidence.
 | G4 Typecheck | `pnpm typecheck` | |
 | G5 Build | `pnpm build` | |
 | G6 Workflows | `node scripts/test-workflows.mjs` | |
-| G7 Unit/integration | `pnpm test`: pass / fail / cancelled. Baseline at cb043be: 940 / 1 / 10 (flaky `kill.test.ts` C1; cancellations in `mode-switch`, `answer-streaming`, voice clip player). Any new failure is a Blocker unless proven flaky by 3 isolated reruns | |
+| G7 Unit/integration | `pnpm test`: pass / fail / cancelled. Orchestrator 23:11 UTC: fix-tests removed all Node 22 cancellations, so **any failed or cancelled test on the candidate is a finding**, not known noise | |
 | G8 SQL tests | `pnpm test:sql` if a SQL Server is reachable; otherwise NOT CHECKED with reason | |
 | G9 Kill switch browser | `pnpm test:kill-browser` | |
 | G10 GitHub checks | `gh api repos/PaulPrice1982/Engage-Rebuild-/commits/<sha>/check-runs` for the candidate (draft PR #1, head `claude/v07-rc2`). Record every check run; the SQL Server job in "Build and validate Engage" must succeed. **A failed SQL Server job is a NO-GO.** Read only: no comment, merge or change to the PR | |
@@ -143,9 +143,71 @@ Security Mediums 3 to 10 were fixed on `claude/v07-security`. I will confirm the
 | F8 | S | Same items visible; customer kill switch and Detent kill switch each hide the widget | |
 | F9 | All | Screenshots saved under the scratchpad, not committed | |
 
+## Pre-audit log
+
+### Pre-audit 1 (07/12/2026, 23:10 to 23:25 UTC)
+
+`claude/v07-rc2` head 7ce9e9a holds only `docs/v07-RC2-ASSEMBLY.md` on top of rc1-candidate 46e525c. No feeder has been merged yet, so these checks ran against the feeder heads.
+
+**Gates run myself (Node 22.23.5 locally):**
+
+| Tree | pnpm test | Notes |
+|---|---|---|
+| RC1 base 4b82e8d | 966 tests: 956 pass, 0 fail, 10 cancelled (1m29s) | The same 10 Node 22 cancellations as at cb043be |
+| fix-tests da05a83 | 1031 tests: 1030 pass, **1 fail**, 0 cancelled (1m33s) | `e2e-voice.test.ts` test 4 stored the agent message before the visitor message. It passed 3 times out of 3 in isolation, so the ordering is flaky. This contradicts the "three clean runs" claim |
+| CI on rc2 7ce9e9a (Node 24) | 966/966 pass | **Job `build` fails** at "Supply-chain checks and SBOM". The secret scan flags placeholder keys at `tests/server/cost.test.ts:24` and `tests/server/masterreq.test.ts:183`. They are test placeholders, not real keys, but every fix feeder carries them |
+
+**Schema (fix-sql f18e006):**
+- `server/schemas/SellerProfile.jsonc` has no table in `database/001-initial.sql`.
+- Regenerating 001 adds the SellerProfile table and one `imported_count` column (ignoring CR at line end).
+- The migration 022 indexes are in neither `scripts/generate-schema.mjs` nor 001, so production would not get them.
+- The manifest `sourceSchemaSha256` equals the LF-normalised hash of the current, stale 001.
+- `REVIEWED_MIGRATIONS` order is 002 to 016, 018, 022. fix-limits adds `024-voice-capacity.sql`.
+- Open until the post-merge regeneration.
+
+**Hygiene across all 13 feeders:**
+- Help JSON parses on every feeder.
+- Help JSON is CRLF everywhere except fix-tests, which is LF.
+- No real secrets. The only key-shaped strings are `sk-stub` and test placeholders.
+- No added `debugger` or `.only`. The added `console.log` lines are structured operational events.
+- New em dashes are only in a `noDashes` regex and an empty-cell placeholder that was already in the base.
+- `demo-customer/dist/*` (8 files) is tracked. This predates RC2: it is already in the base.
+
+**Checklist items at feeder level** (the item is fixed in a feeder; it must be re-verified after the merge):
+
+| Item | Feeder | Pre-audit status |
+|---|---|---|
+| A3 Outlook diary / Enquiry form only | none | **FAIL: in no branch on origin** (I grepped every `claude/v07-*` ref) |
+| A5 handover brief, transcript, prospect details, retry, portal | fix-booking 5049484/f40cf9f | PASS |
+| A5 confirmed recipients | fix-booking | **FAIL**: `handoverRecipients` falls back to unverified addresses (team member, owner_host, handoff_email, owner) and sends full details there. masterreq LEAD-05 asserts it. The footer claims "confirmed". Verified myself at f40cf9f `server/shared/handover.ts` |
+| B-5 Outlook appointments | fix-booking (adf9292) | PARTIAL: visitor appointments post to Graph through the callback path. The voice-form path is internal-only. The legacy `LIVE_BOOKING_IMPLEMENTED=false` is dead code |
+| B-6 double booking | e2e-book/local-int 36287d8 | PARTIAL: the fix is not in fix-booking, and 34 conflict hunks mean it must survive the merge. No test that an internal appointment hides a callback slot |
+| H-14, H-15, H-16, Booking M2, M5, M6, L2 | fix-booking | PASS, with tests in `booking-reliability.test.ts` and `handover.test.ts` |
+| Scope 6 "call me" opens slot form with booking off | none | **FAIL (unchanged)** |
+| A10/B-8 day-one-off features | fix-gating 9411e66 | PASS for server and portal: default off, 403 on manage functions, widget config, Live tools, handover decision. Tested in `day-one-gating.test.ts` |
+| A10 help library | fix-gating | PARTIAL: Ask Detent hides by key prefix only. The navigation, staff-controls, website-embed, visitor-memory and detent-kill-switch articles still name the off features |
+| A10 Stripe packages | fix-gating | Still bundled, as a lazy chunk loaded only when commerce is on. Accept as Low |
+| A11 kill switch (visitorLive, proactive) | fix-gating | PASS |
+| B-9 maintenance in production | fix-staff 1578e25 | PARTIAL: billing, alerts and audit anchor run only when `ENGAGE_RETENTION=on`, which `docs/GO-LIVE.md` does not list (I verified the grep myself) |
+| B-10 discount split; H-17 purge keeps audit; H-19 export from schemas | fix-staff | Code PASS, **no tests**: `tests/server/staff-billing-audit.test.ts`, cited in the commit, does not exist |
+| H-7 owner-only billing | fix-staff | PARTIAL: tier, cap, discount and price are owner-only. A missing `staff_role` still reads as owner, and feature switches are administrator-level |
+| A9/B-7 no hard limit; H-2 voice end | fix-limits e26cb65 (pushed 23:2x) | In feeder: limits become alert thresholds, abuse control is by address, voice ends gracefully. Verify after merge |
+| B-1 persona | fix-live df16a8e | PARTIAL: tone, the unsupported line and the goal reach Live text and voice. The platform guardrails (sentence limit, negative prompts, response policy) still do not. No test of the published `behaviour` path |
+| B-2 facts | fix-tests, fix-live | PASS (`knownText`, `liveFactsContext`; tests F1, scope gap 2) |
+| B-3 voice card scrub | fix-tests, fix-live | PASS (`live-brain-voice.ts` runs `redactCardNumbers` before save; e2e-voice test 3) |
+| B-4 voice guards | fix-tests, fix-live | PARTIAL: the guard runs on each transcript. After a mid-call guard, `booking_options` reads a stale conversation and state, so a minor can still open a form. The F13 race (`response.done` before the transcript) is unfixed, and the flaky e2e-voice test 4 fits it |
+| A4 voice | fix-live | **FAIL**: a form opened during a voice call is still collected aloud, with no post-filter. Typed chat PASS (F11) |
+| A7 best seller | rc2-local, fix-tests | PASS at feeder (`seller.test.ts` asserts the block in voice instructions). Not in fix-live, so it depends on the merge |
+| H-9, H-10, H-11, H-12 | fix-live | PASS (tests F5, F6, F8, F9). Voice history replay is not tested |
+| H-13 answer-only; H-5 instant reply returns | fix-live | PASS for text; voice relies on a prompt rule only |
+| Scope 3 injection check before Live; booked-claim rule | fix-live | PASS |
+| Duplicate `import {guardDecision,guardTurn}` in `server/runtime/live-voice.ts` | fix-tests, fix-live | Medium. `pnpm typecheck` and `pnpm lint` both exit 0 on da05a83 (I ran them myself), and tsx tolerates it, but plain Node type-stripping throws. Remove it at the merge |
+
+Sent to the orchestrator at 23:25 UTC: Blockers 1 to 4 (CI secret scan, A3, unconfirmed handover recipients, stale 001) and the Highs above. Addendum at 23:30 UTC: Blocker 5 (A4 on voice), the B-4/B-1 partials and the live-voice.ts merge notes (CRLF, duplicate import).
+
 ## Findings
 
-_Phase 2._
+_Final audit._
 
 ## Accepted items the product owner must know
 
