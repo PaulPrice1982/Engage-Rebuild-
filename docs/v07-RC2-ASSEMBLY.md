@@ -15,7 +15,7 @@ feeders, final push deadline 11:30 UTC: claude/v07-fix-tests (AT64, flakes, canc
 off everywhere, per-customer entitlements), fix-staff (billing, audit, GDPR export), fix-booking (Outlook reliability,
 review H/M/L items), fix-limits (limits become alerts, voice time warning, capacity; may add migration 024+), fix-live
 (Live review findings), fix-qa (four-surface journey QA, small UI fixes), fix-polish (copy, em dashes, usability).
-Merge order after the four integration feeders: tests, gating, staff, booking, limits, live, qa, polish. A fix branch
+Merge order after the four integration feeders: tests, sql, gating, staff, booking, limits, live, qa, polish. A fix branch
 not pushed by its 11:30 deadline is merged at its latest validated push, or left out and noted. claude/v07-e2e-portal is
 final. The bookings stream adds an "Outlook diary" / "enquiry form only" customer setting on claude/v07-e2e-book by about
 10:30 UTC; it reaches RC2 through local-int (to confirm local-int carries it before the real merge).
@@ -27,22 +27,35 @@ alone holds up the merge for more than 45 minutes after the others are final, it
 Conflict resolutions are being worked out ahead in a scratch branch with git rerere recording them, so the final merge
 replays them.
 
-## Feeder status (last trial: 07/12/2026 23:01 UTC)
+**Update (23:05 UTC, from the orchestrator):** new feeder claude/v07-fix-sql (SellerProfile missing from the generated
+database/001-initial.sql, the only script production runs; 022 indexes reach production; scan-rows paging fix), merged
+right after fix-tests. All fix feeders' final push is now 01:30 UTC. After the final merge and before validation:
+re-run `node scripts/generate-schema.mjs`, update deploy/dev-schema-review.json (sourceSchemaSha256,
+compatibleInstalledSchemas) as docs/SQLSERVER-SCHEMA.md describes, and check the migration list and manifest order
+016, 018, 022, then any 024+ (matched by position). Once validated and pushed, the candidate commit goes to the
+orchestrator; it is not final until the independent release auditor says GO.
+
+**CI (23:09 UTC, from the orchestrator):** draft PR #1 (head claude/v07-rc2, base claude/elegant-brown-cys2p4) exists
+only to run CI's SQL Server job on every push. It is never merged, marked ready or commented on. Only states expected
+to pass are pushed here; a red SQL Server job on the validated candidate is a blocker reported to the orchestrator.
+
+## Feeder status (last trial: 07/12/2026 23:10 UTC)
 
 | Feeder | Head | Last commit (UTC) | Done marker |
 |---|---|---|---|
 | rc2-local | 26ab31b | 2026-12-07 22:41 | n/a |
-| local-int | 2e636cf | 2026-12-07 23:00 | no |
+| local-int | ce1e6ca | 2026-12-07 23:02 | no |
 | cloud-int | e40e2ca | 2026-12-07 22:55 | no |
 | cloud-int-b | 7d25530 | 2026-12-07 22:59 | no |
-| fix-tests | f1a1681 | 2026-12-07 23:00 | n/a |
-| fix-gating | not pushed | | |
-| fix-staff | 7db35c3 | 2026-12-07 22:56 | n/a |
+| fix-tests | da05a83 | 2026-12-07 23:06 | n/a |
+| fix-sql | f18e006 | 2026-12-07 23:07 | n/a |
+| fix-gating | 9411e66 | 2026-12-07 23:09 | n/a |
+| fix-staff | 1578e25 | 2026-12-07 23:05 | n/a |
 | fix-booking | 2039eac | 2026-12-07 22:56 | n/a |
 | fix-limits | not pushed | | |
-| fix-live | 0d5f341 | 2026-12-07 22:57 | n/a |
+| fix-live | df16a8e | 2026-12-07 23:08 | n/a |
 | fix-qa | 6c01fd2 | 2026-12-07 22:57 | n/a |
-| fix-polish | 850e634 | 2026-12-07 22:59 | n/a |
+| fix-polish | 45c18c5 | 2026-12-07 23:10 | n/a |
 
 Fix branches: done at their last push before 11:30 UTC.
 Done rules: cloud-int = docs/v07-CLOUD-INTEGRATION.md; cloud-int-b = docs/v07-CLOUD-INTEGRATION-B.md;
@@ -52,43 +65,160 @@ local-int = docs/v07-LOCAL-INTEGRATION.md; rc2-local = unchanged for 60 minutes 
 
 ```
 == rc2-local (26ab31b): clean
-== local-int (31761bc): CONFLICTS
-   server/content/engage-help.json (2 hunks)
-   server/functions/manageJobs/entry.ts (1 hunks)
-   server/runtime/job-runner.ts (2 hunks)
-   server/schemas/BackgroundJob.jsonc (1 hunks)
-   server/shared/jobs.ts (1 hunks)
-   server/shared/live-chat.ts (1 hunks)
-   src/components/bd/ConversationWebPanel.jsx (1 hunks)
-   src/components/bd/UploadAndGoPanel.jsx (2 hunks)
-   src/components/knowledge/AddKnowledgeDialog.jsx (3 hunks)
-   src/components/knowledge/KnowledgePanel.jsx (1 hunks)
-   tests/server/e2e-portal.test.ts (1 hunks)
-   tests/spec31-ui.mjs (1 hunks)
+== local-int (ce1e6ca): CONFLICTS
+   server/content/engage-help.json (3 hunks)
+   server/functions/manageJobs/entry.ts (0 hunks)
+   server/runtime/job-runner.ts (0 hunks)
+   server/schemas/BackgroundJob.jsonc (0 hunks)
+   server/shared/jobs.ts (0 hunks)
+   src/components/bd/ConversationWebPanel.jsx (0 hunks)
+   src/components/bd/UploadAndGoPanel.jsx (0 hunks)
+   src/components/knowledge/AddKnowledgeDialog.jsx (0 hunks)
+   src/components/knowledge/KnowledgePanel.jsx (0 hunks)
+   tests/customer-ui.mjs (1 hunks)
+   tests/server/e2e-portal.test.ts (0 hunks)
+   tests/spec31-ui.mjs (0 hunks)
+   tests/workspace-navigation.mjs (2 hunks)
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'tests/customer-ui.mjs'.
+Recorded resolution for 'tests/workspace-navigation.mjs'.
 == cloud-int (e40e2ca): CONFLICTS
+   deploy/Apply-Dev-Voice.ps1 (0 hunks)
+   deploy/dev-schema-review.json (0 hunks)
+   server/app.ts (0 hunks)
+   server/content/engage-help.json (0 hunks)
+   server/runtime/client.ts (0 hunks)
+   server/runtime/dev-schema-review.mjs (0 hunks)
+   server/runtime/live-voice.ts (0 hunks)
+   server/shared/live-brain.ts (0 hunks)
+   tests/server/dev-schema-review.test.ts (0 hunks)
+   tests/spec31-ui.mjs (1 hunks)
+   tests/sql/dev-upgrade.test.ts (0 hunks)
+Recorded resolution for 'tests/spec31-ui.mjs'.
+== cloud-int-b (7d25530): CONFLICTS
+   server/content/engage-help.json (1 hunks)
+   src/components/calendar/CalendarPanel.jsx (0 hunks)
+   src/components/knowledge/KnowledgePanel.jsx (0 hunks)
+   src/components/widget/EnquiryForm.jsx (2 hunks)
+   tests/customer-ui.mjs (1 hunks)
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'src/components/widget/EnquiryForm.jsx'.
+Recorded resolution for 'tests/customer-ui.mjs'.
+== fix-tests (da05a83): CONFLICTS
    deploy/Apply-Dev-Voice.ps1 (2 hunks)
    deploy/dev-schema-review.json (1 hunks)
-   server/app.ts (3 hunks)
+   server/app.ts (1 hunks)
    server/content/engage-help.json (1 hunks)
    server/runtime/client.ts (1 hunks)
    server/runtime/dev-schema-review.mjs (1 hunks)
-   server/runtime/live-voice.ts (2 hunks)
+   server/runtime/live-voice.ts (1 hunks)
    server/shared/live-brain.ts (2 hunks)
    tests/server/dev-schema-review.test.ts (2 hunks)
+   tests/sql/dev-upgrade.test.ts (1 hunks)
+Recorded resolution for 'deploy/Apply-Dev-Voice.ps1'.
+Recorded resolution for 'deploy/dev-schema-review.json'.
+Recorded resolution for 'server/app.ts'.
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/runtime/client.ts'.
+Recorded resolution for 'server/runtime/dev-schema-review.mjs'.
+Recorded resolution for 'server/runtime/live-voice.ts'.
+Recorded resolution for 'server/shared/live-brain.ts'.
+Recorded resolution for 'tests/server/dev-schema-review.test.ts'.
+Recorded resolution for 'tests/sql/dev-upgrade.test.ts'.
+== fix-sql (f18e006): CONFLICTS
+   server/app.ts (1 hunks)
+   server/content/engage-help.json (1 hunks)
+   server/runtime/client.ts (1 hunks)
+   server/shared/live-brain.ts (2 hunks)
+   tests/server/dev-schema-review.test.ts (1 hunks)
    tests/spec31-ui.mjs (1 hunks)
    tests/sql/dev-upgrade.test.ts (1 hunks)
-== cloud-int-b (409f6eb): CONFLICTS
-   server/content/engage-help.json (1 hunks)
-   src/components/knowledge/KnowledgePanel.jsx (1 hunks)
-   tests/customer-ui.mjs (1 hunks)
-== fix-tests: absent
-== fix-gating: absent
-== fix-staff: absent
-== fix-booking: absent
+Recorded resolution for 'server/app.ts'.
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/runtime/client.ts'.
+Recorded resolution for 'server/shared/live-brain.ts'.
+Recorded resolution for 'tests/server/dev-schema-review.test.ts'.
+Recorded resolution for 'tests/spec31-ui.mjs'.
+Recorded resolution for 'tests/sql/dev-upgrade.test.ts'.
+== fix-gating (9411e66): CONFLICTS
+   deploy/EngageWorker.xml (2 hunks)
+   server/app.ts (1 hunks)
+   server/content/engage-help.json (2 hunks)
+   server/functions/manageCustomerOnboarding/entry.ts (1 hunks)
+   server/shared/live-handover.ts (1 hunks)
+   src/components/leads/LeadsInbox.jsx (1 hunks)
+   src/components/widget/BdCallbackForm.jsx (1 hunks)
+   src/lib/AuthContext.jsx (1 hunks)
+   tests/server/e2e-portal.test.ts (1 hunks)
+   tests/spec31-ui.mjs (1 hunks)
+Recorded resolution for 'deploy/EngageWorker.xml'.
+Recorded resolution for 'server/app.ts'.
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/functions/manageCustomerOnboarding/entry.ts'.
+Recorded resolution for 'server/shared/live-handover.ts'.
+Recorded resolution for 'src/components/leads/LeadsInbox.jsx'.
+Recorded resolution for 'src/components/widget/BdCallbackForm.jsx'.
+Recorded resolution for 'src/lib/AuthContext.jsx'.
+Recorded resolution for 'tests/server/e2e-portal.test.ts'.
+Recorded resolution for 'tests/spec31-ui.mjs'.
+== fix-staff (1578e25): CONFLICTS
+   server/app.ts (0 hunks)
+   server/content/engage-help.json (2 hunks)
+   server/functions/manageBilling/entry.ts (1 hunks)
+   src/components/admin/CustomerDataSettings.jsx (1 hunks)
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/functions/manageBilling/entry.ts'.
+Recorded resolution for 'src/components/admin/CustomerDataSettings.jsx'.
+== fix-booking (2039eac): CONFLICTS
+   server/app.ts (2 hunks)
+   server/shared/live-chat.ts (3 hunks)
+   src/components/widget/BdCallbackForm.jsx (2 hunks)
+   src/components/widget/EnquiryForm.jsx (1 hunks)
+Recorded resolution for 'server/app.ts'.
+Recorded resolution for 'server/shared/live-chat.ts'.
+Recorded resolution for 'src/components/widget/BdCallbackForm.jsx'.
+Recorded resolution for 'src/components/widget/EnquiryForm.jsx'.
 == fix-limits: absent
-== fix-live: absent
-== fix-qa: absent
-== fix-polish: absent
+== fix-live (df16a8e): CONFLICTS
+   server/content/engage-help.json (2 hunks)
+   server/runtime/live-voice.ts (1 hunks)
+   server/shared/live-brain.ts (2 hunks)
+   server/shared/live-chat.ts (7 hunks)
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/runtime/live-voice.ts'.
+Recorded resolution for 'server/shared/live-brain.ts'.
+Recorded resolution for 'server/shared/live-chat.ts'.
+== fix-qa (6c01fd2): CONFLICTS
+   server/app.ts (1 hunks)
+   server/content/engage-help.json (2 hunks)
+   server/runtime/live-voice.ts (1 hunks)
+   server/shared/live-brain.ts (1 hunks)
+   server/shared/live-chat.ts (2 hunks)
+   src/components/knowledge/KnowledgePanel.jsx (1 hunks)
+   tests/server/e2e-portal.test.ts (2 hunks)
+Recorded resolution for 'server/app.ts'.
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/runtime/live-voice.ts'.
+Recorded resolution for 'server/shared/live-brain.ts'.
+Recorded resolution for 'server/shared/live-chat.ts'.
+Recorded resolution for 'src/components/knowledge/KnowledgePanel.jsx'.
+Recorded resolution for 'tests/server/e2e-portal.test.ts'.
+== fix-polish (bd54fca): CONFLICTS
+   server/app.ts (1 hunks)
+   server/content/engage-help.json (2 hunks)
+   server/shared/live-brain.ts (2 hunks)
+   src/components/knowledge/KnowledgePanel.jsx (1 hunks)
+   src/components/knowledge/UploadJobs.jsx (2 hunks)
+   src/components/widget/EnquiryForm.jsx (2 hunks)
+   src/lib/AuthContext.jsx (0 hunks)
+   tests/server/e2e-portal.test.ts (2 hunks)
+Recorded resolution for 'server/app.ts'.
+Recorded resolution for 'server/content/engage-help.json'.
+Recorded resolution for 'server/shared/live-brain.ts'.
+Recorded resolution for 'src/components/knowledge/KnowledgePanel.jsx'.
+Recorded resolution for 'src/components/knowledge/UploadJobs.jsx'.
+Recorded resolution for 'src/components/widget/EnquiryForm.jsx'.
+Recorded resolution for 'tests/server/e2e-portal.test.ts'.
 == migrations in combined tree:
    018-seller-profile.sql
    022-scale-indexes.sql
@@ -96,6 +226,45 @@ local-int = docs/v07-LOCAL-INTEGRATION.md; rc2-local = unchanged for 60 minutes 
 
 Migration numbers: no clash so far. 018 (seller, rc2-local) and 022 (scale, cloud-int) present. 020 (live), 021 (uploads)
 and 023 (handover) are not on any feeder yet; to re-check every cycle.
+
+## Pre-merge status (scratch branch, not pushed)
+
+At 23:05 UTC the four integration feeders (rc2-local 26ab31b, local-int 31761bc, cloud-int e40e2ca, cloud-int-b
+409f6eb) were merged for real onto 4b82e8d in a scratch worktree, every conflict resolved as below and recorded by git
+rerere for replay. Results on that tree: pnpm lint 0 errors after one fix (rc2-local deliberately removed `waitForJob`
+and `journeySummary` from the upload panels; the import-line conflict had brought them back unused, so they are dropped
+again: re-apply at the final merge); typecheck 0 errors. Full server suite (first run): 1093 tests, 1080 pass, 3 fail, 10 cancelled (all 10 in the known
+Node 22 noise: mode-switch, answer-streaming, voice-streaming). The 3 failures were merge breakage, fixed in scratch:
+- tests/server/e2e-portal.test.ts would not parse: a line-level union split the test blocks. Rebuilt as local-int's file
+  plus the RC1 patch's sign-in test appended last (placed first, its 45 failed sign-ins used up the address's limit and
+  the next test's sign-in got 429).
+- e2e-voice 2b (cloud-int) waited for `handoff_summary_state==='sent'` and the old subject "New appointment for <business>".
+  local-int's handover job replaced that contract: the state is `row.handover.email.state` and the subject is
+  "New appointment request: <first name>, ... (<business>, ref <id>)". The test now checks the new state and subject
+  with the same strictness (judgement call; the assertion is not loosened, it follows the shipped contract).
+- golive.test.ts: "last reviewed migration is 016" became 022 once 018 and 022 merged. Its second check (every
+  reviewed table is in database/001-initial.sql) still fails on SellerProfile: that is exactly fix-sql's fix, so it is
+  expected to pass once fix-sql merges and the schema is regenerated.
+- tests/customer-ui.mjs: local-int expected "Next free time: ..." and cloud-int-b changed the Calendar line to "Next free
+  time visitors can book: ..." with its own test. local-int's check now expects the new wording (same assertion).
+After the fixes: e2e-portal 6/6, e2e-voice 11/11, spec31-ui 344 checks, customer-ui all pass. node scripts/test-workflows.mjs: exit 0.
+
+Resolutions taken in the scratch merge, beyond the plan below:
+- live-voice.ts: cloud-int's brain-level guard (`screen`/`saveGuard` in live-brain-voice.ts, which also redacts a spoken
+  card number before the guard and saves) is kept; local-int's inline duplicate in `saveVisitor`/`saveAgent` is dropped;
+  `saveGuard` sets local-int's `GUARDED_VOICE_NOTE` and sends a `session.update` built by `voiceInstructions()`, so the
+  note persists for the rest of the call. Duplicate visitor-guard import and the now-unused `voiceGuardEvents` import
+  removed (the function stays exported and tested in live-fixes.test.ts).
+- server/runtime/client.ts: service carries both `atomic` (local-int) and `workspaceByKey:workspaceByEmbedKey` (scale).
+- server/app.ts: the old uncached `workspaceByKey` is replaced by cloud-int's cached one; the handover-confirm routes stay.
+- EnquiryForm.jsx: form-aware prefill (name, email, phone, preferred time, details as controlled boxes) plus cloud-int-b's
+  per-field error messages (`errors`, `issue`, `invalid`).
+- KnowledgePanel.jsx: cloud-int-b's row wording with local-int's `formatDateTime` (DD/MM/YYYY test).
+- tests/customer-ui.mjs: cloud-int-b's three new blocks inserted whole (a line-level union split the blocks' braces).
+- Help: plans-and-prices keeps both cap sentences (never pays more than the cap; the rest is not counted; no hard stop);
+  handover article gains cloud-int-b's "optional feature" opening; Add to website keeps the https rule and adds the CSP,
+  connection-error, logo-fallback and storage sentences; menu article keeps "Your best seller" and adds the optional
+  features note; calendar article takes cloud-int-b's green-line wording. 141 articles, parses.
 
 ## Planned resolutions
 
