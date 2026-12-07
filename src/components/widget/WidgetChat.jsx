@@ -576,7 +576,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
         {busy && (restoring || slowReply) && (
           <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
+            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
           </div>
         )}
         <div ref={endRef} />

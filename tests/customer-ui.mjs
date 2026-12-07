@@ -1015,5 +1015,7 @@ console.log('9 small talk staff rule checks passed.');
  await nodes(ft).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();ft=form.render(fprops);
  const step=nodes(ft).find(n=>n.type==='h3');
  check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
+ check(/<main className="min-h-screen/.test(fs.readFileSync('src/components/AuthLayout.jsx','utf8')),'L5: the sign-in pages have a main landmark');
+ check(['src/components/widget/WidgetChat.jsx','src/components/widget/BdAvailability.jsx'].every(f=>!/[" ]animate-spin/.test(fs.readFileSync(f,'utf8'))),'L4: the chat\'s spinners stop when the visitor asks for reduced motion');
  console.log(a11yChecks+' accessibility checks passed.');
 }
