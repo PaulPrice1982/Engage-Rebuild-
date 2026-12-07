@@ -124,6 +124,17 @@ async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps)
 await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'),'qualified accepted callback displays its form');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
+// Spec v3.2 D3: details the visitor typed in the chat are passed to the on-screen form to check, not asked for again.
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback',prefill:{name:'Jane Example',email:'jane@example.invalid'}});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.prefill?.email==='jane@example.invalid','typed details reach the callback form as prefill');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',prefill:{phone:'07700 900123'}});check(nodes(tree).find(n=>n.type==='EnquiryForm')?.props.prefill?.phone==='07700 900123','typed details reach the appointment form as prefill');
+{const callbackForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async()=>({data:{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}})}},crypto:{randomUUID:()=>'key'}});
+ const formProps={workspaceKey:'k',hostOrigin:'https://h.example.invalid',session:()=>({}),onDone(){},prefill:{name:'Jane Example',email:'jane@example.invalid',phone:'07700 900123'}};
+ let formTree=callbackForm.render(formProps);await flush();formTree=callbackForm.render(formProps);formTree=callbackForm.render(formProps);
+ const valueOf=label=>nodes(formTree).find(n=>n.type==='label'&&words(n).startsWith(label))?.children.flatMap(nodes).find(n=>n.type==='input')?.props.value;
+ check(valueOf('Name')==='Jane Example'&&valueOf('Email address')==='jane@example.invalid'&&valueOf('Phone number')==='07700 900123','the callback form opens filled with the typed details');
+ check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
+ const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
+ check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // Speed step 1: a typed answer appears as soon as it is checked, and the follow-up arrives after, on the same turn.
 {const calls=[];const sequence=[{data:{answer:'Yes, we do.',partial:true,conversationId:'c-early',sessionToken:'s-early',grounded:true,sources:[]}},'pending',{data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-early',sessionToken:'s-early',messageId:'m-early',bd:null}}];
  const earlyChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){standardStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){liveStarts++;}}),base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});if(name==='recordDisplayTiming')return {data:{ok:true}};const next=sequence.shift();if(next==='pending')throw Object.assign(new Error('Still being answered'),{response:{status:409,data:{pending:true}}});return next;}}}});
@@ -181,6 +192,37 @@ nodes(tree).find(n=>n.type==='AssistantBehaviourFields').props.onChange({...beha
 tree=assistant.render(assistantProps);
 await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
 check(Object.keys(calls.at(-1).body.settings.assistant_behaviour).join()==='opening'&&calls.at(-1).body.settings.assistant_behaviour.opening==='New opening','editing the opening sends only the changed behaviour field');
+// Spec v3.2 E2: Upload logo and the Logo URL field together, preview before saving, clear refusals, remove logo.
+{class FakeReader{readAsDataURL(file){this.result='data:'+file.type+';base64,'+Buffer.from(file.body||'x').toString('base64');this.onload();}}
+ class FakeImage{set src(value){this.naturalWidth=600;this.naturalHeight=300;this._src=value;this.onload();}}
+ const drawn=[];const canvas={width:0,height:0,getContext:()=>({drawImage:(...args)=>drawn.push(args)}),toDataURL:type=>'data:'+type+';base64,UkVTSVpFRA=='};
+ const logoCalls=[];const logoInvoke=async(name,body)=>{logoCalls.push({name,body});if(name==='manageWorkspaceLogo')return {data:{workspace:{...workspace,logo_asset:body.action==='upload'?{hash:'c'.repeat(32),ext:'png'}:null}}};return {data:{workspace:{...workspace,...body.settings}}};};
+ const logoPanel=mount('src/components/agent/AgentPanel.jsx','AgentPanel',{...settingsGlobals,base44:{functions:{invoke:logoInvoke}},AssistantBehaviourFields:'AssistantBehaviourFields',assistantBehaviour:()=>behaviour,FileReader:FakeReader,Image:FakeImage,document:{createElement:()=>canvas}});
+ const logoProps={workspace:{...workspace,assistant_behaviour:behaviour,logo_url:'https://cdn.example.invalid/logo.png'},onWorkspaceChange(){}};
+ let logoTree=logoPanel.render(logoProps);logoTree=logoPanel.render(logoProps);
+ check(words(logoTree).includes('Identity and appearance'),'Assistant has an Identity and appearance section');
+ check(nodes(logoTree).some(n=>n.type==='Button'&&words(n)==='Upload logo')&&nodes(logoTree).some(n=>n.props.id==='logo_url'),'both Upload logo and the Logo URL field are offered');
+ check(nodes(logoTree).find(n=>n.props['data-testid']==='logo-preview').props.src==='https://cdn.example.invalid/logo.png','with no upload the Logo URL is shown');
+ const fileInput=()=>nodes(logoTree).find(n=>n.props.id==='logo_file');
+ check(fileInput().props.accept==='image/png,image/jpeg,image/svg+xml,image/webp','the picker offers PNG, JPEG, SVG and WebP');
+ await fileInput().props.onChange({target:{files:[{type:'image/png',size:2*1024*1024}],value:'x'}});logoTree=logoPanel.render(logoProps);
+ check(words(logoTree).includes('The logo must be 1 MB or smaller. This file is 2.00 MB.'),'an oversized file is refused with a clear message');
+ await fileInput().props.onChange({target:{files:[{type:'image/gif',size:100}],value:'x'}});logoTree=logoPanel.render(logoProps);
+ check(words(logoTree).includes('Choose a PNG, JPEG, SVG or WebP image.'),'a wrong file type is refused with a clear message');
+ await fileInput().props.onChange({target:{files:[{type:'image/jpeg',size:5000,body:'jpeg'}],value:'x'}});logoTree=logoPanel.render(logoProps);
+ check(canvas.width===256&&canvas.height===256&&drawn.at(-1)[1]===0&&drawn.at(-1)[3]===256&&drawn.at(-1)[4]===128,'a raster logo is fitted into 256 by 256');
+ check(nodes(logoTree).find(n=>n.props['data-testid']==='logo-preview').props.src==='data:image/png;base64,UkVTSVpFRA=='&&words(logoTree).includes('Preview only. Select Save assistant to use this logo.'),'the logo is previewed before saving');
+ check(!logoCalls.some(c=>c.name==='manageWorkspaceLogo'),'nothing is uploaded before saving');
+ await nodes(logoTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const upload=logoCalls.find(c=>c.name==='manageWorkspaceLogo');
+ check(upload&&upload.body.action==='upload'&&upload.body.contentType==='image/png'&&upload.body.data==='UkVTSVpFRA=='&&logoCalls.indexOf(upload)<logoCalls.findIndex(c=>c.name==='updateAgentSettings'&&c.body.settings),'Save assistant uploads the resized logo first');
+ const withLogo={...logoProps,workspace:{...logoProps.workspace,logo_asset:{hash:'c'.repeat(32),ext:'png'}}};logoTree=logoPanel.render(withLogo);logoTree=logoPanel.render(withLogo);
+ check(nodes(logoTree).find(n=>n.props['data-testid']==='logo-preview').props.src==='/api/logo/'+workspace.id+'/'+'c'.repeat(32)+'.png','an uploaded logo takes priority over the Logo URL');
+ nodes(logoTree).find(n=>n.type==='Button'&&words(n)==='Remove logo').props.onClick();logoTree=logoPanel.render(withLogo);
+ check(nodes(logoTree).find(n=>n.props['data-testid']==='logo-preview').props.src==='https://cdn.example.invalid/logo.png'&&words(logoTree).includes('The Logo URL will be used instead.'),'Remove logo falls back to the Logo URL in the preview');
+ await nodes(logoTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(logoCalls.filter(c=>c.name==='manageWorkspaceLogo').at(-1).body.action==='remove','Save assistant removes the uploaded logo');
+ check(!words(logoTree).includes('HTTPS'),'the logo section adds no protocol clutter');}
 const behaviourFields=mount('src/components/agent/AssistantBehaviourFields.jsx','AssistantBehaviourFields',settingsGlobals);const behaviourTree=behaviourFields.render({value:behaviour,onChange(){},workspaceId:workspace.id});
 check(!nodes(behaviourTree).some(n=>n.type==='select')&&!/Callback or appointment invitation|After a request is saved/.test(words(behaviourTree)),'Conversation behaviour shows only the remaining wording controls');
 check(nodes(behaviourTree).filter(n=>n.type==='VoiceNoteButton').length===2,'editable assistant wording fields accept voice notes');

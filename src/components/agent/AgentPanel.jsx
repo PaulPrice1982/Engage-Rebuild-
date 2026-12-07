@@ -1,7 +1,7 @@
 import VoiceNoteButton from '@/components/agent/VoiceNoteButton';
 import AssistantBehaviourFields from './AssistantBehaviourFields';
 import {assistantBehaviour} from '../../../server/shared/assistant-behaviour.mjs';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -19,6 +19,33 @@ const EMPTY = {
   business_context: '',
 };
 
+// Spec v3.2 E2: logo upload. PNG, JPEG, SVG or WebP up to 1 MB. Raster images are resized here to 256 by 256 (the
+// whole image fitted inside, on a transparent background) before upload; SVG is sent as it is and cleaned by Engage.
+export const LOGO_TYPES = ['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp'];
+export const LOGO_MAX_BYTES = 1024 * 1024;
+export function logoProblem(file) {
+  if (!file) return 'Choose an image file.';
+  if (!LOGO_TYPES.includes(file.type)) return 'Choose a PNG, JPEG, SVG or WebP image.';
+  if (file.size > LOGO_MAX_BYTES) return 'The logo must be 1 MB or smaller. This file is ' + (file.size / 1048576).toFixed(2) + ' MB.';
+  return '';
+}
+const readDataUrl = (file) => new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
+async function prepareLogoFile(file) {
+  if (file.type === 'image/svg+xml') { const preview = await readDataUrl(file); return { contentType: file.type, data: preview.split(',')[1] || '', preview }; }
+  const source = await readDataUrl(file);
+  const image = await new Promise((resolve, reject) => { const img = new Image(); img.onload = () => resolve(img); img.onerror = reject; img.src = source; });
+  const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 256;
+  const scale = Math.min(256 / image.naturalWidth, 256 / image.naturalHeight), width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+  const context = canvas.getContext('2d'); context.imageSmoothingQuality = 'high';
+  context.drawImage(image, (256 - width) / 2, (256 - height) / 2, width, height);
+  const preview = canvas.toDataURL('image/png');
+  return { contentType: 'image/png', data: preview.split(',')[1] || '', preview };
+}
+const uploadedLogo = (workspace) => {
+  const asset = workspace?.logo_asset;
+  return asset?.hash && asset?.ext ? '/api/logo/' + workspace.id + '/' + asset.hash + '.' + asset.ext : '';
+};
+
 export default function AgentPanel({ workspace, onWorkspaceChange }) {
   const { toast } = useToast();
   const [form, setForm] = useState(EMPTY);
@@ -28,9 +55,19 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
   const [editedBehaviour,setEditedBehaviour]=useState({});
   // Next 4: small talk is shown only where Detent has enabled it for this workspace, and is off until the owner switches it on.
   const [smallTalk,setSmallTalk]=useState({available:false,enabled:false,edited:false});
+  // A chosen logo is previewed here and only uploaded when the assistant is saved; Remove logo also waits for Save.
+  const [logo,setLogo]=useState({pending:null,remove:false,error:''});
+  const logoInput=useRef(null);
+  const chooseLogo=async(event)=>{
+    const file=event?.target?.files?.[0];if(event?.target)event.target.value='';
+    const problem=logoProblem(file);if(problem){setLogo(previous=>({...previous,error:problem}));return;}
+    try{const pending=await prepareLogoFile(file);setLogo({pending,remove:false,error:''});}
+    catch{setLogo(previous=>({...previous,error:'This image could not be read. Choose another file.'}));}
+  };
 
   useEffect(() => {
     setEditedBehaviour({});
+    setLogo({pending:null,remove:false,error:''});
     setForm({
       accent_colour: workspace.accent_colour || '#0E1B2A',
       logo_url: workspace.logo_url || '',
@@ -72,11 +109,20 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     setSaving(true);
     try {
       const {assistant_behaviour,...fields}=form;
+      let saved=workspace;
+      if(logo.pending){
+        const uploaded=await base44.functions.invoke('manageWorkspaceLogo',{workspaceId:workspace.id,action:'upload',contentType:logo.pending.contentType,data:logo.pending.data});
+        saved=(uploaded?.data??uploaded)?.workspace||saved;
+      }else if(logo.remove){
+        const removed=await base44.functions.invoke('manageWorkspaceLogo',{workspaceId:workspace.id,action:'remove'});
+        saved=(removed?.data??removed)?.workspace||{...saved,logo_asset:null};
+      }
+      if(logo.pending||logo.remove)setLogo({pending:null,remove:false,error:''});
       const behaviourChanges=Object.fromEntries(Object.keys(editedBehaviour).map(key=>[key,assistant_behaviour[key]]));
       const settings={...fields,...(Object.keys(behaviourChanges).length?{assistant_behaviour:behaviourChanges}:{}),...(smallTalk.edited?{small_talk:smallTalk.enabled}:{})};
       const response = await base44.functions.invoke('updateAgentSettings', { workspaceId: workspace.id, settings });
       const data = response?.data ?? response;
-      onWorkspaceChange?.(data.workspace || {...workspace, ...fields,assistant_behaviour});
+      onWorkspaceChange?.(data.workspace || {...saved, ...fields,assistant_behaviour});
       setEditedBehaviour({});
       setSmallTalk(previous=>({...previous,edited:false}));
       toast({ title: 'Agent settings saved' });
@@ -97,6 +143,7 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
           </p>
         </div>
 
+        <h3 className="text-sm font-semibold">Identity and appearance</h3>
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="agent_name">Assistant name</Label>
@@ -105,6 +152,19 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
         </div>
 
         <div className="grid gap-5 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="accent_colour">Widget colour</Label><Input id="accent_colour" type="color" value={form.accent_colour} onChange={setField('accent_colour')}/></div><div className="space-y-2"><Label htmlFor="logo_url">Logo URL</Label><Input id="logo_url" value={form.logo_url} onChange={setField('logo_url')} placeholder="Your logo address"/></div></div>
+        <div className="space-y-2" aria-label="Logo">
+          <Label htmlFor="logo_file">Logo</Label>
+          <div className="flex flex-wrap items-center gap-3">
+            <img data-testid="logo-preview" src={logo.pending?.preview || (!logo.remove && uploadedLogo(workspace)) || (/^https:\/\//i.test(form.logo_url) ? form.logo_url : '') || '/brand/assistant-avatar-default.svg'} alt="Logo preview" className="h-16 w-16 rounded-full border bg-white object-contain" />
+            <input ref={logoInput} id="logo_file" type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="sr-only" onChange={chooseLogo} />
+            <Button type="button" variant="outline" disabled={saving} onClick={() => logoInput.current?.click()}>Upload logo</Button>
+            {(logo.pending || (!logo.remove && uploadedLogo(workspace))) && <Button type="button" variant="ghost" disabled={saving} onClick={() => setLogo({ pending: null, remove: !!uploadedLogo(workspace), error: '' })}>Remove logo</Button>}
+          </div>
+          <p className="text-xs text-muted-foreground">PNG, JPEG, SVG or WebP, up to 1 MB. Images are resized to 256 by 256 pixels for the chat avatar and launcher. An uploaded logo is used in place of the Logo URL.</p>
+          {logo.pending && <p role="status" className="text-xs">Preview only. Select Save assistant to use this logo.</p>}
+          {logo.remove && !logo.pending && <p role="status" className="text-xs">The uploaded logo will be removed when you select Save assistant{form.logo_url ? '. The Logo URL will be used instead.' : '. The default logo will be used.'}</p>}
+          {logo.error && <p role="alert" className="text-sm text-rose-600">{logo.error}</p>}
+        </div>
         {loadingBehaviour?<p role="status" className="text-sm text-muted-foreground">Loading conversation behaviour…</p>:<AssistantBehaviourFields value={form.assistant_behaviour} onChange={(assistant_behaviour,key)=>{
           setForm(prev=>({...prev,assistant_behaviour}));
           setEditedBehaviour(prev=>({...prev,[key]:true}));

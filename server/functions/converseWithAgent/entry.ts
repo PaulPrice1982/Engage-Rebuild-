@@ -120,11 +120,14 @@ export async function conversationTurn(req:Request,control:any={}){
    }
   }
   // Existing qualified sessions can resume spoken collection without revisiting qualification.
-  if(conversation&&!conversation.voice_form){const initial=await eligibleForm(service,workspace,conversation,false,channel);if(initial){await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form)await entity('Conversation').update(conversation.id,{voice_form:initial});});conversation=await entity('Conversation').get(conversation.id);}}
+  // Spec v3.2 D3: the conversational (one question at a time) form starts only in a voice call. A typed conversation
+  // gets the on-screen form instead; a form already started in a call can still be answered by typing.
+  const spoken=channel==='voice';
+  if(spoken&&conversation&&!conversation.voice_form){const initial=await eligibleForm(service,workspace,conversation,false,channel);if(initial){await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form)await entity('Conversation').update(conversation.id,{voice_form:initial});});conversation=await entity('Conversation').get(conversation.id);}}
   if(!conversation?.voice_form||conversation.voice_form.phase==='cancelled'||conversation.voice_form.phase==='complete'){
    // Completed requests return to ordinary questions; they never submit again on another yes.
    const result=await answerConversation();if(!result.ok)return result;const data=await result.json();
-   if(data.bd?.detailsRequired&&data.bd.qualifiedForHandoff){
+   if(spoken&&data.bd?.detailsRequired&&data.bd.qualifiedForHandoff){
     body.sessionToken=data.sessionToken||body.sessionToken;conversation=await validVoiceSession(client,workspace,data.conversationId,body.sessionToken);
     const initial=conversation&&await eligibleForm(service,workspace,conversation,false,channel);
     if(initial){await assertAccess();await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form||['cancelled','complete'].includes(fresh.voice_form.phase))await entity('Conversation').update(conversation.id,{voice_form:initial});});

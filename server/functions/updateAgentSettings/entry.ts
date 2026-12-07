@@ -2,7 +2,7 @@ import {revokePilotEmails,requestUser} from '../../shared/pilot.ts';
 import { createClientFromRequest } from '../../runtime/client.ts';
 import { authorizeWorkspace } from '../../shared/access.ts';
 import { normaliseOrigin } from '../../shared/guardrails.ts';
-import { SECTOR_KEYS, sectorTemplate, adoptedGuidance, effectiveProfile } from '../../shared/persona.ts';
+import { SECTOR_KEYS, sectorTemplate, adoptedGuidance, effectiveProfile, PREVIOUS_SECTOR_SCRIPTS } from '../../shared/persona.ts';
 import {normaliseAssistantBehaviour,readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {capabilityEnabled,tenantCapability} from '../../shared/capabilities.ts';
 import {SMALL_TALK_MODES,smallTalkMode} from '../../shared/small-talk.ts';
@@ -54,7 +54,8 @@ export default async function(req) {
     const supplied=typeof values.sector_script==='string'?values.sector_script.trim():'';
     const current=supplied||String(auth.workspace.sector_script||'').trim();
     const previous=String(sectorTemplate(auth.workspace.sector)?.script||'').trim();
-    if(!current||current===previous)changes.sector_script=template.script;
+    const unedited=[previous,...(PREVIOUS_SECTOR_SCRIPTS[auth.workspace.sector]||[]).map(text=>text.trim())].filter(Boolean);
+    if(!current||unedited.includes(current))changes.sector_script=template.script;
    }
   }
   if(typeof values.auto_approve_sources==='boolean')changes.auto_approve_sources=values.auto_approve_sources;

@@ -101,6 +101,10 @@
     "logo_url": {
       "type": "string"
     },
+    "logo_asset": {
+      "type": "object",
+      "description": "Uploaded logo (spec v3.2 E2): hash, type, ext, bytes, width, height, uploaded_at. Takes priority over logo_url."
+    },
     "daily_message_limit": {
       "type": "number",
       "default": 500

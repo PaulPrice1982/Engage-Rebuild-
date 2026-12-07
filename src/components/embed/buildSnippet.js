@@ -29,7 +29,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  button.type = 'button';
  var mark=document.createElement('span');mark.style.cssText='display:inline-flex;align-items:center;margin-right:8px;';
  var logo=${safeLogo};
- if(logo){var image=document.createElement('img');image.src=logo;image.alt='';image.style.cssText='width:20px;height:20px;object-fit:contain;';mark.appendChild(image);}
+ if(logo){var image=document.createElement('img');image.alt='';image.width=20;image.height=20;image.style.cssText='width:20px;height:20px;object-fit:contain;';image.onerror=function(){mark.innerHTML=${markJSON};};image.src=logo;mark.appendChild(image);}
  else{mark.innerHTML=${markJSON};}
  var label=document.createElement('span');label.textContent='Chat';button.appendChild(mark);button.appendChild(label);
  button.setAttribute('aria-label','Open AI assistant');

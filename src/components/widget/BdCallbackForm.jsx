@@ -2,8 +2,11 @@ import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 const input='w-full rounded-sm border border-input bg-background p-2 text-sm';
 const display=value=>Array.isArray(value)?value.join(', '):typeof value==='boolean'?(value?'Yes':'No'):String(value??'');
-export default function BdCallbackForm({workspaceKey,hostOrigin,session,onDone}){
+// Spec v3.2 D3: details the visitor already typed in the chat arrive as prefill and fill only empty boxes, for them to check.
+export const fillEmpty=(values,prefill)=>{const next={...values};let changed=false;for(const key of ['name','email','phone'])if(prefill?.[key]&&!String(next[key]||'').trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:values;};
+export default function BdCallbackForm({workspaceKey,hostOrigin,session,onDone,prefill=null}){
  const [config,setConfig]=useState(null),[step,setStep]=useState('form'),[values,setValues]=useState({name:'',email:'',phone:'',details:'',preferredTime:''}),[answers,setAnswers]=useState({}),[consent,setConsent]=useState(false),[marketing,setMarketing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[errors,setErrors]=useState({}),[slots,setSlots]=useState([]),[start,setStart]=useState(''),[reason,setReason]=useState(''),[key]=useState(()=>crypto.randomUUID());
+ useEffect(()=>{setValues(v=>fillEmpty(v,prefill));},[prefill?.name,prefill?.email,prefill?.phone]);
  const invoke=async payload=>(await base44.functions.invoke('manageCallbacks',{key:workspaceKey,hostOrigin,...session(),...payload})).data;
  useEffect(()=>{let active=true;invoke({action:'context'}).then(p=>{if(active)setConfig(p.config);}).catch(()=>{if(active)setError('Callback details could not be loaded. Close and reopen this form to retry.');});return()=>{active=false;};},[]);
  const visible=field=>!field.condition||String(answers[field.condition.key]??'')===String(field.condition.equals);
@@ -15,6 +18,7 @@ export default function BdCallbackForm({workspaceKey,hostOrigin,session,onDone})
  if(!config)return <section className="border-t border-border p-4"><p role={error?'alert':'status'} className="text-sm">{error||'Loading callback form…'}</p></section>;
  return <section className="max-h-[65vh] space-y-3 overflow-y-auto border-t border-border bg-muted/30 p-4" aria-label="Arrange a callback">
  <p className="font-medium">Arrange a callback</p><p className="text-xs text-muted-foreground">I am an AI assistant. I can collect your details and help arrange a callback with the team.</p>
+ {prefill&&Object.keys(prefill).length>0&&<p role="status" className="text-xs text-muted-foreground">We have added the details you gave in the chat. Please check them.</p>}
  {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
  {step==='form'&&<form className="space-y-3" onSubmit={e=>{e.preventDefault();available();}}>
  {<label className="block space-y-1 text-xs"><span>Name</span><input required autoComplete="name" className={input} maxLength={100} value={values.name} onChange={e=>setValues(v=>({...v,name:e.target.value}))}/></label>}

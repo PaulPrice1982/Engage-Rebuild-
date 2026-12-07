@@ -1,6 +1,9 @@
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
-export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=false,requestType='enquiry',onDone=undefined}){
+export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=false,requestType='enquiry',onDone=undefined,prefill=null}){
+ // Spec v3.2 D3: details the visitor already typed in the chat fill empty boxes for them to check.
+ const [contact,setContact]=useState(()=>({name:prefill?.name||'',email:prefill?.email||'',phone:prefill?.phone||''}));
+ useEffect(()=>{setContact(c=>{const next={...c};let changed=false;for(const key of ['name','email','phone'])if(prefill?.[key]&&!c[key].trim()){next[key]=String(prefill[key]);changed=true;}return changed?next:c;});},[prefill?.name,prefill?.email,prefill?.phone]);
  const [open,setOpen]=useState(autoOpen),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
  const submit=async event=>{
   event.preventDefault();setBusy(true);setError('');
@@ -15,9 +18,10 @@ export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=fa
   {open&&<form className="my-3 space-y-2" onSubmit={submit}>
    <p className="font-medium">Appointment request</p><p>Share your details for the team to confirm an appointment. Nothing is booked until confirmed.</p>
    {!autoOpen&&<select name="type" aria-label="Request type" className="w-full rounded border p-2"><option value="enquiry">Business enquiry</option><option value="booking">Booking request</option></select>}
-   <input name="name" aria-label="Your name" required maxLength={100} placeholder="Your name" className="w-full rounded border p-2"/>
-   <input name="email" required type="email" aria-label="Email address" maxLength={200} placeholder="Email address" className="w-full rounded border p-2"/>
-   <input name="phone" required aria-label="Phone number" maxLength={60} placeholder="Phone number" className="w-full rounded border p-2"/>
+   {prefill&&Object.keys(prefill).length>0&&<p role="status">We have added the details you gave in the chat. Please check them.</p>}
+   <input name="name" value={contact.name} onChange={e=>setContact(c=>({...c,name:e.target.value}))} aria-label="Your name" required maxLength={100} placeholder="Your name" className="w-full rounded border p-2"/>
+   <input name="email" value={contact.email} onChange={e=>setContact(c=>({...c,email:e.target.value}))} required type="email" aria-label="Email address" maxLength={200} placeholder="Email address" className="w-full rounded border p-2"/>
+   <input name="phone" value={contact.phone} onChange={e=>setContact(c=>({...c,phone:e.target.value}))} required aria-label="Phone number" maxLength={60} placeholder="Phone number" className="w-full rounded border p-2"/>
    <input name="preferred" aria-label="Preferred time" maxLength={150} placeholder="Preferred day / time (optional)" className="w-full rounded border p-2"/>
    <textarea name="details" aria-label="What you need" required maxLength={2000} placeholder="Briefly tell us what you need. Avoid confidential or sensitive details." className="w-full rounded border p-2"/>
    <label className="flex gap-2"><input type="checkbox" name="consent" required/>I agree to share these details and this conversation with this business for follow-up.</label>

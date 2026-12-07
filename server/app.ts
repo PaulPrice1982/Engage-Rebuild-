@@ -26,6 +26,7 @@ import {guidedHandoffEnabled} from './shared/handoff.ts';
 import {initializeBridalSpeechEngine} from './runtime/speech-engine-settings.ts';
 import {answerCacheOptions} from './shared/answer-cache.ts';
 import {withEarlyAnswer} from './shared/early-answer.ts';
+import {logoResponse} from './shared/workspace-logo.ts';
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -45,6 +46,12 @@ export async function createApp(){
  app.use('/api',sharedRateLimit({name:'api',windowMs:60000,limit:300}));
  app.use('/api/auth',sharedRateLimit({name:'auth',windowMs:900000,limit:40}));
  for(const name of ['adminPasswordLogin','unifiedLogin','pilotLogin'])app.use('/api/functions/'+name,sharedRateLimit({name,windowMs:900000,limit:30}));
+ // Spec v3.2 E2: a workspace's uploaded logo, public (it is shown on the business's website) and cached for a year
+ // at an address that contains its content hash. Only the workspace's current logo is served.
+ app.get('/api/logo/:workspace/:file',async(req,res)=>{try{const result=await logoResponse({workspaceId:String(req.params.workspace),file:String(req.params.file),getWorkspace:id=>entity('Workspace').get(id)});
+  if(result.status===302){res.setHeader('Cache-Control','no-store');return res.redirect(302,String(result.location));}
+  if(result.status!==200){res.setHeader('Cache-Control','no-store');return res.status(404).json({error:'Logo not found.'});}
+  for(const [key,value] of Object.entries(result.headers||{}))res.setHeader(key,String(value));res.status(200).end(result.bytes);}catch{res.setHeader('Cache-Control','no-store');res.status(404).json({error:'Logo not found.'});}});
  // Spec v3.1 SCALE-07: process metrics for the operator (lock waits, in-flight requests). Internal callers only.
  app.get('/api/metrics',(req,res)=>{if(!isInternalRequest(req.get('x-engage-internal'),req.socket.remoteAddress))return res.status(404).json({error:'Unknown API route.'});const memory=process.memoryUsage();res.json({process:PROCESS_ID,uptime_s:Math.round(process.uptime()),draining:app.locals.draining,inflight:app.locals.inflight,rss_mb:Math.round(memory.rss/1048576),heap_mb:Math.round(memory.heapUsed/1048576),locks:lockStats});});
  app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});

@@ -7,12 +7,13 @@ import {allRows} from '../shared/daily-maintenance.ts';
 import {applyRetention} from '../shared/retention.ts';
 import {purgeSpeechCache} from '../shared/speech-cache.ts';
 import {purgeAnswerCache} from '../shared/answer-cache.ts';
+import {purgeWorkspaceLogos} from '../shared/workspace-logo.ts';
 const dev=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev'&&Number(process.env.PORT)===3003;
 const ledger=()=>path.resolve(process.env.PRIVACY_ERASURE_LEDGER||'C:/DetentData/engage-dev/privacy-erasure-ledger.jsonl');
 export async function runRetentionMaintenance(processTranscripts=true){
  if(!dev())return {};
  const service={entities:entities('retention-maintenance')};
- return applyRetention({service,lock:atomic,processTranscripts,eraseSpeech:workspaceId=>purgeSpeechCache(workspaceId),eraseAnswers:workspaceId=>purgeAnswerCache(workspaceId),tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseFiles:async keys=>{
+ return applyRetention({service,lock:atomic,processTranscripts,eraseSpeech:workspaceId=>purgeSpeechCache(workspaceId),eraseAnswers:async workspaceId=>{await purgeAnswerCache(workspaceId);await purgeWorkspaceLogos(workspaceId);},tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseFiles:async keys=>{
   const root=path.resolve(process.env.STORAGE_PATH||'var/uploads');for(const key of keys){if(!/^[a-f0-9]{48}\.(docx|pdf)$/i.test(key))throw Error('Invalid private-file key.');const target=path.resolve(root,key);if(path.dirname(target)!==root)throw Error('Invalid private-file path.');await unlink(target).catch(error=>{if(error.code!=='ENOENT')throw error;});}
  }});
 }
