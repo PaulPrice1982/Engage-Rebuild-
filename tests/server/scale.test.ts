@@ -208,3 +208,41 @@ test('the staff Customers list pages, filters, searches and sorts on the server 
  const byName=await list({sort:'name',search:'list customer',pageSize:100});const names=byName.items.map((w:any)=>w.business_name);assert.deepEqual(names,[...names].sort((a:string,b:string)=>a.localeCompare(b)));
  assert.ok(made.length===130);
 });
+
+test('the hourly operations run reads the window a page at a time, counts every row once and keeps no ceiling',async()=>{
+ const operations=await import('../../server/shared/operations.ts');
+ const {DEFAULT_CARE_SETTINGS}=await import('../../server/shared/customer-care-settings.ts');
+ const settings=structuredClone(DEFAULT_CARE_SETTINGS);settings.operations.min_sample=1;
+ const service={entities:store.entities()};
+ const now=new Date(),recent=(ms:number)=>new Date(now.getTime()-ms).toISOString();
+ const a=await business({business_name:'Operations A'}),b=await business({business_name:'Operations B'});
+ const usage:any[]=[],replies:any[]=[];
+ for(let i=0;i<53;i++){
+  const ws=i%2?a:b,row={workspace_id:ws.id,operation:'model',provider:'openai',status:i%5===0?'failed':'completed',channel:'text'};
+  const made=await store.entity('AgentUsage').create(row);
+  // Groups of rows share one creation time, so pages must not skip or repeat rows that tie on created_date.
+  const at=recent(60_000*(1+Math.floor(i/4)));await store.query('UPDATE "AgentUsage" SET [created_date]=@p1 WHERE [id]=@p0',[made.id,at]);usage.push({...row,id:made.id,created_date:at});
+ }
+ const old=await store.entity('AgentUsage').create({workspace_id:a.id,operation:'model',provider:'openai',status:'failed'});
+ await store.query('UPDATE "AgentUsage" SET [created_date]=@p1 WHERE [id]=@p0',[old.id,recent(3*24*3600_000)]);
+ for(let i=0;i<23;i++){
+  const ws=i%3?a:b,trace={channel:'text',timings:{total_ms:i%4===0?9000:600}};
+  const made=await store.entity('Message').create({workspace_id:ws.id,conversation_id:'c'+i,role:'agent',content:'Reply '+i,turn_trace:trace} as any);
+  replies.push({workspace_id:ws.id,turn_trace:trace,created_date:made.created_date});
+ }
+ const all=(await store.entity('Workspace').filter({},'id',10000)).filter((w:any)=>!['archived','deleted'].includes(w.customer_state));
+ const expected=operations.computeOperations({usage:usage.filter(u=>u.created_date>=recent(settings.operations.window_hours*3600_000)),replies,workspaces:all,settings,now,env:{OPENAI_API_KEY:'x'}});
+ const run=await operations.runOperations(service,settings,{now,env:{OPENAI_API_KEY:'x'},pageSize:7});
+ assert.equal(run.rows.usage,53,'every usage row in the window, none twice, across 8 pages of 7');
+ assert.ok(run.rows.replies>=23);
+ const snapshot=await operations.readOperations(service,a.id);
+ assert.deepEqual(snapshot.metrics,expected.workspaces.find((w:any)=>w.workspace_id===a.id).metrics,'paged figures equal the figures over all rows at once');
+ const view=await operations.readOperations(service);
+ const platform=view.find((r:any)=>r.scope==='platform');
+ assert.ok(platform&&platform.metrics.model_calls>=53,'the platform row is always in the staff view');
+ assert.equal(view.filter((r:any)=>r.scope!=='platform').length,all.length,'one row for every current customer');
+ assert.ok(view.filter((r:any)=>r.scope!=='platform').every((r:any)=>r.history===undefined),'the customer list leaves out the history');
+ await operations.runOperations(service,settings,{now:new Date(now.getTime()+3600_000),env:{OPENAI_API_KEY:'x'},pageSize:7});
+ assert.equal((await store.entity('OperationsSnapshot').count({scope:'workspace:'+a.id})),1,'one snapshot per customer, updated in place');
+ assert.equal((await operations.readOperations(service,a.id)).history.length,2);
+});
