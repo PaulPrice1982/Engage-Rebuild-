@@ -133,6 +133,7 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callbac
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
 // A business with a published bookable calendar lets the visitor pick the appointment time on the same calendar form.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&n.props.appointment===true)&&!nodes(tree).some(n=>n.type==='EnquiryForm'),'a bookable appointment shows appointment times, not a request form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true,appointmentType:'Fitting'});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.appointmentType==='Fitting','the appointment type the assistant inferred is chosen in the form');
 // Spec v3.2 D3: details the visitor typed in the chat are passed to the on-screen form to check, not asked for again.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback',prefill:{name:'Jane Example',email:'jane@example.invalid'}});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.prefill?.email==='jane@example.invalid','typed details reach the callback form as prefill');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',prefill:{phone:'07700 900123'}});check(nodes(tree).find(n=>n.type==='EnquiryForm')?.props.prefill?.phone==='07700 900123','typed details reach the appointment form as prefill');
@@ -142,6 +143,13 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const valueOf=label=>nodes(formTree).find(n=>n.type==='label'&&words(n).startsWith(label))?.children.flatMap(nodes).find(n=>n.type==='input')?.props.value;
  check(valueOf('Name')==='Jane Example'&&valueOf('Email address')==='jane@example.invalid'&&valueOf('Phone number')==='07700 900123','the callback form opens filled with the typed details');
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
+ // Release candidate 2: an appointment with types shows each type's length, starts on the inferred type and checks times
+ // for that type.
+ const typeCalls=[];const typedForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{typeCalls.push(body);return {data:body.action==='context'?{config:{fields:[{key:'appointment_type',label:'Appointment type',type:'single_select',required:true,options:['Bridal try-on','Fitting']}],appointment_types:[{label:'Bridal try-on',duration:90},{label:'Fitting',duration:45}],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}:{slots:[{start:'2026-12-08T09:00:00.000Z',end:'2026-12-08T09:45:00.000Z',label:'Tuesday 8 December at 9am'}],duration:45}};}}},crypto:{randomUUID:()=>'key'}});
+ const typedProps={...formProps,appointment:true,appointmentType:'Fitting'};let typedTree=typedForm.render(typedProps);await flush();typedTree=typedForm.render(typedProps);typedTree=typedForm.render(typedProps);
+ check(words(typedTree).includes('Bridal try-on: 90 minutes · Fitting: 45 minutes')&&words(typedTree).includes('Book an appointment'),'the appointment form shows each type and its length');
+ await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
+ check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
@@ -286,6 +294,20 @@ let added;const questionDialog=mount('src/components/bd/CallbackQuestionDialog.j
 const dialogProps={open:true,onOpenChange(){},fields:callbackConfig.fields,onAdd:question=>{added=question;}};
 tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='input'&&n.props.maxLength===120).props.onChange({target:{value:'Preferred finish'}});tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
 check(added.key==='question_2'&&added.label==='Preferred finish','popup creates a unique hidden ID and preserves question wording');
+// Release candidate 2: the calendar's length is "Appointment length", and appointment types each get their own length.
+{const saves=[];const hoursSettings=mount('src/components/bd/CallbackSettings.jsx','WorkspaceCallbackSettings',{...components,WeeklyHoursDialog:'WeeklyHoursDialog',hoursSummary:hours=>hours.join(' · '),CallbackQuestionDialog:'CallbackQuestionDialog',Badge:'Badge',base44:{functions:{invoke:async(name,body)=>{if(body.action==='saveDraft')saves.push(body);return {data:{draft:{config:callbackConfig},defaults:{config:callbackConfig},connections:[]}};}}}});
+ const props={workspace,availability:true};let view=hoursSettings.render(props);await flush();view=hoursSettings.render(props);
+ check(words(view).includes('Appointment length (minutes)')&&!words(view).includes('Callback minutes'),'the calendar length reads "Appointment length" when there are no types');
+ let editorChanges=[];const editor=mount('src/components/bd/CallbackSettings.jsx','AppointmentTypes',{...components});
+ let editorTree=editor.render({types:[],onChange:types=>editorChanges.push(types)});
+ nodes(editorTree).find(n=>n.type==='Button'&&words(n)==='Add appointment type').props.onClick();
+ editorTree=editor.render({types:editorChanges.at(-1),onChange:types=>editorChanges.push(types)});
+ nodes(editorTree).find(n=>n.type==='input'&&n.props.maxLength===60).props.onChange({target:{value:'Fitting'}});
+ check(editorChanges.at(-1)[0].label==='Fitting'&&editorChanges.at(-1)[0].duration===30&&words(editorTree).includes('Length (minutes)'),'the appointment types editor adds a named type with its length');
+ nodes(view).find(n=>n.type?.name==='AppointmentTypes').props.onChange(editorChanges.at(-1));view=hoursSettings.render(props);
+ check(words(view).includes('Callback length (minutes)'),'with appointment types, the single length is the callback length');
+ await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save draft').props.onClick();await flush();
+ check(saves.at(-1)?.scope==='availability'&&saves.at(-1).config.appointment_types?.[0]?.label==='Fitting'&&saves.at(-1).config.appointment_types[0].duration===30,'appointment types are saved with the calendar settings');}
 let spoken=[],simulated=[];const draft=mount('src/components/bd/BdDraftTest.jsx','BdDraftTest',{...settingsGlobals,window:{speechSynthesis:{cancel(){},speak:utterance=>spoken.push(utterance.text)},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}}},base44:{functions:{invoke:async(name,body)=>{simulated.push({name,body});return {data:{reply:'What would you like help with?',known:{}}};}}}});
 const draftProps={workspaceId:workspace.id,questions:[],meta:{}};tree=draft.render(draftProps);await nodes(tree).find(n=>n.type==='VoiceNoteButton').props.onText('I need a consultation');tree=draft.render(draftProps);
 check(simulated.at(-1).name==='manageBdSetup'&&simulated.at(-1).body.action==='simulate'&&simulated.at(-1).body.message==='I need a consultation','spoken test input uses the tenant draft simulation');
@@ -525,7 +547,8 @@ console.log('9 small talk staff rule checks passed.');
  const data={hours,timezone:z,displayTimezone:z,
   items:[{id:'b1',start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:30:00.000Z',name:'Sarah Jones',service:'Initial consultation',status:'Scheduled',reservation:'reserved',provider:'internal'},{id:'b2',start:'2026-12-10T14:30:00.000Z',end:'2026-12-10T15:15:00.000Z',name:'Amira Khan',service:'Dress fitting',status:'New',reservation:'unknown',provider:'internal'},{id:'b3',start:'2026-12-11T11:00:00.000Z',end:'2026-12-11T12:00:00.000Z',name:'Old booking',service:'Callback',status:'Cancelled',provider:'internal'}],
   blocks:[{id:'k1',start:'2026-12-09T12:00:00.000Z',end:'2026-12-09T14:00:00.000Z',note:'Staff training',allDay:false}],
-  availability:{busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
+  pending:[{id:'l1',name:'Iris Bell',email:'iris@example.invalid',phone:'+447700900222',type:'Fitting',requested:'Saturday morning'}],
+  availability:{slots:[{start:'2026-12-08T09:00:00.000Z',label:'Tuesday 8 December at 9am'}],busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
  const opened=[],blocked=[],slots=[];
  const grid=calMount('src/components/calendar/CalendarGrid.jsx','CalendarGrid',{...calendarGrid});
  const days=calendarGrid.viewDays('week','2026-12-07');
@@ -550,6 +573,11 @@ console.log('9 small talk staff rule checks passed.');
  const gridProps=()=>calNodes(panel).find(n=>n.type==='CalendarGrid').props,press=label=>{calNodes(panel).find(n=>(n.type==='Button'||n.type==='button')&&calWords(n)===label).props.onClick();panel=panelView.render({workspace:ws});};
  const first=gridProps().days;
  ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
+ // Release candidate 2: the first free time is called that, and a request awaiting confirmation shows its type, the
+ // requested time and links to contact the visitor.
+ ok(calWords(panel).includes('Next free time: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
+ const pendingRow=calNodes(panel).find(n=>n.props?.['aria-label']==='Awaiting confirmation: Iris Bell');
+ ok(pendingRow&&calWords(pendingRow).includes('Fitting · Requested: Saturday morning')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='mailto:iris@example.invalid')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='tel:+447700900222'),'a pending request shows its name, type, requested time and contact links');
  const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
  ok(panelCalls[0].action==='list'&&from<=calendarGrid.dayStart(first[0],z)&&to>=calendarGrid.dayEnd(first[6],z)&&to-from<=31*86400000,'the page loads every shown day within the 31-day list limit');
  press('Work week');ok(gridProps().days.length===5&&gridProps().days[0]===first[0],'Work week shows Monday to Friday');
