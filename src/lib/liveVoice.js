@@ -166,7 +166,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed||polling)return false;polling=true;await greet();let waited=false;
    try{
     const sent=receipts.splice(0);
-    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:realtime?0:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});
+    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});
     waited=data?.waited===true;
     if(closed)return;
     receive(data);
