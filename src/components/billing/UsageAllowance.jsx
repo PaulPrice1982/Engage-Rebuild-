@@ -41,7 +41,7 @@ export function ExpectedUsage({overview}){
      <td>{count(row.average_minutes,1)} minutes · {count(row.average_replies,1)} replies</td>
      <td>{count(row.projected_minutes)} minutes · {count(row.projected_replies)} replies</td>
      <td>{hasPlan?(row.projected_overage_minutes||row.projected_overage_replies?count(row.projected_overage_minutes)+' minutes · '+count(row.projected_overage_replies)+' replies':'None'):'No plan yet'}</td>
-     <td>{hasPlan?money(planFee+(Number(row.projected_overage_charge)||0),currency)+(row.projected_overage_charge>0?' (overage '+money(row.projected_overage_charge,currency)+')':''):'–'}</td>
+     <td>{hasPlan?money(planFee+(Number(row.projected_overage_charge)||0),currency)+(row.projected_overage_charge>0?' (overage '+money(row.projected_overage_charge,currency)+')':''):'No plan'}</td>
     </>:<td colSpan={4}>Not enough history yet</td>}
    </tr>)}</tbody>
   </table></div>
