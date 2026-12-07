@@ -168,6 +168,14 @@
         "DetentActionServer"
       ],
       "rollback": "database/rollback/016-detent-actions.sql (manual; refuses while any table holds rows)"
+    },
+    {
+      "file": "database/018-seller-profile.sql",
+      "sha256": "a244faf580f5e6831edb5873d4d8467a8619be3798522cba2d29b1fbeb47e271",
+      "tables": [
+        "SellerProfile"
+      ],
+      "rollback": "database/rollback/018-seller-profile.sql (manual; refuses while any table holds rows)"
     }
   ],
   "existingTableChanges": [

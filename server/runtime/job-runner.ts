@@ -12,6 +12,9 @@ import {runConversationAnalysis} from '../shared/conversation-analysis.ts';
 import {analysisSources} from '../shared/proposals.ts';
 import {runJourneyImport} from '../shared/journey-import.ts';
 import {runCustomerExport} from '../shared/customer-export.ts';
+// v0.7 seller START
+import {runSellerJob} from '../shared/seller-import.ts';
+// v0.7 seller END
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -30,6 +33,11 @@ registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJo
 // v0.7 staff console: a platform owner's data export for one customer (shared/customer-export.ts).
 registerJobHandler('customer_export',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The data export could not be completed. Try again.',
  work:(workspace,context)=>runCustomerExport(service,workspace,context)}));
+
+// v0.7 seller START: "Your best seller" uploads build a draft seller profile; 'evaluate' measures it (seller-import.ts).
+registerJobHandler('seller_profile',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'Your best seller could not be learned from these files. Nothing was changed; try again.',
+ work:(workspace,context)=>runSellerJob(service,workspace,job,context)}));
+// v0.7 seller END
 
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});

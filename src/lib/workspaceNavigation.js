@@ -35,10 +35,12 @@ export const WORKSPACE_SECTIONS=[
  // v0.7 commerce: the retailer's store and payment settings, and (Detent staff) the customer's orders and exceptions.
  {id:'shop',label:'Shop and payments',icon:'ShoppingBasket'},
  {id:'orders',label:'Orders',icon:'Receipt',staff:true},
+ // v0.7 seller: "Your best seller", the style of the business's best salesperson (customer and staff).
+ {id:'seller',label:'Your best seller',icon:'Award'},
 ];
 export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
 export const ADMIN_WORKSPACE_GROUPS=[
- {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','instant','preview','embed']},
+ {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','seller','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['live','leads','bd','flows','proactive','calendar','team','content']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations','support']},// v0.7 staff2: support
   {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','shop','orders','data','charges','billing','company','timeline','audit','care']},// v0.7 actions: actions; staff: company, timeline, audit; staff2: care; billing: charges, billing; commerce: shop, orders
@@ -49,7 +51,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 // are proposals in the design with no product route yet, so they are not shown to customers.
 export const PORTAL_GROUPS=[
  {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
- {id:'growth',label:'Growth',sections:['live','bd','proactive','leads','calendar','team','content']},
+ {id:'growth',label:'Growth',sections:['live','bd','seller','proactive','leads','calendar','team','content']},
  {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','shop','charges','conversations','preview','embed','support']},// v0.7 actions: actions; staff2: support; billing: charges; commerce: shop
 ];
 // Page heading and one-line description shown in the portal header for each section.
@@ -59,6 +61,7 @@ export const SECTION_COPY={
  flows:['Conversation Web','Build and test the paths your assistant follows during a conversation.'],
  knowledge:['Knowledge','Manage approved sources and review improvements the assistant can use.'],
  bd:['Enquiry setup','Set up callbacks, qualification questions and routing.'],
+ seller:['Your best seller','Teach your assistant to come across like your best salesperson. Style only: facts still come from your knowledge.'],// v0.7 seller
  proactive:['Proactive messages','Greet visitors at the right moment with messages that start a conversation.'],
  leads:['Leads','Find and follow up callback and booking requests.'],
  calendar:['Calendar','Manage appointments, working hours and unavailable time.'],
