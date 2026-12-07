@@ -329,7 +329,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const multi=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast(){}}),base44:{functions:{invoke:async(name,body)=>{
   uploads.push({name,file:body instanceof FormData?body.get('file').name:body.fileName,title:body instanceof FormData?body.get('title'):body.title});
   if(pending)await pending;
-  if(body instanceof FormData&&body.get('file').name==='Chat.xlsx')throw Object.assign(Error('refused'),{response:{data:{error:'This looks like example conversations. Upload it in Conversation flows, step 2, so it shapes how the assistant talks instead of being treated as facts.'}}});
+  if(body instanceof FormData&&body.get('file').name==='Chat.xlsx')throw Object.assign(Error('refused'),{response:{data:{error:'This looks like example conversations. Upload it in Conversation Web, on the Transcripts tab, so it shapes how the assistant talks instead of being treated as facts.'}}});
   if(body instanceof FormData&&body.get('file').name==='Shop.zip')return {data:{sources:[{id:'a'},{id:'b'}],refused:[],skipped:[{file:'inner.zip',reason:'Zip files inside a zip are not opened.'}]}};
   return {data:{source:{id:'x'},sources:[{id:'x'}]}};
  }}}});
@@ -337,7 +337,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  let view=multi.render(mp);nodes(view).find(n=>n.type==='Tabs').props.onValueChange('file');view=multi.render(mp);
  const input=nodes(view).find(n=>n.props.id==='source-file');
  check(input.props.multiple===true&&['.xlsx','.csv','.zip','.pdf','.docx'].every(ext=>input.props.accept.split(',').includes(ext)),'the file picker accepts several files, including spreadsheets, CSV and zip files');
- check(words(view).includes('Conversation flows, step 2'),'the help text says where example conversations belong');
+ check(words(view).includes('Conversation Web, on the Transcripts tab'),'the help text says where example conversations belong');
  const files=[new File(['a'],'Prices.csv'),new File(['b'],'Chat.xlsx'),new File(['c'],'Shop.zip'),new File(['Opening hours are Tuesday to Saturday.'],'Notes.txt')];
  input.props.onChange({target:{files}});view=multi.render(mp);
  check(words(view).includes('Import 4 files for review')&&nodes(view).find(n=>n.props.id==='source-file-title').props.disabled===true,'with several files each keeps its own name');
