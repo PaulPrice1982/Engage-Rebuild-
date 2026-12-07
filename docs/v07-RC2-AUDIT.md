@@ -330,6 +330,36 @@ fix-threads f2cdadd gate: 1129 tests, 1127 pass, 0 fail, 2 cancelled (Node 22); 
 | Tone (B-1) | Orchestrator ruling: `workspace.assistant_behaviour` is what Assistant settings saves, so it is the current published behaviour and wins. The inversion where `workspace.tone` beat the published `BDConfigVersion` with nothing saved is fixed and tested through the chat handler. B-1 is graded against this rule |
 | Gate | 1027 tests: 1017 pass, **0 fail**, 10 cancelled; lint, typecheck, workflows and build exit 0. The 10 are the Node 22 voice-client and `mode-switch` cancellations seen at base. bfb11ea showed only 2 on an earlier run and neither commit contains fix-tests da05a83, so they vary with load. They must be zero on the candidate |
 
+### Pre-audit 8: `claude/v07-rc2` f1a7f53 (first real merges) and fix-booking-mode d03ac4f (07/12/2026, about 00:30 UTC)
+
+**RC2 f1a7f53:**
+- Contains RC1 patch 4b82e8d.
+- Merged: rc2-local, cloud-int, e2e-book, fix-tests, fix-polish, fix-gating (acb346d), fix-staff, fix-sql, fix-booking, and fix-live at bfb11ea.
+- Not yet merged: local-int, cloud-int-b, fix-live 63229cf, fix-limits, fix-booking-mode, fix-handover, fix-qa, fix-threads.
+
+| Check | Result |
+|---|---|
+| **G10 CI (run 47947379347)** | **FAIL: `build` fails at `pnpm test:sql`.** `tests/sql/transcript-import-upgrade.test.ts:55` fails with "No column was added to an existing table" (10 of 11 SQL tests pass). Cause: migration 022 adds persisted `idx_*` columns to existing tables (`PilotSettings`, `OperationsSnapshot`; 024 adds one to `ProcessLease`), and the test forbids any new column outside the migrations' own tables. No CI SQL run existed for the feeders. CI unit tests: 1165/1165, 0 cancelled |
+| Local gate (Node 22) | 1165 tests: 1164 pass, 1 fail, **0 cancelled** (fix-tests' fixes landed). Lint, typecheck, workflows and build exit 0. The failure is `booking-reliability.test.ts` "H1 ... the owner is alerted": it passes 6 of 6 in isolation, so it is load-dependent and still a finding |
+| D2 001 equals generator; D3 every schema has a table | PASS; CRLF on all 1967 lines |
+| D4 manifest and migration hashes | PASS (14 migrations, 0 bad) |
+| D5 order | PASS: 002 to 016, then 018, then 022. 024 is pending fix-limits |
+| 022 indexes in 001 | PASS |
+| Help JSON | CRLF on all 1010 lines; parses |
+| Tracked build output, secrets | none |
+| GO-LIVE `ENGAGE_RETENTION`, duplicate import, Need/Product/Timeframe | PASS / fixed / restored (`handover.ts:210`) |
+
+**fix-booking-mode d03ac4f:**
+
+| Check | Result |
+|---|---|
+| Gate | 1110 tests: 1100 pass, 0 fail, 10 cancelled (Node 22; the branch lacks fix-tests). Lint, typecheck, workflows and build exit 0 |
+| "call me Jane" | `withoutNameIntro` before `CALLBACK_WORDS` (`live-chat.ts:155`) |
+| Enquiry setup follows Calendar | `BdHandoffSettings.jsx:12-13`: "Use my Calendar setting" / "Send my booking link" |
+| Lead time zone | The server prefers the published or workspace time zone (`manageLeadRequest/entry.ts:50`) |
+| "Check callback times" | No longer in `src` |
+| Still open (this round) | The A label still hard-codes "Outlook" (`AppointmentHandling.jsx:8`). The per-flow outcome label "Collect details for my team" remains in `conversationFlow.js:37`: verify on the candidate that it cannot contradict the Calendar setting. Under B, the booking link is suppressed (due 01:15) |
+
 ## Findings
 
 _Final audit._
