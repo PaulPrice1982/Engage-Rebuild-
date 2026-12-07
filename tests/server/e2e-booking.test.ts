@@ -664,7 +664,7 @@ async function adminConsole(workspaceId:string){
 const mode=async(id:string)=>(await store.entity('Workspace').get(id)).appointment_handling?.mode;
 const liveFor=(workspace:any,channel:'text'|'voice')=>liveTools({service:null,workspace,conversation:{id:'c-synthetic',callback_config:{provider:'outlook',version:1}},engagement:null,calendarLive:true,search:async()=>[],channel,visitor:()=>({id:'m1',text:'Can I book a fitting?',at:Date.now()})});
 
-test('appointment handling: the rule, default (B), and Live text and voice never offer times under (B)',()=>{
+test('appointment handling: the rule, default (B), and Live text and voice never offer times under (B)',async()=>{
  // Not chosen: an Outlook or Google diary gets the enquiry form; the internal calendar keeps its times (existing customers).
  assert.equal(appointmentHandling({},{provider:'outlook'}),'enquiry');assert.equal(appointmentHandling({},{provider:'google-calendar'}),'enquiry');
  assert.equal(appointmentHandling({},undefined),'enquiry');assert.equal(appointmentHandling({},{provider:'internal'}),'diary');
@@ -684,7 +684,15 @@ test('appointment handling: the rule, default (B), and Live text and voice never
   const fallen=liveFor({business_name:'Ivory Lane',appointment_handling:{mode:'diary'},calendar_health:{state:'reconnect_needed'}},channel);
   assert.equal(fallen.bookable,false,channel+': a diary that needs reconnecting gives the enquiry form');assert.equal(fallen.booking.appointments,'enquiry');
  }
- assert.doesNotMatch(ENQUIRY_ONLY_RULE,/—/);
+ assert.doesNotMatch(ENQUIRY_ONLY_RULE,/\u2014/);
+ // "Call me Jane" is a name, not a request, on both channels; "call me back" under (B) gets the enquiry form, no times.
+ for(const channel of ['text','voice'] as const){
+  const say=(text:string)=>liveTools({service:null,workspace:{business_name:'Ivory Lane',appointment_handling:{mode:'enquiry'}},conversation:{id:'c-synthetic',callback_config:{provider:'internal',version:1}},engagement:null,calendarLive:true,search:async()=>[],channel,visitor:()=>({id:'m1',text,at:Date.now()})});
+  const named=say('Hi, you can call me Jane');const intro=await named.run('booking_options',{});
+  assert.equal(intro.method,'not_now',channel+': "call me Jane" opens no form');assert.equal(named.bd,null);
+  const back=say('Could you call me back please?');await back.run('booking_options',{});
+  assert.equal(back.bd.requestType,'callback');assert.equal(back.bd.enquiryOnly,true,channel+': the enquiry form');assert.notEqual(back.bd.bookable,true);
+ }
 });
 
 test('appointment handling: (B) on a published Outlook diary: the widget and Live text offer no times and nothing is written to Outlook',async()=>{
@@ -709,6 +717,19 @@ test('appointment handling: (B) on a published Outlook diary: the widget and Liv
   const request=await c.call('manageCallbacks',{action:'submit',name:'Ivy Moss',email:'ivy@example.invalid',phone:'07700900333',answers:{appointment_type:'Fitting'},preferredTime:'Weekday morning',idempotencyKey:randomUUID(),consent:true,confirmed:true});
   assert.equal(request.status,200,JSON.stringify(request.data));assert.notEqual(request.data.status,'Scheduled');
   assert.equal(graph.posts,posts,'nothing is written to Outlook');
+  // The callback form under (B) has no "Check callback times" step (manual), and a bridal shop's enquiry form asks the
+  // wedding date, optional, when its own questions ask no date (QA D14).
+  const ctx=await c.call('manageCallbacks',{action:'context'});
+  assert.equal(ctx.data.config.manual,true,'the callback form skips the times step');assert.equal(ctx.data.config.wedding_date,true);
+  const e=visitor(workspace.embed_key);await e.say('Hello, can I book a bridal appointment please?');
+  const lead=(body:any)=>e.call('manageLeadRequest',{action:'submit',name:'Mia Lane',email:'mia@example.invalid',phone:'07700900888',details:'Bridal appointment',requestType:'booking',consent:true,...body});
+  assert.equal((await lead({answers:{appointment_type:'Fitting',wedding_date:'12/06/2027'}})).status,400,'a wedding date must be a real date');
+  const noDate=await lead({answers:{appointment_type:'Fitting'}});
+  assert.equal(noDate.status,200,'the wedding date is optional: '+JSON.stringify(noDate.data));
+  const dated=await lead({answers:{appointment_type:'Fitting',wedding_date:'2027-06-12'}});
+  assert.equal(dated.status,200,JSON.stringify(dated.data));
+  const row=await store.entity('LeadRequest').get(dated.data.id);
+  assert.equal(row.answers.wedding_date,'2027-06-12');assert.equal(row.answer_labels.wedding_date,'Wedding date');assert.equal(row.timezone,'Europe/London');
  }finally{assert.equal((await staff('manageCallbacks',{action:'setHandling',value:'diary'})).status,200);}
 });
 
@@ -790,4 +811,48 @@ test('appointment handling: when Outlook needs reconnecting, visitors fall back 
  const v=visitor(workspace.embed_key);await v.say('Call me back please');
  const times=await v.call('manageCallbacks',{action:'availability'});
  assert.ok(times.data.slots.length>0,'times are offered again');
+});
+
+test('appointment handling (B), whatever the Calendar provider: "call me Jane" opens no form, "call me back" opens the enquiry form, which carries the type and the shop\'s own questions in the shop\'s time zone',async()=>{
+ // An internal calendar is published (it would offer times), but the customer chose Enquiry form only (QA D2).
+ const email='ek_enquiry_only_0001@bridal-e2e.invalid';
+ const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_enquiry_only_0001',owner:'ek_enquiry_only_0001@bridal-e2e.invalid'});
+ const customer=await owner(workspace.id,email);
+ const [config]=await store.entity('CallbackConfig').filter({workspace_id:workspace.id,kind:'published'});
+ await store.entity('CallbackConfig').update(config.id,{config:{...config.config,duration:15,appointment_types:BRIDAL_TYPES,fields:[{key:'wedding_date',label:'Wedding date',type:'date',required:true,max_length:10}]}});
+ assert.equal((await customer('manageCallbacks',{action:'handling'})).data.handling.effective,'diary','an internal calendar offers times until the customer chooses');
+ assert.equal((await customer('manageCallbacks',{action:'setHandling',value:'enquiry'})).status,200);
+ // A name introduction is not a request to be called.
+ const named=visitor(workspace.embed_key);
+ const intro=await named.say('Hi, you can call me Jane');
+ assert.equal(intro.status,200);assert.notEqual(intro.data.bd?.detailsRequired,true,'"call me Jane" opens no form: '+JSON.stringify(intro.data.bd));
+ // "Call me back" gets the enquiry form, never the callback form with times.
+ const c=visitor(workspace.embed_key);
+ const asked=await c.say('Could you call me back please?');
+ assert.equal(asked.data.bd?.detailsRequired,true);assert.equal(asked.data.bd?.enquiryOnly,true,'the enquiry form');assert.notEqual(asked.data.bd?.bookable,true);
+ const slots=await c.call('manageCallbacks',{action:'availability'});
+ assert.deepEqual(slots.data.slots,[],'no times from the internal calendar under (B)');
+ // An appointment request gets the same enquiry form, and the form is given the types and the shop's questions.
+ const a=visitor(workspace.embed_key);
+ const booking=await a.say('Hello, can I book a bridal appointment please?');
+ assert.equal(booking.data.bd?.enquiryOnly,true);assert.notEqual(booking.data.bd?.bookable,true);
+ const context=await a.call('manageCallbacks',{action:'context'});
+ assert.equal(context.status,200,JSON.stringify(context.data));
+ assert.deepEqual(context.data.config.enquiry_types.map((t:any)=>t.label),BRIDAL_TYPES.map((t:any)=>t.label));
+ assert.ok(context.data.config.fields.some((f:any)=>f.key==='wedding_date'),'the wedding date question is on the enquiry form');
+ const base={action:'submit',name:'Jane Holt',email:'jane@example.invalid',phone:'07700900777',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'UTC',consent:true};
+ const badType=await a.call('manageLeadRequest',{...base,answers:{wedding_date:'2027-06-12'},appointmentType:'Haircut'});
+ assert.equal(badType.status,400);
+ const missing=await a.call('manageLeadRequest',{...base,answers:{},appointmentType:BRIDAL_TYPES[0].label});
+ assert.equal(missing.status,400,'the wedding date is required, as on the callback form');
+ const before=outbox().length;
+ const saved=await a.call('manageLeadRequest',{...base,answers:{wedding_date:'2027-06-12'},appointmentType:BRIDAL_TYPES[0].label});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const lead=await store.entity('LeadRequest').get(saved.data.id);
+ assert.equal(lead.timezone,'Europe/London','the shop\'s time zone, not the visitor\'s browser');
+ assert.equal(lead.answers.wedding_date,'2027-06-12');assert.equal(lead.answers.appointment_type,BRIDAL_TYPES[0].label);
+ assert.equal(lead.answer_labels.wedding_date,'Wedding date');
+ const team=await mailTo(email,before,8000);
+ assert.ok(team,'the team gets the handover email');
+ assert.doesNotMatch(team.body||'',/Time zone: UTC|times in UTC/i);
 });

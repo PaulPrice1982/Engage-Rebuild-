@@ -18,7 +18,7 @@ import {liveCorePack} from './live-core.ts';
 import {suspiciousQuestion} from './guardrails.ts';
 import {SCOPE_BOUNDARY} from './approved-scope.ts';
 // v0.7 live START
-import {bookingAsked,informationOnly,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
+import {bookingAsked,informationOnly,nameIntroOnly,withoutNameIntro,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
 import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
@@ -142,6 +142,8 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    if(minorVisitor(conversation))return {method:'not_available',tell_visitor:'This visitor has said they are under 18. Do not open a form, offer times or take any details. Say kindly that a parent, guardian or another adult they trust can contact the business with them.'};
    if(informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
    if(engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
+   // "Call me Jane" introduces the visitor; it is not a request to be called, so no form is opened (QA, RC2).
+   if(nameIntroOnly(visitor().text))return {method:'not_now',tell_visitor:'The visitor told you the name they like to be called. They did not ask to be called or to book. Do not open a form or offer times: use their name and carry on with what they asked.'};
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
    const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
@@ -153,15 +155,17 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // The visitor already sent the form: their details are with the team, so it is not opened again unless they ask to
    // change something.
    if(self.form?.status==='sent'&&!CHANGE_WORDS.test(visitor().text))return {method:'already_sent',tell_visitor:'The visitor has already sent their details to the team. Say exactly: "'+ALREADY_SENT_LINE+'" Do not open the form again or ask for those details.'};
-   const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
+   const requestType=CALLBACK_WORDS.test(withoutNameIntro(visitor().text))?'callback':'appointment';
+   // Under "Enquiry form only" both a callback and an appointment request get the enquiry form (no times, no booking).
+   const enquiryOnly=self.appointments==='enquiry';
    // Which form is now on screen and its fields (labels only), recorded on the conversation for every later turn. The
    // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
    const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
-   self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
+   self.form=openForm({kind:requestType,channel,fields:requestType==='callback'&&!enquiryOnly?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
    self.requestType=requestType;
    // Appointment types: the type Live inferred, or the one the visitor named, is chosen in the form for them to check.
    if(requestType==='appointment'&&self.bookable)self.appointmentType=inferType(appointmentTypes(conversation?.callback_config),args?.appointment_type,visitor().text)||self.appointmentType||'';
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[]};
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],...(enquiryOnly?{enquiryOnly:true}:{})};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
@@ -176,7 +180,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
 const requestType=live.form?.status==='open'&&['callback','appointment'].includes(live.form.kind)?live.form.kind:(live.requestType||'appointment');
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(live.appointments==='enquiry'?{enquiryOnly:true}:{}),...(requestType==='appointment'&&live.bookable?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;

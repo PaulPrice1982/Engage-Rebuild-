@@ -137,6 +137,8 @@ async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps)
 await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&!n.props.appointment),'qualified accepted callback displays its form');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
+// How appointment requests are handled, Enquiry form only: a callback request gets the enquiry form (no times), not the callback form.
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback',enquiryOnly:true});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen)&&!nodes(tree).some(n=>n.type==='BdCallbackForm'),'under Enquiry form only, "call me back" opens the enquiry form, not the callback form with times');
 // A business with a published bookable calendar lets the visitor pick the appointment time on the same calendar form.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&n.props.appointment===true)&&!nodes(tree).some(n=>n.type==='EnquiryForm'),'a bookable appointment shows appointment times, not a request form');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true,appointmentType:'Fitting'});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.appointmentType==='Fitting','the appointment type the assistant inferred is chosen in the form');
@@ -157,7 +159,40 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
  check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
- check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
+ check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');
+ // QA D14: the enquiry-only form asks the appointment type and the shop's own questions (a wedding date), and sends them.
+ const sentEnquiry=[];const filled={name:'Jane Holt',email:'jane@example.invalid',phone:'07700900777',details:'Fitting',preferred:'',consent:'on'};
+ const extraForm=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:function(){return {get:key=>filled[key]??null};},base44:{functions:{invoke:async(name,body)=>{sentEnquiry.push({name,body});return name==='manageCallbacks'?{data:{config:{fields:[{key:'wedding_date',label:'Wedding date',type:'date',required:true,max_length:10}],enquiry_types:[{label:'Bridal try-on'},{label:'Fitting'}]}}}:{data:{message:'Saved.'}};}}}});
+ const extraProps={autoOpen:true,requestType:'booking',session:()=>({conversationId:'c1',sessionToken:'s1'}),workspaceKey:'k',hostOrigin:'h'};
+ let extraTree=extraForm.render(extraProps);await flush();extraTree=extraForm.render(extraProps);await flush();extraTree=extraForm.render(extraProps);
+ check(sentEnquiry[0]?.name==='manageCallbacks'&&sentEnquiry[0].body.action==='context','the enquiry form reads the shop\'s questions and appointment types');
+ const typeBox=nodes(extraTree).find(n=>n.type==='select'&&n.props['aria-label']==='Appointment type'),dateBox=nodes(extraTree).find(n=>n.type==='input'&&n.props['aria-label']==='Wedding date');
+ check(typeBox&&words(typeBox).includes('Fitting')&&dateBox?.props.type==='date'&&dateBox.props.required===true,'the enquiry form shows the appointment type and the wedding date');
+ typeBox.props.onChange({target:{value:'Fitting'}});dateBox.props.onChange({target:{value:'2027-06-12'}});extraTree=extraForm.render(extraProps);
+ await nodes(extraTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{}});await flush();
+ const lead=sentEnquiry.find(c=>c.name==='manageLeadRequest');
+ check(lead&&lead.body.appointmentType==='Fitting'&&lead.body.answers?.wedding_date==='2027-06-12','the type and the wedding date are sent with the request');
+ check(lead&&!('timezone' in lead.body),'the visitor\'s browser time zone is not sent; the server uses the shop\'s');
+ // A bridal shop whose own questions ask no date gets an optional Wedding date box.
+ const bridalCalls=[];const bridalForm=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:function(){return {get:key=>filled[key]??null};},base44:{functions:{invoke:async(name,body)=>{bridalCalls.push({name,body});return name==='manageCallbacks'?{data:{config:{fields:[],wedding_date:true,enquiry_types:[{label:'Fitting'}]}}}:{data:{message:'Saved.'}};}}}});
+ let bridalTree=bridalForm.render(extraProps);await flush();bridalTree=bridalForm.render(extraProps);await flush();bridalTree=bridalForm.render(extraProps);
+ const wedding=nodes(bridalTree).find(n=>n.type==='input'&&n.props['aria-label']==='Wedding date (optional)');
+ check(wedding&&wedding.props.type==='date'&&wedding.props.required===false,'a bridal shop\'s enquiry form asks the wedding date, optional');
+ // Under Enquiry form only the callback form has no "Check callback times" step: it says Continue and goes to review.
+ const manualCalls=[];const manualForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{crypto:globalThis.crypto,base44:{functions:{invoke:async(name,body)=>{manualCalls.push(body);return {data:body.action==='context'?{config:{fields:[],manual:true,appointment_types:[]}}:{}};}}}});
+ let manualTree=manualForm.render(formProps);await flush();manualTree=manualForm.render(formProps);
+ check(!words(manualTree).includes('Check callback times')&&nodes(manualTree).some(n=>n.type==='button'&&words(n).includes('Continue')),'no Check callback times button under Enquiry form only');
+ // The diary option names the connected diary.
+ for(const [provider,label] of [['outlook','Book into our Outlook diary'],['google-calendar','Book into our Google diary'],['internal','Book into our Engage calendar']]){
+  const named=mount('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke:async()=>({data:{handling:{chosen:'diary',effective:'diary',provider,diary:'',changed_at:'',changed_by:'',unavailable:null,diaryReason:''}}})}}});
+  named.render({workspace:{id:'w-'+provider}});await flush();const namedTree=named.render({workspace:{id:'w-'+provider}});
+  check(words(namedTree).includes(label)&&(provider==='outlook'||!words(namedTree).includes('Outlook')),'the diary option says '+label);
+ }
+ // QA D2: Enquiry setup no longer offers its own times choice; it follows the Calendar setting, and an older saved
+ // "calendar" or "callback_request" value both read as that option. The booking link stays a choice.
+ for(const saved of ['calendar','callback_request']){const how=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling'});const howTree=how.render({workspace:{id:'w-how'},meta:{booking_mode:saved},onChange(){},onSaveTeam(){}});
+  const radios=nodes(howTree).filter(n=>n.type==='input'&&n.props.name==='booking-method');
+  check(radios.map(r=>r.props.value).join()==='callback_request,booking_link'&&radios[0].props.checked===true&&words(howTree).includes('Use How appointment requests are handled')&&!words(howTree).includes('Offer times from my calendar')&&!words(howTree).includes('Collect details for my team')&&nodes(howTree).some(n=>n.type==='AppointmentHandling'&&n.props.workspace?.id==='w-how'),'Enquiry setup shows and changes the one appointment handling switch (saved '+saved+')');}}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
 // action, and the microphone never starts on its own.
 {
