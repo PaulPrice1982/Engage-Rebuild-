@@ -46,17 +46,31 @@ export function normaliseEmail(value:any){const email=String(value??'').trim().t
 export const publicRecipients=(workspace:any)=>(Array.isArray(workspace?.handover_recipients)?workspace.handover_recipients:[]).map((r:any)=>({email:r.email,state:r.state==='confirmed'?'confirmed':'pending',
  requested_at:r.requested_at||'',confirmed_at:r.confirmed_at||'',expired:r.state!=='confirmed'&&!!r.token_expires_at&&Date.parse(r.token_expires_at)<Date.now()}));
 export const confirmedRecipients=(workspace:any)=>publicRecipients(workspace).filter((r:any)=>r.state==='confirmed').map((r:any)=>r.email);
-// The existing chain (handoff-summary.ts handoffRecipient): the team member the team handover assigned, the host, the
-// workspace's handoff contact, then the owner.
-export function fallbackRecipient(workspace:any,row:any){
- const candidates=[row?.team_handover?.memberEmail,row?.owner_host,workspace?.handoff_email,workspace?.owner_email].map(normaliseEmail);
- return candidates.find(Boolean)||'';
-}
-export function handoverRecipients(workspace:any,row:any){
+// v0.7 RC2 blocker (product owner): a handover, with the visitor's contact details and the conversation, is emailed
+// only to the handover addresses the customer confirmed in the Command Centre. The earlier unverified chain (team
+// member, host, handoff contact, owner) is gone. With no confirmed address the handover is still kept and shown in
+// Leads, and the owner's sign-in address gets a short notice with no visitor details (noticeTo).
+export function noticeRecipient(workspace:any){return normaliseEmail(workspace?.owner_email);}
+export function handoverRecipients(workspace:any,_row?:any){
  const confirmed=confirmedRecipients(workspace);
- if(confirmed.length)return {recipients:confirmed,fallback:false};
- const fallback=fallbackRecipient(workspace,row);
- return {recipients:fallback?[fallback]:[],fallback:true};
+ if(confirmed.length)return {recipients:confirmed,fallback:false,noticeTo:''};
+ return {recipients:[] as string[],fallback:true,noticeTo:noticeRecipient(workspace)};
+}
+export const NOTICE_FIRST='You have a new enquiry in Engage. Sign in to see it.';
+export const NOTICE_LINE='A new enquiry is waiting in your Command Centre. Set up your confirmed handover address to receive the full brief by email.';
+// The notice: no name, contact details, brief or conversation, only that something is waiting and where to set up
+// the address. The link needs sign in.
+export function handoverNotice(workspace:any,kind:string,id:string){
+ const business=clean(workspace?.business_name||'your business',120),link=recordLink(workspace.id,kind,id);
+ const settings=(process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspace.id)+'&section=settings';
+ const body=[NOTICE_FIRST,'',NOTICE_LINE,'','Open it in the Command Centre (sign in required): '+link,'',
+  'To set up the address: Settings, Connections, Handover email addresses. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.','',
+  'Sent by Detent Engage to the account owner of '+business+', because no handover address is confirmed yet.'].join('\n');
+ const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px">'+
+  '<p><strong>'+escapeHtml(NOTICE_FIRST)+'</strong></p><p>'+escapeHtml(NOTICE_LINE)+'</p><p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
+  '<p>To set up the address: <a href="'+escapeHtml(settings)+'">Settings, Connections, Handover email addresses</a>. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.</p>'+
+  '<p style="color:#52606d;font-size:12px">Sent by Detent Engage to the account owner of '+escapeHtml(business)+', because no handover address is confirmed yet.</p></div>';
+ return {subject:'A new enquiry is waiting in your Command Centre ('+business+')',body,html};
 }
 const confirmLink=(workspaceId:string,token:string)=>(process.env.PUBLIC_ORIGIN||'')+'/api/handover-confirm?token='+encodeURIComponent(workspaceId+'.'+token);
 function confirmationEmail(workspace:any,email:string,token:string){
@@ -204,7 +218,14 @@ export async function gatherHandover(service:any,{workspace,kind,id}:{workspace:
  const fullName=clean(record.name||chatContact.name,120),firstName=fullName.split(/\s+/)[0]||'';
  const requested=clean(conversations.map((c:any)=>c.guided_request_type).find(Boolean)||'',20);
  return {workspace,kind,record,conversations,messages,labels,answers,safeguarding,timezone,fullName,firstName,chatContact,type:handoverKind(kind,record,requested),
-  route:ROUTES[record.qualification_outcome?.route]||null};
+  route:effectiveRoute(kind,record)};
+}
+// v0.7 QA D5: a booking the calendar confirmed gets the Booked next step in the brief, the fallback and the model
+// input, even on a record routed before the Booked route existed (it said "No pressure to commit" for a booked bride).
+export function effectiveRoute(kind:string,record:any){
+ const stored=record?.qualification_outcome?.route;
+ if(bookingStatus(kind,record)==='confirmed'&&(!stored||['research','ready_buyer'].includes(stored)))return ROUTES.booked;
+ return ROUTES[stored]||null;
 }
 // Review H4: a person request has no form, so the contact details the visitor gave in the chat are shown, marked as
 // not verified: the conversation's recorded facts first, then an address or number the visitor typed.
@@ -444,7 +465,8 @@ export function handoverSubject(ctx:any){
  else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
  // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
  const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?'Urgent: ':'';
- const label=ctx.type==='callback'&&g.status==='confirmed'?BOOKED_LABELS.callback:KIND_LABELS[ctx.type];
+ // The label follows the record's booking status (H1): booked only when the calendar confirmed the time.
+ const label=g.status==='confirmed'?BOOKED_LABELS[isAppointment(ctx.type)?'appointment':'callback']:ctx.type==='booked'?KIND_LABELS.appointment:KIND_LABELS[ctx.type];
  return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
 export const SAFEGUARDING_EMAIL_NOTE='The written brief and the conversation are in the Command Centre (sign in required). They are not included in this email because they contain personal information shared in confidence.';
@@ -458,7 +480,7 @@ export function handoverEmail(ctx:any,brief:any){
  const glance=['AT A GLANCE','',...g.lines,''];
  const text=[...(care?[care,'']:[]),...glance,...(confidential?[SAFEGUARDING_EMAIL_NOTE,'']:['HANDOVER BRIEF','',brief.text,'',source,'']),'PROSPECT DETAILS','',...(details.length?details.map(([l,v])=>l+': '+v):['No contact details were given.']),'',
   ...(confidential?[]:['CONVERSATION HISTORY ('+lines.length+' message'+(lines.length===1?'':'s')+', times in '+ctx.timezone+')','',...(lines.length?lines.map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text):['No messages were kept for this conversation.']),'']),
-  'Open this handover in the Command Centre (sign in required): '+link,'','Sent by Detent Engage to the handover addresses confirmed for '+clean(ctx.workspace.business_name||'your business',120)+'.'].join('\n');
+  'Open this handover in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+clean(ctx.workspace.business_name||'your business',120)+'.'].join('\n');
  const cell='padding:4px 12px 4px 0;vertical-align:top;';
  // Review M2: long unbroken text (a pasted link) wraps, so the email fits a 375px phone screen.
  const wrap='word-break:break-word;overflow-wrap:anywhere;';
@@ -517,7 +539,7 @@ export function recordPersonRequest({workspace,conversationId,channel='text',han
  running.add(task);task.finally(()=>running.delete(task));
  return task;
 }
-const STATES=['queued','sending','sent','retrying','failed','no_recipient','covered'];
+const STATES=['queued','sending','sent','retrying','failed','no_recipient','covered','notice_sent'];
 // Runs one handover: the brief (once, or again when asked) then the email to each recipient not yet sent.
 export async function processHandover(service:any,{workspace,kind,id,regenerate=false,resend=false,send=sendEmail,lock=atomic,invoke,attempt=0}:any){
  const ctx=await gatherHandover(service,{workspace,kind,id});
@@ -543,7 +565,16 @@ export async function processHandover(service:any,{workspace,kind,id,regenerate=
  const email=handover.email||{};
  if(email.state==='sent'&&!resend)return {email};
  if(email.state==='covered'&&!resend)return {email};
- const {recipients,fallback}=handoverRecipients(workspace,ctx.record);
+ const {recipients,fallback,noticeTo}=handoverRecipients(workspace,ctx.record);
+ // No confirmed address: the handover stays in Leads; the owner gets the short notice once (again on Resend).
+ if(!recipients.length&&noticeTo&&(email.state!=='notice_sent'||resend)){
+  let ok=false;try{await send({to:noticeTo,...handoverNotice(workspace,kind,id)});ok=true;}catch{/* never logged with content */}
+  await save(h=>({email:{...(h.email||{}),state:ok?'notice_sent':'no_recipient',fallback:true,recipients:[],notice:{to:noticeTo,at:nowIso(),result:ok?'sent':'failed'},
+   attempts:[...(h.email?.attempts||[]),{at:nowIso(),to:noticeTo,result:ok?'notice_sent':'failed',reason:'No confirmed handover address'}].slice(-30)}}));
+  await activity(service,ctx,ok?'notice_sent':'no_recipient',[noticeTo]).catch(()=>null);
+  return {state:ok?'notice_sent':'no_recipient'};
+ }
+ if(!recipients.length&&email.state==='notice_sent')return {email};
  if(!recipients.length){await save(h=>({email:{...(h.email||{}),state:'no_recipient',recipients:[],attempts:[...(h.email?.attempts||[]),{at:nowIso(),to:'',result:'failed',reason:'No handover address'}].slice(-30)}}));return {state:'no_recipient'};}
  // A new round on Resend; otherwise only recipients not yet sent. A recipient left 'sending' by a stopped attempt is
  // never sent again automatically (it may have arrived): it is marked unconfirmed so the team can Resend.
@@ -574,9 +605,9 @@ export async function processHandover(service:any,{workspace,kind,id,regenerate=
  return {email:final.email};
 }
 async function activity(service:any,ctx:any,state:string,recipients:string[]){
- const text=state==='sent'?'Handover emailed to '+recipients.join(', '):state==='retrying'?'Handover email failed; it will be retried':'Handover email could not be sent';
+ const text=state==='sent'?'Handover emailed to '+recipients.join(', '):state==='notice_sent'?'No confirmed handover address: the account owner was told a new enquiry is waiting':state==='no_recipient'?'Handover not emailed: no confirmed handover address':state==='retrying'?'Handover email failed; it will be retried':'Handover email could not be sent';
  if(ctx.kind==='CallbackRequest')await service.entities.CallbackActivity.create({workspace_id:ctx.workspace.id,request_id:ctx.record.id,action:text,actor_id:'system',detail:''});
- else if(ctx.kind==='LeadRequest')await service.entities.LeadActivity.create({workspace_id:ctx.workspace.id,owner_email:ctx.workspace.owner_email,lead_id:ctx.record.id,actor:'assistant',action:state==='sent'?'Handover emailed':'Handover email failed',detail:state==='sent'?recipients.join(', '):'',at:nowIso()});
+ else if(ctx.kind==='LeadRequest')await service.entities.LeadActivity.create({workspace_id:ctx.workspace.id,owner_email:ctx.workspace.owner_email,lead_id:ctx.record.id,actor:'assistant',action:state==='sent'?'Handover emailed':state==='notice_sent'?'Owner notified, no confirmed handover address':'Handover email failed',detail:state==='sent'?recipients.join(', '):'',at:nowIso()});
  if(ctx.record.conversation_id)await recordConversationAudit(service,{workspaceId:ctx.workspace.id,conversationId:ctx.record.conversation_id,kind:'handoff',action:state==='sent'?'summary_sent':'summary_failed',reason:ctx.record.qualification_outcome?.route||ctx.type,outcome:state==='sent'?'Handover emailed to the team.':'Team must follow up from Leads.'}).catch(()=>null);
 }
 
@@ -591,14 +622,14 @@ export async function handoverView(service:any,workspace:any,{source,id}:{source
  const ctx=await gatherHandover(service,{workspace,kind,id});
  if(!ctx)return null;
  const h=ctx.record.handover||{},email=h.email||{};
- const {recipients,fallback}=handoverRecipients(workspace,ctx.record);
+ const {recipients,fallback,noticeTo}=handoverRecipients(workspace,ctx.record);
  return {source,id:ctx.record.id,kind:ctx.type,label:KIND_LABELS[ctx.type],subject:handoverSubject(ctx),safeguarding:ctx.safeguarding?SAFEGUARDING_LABELS[ctx.safeguarding]||'safeguarding signal':'',
   brief:h.brief?{text:h.brief.text,source:h.brief.source,version:h.brief.version||1,generated_at:h.brief.generated_at||''}:null,versions:(h.brief_versions||[]).length+(h.brief?1:0),
   glance:(({lines,urgent,status,contact})=>({lines,urgent,status,contact}))(atAGlance(ctx)),
   details:prospectDetails(ctx).map(([label,value])=>({label,value})),transcript:transcriptLines(ctx),conversation_id:ctx.record.conversation_id||'',
   email:{state:STATES.includes(email.state)?email.state:'queued',recipients:(email.recipients||[]).map((r:any)=>({email:r.email,state:r.state,at:r.at||''})),attempts:(email.attempts||[]).slice(-10),
    sent_at:email.sent_at||'',next_attempt_at:email.next_attempt_at||'',covered_by:email.covered_by||'',fallback:email.fallback===true},
-  would_send_to:recipients,would_use_fallback:fallback,can_resend:!['sending','queued'].includes(email.state||'queued')||!h.brief};
+  would_send_to:recipients,would_use_fallback:fallback,notice_to:noticeTo,notice:email.notice||null,can_resend:!['sending','queued'].includes(email.state||'queued')||!h.brief};
 }
 // Finds the handover for a conversation (the request saved from it, or a person request), for the Conversations view.
 export async function handoverForConversation(service:any,workspace:any,conversationId:string){

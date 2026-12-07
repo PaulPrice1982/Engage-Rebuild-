@@ -1,4 +1,4 @@
-import {formatDate,formatDateTime} from '../src/lib/format.js';
+import {formatDate,formatDateTime,formatZonedDateTime} from '../src/lib/format.js';
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ function mount(file,name,globals){
  };
  const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
- const context=vm.createContext({...hooks,Fragment:'Fragment',useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
@@ -478,7 +478,7 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const booked={items:[{id:'callback:b1',source:'callback',type:'Appointment',status:'Scheduled',name:'Grace Lee',email:'grace@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-12-12T10:00:00.000Z',preferredTime:''},{id:'callback:c1',source:'callback',type:'Callback',status:'Pending',name:'Tom Reid',email:'tom@example.invalid',phone:'',summary:'Alterations',start:'',preferredTime:'Friday morning'},{id:'enquiry:e1',source:'enquiry',type:'Enquiry',status:'New',name:'Form only'}]};
  const withBookings=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async name=>name==='manageLeads'?{data:booked}:{data:{items:[]}}}}});
  const ws={id:'w',display_timezone:'Europe/London'};withBookings.render({workspace:ws});await flush();await flush();const bt=words(withBookings.render({workspace:ws}));
- check(bt.includes('Grace Lee · Appointment booked · Bridal try-on')&&bt.includes('Time: 12/12/2026 10:00 GMT')&&bt.includes('Tom Reid · Callback request')&&bt.includes('Preferred time: Friday morning'),'bookings and callback requests made with the assistant are listed with their time');
+ check(bt.includes('Grace Lee · Appointment booked · Bridal try-on')&&bt.includes('12/12/2026 10:00 GMT · Scheduled')&&bt.includes('Tom Reid · Callback request')&&bt.includes('Preferred: Friday morning'),'bookings and callback requests made with the assistant are listed with their time');
  check(!bt.includes('Form only')&&!bt.includes('No requests or bookings yet'),'form requests are not listed twice, and the empty line is not shown');
  const none=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[]}})}}});none.render({workspace:ws});await flush();await flush();
  check(words(none.render({workspace:ws})).includes('No requests or bookings yet'),'with nothing saved the empty line covers requests and bookings');
@@ -965,13 +965,13 @@ console.log('9 small talk staff rule checks passed.');
  const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
  const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
  const hCalls=[];
- const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:['owner@ivorylane.invalid'],fallback:true,staff:false};
+ const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:[],noticeTo:'owner@ivorylane.invalid',fallback:true,staff:false};// RC2: nothing is emailed in full until confirmed; the owner only gets a notice (was receivingNow owner)
  const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
   base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
  const props={workspace:{id:'tenant-h'}};
  settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
  hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
- hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the fallback recipient are shown');
+ hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the owner notice address are shown');
  hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
  await hButton(tree,'Resend confirmation').props.onClick();
  hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');
@@ -1017,7 +1017,7 @@ console.log('9 small talk staff rule checks passed.');
 {
  let leadChecks=0;const lCheck=(value,label)=>{assert.ok(value,label);leadChecks++;};
  const data={items:[{id:'callback:1',requestId:'1',source:'callback',type:'Appointment',status:'Qualified',name:'Jane Example',email:'jane@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-07-08T14:30:00.000Z',createdAt:'2026-12-08T14:30:00.000Z',teamHandover:null,handover:null}],counts:{shown:1,callbacks:0,enquiries:0,appointments:1,followUp:1},statuses:['New','Qualified'],limited:false};
- const list=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data})}},Button:'Button',Badge:'Badge',Input:'Input',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',URLSearchParams,useRegionalFormat:()=>({formatDateTime:value=>'fallback '+value})});
+ const list=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data})}},Button:'Button',Badge:'Badge',Input:'Input',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',URLSearchParams,useRegionalFormat:()=>({formatZonedDateTime:value=>formatZonedDateTime(value,{display_timezone:'Europe/London'})})});
  const lprops={workspace:{id:'w-leads'}};list.render(lprops);await uiMount.flush();await uiMount.flush();const lt=uiMount.words(list.render(lprops));
  lCheck(lt.includes('Time')&&!lt.includes('Callback time'),'the time column is headed Time');
  lCheck(lt.includes('Bridal try-on'),'the appointment type is shown in the Enquiry column');

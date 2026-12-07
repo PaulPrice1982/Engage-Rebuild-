@@ -221,6 +221,8 @@ test('2b. a booking made by voice: details collected one at a time, the form Liv
  const prefill=status.data.turns.at(-1).reply.bd?.prefill;
  assert.deepEqual({name:prefill?.name,email:prefill?.email,phone:prefill?.phone},{name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123'},'spoken details are put into the form');
  await c.stop();
+ // RC2 blocker: handovers go only to a confirmed address (this relied on the removed fallback to the owner).
+ await store.entity('Workspace').update(workspace.id,{handover_recipients:[{email:BRIDAL_OWNER,state:'confirmed',requested_at:new Date().toISOString(),confirmed_at:new Date().toISOString()}]});
  const before=outbox().length;
  const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
  assert.equal(sent.status,200,JSON.stringify(sent.data));assert.match(sent.data.message,/appointment request has been saved/);
