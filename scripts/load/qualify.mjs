@@ -19,12 +19,18 @@
 //   --tenants: JSON from scripts/load/seed-local.ts (or the same shape for a target environment): [{key, instant[], verified[]}]
 //   --spread: share users across all tenants (multi-tenant / noisy-neighbour). Default: all users on the first tenant.
 //   --burst: every visitor sends each turn at the same moment (synchronised turn burst).
+//   v0.7 scale:
+//   --bases URL1,URL2: share visitors across several serving processes (visitor i uses base i mod N), as a load
+//        balancer would. Overrides --base.
+//   --widget-poll MS: while a visitor's page is open it also checks /api/widget-config every MS milliseconds, as the
+//        embed script does (20000 in production). Counted separately; never part of the turn timings.
 // Text only. Spoken onset needs real audio and is measured by scripts/load/voice-probe.mjs (target environment).
 import {readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 
 const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);if(i<0)return fallback;const v=process.argv[i+1];return v===undefined||v.startsWith('--')?true:v;};
-const base=String(arg('base','http://127.0.0.1:3001')).replace(/\/$/,'');
+const bases=String(arg('bases','')||arg('base','http://127.0.0.1:3001')).split(',').map(b=>b.trim().replace(/\/$/,'')).filter(Boolean),base=bases[0];// v0.7 scale
+const widgetPollMs=Number(arg('widget-poll',0))||0;let widgetChecks=0,widgetErrors=0;
 const tenants=JSON.parse(readFileSync(String(arg('tenants','keys.json')),'utf8'));
 const users=Number(arg('users',50)),turns=Number(arg('turns',4));
 const [thinkMin,thinkMax]=String(arg('think','2000-6000')).split('-').map(Number);
@@ -38,9 +44,9 @@ const pick=list=>list[Math.floor(Math.random()*list.length)];
 let inFlight=0,maxInFlight=0,activeSessions=0,maxSessions=0;
 const results=[];
 
-async function post(ip,body){
+async function post(ip,body,target=base){
  const started=performance.now();
- const response=await fetch(base+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(turnTimeout)});
+ const response=await fetch(target+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(turnTimeout)});
  let data={};try{data=await response.json();}catch{}
  return {status:response.status,data,ms:performance.now()-started};
 }
@@ -51,7 +57,7 @@ async function turn(user,expected,message){
  const t0=performance.now();let onset=0,full=0,status=0,data={},holding=false,error='',polls=0;
  inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
  try{
-  let r=await post(user.ip,body);status=r.status;data=r.data;
+  let r=await post(user.ip,body,user.base);status=r.status;data=r.data;
   while(true){
    if(status===429||status===503)break;
    if(status>=400&&status!==409){error='http_'+status;break;}
@@ -63,26 +69,29 @@ async function turn(user,expected,message){
    if(complete){full=performance.now()-t0;break;}
    if(performance.now()-t0>turnTimeout){error='timeout';break;}
    await sleep(pollMs);polls++;
-   r=await post(user.ip,{...body,earlyAnswer:false});status=r.status;data=r.data;
+   r=await post(user.ip,{...body,earlyAnswer:false},user.base);status=r.status;data=r.data;
    if(status===409&&/still being answered|in progress/i.test(String(data?.error||'')))status=202;
   }
  }catch(e){error=e?.name==='TimeoutError'?'timeout':'network';}
  finally{inFlight--;}
  const reported=data?.responseClass;
  const responseClass=reported==='instant'||reported==='verified'?reported:expected;
- results.push({tenant:user.tenant.name,channel:'text',expected,responseClass,classSource:reported?'server':'scenario',onset_ms:onset?Math.round(onset):null,full_ms:full?Math.round(full):null,
+ results.push({tenant:user.tenant.name,base:user.base,channel:'text',expected,responseClass,classSource:reported?'server':'scenario',onset_ms:onset?Math.round(onset):null,full_ms:full?Math.round(full):null,
   status,rejected:status===429||status===503,error,holding,polls,stage:users,simulatedProvider:!!data?.simulated,answerStatus:data?.answerStatus||''});
 }
 
 async function visitor(index,gate){
  const tenant=spread?tenants[index%tenants.length]:tenants[0];
- const user={tenant,visitorId:'lt'+randomUUID().slice(0,12),ip:'10.'+((index>>16)&255)+'.'+((index>>8)&255)+'.'+(index&255),conversationId:undefined,token:undefined};
+ const user={tenant,base:bases[index%bases.length],visitorId:'lt'+randomUUID().slice(0,12),ip:'10.'+((index>>16)&255)+'.'+((index>>8)&255)+'.'+(index&255),conversationId:undefined,token:undefined};
  activeSessions++;maxSessions=Math.max(maxSessions,activeSessions);
+ // v0.7 scale: the open page's widget configuration check, every widgetPollMs while the visitor is here.
+ let open=true;const poller=widgetPollMs?(async()=>{await sleep(Math.random()*widgetPollMs);while(open){try{const r=await fetch(user.base+'/api/widget-config?key='+encodeURIComponent(tenant.key),{headers:{'x-forwarded-for':user.ip},signal:AbortSignal.timeout(10000)});widgetChecks++;if(r.status!==200)widgetErrors++;await r.arrayBuffer();}catch{widgetErrors++;}await sleep(widgetPollMs);}})():null;
  for(let t=0;t<turns;t++){
   if(burst)await gate(t);else await sleep(t===0?Math.random()*thinkMax:thinkMin+Math.random()*(thinkMax-thinkMin));
   const expected=Math.random()<0.5?'instant':'verified';
   await turn(user,expected,pick(expected==='instant'?tenant.instant:tenant.verified));
  }
+ open=false;await poller;
  activeSessions--;
 }
 
@@ -110,9 +119,10 @@ const started=Date.now();
 const gate=burst?barrier():null;
 await Promise.all(Array.from({length:users},(_,i)=>visitor(i,gate)));
 const seconds=(Date.now()-started)/1000;
-const report={label,base,users,turns,burst,spread,tenants:tenants.length,think_ms:[thinkMin,thinkMax],started_at:new Date(started).toISOString(),duration_s:+seconds.toFixed(1),
+const report={label,base,bases,users,turns,burst,spread,tenants:tenants.length,think_ms:[thinkMin,thinkMax],started_at:new Date(started).toISOString(),duration_s:+seconds.toFixed(1),
  offered_turns:results.length,served_turns:results.filter(r=>r.full_ms!=null).length,turns_per_second:+(results.length/seconds).toFixed(2),max_in_flight_turns:maxInFlight,max_active_sessions:maxSessions,
  simulated_provider:results.some(r=>r.simulatedProvider),summary:summarise(results),
+ widget_checks:widgetChecks,widget_errors:widgetErrors,by_base:Object.fromEntries(bases.map(b=>{const rows=results.filter(r=>r.base===b);return [b,{turns:rows.length,errors:rows.filter(r=>r.error).length,rejected:rows.filter(r=>r.rejected).length}];})),
  note:'Client-side text measurements. Voice onset is not measured by this harness. A simulated provider run measures Engage overhead plus an assumed model time, not provider latency.'};
 console.log(JSON.stringify(report,null,1));
 if(out)writeFileSync(out,JSON.stringify({...report,turns_detail:results},null,1));

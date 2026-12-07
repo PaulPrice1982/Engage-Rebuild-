@@ -100,7 +100,7 @@ export async function runShards(name:string,{shards=schedulerShards(),periodMs,r
   const lease=name+':'+new Date(period).toISOString()+':'+shard+'/'+shards;
   const holder=await leaseHolder(lease,now).catch(()=>null);
   if(holder?.meta?.done)continue;
-  if(!await leaseAcquire(lease,{owner,ttlMs:runMs,meta:{shard}}).catch(()=>false))continue;
+  if(!await leaseAcquire(lease,{owner,ttlMs:runMs,meta:{shard},now}).catch(()=>false))continue;
   try{results.push(await work(shard,shards));done.push(shard);
    await leaseAcquire(lease,{owner,ttlMs:Math.max(runMs,period+periodMs-Date.now()+60_000),meta:{shard,done:true}}).catch(()=>{});}
   catch{failed.push(shard);await leaseRelease(lease,{owner});}
