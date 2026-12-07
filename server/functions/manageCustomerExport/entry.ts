@@ -9,7 +9,7 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {enqueueJob} from '../../shared/jobs.ts';
 import {requireStaffRole,auditStaff} from '../../shared/staff-governance.ts';
-import {EXPORT_HOURS,exportFile,exportFileExists,publicExport,removeExportFile} from '../../shared/customer-export.ts';
+import {EXPORT_PARTS,EXPORT_HOURS,exportFile,exportFileExists,publicExport,removeExportFile} from '../../shared/customer-export.ts';
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
 const slug=(value:any)=>String(value||'customer').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)||'customer';
 export default async function(req:Request,{enqueue=enqueueJob}:{enqueue?:typeof enqueueJob}={}){
@@ -31,7 +31,7 @@ export default async function(req:Request,{enqueue=enqueueJob}:{enqueue?:typeof 
   if(body.action==='start'){
    const reason=String(body.reason||'').trim().slice(0,500);
    if(reason.length<5)return Response.json({error:'Say why the data is being exported, for example the request reference.'},{status:400});
-   const {job,duplicate}=await enqueue({workspace,user,type:'customer_export',requestId:String(body.requestId||'').slice(0,80),payload:{reason},total:16});
+   const {job,duplicate}=await enqueue({workspace,user,type:'customer_export',requestId:String(body.requestId||'').slice(0,80),payload:{reason},total:EXPORT_PARTS.length+3});
    if(!duplicate)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.export_requested',after:{job:job.id},reason});
    return Response.json({job:{id:job.id,status:job.status},duplicate,notice:duplicate?'An export for this customer is already being prepared.':'Export queued. It is prepared in the background; refresh to see when it is ready.'});
   }
