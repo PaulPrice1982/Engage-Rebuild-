@@ -314,3 +314,14 @@ test('QA D1: with the features off every create, enable and settings call is ref
  const {readFileSync}=await import('node:fs');
  assert.doesNotMatch(readFileSync(new URL('../../src/components/commerce/ShopPaymentsSettings.jsx',import.meta.url),'utf8'),/would like to try/);
 });
+
+test('customers are not shown the Dev voice demo guide or any provider choice',async()=>{
+ const {ws,token}=await customer();
+ const list=(await call(token,'askDetent',{action:'list',workspaceId:ws.id})).data.articles;
+ assert.equal(list.some((a:any)=>a.key==='bridal-realtime-voice-comparison'),false);
+ const voice=list.find((a:any)=>a.key==='voice-natural');
+ assert.ok(voice);assert.doesNotMatch(voice.published.body,/conversation provider/i);
+ assert.doesNotMatch(list.map((a:any)=>a.published.body).join('\n'),/conversation provider/i);
+ const staff=await signIn('staff7@detent.invalid','admin');
+ assert.ok((await call(staff,'askDetent',{action:'list',workspaceId:ws.id})).data.articles.some((a:any)=>a.key==='bridal-realtime-voice-comparison'),'staff still see the demo guide');
+});
