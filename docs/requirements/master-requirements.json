@@ -254,15 +254,17 @@
       "target": "v0.7",
       "status": "built this stream, awaiting staging",
       "evidence": [
-        "server/shared/handoff-summary.ts:39 sendHandoffSummary (once, no contact details)",
+        "server/shared/handoff-summary.ts sendHandoffSummary (queues the handover job)",
+        "server/shared/handover.ts processHandover (brief, contact details and transcript, once per request; product owner decision 07/12/2026)",
         "server/functions/manageCallbacks/entry.ts:107 routeHandoff",
         "server/functions/manageLeadRequest/entry.ts:219 routeLeadHandoff",
         "src/components/widget/BdCallbackForm.jsx (confirmed next step)"
       ],
       "tests": [
-        "tests/server/masterreq.test.ts (LEAD-05)"
+        "tests/server/masterreq.test.ts (LEAD-05)",
+        "tests/server/handover.test.ts"
       ],
-      "gap": "Live human joining the chat is the parallel handoff stream (server/shared/live-handover.ts); email delivery not shown in staging."
+      "gap": "Live human joining the chat is the parallel handoff stream (server/shared/live-handover.ts); real SMTP delivery of the handover email not shown in staging."
     },
     {
       "id": "LEAD-06",

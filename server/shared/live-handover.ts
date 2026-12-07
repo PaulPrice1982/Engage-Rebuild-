@@ -17,6 +17,7 @@ import {blockedTimes} from './callback-calendar.ts';
 import {sendEmail} from '../runtime/integrations.ts';
 import {encrypt,decrypt} from '../runtime/oauth.ts';
 import {fail} from '../runtime/errors.ts';
+import {recordPersonRequest} from './handover.ts';
 
 export const DEFAULT_TIMEOUT_SECONDS=60;
 export const PRESENCE_MS=5*60000;
@@ -213,6 +214,8 @@ export async function expireIfDue(workspace:any,handover:any,now=new Date()){
   const row=await entity('LiveHandover').update(fresh.id,{status:'missed',ended_at:now.toISOString(),end_reason:'nobody_accepted'});
   await notice(workspace,fresh.conversation_id,fresh,MISSED_MESSAGE);
   await entity('Conversation').update(fresh.conversation_id,{live_handover:null});
+  // v0.7 handover: nobody joined, so the team gets the handover by email (shared/handover.ts).
+  void recordPersonRequest({workspace,conversationId:fresh.conversation_id,channel:fresh.channel,handoverId:fresh.id,reason:'nobody_accepted'});
   return row;
  });
 }
@@ -284,7 +287,7 @@ export async function liveHandoverTurn({workspace,conversation,visitorText,chann
   const text=String(visitorText||'').trim();
   if(AFFIRM.test(text)){
    const started=await startLiveHandover({workspace,conversation,channel:state.channel||channel,pageUrl,now});
-   if(started.kind!=='waiting')return {reply:started.message,state:{status:'unavailable'}};
+   if(started.kind!=='waiting'){void recordPersonRequest({workspace,conversationId:conversation.id,channel,reason:started.decision?.reason||'nobody_available'});return {reply:started.message,state:{status:'unavailable'}};}
    return {reply:started.message,state:{id:started.handover.id,status:'waiting',deadlineAt:started.handover.deadline_at,switchToText:started.switchToText}};
   }
   await entity('Conversation').update(conversation.id,{live_handover:null});
@@ -294,7 +297,10 @@ export async function liveHandoverTurn({workspace,conversation,visitorText,chann
  if(!asksForPerson(visitorText))return null;
  const offer=await offerLiveHandover({workspace,conversation,channel,now});
  if(offer.kind==='offer')return {reply:offer.message,state:{status:'offered',actions:channel==='voice'?['Continue in text','Arrange a callback']:['Yes, bring them in','No thanks']}};
- if(offer.kind==='unavailable')return {prefix:offer.message,state:{status:'unavailable'}};
+ // v0.7 handover: recorded and emailed in the background; the reply is never held up by it.
+ // With live handover switched off nobody can join either, so the request is handed over the same way.
+ if(offer.kind==='disabled'){void recordPersonRequest({workspace,conversationId:conversation.id,channel,reason:'live_handover_off'});return null;}
+ if(offer.kind==='unavailable'){void recordPersonRequest({workspace,conversationId:conversation.id,channel,reason:offer.decision?.reason||'nobody_available'});return {prefix:offer.message,state:{status:'unavailable'}};}
  return null;
 }
 

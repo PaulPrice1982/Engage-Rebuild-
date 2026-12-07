@@ -86,9 +86,18 @@ export function CommunicationsTable({rows,failures,onFailures,error,showCustomer
   <p className="text-xs text-muted-foreground">Message bodies are not kept: invitation and sign-in emails carry one-time links and codes.</p>
  </div>;
 }
+// v0.7 handover: warns staff when the customer has no confirmed handover address (handovers then go to the team
+// member or owner instead).
+export function HandoverAddressWarning({workspace}){
+ const [state,setState]=useState(null);
+ useEffect(()=>{let live=true;base44.functions.invoke('manageHandover',{workspaceId:workspace.id,action:'settings'}).then(r=>{if(live)setState(r.data);}).catch(()=>{});return()=>{live=false;};},[workspace.id]);
+ if(!state||state.recipients.some(r=>r.state==='confirmed'))return null;
+ return <p role="status" data-warning="handover-address" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> Handovers go to {state.receivingNow.length?state.receivingNow.join(', '):'nobody'} until the customer confirms one in Settings, Connections{state.recipients.length?' ('+state.recipients.length+' waiting for confirmation)':''}.</p>;
+}
 export default function CustomerCarePanel({workspace}){
  const [tab,setTab]=useState('health');
  return <section aria-label="Customer care" className="space-y-4">
+  <HandoverAddressWarning workspace={workspace}/>
   <div className="flex flex-wrap gap-2" role="tablist">{TABS.map(([id,label])=><Button key={id} size="sm" role="tab" aria-selected={tab===id} variant={tab===id?'default':'outline'} onClick={()=>setTab(id)}>{label}</Button>)}</div>
   {tab==='health'&&<HealthTab workspace={workspace}/>}
   {tab==='onboarding'&&<OnboardingTab workspace={workspace}/>}

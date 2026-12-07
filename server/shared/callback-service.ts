@@ -1,9 +1,9 @@
 import {assignHandover} from './team-handover.ts';
-import {APPOINTMENT_GOODBYE,slotLabel} from './calendar.ts';
+import {slotLabel} from './calendar.ts';
 import {sendAppointmentConfirmation} from './appointment-mail.ts';
 import {entity,atomic} from '../runtime/store.ts';
 import {calendarClient,candidateSlots,freeSlots,overlaps,blockedTimes} from './callback-calendar.ts';
-import {hash,clean,contactInput,typedAnswers} from './callback-schema.ts';
+import {hash,clean,contactInput,typedAnswers,appointmentConversation} from './callback-schema.ts';
 import {fail} from '../runtime/errors.ts';
 export async function audit(request:any,action:string,actor='visitor',detail=''){await entity('CallbackActivity').create({workspace_id:request.workspace_id,request_id:request.id,action,actor_id:actor,detail:clean(detail,400)});}
 export async function activeHolds(host:string,exclude=''){
@@ -11,11 +11,11 @@ export async function activeHolds(host:string,exclude=''){
  if(rows.length===10000)throw Error('Callback capacity requires review.');return rows.filter((r:any)=>r.id!==exclude&&r.start);
 }
 function appointmentEmailNotice(state:string){
- if(state==='sent')return 'A confirmation email will be sent to the email address you provided.';
+ if(state==='sent'||state==='pending'||!state)return 'We\'ll send a confirmation by email.';
  if(state==='failed')return 'I couldn’t send a confirmation email to the email address you provided.';
  return 'I couldn’t verify delivery of a confirmation email to the email address you provided.';
 }
-export function publicResult(row:any){const appointment=row.appointment_kind==='appointment';return {requestId:row.id,status:row.status,pending:['processing','unknown','cancelling'].includes(row.reservation_state),message:row.reservation_state==='reserved'?(appointment?'Your appointment is booked for ':'Your callback is scheduled for ')+slotLabel(row.start,row.timezone,row.config?.time_format)+(appointment?'. '+appointmentEmailNotice(row.confirmation_email_state)+' '+APPOINTMENT_GOODBYE:'. This is a callback reservation.'):row.reservation_state==='none'?(appointment?'Your appointment is not booked. The team will contact you to arrange a time.':'Your callback request has been saved. The team will contact you to arrange a time.'):'Your request has been saved, but the calendar reservation is not yet confirmed. The team will check it and follow up. Please do not assume this time is scheduled.'};}
+export function publicResult(row:any){const appointment=row.appointment_kind==='appointment';return {requestId:row.id,status:row.status,pending:['processing','unknown','cancelling'].includes(row.reservation_state),message:row.reservation_state==='reserved'?(appointment?'You\'re booked in for ':'Your callback is scheduled for ')+slotLabel(row.start,row.timezone,row.config?.time_format)+(appointment?'. '+appointmentEmailNotice(row.confirmation_email_state):'. This is a callback reservation.'):row.reservation_state==='none'?(appointment?'Your appointment is not booked. The team will contact you to arrange a time.':'Your callback request has been saved. The team will contact you to arrange a time.'):'Your request has been saved, but the calendar reservation is not yet confirmed. The team will check it and follow up. Please do not assume this time is scheduled.'};}
 async function recordResult(row:any){await atomic('callback-create',async()=>{const fresh=await entity('CallbackRequest').get(row.id);if(fresh.notice_state===row.reservation_state)return;
  if(fresh.reservation_state!==row.reservation_state)return;const message=publicResult(fresh).message;await entity('Message').create({workspace_id:row.workspace_id,conversation_id:row.conversation_id,role:'agent',content:message,sources:[],grounded:false,callback_request_id:row.id});
  await entity('Conversation').update(row.conversation_id,{bd_state:'requested',callback_confirmation:message});await entity('CallbackRequest').update(row.id,{notice_state:row.reservation_state});});return row;}
@@ -26,7 +26,7 @@ export async function offerSlots(config:any,range:any=null){if(config.provider==
 // leaves a durable unknown state and a capacity hold until reconciliation proves the result.
 export async function createCallback(workspace:any,conversation:any,config:any,body:any){
  const contact=contactInput(body),answers=typedAnswers(config,body.answers);
- const appointment=conversation.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal';
+ const appointment=appointmentConversation(conversation,config);
  const errors={...contact.errors,...answers.errors};if(Object.keys(errors).length)return {errors};
  if(body.confirmed!==true||body.consent!==true)fail(400,'Review your details and agree to share them before confirming.');
  if(!/^[a-zA-Z0-9-]{16,80}$/.test(String(body.idempotencyKey||'')))fail(400,'Refresh the callback form and try again.');
@@ -40,6 +40,8 @@ export async function createCallback(workspace:any,conversation:any,config:any,b
    const fresh=await entity('Conversation').get(conversation.id);
    slot=(fresh.callback_offers||[]).find((s:any)=>s.start===start);
    if(!slot||!(Date.parse(fresh.callback_offers_until||'')>Date.now())||Date.parse(start)<=Date.now()||config.provider==='manual')fail(409,'These times have expired. Refresh availability and select a time again.');
+   // Times are offered for one appointment type's length; a different type needs its own times.
+   if(String(slot.appointment_type||'')!==String(config.appointment_type||''))fail(409,'These times were for a different appointment type. Check times again.');
    if((await blockedTimes(workspace.id)).some(b=>overlaps({start:slot.start,end:slot.reserved_end},b)))fail(409,'That time is now unavailable. Refresh availability.');
    if((await activeHolds(config.host_account_id)).some(h=>overlaps({start:slot.start,end:slot.reserved_end},{start:h.start,end:h.reserved_end})))fail(409,'That time was just taken. Refresh availability to choose another.');
   }

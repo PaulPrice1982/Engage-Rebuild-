@@ -33,6 +33,9 @@ import {createTurnGate,createBargeIn,turnDetection,deviceProfile,expectsReply,no
 import {deviceClass,createTurnTakingStats} from '../shared/turn-taking.ts';
 import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
+// v0.7 live
+import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,voiceGuardEvents,GUARDED_VOICE_NOTE} from '../shared/live-turn-plan.ts';
+import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
 import {formInstructions} from '../shared/live-form.ts';
@@ -303,6 +306,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   handoffConfig(service,workspace,conversation,behaviour).then((config:any)=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
   adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
  let lastVisitor={id:'',text:'',at:Date.now()};
+ // v0.7 live START
+ let guarded:{decision:any,saved:Promise<any>}|null=null,lastAgentText='',guardNote='';
+ // v0.7 live END
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:async(query:string,limit:number)=>{const index:any=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
@@ -313,7 +319,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
  const liveApproved=await liveApprovedAnswers(service,workspace).catch(()=>[]);
  const toolDefinitions=await actionTools;
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live);
+ // v0.7 live: one builder for the call's instructions, so an update after a guarded turn keeps its note.
+ // Form-aware Live: the builder also carries the form on screen, so every update keeps it current.
+ const voiceInstructions=()=>buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote;
+ const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
@@ -327,9 +336,27 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const socket=new Socket(call.url,{headers:{Authorization:'Bearer '+auth.apiKey},handshakeTimeout:10000,maxPayload:2*1024*1024});entry.socket=socket;
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   const brain=createLiveVoiceBrain({send:sendProvider,tools:live.run,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
-   saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,sources:[],grounded:false});
-    lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};return message;},
+   saveVisitor:async(text:string)=>{
+    // v0.7 live START: safeguarding, the sector policy pack and "stop" apply to Live voice as they do to text. The check is
+    // plain text on the transcript (no database or model call); a hit cancels whatever Live has started and has it say
+    // the fixed, approved reply instead. The guarded turn is recorded by guardTurn, as on text.
+    const decision=guardDecision(workspace,conversation,text,{lastAgentAsked:/\?\s*$/.test(lastAgentText)});
+    if(decision){for(const event of voiceGuardEvents(decision.reply))sendProvider(event);guardNote=GUARDED_VOICE_NOTE;
+     sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
+    // v0.7 live END
+    const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,sources:[],grounded:false});
+    lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};
+    // v0.7 live START
+    if(decision)guarded={decision,saved:guardTurn({service,workspace,conversation,token:'',visitorMessage:message,turnKey:'',inputRevision:-1,decision,channel:'voice',
+     lock:(work:any)=>atomic('conversation:'+conversation.id,work)}).catch(()=>null)};
+    // v0.7 live END
+    return message;},
    saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{
+    // v0.7 live START: a guarded turn is already saved; the spoken fixed reply (or the response it cancelled) is not saved twice.
+    if(guarded){const turn=guarded;if(!interrupted)guarded=null;const saved:any=await turn.saved;
+     return {messageId:saved?.messageId||'',sources:[],grounded:false,bd:null,answerStatus:turn.decision.answerStatus,stopVoice:turn.decision.stopVoice,offerPerson:saved?.offerPerson===true};}
+    if(!interrupted)lastAgentText=String(text||'');
+    // v0.7 live END
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
@@ -338,10 +365,13 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
+     // v0.7 live START: claim gating for Live voice. A spoken claim the server has not confirmed is corrected at once.
+     if(!interrupted&&unconfirmedClaims(text,fresh).length)sendProvider(sayExactly(VOICE_CLAIM_CORRECTION));
+     // v0.7 live END
      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});
      const learned=live.ops.length>0;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
-     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)}});});
+     if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
     return {messageId:message.id,sources,grounded,bd};},
    onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});

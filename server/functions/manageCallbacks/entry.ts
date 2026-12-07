@@ -7,7 +7,7 @@ import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace,findWorkspaceByKey} from '../../shared/access.ts';
 import {widgetAccess,digestToken,newToken,normaliseOrigin} from '../../shared/guardrails.ts';
 import {callbackDraft,callbackSnapshot,platformDefault,saveCallbackDraft} from '../../shared/callback-config.ts';
-import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES} from '../../shared/callback-schema.ts';
+import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES,TYPE_KEY,appointmentConversation,appointmentTypes,withAppointmentTypes,forAppointmentType} from '../../shared/callback-schema.ts';
 import {createCallback,offerSlots,publicResult,recoverCallback,reserveCallback,audit} from '../../shared/callback-service.ts';
 import {calendarClient} from '../../shared/callback-calendar.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
@@ -26,27 +26,36 @@ export default async function(req:Request){try{
   const baseConfig=await atomic('callback-session:'+conversation.id,async()=>{const row=await entity('Conversation').get(conversation.id);if(row.callback_config)return row.callback_config;const snapshot=await callbackSnapshot(ws.id);await entity('Conversation').update(row.id,{callback_config:snapshot});return snapshot;});
   const bank=await handoffConfig(client.asServiceRole,ws,conversation),team=teamHandover(conversation.voice_form?.config?.team_handover||bank?.meta?.team_handover);
   // v0.7 handoff stream: team calendars route the meeting to a named person (server/shared/team-calendars.ts); unchanged when none are set.
-  const config=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
-  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields}});
+  const routed=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
+  // Appointment types (release candidate 2): an appointment asks for its type when there is a choice, and its length
+  // comes from that type. Callbacks and businesses without types are unchanged. The older one-question-at-a-time voice
+  // form (no Live engine) keeps the single length: it checks times before it could ask the type.
+  const appointment=appointmentConversation(conversation,routed)&&!conversation.voice_form;
+  const config=appointment?forAppointmentType(withAppointmentTypes(routed),body.answers?.[TYPE_KEY]):routed;
+  const types=appointment?appointmentTypes(routed):[];
+  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types}});
   if(body.action==='availability'){
+   if(types.length>1&&!config.appointment_type)return Response.json({error:'Choose the appointment type first.',fields:{[TYPE_KEY]:'Choose the appointment type first.'}},{status:400});
    if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');
    await entity('Conversation').update(conversation.id,{callback_last_availability:new Date().toISOString()});
-   let result;try{result=await offerSlots(config);}catch{result={slots:[],reason:'Live availability could not be checked. You can request manual follow-up.'};console.warn(JSON.stringify({event:'callback_availability_failed',workspaceId:ws.id,conversationId:conversation.id}));}
-   await entity('Conversation').update(conversation.id,{callback_offers:result.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});return Response.json({...result,timezone:config.timezone});
+   let result;try{result=await offerSlots(config);result={...result,slots:(result.slots||[]).map((s:any)=>({...s,...(config.appointment_type?{appointment_type:config.appointment_type}:{})}))};}catch{result={slots:[],reason:'Live availability could not be checked. You can request manual follow-up.'};console.warn(JSON.stringify({event:'callback_availability_failed',workspaceId:ws.id,conversationId:conversation.id}));}
+   await entity('Conversation').update(conversation.id,{callback_offers:result.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});return Response.json({...result,timezone:config.timezone,duration:config.duration,...(config.appointment_type?{appointmentType:config.appointment_type}:{})});
   }
   config.fields=scopedHandoverFields(config.fields,team,body.answers||{});
   const result=await createCallback(ws,conversation,config,body);if(result.errors)return Response.json({error:'Check the highlighted details.',fields:result.errors},{status:400});if(config.assigned_person)result.row=await recordAssignment(ws,result.row,config.assigned_person).catch(()=>result.row);
   // LEAD-01/02/05: store the route on the request and tell the visitor the confirmed next step; the expert's summary is
   // sent in the background so the confirmation is not delayed.
   const handoff=await routeHandoff(client.asServiceRole,ws,conversation,result.row);
-  return Response.json(handoff?{...publicResult(handoff.row),nextStep:handoff.route.visitorStep}:publicResult(result.row));
+  // A booked appointment ends on its own confirmation line; the qualification next step is for requests the team follows up.
+  const booked=result.row.appointment_kind==='appointment'&&result.row.reservation_state==='reserved';
+  return Response.json(handoff&&!booked?{...publicResult(handoff.row),nextStep:handoff.route.visitorStep}:publicResult(handoff?.row||result.row));
  }
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
  const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};
  if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
   const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;
-  const availabilityKeys=['provider','timezone','duration','buffer','notice_hours','horizon_days','hours'];
+  const availabilityKeys=['provider','timezone','duration','appointment_types','buffer','notice_hours','horizon_days','hours'];
   if(['availability','questions'].includes(body.scope)){
    const keys=body.scope==='availability'?availabilityKeys:['fields'];const source=body.action==='reset'?{...current.defaults.config,provider:'internal',fields:[]}:input.config;
    input.config={...current.draft.config,...Object.fromEntries(keys.filter(key=>source[key]!==undefined).map(key=>[key,source[key]]))};

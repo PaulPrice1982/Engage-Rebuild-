@@ -17,6 +17,7 @@ export function validateConfig(raw:any){
  c.name_enabled=true;c.privacy_text=clean(c.privacy_text,800);if(!c.privacy_text)throw Error('Privacy wording is required.');
  if(!Array.isArray(c.hours)||!c.hours.length||c.hours.length>14)throw Error('Set between 1 and 14 weekly callback windows.');
  c.hours=c.hours.map((s:any)=>{const m=String(s).match(/^([0-6]):([0-2]\d):([0-5]\d)-([0-2]\d):([0-5]\d)$/);if(!m||+m[2]>23||+m[4]>23||(+m[4]*60+ +m[5])<=(+m[2]*60+ +m[3]))throw Error('Use weekly windows such as 1:09:00-17:00 (Monday).');return s;});
+ c.appointment_types=validTypes(c.appointment_types);
  if(!Array.isArray(c.fields)||c.fields.length>20)throw Error('Use at most 20 website questions.');
  const keys=new Set(['name','email','phone','timezone','details','company','__proto__','prototype','constructor']);
  c.fields=c.fields.map((f:any)=>{
@@ -31,6 +32,39 @@ export function validateConfig(raw:any){
  });
  return c;
 }
+// Appointment types with their own length (release candidate 2). The shape is deliberately plain so a business, or a
+// set of sector defaults, can fill it in: appointment_types:[{label:'Bridal try-on',duration:90},{label:'Fitting',duration:45}].
+// With no types (the default) every appointment uses the one `duration`, exactly as before. With one type, it is used
+// without asking. With two or more, the appointment form asks "Appointment type" first (field key appointment_type)
+// and the times offered, the reservation and the diary event all use that type's length. Callbacks keep `duration`.
+export const TYPE_KEY='appointment_type';
+// An appointment (not a callback): a voice form booking into the internal calendar, or a Live-opened appointment form.
+export function appointmentConversation(conversation:any,config:any){return (conversation?.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal')||(!!conversation?.live_booking_at&&conversation.guided_request_type==='appointment'&&config.provider!=='manual');}
+export function validTypes(raw:any){
+ if(raw==null||raw==='')return [];
+ if(!Array.isArray(raw)||raw.length>10)throw Error('Use at most 10 appointment types.');
+ const seen=new Set<string>();
+ return raw.map((t:any)=>{const label=clean(t?.label,60),duration=Number(t?.duration);
+  if(!label)throw Error('Each appointment type needs a name.');
+  if(seen.has(label.toLowerCase()))throw Error('Appointment type names must be different.');seen.add(label.toLowerCase());
+  if(!Number.isInteger(duration)||duration<5||duration>240)throw Error('Appointment lengths must be whole minutes from 5 to 240.');
+  return {label,duration};});
+}
+export function appointmentTypes(config:any){try{return validTypes(config?.appointment_types);}catch{return [];}}
+// The config for an appointment: the type question added when there is a choice to make.
+export function withAppointmentTypes(config:any){
+ const types=appointmentTypes(config);if(types.length<2)return config;
+ const field={key:TYPE_KEY,label:'Appointment type',type:'single_select',required:true,help:'',max_length:300,options:types.map(t=>t.label),condition:null};
+ return {...config,fields:[field,...(config.fields||[]).filter((f:any)=>f.key!==TYPE_KEY)]};
+}
+// The config for one chosen type: its length replaces `duration`. Unknown or missing type: the config is unchanged
+// apart from appointment_type:'' so callers can tell that a choice is still needed.
+export function forAppointmentType(config:any,label:any){
+ const types=appointmentTypes(config);if(!types.length)return config;
+ const chosen=types.length===1?types[0]:types.find(t=>t.label.toLowerCase()===String(label??'').trim().toLowerCase());
+ return chosen?{...config,duration:chosen.duration,appointment_type:chosen.label}:{...config,appointment_type:''};
+}
+export function typeDuration(config:any,label:any){return forAppointmentType(config,label).duration;}
 export function typedAnswers(config:any,raw:any){
  const errors:any={},values:any={};
  for(const f of config.fields){if(!visible(f,values))continue;let value=raw?.[f.key];
