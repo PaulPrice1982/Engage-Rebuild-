@@ -25,7 +25,7 @@ function decodeFiles(body:any){
  if(files.length>BATCH_LIMITS.files)return {error:'Choose at most '+BATCH_LIMITS.files+' transcripts at once.',status:413};
  const decoded:{name:string,format:string,bytes:Buffer}[]=[];let total=0;
  for(const file of files){
-  const format=formatOf(file?.fileName);if(!format)return {error:'Upload .txt, .srt, .vtt, .docx or .xlsx transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',status:400};
+  const format=formatOf(file?.fileName);if(!format)return {error:'Upload .txt, .srt, .vtt, .docx, .xlsx, .xls or .csv transcripts ('+String(file?.fileName||'a file').slice(0,60)+' is not one).',status:400};
   const encoded=String(file?.contentBase64||'');if(!encoded||encoded.length>Math.ceil(LIMITS.bytes*4/3)+8)return {error:String(file?.fileName||'A transcript').slice(0,60)+' is empty or larger than 2 MB.',status:413};
   const bytes=Buffer.from(encoded,'base64');if(bytes.length>LIMITS.bytes)return {error:String(file?.fileName||'A transcript').slice(0,60)+' is larger than 2 MB.',status:413};
   total+=bytes.length;if(total>BATCH_LIMITS.bytes)return {error:'The transcripts together are larger than 8 MB. Import them in smaller groups.',status:413};
@@ -62,11 +62,13 @@ export default async function(req:Request){
   if(body.action==='buildJourneys'){
    const files=decodeFiles(body);if('error' in files)return fail(String(files.error),Number(files.status));
    const percent=Number(body.rarePercent);
-   const {job,duplicate}=await enqueueUpload({workspace,user,type:'journey_import',requestId:String(body.requestId||'').slice(0,80),
+   // v0.7 uploads: the page sends a request id, so a double click or a resend returns the same job; the same files
+   // while a job holding them is still running also return that job.
+   const {job,duplicate,same_content}=await enqueueUpload({workspace,user,type:'journey_import',requestId:String(body.requestId||'').slice(0,80),repeat:body.repeat===true,
     files:files.decoded.map(file=>({name:file.name,format:file.format,bytes:file.bytes})),payload:{rare_percent:Number.isFinite(percent)&&percent>=1&&percent<=50?Math.round(percent):10}});
    // Detent staff uploading for a customer is recorded in the staff audit log.
    if(user?.role==='admin'&&!duplicate)await recordStaffAudit(service,{workspaceId:workspace.id,actor:email,action:'conversation_journeys_upload',after:{job:job.id,files:files.decoded.length},reason:'Conversations uploaded to build draft journeys'}).catch(()=>{});
-   return Response.json({job,duplicate},{status:202});
+   return Response.json({job,duplicate,same_content:!!same_content},{status:202});
   }
   let generatedTexts:string[]|null=null,generatedReport:any=null;
   if(body.action==='generate'){
@@ -96,7 +98,7 @@ export default async function(req:Request){
     if(previous&&body.newRevision!==true)return Response.json({import:summary(previous),duplicate:true,draft:draftGraph(record)});
     const read=await readConversationFiles(decoded);if('error' in read)return fail(String(read.error),Number(read.status));
     const {texts,topics,subtitle}=read;
-    const format=decoded.length===1?(['docx','xlsx'].includes(decoded[0].format)?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
+    const format=decoded.length===1?(['docx','xlsx','xls','csv'].includes(decoded[0].format)?'txt':decoded[0].format):(subtitle&&decoded.every(item=>item.format===decoded[0].format)?decoded[0].format:'txt');
     const name=decoded.length===1?decoded[0].name:decoded.length+' transcripts';
     const result=await buildJob({service,workspace,record,email,texts,topics,format,name,purpose:body.purpose,digest,previous});
     if(result.error)return fail(result.error,400);

@@ -9,9 +9,12 @@ import {Checkbox} from '@/components/ui/checkbox';
 import AddKnowledgeDialog from './AddKnowledgeDialog';
 import UploadJobs from './UploadJobs';
 import RowMenu from '@/components/portal/RowMenu';
+import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 const icons={document:FileText,website:Globe,text:AlignLeft};
-const stateOf=s=>s.archived?'Archived':s.status==='failed'?'Processing failed':s.approved?'Approved':'Awaiting approval';
-const badgeOf=state=>state==='Approved'?'ep-badge ep-live':state==='Archived'?'ep-badge ep-disabled':state==='Processing failed'?'ep-badge ep-disabled':'ep-badge ep-review';
+// v0.7 uploads: a source the server is still reading is "Uploaded, processing", never "Awaiting approval"; "In use" means
+// what the reply path uses (approved, ready and not archived), and a source still processing is never in use.
+const stateOf=s=>s.archived?'Archived':s.status==='failed'?'Processing failed':s.status==='processing'?'Uploaded, processing':s.approved&&s.status==='ready'?'In use':'Awaiting approval';
+const badgeOf=state=>state==='In use'?'ep-badge ep-live':state==='Archived'?'ep-badge ep-disabled':state==='Processing failed'?'ep-badge ep-disabled':'ep-badge ep-review';
 export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,suggestionsOpen=false,onSuggestions=undefined}){
  const [loadFailed,setLoadFailed]=useState(false),[uploadsKey,setUploadsKey]=useState(0);
  const [sources,setSources]=useState([]),[loading,setLoading]=useState(true),[add,setAdd]=useState(false),[review,setReview]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState([]),[confirmDelete,setConfirmDelete]=useState(false),[notice,setNotice]=useState('');
@@ -20,6 +23,13 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
  // UI prototype list page (07/12/2026): usage month and activity filter, hits per source, Quick actions.
  const [month,setMonth]=useState(currentMonth()),[activity,setActivity]=useState('all');
  const {hits}=useUsageHits(workspace.id,'knowledge',month);
+ // v0.7 knowledge stream: Find suggestions opens a docked panel of questions (from conversations and uploaded
+ // transcripts and spreadsheets) that approved knowledge does not answer yet. Used when the console passes no
+ // onSuggestions (the old behaviour updates panel is retired).
+ const [findOpen,setFindOpen]=useState(false);
+ const ownSuggestions=!onSuggestions;
+ const openSuggestions=onSuggestions||(()=>setFindOpen(open=>!open));
+ const suggestCall=useCallback(async(name,payload={})=>{const r=await base44.functions.invoke('manageInstantReplies',{workspaceId:workspace.id,action:name,...payload});const data=r?.data??r;if(data?.error)throw Error(data.error);return data;},[workspace.id]);
  const [autoApprove,setAutoApprove]=useState(workspace.auto_approve_sources===true),[savingApproval,setSavingApproval]=useState(false);
  useEffect(()=>setAutoApprove(workspace.auto_approve_sources===true),[workspace.id,workspace.auto_approve_sources]);
  const changeApproval=async enabled=>{
@@ -70,12 +80,13 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   }catch(e){setError(e?.response?.data?.error||'The selected sources could not be updated.');}
   finally{setBusy(false);}
  };
- return <div>
+ return <div className={ownSuggestions?'ep-screen'+(findOpen?' ep-has-panel':''):undefined}><div className="min-w-0">
   <div className="ep-toolbar">
    {onSuggestions&&<Button aria-expanded={suggestionsOpen} onClick={onSuggestions}><Sparkles className="mr-2 h-4 w-4"/>Suggested improvements</Button>}
    <Button variant={onSuggestions?'outline':'default'} className={onSuggestions?undefined:'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]'} disabled={savingApproval} onClick={()=>setAdd(true)}><Plus className="mr-2 h-4 w-4"/>Add knowledge</Button>
+   {ownSuggestions&&<Button variant="outline" aria-expanded={findOpen} onClick={openSuggestions}><Sparkles className="mr-2 h-4 w-4"/>Find suggestions</Button>}
    <label className="ep-search"><span className="sr-only">Search knowledge</span><Search aria-hidden="true"/><input className="ep-field" type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search knowledge…"/></label>
-   <label><span className="sr-only">Status</span><select className="ep-field" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">All statuses</option>{['Approved','Awaiting approval','Processing failed','Archived'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
+   <label><span className="sr-only">Status</span><select className="ep-field" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">All statuses</option>{['In use','Awaiting approval','Uploaded, processing','Processing failed','Archived'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
    <label className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold">Auto approve<select aria-label="Auto approve" disabled={savingApproval} className="ep-field" value={autoApprove?'on':'off'} onChange={event=>changeApproval(event.target.value==='on')}><option value="on">On</option><option value="off">Off</option></select></label>
   </div>
   <UsageFilters month={month} onMonth={setMonth} activity={activity} onActivity={setActivity}/>
@@ -103,7 +114,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   </li>;})}</ul>}
   <QuickActions items={[
    {label:'Add knowledge',detail:'Add a source to review',icon:Plus,onClick:()=>setAdd(true),disabled:savingApproval},
-   ...(onSuggestions?[{label:'Find suggestions',detail:'Review suggested improvements',icon:Sparkles,onClick:onSuggestions}]:[]),
+   {label:'Find suggestions',detail:onSuggestions?'Review suggested improvements':'Questions your knowledge does not answer yet',icon:Sparkles,onClick:openSuggestions},
    {label:'Show archived sources',detail:'Filter to archived knowledge',icon:Archive,onClick:showArchived},
   ]}/>
   <Dialog open={confirmDelete} onOpenChange={open=>{if(!busy){setConfirmDelete(open);if(!open)setDeleteOne(null);}}}><DialogContent>
@@ -118,5 +129,5 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
    {review?.speakability?.length>0&&<section aria-label="Hard to read aloud" className="max-h-48 overflow-y-auto rounded border p-3"><p className="text-sm font-medium">Hard to read aloud</p><p className="text-xs text-muted-foreground">The assistant may say this text out loud. Rewriting these parts helps it sound natural. They do not stop approval.</p><ul className="mt-2 space-y-2 text-sm">{review.speakability.map((issue,index)=><li key={issue.code+index}><span className="italic">“{issue.excerpt}”</span> <span className="text-muted-foreground">{issue.advice}</span></li>)}</ul></section>}
    <div className="flex flex-wrap justify-end gap-3">{review?.source?.approved?<Button disabled={busy} variant="outline" onClick={()=>action(review.source,'withdraw')}>Withdraw approval</Button>:<Button disabled={busy||review?.source?.archived||!review?.content} onClick={()=>action(review.source,'approve')}>Approve for agent</Button>}<Button variant="ghost" onClick={()=>setReview(null)}>Close</Button></div>
   </DialogContent></Dialog>
- </div>;
+ </div>{ownSuggestions&&<SuggestionsDrawer kind="knowledge" open={findOpen} call={suggestCall} listAction="proposals" onClose={()=>setFindOpen(false)}/>}</div>;
 }

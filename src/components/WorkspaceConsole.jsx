@@ -2,11 +2,13 @@ import {RegionalContext} from '@/lib/RegionalContext';
 import TelemetryDashboard from '@/components/TelemetryDashboard';
 import TenantPreferences from '@/components/TenantPreferences';
 import ConnectionsMarketplace from '@/components/ConnectionsMarketplace';
+import HandoverEmailSettings from '@/components/handover/HandoverEmailSettings';
 import CustomerDataSettings from '@/components/admin/CustomerDataSettings';
 import CustomerLearningSettings from '@/components/admin/CustomerLearningSettings';
 import SmallTalkStaffSettings from '@/components/admin/SmallTalkStaffSettings';
 import StaffControlsPanel from '@/components/admin/StaffControlsPanel';
 import LeadsInbox from '@/components/leads/LeadsInbox';
+import AppointmentHandling from '@/components/calendar/AppointmentHandling';
 import { useEffect, useState } from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {useWorkspaceSidebar} from '@/lib/ConsoleNavigationContext';
@@ -45,6 +47,8 @@ import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabil
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
 import CustomerCarePanel from '@/components/care/CustomerCarePanel';
+// v0.7 seller: Your best seller (customer and staff)
+import BestSellerPanel from '@/components/seller/BestSellerPanel';
 
 export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
   const [ws, setWs] = useState(workspace);
@@ -87,6 +91,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
             </div>
             <CustomerLearningSettings workspace={ws} onChange={update}/>
             <SmallTalkStaffSettings workspace={ws} onChange={update}/>
+            {/* The customer's own choice of how appointment requests are handled: shown to Detent staff, read-only. */}
+            <AppointmentHandling workspace={ws} readOnly/>
           </div>
         </details>
         {ws.onboarding?.status==='draft'&&<p className="ep-staff-notice">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}
@@ -99,6 +105,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='charges'&&<ChargesPage workspace={ws}/>}
         {section==='billing'&&adminMode&&<PlanBillingPanel workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
+        {section==='connections'&&<HandoverEmailSettings key={ws.id} workspace={ws}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='actions'&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
@@ -116,6 +123,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         </div>}
         {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
+        {section==='seller'&&<div><BestSellerPanel key={ws.id} workspace={ws} adminMode={adminMode}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='proactive'&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}

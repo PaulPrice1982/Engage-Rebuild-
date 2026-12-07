@@ -361,6 +361,18 @@
     "openai_project_id": {
       "type": "string",
       "description": "v0.7 cost: the customer's own OpenAI project (proj_...), so the OpenAI Costs API gives its exact actual cost. Staff-edited, audited."
+    },
+    "handover_recipients": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "default": [],
+      "description": "v0.7 handover: handover email addresses, pending until confirmed by link (only the token's SHA-256 digest is stored)"
+    },
+    "calendar_health": {
+      "type": "object",
+      "description": "v0.7 booking reliability: whether the connected diary needs reconnecting (state, provider, since, notified_at, checked_at). Set by shared/calendar-health.ts; no tokens or provider responses."
     }
   },
   "required": [

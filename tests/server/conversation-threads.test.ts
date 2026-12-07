@@ -179,14 +179,15 @@ test('answer cache: a kept answer is stored without the offer, and a cached repl
  assert.equal(offers(fresh.answer),0);
 }));
 
-test('staff see the topics: the handover summary email lists every interest, and the help explains the setting',async()=>{
- const {handoffSummaryText}=await import('../../server/shared/handoff-summary.ts');
+test('staff see the topics: the handover email and brief list every interest, and the help explains the setting',async()=>{
+ const {prospectDetails,structuredBrief}=await import('../../server/shared/handover.ts');
  const {readFileSync}=await import('node:fs');
- const outcome={route:'research',explanation:['Synthetic reason.'],dimensions:{}};
  const conversation={conversation_state:{schema:1,threads:{turn:3,topics:[{id:'aurora-gown',label:'Aurora gown',status:'paused',turns:2,asked:true},{id:'cathedral-veils',label:'Cathedral veils',status:'active',turns:1}]}}};
- const body=handoffSummaryText({business_name:'Synthetic Bridal',id:'ws'},{id:'r1',name:'Jo Synthetic'},outcome,'CallbackRequest',topicsSummary(conversation)).body;
- assert.match(body,/Interests in this conversation: Aurora gown \(paused\), Cathedral veils/);
- assert.doesNotMatch(handoffSummaryText({business_name:'Synthetic Bridal',id:'ws'},{id:'r1',name:'Jo'},outcome,'CallbackRequest').body,/Interests/);
+ const ctx=(conversations:any[])=>({workspace:{id:'ws',business_name:'Synthetic Bridal'},kind:'CallbackRequest',type:'callback',record:{id:'r1',name:'Jo Synthetic'},conversations,messages:[],labels:{},answers:{},
+  timezone:'Europe/London',fullName:'Jo Synthetic',firstName:'Jo',route:null,safeguarding:''});
+ assert.deepEqual(prospectDetails(ctx([conversation])).find(([label]:any)=>label==='Interests in this conversation'),['Interests in this conversation','Aurora gown (paused), Cathedral veils']);
+ assert.match(structuredBrief(ctx([conversation])),/Interests in this conversation: Aurora gown \(paused\), Cathedral veils/);
+ assert.equal(prospectDetails(ctx([{}])).some(([label]:any)=>label==='Interests in this conversation'),false);
  const articles=JSON.parse(readFileSync(new URL('../../server/content/engage-help.json',import.meta.url),'utf8'));
  const article=articles.find((a:any)=>a.key==='conversation-topics');
  assert.match(article.body,/Offer to return to earlier topics/);assert.doesNotMatch(article.body,/—/);

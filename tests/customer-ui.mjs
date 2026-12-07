@@ -28,13 +28,19 @@ function mount(file,name,globals){
 const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
+ // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
+ 'BookingHealthBanner',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
  'CalendarGrid','MiniMonth','CalendarLegend',
+ // How appointment requests are handled: the Calendar page renders the choice as a child component; stubbed like every other child (checked below).
+ 'AppointmentHandling',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
- 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
+ 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
+ // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
+ 'InstantReplyForm','InstantReplyImport'];
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
@@ -129,8 +135,11 @@ check(liveStarts===1&&standardStarts===0,'Start voice uses natural conversation 
 check(unlocks===1,'Start voice unlocks sound for the reply within the tap (iPad and iPhone)');
 async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'A customer answer'}});tree=chat.render(chatProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(chatProps);}
 await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
-await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'),'qualified accepted callback displays its form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&!n.props.appointment),'qualified accepted callback displays its form');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
+// A business with a published bookable calendar lets the visitor pick the appointment time on the same calendar form.
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&n.props.appointment===true)&&!nodes(tree).some(n=>n.type==='EnquiryForm'),'a bookable appointment shows appointment times, not a request form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true,appointmentType:'Fitting'});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.appointmentType==='Fitting','the appointment type the assistant inferred is chosen in the form');
 // Spec v3.2 D3: details the visitor typed in the chat are passed to the on-screen form to check, not asked for again.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback',prefill:{name:'Jane Example',email:'jane@example.invalid'}});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.prefill?.email==='jane@example.invalid','typed details reach the callback form as prefill');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',prefill:{phone:'07700 900123'}});check(nodes(tree).find(n=>n.type==='EnquiryForm')?.props.prefill?.phone==='07700 900123','typed details reach the appointment form as prefill');
@@ -140,6 +149,13 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const valueOf=label=>nodes(formTree).find(n=>n.type==='label'&&words(n).startsWith(label))?.children.flatMap(nodes).find(n=>n.type==='input')?.props.value;
  check(valueOf('Name')==='Jane Example'&&valueOf('Email address')==='jane@example.invalid'&&valueOf('Phone number')==='07700 900123','the callback form opens filled with the typed details');
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
+ // Release candidate 2: an appointment with types shows each type's length, starts on the inferred type and checks times
+ // for that type.
+ const typeCalls=[];const typedForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{typeCalls.push(body);return {data:body.action==='context'?{config:{fields:[{key:'appointment_type',label:'Appointment type',type:'single_select',required:true,options:['Bridal try-on','Fitting']}],appointment_types:[{label:'Bridal try-on',duration:90},{label:'Fitting',duration:45}],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}:{slots:[{start:'2026-12-08T09:00:00.000Z',end:'2026-12-08T09:45:00.000Z',label:'Tuesday 8 December at 9am'}],duration:45}};}}},crypto:{randomUUID:()=>'key'}});
+ const typedProps={...formProps,appointment:true,appointmentType:'Fitting'};let typedTree=typedForm.render(typedProps);await flush();typedTree=typedForm.render(typedProps);typedTree=typedForm.render(typedProps);
+ check(words(typedTree).includes('Bridal try-on: 90 minutes · Fitting: 45 minutes')&&words(typedTree).includes('Book an appointment'),'the appointment form shows each type and its length');
+ await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
+ check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
@@ -284,6 +300,20 @@ let added;const questionDialog=mount('src/components/bd/CallbackQuestionDialog.j
 const dialogProps={open:true,onOpenChange(){},fields:callbackConfig.fields,onAdd:question=>{added=question;}};
 tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='input'&&n.props.maxLength===120).props.onChange({target:{value:'Preferred finish'}});tree=questionDialog.render(dialogProps);nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
 check(added.key==='question_2'&&added.label==='Preferred finish','popup creates a unique hidden ID and preserves question wording');
+// Release candidate 2: the calendar's length is "Appointment length", and appointment types each get their own length.
+{const saves=[];const hoursSettings=mount('src/components/bd/CallbackSettings.jsx','WorkspaceCallbackSettings',{...components,WeeklyHoursDialog:'WeeklyHoursDialog',hoursSummary:hours=>hours.join(' · '),CallbackQuestionDialog:'CallbackQuestionDialog',Badge:'Badge',base44:{functions:{invoke:async(name,body)=>{if(body.action==='saveDraft')saves.push(body);return {data:{draft:{config:callbackConfig},defaults:{config:callbackConfig},connections:[]}};}}}});
+ const props={workspace,availability:true};let view=hoursSettings.render(props);await flush();view=hoursSettings.render(props);
+ check(words(view).includes('Appointment length (minutes)')&&!words(view).includes('Callback minutes'),'the calendar length reads "Appointment length" when there are no types');
+ let editorChanges=[];const editor=mount('src/components/bd/CallbackSettings.jsx','AppointmentTypes',{...components});
+ let editorTree=editor.render({types:[],onChange:types=>editorChanges.push(types)});
+ nodes(editorTree).find(n=>n.type==='Button'&&words(n)==='Add appointment type').props.onClick();
+ editorTree=editor.render({types:editorChanges.at(-1),onChange:types=>editorChanges.push(types)});
+ nodes(editorTree).find(n=>n.type==='input'&&n.props.maxLength===60).props.onChange({target:{value:'Fitting'}});
+ check(editorChanges.at(-1)[0].label==='Fitting'&&editorChanges.at(-1)[0].duration===30&&words(editorTree).includes('Length (minutes)'),'the appointment types editor adds a named type with its length');
+ nodes(view).find(n=>n.type?.name==='AppointmentTypes').props.onChange(editorChanges.at(-1));view=hoursSettings.render(props);
+ check(words(view).includes('Callback length (minutes)'),'with appointment types, the single length is the callback length');
+ await nodes(view).find(n=>n.type==='Button'&&words(n)==='Save draft').props.onClick();await flush();
+ check(saves.at(-1)?.scope==='availability'&&saves.at(-1).config.appointment_types?.[0]?.label==='Fitting'&&saves.at(-1).config.appointment_types[0].duration===30,'appointment types are saved with the calendar settings');}
 let spoken=[],simulated=[];const draft=mount('src/components/bd/BdDraftTest.jsx','BdDraftTest',{...settingsGlobals,window:{speechSynthesis:{cancel(){},speak:utterance=>spoken.push(utterance.text)},SpeechSynthesisUtterance:class{constructor(text){this.text=text;}}},base44:{functions:{invoke:async(name,body)=>{simulated.push({name,body});return {data:{reply:'What would you like help with?',known:{}}};}}}});
 const draftProps={workspaceId:workspace.id,questions:[],meta:{}};tree=draft.render(draftProps);await nodes(tree).find(n=>n.type==='VoiceNoteButton').props.onText('I need a consultation');tree=draft.render(draftProps);
 check(simulated.at(-1).name==='manageBdSetup'&&simulated.at(-1).body.action==='simulate'&&simulated.at(-1).body.message==='I need a consultation','spoken test input uses the tenant draft simulation');
@@ -325,6 +355,28 @@ const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{..
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
 // Several knowledge files at once: uploaded one by one with progress; spreadsheets, CSV and zip files go to the
 // server; a refused file (example conversations) is reported without stopping the others.
+// How appointment requests are handled: the customer's choice, with a plain explanation of each option. The diary option
+// is unavailable, with the reason, until a diary is published; choosing calls the server, which does the test read.
+{const {mount:mountUi,nodes:all,words:text,flush:settle}=uiMount;const calls=[];let reply={chosen:'',effective:'enquiry',provider:'',diary:'',changed_at:'',changed_by:'',unavailable:null,diaryReason:'Connect your Outlook diary in the calendar settings below and publish them first.'};
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='setHandling'){reply={...reply,chosen:body.value,effective:body.value,changed_at:'2026-12-07T21:05:00Z',changed_by:'owner@example.invalid'};}return {data:{handling:reply}};};
+ const view=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});const props={workspace:{id:'w1'}};
+ view.render(props);await settle();let tree=view.render(props);
+ const radio=value=>all(tree).find(n=>n.type==='input'&&n.props.value===value);
+ check(calls[0]?.name==='manageCallbacks'&&calls[0].body.action==='handling','the choice is read from the server');
+ check(text(tree).includes('Book into our Outlook diary')&&text(tree).includes('Enquiry form only')&&text(tree).includes('No times are ever offered'),'both options are shown with a plain explanation');
+ check(radio('diary').props.disabled===true&&text(tree).includes('Not available yet: Connect your Outlook diary'),'the diary option explains why it is unavailable');
+ reply={...reply,provider:'outlook',diary:'Outlook',diaryReason:''};const ready=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ ready.render(props);await settle();tree=ready.render(props);check(radio('diary').props.disabled===false,'a connected diary can be chosen');
+ await radio('diary').props.onChange();await settle();tree=ready.render(props);
+ check(calls.at(-1).body.action==='setHandling'&&calls.at(-1).body.value==='diary','choosing the diary asks the server, which reads the diary first');
+ check(text(tree).includes('Last changed 07/12/2026 21:05 by owner@example.invalid'),'who changed it and when, as DD/MM/YYYY');
+ reply={...reply,unavailable:{at:'2026-12-07T22:00:00Z',message:'Your Microsoft 365 Outlook diary needs reconnecting.'},effective:'enquiry'};const fallen=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ fallen.render(props);await settle();tree=fallen.render(props);check(all(tree).some(n=>n.props?.role==='alert'&&/needed reconnecting since 07\/12\/2026 22:00, so visitors are getting the enquiry form/.test(text(n))),'a diary that needs reconnecting is shown with when it started, and that visitors get the enquiry form');
+ const staffView=mountUi('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke}}});
+ staffView.render({...props,readOnly:true});await settle();tree=staffView.render({...props,readOnly:true});
+ check(['diary','enquiry'].every(v=>radio(v).props.disabled===true),'the Detent staff console shows the choice read-only');
+ check(!/\u2014/.test(fs.readFileSync('src/components/calendar/AppointmentHandling.jsx','utf8')),'no em dashes in the wording');
+}
 {const uploads=[];let pending=null,saved=0;
  const multi=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast(){}}),base44:{functions:{invoke:async(name,body)=>{
   uploads.push({name,file:body instanceof FormData?body.get('file').name:body.fileName,title:body instanceof FormData?body.get('title'):body.title});
@@ -418,6 +470,47 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  live=false;const offline=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async(name,body)=>({data:{items:[],live:false,message:'Instant replies are prepared once your assistant is live on your website.'}})}}});
  view=offline.render(ip);await flush();view=offline.render(ip);
  check(nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Regenerate replies')).props.disabled===true&&words(view).includes('live on your website'),'Regenerate replies waits until the assistant is live');}
+// v0.7 knowledge stream: Instant replies opens Add instant reply and Import replies; Knowledge opens Find suggestions.
+{
+ const page=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async()=>({data:{items:[],live:true}})}}});
+ const ip={workspace:{id:'tenant-a'}};let view=page.render(ip);await flush();view=page.render(ip);
+ check(words(view).includes('Press Add instant reply to write one'),'an empty list explains how to add replies');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Add instant reply')).props.onClick();view=page.render(ip);
+ const form=nodes(view).find(n=>n.type==='InstantReplyForm');
+ check(form&&typeof form.props.call==='function','Add instant reply opens the form');
+ await form.props.onSaved({message:'Your instant reply is live.',items:[{question:'Do you do alterations?',status:'edited',source:'manual',business_answer:'Yes.',kept:false,needs_check:[]}]});view=page.render(ip);
+ check(!nodes(view).some(n=>n.type==='InstantReplyForm')&&words(view).includes('Your instant reply is live.')&&words(nodes(view).find(n=>n.props['aria-label']==='Instant replies')).includes('Do you do alterations?'),'a saved reply is listed at once and the form closes');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Import replies')).props.onClick();view=page.render(ip);
+ check(nodes(view).some(n=>n.type==='InstantReplyImport'),'Import replies opens the CSV import');
+ const row=nodes(view).find(n=>n.type==='li'&&words(n).startsWith('Do you do alterations?'));
+ nodes(row).find(n=>n.type==='Button'&&words(n).endsWith('Review')).props.onClick();view=page.render(ip);
+ check(words(view).includes('Added by you with Add instant reply'),'Review says a reply was added by hand');
+ const kcalls=[];
+ const panel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name,body)=>{kcalls.push({name,body});return {data:name==='getWorkspaceData'?{items:[]}:{items:[]}};}}}});
+ const kp={workspace:{id:'tenant-a'}};let kt=panel.render(kp);await flush();kt=panel.render(kp);
+ const drawer=()=>nodes(kt).find(n=>n.type==='SuggestionsDrawer');
+ check(drawer()?.props.kind==='knowledge'&&drawer().props.open===false,'Knowledge has a Find suggestions panel, closed at first');
+ nodes(kt).find(n=>n.type==='Button'&&words(n).endsWith('Find suggestions')).props.onClick();kt=panel.render(kp);
+ check(drawer().props.open===true&&kt.props.className.includes('ep-has-panel'),'Find suggestions docks the panel beside the list');
+ await drawer().props.call('proposals',{status:'needs_answer'});
+ check(kcalls.at(-1).name==='manageInstantReplies'&&kcalls.at(-1).body.workspaceId==='tenant-a'&&kcalls.at(-1).body.action==='proposals','the panel reads the shared analysis for this workspace');
+}
+// v0.7 uploads: a source the server is still reading is never shown as awaiting approval or in use, and a save is
+// reported as in use only when the server says the saved source is approved and ready.
+{const rowsPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name)=>name==='getWorkspaceData'?{data:{items:[
+  {id:'p',title:'Brochure',status:'processing',approved:false},{id:'r',title:'Prices',status:'ready',approved:true},{id:'w',title:'Hours',status:'ready',approved:false}]}}:{data:{}}}}});
+ rowsPanel.render(props());await flush();const view=rowsPanel.render(props());
+ const badge=title=>words(nodes(view).find(n=>n.type==='li'&&words(n).includes(title)).children.find(c=>c?.props?.className==='ep-row-actions')||'');
+ check(badge('Brochure').includes('Uploaded, processing')&&!badge('Brochure').includes('Awaiting approval')&&!badge('Brochure').includes('In use'),'a source still being read says Uploaded, processing');
+ check(badge('Prices').includes('In use')&&badge('Hours').includes('Awaiting approval'),'In use only for approved, ready knowledge');
+ for(const [source,expected] of [[{id:'t',status:'ready',approved:false},'Text saved. Review and approve it to put it in use.'],[{id:'t',status:'ready',approved:true},'Text saved and in use by your assistant.']]){
+  const toasts=[];const textDialog=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast:t=>toasts.push(t.title)}),base44:{functions:{invoke:async(name,body)=>{toasts.push('request:'+name+':'+(body.requestId?'id':''));return {data:{source}};}}}});
+  const tp={workspace:{id:'tenant-a'},sources:[],open:true,onOpenChange(){},onSaved(){}};
+  let tv=textDialog.render(tp);nodes(tv).find(n=>n.type==='Tabs').props.onValueChange('text');tv=textDialog.render(tp);
+  const form=nodes(tv).find(n=>n.type==='form'&&nodes(n).some(i=>i.type==='Textarea'));
+  await form.props.onSubmit({preventDefault(){}});
+  check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.
@@ -523,7 +616,8 @@ console.log('9 small talk staff rule checks passed.');
  const data={hours,timezone:z,displayTimezone:z,
   items:[{id:'b1',start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:30:00.000Z',name:'Sarah Jones',service:'Initial consultation',status:'Scheduled',reservation:'reserved',provider:'internal'},{id:'b2',start:'2026-12-10T14:30:00.000Z',end:'2026-12-10T15:15:00.000Z',name:'Amira Khan',service:'Dress fitting',status:'New',reservation:'unknown',provider:'internal'},{id:'b3',start:'2026-12-11T11:00:00.000Z',end:'2026-12-11T12:00:00.000Z',name:'Old booking',service:'Callback',status:'Cancelled',provider:'internal'}],
   blocks:[{id:'k1',start:'2026-12-09T12:00:00.000Z',end:'2026-12-09T14:00:00.000Z',note:'Staff training',allDay:false}],
-  availability:{busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
+  pending:[{id:'l1',name:'Iris Bell',email:'iris@example.invalid',phone:'+447700900222',type:'Fitting',requested:'Saturday morning'}],
+  availability:{slots:[{start:'2026-12-08T09:00:00.000Z',label:'Tuesday 8 December at 9am'}],busy:[{start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:40:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'},{start:'2026-12-11T15:00:00.000Z',end:'2026-12-11T16:00:00.000Z'}]}};
  const opened=[],blocked=[],slots=[];
  const grid=calMount('src/components/calendar/CalendarGrid.jsx','CalendarGrid',{...calendarGrid});
  const days=calendarGrid.viewDays('week','2026-12-07');
@@ -548,6 +642,11 @@ console.log('9 small talk staff rule checks passed.');
  const gridProps=()=>calNodes(panel).find(n=>n.type==='CalendarGrid').props,press=label=>{calNodes(panel).find(n=>(n.type==='Button'||n.type==='button')&&calWords(n)===label).props.onClick();panel=panelView.render({workspace:ws});};
  const first=gridProps().days;
  ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
+ // Release candidate 2: the first free time is called that, and a request awaiting confirmation shows its type, the
+ // requested time and links to contact the visitor.
+ ok(calWords(panel).includes('Next free time: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
+ const pendingRow=calNodes(panel).find(n=>n.props?.['aria-label']==='Awaiting confirmation: Iris Bell');
+ ok(pendingRow&&calWords(pendingRow).includes('Fitting · Requested: Saturday morning')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='mailto:iris@example.invalid')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='tel:+447700900222'),'a pending request shows its name, type, requested time and contact links');
  const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
  ok(panelCalls[0].action==='list'&&from<=calendarGrid.dayStart(first[0],z)&&to>=calendarGrid.dayEnd(first[6],z)&&to-from<=31*86400000,'the page loads every shown day within the 31-day list limit');
  press('Work week');ok(gridProps().days.length===5&&gridProps().days[0]===first[0],'Work week shows Monday to Friday');
@@ -557,7 +656,12 @@ console.log('9 small talk staff rule checks passed.');
  press('Today');ok(gridProps().days[0]===calendarGrid.dayKeyOf(Date.now(),z),'Today returns to the current day');
  gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});ok(calWords(panel).includes('07/12/2026 at 11:00'),'an empty-slot click asks whether to add a booking or block time');
  press('New booking');const bookingNode=calNodes(panel).find(n=>n.type?.name==='BookingDialog');ok(bookingNode?.props.lead.localStart==='2026-12-07T11:00'&&bookingNode.props.timezone===z,'New booking opens the booking form at the clicked time');
- bookingNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
+ // Release candidate 2: a confirmation the connected calendar did not take is shown to staff, not reported as booked.
+ ok(bookingNode.props.provider==='internal','the booking form is told which calendar it books into');
+ await bookingNode.props.onSaved({id:'x'},'Outlook shows that time as busy, so nothing was booked. The request is still awaiting confirmation. Choose another time.');await flush();panel=panelView.render({workspace:ws});
+ ok(calWords(panel).includes('Outlook shows that time as busy, so nothing was booked.')&&!calWords(panel).includes('Booking confirmed.'),'staff see why the calendar did not take the booking');
+ gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('New booking');
+ calNodes(panel).find(n=>n.type?.name==='BookingDialog').props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
  const blockNode=calNodes(panel).find(n=>n.type?.name==='UnavailableDialog');ok(blockNode?.props.initial.date==='2026-12-07'&&blockNode.props.initial.start==='11:00'&&blockNode.props.initial.end==='12:00','Block time opens the unavailable-time form for that hour');
  blockNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onOpenBooking(data.items[2]);panel=panelView.render({workspace:ws});
  ok(calWords(panel).includes('Cancelled')&&!calNodes(panel).some(n=>n.type==='Button'&&calWords(n)==='Cancel booking'),'a cancelled booking opens without a second cancel action');
@@ -698,4 +802,100 @@ console.log('9 small talk staff rule checks passed.');
  const poll=shopUi.mount('src/components/widget/ShopPanel.jsx','shouldPoll',{...icons,lazy:()=>'StripePayment',window:shopWindow,base44:{}});
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
+}
+
+// v0.7 handover: the handover address card (Settings, Connections), a lead's Handover panel and the Customer care warning.
+{
+ let hChecks=0;const hCheck=(value,label)=>{assert.ok(value,label);hChecks++;};
+ const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
+ const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
+ const hCalls=[];
+ const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:['owner@ivorylane.invalid'],fallback:true,staff:false};
+ const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
+  base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
+ const props={workspace:{id:'tenant-h'}};
+ settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
+ hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
+ hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the fallback recipient are shown');
+ hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
+ await hButton(tree,'Resend confirmation').props.onClick();
+ hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');
+ const input=hNodes(tree).find(n=>n.type==='Input');input.props.onChange({target:{value:'team@ivorylane.invalid'}});tree=settingsUi.render(props);
+ await hNodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await hFlush();await hFlush();tree=settingsUi.render(props);
+ hCheck(hCalls.at(-1).body.action==='add'&&hCalls.at(-1).body.emails==='team@ivorylane.invalid'&&hWords(tree).includes('emailed a confirmation link'),'adding an address sends its confirmation');
+ const record={source:'enquiry',id:'lead-1',kind:'appointment',label:'New appointment request',safeguarding:'',brief:{text:'Sarah is getting married in June 2027 and wants an ivory lace gown.',source:'ai',version:1},versions:1,
+  details:[{label:'Name',value:'Sarah Example'},{label:'Phone',value:'07700 900000'}],transcript:[{when:'07/12/2026 10:00',speaker:'Visitor',role:'visitor',text:'Hello, I would like a fitting'}],
+  email:{state:'failed',recipients:[{email:'bookings@ivorylane.invalid',state:'failed',at:'2026-12-07T10:05:00Z'}],attempts:[],sent_at:'',next_attempt_at:'',fallback:false},would_send_to:['bookings@ivorylane.invalid']};
+ const copied=[];const panelCalls=[];
+ const panel=hMount('src/components/handover/HandoverPanel.jsx','HandoverPanel',{Button:'Button',Badge:'Badge',navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
+  base44:{functions:{invoke:async(name,body)=>{panelCalls.push(body);return {data:body.action==='resend'?{handover:{...record,email:{...record.email,state:'sending'}},notice:'Handover queued to send again.'}:{handover:record}};}}}});
+ const panelProps={workspace:{id:'tenant-h'},source:'enquiry',id:'lead-1'};
+ panel.render(panelProps);await hFlush();tree=panel.render(panelProps);
+ hCheck(hWords(tree).includes('Sarah is getting married in June 2027')&&hWords(tree).includes('07700 900000')&&hWords(tree).includes('Hello, I would like a fitting'),'the brief, the prospect’s details and the conversation are shown');
+ hCheck(hWords(tree).includes('Failed')&&hNodes(tree).some(n=>n.props?.['data-handover-state']==='failed'),'a failed email is shown as failed');
+ await hButton(tree,'Copy brief').props.onClick();
+ hCheck(copied[0]===record.brief.text,'Copy brief copies the brief');
+ await hButton(tree,'Resend').props.onClick();tree=panel.render(panelProps);
+ hCheck(panelCalls.at(-1).action==='resend'&&panelCalls.at(-1).source==='enquiry'&&panelCalls.at(-1).id==='lead-1'&&hWords(tree).includes('Handover queued to send again'),'Resend queues the handover again');
+ const warning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:pending})}}});
+ warning.render(props);await hFlush();tree=warning.render(props);
+ hCheck(hWords(tree).includes('No confirmed handover address'),'Customer care warns when no handover address is confirmed');
+ const okWarning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:{...pending,recipients:[{email:'a@b.invalid',state:'confirmed'}]}})}}});
+ okWarning.render(props);await hFlush();
+ hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
+ // v0.7 booking reliability: the booking banner for the customer (Command Centre) and for Detent staff (customer care).
+ const broken={calendar:{state:'reconnect_needed',provider:'outlook',since:'2026-12-08T09:00:00.000Z'},unconfirmed:2,handover_failed:1};
+ const banner=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:broken})}}});
+ banner.render(props);await hFlush();tree=banner.render(props);
+ hCheck(hWords(tree).includes('Your Microsoft 365 Outlook diary needs reconnecting.')&&hWords(tree).includes('enquiry form')&&hNodes(tree).some(n=>n.type==='Button'&&hWords(n).includes('Reconnect diary')),'the Command Centre says the diary needs reconnecting, with a Reconnect button');
+ hCheck(hWords(tree).includes('2 bookings are not yet confirmed by the diary.')&&hWords(tree).includes('1 handover email could not be sent.'),'unconfirmed bookings and failed handover emails are shown');
+ hCheck(!/—/.test(hWords(tree)),'no em dashes in the booking banner');
+ tree=banner.render({...props,staff:true});
+ hCheck(hWords(tree).includes('The customer’s Microsoft 365 Outlook diary needs reconnecting.')&&!hNodes(tree).some(n=>n.type==='Button'),'staff see the same state without a Reconnect button');
+ const fine=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:{calendar:{state:'ok'},unconfirmed:0,handover_failed:0}})}}});
+ fine.render(props);await hFlush();
+ hCheck(fine.render(props)===null,'no banner when all is well');
+ console.log(hChecks+' handover UI checks passed.');
+}
+// v0.7 Your best seller page: upload with the seller's name, the audio note, traits to edit or remove, Before and After
+// samples, scores and publish against the reviewed revision. Every action goes to manageSellerProfile.
+{
+ const ui=await import('./helpers/ui-mount.mjs');
+ let sellerChecks=0;const scheck=(value,label)=>{assert.ok(value,label);sellerChecks++;};
+ const evaluation={engine:'simulated',at:'2026-12-07T10:00:00Z',cases:20,before:{style:66,facts:100,repeats:65},after:{style:100,facts:100,repeats:100},seller:{style:91},instructions_overhead:{chars:1209}};
+ const profile={id:'p1',status:'draft',revision:3,seller_name:'Bridal Consultant',source_counts:{conversations:80,emails:2},unpublished_changes:false,eval_cases:20,evaluation,
+  compiled:{chars:1177,budget:1200,included:['questions'],left_out:['humour']},
+  traits:[{key:'tone',label:'Tone and register',summary:'Warm and informal.',examples:['Oh, how exciting!'],enabled:true,edited:false},{key:'humour',label:'Humour',summary:'Rarely jokes.',examples:[],enabled:false}]};
+ const view={profile,published:null,job:null,live_available:false,audio_supported:false,audio_message:'Audio recordings are not supported yet. Upload a transcript of the call instead (text, Word or a spreadsheet).',formats:['txt','xlsx'],budget:1200};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='compare')return {data:{engine:'simulated',samples:[{visitor:'Do you have lace?',before:'Yes. What is your date? What is your budget?',after:'Oh, lovely! Yes, we do. What style do you love?',seller:'Oh, how exciting! Yes, we have lace.'}]}};
+  if(body.action==='publish')return {data:{...view,published:{revision:3,published_at:'2026-12-07T10:00:00Z',published_by:'owner@example.com',chars:1177},notice:'Published. Your assistant now uses your best seller\'s style on the website.'}};return {data:view};};
+ const icons=Object.fromEntries(['Loader2','Pencil','Power','Trash2','Upload'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/seller/BestSellerPanel.jsx','BestSellerPanel',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},fileToBase64:async()=>'AAAA',waitForJob:async()=>({status:'completed'})});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ scheck(ui.words(tree).includes('Loading your best seller'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ scheck(calls[0].name==='manageSellerProfile'&&calls[0].body.action==='get'&&calls[0].body.workspaceId==='tenant-a','the profile is read for this workspace only');
+ const text=ui.words(tree);
+ scheck(text.includes('It learns style only')&&text.includes('your files are deleted once they have been read'),'the page says it learns style only and deletes the files');
+ scheck(text.includes('Audio recordings are not supported yet'),'audio is not supported, and the page says so');
+ scheck(ui.nodes(tree).some(n=>n.type==='input'&&n.props['aria-label']==='Seller name'),'the seller\'s name can be given');
+ scheck(text.includes('Tone and register')&&text.includes('Warm and informal.')&&text.includes('Not used: Rarely jokes.'),'traits show their summary, and removed ones say so');
+ scheck(text.includes('Learned from 80 conversations and 2 written messages by Bridal Consultant')&&text.includes('Not on your website yet'),'where the profile came from, and that it is not live');
+ scheck(text.includes('How close your assistant is to your best seller')&&text.includes('66%')&&text.includes('100%')&&text.includes('simulated style check, not ChatGPT Live'),'Before and After scores, and that they are simulated');
+ scheck(text.includes('1177 of 1200 characters'),'the size of what the assistant is given');
+ await ui.byText(tree,'Remove').props.onClick();
+ scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.key==='tone'&&calls.at(-1).body.enabled===false,'a trait can be removed');
+ tree=panel.render(props);
+ const remove=ui.nodes(tree).find(n=>n.props?.['aria-label']==='Remove example 1 from Tone and register');
+ await remove.props.onClick();scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.removeExample===0,'an example can be deleted');
+ tree=panel.render(props);
+ await ui.byText(tree,'Show Before and After').props.onClick();tree=panel.render(props);
+ const compared=ui.words(tree);
+ scheck(compared.includes('Before: Yes. What is your date?')&&compared.includes('After: Oh, lovely!')&&compared.includes('Your best seller said: Oh, how exciting!'),'Before and After samples sit next to the seller\'s own reply');
+ await ui.byText(tree,'Publish to my website').props.onClick();tree=panel.render(props);
+ scheck(calls.at(-1).body.action==='publish'&&calls.at(-1).body.expectedRevision===3,'publishing sends the revision that was reviewed');
+ scheck(ui.words(tree).includes('Published on 07/12/2026')&&ui.words(tree).includes('Stop using this style'),'the published date is DD/MM/YYYY and it can be switched off');
+ console.log(sellerChecks+' best seller page checks passed.');
 }

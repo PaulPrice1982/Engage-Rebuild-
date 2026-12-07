@@ -1,9 +1,9 @@
 import {assignHandover} from './team-handover.ts';
-import {APPOINTMENT_GOODBYE,slotLabel} from './calendar.ts';
+import {slotLabel} from './calendar.ts';
 import {sendAppointmentConfirmation} from './appointment-mail.ts';
 import {entity,atomic} from '../runtime/store.ts';
-import {calendarClient,candidateSlots,freeSlots,overlaps,blockedTimes} from './callback-calendar.ts';
-import {hash,clean,contactInput,typedAnswers} from './callback-schema.ts';
+import {calendarClient,candidateSlots,freeSlots,overlaps,blockedTimes,spreadSlots} from './callback-calendar.ts';
+import {hash,clean,contactInput,typedAnswers,appointmentConversation} from './callback-schema.ts';
 import {fail} from '../runtime/errors.ts';
 export async function audit(request:any,action:string,actor='visitor',detail=''){await entity('CallbackActivity').create({workspace_id:request.workspace_id,request_id:request.id,action,actor_id:actor,detail:clean(detail,400)});}
 export async function activeHolds(host:string,exclude=''){
@@ -11,22 +11,26 @@ export async function activeHolds(host:string,exclude=''){
  if(rows.length===10000)throw Error('Callback capacity requires review.');return rows.filter((r:any)=>r.id!==exclude&&r.start);
 }
 function appointmentEmailNotice(state:string){
- if(state==='sent')return 'A confirmation email will be sent to the email address you provided.';
+ if(state==='sent'||state==='pending'||!state)return 'We\'ll send a confirmation by email.';
  if(state==='failed')return 'I couldn’t send a confirmation email to the email address you provided.';
  return 'I couldn’t verify delivery of a confirmation email to the email address you provided.';
 }
-export function publicResult(row:any){const appointment=row.appointment_kind==='appointment';return {requestId:row.id,status:row.status,pending:['processing','unknown','cancelling'].includes(row.reservation_state),message:row.reservation_state==='reserved'?(appointment?'Your appointment is booked for ':'Your callback is scheduled for ')+slotLabel(row.start,row.timezone,row.config?.time_format)+(appointment?'. '+appointmentEmailNotice(row.confirmation_email_state)+' '+APPOINTMENT_GOODBYE:'. This is a callback reservation.'):row.reservation_state==='none'?(appointment?'Your appointment is not booked. The team will contact you to arrange a time.':'Your callback request has been saved. The team will contact you to arrange a time.'):'Your request has been saved, but the calendar reservation is not yet confirmed. The team will check it and follow up. Please do not assume this time is scheduled.'};}
+// v0.7 booking reliability (L4): every time a visitor reads says its time zone ("UK time" for Europe/London).
+const zoneWords=(timezone:any)=>{const zone=String(timezone||'Europe/London');return zone==='Europe/London'?'UK time':zone.replace(/_/g,' ')+' time';};
+export function publicResult(row:any){const appointment=row.appointment_kind==='appointment';return {requestId:row.id,status:row.status,pending:['processing','unknown','cancelling'].includes(row.reservation_state),message:row.reservation_state==='reserved'?(appointment?'You\'re booked in for ':'Your callback is scheduled for ')+slotLabel(row.start,row.timezone,row.config?.time_format)+' '+zoneWords(row.timezone)+(appointment?'. '+appointmentEmailNotice(row.confirmation_email_state):'. This is a callback reservation.'):row.reservation_state==='none'?(appointment?'Your appointment is not booked. The team will contact you to arrange a time.':'Your callback request has been saved. The team will contact you to arrange a time.'):'Your request has been saved, but the calendar reservation is not yet confirmed. The team will check it and follow up. Please do not assume this time is scheduled.'};}
 async function recordResult(row:any){await atomic('callback-create',async()=>{const fresh=await entity('CallbackRequest').get(row.id);if(fresh.notice_state===row.reservation_state)return;
+ // Staff bookings: the result is shown to staff on the Calendar page, not posted into the visitor's old chat.
+ if(fresh.source==='internal'||!fresh.conversation_id){await entity('CallbackRequest').update(row.id,{notice_state:row.reservation_state});return;}
  if(fresh.reservation_state!==row.reservation_state)return;const message=publicResult(fresh).message;await entity('Message').create({workspace_id:row.workspace_id,conversation_id:row.conversation_id,role:'agent',content:message,sources:[],grounded:false,callback_request_id:row.id});
  await entity('Conversation').update(row.conversation_id,{bd_state:'requested',callback_confirmation:message});await entity('CallbackRequest').update(row.id,{notice_state:row.reservation_state});});return row;}
 export async function offerSlots(config:any,range:any=null){if(config.provider==='manual'||!config.host_account_id)return {slots:[],reason:'The team will arrange a callback time with you.'};
  const candidates=candidateSlots(config).filter(slot=>!range||(slot.start>=range.from&&slot.start<range.to));if(!candidates.length)return {slots:[],reason:'No callback windows are available. You can request manual follow-up.'};
- const client=await calendarClient(config),busy=await client.busy(candidates[0].start,candidates.at(-1).reserved_end),holds=await activeHolds(config.host_account_id);return {slots:freeSlots(candidates,[...busy,...await blockedTimes(config.host_workspace_id)],holds,range?1000:12),...(range?{busy:[...busy,...holds.map(h=>({start:h.start,end:h.reserved_end}))].filter(b=>overlaps(b,{start:range.from,end:range.to})).map(b=>({start:b.start,end:b.end}))}:{}),reason:''};}
+ const client=await calendarClient(config),busy=await client.busy(candidates[0].start,candidates.at(-1).reserved_end),holds=await activeHolds(config.host_account_id);const free=freeSlots(candidates,[...busy,...await blockedTimes(config.host_workspace_id)],holds,range?1000:100000);return {slots:range?free:spreadSlots(free,config.timezone),...(range?{busy:[...busy,...holds.map(h=>({start:h.start,end:h.reserved_end}))].filter(b=>overlaps(b,{start:range.from,end:range.to})).map(b=>({start:b.start,end:b.end}))}:{}),reason:''};}
 // Commit an intent and contact before making an external calendar write. A lost response
 // leaves a durable unknown state and a capacity hold until reconciliation proves the result.
 export async function createCallback(workspace:any,conversation:any,config:any,body:any){
  const contact=contactInput(body),answers=typedAnswers(config,body.answers);
- const appointment=conversation.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal';
+ const appointment=appointmentConversation(conversation,config);
  const errors={...contact.errors,...answers.errors};if(Object.keys(errors).length)return {errors};
  if(body.confirmed!==true||body.consent!==true)fail(400,'Review your details and agree to share them before confirming.');
  if(!/^[a-zA-Z0-9-]{16,80}$/.test(String(body.idempotencyKey||'')))fail(400,'Refresh the callback form and try again.');
@@ -40,7 +44,12 @@ export async function createCallback(workspace:any,conversation:any,config:any,b
    const fresh=await entity('Conversation').get(conversation.id);
    slot=(fresh.callback_offers||[]).find((s:any)=>s.start===start);
    if(!slot||!(Date.parse(fresh.callback_offers_until||'')>Date.now())||Date.parse(start)<=Date.now()||config.provider==='manual')fail(409,'These times have expired. Refresh availability and select a time again.');
+   // Times are offered for one appointment type's length; a different type needs its own times.
+   if(String(slot.appointment_type||'')!==String(config.appointment_type||''))fail(409,'These times were for a different appointment type. Check times again.');
    if((await blockedTimes(workspace.id)).some(b=>overlaps({start:slot.start,end:slot.reserved_end},b)))fail(409,'That time is now unavailable. Refresh availability.');
+   // v0.7 booking reliability (M3): with team calendars, the booking goes into the routed person's diary, so the time
+   // must be inside that person's own working hours, whichever form offered it.
+   if(config.assigned_person&&!candidateSlots(config).some((c:any)=>c.start===slot.start&&c.reserved_end===slot.reserved_end))fail(409,'That time is not available with the person who will see you. Check times again.');
    if((await activeHolds(config.host_account_id)).some(h=>overlaps({start:slot.start,end:slot.reserved_end},{start:h.start,end:h.reserved_end})))fail(409,'That time was just taken. Refresh availability to choose another.');
   }
   // Matching both contact channels avoids joining different people sharing an email or phone.
@@ -61,9 +70,9 @@ export async function createCallback(workspace:any,conversation:any,config:any,b
  return {row:await reserveCallback(result.row)};
 }
 export async function reserveCallback(request:any,clientFactory=calendarClient){
- const began=Date.now();
+ const began=Date.now();let stage='connect';
  try{
-  const client=await clientFactory(request.config);
+  const client=await clientFactory(request.config);stage='calendar';
   let event=await client.find(request);
   if(event&&(event.cancelled||event.status==='cancelled'||event.isCancelled))throw Error('Reservation was cancelled externally.');
   if(!event){
@@ -73,11 +82,13 @@ export async function reserveCallback(request:any,clientFactory=calendarClient){
     if(request.attempts>1)throw Error('Existing busy time requires host review.');
     const row=await atomic('callback-create',async()=>{const row=await entity('CallbackRequest').update(request.id,{status:'Needs follow-up',reservation_state:'none',processing_until:'',failure_reason:'Selected time is no longer available.'});await audit(row,'Availability conflict');return row;});return recordResult(row);
    }
-   event=await client.reserve(request);
+   stage='write';event=await client.reserve(request);
   }
   if(!event?.id||event.start_utc!==request.start||event.end_utc!==request.reserved_end)throw Error('Calendar reservation time does not match the confirmed selection.');
   const row=await atomic('callback-create',async()=>{
    const updated=await entity('CallbackRequest').update(request.id,{event_id:event.id,status:'Scheduled',reservation_state:'reserved',processing_until:'',failure_reason:'',scheduled_at:new Date().toISOString()});
+   // A request staff confirmed from Awaiting confirmation is confirmed only now that the diary has it (also on recovery).
+   if(updated.lead_id&&updated.source==='internal')await entity('LeadRequest').update(updated.lead_id,{callback_state:'confirmed',appointment_id:updated.id,next_action:'Attend appointment',delivery_status:'Appointment confirmed in the connected calendar.'});
    await audit(updated,'Calendar reservation verified');return updated;
   });
   console.info(JSON.stringify({event:'callback_reserved',requestId:row.id,workspaceId:row.workspace_id,configVersion:row.config_version,latencyMs:Date.now()-began}));
@@ -87,10 +98,21 @@ export async function reserveCallback(request:any,clientFactory=calendarClient){
   }
   await recordResult(row);
   return sendAppointmentConfirmation(row.id).catch(()=>row);
- }catch{
-  // Do not release the hold: provider success with a lost response is indistinguishable from failure.
-  const row=await atomic('callback-create',async()=>{const updated=await entity('CallbackRequest').update(request.id,{status:'Needs follow-up',reservation_state:'unknown',processing_until:'',failure_reason:'Calendar result requires reconciliation.'});await audit(updated,'Calendar reconciliation queued');return updated;});
-  console.warn(JSON.stringify({event:'callback_reconciliation_required',requestId:row.id,workspaceId:row.workspace_id,latencyMs:Date.now()-began}));return recordResult(row);
+ }catch(error:any){
+  // v0.7 booking reliability (H2): the diary needs reconnecting. On a first attempt nothing was written (the failure was
+  // before any calendar call), so the hold is released and the visitor is told plainly that the time is not booked.
+  if(error?.calendarReconnect){
+   void import('./calendar-health.ts').then(m=>m.flagCalendarReconnect(request.workspace_id,{provider:request.provider||request.config?.provider,reason:'refresh_refused'})).catch(()=>{});
+   if(stage==='connect'&&(Number(request.attempts)||0)<=1){
+    const row=await atomic('callback-create',async()=>{const updated=await entity('CallbackRequest').update(request.id,{status:'Needs follow-up',reservation_state:'none',processing_until:'',failure_reason:'The diary needs reconnecting, so this time was not booked. Arrange a time with the visitor.'});await audit(updated,'Diary needs reconnecting; time not booked');return updated;});
+    console.warn(JSON.stringify({event:'callback_not_booked_reconnect',requestId:row.id,workspaceId:row.workspace_id}));return recordResult(row);
+   }
+  }
+  // Do not release the hold: provider success with a lost response is indistinguishable from failure. A provider that
+  // asked for a longer wait (Retry-After) is not asked again before then (calendar-reconcile.ts retries it).
+  const wait=Number(error?.retryAfterMs)>0?Math.min(Number(error.retryAfterMs),3600_000):0;
+  const row=await atomic('callback-create',async()=>{const updated=await entity('CallbackRequest').update(request.id,{status:'Needs follow-up',reservation_state:'unknown',processing_until:'',failure_reason:'Calendar result requires reconciliation.',...(wait?{next_attempt_at:new Date(Date.now()+Math.max(wait,180000)).toISOString()}:{})});await audit(updated,'Calendar reconciliation queued');return updated;});
+  console.warn(JSON.stringify({event:'callback_reconciliation_required',requestId:row.id,workspaceId:row.workspace_id,stage,status:Number(error?.providerStatus)||0,latencyMs:Date.now()-began}));return recordResult(row);
  }
 }
 export async function recoverCallback(id:string){

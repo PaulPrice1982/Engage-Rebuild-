@@ -12,7 +12,10 @@
         "conversation_analysis",
         "guidance_migration",
         "journey_import",
-        "customer_export"
+        "customer_export",
+        "handover",
+        "seller_profile",
+        "instant_reply_import"
       ]
     },
     "status": {
@@ -89,6 +92,10 @@
     },
     "events": {
       "type": "array"
+    },
+    "available_at": {
+      "type": "string",
+      "description": "v0.7 handover: a queued job is not claimed before this time (retry backoff)"
     }
   },
   "required": [

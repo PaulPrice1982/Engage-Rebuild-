@@ -136,3 +136,23 @@ test('a cross-site GET cannot sign a user out',async()=>{
  const me=await fetch(await start()+'/api/auth/me',{headers:{Cookie:'engage_session='+token}});
  assert.equal(me.status,200);
 });
+
+test('rotating the visitor id cannot turn chat summaries into an email relay to one address',async()=>{
+ await start();
+ const {sendToVisitor}=await import('../../server/shared/content-send.ts');
+ const ws=await workspace('Relay Bridal','relay-owner@a.invalid');
+ const results:any[]=[];
+ for(let i=0;i<5;i++){
+  const conversation=await store.entity('Conversation').create({workspace_id:ws.id,visitor_id:'rotated-'+i});
+  results.push(await sendToVisitor({workspace:ws,conversation,offer:{kind:'summary',consent_text:'Yes, email me.'},email:'target@victim.invalid'}));
+ }
+ assert.deepEqual(results.map(r=>r.sent),[true,true,true,false,false]);
+ assert.equal(results[3].reason,'limit');
+});
+
+test('a Detent Action input of . or .. cannot move the request to another endpoint on the business API',async()=>{
+ const {renderUrl}=await import('../../server/shared/detent-actions.ts');
+ const template='https://api.shop.invalid/v1/customers/me/orders/{{order_id}}/status';
+ assert.equal(renderUrl(template,{order_id:'A-100'}),'https://api.shop.invalid/v1/customers/me/orders/A-100/status');
+ for(const value of ['..','.','%2e%2e',' .. ','%2E.'])assert.throws(()=>renderUrl(template,{order_id:value}),(error:any)=>error.status===400,value);
+});

@@ -19,7 +19,8 @@ import {numbersIn} from './conversation-web.ts';
 export type InstantReplyStatus='confirmed'|'edited'|'removed';
 // Spec v3.1 QQ-03: a reply accepted from a Suggested quick reply also keeps its proposal, the visitor wordings it covers
 // (aliases), the approved knowledge it came from and that knowledge's fingerprint at acceptance.
-export type InstantReply={question:string,answer:string,status:InstantReplyStatus,updated_at:string,updated_by:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string};
+// v0.7: source says how a reply the business wrote reached the list: 'manual' (Add instant reply) or 'import' (CSV).
+export type InstantReply={question:string,answer:string,status:InstantReplyStatus,updated_at:string,updated_by:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string,source?:'manual'|'import'};
 
 export const INSTANT_REPLY_LIMITS={entries:300,question:300,answer:1200};
 const STATUSES=new Set(['confirmed','edited','removed']);
@@ -36,6 +37,7 @@ export function instantReplies(workspace:any):InstantReply[]{
   updated_by:String(row.updated_by||''),
   ...(Array.isArray(row.aliases)&&row.aliases.length?{aliases:row.aliases.map((a:any)=>String(a||'').replace(/\s+/g,' ').trim().slice(0,INSTANT_REPLY_LIMITS.question)).filter(Boolean).slice(0,10)}:{}),
   ...(row.proposal_id?{proposal_id:String(row.proposal_id)}:{}),...(Array.isArray(row.evidence)?{evidence:row.evidence.slice(0,5)}:{}),...(row.fingerprint?{fingerprint:String(row.fingerprint)}:{}),
+  ...(row.source==='manual'||row.source==='import'?{source:row.source}:{}),
  }));
 }
 
@@ -68,10 +70,21 @@ export function removedQuestion(workspace:any,normalisedQuestion:string):boolean
 }
 
 // Returns the new list with one decision set (or, with status null, cleared so the question is automatic again).
-export function setInstantReply(workspace:any,question:string,change:{status:InstantReplyStatus|null,answer?:string,actor:string,now:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string}){
+export function setInstantReply(workspace:any,question:string,change:{status:InstantReplyStatus|null,answer?:string,actor:string,now:string,aliases?:string[],proposal_id?:string,evidence?:any[],fingerprint?:string,source?:'manual'|'import'}){
  const key=normaliseQuestion(question);
  const rows=instantReplies(workspace).filter(row=>normaliseQuestion(row.question)!==key);
  if(change.status)rows.unshift({question:String(question).replace(/\s+/g,' ').trim().slice(0,INSTANT_REPLY_LIMITS.question),answer:String(change.answer||'').trim().slice(0,INSTANT_REPLY_LIMITS.answer),status:change.status,updated_at:change.now,updated_by:change.actor,
-  ...(change.aliases?.length?{aliases:change.aliases.slice(0,10)}:{}),...(change.proposal_id?{proposal_id:change.proposal_id}:{}),...(change.evidence?{evidence:change.evidence.slice(0,5)}:{}),...(change.fingerprint?{fingerprint:change.fingerprint}:{})});
+  ...(change.aliases?.length?{aliases:change.aliases.slice(0,10)}:{}),...(change.proposal_id?{proposal_id:change.proposal_id}:{}),...(change.evidence?{evidence:change.evidence.slice(0,5)}:{}),...(change.fingerprint?{fingerprint:change.fingerprint}:{}),...(change.source?{source:change.source}:{})});
  return rows.slice(0,INSTANT_REPLY_LIMITS.entries);
+}
+
+// v0.7 uploads + knowledge: the one locked save for instant_replies. Every writer (a decision on one question, a reply
+// added by hand, a CSV import and accepted suggestions) re-reads the workspace under the workspace's instant-replies
+// lock (service.atomic: the store's exclusive per-key lock, held across processes) and applies its change to that
+// current list, so two saves at once never lose each other's change. A service without a lock (a test double) runs
+// the work directly.
+export const instantRepliesLockKey=(workspaceId:string)=>'instant-replies:'+workspaceId;
+export async function withInstantRepliesLock<T>(service:any,workspace:any,work:(current:any)=>Promise<T>):Promise<T>{
+ const lock=typeof service?.atomic==='function'?service.atomic:(_key:string,run:()=>Promise<T>)=>run();
+ return lock(instantRepliesLockKey(workspace.id),async()=>work({...workspace,...((await service.entities.Workspace.get(workspace.id).catch(()=>null))||{})}));
 }

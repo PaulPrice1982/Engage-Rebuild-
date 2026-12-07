@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Loader2, MessagesSquare } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import LeadRequests from './LeadRequests';
+import ConversationHandoverLink from '@/components/handover/ConversationHandoverLink';
 import TestTraceDetails from '@/components/agent/TestTraceDetails';
 import { cn } from '@/lib/utils';
 import {useRegionalFormat} from '@/lib/RegionalContext';
@@ -102,6 +103,7 @@ export default function ConversationsPanel({ workspace }) {
             {active?.page_url ? ` · ${active.page_url}` : ''}
           </p>
           {active?.topics?<p className="mt-0.5 text-xs text-muted-foreground">Topics: {active.topics}</p>:null}
+          {active&&<ConversationHandoverLink workspace={workspace} conversationId={active.id}/>}
         </div>
 
         <div className="kb-scroll max-h-[500px] space-y-4 overflow-y-auto px-4 py-4">

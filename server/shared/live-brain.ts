@@ -124,6 +124,9 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
  // visitor, so the assistant never offers or promises times.
  if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
+ // How appointment requests are handled (the customer's choice in the Command Centre): under "Enquiry form only" no time
+ // is ever offered, whatever booking_options returns, and nothing the form collects is asked for in the chat.
+ if(booking?.appointments==='enquiry'&&booking?.method!=='booking_link')lines.push(ENQUIRY_ONLY_RULE);
  // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
  if(form)lines.push(form);
  // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
@@ -144,6 +147,7 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
 
 const DEFAULT_UNSUPPORTED='I don’t have that information.';
 // v0.7 live START
+export const ENQUIRY_ONLY_RULE='BOOKING METHOD: this business takes appointment and callback requests by enquiry form only. Never offer, list, suggest or promise a date, time or slot, and never say anything is booked or reserved: the visitor sends the form and the team contacts them to arrange a time. Do not ask for anything the form asks for (name, email address, phone number, preferred time or what they need); the form collects it.';
 export const CLAIM_RULE='ACTIONS: never say that an appointment, booking, callback, email, message or anything else has been booked, arranged, sent, confirmed or passed on, and never promise when someone will call, unless a lookup in this turn says it has happened. Booking options only put a button, form or list of times on the visitor\'s screen; nothing is booked until they use it and the team confirms.';
 // v0.7 live END
 export const TOOLS=[
@@ -153,7 +157,7 @@ export const TOOLS=[
   parameters:{type:'object',properties:{visitor_message:{type:'string'}},required:['visitor_message']}},
  {type:'function',name:'record_details',description:'Save details the visitor has given about themselves, so they are never asked again and reach the team.',
   parameters:{type:'object',properties:{details:{type:'array',items:{type:'object',properties:{detail:{type:'string',description:'For example: wedding date, budget, dress style, dress size, who is coming, name, email, phone'},value:{type:'string'}},required:['detail','value']}}},required:['details']}},
- {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{}}},
+ {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{appointment_type:{type:'string',description:'The kind of appointment the visitor asked for in their own words, if they said one (for example fitting or try-on). Leave out if they did not say.'}}}},
 ];
 
 // Maps the visitor's words for a detail to the business's question key or a stable concept.
@@ -178,7 +182,7 @@ export function conceptForDetail(detail:string,questions:any[]=[]){
 
 // Runs one lookup. deps are the real services in production and fakes in tests.
 export async function runTool(name:string,args:any,deps:{search:(query:string,limit:number)=>Promise<any[]>|any[],guidance:(message:string)=>Promise<any>|any,
- record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:()=>Promise<any>|any,questions?:any[]}){
+ record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[]}){
  if(name==='search_knowledge'){
   const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
   const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
@@ -192,7 +196,7 @@ export async function runTool(name:string,args:any,deps:{search:(query:string,li
   await deps.record(entries);
   return {saved:entries.map((e:any)=>e.detail)};
  }
- if(name==='booking_options')return (await deps.booking())||{method:'callback_request'};
+ if(name==='booking_options')return (await deps.booking(args))||{method:'callback_request'};
  return {error:'Unknown lookup.'};
 }
 

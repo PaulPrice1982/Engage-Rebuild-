@@ -1,4 +1,4 @@
-// Conversation scripts kept in a spreadsheet (.xlsx), such as a set written with ChatGPT. Two layouts are recognised,
+// Conversation scripts kept in a spreadsheet (.xlsx, legacy .xls or .csv), such as a set written with ChatGPT. Two layouts are recognised,
 // on any sheet, by their column headings:
 //  1. Scripts: one row per turn, with an ID (or Script / Conversation) column, a Character (or Speaker / Role) column
 //     and a Dialogue (or Text / Line) column. Rows are grouped by ID into conversations. Scene directions and notes
@@ -12,14 +12,23 @@
 // Everything then goes through the normal import review: redaction, routes proposed for adoption, figure, promise and
 // placeholder checks. Other sheets (indexes, notes) are ignored.
 import {readWorkbook,table} from './xlsx-lite.ts';
+import {readXls} from './xls-lite.ts';
+import {parseCsv} from './knowledge-files.ts';
+
+// The sheets of a spreadsheet file, whatever its format. A CSV file is one sheet named after nothing in particular.
+export function spreadsheetSheets(bytes:Buffer,format='xlsx'){
+ if(format==='xls')return readXls(bytes);
+ if(format==='csv')return [{name:'CSV',rows:parseCsv(bytes.toString('utf8'))}];
+ return readWorkbook(bytes);
+}
 
 const NOT_SPOKEN=/^(?:scene|narrator|direction|stage|note|notes|context|setting)\b/i;
 const clean=(text:string)=>String(text||'').replace(/\s+/g,' ').trim();
 
 const ID=/^(?:id|script|conversation|scenario id)\b/i;
 const TYPE=/^(?:scenario group|conversation type|enquiry type|journey|group|type|category)\b/i;
-export function workbookConversations(bytes:Buffer){
- const sheets=readWorkbook(bytes),texts:string[]=[],topics:string[]=[],types:string[]=[],kinds:('script'|'reply')[]=[],report={scripts:0,replies:0,sheets:[] as string[]};
+export function workbookConversations(bytes:Buffer,format='xlsx'){
+ const sheets=spreadsheetSheets(bytes,format),texts:string[]=[],topics:string[]=[],types:string[]=[],kinds:('script'|'reply')[]=[],report={scripts:0,replies:0,sheets:[] as string[]};
  // Conversation types by ID, from any sheet with an ID column and a type column (such as a scenario index).
  const typeById=new Map<string,string>();
  for(const sheet of sheets)for(const row of table(sheet.rows,{id:ID,type:TYPE})||[])if(row.id&&row.type&&!typeById.has(row.id))typeById.set(row.id,clean(row.type).slice(0,80));
