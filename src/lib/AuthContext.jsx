@@ -17,6 +17,14 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const checkAppState = async () => {
+    // The visitor chat (/widget, framed on the customer's website) never uses the signed-in user: skip both checks so
+    // it is not held behind a spinner for two round trips and the visitor's browser logs no 401 for /api/auth/me.
+    if (typeof window !== 'undefined' && window.location.pathname === '/widget') {
+      setIsLoadingPublicSettings(false);
+      setIsLoadingAuth(false);
+      setAuthChecked(true);
+      return;
+    }
     try {
       setIsLoadingPublicSettings(true);
       setAuthError(null);
