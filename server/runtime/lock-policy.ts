@@ -25,6 +25,8 @@ export const UNLOCKED=new Set([
  // 'detent-actions:<workspace>' lock for saves instead of holding a transaction across a request.
  'manageDetentActions',
  // Reads, or a single self-locking record update.
+ // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
+ 'manageLiveHandover','visitorLive','managePipeline',
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
  // v0.7: proactive-message counts take their own per-message lock (shared/proactive.ts).
  'recordProactiveEvent',
@@ -38,6 +40,7 @@ export const SCOPED:Record<string,string>={
  ingestText:'knowledge-ingest',ingestWebsite:'knowledge-ingest',getAIIntegrationStatus:'ai-status',
  transcribeVoice:'speech',speakAgentReply:'speech',manageLiveVoice:'voice',
  manageProactiveMessages:'proactive',
+ manageTeamCalendars:'team-calendars',manageContent:'content',
 };
 // Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).
 const VOICE_UNLOCKED=['edit','answer','transcript','status'];

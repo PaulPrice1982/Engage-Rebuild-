@@ -15,6 +15,8 @@ export const REVIEWED_MIGRATIONS=[
  {file:'database/012-conversation-audit.sql',lock:'conversation-audit-schema-v1',tables:['ConversationAuditEvent']},
  // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.
  {file:'database/013-customer-care.sql',lock:'customer-care-schema-v1',tables:['CommunicationLog','CustomerHealth','OnboardingChecklist','OperationsSnapshot','SupportRequest']},
+ // v0.7 handoff stream: live handover to a person, team calendars and routing, pipeline summaries, approved content emails.
+ {file:'database/014-handoff.sql',lock:'handoff-schema-v1',tables:['ContentItem','ContentSend','LiveHandover','LiveHandoverSettings','PipelineEvent','PipelineSummary','TeamAvailability','TeamPerson','TeamRouting']},
  {file:'database/015-proactive-messages.sql',lock:'proactive-messages-schema-v1',tables:['ProactiveMessage','ProactiveStat']},
  // v0.7 Detent Actions: customer-configured actions, their MCP servers, run history and the plan limit.
  {file:'database/016-detent-actions.sql',lock:'detent-actions-schema-v1',tables:['DetentAction','DetentActionPolicy','DetentActionRun','DetentActionServer']},

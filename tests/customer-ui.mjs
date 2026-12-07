@@ -167,6 +167,30 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(asks.slice(1).every(c=>c.body.turnId===asks[0].body.turnId&&c.body.earlyAnswer!==true&&c.body.conversationId==='c-early'),'the rest is collected on the same turn and conversation');
  check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2,'the follow-up arrives and the answer is not shown twice');
  check(calls.some(c=>c.name==='recordDisplayTiming'&&c.body.messageId==='m-early'),'on-screen time is reported for the reply');}
+// v0.7 handoff stream: the visitor is offered a person, sees who joined, the assistant stays silent while a person is in
+// control, and the person's messages arrive by polling without touching the reply path.
+{const calls=[];let turn={answer:'Would you like me to bring a member of the team into this chat?',liveHandover:{status:'offered',actions:['Yes, bring them in','No thanks']}};
+ let poll={handover:{id:'h1',status:'live',personName:'Amy',channel:'text'},messages:[{id:'lm1',role:'agent',content:'Hi, Amy here. How can I help?',author:'Amy',notice:false,created_date:'2026-12-07T10:00:05.000Z'}]};
+ const liveChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setInterval:()=>0,clearInterval(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),
+  base44:{functions:{invoke:async(name,body)=>{calls.push({name,body});if(name==='visitorLive')return {data:poll};return {data:{...turn,conversationId:'c-live',sessionToken:'s-live',messageId:'m-'+calls.length}};}}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};
+ const say=async text=>{let view=liveChat.render(props);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:text}});view=liveChat.render(props);await nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});return liveChat.render(props);};
+ let view=await say('Can I talk to a person?');
+ const offer=nodes(view).find(n=>n.props['aria-label']==='Suggested replies');
+ check(offer&&words(offer).includes('Yes, bring them in')&&words(offer).includes('No thanks'),'the visitor is offered a person with clear buttons');
+ turn={answer:'I’m letting the team know now. Someone should join this chat shortly.',liveHandover:{id:'h1',status:'waiting'}};
+ nodes(offer).find(n=>n.type==='button'&&words(n)==='Yes, bring them in').props.onClick();await flush();await flush();view=liveChat.render(props);
+ check(calls.some(c=>c.name==='chatWithAgent'&&c.body.message==='Yes, bring them in'),'the offer button answers in the same chat');
+ await flush();await flush();view=liveChat.render(props);
+ check(calls.some(c=>c.name==='visitorLive'&&c.body.action==='poll'&&c.body.conversationId==='c-live'&&c.body.sessionToken==='s-live'),'the widget polls for the person with its session');
+ await flush();view=liveChat.render(props);
+ check(words(view).includes('Hi, Amy here. How can I help?')&&words(view).includes('Amy from the team has joined this chat'),'the visitor sees who joined and their message');
+ const before=nodes(view).filter(n=>n.type==='div'&&/^flex justify-(start|end)$/.test(n.props.className||'')).length;
+ turn={answer:'',silent:true,liveHandover:{id:'h1',status:'live',personName:'Amy'}};
+ view=await say('Thanks Amy');
+ const after=nodes(view).filter(n=>n.type==='div'&&/^flex justify-(start|end)$/.test(n.props.className||'')).length;
+ check(after===before+1,'while a person is in control the assistant adds no reply of its own');
+ check(!calls.some(c=>c.name==='visitorLive'&&c.body.action==='open'),'no open beacon while the frame is hidden');}
 // Upload and go: one screen, a checklist of only what the business must confirm, and Go live blocked until promises are confirmed.
 {const calls=[];const view={revision:2,separation:false,live:null,graph:{nodes:[{id:'n1'}],routes:[],edges:[]},imports:[{id:'imp-1',conversations:513,merged_items:['add_x'],resolved_items:[],answered_items:[],
   proposal:{items:[{id:'add_x',kind:'add_route'},{id:'gap_1',kind:'evidence_gap',reason:'fact_needed',placeholders:['[APPOINTMENT LENGTH]'],question:'How long is an appointment?'},{id:'conflict_2',kind:'conflict',reason:'claim_needs_confirmation',claim:'complimentary',text:'Alterations are complimentary.',question:'Are alterations included?'}]}}]};

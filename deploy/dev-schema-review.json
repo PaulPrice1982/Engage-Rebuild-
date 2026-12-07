@@ -112,6 +112,22 @@
       "rollback": "database/rollback/013-customer-care.sql (manual; refuses while any of the tables holds rows)"
     },
     {
+      "file": "database/014-handoff.sql",
+      "sha256": "e1c7af3625ba91a65f46cd2ca0669526f157f57359c6c2722b84d529c9547856",
+      "tables": [
+        "ContentItem",
+        "ContentSend",
+        "LiveHandover",
+        "LiveHandoverSettings",
+        "PipelineEvent",
+        "PipelineSummary",
+        "TeamAvailability",
+        "TeamPerson",
+        "TeamRouting"
+      ],
+      "rollback": "database/rollback/014-handoff.sql (manual; refuses while any table holds rows)"
+    },
+    {
       "file": "database/015-proactive-messages.sql",
       "sha256": "e8a7af98ebb0bcaf39531d77f91b8004f8f982662849cd6fb73d9efcd6273ffd",
       "tables": [

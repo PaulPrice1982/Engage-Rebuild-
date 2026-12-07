@@ -11,6 +11,9 @@ export const WORKSPACE_SECTIONS=[
  {id:'proactive',label:'Proactive messages',icon:'MessageSquare'},
  {id:'leads',label:'Leads',icon:'Users'},
  {id:'calendar',label:'Calendar',icon:'CalendarDays'},
+ {id:'live',label:'Live conversations',icon:'MessagesSquare'},
+ {id:'team',label:'Team calendars',icon:'Users'},
+ {id:'content',label:'Content',icon:'BookOpen'},
  {id:'users',label:'Team access',icon:'UserRoundCog',staff:true},
  {id:'ai',label:'AI & voice',icon:'AudioLines',staff:true},
  // v0.7 staff console: the customer record, notes and timeline, and this customer's part of the staff audit log.
@@ -33,7 +36,7 @@ export const WORKSPACE_SECTIONS=[
 export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
 export const ADMIN_WORKSPACE_GROUPS=[
  {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','instant','preview','embed']},
- {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['leads','bd','flows','proactive','calendar']},
+ {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['live','leads','bd','flows','proactive','calendar','team','content']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations','support']},// v0.7 staff2: support
   {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','data','charges','billing','company','timeline','audit','care']},// v0.7 actions: actions; staff: company, timeline, audit; staff2: care; billing: charges, billing
 ];
@@ -43,7 +46,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 // are proposals in the design with no product route yet, so they are not shown to customers.
 export const PORTAL_GROUPS=[
  {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
- {id:'growth',label:'Growth',sections:['bd','proactive','leads','calendar']},
+ {id:'growth',label:'Growth',sections:['live','bd','proactive','leads','calendar','team','content']},
  {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','charges','conversations','preview','embed','support']},// v0.7 actions: actions; staff2: support; billing: charges
 ];
 // Page heading and one-line description shown in the portal header for each section.
@@ -56,6 +59,9 @@ export const SECTION_COPY={
  proactive:['Proactive messages','Greet visitors at the right moment with messages that start a conversation.'],
  leads:['Leads','Find and follow up callback and booking requests.'],
  calendar:['Calendar','Manage appointments, working hours and unavailable time.'],
+ live:['Live conversations','Take over a chat when a visitor asks to speak to a person.'],
+ team:['Team calendars','Route meetings to the right person in your team.'],
+ content:['Content','Choose the brochures and guides the assistant may email to visitors.'],
  preferences:['Voice & region','Set the assistant’s voice and regional preferences.'],
  agent:['Assistant','Configure the assistant’s identity and conversation behaviour.'],
  connections:['Connections','Review connections and suggest integrations for your workspace.'],

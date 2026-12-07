@@ -1,0 +1,108 @@
+{
+  "name": "LiveHandover",
+  "type": "object",
+  "description": "One live handover of a visitor conversation to a team member (v0.7 handoff stream).",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "waiting",
+        "live",
+        "returned",
+        "missed",
+        "closed"
+      ]
+    },
+    "channel": {
+      "type": "string",
+      "enum": [
+        "text",
+        "voice"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "page_url": {
+      "type": "string"
+    },
+    "lead_id": {
+      "type": "string"
+    },
+    "requested_at": {
+      "type": "string"
+    },
+    "deadline_at": {
+      "type": "string"
+    },
+    "timeout_seconds": {
+      "type": "number"
+    },
+    "accepted_at": {
+      "type": "string"
+    },
+    "accepted_by": {
+      "type": "string"
+    },
+    "accepted_by_name": {
+      "type": "string"
+    },
+    "ended_at": {
+      "type": "string"
+    },
+    "ended_by": {
+      "type": "string"
+    },
+    "end_reason": {
+      "type": "string"
+    },
+    "alerts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "last_visitor_at": {
+      "type": "string"
+    },
+    "last_person_at": {
+      "type": "string"
+    },
+    "person_message_count": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "conversation_id",
+    "status"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

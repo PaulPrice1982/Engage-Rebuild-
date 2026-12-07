@@ -1,0 +1,59 @@
+{
+  "name": "PipelineSummary",
+  "type": "object",
+  "description": "Background summary of the conversation and pipeline funnel, by day, channel, entry page and assigned person.",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "computed_at": {
+      "type": "string"
+    },
+    "cube": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "meetings": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "currency": {
+      "type": "string"
+    },
+    "average_deal_value": {
+      "type": "number"
+    },
+    "source_counts": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "workspace_id"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}
