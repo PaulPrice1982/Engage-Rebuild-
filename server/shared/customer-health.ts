@@ -7,6 +7,8 @@
 // this way) and its weight is set in Platform settings, Health and alerts. A signal that has nothing to say about a
 // customer returns null and is left out of that customer's score, so missing data never counts as bad health.
 import {readCareSettings,type CareSettings} from './customer-care-settings.ts';
+import {scanRows} from './scan-rows.ts';
+import {shardOf} from '../runtime/coordination.ts';
 export type HealthContext={workspace:any,now:Date,settings:CareSettings,counts:Record<string,number>,operations:any,support:{open:number,breached:number},lastContactAt:string};
 export type SignalResult={score:number,detail:string}|null;
 export type HealthSignal={key:string,label:string,evaluate:(ctx:HealthContext)=>SignalResult};
@@ -66,11 +68,15 @@ export async function healthContext(service:any,workspace:any,settings:CareSetti
 const dayKey=(now:Date)=>now.toISOString().slice(0,10);
 // Recomputes every current customer once per UTC day (force recomputes today again). The "At risk" suggestion is on
 // while the rating is red, unless staff dismissed it after the customer last turned red.
-export async function runHealth(service:any,{now=new Date(),force=false,settings}:{now?:Date,force?:boolean,settings?:CareSettings}={}){
+// v0.7 scale: shard/shards limits a run to one share of the customers (runtime/coordination.ts runShards), and the
+// existing scores are read in one key-paged pass instead of one query per customer.
+export async function runHealth(service:any,{now=new Date(),force=false,settings,shard=0,shards=1}:{now?:Date,force?:boolean,settings?:CareSettings,shard?:number,shards?:number}={}){
  const config=settings||await readCareSettings(service),today=dayKey(now);let computed=0;
- const workspaces:any[]=[];for(let skip=0;skip<50000;skip+=1000){const rows=list(await service.entities.Workspace.filter({},'id',1000,skip));workspaces.push(...rows);if(rows.length<1000)break;}
+ const workspaces:any[]=(await scanRows(service.entities.Workspace,{},{cap:50000})).filter((w:any)=>shardOf(w.id,shards)===shard);
+ const latest=new Map<string,any>();
+ for(const row of await scanRows(service.entities.CustomerHealth,{}))if(!latest.has(row.workspace_id)||String(row.updated_date||'')>String(latest.get(row.workspace_id).updated_date||''))latest.set(row.workspace_id,row);
  for(const workspace of workspaces.filter(w=>!['archived','deleted'].includes(w.customer_state))){
-  const existing=list(await service.entities.CustomerHealth.filter({workspace_id:workspace.id},'-updated_date',1))[0];
+  const existing=latest.get(workspace.id);
   if(existing?.computed_day===today&&!force)continue;
   const result=scoreHealth(await healthContext(service,workspace,config,now));
   const turnedRed=result.rating==='red'&&existing?.rating!=='red';
