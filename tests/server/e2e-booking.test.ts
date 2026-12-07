@@ -319,3 +319,100 @@ test('the diary event text: appointment type and name, a plain callback label, n
  assert.equal(callback.subject,'Callback: Sam Lee');assert.match(callback.description,/callback reservation, not a meeting invitation/);
  assert.doesNotMatch(JSON.stringify(eventText({id:'r4',name:'X',email:'x@example.invalid',phone:'07700900000',answers:{appointment_type:'Fitting'}})),/example\.invalid|07700/);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Edge cases on the internal calendar (no Outlook, no team calendars), each in its own workspace so they cannot meet.
+const LONDON=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const londonParts=(iso:string)=>Object.fromEntries(LONDON.formatToParts(new Date(iso)).map(p=>[p.type,p.value]));
+const minutes=(hhmm:string)=>Number(hhmm.slice(0,2))*60+Number(hhmm.slice(3,5));
+async function edgeWorkspace(key:string){const seededEdge=await seedBridalWorkspace({origin:ORIGIN,embedKey:key,owner:key+'@bridal-e2e.invalid'});return {...seededEdge,staff:await owner(seededEdge.workspace.id,key+'@bridal-e2e.invalid')};}
+async function callbackVisitor(key:string){const v=visitor(key);await v.say('Could you call me back please?');const times=await v.call('manageCallbacks',{action:'availability'});assert.equal(times.status,200,JSON.stringify(times.data));return {v,slots:times.data.slots as any[]};}
+const submitTo=(v:any,start:string,idempotencyKey=randomUUID(),name='Dana Hart')=>v.call('manageCallbacks',{action:'submit',name,email:'dana@example.invalid',phone:'07700900321',answers:{appointment_type:'Fitting'},start,idempotencyKey,consent:true,confirmed:true});
+
+test('closed day and outside hours: no Sunday time, nothing before opening, after closing or inside the notice period',async()=>{
+ const {workspace}=await edgeWorkspace('ek_edge_hours_0001');
+ const {slots}=await callbackVisitor(workspace.embed_key);
+ assert.ok(slots.length>0);
+ const open:any={Mon:[540,1050],Tue:[540,1050],Wed:[540,1050],Thu:[540,1050],Fri:[540,1050],Sat:[600,960]};
+ for(const slot of slots){
+  const start=londonParts(slot.start),end=londonParts(slot.end||new Date(Date.parse(slot.start)+90*60000).toISOString());
+  assert.notEqual(start.weekday,'Sun','closed on Sunday: '+slot.start);
+  const [opens,closes]=open[start.weekday];
+  assert.ok(minutes(start.hour+':'+start.minute)>=opens,'not before opening: '+slot.start);
+  assert.ok(minutes(end.hour+':'+end.minute)<=closes&&end.weekday===start.weekday,'ends by closing: '+slot.start);
+  assert.ok(Date.parse(slot.start)>=Date.now()+2*3600000-60000,'two hours notice: '+slot.start);
+ }
+});
+
+test('a time taken between offer and confirm is refused for the second visitor, and double submit makes one booking',async()=>{
+ const {workspace}=await edgeWorkspace('ek_edge_race_0001');
+ const first=await callbackVisitor(workspace.embed_key),second=await callbackVisitor(workspace.embed_key);
+ const start=first.slots[0].start;assert.equal(second.slots[0].start,start,'both were offered the same time');
+ // The same visitor presses Confirm twice at once: one booking, the same answer both times.
+ const key=randomUUID();
+ const [a,b]=await Promise.all([submitTo(first.v,start,key),submitTo(first.v,start,key)]);
+ assert.equal(a.status,200,JSON.stringify(a.data));assert.equal(b.status,200,JSON.stringify(b.data));
+ assert.equal(a.data.requestId,b.data.requestId,'double submit returns the same request');
+ const rows=await store.entity('CallbackRequest').filter({workspace_id:workspace.id});
+ assert.equal(rows.length,1,'one booking');assert.equal(rows[0].status,'Scheduled');
+ // Team calendars are off by default: the booking stays on the business's own calendar.
+ assert.equal(rows[0].host_account_id,'internal:'+workspace.id);
+ // The second visitor confirms the time that has just gone.
+ const late=await submitTo(second.v,start,randomUUID(),'Eve Long');
+ assert.notEqual(late.data?.status,'Scheduled','the taken time is never booked twice');
+ assert.match(JSON.stringify(late.data),/taken|no longer available|choose another/i,JSON.stringify(late.data));
+ const reserved=(await store.entity('CallbackRequest').filter({workspace_id:workspace.id})).filter((r:any)=>r.start===start&&r.reservation_state==='reserved');
+ assert.equal(reserved.length,1,'still one reservation at that time');
+ const again=await callbackVisitor(workspace.embed_key);
+ assert.ok(!again.slots.some((s:any)=>s.start===start),'the taken time is no longer offered');
+});
+
+test('blocked time is not offered and cannot be booked; cancelling from the console frees the time',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_edge_block_0001');
+ const {v,slots}=await callbackVisitor(workspace.embed_key);
+ const target=slots[0].start,local=new Date(target).toLocaleString('sv-SE',{timeZone:'Europe/London'}).replace(' ','T').slice(0,16);
+ const endLocal=new Date(Date.parse(target)+90*60000).toLocaleString('sv-SE',{timeZone:'Europe/London'}).replace(' ','T').slice(0,16);
+ const blocked=await staff('manageInternalCalendar',{action:'block',localStart:local,localEnd:endLocal,note:'Staff training'});
+ assert.equal(blocked.status,200,JSON.stringify(blocked.data));
+ // Availability can be refreshed only every few seconds per conversation, so a fresh visitor checks it.
+ const after={data:{slots:(await callbackVisitor(workspace.embed_key)).slots}};
+ assert.ok(!after.data.slots.some((s:any)=>s.start===target),'the blocked time is not offered');
+ const refused=await submitTo(v,target);
+ assert.notEqual(refused.data?.status,'Scheduled','the blocked time is not booked from an old offer');
+ // A booking at another time, cancelled by staff in the console, frees its time again.
+ const booked=await submitTo(v,after.data.slots[0].start,randomUUID(),'Fay Moss');
+ assert.equal(booked.data.status,'Scheduled',JSON.stringify(booked.data));
+ const freed=after.data.slots[0].start;
+ assert.ok(!(await callbackVisitor(workspace.embed_key)).slots.some((s:any)=>s.start===freed));
+ const cancelled=await staff('manageCallbacks',{action:'status',requestId:booked.data.requestId,status:'Cancelled'});
+ assert.equal(cancelled.status,200,JSON.stringify(cancelled.data));
+ const row=await store.entity('CallbackRequest').get(booked.data.requestId);
+ assert.equal(row.status,'Cancelled');assert.notEqual(row.reservation_state,'reserved');
+ const v2=await callbackVisitor(workspace.embed_key);
+ assert.ok(v2.slots.some((s:any)=>s.start===freed),'the cancelled time is offered again');
+});
+
+test('kill switch turned off mid-booking: the confirm is refused, nothing is booked or claimed; back on, booking works',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_edge_kill_0001');
+ const {v,slots}=await callbackVisitor(workspace.embed_key);
+ const off=await staff('manageAssistantSwitch',{action:'setCustomer',on:false,confirm:true,reason:'e2e'});
+ assert.equal(off.status,200,JSON.stringify(off.data));
+ const refused=await submitTo(v,slots[0].start);
+ assert.equal(refused.status,403);assert.equal(refused.data.switchedOff,true);
+ assert.doesNotMatch(JSON.stringify(refused.data),/booked|scheduled/i,'never claims a booking');
+ assert.equal((await store.entity('CallbackRequest').filter({workspace_id:workspace.id})).length,0,'nothing saved');
+ const turn=await v.say('Hello?');assert.equal(turn.status,403);
+ await staff('manageAssistantSwitch',{action:'setCustomer',on:true});
+ const saved=await submitTo(v,slots[0].start);
+ assert.equal(saved.status,200,JSON.stringify(saved.data));assert.equal(saved.data.status,'Scheduled');
+});
+
+test('no calendar connected: the Calendar page lists Outlook and Google as not connected and internal times still work',async()=>{
+ const {workspace,staff}=await edgeWorkspace('ek_edge_noconn_0001');
+ const listed=await staff('manageInternalCalendar',{action:'list',from:new Date().toISOString(),to:new Date(Date.now()+14*86400000).toISOString()});
+ assert.equal(listed.status,200,JSON.stringify(listed.data));
+ assert.deepEqual(listed.data.connections.map((c:any)=>[c.provider,c.connected]),[['outlook',false],['google-calendar',false]]);
+ assert.equal(listed.data.availability.provider,'internal');assert.ok(listed.data.availability.slots.length>0);
+ const {teamCalendarsActive}=await import('../../server/shared/team-calendars.ts');
+ assert.equal(await teamCalendarsActive(workspace.id),false,'team calendars are off by default');
+});
