@@ -22,9 +22,10 @@ import {HEALTH_SIGNALS,publicHealth} from '../../shared/customer-health.ts';
 import {addItem,changeItem,checklistView,newChecklist,readChecklist} from '../../shared/onboarding-checklist.ts';
 import {listCommunications} from '../../shared/communications.ts';
 import {ALERT_LABELS,providerKeys,readOperations} from '../../shared/operations.ts';
+import {scanRows,readFields} from '../../shared/scan-rows.ts';// v0.7 scale
 const list=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 const fail=(error:string,status=400)=>Response.json({error},{status});
-const all=async(entity:any,filter:any={})=>{const rows:any[]=[];for(let skip=0;skip<20000;skip+=1000){const batch=list(await entity.filter(filter,'id',1000,skip));rows.push(...batch);if(batch.length<1000)break;}return rows;};
+const all=(entity:any,filter:any={})=>scanRows(entity,filter);// v0.7 scale: key-paged with no ceiling (it stopped at 20,000 rows)
 // Staff who may change platform-wide settings. Today every Detent staff member (admin); when owner and administrator
 // roles land (v0.7 staff stream) this is the one place to require the owner.
 export const canTuneSettings=(user:any)=>staffRole(user)==='owner';// v0.7: owner role from the staff console stream
@@ -60,7 +61,7 @@ export default async function(req:Request){
   if(action==='operations'){
    const settings=await readCareSettings(service);
    if(body.workspaceId)return Response.json({snapshot:await readOperations(service,String(body.workspaceId)),thresholds:settings.operations,labels:ALERT_LABELS});
-   const rows=await readOperations(service),names=Object.fromEntries((await all(service.entities.Workspace)).map((w:any)=>[w.id,w.business_name]));
+   const rows=await readOperations(service),names=Object.fromEntries((await readFields(service.entities.Workspace,{},['business_name'])).map((w:any)=>[w.id,w.business_name]));
    const platform=rows.find((r:any)=>r.scope==='platform')||null;
    return Response.json({platform,providersNow:providerKeys(),customers:rows.filter((r:any)=>r.scope!=='platform'&&names[r.workspace_id]).map((r:any)=>({...r,business_name:names[r.workspace_id]})),thresholds:settings.operations,labels:ALERT_LABELS,alertEmails:settings.alert_emails.length});
   }
