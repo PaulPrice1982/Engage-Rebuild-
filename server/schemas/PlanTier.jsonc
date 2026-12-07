@@ -1,0 +1,100 @@
+{
+  "name": "PlanTier",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "tier",
+        "add_on",
+        "settings"
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "enum": [
+        "GBP",
+        "EUR",
+        "USD",
+        "AUD"
+      ]
+    },
+    "monthly_fee": {
+      "type": "number"
+    },
+    "annual_upfront_fee": {
+      "type": "number"
+    },
+    "annual_discount_pct": {
+      "type": "number"
+    },
+    "included_replies": {
+      "type": "number"
+    },
+    "included_voice_minutes": {
+      "type": "number"
+    },
+    "overage_per_reply": {
+      "type": "number"
+    },
+    "overage_per_voice_minute": {
+      "type": "number"
+    },
+    "price_note": {
+      "type": "string"
+    },
+    "cap_amounts": {
+      "type": "object"
+    },
+    "resume_gap_minutes": {
+      "type": "number"
+    },
+    "cap_history": {
+      "type": "array"
+    },
+    "sort_order": {
+      "type": "number"
+    },
+    "active": {
+      "type": "boolean"
+    },
+    "source": {
+      "type": "string"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "name"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

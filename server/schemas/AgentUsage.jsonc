@@ -59,6 +59,12 @@
     },
     "connected_seconds": {
       "type": "number"
+    },
+    "conversation_id": {
+      "type": "string"
+    },
+    "message_id": {
+      "type": "string"
     }
   },
   "required": [

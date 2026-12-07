@@ -14,7 +14,8 @@ const measured=value=>Number.isFinite(value)&&value>=0;
 
 export function usageChannel(row){
  if(row.operation==='model')return row.channel==='voice'||row.channel==='text'?row.channel:'unclassified';
- return ['live_session','natural_session','speech','speech_recognition'].includes(row.operation)?'voice':'unclassified';
+ // v0.7: the ChatGPT Live call record (live_voice_session) is voice, including older rows written without a channel.
+ return ['live_session','natural_session','live_voice_session','speech','speech_recognition'].includes(row.operation)||row.channel==='voice'?'voice':'unclassified';
 }
 
 export function usageCostUsd(row){

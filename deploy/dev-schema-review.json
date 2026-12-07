@@ -57,6 +57,16 @@
         "ProcessLease",
         "RateCounter"
       ]
+    },
+    {
+      "file": "database/007-billing.sql",
+      "sha256": "fbb4a4e5418778b5c1114704e85aa8318d5de13e54a3b5f96e1a799d59518cf4",
+      "tables": [
+        "CustomerSubscription",
+        "PlanTier",
+        "UsageDailySummary"
+      ],
+      "rollback": "database/rollback/007-billing.sql (manual; refuses while any table holds rows)"
     }
   ],
   "existingTableChanges": [

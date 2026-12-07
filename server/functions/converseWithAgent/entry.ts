@@ -17,6 +17,7 @@ import {knowledgeReviewTurn} from '../../shared/knowledge-review.ts';
 import {readState,currentContacts,formFactEntries,recordFacts,currentBookingPreferences} from '../../shared/conversation-state.ts';
 import {beginAttempt,settleAttempt,outcomeFor} from '../../shared/action-attempts.ts';
 import {answerCacheOptions} from '../../shared/answer-cache.ts';
+import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import chatWithAgent from '../chatWithAgent/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
 import manageLeadRequest from '../manageLeadRequest/entry.ts';
@@ -58,6 +59,7 @@ export async function conversationTurn(req:Request,control:any={}){
   const generateTurn=(service,workspace,request)=>generateEvidence(service,workspace,request,channel,control.signal);
   const text=String(body.message||'').trim();if(text.length<1||text.length>1200)fail(400,'Use a message between 1 and 1,200 characters.');
   let conversation=body.conversationId?await validVoiceSession(client,workspace,body.conversationId,body.sessionToken):null;
+  if(conversation)setUsageConversation(conversation.id);
   const startRevision=Number(conversation?.input_revision)||0;
   if(body.conversationId&&!conversation)fail(403,'This chat session has expired. Start a new conversation.');
   const review=await knowledgeReviewTurn(req,body,client,workspace.id);
@@ -125,7 +127,7 @@ export async function conversationTurn(req:Request,control:any={}){
    // Completed requests return to ordinary questions; they never submit again on another yes.
    const result=await answerConversation();if(!result.ok)return result;const data=await result.json();
    if(data.bd?.detailsRequired&&data.bd.qualifiedForHandoff){
-    body.sessionToken=data.sessionToken||body.sessionToken;conversation=await validVoiceSession(client,workspace,data.conversationId,body.sessionToken);
+    body.sessionToken=data.sessionToken||body.sessionToken;conversation=await validVoiceSession(client,workspace,data.conversationId,body.sessionToken);if(conversation)setUsageConversation(conversation.id);
     const initial=conversation&&await eligibleForm(service,workspace,conversation,false,channel);
     if(initial){await assertAccess();await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form||['cancelled','complete'].includes(fresh.voice_form.phase))await entity('Conversation').update(conversation.id,{voice_form:initial});});
      let form=(await entity('Conversation').get(conversation.id)).voice_form;
@@ -241,4 +243,5 @@ export async function conversationTurn(req:Request,control:any={}){
   return Response.json({...responseFor(form,answer||formQuestion(form),conversation,body.sessionToken,message.id),...(effect==='submit'?{actionResult:{status:form.phase==='complete'?'succeeded':'unresolved'}}:{})});
  }catch(error){const status=error instanceof HttpError?error.status:502;return Response.json({error:status<500?error.message:'The assistant could not complete this request turn. Please repeat or type your answer.',...(status===400&&error.fields?{fields:error.fields}:{})},{status});}
 }
-export default conversationTurn;
+// v0.7 billing: usage records written during the turn carry the conversation id (server/shared/usage.ts).
+export default function converseWithAgent(req:Request,control:any={}){return withUsageContext({},()=>conversationTurn(req,control));}
