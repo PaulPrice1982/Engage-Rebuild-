@@ -38,6 +38,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
+ // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.
+ listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,
  byActivity:(items,activity,hits,keyOf)=>activity==='used'?items.filter(item=>(hits.get(keyOf(item))||0)>0):activity==='unused'?items.filter(item=>!(hits.get(keyOf(item))||0)):items};
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 let workspace={id:'tenant-a',auto_approve_sources:true},failure=false,updated,calls=[];
@@ -540,4 +542,81 @@ console.log('9 small talk staff rule checks passed.');
  gridProps().onOpenBlock(data.blocks[0]);panel=panelView.render({workspace:ws});press('Remove block');await flush();
  ok(panelCalls.some(body=>body.action==='unblock'&&body.blockId==='k1'),'the existing remove-block action still works from blocked time on the grid');
  console.log(e1+' Outlook-style calendar checks passed.');
+}
+// v0.7 Proactive messages page (Growth group): list with results per A/B version, templates, editor, on/off and the
+// preview on the business's own website. Mounted with the shared helper; every action goes to manageProactiveMessages.
+{
+ const ui=await import('./helpers/ui-mount.mjs');
+ let proactiveChecks=0;const pcheck=(value,label)=>{assert.ok(value,label);proactiveChecks++;};
+ const conditions={url:{label:'Page URL',ops:['equals','contains','starts_with','pattern'],value:'text',group:'Page'},time_on_page:{label:'Time on page (seconds)',ops:['gte'],value:'number',max:3600,group:'Behaviour'},device:{label:'Device',ops:['is'],value:['mobile','tablet','desktop'],group:'Visitor'}};
+ const saved={id:'m1',name:'Pricing page help',enabled:true,priority:1,revision:2,text_a:'Questions about {{page_title}}?',text_b:'Hello from {{business_name}}',ab_test:true,quick_replies:['Which option suits me?'],voice_invite:true,journey_label:'Book a fitting',match:'all',
+  conditions:[{type:'url',op:'contains',value:'pricing'},{type:'time_on_page',op:'gte',value:20}],once_per_visitor:false,once_per_session:true,cooldown_days:3,
+  stats:{a:{impressions:10,opens:4,replies:2,leads:1},b:{impressions:8,opens:2,replies:1,leads:0}}};
+ const listed={messages:[saved],templates:[{key:'pricing-help',name:'Pricing page help'},{key:'exit-intent',name:'Exit intent: before you go'}],conditions,operators:{contains:'contains',gte:'at least',is:'is',equals:'is',starts_with:'starts with',pattern:'matches pattern (* means anything)'},values:{mobile:'Mobile'},tokens:['{{page_title}}','{{business_name}}','{{first_name|there}}'],
+  limits:{messages:20,quickReplies:4,conditions:12,cooldownDays:365,priority:999},routes:[{id:'r1',label:'Book a fitting'}],websiteUrl:'https://acme.example',businessName:'Acme Bridal',configBytes:812,configBudget:5120};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='template')return {data:{draft:{name:'Exit intent: before you go',text_a:'Before you go?',conditions:[{type:'time_on_page',op:'gte',value:5}],enabled:false}}};return {data:{...listed,message:body.action==='toggle'?'Message turned off.':''}};};
+ const icons=Object.fromEntries(['Eye','Info','Loader2','Pencil','Plus','Power','Trash2'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/proactive/ProactiveMessagesPanel.jsx','ProactiveMessagesPanel',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},window:{confirm:()=>true,addEventListener(){},removeEventListener(){}}});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ pcheck(ui.words(tree).includes('Loading proactive messages'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ pcheck(calls[0].name==='manageProactiveMessages'&&calls[0].body.action==='list'&&calls[0].body.workspaceId==='tenant-a','the list is read for this workspace only');
+ const text=ui.words(tree);
+ pcheck(text.includes('Pricing page help')&&text.includes('B: Hello from {{business_name}}'),'each message shows its name and both A/B versions');
+ pcheck(text.includes('All of: ')&&text.includes('Page URL contains "pricing"')&&text.includes('Time on page (seconds) at least 20'),'conditions read as plain sentences');
+ pcheck(text.includes('Starts journey: Book a fitting')&&text.includes('Voice invitation')&&text.includes('Once per visit')&&text.includes('Waits 3 days'),'journey, voice invitation and frequency caps are listed');
+ const stats=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='Stats');
+ const statsText=ui.words(stats.type(stats.props));
+ pcheck(statsText.includes('10')&&statsText.includes('4 (40%)')&&statsText.includes('8')&&statsText.includes('2 (25%)'),'impressions, opens, replies and leads per version');
+ pcheck(text.includes('Settings sent to your website: 0.79 KB.'),'the configuration size is shown');
+ pcheck(text.includes('copy the code from Add to website again'),'businesses with older website code are told to update it');
+ await ui.byText(tree,'Turn off').props.onClick();tree=panel.render(props);
+ pcheck(calls.at(-1).body.action==='toggle'&&calls.at(-1).body.enabled===false&&calls.at(-1).body.expectedRevision===2,'turning off sends the revision it was based on');
+ pcheck(ui.words(tree).includes('Message turned off.'),'the result is confirmed');
+ ui.byText(tree,'Preview').props.onClick();tree=panel.render(props);
+ const preview=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='Preview');
+ const previewTree=preview.type(preview.props);
+ const frame=ui.nodes(previewTree).find(n=>n.type==='iframe');
+ pcheck(frame.props.src==='https://acme.example'&&frame.props.sandbox==='','the preview shows the business website in a sandboxed frame');
+ pcheck(ui.words(previewTree).includes('Questions about Your page title?')&&ui.words(previewTree).includes('Talk by voice'),'tokens are filled with sample values in the preview');
+ const select=ui.nodes(tree).find(n=>n.type==='select'&&n.props['aria-label']==='Start from a template');
+ select.props.onChange({target:{value:'exit-intent'}});tree=panel.render(props);
+ await ui.byText(tree,'Use template').props.onClick();tree=panel.render(props);
+ const editor=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='Editor');
+ pcheck(editor&&editor.props.draft.name==='Exit intent: before you go'&&editor.props.draft.enabled===false,'a template opens in the editor, switched off until saved');
+ const editorTree=editor.type(editor.props);
+ pcheck(ui.words(editorTree).includes('All of these are true (AND)')&&ui.words(editorTree).includes('Any of these is true (OR)'),'conditions combine with AND or OR');
+ pcheck(ui.words(editorTree).includes('the microphone only starts when they press the voice button'),'the voice invitation never starts the microphone');
+ pcheck(ui.nodes(editorTree).some(n=>n.type==='option'&&ui.words(n)==='Book a fitting'),'a published Conversation Web journey can be chosen');
+ await editor.props.onSave();
+ pcheck(calls.at(-1).body.action==='save'&&calls.at(-1).body.message.text_a==='Before you go?'&&Array.isArray(calls.at(-1).body.message.quick_replies),'saving sends the message settings');
+ const exported=ui.mount('src/components/proactive/ProactiveMessagesPanel.jsx','previewText',{...icons,Button:'Button',Textarea:'Textarea',base44:{}});
+ pcheck(exported.render('Welcome back, {{first_name|there}}, from {{business_name}}')==='Welcome back, Sam, from ','preview fills a sample first name');
+ console.log(proactiveChecks+' proactive messages page checks passed.');
+}
+// v0.7: the chat shows the proactive message the visitor opened, sends its quick reply as the first turn with the linked
+// journey, counts the reply once and a saved request as a lead, and a voice invitation never starts the microphone.
+{
+ let handlers=null;const recorded=[],sent=[];let starts=0;
+ const proactiveChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',
+  useVoiceConversation:()=>({phase:'idle',start(){starts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){starts++;}}),
+  listenProactive:options=>{handlers=options;return ()=>{};},recordProactive:(_key,_origin,event,info)=>recorded.push(event+':'+info.id+':'+info.variant),leadSaved:bd=>bd?.state==='requested',
+  base44:{functions:{invoke:async(name,body)=>{sent.push(body);return {data:{answer:'Our prices start at £1,450.00.',conversationId:'c-p',sessionToken:'s-p',bd:sent.length>1?{state:'requested'}:null}};}}}});
+ const props={config:{greeting:'Hello',voiceEnabled:true,voiceReady:true,liveVoiceEnabled:true},workspaceKey:'demo-key'};
+ let view=proactiveChat.render(props);
+ check(!!handlers,'the chat listens for proactive messages from the page');
+ handlers.onOpen({id:'m1',variant:'b',text:'Comparing options? I can help.',reply:'Which option suits me?',route:'route-pricing',voice:true});
+ await flush();view=proactiveChat.render(props);await flush();view=proactiveChat.render(props);
+ check(words(view).includes('Comparing options? I can help.'),'the opened message appears in the chat');
+ check(sent[0]?.message==='Which option suits me?'&&sent[0]?.proactive?.route==='route-pricing'&&sent[0]?.proactive?.id==='m1','the quick reply is the first turn and carries the linked journey');
+ check(words(view).includes('Would you rather talk?')&&starts===0,'the voice invitation points to the voice button without starting the microphone');
+ nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'And a second question'}});view=proactiveChat.render(props);
+ await nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});view=proactiveChat.render(props);
+ check(!sent[1]?.proactive,'only the first turn carries the proactive message');
+ check(JSON.stringify(recorded)===JSON.stringify(['reply:m1:b','lead:m1:b']),'one reply and one lead are counted against version B');
+ handlers.onEvent('impression',{id:'m1',variant:'a'});
+ check(recorded.at(-1)==='impression:m1:a','impressions from the page are recorded');
+ console.log('7 chat proactive message checks passed.');
 }

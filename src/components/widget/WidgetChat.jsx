@@ -23,6 +23,7 @@ export const SWITCHED_OFF_LINE = 'Sorry, this chat has been switched off.';
 // During a voice call the chat re-checks the switch this often, so the call ends within 5 seconds of a switch-off.
 export const VOICE_SWITCH_CHECK_MS = 2000;
 function sayLine(text){try{const speech=globalThis.speechSynthesis,Utterance=globalThis.SpeechSynthesisUtterance;if(!speech||!Utterance)return;speech.cancel();const line=new Utterance(text);line.lang='en-GB';speech.speak(line);}catch{/* the written line is enough */}}
+import { listenProactive, recordProactive, leadSaved } from './proactiveBridge';
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
 const isConfirmedAppointment = data => {
@@ -116,6 +117,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if (framed) notifyOff();
   };
   const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else setError(message); };
+  // v0.7 Proactive messages: the message the visitor engaged with on the page (if any), so the first reply and any lead
+  // are counted once against its A/B variant, and a linked Conversation Web journey starts on the first turn.
+  const proactiveRef = useRef(null);
+  const askRef = useRef(null);
+  const [voiceInvite, setVoiceInvite] = useState(false);
+  const markProactiveReply = () => {const engaged=proactiveRef.current;if(!engaged||engaged.replied)return null;engaged.replied=true;recordProactive(workspaceKey,hostOrigin,'reply',engaged);return engaged;};
 
   // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
   useEffect(()=>{if(typeof document==='undefined')return undefined;const unlock=()=>unlockAudio();document.addEventListener('pointerdown',unlock,{capture:true,once:true});return ()=>document.removeEventListener('pointerdown',unlock,true);},[]);
@@ -174,6 +181,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const ask = async (text, inputMode = 'text',fieldEdits=undefined,editedVersion=undefined) => {
     if (text.trim().length < (bd?.voiceForm?.active?1:2) || busyRef.current) throw new Error('Please wait for the current answer.');
     cancelAppointmentClose();
+    const engaged=markProactiveReply();
     busyRef.current = true; setError(''); setBusy(true);
     setMessages(prev=>[...prev,{role:'visitor',content:text}]);
     const sentAt=now();
@@ -183,6 +191,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
         sessionToken: tokenRef.current, hostOrigin, visitorId: visitorRef.current, inputMode,fieldEdits,
         ...(memoryRef.current ? { memoryToken: memoryRef.current } : {}),
+        ...(engaged ? { proactive: { id: engaged.id, route: engaged.route || '' } } : {}),
       };
       // Speed step 1: typed turns ask for the checked answer first; the follow-up arrives a moment later.
       const response = await base44.functions.invoke(fn, inputMode==='text'?{...request,earlyAnswer:true}:request);
@@ -245,7 +254,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
     onTurn:({question,reply,interrupted})=>{
-      cancelAppointmentClose();
+      cancelAppointmentClose();markProactiveReply();
       if(!interrupted)setError('');
       if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
       // CH07: an interrupted answer is stale and is not shown as current; a confirmed request receipt still is.
@@ -297,6 +306,23 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     window.addEventListener('message',pause);
     return ()=>window.removeEventListener('message',pause);
   },[framed,hostOrigin,testHarness,workspaceKey]);
+  askRef.current=ask;
+  useEffect(()=>{
+    if(testHarness)return undefined;
+    return listenProactive({hostOrigin,
+      onEvent:(event,data)=>recordProactive(workspaceKey,hostOrigin,event,data),
+      onOpen:info=>{
+        proactiveRef.current={...info,replied:false,lead:false};
+        if(info.text)setMessages(previous=>[...previous,{role:'agent',content:info.text}]);
+        // A voice invitation only points to the voice button. The microphone starts when the visitor presses it.
+        if(info.voice)setVoiceInvite(true);
+        if(info.reply&&!busyRef.current)askRef.current?.(info.reply).catch(()=>{});
+      }});
+  },[hostOrigin,testHarness,workspaceKey]);
+  useEffect(()=>{
+    const engaged=proactiveRef.current;
+    if(engaged&&!engaged.lead&&leadSaved(bd)){engaged.lead=true;recordProactive(workspaceKey,hostOrigin,'lead',engaged);}
+  },[bd,hostOrigin,workspaceKey]);
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
   const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
   const send = async event => {
@@ -448,6 +474,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
         </>}
       {config.voiceEnabled && !switchedOff && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
+        {voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
         {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
@@ -485,7 +512,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         </div>
         {!testHarness && <details className="mt-2 text-[10px] text-muted-foreground"><summary className="cursor-pointer">Privacy and memory</summary>
           <label className="mt-1 flex items-start gap-2"><input type="checkbox" checked={remember} onChange={toggleRemember} className="mt-0.5"/><span>Remember this conversation on this device</span></label>
-          <p className="mt-1">Off unless you tick it. When on, a random key is saved in this browser so a later conversation can recall what you asked about and your preferred time and meeting format. Contact details and budgets are never recalled. Memory ends when this business’s retention period for the earlier conversation ends, or when you choose Forget me or type “forget me”.</p>
+          <p className="mt-1">Off unless you tick it. When on, a random key is saved in this browser so a later conversation can recall what you asked about and your preferred time and meeting format. Contact details and budgets are never recalled, except your first name, which this business’s welcome messages may use. Memory ends when this business’s retention period for the earlier conversation ends, or when you choose Forget me or type “forget me”.</p>
           {remember && <button type="button" className="mt-1 underline" onClick={()=>{void forgetMe();}}>Forget me</button>}
           {memoryNote && <p role="status" className="mt-1">{memoryNote}</p>}
         </details>}

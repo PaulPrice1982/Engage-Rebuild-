@@ -26,6 +26,8 @@ export const UNLOCKED=new Set([
  'manageDetentActions',
  // Reads, or a single self-locking record update.
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
+ // v0.7: proactive-message counts take their own per-message lock (shared/proactive.ts).
+ 'recordProactiveEvent',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={
@@ -33,6 +35,7 @@ export const SCOPED:Record<string,string>={
  importConversationTranscript:'transcript-import',manageKnowledgeSource:'knowledge-source',deleteKnowledgeSource:'knowledge-source',
  ingestText:'knowledge-ingest',ingestWebsite:'knowledge-ingest',getAIIntegrationStatus:'ai-status',
  transcribeVoice:'speech',speakAgentReply:'speech',manageLiveVoice:'voice',
+ manageProactiveMessages:'proactive',
 };
 // Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).
 const VOICE_UNLOCKED=['edit','answer','transcript','status'];

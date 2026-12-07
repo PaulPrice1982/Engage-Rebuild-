@@ -1,5 +1,10 @@
 const DEFAULT_MARK = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"239 171 597 682\" width=\"14.01\" height=\"16\" role=\"img\" aria-label=\"Detent\"><title>Detent</title><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M239 171H495A341 341 0 0 1 495 853H239ZM341 273H495A239 239 0 0 1 495 751H341Z\"/><path fill=\"#F4A23B\" d=\"M249.92 427.40L365.92 537.40A35.0 35.0 0 0 0 414.08 486.60L298.08 376.60A35.0 35.0 0 0 0 249.92 427.40ZM365.92 486.60L249.92 596.60A35.0 35.0 0 0 0 298.08 647.40L414.08 537.40A35.0 35.0 0 0 0 365.92 486.60Z\"/></svg>";
+import {detentProactiveRuntime} from '../../lib/proactiveRuntime.js';
 const scriptValue=value=>JSON.stringify(value).replace(/</g,'\\u003c');
+// v0.7: the snippet also carries the proactive-message runtime (src/lib/proactiveRuntime.js), copied in as text so
+// conditions are evaluated on the visitor's page with no extra script request.
+// Whole-line comments and indentation are dropped (the runtime has no multi-line strings, so this is safe).
+const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n').replace(/<\//g,'<\\/');
 export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  const safeLogo=scriptValue(logoUrl.startsWith('https://')?logoUrl:''), markJSON=scriptValue(DEFAULT_MARK);
  const safeOrigin=scriptValue(origin),safeKey=scriptValue(key),safeColour=scriptValue(/^#[a-f0-9]{6}$/i.test(colour)?colour:'#0E1B2A');
@@ -14,6 +19,10 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  var KEY = ${safeKey};
  var CHECK_MS = 20000;
  var host = null, root = null, panel = null, frame = null, button = null, label = null, open = false, removeOnClose = false;
+ // v0.7 Proactive messages: started once, on the first draw (so never while the assistant is off). It shows nothing
+ // until the chat frame sends this page view's configuration, which only happens while the assistant is on.
+ var proactive = null;
+ function post(message) { if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, ORIGIN); }
  function status(fresh, done) {
   if (typeof fetch !== 'function') { done('on'); return; }
   try {
@@ -29,13 +38,14 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  function setOpen(value) {
   if (!button) return;
   if (!value && removeOnClose) { remove(); return; }
-  open = value;
+  var was = open; open = value;
   if (!value && frame && frame.contentWindow) frame.contentWindow.postMessage('detent:pause', ORIGIN);
   panel.style.display = value ? 'block' : 'none';
   button.setAttribute('aria-expanded', String(value));
   button.setAttribute('aria-label', value ? 'Close AI assistant' : 'Open AI assistant');
   label.textContent = value ? 'Close' : 'Chat';
   if (!value && button.focus) button.focus();
+  if (proactive) { try { if (value) proactive.opened(); else if (was) proactive.closed(); } catch (error) {} }
  }
  function draw() {
   if (host) return;
@@ -72,6 +82,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   };
   root.appendChild(panel); root.appendChild(button);
   document.body.appendChild(host);
+  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: ${safeColour}, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }
  }
  function apply(state) {
   if (state === 'on') { removeOnClose = false; draw(); }
@@ -84,6 +95,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   if (!frame || e.origin !== ORIGIN || e.source !== frame.contentWindow) return;
   if (e.data === 'detent:close') setOpen(false);
   if (e.data === 'detent:off') apply('off');
+  else if (proactive && e.data && e.data.type === 'detent:proactive-config') { try { proactive.config(e.data); } catch (error) {} }
  });
  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && open) setOpen(false); });
 })();

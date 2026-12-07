@@ -32,6 +32,7 @@ import BdSetupPanel,{ConversationFlowsPage} from '@/components/bd/BdSetupPanel';
 import CalendarPanel from '@/components/calendar/CalendarPanel';
 import InstantRepliesPanel from '@/components/InstantRepliesPanel';
 import DetentActionsPanel from '@/components/DetentActionsPanel';
+import ProactiveMessagesPanel from '@/components/proactive/ProactiveMessagesPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
@@ -105,6 +106,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
+        {section==='proactive'&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws}/></div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}

@@ -43,3 +43,37 @@ button2.onclick();await settle();assert.equal(mounted,null,'Closing a switched-o
 state='on';await intervals[0].f();await settle();const button3=nodes.filter(n=>n.tag==='button').at(-1);state='off';button3.onclick();await settle();assert.equal(mounted,null,'Opening re-checks and removes a launcher switched off since the last check');
 const offNodes=nodes.length;mounted=null;state='off';delete window.__detentEngageLoaded;vm.runInNewContext(js,context);await settle();assert.equal(mounted,null);assert.equal(nodes.length,offNodes,'Off from the start: no button, frame or box is created');
 console.log('21 embed-loader, floating-window and kill switch checks passed.');
+// v0.7 Proactive messages: the snippet carries the runtime, waits for the chat frame to confirm the configuration, then
+// shows a message in its own shadow root and passes events to the frame. Closing the chat stops further messages.
+{
+ const proactiveNodes=[],handlers={};let interval=null,mounted2=null,clock=0;
+ const area=()=>{const map=new Map();return {getItem:k=>map.has(k)?map.get(k):null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k),map};};
+ const make=tag=>{const e={tag,style:{},children:[],attrs:{},setAttribute(k,v){this.attrs[k]=v;},appendChild(c){this.children.push(c);c.parentNode=this;},removeChild(c){this.children=this.children.filter(x=>x!==c);}};proactiveNodes.push(e);return e;};
+ const doc2={title:'Pricing',referrer:'',visibilityState:'visible',documentElement:{scrollHeight:2000},body:{appendChild:e=>{mounted2=e;}},createElement:make,getElementById:()=>null,addEventListener:(n,f)=>{handlers['doc:'+n]=f;},removeEventListener(){}};
+ const posted=[];
+ const win2={navigator:{userAgent:'Mozilla/5.0 (Windows NT 10.0) Chrome/120'},localStorage:area(),sessionStorage:area(),location:{href:'https://shop.example/pricing',pathname:'/pricing',search:''},innerHeight:800,pageYOffset:0,
+  addEventListener:(n,f)=>{handlers[n]=f;},removeEventListener(){},setInterval:f=>{interval=f;return 1;},clearInterval(){interval=null;},requestAnimationFrame:f=>f()};
+ const RealDate=Date;
+ // Merge of v0.7 kill switch and proactive messages: the snippet now re-checks the switch on a global timer, so the
+ // sandbox provides one (never fired here); with no fetch the switch reads as on and the launcher draws at once.
+ vm.runInNewContext(js,{document:doc2,window:win2,encodeURIComponent,setInterval:()=>0,Date:class extends RealDate{static now(){return RealDate.now()+clock;}},Math,JSON,Intl,Object});
+ const frame2=proactiveNodes.find(n=>n.tag==='iframe');frame2.contentWindow={postMessage:(m,origin)=>posted.push({m,origin})};
+ const host2=mounted2,root2=host2;
+ handlers.message({origin:'https://app.example.com',source:frame2.contentWindow,data:{type:'detent:proactive-config',config:{v:1,on:true,biz:'Acme',m:[{id:'m1',c:{a:'all',r:[['time_on_page','gte',5]]},t:['Hello from {{business_name}}'],f:[0,1,0]}]}}});
+ interval();assert.equal(proactiveNodes.filter(n=>n.attrs.role==='status').length,0,'Not shown before the time on page');
+ clock=6000;interval();
+ const bubble=proactiveNodes.find(n=>n.attrs.role==='status');
+ assert.ok(bubble&&root2.children.includes(bubble),'Shown in the widget root after the time on page');
+ assert.equal(bubble.children.find(c=>c.tag==='p').textContent,'Hello from Acme');
+ assert.deepEqual(JSON.parse(JSON.stringify(posted[0])),{m:{type:'detent:proactive-event',event:'impression',id:'m1',variant:'a'},origin:'https://app.example.com'},'Impression posted only to the chat origin');
+ bubble.children.find(c=>c.tag==='p').onclick();
+ const panel2=proactiveNodes.find(n=>n.attrs.role==='dialog');
+ assert.equal(panel2.style.display,'block','Opening the message opens the chat');
+ assert.ok(posted.some(p=>p.m.type==='detent:proactive-open'&&p.m.text==='Hello from Acme'),'The chat is told which message was opened');
+ handlers.message({origin:'https://app.example.com',source:frame2.contentWindow,data:'detent:close'});
+ assert.ok(JSON.parse(win2.sessionStorage.getItem('detent_ps_public-demo-key')).c===1,'Closing the chat stops messages for the rest of the visit');
+ handlers.message({origin:'https://evil.example',source:frame2.contentWindow,data:{type:'detent:proactive-config',config:null}});
+ assert.ok(win2.localStorage.getItem('detent_pc_public-demo-key'),'Another origin cannot change the configuration');
+ assert.ok(html.length<24000,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
+ console.log('9 proactive message embed checks passed.');
+}

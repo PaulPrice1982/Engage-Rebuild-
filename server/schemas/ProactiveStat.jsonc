@@ -1,0 +1,61 @@
+{
+  "name": "ProactiveStat",
+  "type": "object",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "message_id": {
+      "type": "string"
+    },
+    "variant": {
+      "type": "string",
+      "enum": [
+        "a",
+        "b"
+      ]
+    },
+    "impressions": {
+      "type": "number"
+    },
+    "opens": {
+      "type": "number"
+    },
+    "replies": {
+      "type": "number"
+    },
+    "leads": {
+      "type": "number"
+    },
+    "updated_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "message_id",
+    "variant"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

@@ -102,6 +102,15 @@
       "rollback": "database/rollback/013-customer-care.sql (manual; refuses while any of the tables holds rows)"
     },
     {
+      "file": "database/015-proactive-messages.sql",
+      "sha256": "e8a7af98ebb0bcaf39531d77f91b8004f8f982662849cd6fb73d9efcd6273ffd",
+      "tables": [
+        "ProactiveMessage",
+        "ProactiveStat"
+      ],
+      "rollback": "database/rollback/015-proactive-messages.sql (manual; refuses while either table holds rows)"
+    },
+    {
       "file": "database/016-detent-actions.sql",
       "sha256": "01b2804ff8ffb0d3fce0a3a3c610675993cac4450e5978531383d789fe057937",
       "tables": [
