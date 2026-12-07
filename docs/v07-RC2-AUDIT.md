@@ -255,6 +255,20 @@ Neither branch has a CI run.
 | Migration 024 | Listed in `dev-schema-review.mjs`, the manifest, `Apply-Dev-Voice.ps1` and `dev-upgrade.test.ts`. **`IX_ProcessLease_name` is not yet in 001 on this branch.** It must be in the regenerated 001 on the candidate, together with fix-sql's 018 and 022 objects |
 | Known gap (orchestrator, RC2.1) | Voice turns do not count toward the daily or per-conversation alerts. The product owner should know usage alerts under-count voice-heavy days |
 
+### Pre-audit 4: fix-live bfb11ea (code read; 07/12/2026, about 00:00 UTC)
+
+| Item | Result |
+|---|---|
+| A4 / Blocker 5 voice form | **PARTIAL**. I verified it myself: `server/runtime/live-voice.ts:394` refreshes instructions only on `live.ops.length>0||formSent` and then clears `formDirty`, so a form opened by `booking_options` mid-call never reaches the voice instructions. The `formFieldQuestions` check runs after the audio plays (heard, then corrected; the stored text is clean). Interrupted replies are skipped, as are sentences containing "form" and non-contact questions without "?" plus a shared word. A typed form opened during a call is not picked up |
+| B-4 voice minor/guard | PASS. The minor read-back blocks the form (e2e-voice "B-4 after I'm 15 mid-call"); a small async window remains |
+| F13 ordering | PASS. Waits are capped at 2 s and 1.5 s (live-review-fixes "F13") |
+| B-1 guardrails | PASS in `buildInstructions`. Covered by a unit test only; caller wiring is untested |
+| Tone precedence | The commit claim is misleading: `workspace.assistant_behaviour.tone` > `workspace.tone` > the published tone |
+| Duplicate import | Fixed |
+| CRLF, help | Consistent; the `how-visitors-book` and assistant-behaviour articles are updated |
+
+Orchestrator at 23:39 UTC: fix-live reopened (due 00:45) for the `formDirty` refresh with a `session.update` test, typed-form pickup during a call, wider field-question detection, and published-tone precedence with tested caller wiring. **The post-audio correction is an accepted limitation for RC2, to be put to the product owner.** A4 will be graded on the candidate against those fixes.
+
 ## Findings
 
 _Final audit._
