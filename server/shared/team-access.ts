@@ -9,7 +9,8 @@ export async function teamContext(client:any,req:Request,workspaceId:any,{member
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to continue.');
  const auth=await authorizeWorkspace(client,user,workspaceId);
  if(!auth.error)return {user,workspace:auth.workspace,staff:user.role==='admin',admin:true};
- if(members&&auth.status===403){
+ // v0.7 security review: a pilot session stays pinned to its own workspace on the members path too.
+ if(members&&auth.status===403&&(!user.pilot_workspace_id||user.pilot_workspace_id===String(workspaceId))){
   const workspace=await client.asServiceRole.entities.Workspace.get(String(workspaceId)).catch(()=>null);
   const email=String(user.email||'').toLowerCase();
   if(workspace&&(!workspace.customer_state||workspace.customer_state==='active')&&(workspace.member_emails||[]).map((v:any)=>String(v).toLowerCase()).includes(email))return {user,workspace,staff:false,admin:false};
