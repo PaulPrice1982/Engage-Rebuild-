@@ -27,6 +27,7 @@ function sayLine(text){try{const speech=globalThis.speechSynthesis,Utterance=glo
 import { listenProactive, recordProactive, leadSaved } from './proactiveBridge';
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
+const DEFAULT_AVATAR = '/brand/assistant-avatar-default.svg';
 const isConfirmedAppointment = data => {
   const form = data?.bd?.voiceForm;
   return form?.kind === 'appointment' && form.phase === 'complete' &&
@@ -450,7 +451,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     <div className="flex h-full flex-col bg-background">
       <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="flex items-center gap-3 border-b border-border px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
-          {<img src={config.logoUrl || '/brand/assistant-avatar-default.svg'} alt="" className="h-9 w-9 rounded-full bg-white object-contain"/>}
+          {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
+          {<img src={config.logoUrl || DEFAULT_AVATAR} alt="" onError={event=>{const image=event.currentTarget;if(image&&!String(image.src||'').endsWith(DEFAULT_AVATAR))image.src=DEFAULT_AVATAR;}} className="h-9 w-9 rounded-full bg-white object-contain"/>}
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-heading text-sm font-semibold leading-tight text-foreground">{config.agentName}</p>

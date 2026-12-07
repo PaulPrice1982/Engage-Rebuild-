@@ -837,3 +837,22 @@ console.log('9 small talk staff rule checks passed.');
  check(posted.some(p=>p.m==='detent:close'&&p.origin==='https://shop.example'),'Escape inside the chat closes it');
  console.log(a11yChecks+' chat accessibility checks passed.');
 }
+// v0.7 widget e2e (logo): when the business's logo could not be loaded (moved, deleted or blocked), the launcher fell
+// back to the Detent mark but the chat header showed a broken image. The header now falls back to the default avatar.
+{
+ let logoChecks=0;const check=(value,label)=>{assert.ok(value,label);logoChecks++;};
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
+ const props={config:{greeting:'Hello',logoUrl:'https://logo.example/missing.png'},workspaceKey:'demo-key'};
+ const tree=widgetChat().render(props);
+ const avatar=uiMount.nodes(tree).find(n=>n.type==='img'&&n.props.src==='https://logo.example/missing.png');
+ check(typeof avatar?.props.onError==='function','the header logo has a fallback');
+ const image={src:'https://logo.example/missing.png'};avatar.props.onError({currentTarget:image});
+ check(image.src==='/brand/assistant-avatar-default.svg','a logo that fails to load is replaced by the default avatar');
+ image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
+ check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
+ console.log(logoChecks+' chat logo fallback checks passed.');
+}
