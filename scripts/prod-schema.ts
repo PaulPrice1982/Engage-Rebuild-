@@ -2,14 +2,14 @@
 //
 // Run from the application folder (the one holding .env) in an Administrator PowerShell window:
 //   node --env-file=.env --import tsx scripts/prod-schema.ts --review
-//       Package only, no database: database/001-initial.sql and every reviewed migration (002 to 016) must match the
+//       Package only, no database: database/001-initial.sql and every reviewed migration (002 to 022) must match the
 //       checksums in deploy/dev-schema-review.json and pass the additive-only rules in server/runtime/dev-schema-review.mjs.
 //   node --env-file=.env --import tsx scripts/prod-schema.ts --check
 //       The review, then a READ-ONLY look at the database named in .env: lists any Engage table that is missing.
 //       Exit code 0 means every table is present, 3 means tables are missing (run --apply), 1 means an error.
 //   node --env-file=.env --import tsx scripts/prod-schema.ts --apply --database <the SQL_DATABASE value from .env>
 //       The review, then 001-initial.sql in one transaction (it creates only tables that do not exist yet), then each
-//       reviewed migration 002 to 016 in order, each in its own transaction (each is a no-op when its tables exist),
+//       reviewed migration 002 to 022 in order, each in its own transaction (each is a no-op when its tables exist),
 //       then the check again. --database must repeat the database name, so the wrong database cannot be changed by mistake.
 //
 // The application's SQL login normally cannot create tables. For --apply, set DETENT_MIGRATION_SQL_USER and

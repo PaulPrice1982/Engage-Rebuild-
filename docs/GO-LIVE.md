@@ -122,13 +122,13 @@ Do this even if the database is new. You need a known starting point to return t
 
 ## 5. Database: review, then install tables
 
-The database tables come from `database/001-initial.sql` (the full schema) and the reviewed additions `002` to `016`. Every one of them only creates tables that do not exist yet. None of them changes or deletes an existing table or row. The checksums of all of them are pinned in `deploy/dev-schema-review.json`, and the tool refuses to run anything that does not match.
+The database tables come from `database/001-initial.sql` (the full schema) and the reviewed additions `002` to `022` (018 adds the Your best seller table; 022 adds only lookup indexes, with their indexed lookup columns, to six existing tables). Every one of them only creates tables, indexes or lookup columns that do not exist yet. None of them changes or deletes an existing column, table or row. The checksums of all of them are pinned in `deploy/dev-schema-review.json`, and the tool refuses to run anything that does not match.
 
 All commands run in an Administrator PowerShell window in the application folder.
 
 1. Review the package (no database needed):
    `node --env-file=.env --import tsx scripts/prod-schema.ts --review`
-   - [ ] It says "Package review passed: 001-initial.sql (84 tables) and 12 reviewed migrations (002 to 016)". Anything else: STOP.
+   - [ ] It says "Package review passed: 001-initial.sql (85 tables) and 14 reviewed migrations (002 to 022)". Anything else: STOP.
 2. Check the database (read only, changes nothing):
    `node --env-file=.env --import tsx scripts/prod-schema.ts --check`
    - [ ] "Schema check passed. Nothing to install." means go to section 6.
@@ -142,8 +142,8 @@ All commands run in an Administrator PowerShell window in the application folder
    Remove-Item Env:DETENT_MIGRATION_SQL_USER, Env:DETENT_MIGRATION_SQL_PASSWORD
    ```
    `YourDatabase` must be exactly the `SQL_DATABASE` value in `.env`; the tool refuses anything else.
-   The order is fixed: 001 first, in one transaction, then 002, 003, 004, 005, 007, 010, 011, 012, 013, 014, 015 and 016, each in its own transaction (006, 008 and 009 do not exist). If any step fails, that step is rolled back and the tool stops.
-   - [ ] It ends with "Schema install complete" and "After: 84 of 84 Engage tables present". Otherwise STOP.
+   The order is fixed: 001 first, in one transaction, then 002, 003, 004, 005, 007, 010, 011, 012, 013, 014, 015, 016, 018 and 022, each in its own transaction (006, 008, 009, 017, 019, 020 and 021 do not exist). If any step fails, that step is rolled back and the tool stops.
+   - [ ] It ends with "Schema install complete" and "After: 85 of 85 Engage tables present". Otherwise STOP.
 4. [ ] Run the check once more and see "Schema check passed".
 
 Rolling the tables back: you should not need to. An earlier release simply ignores tables it does not use, so the safe rollback is to leave the tables in place (section 13). The rollback scripts in `database/rollback/` (003 to 016) exist for a database administrator to use by hand, newest first. Each refuses to drop a table that holds rows. There is no rollback script for 001 and 002; the only way back from those is the backup in section 3.
