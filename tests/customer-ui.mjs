@@ -938,6 +938,12 @@ console.log('9 small talk staff rule checks passed.');
  check(image.src==='/brand/assistant-avatar-default.svg','a logo that fails to load is replaced by the default avatar');
  image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
  check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
+ // v0.7 polish D9 (390x844 phone, measured in Chromium: history 32px before, 160px after): forms scroll inside a capped
+ // area and the history keeps a minimum height, so "Back to latest" never sits over the header.
+ const layout=uiMount.nodes(widgetChat().render(props));const formsArea=layout.find(n=>n.props?.['data-testid']==='chat-forms');
+ const historyBox=layout.find(n=>n.type==='div'&&n.children?.some?.(c=>c?.props?.role==='log'));
+ check(/max-h-\[45vh\]/.test(formsArea?.props.className||'')&&/overflow-y-auto/.test(formsArea.props.className)&&/min-h-0/.test(formsArea.props.className),'request and booking forms scroll inside at most 45% of the screen');
+ check(/min-h-\[min\(160px,22vh\)\]/.test(historyBox?.props.className||''),'the chat history keeps a minimum height when a form is open');
  console.log(logoChecks+' chat logo fallback checks passed.');
 }
 
