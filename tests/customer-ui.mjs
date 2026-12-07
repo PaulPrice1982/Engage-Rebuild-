@@ -152,6 +152,12 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(words(typedTree).includes('Bridal try-on: 90 minutes · Fitting: 45 minutes')&&words(typedTree).includes('Book an appointment'),'the appointment form shows each type and its length');
  await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
  check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
+ // v0.7 polish D13: with Manual follow-up chosen there are no times to check, so the form goes straight to review.
+ const manualCalls=[];const manualForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{manualCalls.push(body);return {data:body.action==='context'?{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London',manual:true}}:{}};}}},crypto:{randomUUID:()=>'key'}});
+ let manualTree=manualForm.render(formProps);await flush();manualTree=manualForm.render(formProps);manualTree=manualForm.render(formProps);
+ check(!words(manualTree).includes('Check callback times')&&nodes(manualTree).some(n=>n.type==='button'&&words(n)==='Continue'),'with Manual follow-up the form offers Continue, not Check callback times');
+ await nodes(manualTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();manualTree=manualForm.render(formProps);
+ check(!manualCalls.some(c=>c.action==='availability')&&words(manualTree).includes('Check your callback details'),'no times are looked up; the visitor reviews the request');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
