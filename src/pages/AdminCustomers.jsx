@@ -47,7 +47,7 @@ export default function AdminCustomers(){
  // v0.7 staff2 END
  // v0.7 scale START: reload when a filter, the sort or the page changes (search waits for typing to pause).
  useEffect(()=>{setPage(1);},[search,filter,stage,manager,tag,region,riskOnly,careSort]);
- useEffect(()=>{const timer=setTimeout(load,search?300:0);return()=>clearTimeout(timer);},[search,filter,stage,manager,tag,region,riskOnly,careSort,page]);
+ useEffect(()=>{if(!search){load();return undefined;}const timer=setTimeout(load,300);return()=>clearTimeout(timer);},[search,filter,stage,manager,tag,region,riskOnly,careSort,page]);
  // v0.7 scale END
  const visible=workspaces.filter(ws=>{const state=ws.customer_state||'active';return (filter==='archived'?['archived','deleted'].includes(state):filter==='suspended'?state==='suspended':!['archived','deleted'].includes(state))&&matchesRecord(ws,records[ws.id],{search,stage,manager,tag,region});});
  const tags=allTags||[...new Set(Object.values(records).flatMap(record=>record.tags||[]))].sort((a,b)=>a.localeCompare(b));// v0.7 scale: every customer's tags
