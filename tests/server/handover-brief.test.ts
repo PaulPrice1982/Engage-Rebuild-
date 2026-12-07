@@ -272,3 +272,46 @@ test('D6: appointment requests wait in To follow up, show their type, and times 
  assert.equal(formatDateTime('2026-12-08T14:30:00Z',{display_timezone:'Europe/London'}),'08/12/2026 14:30');
  assert.match(formatDateTime('2026-12-08T14:30:00Z',{display_timezone:'Europe/London',time_format:'12'}),/2:30\s?pm/i);
 });
+
+// ---------------------------------------------------------------- RC2 blocker: confirmed recipients only
+
+test('RC2 (a): with a confirmed address, the full handover goes only to confirmed addresses',()=>{
+ const ws={id:'w1',owner_email:'owner@example.invalid',handoff_email:'contact@example.invalid',handover_recipients:[{email:'shop@example.invalid',state:'confirmed'},{email:'pending@example.invalid',state:'pending'}]};
+ assert.deepEqual(handover.handoverRecipients(ws,{team_handover:{memberEmail:'member@example.invalid'},owner_host:'host@example.invalid'}),{recipients:['shop@example.invalid'],fallback:false,noticeTo:''});
+ const none=handover.handoverRecipients({...ws,handover_recipients:[{email:'pending@example.invalid',state:'pending'}]},{team_handover:{memberEmail:'member@example.invalid'}});
+ assert.deepEqual(none,{recipients:[],fallback:true,noticeTo:'owner@example.invalid'},'nothing in full; only the owner notice');
+ const ctx=ctxFor('LeadRequest',{name:'Sophie Turner',email:'sophie@example.invalid',request_type:'enquiry'});
+ assert.match(handover.handoverEmail(ctx,{text:'Brief.',source:'ai'}).body,/Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for Ivory Lane Bridal\./);
+});
+
+test('RC2 (b): with no confirmed address the owner gets a notice with no visitor details; the handover is kept in Leads',async()=>{
+ const {workspace:ws}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_handover_brief_noaddr1',owner:'noaddress.owner@example.invalid'});
+ const before=outbox().length;
+ const v=visitor(ws.embed_key);
+ await v.say('Hello, can I book a bridal appointment please? The wedding is on 12/06/2027.');
+ const saved=await v.call('manageLeadRequest',{action:'submit',name:'Zara Quinn',email:'zara@example.invalid',phone:'07700 900999',details:'Lace gown fitting',preferredTime:'Saturday',requestType:'booking',timezone:'Europe/London',consent:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const row:any=await waitFor(async()=>{const r=await store.entity('LeadRequest').get(saved.data.id);return r.handover?.email?.state==='notice_sent'?r:null;});
+ assert.ok(row,'notice_sent recorded on the lead');assert.ok(row.handover.brief,'the brief is kept');
+ const mails=outbox().slice(before).filter((m:any)=>!/^Your /i.test(m.subject)&&m.to!=='zara@example.invalid');
+ const notices=mails.filter((m:any)=>/new enquiry is waiting/.test(m.subject));
+ assert.equal(notices.length,1);assert.equal(notices[0].to,'noaddress.owner@example.invalid');
+ assert.match(notices[0].body,/^You have a new enquiry in Engage\. Sign in to see it\./);
+ for(const m of mails)for(const secret of ['Zara','zara@example','07700 900999','Lace gown','12/06/2027'])assert.ok(!(m.subject+m.body+(m.html||'')).includes(secret),secret+' never emailed');
+ const owner=await signIn('noaddress.owner@example.invalid',BRIDAL_PASSWORD);
+ const leads=await owner('manageLeads',{workspaceId:ws.id});
+ assert.equal(leads.data.handoverAddressConfirmed,false,'the Command Centre alert is shown');
+ assert.ok(leads.data.items.some((l:any)=>l.requestId===saved.data.id&&l.handover.state==='notice_sent'),'kept in Leads');
+ const settings=await owner('manageHandover',{workspaceId:ws.id,action:'settings'});
+ assert.deepEqual(settings.data.receivingNow,[]);assert.equal(settings.data.noticeTo,'noaddress.owner@example.invalid');
+});
+
+test('D5: the fallback brief gives a booked bride the Booked next step, never "No pressure to commit"',()=>{
+ const ctx=ctxFor('CallbackRequest',{name:'Sophie Turner',start:'2026-12-08T09:45:00Z',reservation_state:'reserved',appointment_kind:'appointment',status:'Scheduled',qualification_outcome:{route:'research'}});
+ ctx.route=handover.effectiveRoute('CallbackRequest',ctx.record);
+ const brief=handover.structuredBrief(ctx);
+ assert.match(brief,/Agreed next step for the team: Get ready for the booked time/);
+ assert.doesNotMatch(brief+handover.briefInput(ctx,NOW),/No pressure|obligation/);
+ const request=ctxFor('LeadRequest',{name:'Sophie',request_type:'enquiry',qualification_outcome:{route:'research'}});
+ assert.equal(handover.effectiveRoute('LeadRequest',request.record).label,'Researching','an enquiry keeps its own route');
+});

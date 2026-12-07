@@ -56,17 +56,18 @@ export function handoverRecipients(workspace:any,_row?:any){
  if(confirmed.length)return {recipients:confirmed,fallback:false,noticeTo:''};
  return {recipients:[] as string[],fallback:true,noticeTo:noticeRecipient(workspace)};
 }
+export const NOTICE_FIRST='You have a new enquiry in Engage. Sign in to see it.';
 export const NOTICE_LINE='A new enquiry is waiting in your Command Centre. Set up your confirmed handover address to receive the full brief by email.';
 // The notice: no name, contact details, brief or conversation, only that something is waiting and where to set up
 // the address. The link needs sign in.
 export function handoverNotice(workspace:any,kind:string,id:string){
  const business=clean(workspace?.business_name||'your business',120),link=recordLink(workspace.id,kind,id);
  const settings=(process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspace.id)+'&section=settings';
- const body=[NOTICE_LINE,'','Open it in the Command Centre (sign in required): '+link,'',
+ const body=[NOTICE_FIRST,'',NOTICE_LINE,'','Open it in the Command Centre (sign in required): '+link,'',
   'To set up the address: Settings, Connections, Handover email addresses. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.','',
   'Sent by Detent Engage to the account owner of '+business+', because no handover address is confirmed yet.'].join('\n');
  const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px">'+
-  '<p><strong>'+escapeHtml(NOTICE_LINE)+'</strong></p><p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
+  '<p><strong>'+escapeHtml(NOTICE_FIRST)+'</strong></p><p>'+escapeHtml(NOTICE_LINE)+'</p><p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
   '<p>To set up the address: <a href="'+escapeHtml(settings)+'">Settings, Connections, Handover email addresses</a>. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.</p>'+
   '<p style="color:#52606d;font-size:12px">Sent by Detent Engage to the account owner of '+escapeHtml(business)+', because no handover address is confirmed yet.</p></div>';
  return {subject:'A new enquiry is waiting in your Command Centre ('+business+')',body,html};
@@ -217,7 +218,14 @@ export async function gatherHandover(service:any,{workspace,kind,id}:{workspace:
  const fullName=clean(record.name||chatContact.name,120),firstName=fullName.split(/\s+/)[0]||'';
  const requested=clean(conversations.map((c:any)=>c.guided_request_type).find(Boolean)||'',20);
  return {workspace,kind,record,conversations,messages,labels,answers,safeguarding,timezone,fullName,firstName,chatContact,type:handoverKind(kind,record,requested),
-  route:ROUTES[record.qualification_outcome?.route]||null};
+  route:effectiveRoute(kind,record)};
+}
+// v0.7 QA D5: a booking the calendar confirmed gets the Booked next step in the brief, the fallback and the model
+// input, even on a record routed before the Booked route existed (it said "No pressure to commit" for a booked bride).
+export function effectiveRoute(kind:string,record:any){
+ const stored=record?.qualification_outcome?.route;
+ if(bookingStatus(kind,record)==='confirmed'&&(!stored||['research','ready_buyer'].includes(stored)))return ROUTES.booked;
+ return ROUTES[stored]||null;
 }
 // Review H4: a person request has no form, so the contact details the visitor gave in the chat are shown, marked as
 // not verified: the conversation's recorded facts first, then an address or number the visitor typed.
@@ -472,7 +480,7 @@ export function handoverEmail(ctx:any,brief:any){
  const glance=['AT A GLANCE','',...g.lines,''];
  const text=[...(care?[care,'']:[]),...glance,...(confidential?[SAFEGUARDING_EMAIL_NOTE,'']:['HANDOVER BRIEF','',brief.text,'',source,'']),'PROSPECT DETAILS','',...(details.length?details.map(([l,v])=>l+': '+v):['No contact details were given.']),'',
   ...(confidential?[]:['CONVERSATION HISTORY ('+lines.length+' message'+(lines.length===1?'':'s')+', times in '+ctx.timezone+')','',...(lines.length?lines.map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text):['No messages were kept for this conversation.']),'']),
-  'Open this handover in the Command Centre (sign in required): '+link,'','Sent by Detent Engage to the handover addresses confirmed for '+clean(ctx.workspace.business_name||'your business',120)+'.'].join('\n');
+  'Open this handover in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+clean(ctx.workspace.business_name||'your business',120)+'.'].join('\n');
  const cell='padding:4px 12px 4px 0;vertical-align:top;';
  // Review M2: long unbroken text (a pasted link) wraps, so the email fits a 375px phone screen.
  const wrap='word-break:break-word;overflow-wrap:anywhere;';
