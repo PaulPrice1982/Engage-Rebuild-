@@ -7,6 +7,7 @@ import {atomic} from '../../runtime/store.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
+import {requireStaffRole} from '../../shared/staff-governance.ts';
 import {billingOverview,chargesStatement,planCatalogue,validateTier,capSettingsRow,capSettingsOn,validateCapSettings,nextCapSettings,subscriptionFor,applySubscriptionChange,localDay,validTimeZone,monthlyValue,recurringRevenue,round2} from '../../shared/billing.ts';
 
 const listOf=(result:any)=>Array.isArray(result)?result:result?.items||[];
@@ -18,6 +19,8 @@ export default async function(req:Request,{lock=atomic,now=undefined}:any={}){
   const staff=user.role==='admin',actor=String(user.email||'staff');
   if(['catalogue','saveTier','saveCap','platform'].includes(action)){
    if(!staff)return bad('Detent staff access required.',403);
+   // v0.7 security review: editing plans and prices is owner-only (shared/staff-governance.ts OWNER_ONLY).
+   if(action==='saveTier'||action==='saveCap'){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
    const londonDay=localDay(at,'Europe/London');
    if(action==='catalogue'){const [tiers,capRow]=await Promise.all([planCatalogue(service,{lock}),capSettingsRow(service)]);return Response.json({tiers,cap:{...capSettingsOn(capRow,londonDay),from:londonDay,history:capRow?.cap_history||[]}});}
    if(action==='saveCap'){
@@ -72,6 +75,7 @@ export default async function(req:Request,{lock=atomic,now=undefined}:any={}){
    return Response.json({subscription,tiers,statement,today,timeZone});
   }
   if(action==='saveSubscription'){
+   const denied=requireStaffRole(user,'owner');if(denied)return denied;
    const tiers=await planCatalogue(service,{lock}),input=body.subscription||{},tier=tiers.find((row:any)=>row.key===input.tier_key);
    const reason=String(body.reason||'').trim().slice(0,1000);
    const result=await lock('billing:'+workspace.id,async()=>{
