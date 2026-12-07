@@ -724,3 +724,26 @@ console.log('9 small talk staff rule checks passed.');
  check(/className="kb-widget[^"]*"[^]*?<WidgetChat/.test(fs.readFileSync('src/pages/Widget.jsx','utf8')),'the visitor chat page carries the kb-widget scope');
  console.log(zoomChecks+' widget touch text size checks passed.');
 }
+// v0.7 widget e2e: with booking off, the appointment (enquiry) form showed only "Check the highlighted details." when the
+// server refused a detail (for example a phone number that is too short) and nothing was highlighted. Each message now
+// appears under its own box, and a detail with no box (the time zone) is added to the message at the bottom.
+{
+ let formChecks=0;const check=(value,label)=>{assert.ok(value,label);formChecks++;};
+ const refused=Object.assign(Error('Request failed.'),{response:{status:400,data:{error:'Check the highlighted details.',fields:{phone:'Check the callback number.',timezone:'Choose a valid time zone, for example Europe/London.'}}}});
+ let calls=0;
+ const form=uiMount.mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:class{constructor(target){this.values=target.values;}get(key){return this.values[key]??null;}},base44:{functions:{invoke:async()=>{calls++;if(calls===1)throw refused;return {data:{message:'Your appointment request has been saved.'}};}}}});
+ const props={autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h'};
+ let tree=form.render(props);
+ const submit=()=>uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{values:{name:'Beth Green',email:'beth@example.invalid',phone:'12',details:'June wedding',consent:'on'}}});
+ await submit();tree=form.render(props);
+ const phone=uiMount.nodes(tree).find(n=>n.type==='input'&&n.props.name==='phone');
+ const phoneError=uiMount.nodes(tree).find(n=>n.props.id==='eq-error-phone');
+ check(phone.props['aria-invalid']===true&&phone.props['aria-describedby']==='eq-error-phone','the phone box is marked invalid and points to its message');
+ check(phoneError&&uiMount.words(phoneError)==='Check the callback number.'&&phoneError.props.role==='alert','the phone message is shown under the phone box');
+ check(uiMount.nodes(tree).find(n=>n.type==='input'&&n.props.name==='email').props['aria-invalid']===false,'boxes the server accepted are not marked');
+ const bottom=uiMount.nodes(tree).filter(n=>n.props.role==='alert'&&!n.props.id).map(uiMount.words).join(' ');
+ check(/Check the highlighted details\./.test(bottom)&&/time zone/.test(bottom),'a detail with no box is named in the message at the bottom');
+ await submit();tree=form.render(props);
+ check(!uiMount.nodes(tree).some(n=>n.props.id==='eq-error-phone'),'the messages clear when the request is sent again');
+ console.log(formChecks+' enquiry form field error checks passed.');
+}
