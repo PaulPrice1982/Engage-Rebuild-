@@ -295,6 +295,17 @@ Orchestrator routing at 23:40 UTC for pre-audit 5:
 - **Not changed:** the internal calendar default stays as it is (the customer's choice).
 - **D16 is fix-qa's own item:** the accessible label mismatch on "Reason for this change". To be checked on the candidate.
 
+Gate results, pre-audits 4 and 5 (Node 22; each also ran lint, typecheck, `test-workflows.mjs` and `pnpm build`, all exit 0):
+
+| Feeder | pnpm test | Failures |
+|---|---|---|
+| fix-live bfb11ea | 1021 pass, 0 fail, 2 cancelled | none |
+| fix-handover bce3326 | 1094 pass, 1 fail, 2 cancelled | `qa-form-evidence` subject test (deterministic; routed to fix-handover) |
+| fix-booking-mode faa3b20 | 1106 pass, 1 fail, 2 cancelled | `device-resilience` P2-07: a known flake. The branch lacks the fix-tests fix (da05a83), and the test passes 5 of 5 in isolation |
+| fix-qa 2d0b01b | 1031 pass, 0 fail, 2 cancelled | none |
+
+The 2 cancellations everywhere are `answer-streaming` 54 and 55 (Node 22), fixed on fix-tests. **None may remain on the candidate.**
+
 ### Pre-audit 6: fix-threads f2cdadd (code read; 07/12/2026, about 00:10 UTC)
 
 | H-25 check | Result |
