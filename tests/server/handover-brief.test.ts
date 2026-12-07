@@ -244,3 +244,31 @@ test('H4: an email-only visitor can use the form, and a person request carries t
  assert.match(mail.body,/Email \(typed in chat, not verified\): lucy\.m@example\.invalid/);
  assert.doesNotMatch(mail.body,/No contact details were given/);
 });
+
+// ---------------------------------------------------------------- QA D5 and D6
+
+test('D5: a booking the calendar confirmed is routed as Booked, not Researching with "no obligation" wording',async()=>{
+ const {qualifyHandoff}=await import('../../server/shared/handoff-summary.ts');
+ const run=async(row:any,conversation:any={id:'c1'})=>{
+  const rows:any={CallbackRequest:{id:'cb1',workspace_id:'w1',...row}};
+  const service={entities:new Proxy({},{get:(_t,name:string)=>({get:async()=>rows[name],update:async(_id:string,patch:any)=>(rows[name]={...rows[name],...patch}),create:async(x:any)=>x,filter:async()=>[]})})};
+  return qualifyHandoff(service,{workspace:{id:'w1'},conversation,kind:'CallbackRequest',row:rows.CallbackRequest});
+ };
+ const booked:any=await run({start:'2026-12-08T09:45:00Z',reservation_state:'reserved',status:'Scheduled'});
+ assert.equal(booked.outcome.route,'booked');assert.equal(booked.route.label,'Booked');
+ assert.doesNotMatch(booked.route.visitorStep+booked.route.teamAction,/obligation|No pressure/);
+ assert.equal(booked.row.priority,'normal');
+ const unconfirmed:any=await run({start:'2026-12-08T09:45:00Z',reservation_state:'unknown',status:'Needs follow-up'});
+ assert.notEqual(unconfirmed.outcome.route,'booked','not booked until the calendar confirms it');
+ const care:any=await run({start:'2026-12-08T09:45:00Z',reservation_state:'reserved',status:'Scheduled'},{id:'c1',safeguarding:{category:'distress'}});
+ assert.equal(care.outcome.route,'safe_escalation','safeguarding still wins');
+});
+
+test('D6: appointment requests wait in To follow up, show their type, and times are 24-hour by default',async()=>{
+ const {leadStatus}=await import('../../server/shared/unified-leads.ts');
+ const {formatDateTime}=await import('../../src/lib/format.js');
+ assert.equal(leadStatus({appointment_request:true,stage:'qualified',callback_state:'requested'}),'Pending');
+ assert.equal(normaliseLead({id:'x',appointment_kind:'appointment',answers:{appointment_type:'Bridal try-on appointment'}},'callback').summary,'Bridal try-on appointment');
+ assert.equal(formatDateTime('2026-12-08T14:30:00Z',{display_timezone:'Europe/London'}),'08/12/2026 14:30');
+ assert.match(formatDateTime('2026-12-08T14:30:00Z',{display_timezone:'Europe/London',time_format:'12'}),/2:30\s?pm/i);
+});
