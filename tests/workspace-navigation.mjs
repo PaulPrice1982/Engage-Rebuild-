@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections} from '../src/lib/workspaceNavigation.js';
+import {ADMIN_WORKSPACE_GROUPS,PORTAL_GROUPS,SECTION_COPY,currentWorkspaceSection,workspaceSections} from '../src/lib/workspaceNavigation.js';
 
 // Exercise the actual JSX and hook lifecycle without calling any customer APIs.
+const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'?tree:'';
 const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
 function mount(file,name,globals){
  const slots=[];let cursor=0,effects=[];
@@ -38,7 +39,7 @@ let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'c
 const iconNames=['CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','Phone','ShieldCheck','UserRoundCog','Users','Zap'];
 const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
  deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
- useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections,loadBackendCapabilities:async()=>new Set(),
+ useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},ADMIN_WORKSPACE_GROUPS,PORTAL_GROUPS,SECTION_COPY,currentWorkspaceSection,workspaceSections,loadBackendCapabilities:async()=>new Set(),
 });
 let tree=layout.render();
 const register=nodes(tree).find(n=>n.type==='Provider').props.value.register;
@@ -50,7 +51,14 @@ check(links.every(n=>n.props.to.pathname==='/portal'&&n.props.to.search.includes
 check(links.filter(n=>n.props['aria-current']==='page').length===1,'only one section is active');
 check(links.find(n=>n.props['aria-current']==='page').props['aria-label']==='Try assistant','bookmarked preview selected');
 check(!nodes(tree).some(n=>n.props['aria-label']==='Command centre'),'customer has no staff navigation');
-check(!nodes(tree).some(n=>n.type==='details'),'customer navigation stays flat');
+// Changed by design (Engage v1.3): customer navigation is grouped Workspace, Growth and Settings, and Settings expands
+// with a button rather than a staff-style details group. The checks below cover the new layout.
+check(!nodes(tree).some(n=>n.type==='details'),'customer navigation has no staff-style collapsible groups');
+check(PORTAL_GROUPS.flatMap(group=>group.sections).length===13&&new Set(PORTAL_GROUPS.flatMap(group=>group.sections)).size===13,'every customer section sits in exactly one portal group');
+const settingsToggle=nodes(tree).find(n=>n.type==='button'&&n.props['aria-controls']==='ep-settings-links');
+check(settingsToggle?.props['aria-expanded']===true,'a Settings bookmark (Try assistant) opens Settings');
+check(nodes(tree).some(n=>n.type==='h1'&&words(n)==='Try assistant'),'the header shows the current page title');
+check(nodes(tree).some(n=>n.type==='button'&&words(n)==='Log out'),'the header has a visible Log out button');
 const nextCleanup=register({id:'b',name:'Customer B',adminMode:false});oldCleanup();tree=layout.render();
 check(nodes(tree).some(n=>n.props.title==='Customer B'),'old workspace cleanup cannot clear new workspace');
 location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin'};tree=layout.render();

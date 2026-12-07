@@ -5,6 +5,6 @@ export function useWorkspaceSidebar(workspace,adminMode){
  const register=navigation?.register;
  useEffect(()=>{
   if(!register)return;
-  return register({id:workspace.id,name:workspace.business_name,adminMode});
- },[register,workspace.id,workspace.business_name,adminMode]);
+  return register({id:workspace.id,name:workspace.business_name,adminMode,status:workspace.status,customerState:workspace.customer_state});
+ },[register,workspace.id,workspace.business_name,adminMode,workspace.status,workspace.customer_state]);
 }

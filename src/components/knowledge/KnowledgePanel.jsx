@@ -1,14 +1,19 @@
 import {useEffect,useState,useCallback} from 'react';
-import {Plus,FileText,Globe,AlignLeft,Archive,Eye,Undo2} from 'lucide-react';
+import {Plus,FileText,Globe,AlignLeft,Archive,Eye,Undo2,Info,Search,Sparkles} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '@/components/ui/dialog';
 import {Checkbox} from '@/components/ui/checkbox';
 import AddKnowledgeDialog from './AddKnowledgeDialog';
+import RowMenu from '@/components/portal/RowMenu';
 const icons={document:FileText,website:Globe,text:AlignLeft};
-export default function KnowledgePanel({workspace,onWorkspaceChange=undefined}){
+const stateOf=s=>s.archived?'Archived':s.status==='failed'?'Processing failed':s.approved?'Approved':'Awaiting approval';
+const badgeOf=state=>state==='Approved'?'ep-badge ep-live':state==='Archived'?'ep-badge ep-disabled':state==='Processing failed'?'ep-badge ep-disabled':'ep-badge ep-review';
+export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,suggestionsOpen=false,onSuggestions=undefined}){
  const [loadFailed,setLoadFailed]=useState(false);
  const [sources,setSources]=useState([]),[loading,setLoading]=useState(true),[add,setAdd]=useState(false),[review,setReview]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState([]),[confirmDelete,setConfirmDelete]=useState(false),[notice,setNotice]=useState('');
+ // v1.3 layout: search and status filter; select all applies to the filtered rows; a row menu can delete one source.
+ const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[deleteOne,setDeleteOne]=useState(null),[showInfo,setShowInfo]=useState(true);
  const [autoApprove,setAutoApprove]=useState(workspace.auto_approve_sources===true),[savingApproval,setSavingApproval]=useState(false);
  useEffect(()=>setAutoApprove(workspace.auto_approve_sources===true),[workspace.id,workspace.auto_approve_sources]);
  const changeApproval=async enabled=>{
@@ -33,7 +38,10 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined}){
  };
  const selection=new Set(selected);
  const selectedSources=sources.filter(source=>selection.has(source.id));
- const allSelected=sources.length>0&&selectedSources.length===sources.length;
+ const needle=query.trim().toLowerCase();
+ const visible=sources.filter(s=>(filter==='all'||stateOf(s)===filter)&&(!needle||(s.title+' '+(s.source_url||'')).toLowerCase().includes(needle)));
+ const allSelected=visible.length>0&&visible.every(source=>selection.has(source.id));
+ const deleting=deleteOne?[deleteOne]:selectedSources;
  const toggle=id=>setSelected(previous=>previous.includes(id)?previous.filter(value=>value!==id):[...previous,id]);
  const bulkActions=[
   {action:'approveMany',label:'Approve selected',verb:'approved',eligible:source=>!source.archived&&source.status==='ready'&&!source.approved},
@@ -41,45 +49,53 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined}){
   {action:'restoreMany',label:'Restore selected',verb:'restored',eligible:source=>source.archived===true},
   {action:'deleteMany',label:'Delete selected',verb:'deleted',eligible:()=>true},
  ];
- const bulkUpdate=async(operation)=>{
-  if(busy||!selectedSources.some(operation.eligible))return;
+ const bulkUpdate=async(operation,targets=selectedSources)=>{
+  if(busy||!targets.some(operation.eligible))return;
   setBusy(true);setError('');setNotice('');
   try{
-   const {data}=await base44.functions.invoke('manageKnowledgeSource',{workspaceId:workspace.id,action:operation.action,sourceIds:selectedSources.map(source=>source.id),...(operation.action==='deleteMany'?{confirmed:true}:{})});
+   const {data}=await base44.functions.invoke('manageKnowledgeSource',{workspaceId:workspace.id,action:operation.action,sourceIds:targets.map(source=>source.id),...(operation.action==='deleteMany'?{confirmed:true}:{})});
    const count=data.updated??data.approved??0;
    setNotice(count+' '+(count===1?'source':'sources')+' '+operation.verb+(data.skipped?'. '+data.skipped+' skipped.':'.'));
    if(data.failed)setError(data.failed+' failed. Failed sources remain available to retry.');
-   else setSelected([]);
-   setConfirmDelete(false);
+   else if(targets===selectedSources)setSelected([]);else setSelected(previous=>previous.filter(id=>!targets.some(source=>source.id===id)));
+   setConfirmDelete(false);setDeleteOne(null);
    await load();
   }catch(e){setError(e?.response?.data?.error||'The selected sources could not be updated.');}
   finally{setBusy(false);}
  };
  return <div>
-  <div className="flex flex-wrap items-start justify-between gap-4">
-   <div><h2 className="text-xl font-semibold">Knowledge</h2><p className="mt-2 max-w-2xl text-sm text-muted-foreground">Add the information your assistant uses to answer customers.</p></div>
-   <div className="flex flex-wrap items-center gap-4"><label className="flex items-center gap-2 text-sm font-medium">Auto approve<select aria-label="Auto approve" disabled={savingApproval} className="rounded-md border border-input bg-background px-3 py-2 text-sm" value={autoApprove?'on':'off'} onChange={event=>changeApproval(event.target.value==='on')}><option value="on">On</option><option value="off">Off</option></select></label><Button disabled={savingApproval} onClick={()=>setAdd(true)}><Plus className="mr-2 h-4 w-4"/>Add knowledge</Button></div>
+  <div className="ep-toolbar">
+   {onSuggestions&&<Button aria-expanded={suggestionsOpen} onClick={onSuggestions}><Sparkles className="mr-2 h-4 w-4"/>Suggested improvements</Button>}
+   <Button variant={onSuggestions?'outline':'default'} disabled={savingApproval} onClick={()=>setAdd(true)}><Plus className="mr-2 h-4 w-4"/>Add knowledge</Button>
+   <label className="ep-search"><span className="sr-only">Search knowledge</span><Search aria-hidden="true"/><input className="ep-field" type="search" value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search knowledge…"/></label>
+   <label><span className="sr-only">Status</span><select className="ep-field" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">All statuses</option>{['Approved','Awaiting approval','Processing failed','Archived'].map(value=><option key={value} value={value}>{value}</option>)}</select></label>
+   <label className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold">Auto approve<select aria-label="Auto approve" disabled={savingApproval} className="ep-field" value={autoApprove?'on':'off'} onChange={event=>changeApproval(event.target.value==='on')}><option value="on">On</option><option value="off">Off</option></select></label>
   </div>
-  {sources.length>0&&<div className="mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-3 text-sm">
-   <Checkbox id="knowledge-select-all" aria-label="Select all knowledge" disabled={busy} checked={allSelected?true:selectedSources.length?'indeterminate':false} onCheckedChange={value=>setSelected(value===true?sources.map(source=>source.id):[])}/>
-   <label htmlFor="knowledge-select-all">Select all knowledge</label>
-   <span className="text-muted-foreground">{selectedSources.length} selected</span>
-   <div className="flex flex-wrap gap-2 lg:ml-auto">{bulkActions.map(operation=><Button key={operation.action} size="sm" variant={operation.action==='approveMany'?'default':'outline'} disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}</div>
+  {showInfo&&<div className="ep-info"><Info aria-hidden="true"/><div><strong>Approved knowledge</strong><p>Add the information your assistant uses to answer customers. Review each source before the assistant uses it in customer answers.</p></div><button type="button" className="ep-dismiss" aria-label="Hide approved knowledge note" onClick={()=>setShowInfo(false)}>×</button></div>}
+  {sources.length>0&&<div className="ep-bulk">
+   <Checkbox id="knowledge-select-all" aria-label="Select all knowledge" disabled={busy||!visible.length} checked={allSelected?true:visible.some(source=>selection.has(source.id))?'indeterminate':false} onCheckedChange={value=>setSelected(previous=>value===true?[...new Set([...previous,...visible.map(source=>source.id)])]:previous.filter(id=>!visible.some(source=>source.id===id)))}/>
+   <label htmlFor="knowledge-select-all">Select all</label>
+   <span className="ep-count">{selectedSources.length} selected</span>
+   {bulkActions.map(operation=><Button key={operation.action} size="sm" variant="outline" disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setDeleteOne(null),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}
+   {selectedSources.length>0&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>Clear selection</Button>}
   </div>}
-  {notice&&<p role="status" className="mt-4 text-sm text-muted-foreground">{notice}</p>}
-  {error&&!confirmDelete&&<p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
-  {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="mt-6 rounded-lg border p-6 text-sm"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="mt-6 rounded-lg border border-dashed p-10 text-center"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
-  <ul className="mt-6 divide-y rounded-lg border bg-card px-5">{sources.map(s=>{const Icon=icons[s.type]||FileText;const state=s.archived?'Archived':s.status==='failed'?'Processing failed':s.approved?'Approved':'Awaiting approval';return <li key={s.id} className="flex flex-wrap items-center gap-4 py-5">
-   <Checkbox disabled={busy} checked={selection.has(s.id)} onCheckedChange={()=>toggle(s.id)} aria-label={'Select '+s.title}/>
-   <Icon className="h-5 w-5 text-muted-foreground"/><div className="min-w-0 flex-1"><p className="font-medium">{s.title}</p><p className="mt-1 truncate text-xs text-muted-foreground">{s.last_checked_at?'Checked '+new Date(s.last_checked_at).toLocaleString()+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{s.type} · {s.chunk_count||0} passages{s.source_url?' · '+s.source_url:''}</p></div>
-   <span className={'rounded-full px-3 py-1 text-xs '+(s.approved&&!s.archived?'bg-emerald-50 text-emerald-800':'bg-muted text-muted-foreground')}>{state}</span>
-   <Button variant="outline" size="sm" disabled={busy} onClick={()=>action(s,'review')}><Eye className="mr-2 h-4 w-4"/>Review</Button>
-   {s.archived?<Button size="sm" variant="ghost" disabled={busy} onClick={()=>action(s,'restore')}><Undo2 className="mr-2 h-4 w-4"/>Restore</Button>:<Button size="sm" variant="ghost" disabled={busy} onClick={()=>action(s,'archive')}><Archive className="mr-2 h-4 w-4"/>Archive</Button>}
+  {notice&&<p role="status" className="ep-notice">{notice}</p>}
+  {error&&!confirmDelete&&<p role="alert" className="ep-error">{error}</p>}
+  {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="ep-card"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="ep-empty"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
+  !visible.length?<p className="ep-empty">No knowledge matches this search.</p>:
+  <ul aria-label="Knowledge sources" className="ep-rows">{visible.map(s=>{const Icon=icons[s.type]||FileText;const state=stateOf(s);const chosen=selection.has(s.id);return <li key={s.id} className="ep-row" data-selected={chosen}>
+   <Checkbox disabled={busy} checked={chosen} onCheckedChange={()=>toggle(s.id)} aria-label={'Select '+s.title}/>
+   <div className="ep-row-copy"><strong><Icon aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px] text-muted-foreground"/>{s.title}</strong><p>{s.last_checked_at?'Checked '+new Date(s.last_checked_at).toLocaleString()+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{s.type} · {s.chunk_count||0} passages{s.source_url?' · '+s.source_url:''}</p></div>
+   <div className="ep-row-actions"><span className={badgeOf(state)}>{state}</span><div className="ep-controls">
+    <Button variant="outline" size="sm" disabled={busy} onClick={()=>action(s,'review')}><Eye className="mr-1 h-3.5 w-3.5"/>Review</Button>
+    {s.archived?<Button size="sm" variant="outline" disabled={busy} onClick={()=>action(s,'restore')}><Undo2 className="mr-1 h-3.5 w-3.5"/>Restore</Button>:<Button size="sm" variant="outline" disabled={busy} onClick={()=>action(s,'archive')}><Archive className="mr-1 h-3.5 w-3.5"/>Archive</Button>}
+   </div></div>
+   <RowMenu label={'More actions for '+s.title} items={[{label:'View details',disabled:busy,onSelect:()=>action(s,'review')},{label:'Delete',danger:true,disabled:busy,onSelect:()=>{setError('');setDeleteOne(s);setConfirmDelete(true);}}]}/>
   </li>;})}</ul>}
-  <Dialog open={confirmDelete} onOpenChange={open=>{if(!busy)setConfirmDelete(open);}}><DialogContent>
-   <DialogHeader><DialogTitle>Delete selected knowledge?</DialogTitle><DialogDescription>Permanently delete {selectedSources.length} {selectedSources.length===1?'source':'sources'} and their indexed text. This cannot be restored from Knowledge.</DialogDescription></DialogHeader>
+  <Dialog open={confirmDelete} onOpenChange={open=>{if(!busy){setConfirmDelete(open);if(!open)setDeleteOne(null);}}}><DialogContent>
+   <DialogHeader><DialogTitle>{deleteOne?'Delete '+deleteOne.title+'?':'Delete selected knowledge?'}</DialogTitle><DialogDescription>Permanently delete {deleting.length} {deleting.length===1?'source':'sources'} and their indexed text. This cannot be restored from Knowledge.</DialogDescription></DialogHeader>
    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-   <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={()=>setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={busy||!selectedSources.length} onClick={()=>bulkUpdate(bulkActions[3])}>{busy?'Deleting…':'Delete permanently'}</Button></div>
+   <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={()=>{setConfirmDelete(false);setDeleteOne(null);}}>Cancel</Button><Button variant="destructive" disabled={busy||!deleting.length} onClick={()=>bulkUpdate(bulkActions[3],deleting)}>{busy?'Deleting…':'Delete permanently'}</Button></div>
   </DialogContent></Dialog>
   <AddKnowledgeDialog workspace={{...workspace,auto_approve_sources:autoApprove}} sources={sources} open={add} onOpenChange={setAdd} onSaved={load}/>
   <Dialog open={!!review} onOpenChange={v=>!v&&setReview(null)}><DialogContent className="max-w-3xl"><DialogHeader><DialogTitle>{review?.source?.title}</DialogTitle><DialogDescription>Read the extracted content and check its accuracy. Approved text may be quoted to website visitors.</DialogDescription></DialogHeader>

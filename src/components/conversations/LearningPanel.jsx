@@ -12,7 +12,8 @@ const ORIGIN = { client_learning: 'From your conversations', sector_learning: 'S
 const TITLE_LIMIT = 90;
 const GUIDANCE_LIMIT = 600;
 
-export default function LearningPanel({ workspace }) {
+// asPanel shows this as the Knowledge side panel (Engage v1.3); onClose closes that panel.
+export default function LearningPanel({ workspace, asPanel = false, onClose = undefined }) {
  const {formatDateTime}=useRegionalFormat();
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState('');
@@ -21,6 +22,8 @@ export default function LearningPanel({ workspace }) {
   // Wording the business has changed, keyed by suggestion or guidance ID. Untouched items show the drafted wording.
   const [edits, setEdits] = useState({});
   const [editingGuidance, setEditingGuidance] = useState('');
+  // Suggestions ticked for Adopt selected. Separate from the knowledge source selection.
+  const [chosen, setChosen] = useState([]);
   const wording = (item) => edits[item.id] || { title: item.title || '', guidance: item.guidance || '' };
   const change = (item, field, value) => setEdits((current) => ({ ...current, [item.id]: { ...(current[item.id] || { title: item.title || '', guidance: item.guidance || '' }), [field]: value } }));
 
@@ -37,6 +40,7 @@ export default function LearningPanel({ workspace }) {
     setNotice('');
     setEdits({});
     setEditingGuidance('');
+    setChosen([]);
     load().catch(() => setError('Improvements could not be loaded. Refresh to retry.'));
   }, [load]);
 
@@ -72,13 +76,37 @@ export default function LearningPanel({ workspace }) {
   const dismissed = state.insights.filter((item) => item.status === 'dismissed');
   const adopted = state.guidance.filter((item) => item.status === 'adopted');
   const retired = state.guidance.filter((item) => item.status !== 'adopted');
+  const ticked = suggested.filter((item) => chosen.includes(item.id) && wording(item).title.trim() && wording(item).guidance.trim());
+  const adoptSelected = async () => {
+    if (!ticked.length) return;
+    setBusy('adopt_selected');
+    setError('');
+    setNotice('');
+    let done = 0;
+    try {
+      for (const item of ticked) {
+        const response = await base44.functions.invoke('manageLearning', { workspaceId: workspace.id, action: 'adopt', insightId: item.id, title: wording(item).title, guidance: wording(item).guidance });
+        const data = response?.data ?? response;
+        if (data.error) throw new Error(data.error);
+        done++;
+      }
+      setChosen([]);
+      setNotice(`${done} improvement${done === 1 ? '' : 's'} adopted. ${done === 1 ? 'It now guides' : 'They now guide'} your assistant.`);
+    } catch (err) {
+      setError((done ? `${done} adopted before an error. ` : '') + (err?.response?.data?.error || err?.message || 'That could not be completed. Please try again.'));
+    } finally {
+      await load().catch(() => {});
+      setBusy('');
+    }
+  };
 
   return (
-    <section className="mt-10 border-t border-border pt-8">
+    <section aria-label="Suggested improvements" className={asPanel ? 'ep-side-panel' : 'mt-10 border-t border-border pt-8'}>
+      {asPanel && onClose && <button type="button" className="ep-menu-trigger ep-panel-close" aria-label="Close suggested improvements" onClick={onClose}>×</button>}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="font-heading text-lg font-semibold tracking-tight">Suggested improvements</h2>
-          <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+          <p className={asPanel ? 'ep-panel-intro' : 'mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground'}>
             Review suggestions drawn from recent conversations and your approved knowledge. Change the wording if you like; they only take effect when you adopt them.
           </p>
         </div>
@@ -91,20 +119,24 @@ export default function LearningPanel({ workspace }) {
       {notice && <p role="status" className="mt-4 rounded-sm border border-border bg-muted/50 p-3 text-sm">{notice}</p>}
       {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
 
-      <h3 className="mt-8 font-heading text-sm font-medium">To review</h3>
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-heading text-sm font-medium">To review</h3>
+        {!!suggested.length && <Button size="sm" variant="outline" disabled={!!busy || !ticked.length} onClick={adoptSelected}>{busy === 'adopt_selected' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Adopt selected ({ticked.length})</Button>}
+      </div>
       {!suggested.length ? (
         <p className="mt-3 rounded-sm border border-dashed border-border p-4 text-sm text-muted-foreground">
           Nothing to review yet. Press Find suggestions once you have approved some knowledge or your visitors have had a few conversations.
         </p>
       ) : (
-        <ul className="mt-3 space-y-4">
+        <ul className="mt-3">
           {suggested.map((item) => (
-            <li key={item.id} className="rounded-sm border border-border p-5">
-              <div className="flex flex-wrap items-start gap-4">
-                <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.6} />
+            <li key={item.id} className="ep-suggestion" data-selected={chosen.includes(item.id)}>
+              <div className="flex flex-wrap items-start gap-3">
+                <input type="checkbox" className="ep-check mt-2.5" aria-label={'Choose suggestion ' + (wording(item).title || 'without a title')} checked={chosen.includes(item.id)} onChange={() => setChosen((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id])} />
+                {!asPanel && <Lightbulb className="mt-2.5 h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.6} />}
                 <div className="min-w-0 flex-1">
                   <Input aria-label="Suggestion title" maxLength={TITLE_LIMIT} value={wording(item).title} onChange={(event) => change(item, 'title', event.target.value)} />
-                  <Textarea aria-label="Suggestion guidance" className="mt-2" rows={3} maxLength={GUIDANCE_LIMIT} value={wording(item).guidance} onChange={(event) => change(item, 'guidance', event.target.value)} />
+                  <Textarea aria-label="Suggestion guidance" className="ep-proposed" rows={asPanel ? 5 : 3} maxLength={GUIDANCE_LIMIT} value={wording(item).guidance} onChange={(event) => change(item, 'guidance', event.target.value)} />
                   {!!item.knowledge_titles?.length && <p className="mt-2 text-xs text-muted-foreground">Points your assistant to: {item.knowledge_titles.join(', ')}</p>}
                   {item.rationale && <p className="mt-2 text-xs text-muted-foreground">{item.rationale}</p>}
                   {!!item.evidence?.length && (

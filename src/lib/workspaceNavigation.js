@@ -24,3 +24,28 @@ export const ADMIN_WORKSPACE_GROUPS=[
  {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','data']},
 ];
 export function currentWorkspaceSection(value,adminMode){if(value==='crm')value='leads';return workspaceSections(adminMode).some(item=>item.id===value)?value:'dashboard';}
+// Customer portal layout (Engage v1.3 design): three groups, with Settings expandable. Conversations, Try assistant and
+// Add to website sit at the end of Settings; Ask Detent is its own page. Security & access, Data & integrations and About
+// are proposals in the design with no product route yet, so they are not shown to customers.
+export const PORTAL_GROUPS=[
+ {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
+ {id:'growth',label:'Growth',sections:['bd','leads','calendar']},
+ {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','conversations','preview','embed']},
+];
+// Page heading and one-line description shown in the portal header for each section.
+export const SECTION_COPY={
+ dashboard:['Dashboard','Here’s how Engage is performing on your website.'],
+ instant:['Instant replies','Manage the common questions your assistant answers straight away.'],
+ flows:['Conversation flows','Build and test the paths your assistant follows during a conversation.'],
+ knowledge:['Knowledge','Manage approved sources and review improvements the assistant can use.'],
+ bd:['Enquiry setup','Set up callbacks, qualification questions and routing.'],
+ leads:['Leads','Find and follow up callback and booking requests.'],
+ calendar:['Calendar','Manage appointments, working hours and unavailable time.'],
+ preferences:['Voice & region','Set the assistant’s voice and regional preferences.'],
+ agent:['Assistant','Configure the assistant’s identity and conversation behaviour.'],
+ connections:['Connections','Review connections and suggest integrations for your workspace.'],
+ conversations:['Conversations','Review conversations and spot where the assistant can improve.'],
+ preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],
+ embed:['Add to website','Install the assistant on your website and check the launcher.'],
+ help:['Ask Detent','Ask a question about Engage or browse the help library.'],
+};

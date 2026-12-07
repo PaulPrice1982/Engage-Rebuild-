@@ -33,6 +33,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
   const { toast } = useToast();
   const [ws, setWs] = useState(workspace);
   const [saving, setSaving] = useState(false);
+  // Knowledge: Suggested improvements opens as a side panel from the Knowledge toolbar.
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   useWorkspaceSidebar(workspace,adminMode);
   const [searchParams]=useSearchParams();
   const section=currentWorkspaceSection(searchParams.get('section'),adminMode);
@@ -66,7 +68,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
 
   return (
     <RegionalContext.Provider value={ws}><div>
-      <div className="flex flex-wrap items-start justify-between gap-5 border-b border-border pb-6">
+      {/* Customers see the workspace name and status in the portal header; staff keep this banner and its controls. */}
+      {adminMode&&<div className="flex flex-wrap items-start justify-between gap-5 border-b border-border pb-6">
         <div>
           <h1 className="mt-2 break-words font-display text-3xl leading-tight text-foreground md:text-4xl">{ws.business_name}</h1>
           {adminMode&&<p className="mt-2 text-sm text-muted-foreground">
@@ -83,21 +86,21 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
             </Button>
           )}
         </div>
-      </div>
+      </div>}
 
       {adminMode&&<CustomerLearningSettings workspace={ws} onChange={update}/>}
       {adminMode&&<SmallTalkStaffSettings workspace={ws} onChange={update}/>}
       {ws.customer_state&&ws.customer_state!=='active'&&<p role="status" className="mt-6 rounded-sm border p-4 text-sm">Customer {ws.customer_state}. Customer access and the embedded assistant are blocked. Super admins can review retained data here.</p>}
       {adminMode&&ws.onboarding?.status==='draft'&&<p className="mt-5 text-sm">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}
-      <div className="mt-8">
+      <div className={adminMode?'mt-8':''} data-section={section}>
 
         {section==='dashboard'&&<TelemetryDashboard workspace={ws}/>}
         {section==='preferences'&&<TenantPreferences workspace={ws} onWorkspaceChange={update} adminMode={adminMode}/>}
         {section==='connections'&&<ConnectionsMarketplace workspace={ws}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
-        {section==='knowledge'&&<div>
-          <KnowledgePanel key={ws.id} workspace={ws} onWorkspaceChange={update} />
-          <LearningPanel key={ws.id+':'+ws.sector_learning_opt_in} workspace={ws} />
+        {section==='knowledge'&&<div className={'ep-screen'+(suggestionsOpen?' ep-has-panel':'')}>
+          <div><KnowledgePanel key={ws.id} workspace={ws} onWorkspaceChange={update} suggestionsOpen={suggestionsOpen} onSuggestions={()=>setSuggestionsOpen(open=>!open)} /></div>
+          <div hidden={!suggestionsOpen}><LearningPanel key={ws.id+':'+ws.sector_learning_opt_in} workspace={ws} asPanel onClose={()=>setSuggestionsOpen(false)} /></div>
         </div>}
         {section==='agent'&&<div>
           <AgentPanel workspace={ws} onWorkspaceChange={update} />

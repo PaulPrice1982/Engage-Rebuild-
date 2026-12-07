@@ -34,16 +34,15 @@ export default function BdSetupPanel({workspace}){
   }finally{setBusy(false);}
  };
 
+ // Engage v1.3 order: how visitors book and routing first (Save enquiry settings), then the callback form with its own
+ // Save draft, Preview form, Reset to default and Publish callback changes.
  return <div className="space-y-6">
-  <CallbackSettings workspace={workspace}/>
-  <form onSubmit={event=>{event.preventDefault();persist(meta);}} aria-label="Enquiry setup" className="space-y-6 border-t border-border pt-6">
-   <div className="flex flex-wrap items-start justify-between gap-4">
-    <div><h2 className="text-xl font-semibold">Enquiry setup</h2><p className="mt-1 text-sm text-muted-foreground">Set who handles enquiries.</p></div>
-    <Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save enquiry settings'}</Button>
-   </div>
-   {error&&<p role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">{error}</p>}
+  <form onSubmit={event=>{event.preventDefault();persist(meta);}} aria-label="Enquiry setup" className="space-y-3">
+   {error&&<p role="alert" className="ep-error">{error}</p>}
    {meta?<fieldset disabled={busy}><BdHandoffSettings meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
+   <Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save enquiry settings'}</Button>
   </form>
+  <CallbackSettings workspace={workspace}/>
   {workflowAvailable('conversation_web',workspace,backend)?<><UploadAndGoPanel workspace={workspace}/><ConversationWebPanel workspace={workspace}/></>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>}
  </div>;
 }

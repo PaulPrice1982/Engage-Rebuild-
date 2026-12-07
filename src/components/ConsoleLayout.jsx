@@ -5,7 +5,8 @@ import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
 import {CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,ChevronDown,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,LogOut,Mail,Menu,MessageSquare,MessagesSquare,Phone,ShieldCheck,UserRoundCog,Users,Zap} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
-import {ADMIN_WORKSPACE_GROUPS,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
+import {ADMIN_WORKSPACE_GROUPS,PORTAL_GROUPS,SECTION_COPY,currentWorkspaceSection,workspaceSections} from '@/lib/workspaceNavigation';
+import '@/styles/engage-portal.css';
 import BrandMark from './BrandMark';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,Phone,UserRoundCog,Users,Zap};
 const itemClass=active=>'flex items-center justify-center gap-3 rounded-md border-l-2 px-2 py-2.5 text-sm transition-colors md:justify-start md:px-4 '+(active?'border-[#F4A23B] bg-[#16283B] text-white':'border-transparent text-[#A4B6C7] hover:bg-[#16283B] hover:text-white');
@@ -18,8 +19,14 @@ export default function ConsoleLayout(){
  // is never hidden from the menu.
  const [backend,setBackend]=useState(null);
  useEffect(()=>{if(!platformMode)return;let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[platformMode]);
+ // The customer sidebar keeps the last workspace it was shown, so Ask Detent (which has no workspace page) still shows
+ // the workspace name and its sections.
+ const [lastWorkspace,setLastWorkspace]=useState(null);
+ const [settingsChoice,setSettingsChoice]=useState(null);
+ const [leaving,setLeaving]=useState(false);
+ const [logoutError,setLogoutError]=useState('');
  const register=useCallback(value=>{
-  const entry={...value,path:location.pathname};setWorkspace(entry);
+  const entry={...value,path:location.pathname};setWorkspace(entry);setLastWorkspace(entry);
   return ()=>setWorkspace(current=>current===entry?null:current);
  },[location.pathname]);
  const context=useMemo(()=>({register}),[register]);
@@ -36,6 +43,40 @@ export default function ConsoleLayout(){
  const summaryClass='flex cursor-pointer list-none items-center justify-center gap-3 rounded-md px-2 py-2.5 text-sm text-[#A4B6C7] hover:bg-[#16283B] hover:text-white md:justify-start md:px-4 [&::-webkit-details-marker]:hidden';
  const arrow=<ChevronDown aria-hidden="true" className={'ml-auto h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180 '+labelClass}/>;
 
+ if(!platformMode){
+  // Customer portal (Engage v1.3 design). The Command Centre below keeps its own layout.
+  const onHelp=location.pathname==='/ask-detent';
+  const shown=visibleWorkspace||(onHelp&&lastWorkspace&&!lastWorkspace.adminMode?lastWorkspace:null);
+  const sections=workspaceSections(false);
+  const inSettings=onHelp||PORTAL_GROUPS.find(group=>group.expandable).sections.includes(selected);
+  const settingsOpen=settingsChoice===null?inSettings:settingsChoice;
+  const copy=onHelp?SECTION_COPY.help:visibleWorkspace?SECTION_COPY[selected]:null;
+  const pill=shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status==='active'?'Live':'Assistant paused'):'';
+  const signOut=async()=>{if(leaving)return;setLeaving(true);setLogoutError('');try{await logout();}catch{setLeaving(false);setLogoutError('You are still signed in. Check your connection and press Log out again.');}};
+  const portalLink=item=>{const Icon=icons[item.icon];const params=new URLSearchParams(location.pathname==='/portal'?location.search:'');params.set('section',item.id);const current=!onHelp&&selected===item.id;return <Link key={item.id} to={{pathname:'/portal',search:'?'+params.toString()}} aria-current={current?'page':undefined} aria-label={item.label} title={item.label} className="ep-nav-link"><Icon aria-hidden="true" strokeWidth={1.75}/><span>{item.label}</span></Link>;};
+  return <ConsoleNavigationContext.Provider value={context}><div className="engage-portal">
+   <aside className="ep-sidebar">
+    <Link to="/portal" className="ep-brand" aria-label="Detent Engage dashboard"><img src="/brand/engage/engage-lockup.png" alt="Detent Engage" width="185" height="38"/></Link>
+    {shown&&<p className="ep-workspace" title={shown.name}>{shown.name}</p>}
+    <nav aria-label="Workspace sections" className="ep-nav">
+     {shown?PORTAL_GROUPS.map(group=>{const links=group.sections.map(id=>sections.find(item=>item.id===id)).filter(Boolean).map(portalLink);const help=group.expandable&&<NavLink key="help" to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink>;
+      return group.expandable?<div key={group.id} className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={settingsOpen} aria-controls="ep-settings-links" onClick={()=>setSettingsChoice(!settingsOpen)}>{group.label}<span aria-hidden="true">{settingsOpen?'\u2212':'+'}</span></button><div id="ep-settings-links" hidden={!settingsOpen}>{links}{help}</div></div>
+      :<div key={group.id} className="ep-nav-group"><p className="ep-nav-label">{group.label}</p>{links}</div>;})
+     :<div className="ep-nav-group"><NavLink to="/portal" aria-label="My workspace" title="My workspace" className="ep-nav-link"><MessageSquare aria-hidden="true" strokeWidth={1.75}/><span>My workspace</span></NavLink><NavLink to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink></div>}
+    </nav>
+    <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p></div>
+    <div className="ep-sidebar-art" aria-hidden="true"/>
+   </aside>
+   <main id="console-main" className="ep-main">
+    <header className="ep-header">
+     <div>{copy&&<><h1>{copy[0]}</h1><p>{copy[1]}</p></>}</div>
+     <div className="ep-status">{shown&&<strong>{shown.name}</strong>}{pill&&<span className={'ep-pill'+(pill==='Live'?' ep-pill-live':'')}>{pill}</span>}<button type="button" className="ep-logout" onClick={signOut} disabled={leaving}>{leaving?'Logging out\u2026':'Log out'}</button></div>
+    </header>
+    {logoutError&&<p role="alert" className="ep-alert">{logoutError}</p>}
+    <Outlet/>
+   </main>
+  </div></ConsoleNavigationContext.Provider>;
+ }
  return <ConsoleNavigationContext.Provider value={context}><div className="min-h-screen bg-background"><div className="mx-auto flex min-h-screen w-full max-w-[1600px]">
  {menuOpen&&<div aria-hidden="true" className="w-[72px] shrink-0 md:hidden"/>}
  <aside className={"detent-rail top-0 flex h-dvh shrink-0 flex-col overflow-y-auto bg-[#0E1B2A] px-2 py-5 text-white md:sticky md:w-60 md:px-4 "+(menuOpen?"fixed left-0 z-40 w-60 md:z-auto":"sticky w-[72px]")}>

@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Loader2, Pencil, RefreshCw, Undo2, X } from 'lucide-react';
+import { Check, Info, Loader2, Pencil, RefreshCw, Search, Undo2, X } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import RowMenu from '@/components/portal/RowMenu';
 
 // The common questions the assistant answers straight away, what it says, and the business's decision on each.
+// Layout follows the Engage v1.3 record list: search and status filter, tick boxes with select all, bulk actions and a
+// per-row menu. Every action calls the existing manageInstantReplies handler.
 const STATUS = {
   automatic: 'Answered automatically',
   confirmed: 'Confirmed by you',
   edited: 'Your own reply',
   removed: 'Not answered instantly',
 };
+const BADGE = { automatic: 'ep-badge', confirmed: 'ep-badge ep-live', edited: 'ep-badge ep-live', removed: 'ep-badge ep-disabled' };
 
 const readError = (error) => error?.response?.data?.error || error?.data?.error || error?.message || 'That could not be completed. Please try again.';
 
@@ -21,6 +25,11 @@ export default function InstantRepliesPanel({ workspace }) {
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(null);
   const [draft, setDraft] = useState('');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [selected, setSelected] = useState([]);
+  const [expanded, setExpanded] = useState('');
+  const [showInfo, setShowInfo] = useState(true);
 
   const call = useCallback(async (action, payload = {}) => {
     const response = await base44.functions.invoke('manageInstantReplies', { workspaceId: workspace.id, action, ...payload });
@@ -38,6 +47,7 @@ export default function InstantRepliesPanel({ workspace }) {
     setError('');
     setNotice('');
     setEditing(null);
+    setSelected([]);
     load().catch(() => setError('Instant replies could not be loaded. Refresh to retry.'));
   }, [load]);
 
@@ -66,7 +76,7 @@ export default function InstantRepliesPanel({ workspace }) {
     if (await act('edit', { question, answer: draft }, 'Your reply is saved. Visitors who ask this now get your wording.')) setEditing(null);
   };
 
-  if (error && !state) return <p role="alert" className="py-10 text-sm text-destructive">{error}</p>;
+  if (error && !state) return <p role="alert" className="ep-error">{error}</p>;
   if (!state) {
     return (
       <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
@@ -76,84 +86,139 @@ export default function InstantRepliesPanel({ workspace }) {
   }
 
   const items = state.items || [];
+  const replyOf = (item) => item.status === 'edited' ? item.business_answer : item.kept_answer || item.confirmed_answer;
+  const needle = query.trim().toLowerCase();
+  const visible = items.filter((item) => (filter === 'all' || (item.status || 'automatic') === filter)
+    && (!needle || (item.question + ' ' + (replyOf(item) || '')).toLowerCase().includes(needle)));
+  const chosen = items.filter((item) => selected.includes(item.question));
+  const allVisibleChosen = visible.length > 0 && visible.every((item) => selected.includes(item.question));
+  const toggle = (question) => setSelected((current) => current.includes(question) ? current.filter((q) => q !== question) : [...current, question]);
+  const toggleAll = () => setSelected((current) => allVisibleChosen
+    ? current.filter((q) => !visible.some((item) => item.question === q))
+    : [...new Set([...current, ...visible.map((item) => item.question)])]);
+  const canConfirm = (item) => item.status !== 'removed' && item.kept && item.status !== 'confirmed';
+  const bulk = async (action, targets, message) => {
+    if (!targets.length) return;
+    if (action === 'remove' && !window.confirm(`Stop answering ${targets.length} selected question${targets.length === 1 ? '' : 's'} instantly? You can restore them later.`)) return;
+    setBusy('bulk:' + action);
+    setError('');
+    setNotice('');
+    try {
+      for (const item of targets) await call(action, { question: item.question });
+      await load();
+      setSelected([]);
+      setNotice(message);
+    } catch (err) {
+      setError(readError(err));
+      await load().catch(() => {});
+    } finally {
+      setBusy('');
+    }
+  };
+  const working = !!busy;
+  const confirmable = chosen.filter(canConfirm), removable = chosen.filter((item) => item.status !== 'removed'), restorable = chosen.filter((item) => item.status === 'removed');
 
   return (
     <section>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h2 className="font-heading text-lg font-semibold tracking-tight">Instant replies</h2>
-          <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-            These are the common questions your assistant answers straight away, from your approved knowledge. Check what it says.
-            Confirm a reply you are happy with, write your own wording, or stop a question being answered instantly.
-            Any prices or figures in your own wording must already be in your approved knowledge.
-          </p>
-        </div>
+      <div className="ep-toolbar">
         <Button variant="outline" disabled={!!busy || state.live === false} onClick={refresh}>
           {busy === 'refresh:' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
           Refresh
         </Button>
+        <label className="ep-search"><span className="sr-only">Search questions or answers</span><Search aria-hidden="true" />
+          <input className="ep-field" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search questions or answers…" />
+        </label>
+        <label><span className="sr-only">Status</span>
+          <select className="ep-field" value={filter} onChange={(event) => setFilter(event.target.value)}>
+            <option value="all">All statuses</option>
+            {Object.entries(STATUS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
       </div>
 
-      {state.message && <p className="mt-4 rounded-sm border border-dashed border-border p-3 text-sm text-muted-foreground">{state.message}</p>}
-      {notice && <p role="status" className="mt-4 rounded-sm border border-border bg-muted/50 p-3 text-sm">{notice}</p>}
-      {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
+      {showInfo && <div className="ep-info"><Info aria-hidden="true" /><div><strong>How instant replies work</strong>
+        <p>Your assistant answers these common questions straight away, from your approved knowledge. Confirm a reply you are happy with, write your own wording, or stop a question being answered instantly. Any prices or figures in your own wording must already be in your approved knowledge.</p></div>
+        <button type="button" className="ep-dismiss" aria-label="Hide how instant replies work" onClick={() => setShowInfo(false)}>×</button></div>}
+
+      {state.message && <p className="ep-info">{state.message}</p>}
+      {notice && <p role="status" className="ep-notice">{notice}</p>}
+      {error && <p role="alert" className="ep-error">{error}</p>}
 
       {!items.length ? (
-        <p className="mt-6 rounded-sm border border-dashed border-border p-4 text-sm text-muted-foreground">
+        <p className="ep-empty">
           No common questions yet. Add example questions to your conversation flows, or questions to your approved knowledge, then press Refresh.
         </p>
       ) : (
-        <ul aria-label="Instant replies" className="mt-6 space-y-4">
-          {items.map((item) => {
-            const reply = item.status === 'edited' ? item.business_answer : item.kept_answer || item.confirmed_answer;
-            const isEditing = editing === item.question;
-            const working = !!busy;
-            return (
-              <li key={item.question} className="rounded-sm border border-border p-5">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <p className="font-medium">{item.question}</p>
-                  <span className="text-xs text-muted-foreground">{STATUS[item.status] || STATUS.automatic}</span>
-                </div>
-                {isEditing ? (
-                  <div className="mt-3 space-y-2">
-                    <Textarea aria-label={'Your reply to ' + item.question} rows={4} value={draft} onChange={(event) => setDraft(event.target.value)} />
-                    <div className="flex gap-2">
-                      <Button size="sm" disabled={working || !draft.trim()} onClick={() => save(item.question)}>Save</Button>
-                      <Button size="sm" variant="ghost" disabled={working} onClick={() => setEditing(null)}>Cancel</Button>
+        <>
+          <div className="ep-bulk">
+            <label><input type="checkbox" className="ep-check" checked={allVisibleChosen} disabled={!visible.length} onChange={toggleAll} />Select all</label>
+            {!!chosen.length && <>
+              <span className="ep-count" role="status">{chosen.length} selected</span>
+              <Button size="sm" variant="outline" disabled={working || !confirmable.length} onClick={() => bulk('confirm', confirmable, 'Selected replies confirmed.')}>Confirm selected</Button>
+              <Button size="sm" variant="outline" disabled={working || !removable.length} onClick={() => bulk('remove', removable, 'Selected questions will no longer be answered instantly.')}>Stop answering selected</Button>
+              <Button size="sm" variant="outline" disabled={working || !restorable.length} onClick={() => bulk('restore', restorable, 'Selected questions are answered instantly again.')}>Restore selected</Button>
+              <Button size="sm" variant="ghost" disabled={working} onClick={() => setSelected([])}>Clear selection</Button>
+            </>}
+          </div>
+          {!visible.length && <p className="ep-empty">No instant replies match this search.</p>}
+          <ul aria-label="Instant replies" className="ep-rows">
+            {visible.map((item) => {
+              const reply = replyOf(item);
+              const isEditing = editing === item.question;
+              const isChosen = selected.includes(item.question);
+              const open = expanded === item.question;
+              return (
+                <li key={item.question} className="ep-row" data-selected={isChosen}>
+                  <input type="checkbox" className="ep-check" aria-label={'Select ' + item.question} checked={isChosen} onChange={() => toggle(item.question)} />
+                  <div className="ep-row-copy">
+                    <strong>{item.question}</strong>
+                    {!isEditing && (
+                      <p className={'whitespace-pre-line' + (open ? ' ep-open' : '') + (item.status === 'removed' ? ' line-through' : '')}>
+                        {reply || 'No instant reply has been prepared for this question yet.'}
+                      </p>
+                    )}
+                    {!!item.needs_check?.length && (
+                      <p className="ep-row-note">
+                        {item.needs_check.join(', ')} is no longer in your approved knowledge, so this reply is not being used. Update the reply or your knowledge.
+                      </p>
+                    )}
+                  </div>
+                  <div className="ep-row-actions">
+                    <span className={BADGE[item.status] || BADGE.automatic}>{STATUS[item.status] || STATUS.automatic}</span>
+                    {!isEditing && (
+                      <div className="ep-controls">
+                        {canConfirm(item) && (
+                          <Button size="sm" variant="outline" disabled={working} onClick={() => act('confirm', { question: item.question }, 'Reply confirmed.')}><Check className="mr-1 h-3.5 w-3.5" />Confirm</Button>
+                        )}
+                        {item.status !== 'removed' && (
+                          <Button size="sm" variant="outline" disabled={working} onClick={() => { setEditing(item.question); setDraft(reply || ''); }}><Pencil className="mr-1 h-3.5 w-3.5" />Edit</Button>
+                        )}
+                        {item.status === 'removed' ? (
+                          <Button size="sm" variant="outline" disabled={working} onClick={() => act('restore', { question: item.question }, 'This question is answered instantly again.')}><Undo2 className="mr-1 h-3.5 w-3.5" />Restore</Button>
+                        ) : (
+                          <Button size="sm" variant="outline" disabled={working} onClick={() => act('remove', { question: item.question }, 'This question will no longer be answered instantly.')}><X className="mr-1 h-3.5 w-3.5" />Remove</Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <RowMenu label={'More actions for ' + item.question} items={[
+                    { label: open ? 'Hide details' : 'View details', onSelect: () => setExpanded(open ? '' : item.question) },
+                    (item.status === 'edited' || item.status === 'confirmed') && { label: 'Use automatic reply', disabled: working, onSelect: () => act('restore', { question: item.question }, 'This question is answered automatically again.') },
+                  ]} />
+                  {isEditing && (
+                    <div className="ep-row-edit space-y-2">
+                      <Textarea aria-label={'Your reply to ' + item.question} rows={4} value={draft} onChange={(event) => setDraft(event.target.value)} />
+                      <div className="flex gap-2">
+                        <Button size="sm" disabled={working || !draft.trim()} onClick={() => save(item.question)}>Save</Button>
+                        <Button size="sm" variant="ghost" disabled={working} onClick={() => setEditing(null)}>Cancel</Button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <p className={'mt-2 whitespace-pre-line text-sm leading-relaxed' + (item.status === 'removed' ? ' text-muted-foreground line-through' : '')}>
-                    {reply || 'No instant reply has been prepared for this question yet.'}
-                  </p>
-                )}
-                {!!item.needs_check?.length && (
-                  <p className="mt-2 text-xs text-destructive">
-                    {item.needs_check.join(', ')} is no longer in your approved knowledge, so this reply is not being used. Update the reply or your knowledge.
-                  </p>
-                )}
-                {!isEditing && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {item.status !== 'removed' && item.kept && item.status !== 'confirmed' && (
-                      <Button size="sm" disabled={working} onClick={() => act('confirm', { question: item.question }, 'Reply confirmed.')}><Check className="mr-1.5 h-4 w-4" />Confirm</Button>
-                    )}
-                    {item.status !== 'removed' && (
-                      <Button size="sm" variant="outline" disabled={working} onClick={() => { setEditing(item.question); setDraft(reply || ''); }}><Pencil className="mr-1.5 h-4 w-4" />Edit</Button>
-                    )}
-                    {item.status === 'removed' ? (
-                      <Button size="sm" variant="ghost" disabled={working} onClick={() => act('restore', { question: item.question }, 'This question is answered instantly again.')}><Undo2 className="mr-1.5 h-4 w-4" />Restore</Button>
-                    ) : (
-                      <Button size="sm" variant="ghost" disabled={working} onClick={() => act('remove', { question: item.question }, 'This question will no longer be answered instantly.')}><X className="mr-1.5 h-4 w-4" />Remove</Button>
-                    )}
-                    {(item.status === 'edited' || item.status === 'confirmed') && (
-                      <Button size="sm" variant="ghost" disabled={working} onClick={() => act('restore', { question: item.question }, 'This question is answered automatically again.')}><Undo2 className="mr-1.5 h-4 w-4" />Use automatic reply</Button>
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </section>
   );
