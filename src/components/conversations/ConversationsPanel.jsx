@@ -101,6 +101,7 @@ export default function ConversationsPanel({ workspace }) {
             Visitor {String(active?.visitor_id || '').slice(0, 8) || 'unknown'}
             {active?.page_url ? ` · ${active.page_url}` : ''}
           </p>
+          {active?.topics?<p className="mt-0.5 text-xs text-muted-foreground">Topics: {active.topics}</p>:null}
         </div>
 
         <div className="kb-scroll max-h-[500px] space-y-4 overflow-y-auto px-4 py-4">

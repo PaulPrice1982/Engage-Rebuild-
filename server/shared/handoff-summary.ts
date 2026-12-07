@@ -7,18 +7,20 @@
 import {evaluateQualification,workspaceCriteria,ROUTES,DIMENSION_LABELS} from './qualification-criteria.ts';
 import {readState} from './conversation-state.ts';
 import {recordConversationAudit} from './conversation-audit.ts';
+import {topicsSummary} from './conversation-threads.ts';
 
 export function handoffRecipient(workspace:any,row:any){
  const candidates=[row?.team_handover?.memberEmail,row?.owner_host,workspace?.handoff_email,workspace?.owner_email].map(v=>String(v||'').trim().toLowerCase());
  return candidates.find(v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))||'';
 }
-export function handoffSummaryText(workspace:any,row:any,outcome:any,kind:string){
+// v0.7 threads: `topics` lists every interest the visitor raised (conversation-threads.ts), so staff see them all.
+export function handoffSummaryText(workspace:any,row:any,outcome:any,kind:string,topics=''){
  const route=ROUTES[outcome.route]||ROUTES.research;
  const known=Object.entries(outcome.dimensions||{}).filter(([,d]:any)=>d.status==='known').map(([key,d]:any)=>'- '+DIMENSION_LABELS[key as keyof typeof DIMENSION_LABELS]+': '+d.value);
  const when=row.start?new Intl.DateTimeFormat('en-GB',{timeZone:row.timezone||'Europe/London',dateStyle:'full',timeStyle:'short'}).format(new Date(row.start))+' ('+(row.timezone||'Europe/London')+')':'No time booked yet. Arrange one with the visitor.';
  const link=(process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspace.id)+'&section=leads';
  return {subject:'['+route.label+'] New '+(kind==='LeadRequest'?'enquiry':row.appointment_kind==='appointment'?'appointment':'callback')+' for '+workspace.business_name+' (ref '+row.id+')',
-  body:['A visitor asked to talk to the team.','','Route: '+route.label,'What to do: '+route.teamAction,'Time: '+when,'Visitor first name: '+String(row.name||'').split(/\s+/)[0],'',
+  body:['A visitor asked to talk to the team.','','Route: '+route.label,'What to do: '+route.teamAction,'Time: '+when,'Visitor first name: '+String(row.name||'').split(/\s+/)[0],...(topics?['Interests in this conversation: '+topics]:[]),'',
    'Why this route:',...outcome.explanation.map((line:string)=>'- '+line),'',...(known.length?['What the visitor told us:',...known,'']:[]),
    'Contact details and the conversation are in Leads. Sign in to see them: '+link,'','This summary was prepared by the AI assistant from the visitor’s confirmed answers. Check the details with the visitor.'].join('\n')};
 }
@@ -43,7 +45,7 @@ export async function sendHandoffSummary(service:any,{workspace,conversation,kin
  if(!to)return service.entities[kind].update(fresh.id,{handoff_summary_state:'no_recipient'});
  updated=await service.entities[kind].update(fresh.id,{handoff_summary_state:'sending'});
  let sent=false;
- try{await send({to,...handoffSummaryText(workspace,updated,outcome,kind)});sent=true;}catch{/* SMTP errors are never shown to a visitor or logged with content */}
+ try{await send({to,...handoffSummaryText(workspace,updated,outcome,kind,topicsSummary(conversation))});sent=true;}catch{/* SMTP errors are never shown to a visitor or logged with content */}
  updated=await service.entities[kind].update(fresh.id,{handoff_summary_state:sent?'sent':'failed',...(sent?{handoff_summary_sent_at:new Date().toISOString(),handoff_summary_to:to}:{})});
  const action=sent?'Handoff summary sent to '+to:'Handoff summary could not be sent';
  if(kind==='CallbackRequest')await service.entities.CallbackActivity.create({workspace_id:workspace.id,request_id:fresh.id,action,actor_id:'system',detail:'Route: '+route.label}).catch(()=>null);

@@ -5,6 +5,7 @@ import {sectorTemplates,effectiveProfile,adoptedGuidance} from '../../shared/per
 import {reviewWorkspaceKnowledge} from '../../shared/knowledge-review.ts';
 import {allRows} from '../../shared/daily-maintenance.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
+import {topicsSummary} from '../../shared/conversation-threads.ts';
 const list=value=>Array.isArray(value)?value:value?.items||[];
 export default async function(req){
  try{
@@ -31,7 +32,7 @@ export default async function(req){
   return Response.json(await reviewWorkspaceKnowledge(service,auth.workspace));
  }
  if(body.action==='sources')return Response.json({items:await allRows(service.entities.KnowledgeSource,{workspace_id:workspaceId},'-created_date')});
- if(body.action==='conversations')return Response.json({items:list(await service.entities.Conversation.filter({workspace_id:workspaceId,anonymised:{$ne:true},updated_date:{$gte:new Date(Date.now()-(Math.min(30,Math.max(1,Number(auth.workspace.conversation_retention_days)||30)))*86400000).toISOString()}},'-updated_date',50))});
+ if(body.action==='conversations')return Response.json({items:list(await service.entities.Conversation.filter({workspace_id:workspaceId,anonymised:{$ne:true},updated_date:{$gte:new Date(Date.now()-(Math.min(30,Math.max(1,Number(auth.workspace.conversation_retention_days)||30)))*86400000).toISOString()}},'-updated_date',50)).map((row:any)=>({...row,topics:topicsSummary(row)}))});
  if(body.action==='messages'){
  const conversation=await service.entities.Conversation.get(String(body.conversationId||'')).catch(()=>null);
  if(!conversation||conversation.workspace_id!==workspaceId)return Response.json({error:'Conversation not found.'},{status:404});
