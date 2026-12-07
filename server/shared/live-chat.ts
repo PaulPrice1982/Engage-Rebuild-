@@ -58,6 +58,15 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
  // already has. A form the visitor has since sent is marked sent, so the assistant knows the team has their details.
+ // v0.7 live START: a booking button or list of times already on screen stays there on later turns (it was replaced by
+ // nothing when Live answered a side question), and the form on screen keeps its own kind (a callback form stayed a
+ // callback form only on the turn it opened).
+ const stillOpen=!conversation?.lead_id&&!conversation?.callback_request_ids?.length&&conversation?.bd_handoff==='accepted';
+ self.requestType=['callback','appointment'].includes(conversation?.guided_request_type)?conversation.guided_request_type:'appointment';
+ const link:any=bookingMethod(engagement?.meta||{},{stepOutcome:'booking_link'});
+ self.keptBd=stillOpen&&conversation?.bd_state==='link_offered'&&link.method==='booking_link'?{state:'link_offered',bookingLink:{url:link.url,label:link.label},handoff:'accepted',kept:true}
+  :stillOpen&&conversation?.bd_state==='finding_time'&&calendarLive?{state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted',kept:true}:null;
+ // v0.7 live END
  const recorded=readLiveForm(conversation);
  self.form=recorded.form;self.formJustSent=recorded.justSent;self.formDirty=recorded.justSent;
  // Contact details the visitor typed in their own words (an email, a phone number, "my name is ..."), kept as facts so
@@ -76,23 +85,25 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
    if(self.plan)return self.plan.guidance;
    // v0.7 live END
-   const state=self.state,position=self.position;
-   const entered=selectRoute(graph,{message,intent:classifyIntent(message),intents:classifyIntents(message),state});
-   let route=position.route,node=position.node;
-   if(entered&&entered.id!==route){route=entered.id;node=entered.entry;}
-   if(!route||!node)return null;
-   // Spec v3.2 D2: branches from uploaded conversations follow what the visitor asked about.
-   apply((s:any)=>noteVisitorAsked(s,message));
-   const step=advance(graph,node,self.state,{visitorInput:true}).node as any;
-   if(!step)return null;
-   self.position={...position,route,node:step.id};
-   apply((s:any)=>setWebPosition(s,{version:engagement.version,route,node:step.id,stack:position.stack||[]}));
-   const example=(step.examples||[]).map((e:any)=>e?.text).find(Boolean)||(step.variants||[]).map((v:any)=>v?.text).find(Boolean)||'';
-   // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
-   const followUps=formAwareFollowUps(self.form,allowedFollowUps(step,self.state));
-   return {step:String(step.purpose||'').slice(0,300),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
-    ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{}),
-    example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
+   // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
+   // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
+   // memory is applied, and a second call in the same turn does not skip a step.
+   const said=visitor();
+   if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel});
+   for(const op of [...plan.factOps,...plan.turnOps])apply(op);
+   self.position=webPosition({conversation_state:self.state});
+   let result:any=null;
+   if(plan.repeat)result={note:'The visitor asked you to repeat your last question. Ask it again, in these words: '+plan.repeat.wording};
+   else if(plan.guidance){
+    // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
+    const followUps=formAwareFollowUps(self.form,plan.askNext||[]);
+    result={...plan.guidance,ask_next:followUps.ask.map(conceptLabel).slice(0,3),
+     ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
+   }
+   if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
+   self.voicePlan={for:said.id,result};
+   return result;
   },
   record:async(recorded:any[])=>{
    // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
@@ -110,8 +121,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
    const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
-   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
-   if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
+   self.keptBd=null;
+   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
+   if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
    // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
    // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
    // The visitor already sent the form: their details are with the team, so it is not opened again unless they ask to
@@ -122,7 +134,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
    const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
    self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};self.requestType=requestType;
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
@@ -136,7 +148,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // The booking state the widget receives after a turn: a new booking step, or the callback form kept on screen, with
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:live.form?.status==='open'?live.form.kind:'appointment',handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:live.form?.status==='open'&&['callback','appointment'].includes(live.form.kind)?live.form.kind:(live.requestType||'appointment'),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
@@ -180,7 +192,7 @@ export async function liveChatTurn(ctx:any){
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
  const toolDefinitions=await actionsReady;const tools=live.run;
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
@@ -189,7 +201,7 @@ export async function liveChatTurn(ctx:any){
  try{
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=holding;
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding,toolDefinitions});
+  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
  // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and

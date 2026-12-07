@@ -35,6 +35,7 @@ import {deviceClass,createTurnTakingStats} from '../shared/turn-taking.ts';
 import {tenantCapability} from '../shared/capabilities.ts';
 import {liveSpeechCache} from '../shared/speech-cache.ts';
 // v0.7 live
+import {historyEvents,HISTORY_REPLAY} from '../shared/live-text.ts';
 import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE} from '../shared/live-turn-plan.ts';
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
@@ -320,6 +321,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:async(query:string,limit:number)=>{const index:any=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
+ // v0.7 live: a call started part-way through a typed conversation is given the recent messages as stored, so Live
+ // knows what the visitor already asked and was told and does not greet them as a new visitor (read in parallel).
+ const earlier=Number(conversation.message_count)>0?service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:HISTORY_REPLAY})
+  .then((rows:any)=>(Array.isArray(rows)?rows:rows?.items||[]).filter((m:any)=>m?.role==='visitor'||m?.role==='agent').reverse()).catch(()=>[]):Promise.resolve([]);
  const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
  const opening=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:'',greeting:assistantOpening(behaviour),known}),behaviour);
  const guidance=(Array.isArray(guidanceRows)?guidanceRows:[]).map((row:any)=>String(row?.guidance||'')).filter(Boolean);
@@ -328,7 +333,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const liveApproved=await liveApprovedAnswers(service,workspace).catch(()=>[]);
  const toolDefinitions=await actionTools;
  // v0.7 live: one builder for the call's instructions, so an update after a guarded turn keeps its note.
- const voiceInstructions=()=>buildInstructions({workspace,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote;
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:factsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote;
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
@@ -382,6 +387,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());
   try{
    await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
+   // v0.7 live: the earlier messages go into the call before the greeting.
+   for(const event of historyEvents(await earlier))sendProvider(event);
    // Live greets in its own voice, from the business's opening, once the visitor's browser reports its audio link is
    // ready (the widget's "ready" call), so the first words are never lost; a fallback greets after 4 s regardless.
    let greeted=false;const greet=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening+' Always say that you are an AI assistant.'}});};

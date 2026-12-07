@@ -68,6 +68,17 @@ function reportDisplayed(sentAt,body,shownMs=null){
  }catch{/* timing is optional */}
 }
 
+
+// v0.7 live: a booking button, list of times or open form stays on screen when the next reply is an instant reply or a
+// Live answer that carries no booking step of its own; a guarded reply (stop, safeguarding) or a new step replaces it.
+const KEPT_STEPS=['link_offered','finding_time','details_required'];
+export function nextBd(previous,reply){
+  if(previous?.state==='requested')return previous;
+  if(reply?.bd)return reply.bd;
+  if(KEPT_STEPS.includes(previous?.state)&&['instant','verified'].includes(reply?.responseClass)&&['answered','repeat_question',undefined].includes(reply?.answerStatus))return previous;
+  return null;
+}
+
 export default function WidgetChat({ config, workspaceKey,testHarness=false,onTestTrace=undefined,onNewConversation=undefined,onKnowledgeReview=undefined }) {
   // The greeting and the AI disclosure open the conversation before the visitor asks anything.
   const opening = () => [
@@ -270,7 +281,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       // only; milliseconds only; a failure is ignored.
       if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
-      setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
+      setBd(previous=>nextBd(previous,data));
       if(data.commerce)setCommerce(previous=>({...(previous||{}),...data.commerce}));
       setChanging(false);
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
@@ -309,7 +320,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
       if(reply.commerce)setCommerce(previous=>({...(previous||{}),...reply.commerce}));
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
-        setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
+        setBd(previous=>nextBd(previous,reply));
         if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
       }
     },
