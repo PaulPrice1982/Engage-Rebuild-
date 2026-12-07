@@ -39,6 +39,8 @@ import LiveConversations from '@/components/handoff/LiveConversations';
 import TeamCalendars from '@/components/handoff/TeamCalendars';
 import ContentLibrary from '@/components/handoff/ContentLibrary';
 import PipelineSection from '@/components/handoff/PipelineSection';
+import ShopPaymentsSettings from '@/components/commerce/ShopPaymentsSettings';
+import CommerceOrdersPanel from '@/components/commerce/CommerceOrdersPanel';
 import {loadBackendCapabilities,readinessUnreachable} from '@/lib/backendCapabilities';
 // v0.7 staff2: Support (customer and staff) and Customer care (staff)
 import SupportPanel from '@/components/care/SupportPanel';
@@ -121,6 +123,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='live'&&<div><LiveConversations workspace={ws}/></div>}
         {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}
         {section==='content'&&<div><ContentLibrary workspace={ws}/></div>}
+        {section==='shop'&&<div><ShopPaymentsSettings workspace={ws}/></div>}
+        {section==='orders'&&<div>{adminMode&&<CommerceOrdersPanel workspace={ws}/>}</div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
         {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}{adminMode&&<div className="mt-8"><CompliancePanel workspace={ws}/></div>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}

@@ -32,13 +32,16 @@ export const WORKSPACE_SECTIONS=[
  // v0.7 billing: customer Charges and the staff Plan and billing page (Settings group).
  {id:'charges',label:'Charges',icon:'Receipt'},
  {id:'billing',label:'Plan and billing',icon:'Receipt',staff:true},
+ // v0.7 commerce: the retailer's store and payment settings, and (Detent staff) the customer's orders and exceptions.
+ {id:'shop',label:'Shop and payments',icon:'ShoppingBasket'},
+ {id:'orders',label:'Orders',icon:'Receipt',staff:true},
 ];
 export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
 export const ADMIN_WORKSPACE_GROUPS=[
  {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['live','leads','bd','flows','proactive','calendar','team','content']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations','support']},// v0.7 staff2: support
-  {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','data','charges','billing','company','timeline','audit','care']},// v0.7 actions: actions; staff: company, timeline, audit; staff2: care; billing: charges, billing
+  {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','shop','orders','data','charges','billing','company','timeline','audit','care']},// v0.7 actions: actions; staff: company, timeline, audit; staff2: care; billing: charges, billing; commerce: shop, orders
 ];
 export function currentWorkspaceSection(value,adminMode){if(value==='crm')value='leads';return workspaceSections(adminMode).some(item=>item.id===value)?value:'dashboard';}
 // Customer portal layout (Engage v1.3 design): three groups, with Settings expandable. Conversations, Try assistant and
@@ -47,7 +50,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 export const PORTAL_GROUPS=[
  {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
  {id:'growth',label:'Growth',sections:['live','bd','proactive','leads','calendar','team','content']},
- {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','charges','conversations','preview','embed','support']},// v0.7 actions: actions; staff2: support; billing: charges
+ {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','shop','charges','conversations','preview','embed','support']},// v0.7 actions: actions; staff2: support; billing: charges; commerce: shop
 ];
 // Page heading and one-line description shown in the portal header for each section.
 export const SECTION_COPY={
@@ -70,6 +73,7 @@ export const SECTION_COPY={
  preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],
  embed:['Add to website','Install the assistant on your website and check the launcher.'],
  charges:['Charges','Your plan, what you have used and what this month is likely to cost. A statement, not an invoice.'],
+ shop:['Shop and payments','Connect your store and payments, and choose whether visitors can buy through the assistant.'],
  help:['Ask Detent','Ask a question about Engage or browse the help library.'],
  support:['Support','Raise a request with Detent support and follow the replies.'],// v0.7 staff2
 };
@@ -86,4 +90,5 @@ export const STAFF_SECTION_COPY={
  audit:['Audit','Every staff change made to this customer, from the staff audit log.'],
  care:['Customer care','Health score, onboarding checklist, operations and emails for this customer.'],// v0.7 staff2
  billing:['Plan and billing','Assign this customer’s plan, prices, discount and dates, and check their charges.'],
+ orders:['Orders','This customer’s assistant orders, their audit trails and reconciliation exceptions.'],
 };

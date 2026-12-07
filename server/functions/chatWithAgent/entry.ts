@@ -49,6 +49,7 @@ import {scanAdmission} from '../../shared/chat-admission.ts';
 import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
+import {commerceTurnApplies} from '../../shared/commerce/gate.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 import {proactiveRouteEntry} from '../../shared/proactive.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
@@ -198,6 +199,36 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   }
   // Spec v3.1 RT-01 to RT-04: answer first. A question that matches an accepted instant reply is answered straight
   // away, before any model call, on text and voice (server/shared/answer-first.ts). Anything else takes the full path.
+  // v0.7 commerce (commerce_v1): a shopping turn is answered by the validated store tools (server/shared/commerce/chat.ts),
+  // for typed and spoken turns alike, so there is one basket per conversation. Whether a turn is a shopping turn is decided
+  // without any database or model call, so ordinary replies are not slowed; a turn the shop tools do not handle continues.
+  if(!rehearsal&&!warm&&commerceTurnApplies(workspace,conversation,visitorText)){
+   const shopStarted=performance.now();
+   // The shop tools are loaded only for a shopping turn, so other turns never pay for them.
+   const [{commerceChatTurn},{commerceEnv}]=await Promise.all([import('../../shared/commerce/chat.ts'),import('../../shared/commerce/env.ts')]);
+   const shop=await commerceEnv(service,workspace.id).then(env=>commerceChatTurn({env,workspace,conversation,text:visitorText,channel,
+    model:request=>generateTurn(service,workspace,request),stillCurrent,redactMessage:content=>service.entities.Message.update(visitorMessage.id,{content})})).catch(()=>null);
+   if(shop){
+    const answer=shop.answer;
+    const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'commerce-v1',responseClass:'commerce',commerce:shop.commerce};
+    const turnTrace={version:2,engine:'commerce',channel,delivery:'commerce_tools',tools:shop.tools,factChanges:changedConcepts(initialState,visitorState),timings:{commerce_ms:Math.round(performance.now()-shopStarted),total_ms:Math.round(performance.now()-requestStarted)}};
+    const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
+    response.messageId=reply.id;
+    const committed=await conversationLock(async()=>{
+     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     if(!isCurrentRevision(fresh,inputRevision))return false;
+     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),commerce_active:true,
+      ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
+     return true;
+    });
+    if(committed)return Response.json(response);
+    await service.entities.Message.delete(reply.id).catch(()=>{});
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1});});
+    return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
+   }
+  }
   if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
    const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
    if(instant?.answer){

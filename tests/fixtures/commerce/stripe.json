@@ -1,0 +1,9 @@
+{
+  "_source": "Shapes from the Stripe API reference (version 2024-06-20): Checkout Session object, PaymentIntent object and Event object. Not captured from a live account.",
+  "checkout_session_open": {"id": "cs_test_a1B2c3", "object": "checkout.session", "status": "open", "payment_status": "unpaid", "amount_total": 0, "currency": "gbp", "url": "https://checkout.stripe.com/c/pay/cs_test_a1B2c3", "payment_intent": null, "client_reference_id": "ENGAGE_ORDER_ID", "metadata": {"engage_order_id": "ENGAGE_ORDER_ID"}, "expires_at": 0},
+  "checkout_session_paid": {"id": "cs_test_a1B2c3", "object": "checkout.session", "status": "complete", "payment_status": "paid", "amount_total": 0, "currency": "gbp", "url": null, "payment_intent": "pi_3Test123", "client_reference_id": "ENGAGE_ORDER_ID", "metadata": {"engage_order_id": "ENGAGE_ORDER_ID"}},
+  "payment_intent": {"id": "pi_3Elem456", "object": "payment_intent", "status": "requires_payment_method", "amount": 0, "currency": "gbp", "client_secret": "pi_3Elem456_secret_xyz", "metadata": {"engage_order_id": "ENGAGE_ORDER_ID"}, "last_payment_error": null},
+  "event_checkout_completed": {"id": "evt_1Test", "object": "event", "type": "checkout.session.completed", "created": 0, "livemode": false, "data": {"object": "CHECKOUT_SESSION"}},
+  "event_payment_failed": {"id": "evt_2Test", "object": "event", "type": "payment_intent.payment_failed", "created": 0, "livemode": false, "data": {"object": {"id": "pi_3Elem456", "object": "payment_intent", "status": "requires_payment_method", "amount": 0, "currency": "gbp", "metadata": {"engage_order_id": "ENGAGE_ORDER_ID"}, "last_payment_error": {"code": "card_declined", "message": "Your card was declined."}}}},
+  "error_auth": {"error": {"type": "invalid_request_error", "message": "Invalid API Key provided: sk_test_********"}}
+}

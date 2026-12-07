@@ -887,5 +887,54 @@
     "title": "Let the assistant email content to visitors",
     "body": "Open Content to list the brochures, guides, price lists and case studies the assistant may send. Each item has a title, a description, tags and either a web address starting with https:// or an uploaded PDF of up to 10 MB. Untick The assistant may offer this to keep an item without offering it.\nWhen a visitor asks for something on your list, or when an item is clearly relevant, the assistant offers to email it. It can also offer to email a summary of the conversation. It always asks first and only sends after the visitor says yes. It asks for an email address only if it does not already have one; if the visitor is filling in a form on screen, it waits for the address from the form rather than asking in the chat.\nEmails are sent from your workspace's email settings with your business name, and include a line saying the email is a one-off that does not sign the visitor up to marketing, with how to ask for no more emails. Sending content never counts as marketing permission.\nThe assistant never sends anything that is not on your Content list. Each visitor can be sent up to three emails a day. Every send is recorded on the lead and the conversation, and the most recent sends are listed at the bottom of the Content page.",
     "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-overview",
+    "category": "Shop and payments",
+    "title": "Selling through the assistant: how it works",
+    "body": "When Shop and payments is switched on for your workspace, visitors can find products, build a basket and buy without leaving the chat, by typing or by voice.\n1. The assistant looks up products, options, prices and stock in your store at the moment the visitor asks. It never quotes a price or stock level from memory, and says so plainly if the store cannot be reached.\n2. Text, voice and the on-screen basket share one basket per conversation, so a change made one way shows everywhere.\n3. Before anything is ordered the visitor sees a summary with every item, delivery, VAT and the total, and confirms that exact total. A plain \"yes\" or \"ok\" is not enough: the assistant reads the total back and asks for a clear \"place the order\", or a tick and the Place order button.\n4. If a price or the basket changes after that, the confirmation no longer counts and the visitor is asked again.\n5. Your store creates the order and holds the items for the time you set. The visitor then pays on a secure payment page (your Stripe account or your store's own checkout). Card details are never asked for in the chat or by voice, and Engage never holds a card number.\n6. After payment, your store sends the confirmation email and records the sale in its own accounts. The assistant only shows an order number once your store has confirmed it; until then it says the order is waiting for confirmation.\nThe assistant may suggest one related item with its real price. Visitors can say no thanks, and declining never stops the purchase.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-settings",
+    "category": "Shop and payments",
+    "title": "Set up Shop and payments",
+    "body": "Go to Settings > Shop and payments. If you do not see it, or it says selling is not switched on, ask Detent: it is off by default for every workspace.\n1. Store: start with the built-in test store (no real goods or money) to try the whole journey in Try assistant, then connect Shopify.\n2. Payments: choose how visitors pay. Stripe hosted Checkout opens Stripe's own payment page; the Stripe Payment Element shows Stripe's secure payment form inside the chat window; Hand over to the store's own checkout sends visitors to your store's checkout for the basket they built; Test payments works only with the test store.\n3. Hold items for: how long items are held for a visitor while they pay. The default is 15 minutes, from 5 to 120.\n4. Payment page open for: how long a payment page stays usable. The default is 30 minutes, from 5 to 120. Engage never lets a visitor pay after the hold has ended.\n5. Suggest related items: on or off. Terms of sale and returns policy pages: https addresses shown on the order summary.\n6. Switch purchases on. The button stays disabled, with the reason listed, until your settings can take an order from start to finish.\nEvery change is recorded in the audit log with who made it.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-shopify",
+    "category": "Shop and payments",
+    "title": "Connect Shopify",
+    "body": "In your Shopify admin, create a custom app for Engage with these Admin API scopes: read_products, read_inventory, write_draft_orders and read_orders. Install it, then copy the Admin API access token (it starts shpat_) and the app's API secret key.\nIn Engage, open Settings > Shop and payments and enter your shop address (ending in .myshopify.com), the access token and the API secret key, then select Check and connect Shopify. Engage checks the token with a live read before saving it.\nIn Shopify, add webhooks for orders/paid and orders/cancelled pointing at the address shown on the page. The API secret key is how Engage checks that those webhooks really come from your store; anything that fails the check is refused.\nHow orders appear in Shopify: Engage creates a draft order tagged engage, which holds the stock until the hold time ends. When the visitor pays with Stripe, the draft is completed as a paid order and Shopify sends the confirmation email. With Hand over to the store's own checkout, the visitor pays on Shopify's checkout for that draft.\nThe token and secret are stored encrypted. The page only shows that they are set and their last four characters. To remove them, select Disconnect Shopify.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-stripe",
+    "category": "Shop and payments",
+    "title": "Connect your Stripe account",
+    "body": "Payments go straight to your own Stripe account. Engage stores only Stripe's session and payment references, never card details.\n1. In Stripe, create a restricted key with write access to Checkout Sessions and Payment Intents (a secret key also works). Test keys start sk_test_ or rk_test_.\n2. In Stripe, add a webhook endpoint with the address shown in Settings > Shop and payments, for these events: checkout.session.completed, checkout.session.async_payment_succeeded, checkout.session.async_payment_failed, checkout.session.expired, payment_intent.succeeded and payment_intent.payment_failed. Copy its signing secret (it starts whsec_).\n3. For the payment form inside the chat, also add your publishable key (it starts pk_). Test and live keys cannot be mixed.\n4. Select Check and connect Stripe. Engage checks the key with Stripe before saving it encrypted.\nCards, Apple Pay and Google Pay are offered where you have enabled them in Stripe and the visitor's browser and device support them. Stripe runs 3D Secure checks when the bank asks, and the visitor comes back to the same conversation afterwards.\nEvery webhook is checked against the signing secret; a missing or wrong signature is refused and changes nothing.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-purchases-off",
+    "category": "Shop and payments",
+    "title": "Switch purchases off without switching the assistant off",
+    "body": "In Settings > Shop and payments, select Switch purchases off. The assistant keeps answering questions about products, prices, stock and existing orders, and keeps offering help and callbacks. It only stops adding to baskets and taking orders, and tells visitors that buying through the assistant is switched off at the moment.\nOrders already started are not affected: a visitor who is on a payment page can still finish, and paid orders are still confirmed.\nDisconnecting Shopify or Stripe switches purchases off automatically if the remaining settings could not complete an order.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-order-status",
+    "category": "Shop and payments",
+    "title": "Order status, failed payments and what visitors see",
+    "body": "Order status: a visitor can ask about an order by giving its order number and the email address used. Details are only shown when both match, the answer is the same for a wrong number or a wrong email, and a conversation can make at most five checks.\nWhat visitors see at each step: Creating your order with the store; Items held until a time shown as DD/MM/YYYY HH:MM, with a button to pay; Payment failed, with Try again while the items are still held; Payment received and waiting for the store to confirm; Confirmed, with your store's own order number.\nIf a price or stock level changed just before checkout, nothing is ordered or charged and the visitor sees the updated basket to confirm again. If your store or the payment provider cannot be reached, nothing is charged, the items are released and the visitor is offered help from your team.\nBefore any payment is tried again, Engage checks the earlier attempt with the payment provider, so a visitor is never charged twice for one order.",
+    "reviewed_at": "2026-12-07"
+  },
+  {
+    "key": "shop-reconciliation",
+    "category": "Detent staff",
+    "title": "Orders and reconciliation exceptions (Detent staff)",
+    "body": "Open a customer in the Command Centre and choose Staff > Orders. It lists the customer's assistant orders with their status, and each order's audit trail: every state change, who or what caused it and when, chained so that a changed record shows as not intact.\nReconciliation runs once a day for each customer with Shop and payments switched on, and can be run with Run reconciliation now. It compares successful payments at the payment provider and Engage-tagged orders in the store with Engage's own orders. It completes orders whose confirmation has since arrived, and flags everything else as an exception: a payment with no Engage order, a store order with no Engage order, amounts that differ, a payment after the order was cancelled, a paid order the store has not confirmed, an order Engage records as paid that the provider does not list, or a second payment for one order.\nEngage never refunds, charges or cancels anything during reconciliation. Check the payment or order in Stripe or the store, take the action there, then mark the exception resolved with a note of what was done. Each resolution is recorded with your name.\nThe feature switch is Shop and payments under AI & voice > feature switches, and is off by default.",
+    "reviewed_at": "2026-12-07"
   }
 ]

@@ -27,6 +27,11 @@ export const UNLOCKED=new Set([
  // Reads, or a single self-locking record update.
  // v0.7 handoff stream: live handover inbox and widget polling, pipeline reads; each takes its own short locks.
  'manageLiveHandover','visitorLive','managePipeline',
+ // v0.7 commerce: the widget's shop actions take short per-basket and per-order locks; no store or payment call runs
+ // inside a workspace transaction.
+ 'shopWithAgent',
+ // v0.7 commerce: Shop and payments settings write under 'commerce-settings:<workspace>'; order changes take per-order locks.
+ 'manageCommerce',
  'getWidgetConfig','resumeConversation','getWorkspaceData','getAgentTelemetry','getUsageHits','recordDisplayTiming','recordBookingLinkClick',
  // v0.7: proactive-message counts take their own per-message lock (shared/proactive.ts).
  'recordProactiveEvent',

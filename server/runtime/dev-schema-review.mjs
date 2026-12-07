@@ -12,6 +12,8 @@ export const REVIEWED_MIGRATIONS=[
  // v0.7 billing: plan catalogue, customer subscriptions and daily usage summaries.
  {file:'database/007-billing.sql',lock:'billing-schema-v1',tables:['CustomerSubscription','PlanTier','UsageDailySummary']},
  {file:'database/010-provider-costs.sql',lock:'provider-costs-schema-v1',tables:['ProviderCostDaily','ProviderCostImport','ProviderRate']},
+ // v0.7 commerce (commerce_v1): assisted purchases, baskets, orders, webhooks and reconciliation exceptions.
+ {file:'database/011-commerce.sql',lock:'commerce-schema-v1',tables:['CommerceBasket','CommerceException','CommerceOrder','CommerceOrderEvent','CommerceSettings','CommerceTestRecord','CommerceWebhookEvent']},
  {file:'database/012-conversation-audit.sql',lock:'conversation-audit-schema-v1',tables:['ConversationAuditEvent']},
  // v0.7 staff console (staff2 stream): support queue, communications log, customer health, onboarding checklists, operations.
  {file:'database/013-customer-care.sql',lock:'customer-care-schema-v1',tables:['CommunicationLog','CustomerHealth','OnboardingChecklist','OperationsSnapshot','SupportRequest']},

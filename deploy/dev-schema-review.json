@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "a449bfefebec715eec382b3eb2562085d3a2cfda85b0aa5bc2f3a89e5be120f0",
+  "sourceSchemaSha256": "a38af58d5c943a379c19a9f3e17bd81d6a0dd5104afcbbad75a18b322e638c3f",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -25,6 +25,14 @@
     {
       "sha256": "a449bfefebec715eec382b3eb2562085d3a2cfda85b0aa5bc2f3a89e5be120f0",
       "description": "Fresh-install baseline with the v0.7 staff console and conversation audit tables (2026.12.07)"
+    },
+    {
+      "sha256": "b69b7a267910cb80c72a4d43c1756faa83f8b9dcbb8603de3a2bcac29e052555",
+      "description": "Fresh-install baseline with the commerce tables (v0.7, 2026.12.07)"
+    },
+    {
+      "sha256": "a38af58d5c943a379c19a9f3e17bd81d6a0dd5104afcbbad75a18b322e638c3f",
+      "description": "Fresh-install baseline with every v0.7 table, regenerated from server/schemas (2026.12.07)"
     }
   ],
   "migrations": [
@@ -91,6 +99,20 @@
         "ProviderRate"
       ],
       "rollback": "database/rollback/010-provider-costs.sql (manual; refuses while the tables hold rates or imported costs)"
+    },
+    {
+      "file": "database/011-commerce.sql",
+      "sha256": "b5cabb134c4be85c8eb207c626d7ecbb9c6810a5a3643cf9ad2b0ed0661a2fc8",
+      "tables": [
+        "CommerceBasket",
+        "CommerceException",
+        "CommerceOrder",
+        "CommerceOrderEvent",
+        "CommerceSettings",
+        "CommerceTestRecord",
+        "CommerceWebhookEvent"
+      ],
+      "rollback": "database/rollback/011-commerce.sql (manual; refuses while any commerce table holds rows)"
     },
     {
       "file": "database/012-conversation-audit.sql",

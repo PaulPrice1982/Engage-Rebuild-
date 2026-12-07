@@ -11,6 +11,7 @@ import BookingLinkButton from './BookingLinkButton';
 import BdAvailability from './BdAvailability';
 import BdBookingReview from './BdBookingReview';
 import BdBookingStatus from './BdBookingStatus';
+import ShopPanel from './ShopPanel';
 import useVoiceConversation from './useVoiceConversation';
 import useLiveVoiceConversation from './useLiveVoiceConversation';
 import { widgetHostOrigin } from '@/lib/widget-origin';
@@ -88,6 +89,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [offerActions, setOfferActions] = useState(null);
   const liveAfterRef = useRef('');
   const [slot, setSlot] = useState(null);
+  // v0.7 commerce: the conversation's shop state (products shown, basket, order), always as the server last reported it.
+  const [commerce, setCommerce] = useState(null);
+  const shopTurnRef = useRef(false);
   const [changing, setChanging] = useState(false);
   const [appointmentClosePending, setAppointmentClosePending] = useState(false);
   // UX-06: Talk to a person is always available. It opens the callback or booking form, never a generic link.
@@ -156,6 +160,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             if(testHarness){const history=data.messages||[];history.forEach((message,index)=>{if(message.role==='agent'&&message.test_trace)onTestTrace?.({question:[...history.slice(0,index)].reverse().find(item=>item.role==='visitor')?.content||'Previous test question',answer:message.content,trace:message.test_trace,createdAt:message.created_date});});}
             setBd(data.bd||null);
             Promise.resolve(base44.functions.invoke('visitorLive',{action:'poll',key:workspaceKey,hostOrigin,conversationId:saved.id,sessionToken:saved.token})).then(response=>{const view=response?.data??response;const latest=view?.messages?.[view.messages.length-1];if(latest)liveAfterRef.current=latest.created_date;if(view?.handover&&['waiting','live'].includes(view.handover.status))setLive(view.handover);}).catch(()=>{});
+            if(config.commerce?.enabled)base44.functions.invoke('shopWithAgent',{action:'state',key:workspaceKey,hostOrigin,conversationId:saved.id,sessionToken:saved.token}).then(({data:shop})=>{if(shop?.commerce)setCommerce(shop.commerce);}).catch(()=>{});
           })
           .catch(err=>{
             if(err?.response?.status===403){conversationRef.current=null;tokenRef.current='';sessionStorage.removeItem('detent_session_'+workspaceKey);}
@@ -197,7 +202,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, [messages, busy, slowReply]);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
-    let next=Math.floor(Math.random()*holdingLines.length);if(next===lastHolding.current)next=(next+1)%holdingLines.length;lastHolding.current=next;setHoldingLine(holdingLines[next]);
+    let next=Math.floor(Math.random()*holdingLines.length);if(next===lastHolding.current)next=(next+1)%holdingLines.length;lastHolding.current=next;setHoldingLine(shopTurnRef.current?'Checking with the shop…':holdingLines[next]);
     const timer=setTimeout(()=>setSlowReply(true),500);
     return ()=>clearTimeout(timer);
   }, [busy]);
@@ -217,6 +222,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if (text.trim().length < (bd?.voiceForm?.active?1:2) || busyRef.current) throw new Error('Please wait for the current answer.');
     cancelAppointmentClose();
     const engaged=markProactiveReply();
+    shopTurnRef.current=!!config.commerce?.enabled&&/\b(?:buy|order|basket|price|cost|stock|sell|have you got|do you have|checkout|pay|add|remove)\b/i.test(text);
     busyRef.current = true; setError(''); setBusy(true);
     setMessages(prev=>[...prev,{role:'visitor',content:text}]);
     const sentAt=now();
@@ -265,6 +271,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
       setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
+      if(data.commerce)setCommerce(previous=>({...(previous||{}),...data.commerce}));
       setChanging(false);
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
       return {...data,sessionToken:tokenRef.current};
@@ -300,6 +307,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
       // UX-06: after the spoken "I'll stop here", voice ends and the conversation carries on in text.
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
+      if(reply.commerce)setCommerce(previous=>({...(previous||{}),...reply.commerce}));
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
         setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
         if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
@@ -494,7 +502,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
       {offerActions?.length>0&&!busy&&<div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2 px-4 pb-2">{offerActions.map(action=><button key={action} type="button" disabled={voiceActive} className="rounded-full border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={()=>{setOfferActions(null);ask(action).catch(()=>{});}}>{action}</button>)}</div>}
-      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setLive(null);setOfferActions(null);liveAfterRef.current='';setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setCommerce(null);setLive(null);setOfferActions(null);liveAfterRef.current='';setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      {commerce?.enabled && <ShopPanel commerce={commerce} workspaceKey={workspaceKey} hostOrigin={hostOrigin} inputMode={voiceActive?'voice':'text'} disabled={busy} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onChange={setCommerce} onMessage={content=>setMessages(prev=>prev[prev.length-1]?.content===content?prev:[...prev,{role:'agent',content}])}/>}
       <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
       {personOpen
         ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
