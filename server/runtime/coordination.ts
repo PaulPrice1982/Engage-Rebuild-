@@ -85,6 +85,36 @@ export async function onlyOne<T>(name:string,ttlMs:number,work:()=>Promise<T>):P
  try{return {ran:true,result:await work()};}finally{if(held===true)await leaseRelease(name);}
 }
 
+// v0.7 scale START: scheduled work over every customer, shared out between processes.
+// onlyOne() above stops two processes running a job at the same time, but one process still did every customer, and
+// each process's own timer ran the whole job again, so N processes repeated a daily job N times a day. runShards()
+// splits the customers into `shards` groups (by a hash of the workspace id) and gives each group, once per period, to
+// whichever process claims it first: a shard's lease is held while it runs and is then marked done for the rest of the
+// period. A process that stops mid-shard leaves a lease that expires after `runMs`, and another process takes it over.
+export const shardOf=(id:string,shards:number)=>shards<=1?0:parseInt(createHash('sha256').update(String(id)).digest('hex').slice(0,8),16)%shards;
+export const schedulerShards=(env:any=process.env)=>Math.max(1,Math.min(256,Math.floor(Number(env.ENGAGE_SCHEDULER_SHARDS))||16));
+export async function runShards(name:string,{shards=schedulerShards(),periodMs,runMs=2*60*60*1000,now=Date.now(),owner=PROCESS_ID,work}:{shards?:number,periodMs:number,runMs?:number,now?:number,owner?:string,work:(shard:number,shards:number)=>Promise<any>}){
+ const period=Math.floor(now/periodMs)*periodMs,order=Array.from({length:shards},(_,i)=>i).sort(()=>Math.random()-0.5);
+ const done:number[]=[],failed:number[]=[],results:any[]=[];
+ for(const shard of order){
+  const lease=name+':'+new Date(period).toISOString()+':'+shard+'/'+shards;
+  const holder=await leaseHolder(lease,now).catch(()=>null);
+  if(holder?.meta?.done)continue;
+  if(!await leaseAcquire(lease,{owner,ttlMs:runMs,meta:{shard}}).catch(()=>false))continue;
+  try{results.push(await work(shard,shards));done.push(shard);
+   await leaseAcquire(lease,{owner,ttlMs:Math.max(runMs,period+periodMs-Date.now()+60_000),meta:{shard,done:true}}).catch(()=>{});}
+  catch{failed.push(shard);await leaseRelease(lease,{owner});}
+ }
+ return {done,failed,results};
+}
+// Expired leases (finished voice calls, finished scheduler shards) are deleted, so the voice admission count and any
+// lease lookup read only live rows.
+export async function pruneLeases(now=Date.now(),graceMs=60*60*1000){
+ const r=await query('DELETE FROM '+T('ProcessLease')+' WHERE '+getStr('$.expires_at')+'<@p0',[new Date(now-graceMs).toISOString()]);
+ return r.rowsAffected?.[0]||0;
+}
+// v0.7 scale END
+
 // Compare-and-set on a document row: writes `patch` only if nobody changed the row since it was read (its `rev` is
 // still the one read). One statement, so it holds across processes on either database engine. Returns the new row,
 // or null when another writer got there first.
