@@ -1,5 +1,8 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
+// The visitor's own time zone travels with the request (as the booking review does), so a business whose questions
+// require a time zone can still accept this form, which has no time zone box.
+const browserTimezone=()=>{try{return Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{return '';}};
 export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=false,requestType='enquiry',onDone=undefined,prefill=null}){
  // Spec v3.2 D3: details the visitor already typed in the chat fill empty boxes for them to check.
  const [contact,setContact]=useState(()=>({name:prefill?.name||'',email:prefill?.email||'',phone:prefill?.phone||''}));
@@ -9,7 +12,7 @@ export default function EnquiryForm({session,workspaceKey,hostOrigin,autoOpen=fa
   event.preventDefault();setBusy(true);setError('');
   const values=new FormData(event.currentTarget);
   try{const data=(await base44.functions.invoke('manageLeadRequest',{action:'submit',key:workspaceKey,hostOrigin,...session(),
-   name:values.get('name'),email:values.get('email'),phone:values.get('phone'),details:values.get('details'),preferredTime:values.get('preferred'),requestType:autoOpen?requestType:values.get('type'),consent:values.get('consent')==='on'})).data;setMessage(data.message);setOpen(false);onDone?.(data.message);}
+   name:values.get('name'),email:values.get('email'),phone:values.get('phone'),details:values.get('details'),preferredTime:values.get('preferred'),timezone:browserTimezone(),requestType:autoOpen?requestType:values.get('type'),consent:values.get('consent')==='on'})).data;setMessage(data.message);setOpen(false);onDone?.(data.message);}
   catch(e){setError(e?.response?.data?.error||'Could not save your request. Please retry.');}finally{setBusy(false);}
  };
  return <section className="border-t px-4 py-2 text-xs">

@@ -21,10 +21,12 @@ import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
 const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
 let turnImpl:any=null;
 export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
+export const CALLBACK_WORDS=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me)\b/i;
 export const LIVE_UNAVAILABLE='Sorry, I can’t reply just now. Please try again in a moment.';
 
 // Live handles every typed turn whenever an OpenAI key is configured, unless LIVE_ENGINE=off for the environment.
 import {liveEngineEnabled} from './live-switch.ts';
+import {redactCardNumbers,CARD_REMOVED} from './card-data.ts';
 export {liveEngineEnabled};
 
 // Business-confirmed answers from the Instant replies page.
@@ -71,7 +73,10 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    return {step:String(step.purpose||'').slice(0,300),ask_next:allowedFollowUps(step,self.state).map(conceptLabel).slice(0,3),
     example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
   },
-  record:async(entries:any[])=>{
+  record:async(recorded:any[])=>{
+   // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
+   const entries=recorded.map(e=>({...e,value:redactCardNumbers(String(e?.value??''))})).filter(e=>e.value&&e.value!==CARD_REMOVED);
+   if(!entries.length)return;
    const said=visitor();
    apply((s:any)=>recordFacts(s,entries.map(e=>({concept:e.concept,value:e.value,raw:said.text,inputSeq:said.at,reason:'live'})),{messageId:said.id,channel}).state);
    const keyed=entries.filter(e=>e.key);
@@ -84,7 +89,10 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    if(method.method!=='callback_request')self.formShown=false;
    if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
    if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',handoff:'accepted',collectedFields:[]};
+   // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
+   // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
+   const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
@@ -106,9 +114,14 @@ export function liveBd(live:any){
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
 
 // The conversation fields a turn changes, worked out against the freshly read record.
+// When booking_options opened the callback or appointment form (or the calendar), the conversation records that the
+// server itself offered it (live_booking_at) and which request it is, so the form the visitor then sends is accepted
+// (approved-scope.ts) and saved as an appointment request or a callback, as the old engine did.
 export function liveConversationPatch(fresh:any,live:any){
+ const opened=live.bd&&['details_required','finding_time'].includes(live.bd.state);
  return {...(live.ops.length?{conversation_state:live.ops.reduce((next:any,op:any)=>op(next),readState(fresh))}:{}),
-  ...(live.bd?{bd_state:live.bd.state,bd_handoff:'accepted',...(live.bd.state==='link_offered'?{booking_link_offered_at:new Date().toISOString()}:{})}:{})};
+  ...(live.bd?{bd_state:live.bd.state,bd_handoff:'accepted',...(live.bd.state==='link_offered'?{booking_link_offered_at:new Date().toISOString()}:{})}:{}),
+  ...(opened?{live_booking_at:new Date().toISOString(),bd_booking_requested:true,...(live.bd.requestType?{guided_request_type:live.bd.requestType}:{})}:{})};
 }
 
 export async function liveChatTurn(ctx:any){
@@ -145,7 +158,7 @@ export async function liveChatTurn(ctx:any){
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
   timings:{answer_ready_ms:Math.round(Date.now()-started),total_ms:Math.round(Date.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};

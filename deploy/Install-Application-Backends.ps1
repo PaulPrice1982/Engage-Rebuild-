@@ -118,6 +118,11 @@ try {
     if (Test-Path -LiteralPath "$source\.env") { throw 'The release must not contain production configuration.' }
     $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     if ($existingService) { Stop-Service -Name $serviceName; $existingService.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30)) }
+    # Spec v3.1 SCALE-02: Engage runs background jobs and schedules (server/worker.ts) as its own Windows service, so
+    # uploads and analysis never compete with visitor replies in the API process. Stop it with the API.
+    $workerName = if ($Environment -eq 'Dev') { "Detent$($displayName)DevWorker" } else { "Detent$($displayName)Worker" }
+    $existingWorker = if ($app -eq 'engage') { Get-Service -Name $workerName -ErrorAction SilentlyContinue } else { $null }
+    if ($existingWorker) { Stop-Service -Name $workerName; $existingWorker.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(60)) }
     $apiPort = if ($app -eq 'engage') { 3001 } else { 3002 }
     if ($Environment -eq 'Dev') { $apiPort += 2 }
     if (Get-NetTCPConnection -State Listen -LocalPort $apiPort -ErrorAction SilentlyContinue) { throw "Port $apiPort is already in use." }
@@ -166,11 +171,14 @@ try {
     $serviceExe = Join-Path $serviceRoot "$serviceName.exe"
     Copy-Item -LiteralPath $wrapper -Destination $serviceExe -Force
     $entry = if ($app -eq 'engage') { '--import tsx server/index.ts' } else { 'server/index.js' }
+    # The Engage API serves visitors only (ENGAGE_ROLE=web); the worker service below runs the jobs and schedules.
+    $roleEnv = if ($app -eq 'engage') { '<env name="ENGAGE_ROLE" value="web"/>' } else { '' }
     $serviceXml = @"
 <service>
   <id>$serviceName</id><name>Detent $displayName API</name>
-  <description>Detent $displayName loopback API using SQL Server</description>
+  <description>Detent $displayName API using SQL Server (behind IIS)</description>
   <executable>$node</executable><arguments>$entry</arguments>
+  $roleEnv
   <workingdirectory>$appRoot</workingdirectory>
   <startmode>Automatic</startmode><delayedAutoStart>true</delayedAutoStart>
   <serviceaccount><domain>NT AUTHORITY</domain><user>LocalService</user></serviceaccount>
@@ -199,6 +207,37 @@ try {
       Start-Sleep -Seconds 2
     }
     if (!$ready) { throw "$displayName API did not become ready. Check $dataRoot\logs." }
+    if ($app -eq 'engage') {
+      # Background worker service: same code, .env and data folders as the API, no visitor traffic.
+      $workerExe = Join-Path $serviceRoot "$workerName.exe"
+      Copy-Item -LiteralPath $wrapper -Destination $workerExe -Force
+      $workerXml = @"
+<service>
+  <id>$workerName</id><name>Detent $displayName Worker</name>
+  <description>Detent $displayName background jobs and schedules (server/worker.ts)</description>
+  <executable>$node</executable><arguments>--import tsx server/worker.ts</arguments>
+  <env name="ENGAGE_ROLE" value="worker"/>
+  <workingdirectory>$appRoot</workingdirectory>
+  <startmode>Automatic</startmode><delayedAutoStart>true</delayedAutoStart>
+  <serviceaccount><domain>NT AUTHORITY</domain><user>LocalService</user></serviceaccount>
+  <logpath>$dataRoot\logs</logpath>
+  <log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>8</keepFiles></log>
+  <onfailure action="restart" delay="10 sec"/><stoptimeout>45 sec</stoptimeout>
+</service>
+"@
+      Set-Content -LiteralPath "$serviceRoot\$workerName.xml" -Value $workerXml -Encoding UTF8
+      if (!$existingWorker) { & $workerExe install; if ($LASTEXITCODE -ne 0) { throw 'Worker service installation failed.' } }
+      & sc.exe sidtype $workerName unrestricted | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'Could not enable the worker service SID.' }
+      $workerSid = (New-Object Security.Principal.NTAccount("NT SERVICE\$workerName")).Translate([Security.Principal.SecurityIdentifier]).Value
+      # Add the worker beside the API's own grants (Set-PrivateFolder would replace them).
+      & icacls.exe $appRoot /grant "*${workerSid}:(OI)(CI)RX" /T /C /L /Q
+      if ($LASTEXITCODE -ne 0) { throw 'Could not grant the worker service read access to the runtime files.' }
+      & icacls.exe $dataRoot /grant "*${workerSid}:(OI)(CI)M" /T /C /L /Q
+      if ($LASTEXITCODE -ne 0) { throw 'Could not grant the worker service access to the data folder.' }
+      Start-Service -Name $workerName
+      (Get-Service -Name $workerName).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+    }
     $webConfig = "C:\inetpub\detent\$deploymentName\web.config"
     Copy-Item -LiteralPath $webConfig -Destination "$dataRoot\web.config.before-api.xml" -Force
     [xml]$config = Get-Content -LiteralPath $webConfig -Raw
