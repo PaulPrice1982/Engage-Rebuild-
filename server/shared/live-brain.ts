@@ -129,7 +129,7 @@ export const TOOLS=[
   parameters:{type:'object',properties:{visitor_message:{type:'string'}},required:['visitor_message']}},
  {type:'function',name:'record_details',description:'Save details the visitor has given about themselves, so they are never asked again and reach the team.',
   parameters:{type:'object',properties:{details:{type:'array',items:{type:'object',properties:{detail:{type:'string',description:'For example: wedding date, budget, dress style, dress size, who is coming, name, email, phone'},value:{type:'string'}},required:['detail','value']}}},required:['details']}},
- {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{}}},
+ {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{appointment_type:{type:'string',description:'The kind of appointment the visitor asked for in their own words, if they said one (for example fitting or try-on). Leave out if they did not say.'}}}},
 ];
 
 // Maps the visitor's words for a detail to the business's question key or a stable concept.
@@ -145,7 +145,7 @@ export function conceptForDetail(detail:string,questions:any[]=[]){
 
 // Runs one lookup. deps are the real services in production and fakes in tests.
 export async function runTool(name:string,args:any,deps:{search:(query:string,limit:number)=>Promise<any[]>|any[],guidance:(message:string)=>Promise<any>|any,
- record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:()=>Promise<any>|any,questions?:any[]}){
+ record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[]}){
  if(name==='search_knowledge'){
   const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
   const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
@@ -159,7 +159,7 @@ export async function runTool(name:string,args:any,deps:{search:(query:string,li
   await deps.record(entries);
   return {saved:entries.map((e:any)=>e.detail)};
  }
- if(name==='booking_options')return (await deps.booking())||{method:'callback_request'};
+ if(name==='booking_options')return (await deps.booking(args))||{method:'callback_request'};
  return {error:'Unknown lookup.'};
 }
 
