@@ -172,6 +172,8 @@ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;
 .dark-surface :focus-visible,.ep-sidebar :focus-visible,.ep-dash-hero :focus-visible{outline-color:#FFFFFF!important}
 /* The chat's question box shows focus on its whole field (focus-within ring), so the box itself draws none. */
 .kb-question:focus-visible{outline:none!important}
+/* Conversation Web designer (H5): flowchart shapes and paths draw their own navy focus outline inside the chart. */
+.kb-svg-focus:focus-visible{outline:none!important}
 /* v0.7 accessibility (M2): on touch screens the chat's Send and Close buttons are 44 by 44. */
 @media (pointer:coarse){.kb-widget .kb-send,.kb-widget .kb-close{width:44px;height:44px}}
 /* v0.7 accessibility (H4): on a short screen (phone landscape, on-screen keyboard open, 200% zoom) the chat keeps its
