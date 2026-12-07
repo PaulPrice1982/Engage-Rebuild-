@@ -100,7 +100,7 @@ export function buildTimeline(workspace:any,profile:any,notes:any[],events:any[]
  const audited=new Map<string,string[]>();
  for(const event of events){
   if(String(event.action).startsWith('customer.note_'))continue;
-  items.push({id:'audit:'+event.id,kind:'audit',at:event.at||event.created_date,actor:event.actor,title:labels[event.action]||event.action,body:event.reason||'',action:event.action});
+  items.push({id:'audit:'+event.id,kind:'audit',at:event.at||event.created_date,actor:event.actor,title:labels[event.action]||String(event.action||'').replace(/[._]+/g,' ').replace(/^./,(c:string)=>c.toUpperCase()),body:event.reason||'',action:event.action});
   (audited.get(event.action)||audited.set(event.action,[]).get(event.action)!).push(event.at||event.created_date);
  }
  const near=(action:string,at:string)=>(audited.get(action)||[]).some(stamp=>Math.abs(Date.parse(stamp)-Date.parse(at))<120_000);

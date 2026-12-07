@@ -49,7 +49,7 @@ export default async function(req:Request){
    return Response.json({settings:await readCareSettings(service),defaults:DEFAULT_CARE_SETTINGS,signals:HEALTH_SIGNALS.map(s=>({key:s.key,label:s.label})),severities:SEVERITY_IDS.map(id=>({id,...SEVERITY_LABELS[id]})),canEdit:canTuneSettings(user)});
   }
   if(action==='saveSettings'){
-   if(!canTuneSettings(user))return fail('Only the account owner can change these settings.',403);
+   if(!canTuneSettings(user))return fail('Only a platform owner can change these settings.',403);
    const saved:any=await saveCareSettings(service,body.settings,user.email);if(saved.error)return fail(saved.error);
    await recordStaffAudit(service,{actor:user.email,action:'care.settings_changed',before:saved.before,after:saved.settings,reason:String(body.reason||'')});
    return Response.json({settings:saved.settings,notice:'Settings saved. Health scores use them from the next daily run, SLA deadlines for new requests and severity changes, alerts from the next operations run.'});

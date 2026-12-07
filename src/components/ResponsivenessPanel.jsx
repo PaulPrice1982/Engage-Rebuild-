@@ -10,7 +10,7 @@ const CHANNELS={text:'Typed chat',voice:'Voice',all:'All channels',stage:'Where 
 const METHOD_LABELS={stopwatch:'stopwatch test of ChatGPT',openai_api_baseline:'OpenAI API baseline (no knowledge lookup)',other:'other measurement'};
 
 function Comparison({row}){
- if(!row.reference_label)return <span className="text-muted-foreground">—</span>;
+ if(!row.reference_label)return <span className="text-muted-foreground">No data</span>;
  if(!row.comparison)return <span className="text-muted-foreground">{row.median_ms===null?'Not enough data yet':'No ChatGPT reference entered'}</span>;
  const {reference_ms,difference_ms,speed_index}=row.comparison;
  const tone=speed_index>=90?'text-emerald-700':speed_index>=60?'text-amber-700':'text-destructive';
@@ -68,7 +68,7 @@ export default function ResponsivenessPanel({data,staff=false,onReferenceSaved})
    {groups.map(([channel,rows])=><tbody key={channel}><tr><th colSpan={5} className="pt-4 pb-1 text-left text-xs font-semibold uppercase tracking-wide text-muted-foreground">{CHANNELS[channel]}</th></tr>
     {rows.map(row=><tr key={row.key} className="border-b last:border-0 align-top"><td className="py-2 pr-3"><span className="font-medium">{row.label}</span><span className="block text-xs text-muted-foreground">{row.detail}</span></td>
      <td className="py-2 pr-3 tabular-nums">{row.median_ms===null?<span className="text-muted-foreground">Not enough data</span>:seconds(row.median_ms)}</td>
-     <td className="py-2 pr-3 tabular-nums">{row.p95_ms===null?<span className="text-muted-foreground">—</span>:seconds(row.p95_ms)}</td>
+     <td className="py-2 pr-3 tabular-nums">{row.p95_ms===null?<span className="text-muted-foreground">No data</span>:seconds(row.p95_ms)}</td>
      <td className="py-2 pr-3 tabular-nums">{row.samples.toLocaleString('en-GB')}</td>
      <td className="py-2"><Comparison row={row}/></td></tr>)}</tbody>)}
   </table></div>
