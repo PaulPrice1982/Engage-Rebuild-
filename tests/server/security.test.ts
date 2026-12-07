@@ -136,3 +136,16 @@ test('a cross-site GET cannot sign a user out',async()=>{
  const me=await fetch(await start()+'/api/auth/me',{headers:{Cookie:'engage_session='+token}});
  assert.equal(me.status,200);
 });
+
+test('rotating the visitor id cannot turn chat summaries into an email relay to one address',async()=>{
+ await start();
+ const {sendToVisitor}=await import('../../server/shared/content-send.ts');
+ const ws=await workspace('Relay Bridal','relay-owner@a.invalid');
+ const results:any[]=[];
+ for(let i=0;i<5;i++){
+  const conversation=await store.entity('Conversation').create({workspace_id:ws.id,visitor_id:'rotated-'+i});
+  results.push(await sendToVisitor({workspace:ws,conversation,offer:{kind:'summary',consent_text:'Yes, email me.'},email:'target@victim.invalid'}));
+ }
+ assert.deepEqual(results.map(r=>r.sent),[true,true,true,false,false]);
+ assert.equal(results[3].reason,'limit');
+});
