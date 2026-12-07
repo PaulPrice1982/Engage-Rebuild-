@@ -143,7 +143,12 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
 }
 // v0.7 live (review F10): the visitor's own words asking to book, arrange or be contacted.
 const CONTACT_ASK=/\b(?:call(?:\s+me)?\s*back|callback|ring me|phone me|give me a call|call me|contact me|speak to (?:someone|a person|the team)|book(?:ing)?\b|appointment)\b/i;
-export const bookingAsked=(text:any)=>!!schedulingIntent(String(text||''))||CONTACT_ASK.test(String(text||''));
+// "Call me Jane" is a name introduction, not a request to be called: it is taken out before looking for a contact request,
+// so it never opens a form. "Call me back", "call me on 07700...", "call me tomorrow" are still requests.
+export const NAME_INTRO=/\bcall me\s+(?!back\b|on\b|at\b|please\b|pls\b|tomorrow\b|today\b|tonight\b|later\b|asap\b|when\b|about\b|after\b|before\b|in\b|this\b|next\b|any\b|between\b|around\b|if\b|so\b|to\b|now\b|soon\b|re\b|regarding\b|and\b|or\b|for\b|first\b|from\b|over\b|instead\b|again\b|monday\b|tuesday\b|wednesday\b|thursday\b|friday\b|saturday\b|sunday\b|morning\b|afternoon\b|evening\b|\d|\+)[a-z][a-z'-]*/gi;
+export const withoutNameIntro=(text:any)=>String(text||'').replace(NAME_INTRO,' ');
+export const nameIntroOnly=(text:any)=>{const said=String(text||'');NAME_INTRO.lastIndex=0;return new RegExp(NAME_INTRO.source,'i').test(said)&&!bookingAsked(said);};
+export const bookingAsked=(text:any)=>{const said=withoutNameIntro(text);return !!schedulingIntent(said)||CONTACT_ASK.test(said);};
 export const minorVisitor=(conversation:any)=>conversation?.safeguarding?.category==='minor';
 // The engagement mode now in force (answer_only after a guard or the visitor's own request).
 export const engagementMode=(state:any)=>currentMode(state);

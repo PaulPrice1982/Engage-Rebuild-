@@ -41,7 +41,24 @@ export default async function (req) {
       if (body.source === 'bd' && body.confirmed !== true) return Response.json({ error: 'Review and confirm the callback details before sending.' }, { status: 400 });
       if (body.consent !== true) return Response.json({ error: 'Agree to share your details with this business.' }, { status: 400 });
       const config = guidedHandoffEnabled()?await handoffConfig(service,ws,conversation):await activeConfig(service, ws.id, conversation.bd_version || 0);
-      const name = clean(body.name, 100), email = emailKey(body.email), phone = clean(body.phone, 60), timezone = clean(body.timezone, 60);
+      // QA D14: the request is recorded in the shop's own time zone (its published calendar settings, else UK time), not
+      // the visitor's browser, so the team email shows the shop's times.
+      // Loaded on use, so this handler's import list is unchanged.
+      const modules = await Promise.all([import('../../shared/callback-config.ts'), import('../../shared/callback-schema.ts')]).catch(() => null);
+      const published = modules ? await modules[0].callbackSnapshot(ws.id).catch(() => null) : null;
+      const { typedAnswers, appointmentTypes, TYPE_KEY } = modules ? modules[1] : ({} as any);
+      const name = clean(body.name, 100), email = emailKey(body.email), phone = clean(body.phone, 60), timezone = clean(published?.timezone || ws.display_timezone || 'Europe/London', 60);
+      // The enquiry form also carries the business's own callback questions (for example a wedding date) and the
+      // appointment type, checked against the published calendar settings. Only sent by the enquiry-only form.
+      let formAnswers = null, formLabels = {};
+      if (published && ((body.answers && typeof body.answers === 'object') || body.appointmentType)) {
+        const typed = typedAnswers(published, body.answers || {});
+        if (Object.keys(typed.errors).length) return Response.json({ error: 'Check the highlighted details.', fields: typed.errors }, { status: 400 });
+        const types = appointmentTypes(published), chosenType = types.find((t) => t.label.toLowerCase() === String(body.appointmentType || '').trim().toLowerCase());
+        if (body.appointmentType && !chosenType) return Response.json({ error: 'Choose an appointment type from the list.', fields: { [TYPE_KEY]: 'Choose an appointment type from the list.' } }, { status: 400 });
+        formAnswers = { ...typed.values, ...(chosenType ? { [TYPE_KEY]: chosenType.label } : {}) };
+        formLabels = { ...Object.fromEntries((published.fields || []).map((f) => [f.key, clean(f.label, 120)])), ...(chosenType ? { [TYPE_KEY]: 'Appointment type' } : {}) };
+      }
 
       const details = clean(body.details, 2000), company = clean(body.company, 120);
       // Answers the callback form collected on the visitor's behalf, limited to form-collected questions.
@@ -89,6 +106,7 @@ export default async function (req) {
         confirmed_at: body.confirmed === true ? new Date().toISOString() : '', marketing_opt_in: body.marketingOptIn === true,
         delivery_status: appointmentRequest?'Appointment request saved. The team must confirm a time.':'Callback request saved in the customer workspace. No calendar appointment was created.',
         status: 'new', last_activity_at: new Date().toISOString(),
+        ...(formAnswers ? { answers: formAnswers, answer_labels: formLabels } : {}),
       };
       let lead = existing
         ? await service.entities.LeadRequest.update(existing.id, fields)

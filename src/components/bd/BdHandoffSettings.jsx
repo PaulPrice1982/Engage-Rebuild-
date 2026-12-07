@@ -5,15 +5,18 @@ import { Label } from '@/components/ui/label';
 
 // Engage v1.3 layout: "How visitors book" comes first, then contact details and team routing. Values and saving are
 // unchanged: the parent form's Save enquiry settings stores them through manageBdSetup.
+// Whether visitors pick a time is decided in one place: Calendar, How appointment requests are handled ("Book into our
+// Outlook diary" or "Enquiry form only"). This control no longer contradicts it (QA D2): the first option follows that
+// setting, and an older saved "calendar" or "callback_request" value both read as it. The booking link stays a choice.
 const METHODS = [
-  ['calendar', 'Offer times from my calendar', 'Show real free times from your connected calendar and book one. Until a live calendar is available, visitors get the request form.'],
-  ['callback_request', 'Collect details for my team', 'The visitor leaves their details in the chat and your team confirms a time.'],
+  ['callback_request', 'Use my Calendar setting', 'Follows How appointment requests are handled on the Calendar page: Book into our Outlook diary offers real free times, Enquiry form only never offers a time and your team arranges it.'],
   ['booking_link', 'Send my booking link', 'Open your booking page in a new tab. The click is counted as an outcome.'],
 ];
 
 export default function BdHandoffSettings({ meta, onChange, onSaveTeam }) {
   const set = (patch) => onChange({ ...meta, ...patch });
-  const method = meta.booking_mode_requested || meta.booking_mode || 'callback_request';
+  const saved = meta.booking_mode_requested || meta.booking_mode || 'callback_request';
+  const method = saved === 'booking_link' ? 'booking_link' : 'callback_request';
   return (
     <div className="space-y-3">
       <div className="grid gap-3 lg:grid-cols-2">
