@@ -117,6 +117,7 @@ async function withLive(reply:(args:any,n:number)=>Promise<any>|any,work:(ctx:an
    const ctx=await fixture({...options,modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search})},...(options.modules||{})}});
    useLiveTurn(async(args:any)=>{calls.push(args);const out=await reply(args,calls.length);
     if(out?.search)await args.tools('search_knowledge',{query:out.search});
+    if(out?.book)await args.tools('booking_options',{});
     return {calls:[],lookups:out?.search?['{"results":[]}']:[],timings:{first_text_ms:5,total_ms:10},reply:typeof out==='string'?out:out.reply};});
    await work(ctx,calls);
   });
@@ -144,6 +145,16 @@ test('Live typed chat: A then B gets one offer; "go back" resumes A with Live to
  const saved=readThreads(readState(ctx.tables.Conversation[0]));
  assert.deepEqual(saved.topics.map((t:any)=>[t.label,t.status]),[['Aurora gown','active'],['Cathedral veils','paused']]);
  assert.equal(topicsSummary(ctx.tables.Conversation[0]),'Aurora gown, Cathedral veils (paused)');
+}));
+
+test('Live typed chat: no offer in the same reply as the request form, even after a move to a new topic',()=>withLive((_args,n)=>[
+ {search:'aurora gown',reply:'The Aurora is a lace A-line gown. What size are you?'},
+ {search:'cathedral veils',book:true,reply:'Yes, we stock cathedral veils. I can set up an appointment for you.'},
+][n-1],async ctx=>{
+ const first=await send(ctx,'Tell me about the Aurora gown?');
+ const second=await send(ctx,'Can I book an appointment to see your cathedral veils?',first);
+ assert.ok(second.bd?.detailsRequired||second.bd?.state,'The booking step opened');
+ assert.equal(offers(second.answer),0,second.answer);
 }));
 
 test('Live typed chat: no offer for a visitor under 18 or after "stop", and none with the setting off',async()=>{
