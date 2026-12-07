@@ -12,7 +12,8 @@ import {guardDecision} from '../../server/shared/visitor-guard.ts';
 import {visitorAskedForPerson,personRequested} from '../../server/shared/person-request.ts';
 import {hasApprovedHandoff} from '../../server/shared/approved-scope.ts';
 import {normaliseCriteria,evaluateQualification,DEFAULT_CRITERIA,ROUTES} from '../../server/shared/qualification-criteria.ts';
-import {sendHandoffSummary,qualifyHandoff,handoffSummaryText} from '../../server/shared/handoff-summary.ts';
+import {qualifyHandoff} from '../../server/shared/handoff-summary.ts';
+import {processHandover} from '../../server/shared/handover.ts';
 import {exportConversationAudit,recordConversationAudit,redact} from '../../server/shared/conversation-audit.ts';
 import {latencyBudgets,BUDGETS} from '../../server/shared/latency-budgets.ts';
 import {createTurnTimer,turnRecord,timingSummary} from '../../server/shared/voice-timing.ts';
@@ -149,21 +150,25 @@ test('LEAD-02: unknown stays unknown, refusal is never a denial, and protected c
  assert.notEqual(outside.route,'safe_escalation');assert.ok(outside.explanation.some((l:string)=>/does not stop the enquiry/.test(l)));
 });
 
-test('LEAD-05: the expert gets one approved summary without contact details, and the visitor sees the next step',async()=>{
+// Changed 07/12/2026 (v0.7 handover stream): this test asserted the old rule that the team email carried no contact
+// details and no transcript. The product owner decided on 07/12/2026 that, with no CRM connection, the handover email
+// must carry the prospect's contact details and the conversation, so the assertion is reversed. Sending at most once
+// and the visitor's next step are unchanged. The send itself now runs in the background job (shared/handover.ts).
+test('LEAD-05: the expert gets one handover with the contact details and the conversation, and the visitor sees the next step',async()=>{
  const workspace={id:'w1',business_name:'Synthetic Rooms',owner_email:'owner@example.invalid'};
- const row={id:'cb1',workspace_id:'w1',name:'Sam Synthetic',email:'sam@example.invalid',phone:'07700 900123',answers:{need:'Garden office',timeframe:'this month',buying_stage:'ready'},team_handover:{memberEmail:'expert@example.invalid'}};
- const {service,tables}=memoryService({CallbackRequest:[row]});
+ const row={id:'cb1',workspace_id:'w1',conversation_id:'c1',name:'Sam Synthetic',email:'sam@example.invalid',phone:'07700 900123',answers:{need:'Garden office',timeframe:'this month',buying_stage:'ready'},team_handover:{memberEmail:'expert@example.invalid'}};
+ const {service,tables,lock}=memoryService({CallbackRequest:[row],Conversation:[{id:'c1',workspace_id:'w1'}],Message:[{id:'m1',workspace_id:'w1',conversation_id:'c1',role:'visitor',content:'I would like a garden office this month',created_date:'2026-12-07T09:00:00.000Z'}]});
  const prepared=await qualifyHandoff(service,{workspace,conversation:{id:'c1'},kind:'CallbackRequest',row});
  assert.equal(prepared?.route.label,'Ready to go ahead');
  assert.equal(tables.CallbackRequest[0].visitor_next_step,ROUTES.ready_buyer.visitorStep);
  const sent:any[]=[];const send=async(message:any)=>{sent.push(message);};
- await sendHandoffSummary(service,{workspace,conversation:{id:'c1'},kind:'CallbackRequest',row,outcome:prepared!.outcome,send});
- await sendHandoffSummary(service,{workspace,conversation:{id:'c1'},kind:'CallbackRequest',row,outcome:prepared!.outcome,send});
+ await processHandover(service,{workspace,kind:'CallbackRequest',id:'cb1',send,lock,invoke:async()=>{throw new Error('no model in this test');}});
+ await processHandover(service,{workspace,kind:'CallbackRequest',id:'cb1',send,lock});
  assert.equal(sent.length,1,'Sent at most once');assert.equal(sent[0].to,'expert@example.invalid');
- assert.doesNotMatch(sent[0].body,/sam@example|07700|Synthetic$/m);assert.match(sent[0].body,/Visitor first name: Sam/);
- assert.equal(tables.CallbackRequest[0].handoff_summary_state,'sent');
+ assert.match(sent[0].body,/Email: sam@example\.invalid/);assert.match(sent[0].body,/Phone: 07700 900123/);
+ assert.match(sent[0].body,/Visitor: I would like a garden office this month/);
+ assert.equal(tables.CallbackRequest[0].handover.email.state,'sent');
  assert.ok(tables.CallbackActivity.length===1);
- assert.match(handoffSummaryText(workspace,row,prepared!.outcome,'CallbackRequest').subject,/\[Ready to go ahead\]/);
 });
 
 // REG-06 -----------------------------------------------------------------------------------------------------------

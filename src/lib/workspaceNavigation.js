@@ -70,7 +70,7 @@ export const SECTION_COPY={
  content:['Content','Choose the brochures and guides the assistant may email to visitors.'],
  preferences:['Voice & region','Set the assistant’s voice and regional preferences.'],
  agent:['Assistant','Configure the assistant’s identity and conversation behaviour.'],
- connections:['Connections','Review connections and suggest integrations for your workspace.'],
+ connections:['Connections','Choose where conversation handovers are emailed, review connections and suggest integrations.'],
  actions:['Detent Actions','Let your assistant carry out tasks for visitors, such as checking an order or booking a callback.'],
  conversations:['Conversations','Review conversations and spot where the assistant can improve.'],
  preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],

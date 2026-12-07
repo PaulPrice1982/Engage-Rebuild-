@@ -29,7 +29,8 @@ import {withEarlyAnswer} from './shared/early-answer.ts';
 import {logoResponse} from './shared/workspace-logo.ts';
 import {VISITOR_FUNCTIONS,visitorGate,assistantOffReason,WIDGET_CONFIG_MAX_AGE_S} from './shared/kill-switch.ts';
 import {registerCommerceRoutes} from './shared/commerce/routes.ts';
-import {workspaceByEmbedKey,configCacheStats} from './runtime/config-cache.ts';// v0.7 scale
+import {handoverConfirmPage,handoverConfirmPost} from './shared/handover-confirm.ts';
+import {workspaceByEmbedKey,configCacheStats,configCacheEnabled} from './runtime/config-cache.ts';// v0.7 scale
 export async function createApp(){
  await ensureFeatureSchema();
  await reconcileErasureLedger();
@@ -80,8 +81,11 @@ export async function createApp(){
  // skips the cache (the chat's check during a voice call). An unknown key is "off": the script then draws nothing.
  const killService={entities:{PilotSettings:entity('PilotSettings')}};
  const workspaceByKey=(key:string)=>workspaceByEmbedKey(key);// v0.7 scale: cached, invalidated across processes (runtime/config-cache.ts)
+ // v0.7 handover: the link in a handover address's confirmation email. GET shows a page with a Confirm button (so a
+ // mail scanner that opens links never confirms an address); the button's POST confirms it.
+ app.get('/api/handover-confirm',handoverConfirmPage);app.post('/api/handover-confirm',express.urlencoded({extended:false,limit:'4kb'}),handoverConfirmPost);
  app.get('/api/widget-config',async(req,res)=>{const fresh=req.query.fresh==='1';res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control',fresh?'no-store':'public, max-age='+WIDGET_CONFIG_MAX_AGE_S);res.setHeader('Vary','Origin');
-  try{const ws=await workspaceByKey(String(req.query.key||''));/* v0.7 scale: fresh=1 is served from the configuration cache, which is revalidated against the shared epoch at least once a second */res.json({status:await assistantOffReason(killService,ws)?'off':'on'});}catch{res.setHeader('Cache-Control','no-store');res.status(503).json({status:'unknown'});}});
+  try{const ws=await workspaceByKey(String(req.query.key||''));/* v0.7 scale: fresh=1 is served from the configuration cache, which is revalidated against the shared epoch at least once a second */res.json({status:await assistantOffReason(killService,ws,{fresh:fresh&&!configCacheEnabled()})?'off':'on'});}catch{res.setHeader('Cache-Control','no-store');res.status(503).json({status:'unknown'});}});
  app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});
  // Raw bytes preserve multipart boundaries and uploaded audio/documents for Web Request handlers.
  // Knowledge uploads may be a zip of up to 60 MB; every other route keeps the 24 MB limit.
@@ -100,7 +104,7 @@ export async function createApp(){
  // Spec v3.2 C1: while any switch has the assistant off, every visitor chat, voice and form call is refused here,
  // before its handler runs, so no new turn can start (shared/kill-switch.ts lists the visitor functions).
  app.post('/api/functions/:name',async(req,res,next)=>{if(!VISITOR_FUNCTIONS.includes(req.params.name))return next();try{const request=webRequest(req);let body:any={};try{body=(request.headers.get('content-type')||'').includes('multipart/form-data')?Object.fromEntries(await request.formData()):await request.json();}catch{}
-  const blocked=await visitorGate(killService,req.params.name,body,workspaceByKey);if(blocked)return res.status(blocked.status).json(blocked.body);}catch{/* the handler repeats its own checks */}next();});
+  const blocked=await visitorGate(killService,req.params.name,body,workspaceByKey);if(blocked)return res.status(blocked.status).json(blocked.body);}catch{/* v0.7 booking reliability (L3): fail closed */return res.status(503).json({error:'Sorry, the assistant is unavailable just now. Please try again in a moment.',retry:true});}next();});
  app.post('/api/functions/:name',(req,res)=>{const handler=handlers.get(req.params.name);if(!handler)return res.status(404).json({error:'Unknown function.'});const name=req.params.name;// Spec v3.1: the lock (if any) comes from runtime/lock-policy.ts.
  const transactional=(body:any)=>lockKeyFor(name,body,String(body.workspaceId||body.key||body.email||body.resetToken||req.path));// Chat is not run inside one workspace-wide transaction: that held a tenant lock across retrieval and model
  // calls, so one visitor's answer delayed every other visitor of the same customer. Admission (usage limits

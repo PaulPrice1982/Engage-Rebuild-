@@ -16,7 +16,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {entity,entities,atomic} from '../runtime/store.ts';
 import {PROCESS_ID,casUpdate} from '../runtime/coordination.ts';
 
-export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import','customer_export','seller_profile','instant_reply_import'] as const;// v0.7 seller: seller_profile; knowledge: instant_reply_import
+export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import','customer_export','seller_profile','instant_reply_import','handover'] as const;// v0.7 seller: seller_profile; knowledge: instant_reply_import; handover: handover
 export const TERMINAL=['completed','partially_failed','failed','cancelled'];
 export const ACTIVE=['queued','processing','cancel_requested'];
 export const jobLimits=(env:any=process.env)=>({
@@ -141,13 +141,15 @@ export async function enqueueUpload({workspace,user,requestId='',files,type='kno
 }
 
 // Generic enqueue for jobs that carry no files (conversation analysis).
-export async function enqueueJob({workspace,user,type,requestId='',payload={},total=1}:{workspace:any,user?:any,type:string,requestId?:string,payload?:any,total?:number}){
+// v0.7 handover: concurrent jobs (one per record, deduplicated by requestId) skip the one-active-per-type rule, and
+// availableAt holds a queued job back until then (retry backoff).
+export async function enqueueJob({workspace,user,type,requestId='',payload={},total=1,concurrent=false,availableAt=''}:{workspace:any,user?:any,type:string,requestId?:string,payload?:any,total?:number,concurrent?:boolean,availableAt?:string}){
  return atomic('job-enqueue:'+workspace.id,async()=>{
-  const active=(await jobs().filter({workspace_id:workspace.id,type,status:{$in:ACTIVE}},'-created_date',1))[0];
+  const active=concurrent?null:(await jobs().filter({workspace_id:workspace.id,type,status:{$in:ACTIVE}},'-created_date',1))[0];
   if(active)return {job:publicJob(active),duplicate:true};
   if(requestId){const existing=(await jobs().filter({workspace_id:workspace.id,request_id:requestId},'-created_date',1))[0];if(existing)return {job:publicJob(existing),duplicate:true};}
   const job=await jobs().create({workspace_id:workspace.id,type,status:'queued',stage:'queued',requested_by:String(user?.email||'').slice(0,254),request_id:requestId,
-   queued_at:now(),attempts:0,max_attempts:jobLimits().maxAttempts,files:[],counts:{},progress:{done:0,total},payload,checkpoint:{},events:[{at:now(),kind:'queued'}]});
+   queued_at:now(),attempts:0,max_attempts:jobLimits().maxAttempts,files:[],counts:{},progress:{done:0,total},payload,checkpoint:{},events:[{at:now(),kind:'queued'}],...(availableAt?{available_at:availableAt}:{})});
   return {job:publicJob(job),duplicate:false};
  });
 }
@@ -166,7 +168,8 @@ export async function claimNextJob({owner=PROCESS_ID,types=JOB_TYPES as readonly
   const running=working.filter(live);
   if(running.length>=limits.global)return null;
   const perTenant=new Map<string,number>();for(const job of running)perTenant.set(job.workspace_id,(perTenant.get(job.workspace_id)||0)+1);
-  const candidates=[...working.filter(job=>!live(job)),...await jobs().filter({status:'queued'},'created_date',100)].filter(job=>types.includes(job.type));
+  const due=(job:any)=>!job.available_at||Date.parse(job.available_at)<=at;
+  const candidates=[...working.filter(job=>!live(job)),...(await jobs().filter({status:'queued'},'created_date',100)).filter(due)].filter(job=>types.includes(job.type));
   for(const job of candidates){
    if((perTenant.get(job.workspace_id)||0)>=limits.perTenant)continue;
    const attempts=(Number(job.attempts)||0)+1,recovered=job.status!=='queued';
@@ -181,6 +184,18 @@ export async function claimNextJob({owner=PROCESS_ID,types=JOB_TYPES as readonly
    if(claimed)return claimed;
   }
   return null;
+ });
+}
+
+// v0.7 handover: claims one named queued job (the process that queued it starts it at once). Same lease as
+// claimNextJob; returns null if another worker already has it or it is not due yet.
+export async function claimJob(id:string,{owner=PROCESS_ID,env=process.env,at=Date.now()}:{owner?:string,env?:any,at?:number}={}){
+ const limits=jobLimits(env);
+ return atomic('job-claim',async()=>{
+  const job=await jobs().get(id).catch(()=>null);
+  if(!job||job.status!=='queued'||(job.available_at&&Date.parse(job.available_at)>at))return null;
+  return casUpdate('BackgroundJob',job,{status:'processing',stage:'starting',lease_owner:owner,lease_expires_at:new Date(at+limits.leaseMs).toISOString(),
+   heartbeat_at:now(),attempts:(Number(job.attempts)||0)+1,started_at:job.started_at||now(),events:[...(job.events||[]).slice(-30),{at:now(),kind:'claimed',owner}]});
  });
 }
 

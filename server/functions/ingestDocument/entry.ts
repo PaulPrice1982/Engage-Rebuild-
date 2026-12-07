@@ -17,7 +17,7 @@ export default async function (req, { enqueue = undefined }: any = {}) {
   try {
     const base44 = createClientFromRequest(req);
     const user = await requestUser(base44,req);
-    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    if (!user) return Response.json({ error: 'Please sign in again.' }, { status: 401 });
 
     if (!(req.headers.get('content-type') || '').includes('multipart/form-data')) {
       return Response.json({error:'Upload the document file again. Existing file URLs are not accepted.'},{status:400});

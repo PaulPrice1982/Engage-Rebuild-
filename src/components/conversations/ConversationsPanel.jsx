@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Loader2, MessagesSquare } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import LeadRequests from './LeadRequests';
+import ConversationHandoverLink from '@/components/handover/ConversationHandoverLink';
 import TestTraceDetails from '@/components/agent/TestTraceDetails';
 import { cn } from '@/lib/utils';
 import {useRegionalFormat} from '@/lib/RegionalContext';
@@ -63,7 +64,7 @@ export default function ConversationsPanel({ workspace }) {
         <MessagesSquare className="mx-auto h-5 w-5 text-muted-foreground" strokeWidth={1.6} />
         <p className="mt-4 font-display text-2xl text-foreground">No conversations yet</p>
         <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-muted-foreground">
-          Every chat your visitors have with the embedded agent appears here, with the passages it answered from.
+          Every chat visitors have with your assistant appears here, with the knowledge it answered from.
         </p>
       </div>
     );
@@ -98,9 +99,10 @@ export default function ConversationsPanel({ workspace }) {
         <div className="border-b border-border px-4 py-3">
           <p className="font-heading text-sm font-medium">Transcript</p>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            Visitor {String(active?.visitor_id || '').slice(0, 8) || 'unknown'}
+            {active?.visitor_id ? 'Visitor ' + String(active.visitor_id).slice(0, 8) : 'Visitor'}
             {active?.page_url ? ` · ${active.page_url}` : ''}
           </p>
+          {active&&<ConversationHandoverLink workspace={workspace} conversationId={active.id}/>}
         </div>
 
         <div className="kb-scroll max-h-[500px] space-y-4 overflow-y-auto px-4 py-4">

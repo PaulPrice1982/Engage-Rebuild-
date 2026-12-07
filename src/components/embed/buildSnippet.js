@@ -86,7 +86,8 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  }
  function apply(state) {
   if (state === 'on') { removeOnClose = false; draw(); }
-  else if (state === 'off' && host) { if (open) removeOnClose = true; else remove(); }
+  // An open chat is told, so the visitor sees the switched-off line straight away (the chat checks it itself first).
+  else if (state === 'off' && host) { if (open) { removeOnClose = true; post('detent:off'); } else remove(); }
  }
  function check() { status(false, apply); }
  function start() { check(); setInterval(check, CHECK_MS); }

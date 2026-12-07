@@ -9,7 +9,7 @@ const POLL_MS=4000;
 const errorText=e=>e?.response?.data?.error||e?.message||'Please try again.';
 const time=iso=>{try{return new Date(iso).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});}catch{return '';}};
 const dateTime=iso=>{try{return new Date(iso).toLocaleString('en-GB',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'});}catch{return '';}};
-const STATUS={waiting:'Waiting',live:'Live',returned:'Handed back',missed:'Nobody accepted',closed:'Closed'};
+const STATUS={waiting:'Waiting',live:'Live',returned:'Handed back',missed:'Nobody accepted',closed:'Closed',unavailable:'Nobody available'};
 export function chime(){try{const Audio=window.AudioContext||/** @type {any} */(window).webkitAudioContext;if(!Audio)return;const ctx=new Audio(),osc=ctx.createOscillator(),gain=ctx.createGain();osc.frequency.value=880;gain.gain.value=0.08;osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+0.25);}catch{/* sound is optional */}}
 
 export default function LiveConversations({workspace}){
