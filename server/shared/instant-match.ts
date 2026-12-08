@@ -33,16 +33,18 @@ const SYNONYMS:Record<string,string>={cost:'price',costs:'price',pricing:'price'
  park:'parking',parked:'parking'};
 // RC2.1: the instant matcher's own vocabulary (matchWords below). meaningWords is shared with the Live turn plan, the
 // Conversation Web, conversation threads, analysis and Detent Memory, so it is left exactly as it was; only instant
-// matching uses these. Text-speak pronouns, the business's own premises (like "you"), the verbs of having something on
-// offer (like "offer" and "provide"), the modal verbs not already filler ("May I bring a guest?" is "Can I bring a
+// matching uses these. Text-speak pronouns, the business's own premises (like "you"), the modal verbs not already filler ("May I bring a guest?" is "Can I bring a
 // guest?"; the month May is still compared by factWords). "need" is NOT filler here: "Do I need an appointment?" is not
 // "Can I book one?". Same-meaning words were checked on the bridal question sets (scripts/measure-instant-hits.ts).
 const MATCH_FILLER=new Set([...FILLER].filter(word=>word!=='need').concat(
- 'u ur yr hiya shop store boutique showroom sell sells selling sold stock stocks stocked stocking carry carries may might shall should must'.split(' ')));
+ 'u ur yr hiya shop store boutique showroom may might shall should must'.split(' ')));
 const MATCH_SYNONYMS:Record<string,string>={...SYNONYMS,
  brand:'designer',brands:'designer',label:'designer',labels:'designer',
  guest:'people',guests:'people',person:'people',
- move:'change',moving:'change',reschedule:'change',rearrange:'change'};
+ move:'change',moving:'change',reschedule:'change',rearrange:'change',
+ // Audit M-RC21-3: selling is not having. "Do you sell sample dresses?" (buy one) is not "Do you have sample dresses?" (to
+ // try on), so the sell words stay meaning words, and stock and carry mean sell, never have.
+ sells:'sell',selling:'sell',sold:'sell',stock:'sell',stocks:'sell',stocked:'sell',stocking:'sell',carry:'sell',carries:'sell',carried:'sell'};
 const NEGATION=/\b(?:not|no|never|don'?t|doesn'?t|isn'?t|aren'?t|can'?t|cannot|won'?t|without)\b/i;
 
 // Plurals and the commonest endings only: offices/office, dresses/dress, enquiries/enquiry, fitting/fit.
