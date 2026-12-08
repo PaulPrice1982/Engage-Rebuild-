@@ -51,23 +51,37 @@ export function classifyFailure(error:any):Failure{
  return {kind:'provider',retryable:true,status,retryAfterMs};
 }
 
-const pause=(ms:number)=>new Promise(resolve=>{const timer=setTimeout(resolve,ms);(timer as any).unref?.();});
+// The wait between tries. The timer is kept referenced on purpose: it is short (bounded by RETRY_BUDGET_MS) and a
+// visitor's turn is waiting on it, so the process must not treat it as idle (an unreferenced timer let Node 22's test
+// runner end a file mid-turn). It is cleared at once if the turn is aborted (a newer message or the visitor leaving).
+export function pause(ms:number,signal?:AbortSignal|null){
+ return new Promise<void>((resolve,reject)=>{
+  if(signal?.aborted){reject(signal.reason??Error('aborted'));return;}
+  const done=()=>{signal?.removeEventListener?.('abort',onAbort);resolve();};
+  const timer=setTimeout(done,ms);
+  const onAbort=()=>{clearTimeout(timer);reject(signal?.reason??Error('aborted'));};
+  signal?.addEventListener?.('abort',onAbort,{once:true});
+ });
+}
 // Runs `run(attempt, lastFailure)` until it succeeds or trying again cannot help. At most `maxAttempts` tries; the waits
 // between them add up to no more than `budgetMs`; a timeout is retried once; a Retry-After longer than MAX_RETRY_AFTER_MS
 // is not waited for.
-export async function withProviderRetry<T>(run:(attempt:number,last:Failure|null)=>Promise<T>,{maxAttempts=3,budgetMs=RETRY_BUDGET_MS,backoffMs=RETRY_BACKOFF_MS,sleep=pause}:
- {maxAttempts?:number,budgetMs?:number,backoffMs?:number[],sleep?:(ms:number)=>Promise<any>}={}){
+export async function withProviderRetry<T>(run:(attempt:number,last:Failure|null)=>Promise<T>,{maxAttempts=3,budgetMs=RETRY_BUDGET_MS,backoffMs=RETRY_BACKOFF_MS,sleep,signal=null}:
+ {maxAttempts?:number,budgetMs?:number,backoffMs?:number[],sleep?:(ms:number)=>Promise<any>,signal?:AbortSignal|null}={}){
+ const wait=sleep||((ms:number)=>pause(ms,signal));
  const failures:Failure[]=[];let waited=0;
  for(let attempt=1;;attempt++){
   try{return {value:await run(attempt,failures.at(-1)||null),attempts:attempt,failures,waitedMs:waited};}
   catch(error){
    const failure=classifyFailure(error);failures.push(failure);
    const timeouts=failures.filter(f=>f.kind==='timeout').length;
-   if(!failure.retryable||attempt>=maxAttempts||(failure.kind==='timeout'&&timeouts>1))return {value:null as T|null,attempts:attempt,failures,waitedMs:waited};
+   // An aborted turn (a newer message replaced it) is never retried.
+   if(signal?.aborted||!failure.retryable||attempt>=maxAttempts||(failure.kind==='timeout'&&timeouts>1))return {value:null as T|null,attempts:attempt,failures,waitedMs:waited};
    if(failure.retryAfterMs!==null&&failure.retryAfterMs>MAX_RETRY_AFTER_MS)return {value:null as T|null,attempts:attempt,failures,waitedMs:waited};
-   const wait=Math.max(failure.retryAfterMs??0,backoffMs[attempt-1]??backoffMs.at(-1)??0);
-   if(waited+wait>budgetMs)return {value:null as T|null,attempts:attempt,failures,waitedMs:waited};
-   await sleep(wait);waited+=wait;
+   const delay=Math.max(failure.retryAfterMs??0,backoffMs[attempt-1]??backoffMs.at(-1)??0);
+   if(waited+delay>budgetMs)return {value:null as T|null,attempts:attempt,failures,waitedMs:waited};
+   try{await wait(delay);}catch{return {value:null as T|null,attempts:attempt,failures,waitedMs:waited};}
+   waited+=delay;
   }
  }
 }
