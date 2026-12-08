@@ -32,7 +32,9 @@ test.after(async()=>{await handover.settleHandovers();await new Promise(resolve=
 
 // The outbox is read file by file: a message still being written (the background jobs send while a test runs) is skipped
 // rather than emptying the whole read, and new mail is found by file name, not by position, since two messages written in
-// the same millisecond can sort either way. Under full-suite load both happened and an alert was missed.
+// the same millisecond can sort either way. Under full-suite load a half-written message emptied the whole read and the
+// alert was missed; messages are now written atomically (runtime/integrations.ts), and this reader also skips any file
+// it cannot parse. The alerts are sent before reconcileWorkspace and sweepHandovers return, so no wait is needed.
 const outboxNames=()=>{try{return readdirSync(join(dir,'outbox')).sort();}catch{return [];}};
 const readMail=(name:string)=>{try{return JSON.parse(readFileSync(join(dir,'outbox',name),'utf8'));}catch{return null;}};
 const outbox=()=>outboxNames().map(readMail).filter(Boolean);
@@ -218,7 +220,7 @@ assert.equal(later.checked,1);assert.equal(later.reserved,1);
  const before=mailMark();
  const stopped=await reconcile.reconcileWorkspace(shop.workspace,{now:Date.now()+10*60_000});
  assert.equal(stopped.alerted,1);
- const alert=await waitFor(()=>mailSince(before).find((m:any)=>m.to===shop.email&&/Check a callback booking/.test(m.subject)));
+ const alert=mailSince(before).find((m:any)=>m.to===shop.email&&/Check a callback booking/.test(m.subject));
  assert.ok(alert,'the owner is alerted');assert.match(alert.body,/UK time/);assert.doesNotMatch(alert.body,/holly@|07700/,'no visitor contact details in the alert');
  const again=await reconcile.reconcileWorkspace(shop.workspace,{now:Date.now()+12*60_000});
  assert.equal(again.alerted,0,'alerted once');
@@ -331,7 +333,7 @@ test('M6: a handover stuck in sending is sent; a failed one gets extra rounds, t
  const before=mailMark();
  const alerted=await reconcile.sweepHandovers(shop.workspace,{now:Date.now()+3*3600_000});
  assert.equal(alerted.alerted,1);
- const alert=await waitFor(()=>mailSince(before).find((m:any)=>m.to===shop.email&&/handover email could not be sent/.test(m.subject)));
+ const alert=mailSince(before).find((m:any)=>m.to===shop.email&&/handover email could not be sent/.test(m.subject));
  assert.ok(alert);assert.match(alert.body,/Leads/);
  assert.equal((await reconcile.sweepHandovers(shop.workspace,{now:Date.now()+4*3600_000})).alerted,0,'alerted once');
  const seen=await shop.staff('manageCallbacks',{action:'bookingHealth'});assert.equal(seen.data.handover_failed,1,'shown in the Command Centre');
