@@ -1,7 +1,8 @@
 // RC2.1 (product owner, 08/12/2026): when a reply cannot start within the speed target (1 s for instant replies, 2 s
 // otherwise), the visitor gets a short holding line straight away so they know it is being checked. The full answer may
 // then take longer. Shared by the API (Live's instructions) and the widget, so it has no imports.
-// Rules for every line: short, no promise of an answer, price or person, and never a hint that a
+// Rules for every line: short, neutral (no "good question": the line is chosen before the reply is known, and may
+// come before a complaint or a sensitive reply), no promise of an answer, price or person, and never a hint that a
 // member of staff is checking. "voice" marks the lines under eight words that suit speech; "checked" marks the ones that suit price,
 // date and condition questions.
 export const HOLDING_SET = [
@@ -13,10 +14,10 @@ export const HOLDING_SET = [
   ['Bear with me a moment.', 'voice'],
   ['Just a moment, I\'m checking.', 'voice'],
   ['Let me find that for you.', 'voice'],
-  ['Good question. Let me check.', 'voice'],
-  ['Let me make sure I give you the right answer.', 'checked'],
+  ['One moment while I look that up.', 'voice'],
+  ['Let me check through the details.', 'checked'],
   ['I\'ll just double-check that.', 'voice checked'],
-  ['Let me confirm that for you.', 'checked'],
+  ['Let me check that properly.', 'checked'],
   ['One second, I\'m looking that up.', 'voice'],
   ['Let me bring that up.', 'voice'],
   ['Just a second while I find that.', ''],
@@ -41,11 +42,11 @@ export const HOLDING_SET = [
   ['Checking that for you now.', 'voice'],
   ['Let me take a quick look.', 'voice'],
   ['One moment, please.', 'voice'],
-  ['Let me check before I answer.', 'checked'],
-  ['That\'s worth checking. One moment.', ''],
+  ['Let me check that first.', 'voice checked'],
+  ['Checking the details now.', 'voice'],
   ['Let me check the exact details.', 'checked'],
   ['Just a moment while I look into that.', ''],
-  ['Let me find the right answer for you.', ''],
+  ['Let me find the details for you.', ''],
   ['Let me check our information on that.', ''],
   ['Leave it with me for a second.', ''],
   ['Let me just look that up.', 'voice'],
@@ -54,7 +55,7 @@ export const HOLDING_SET = [
   ['I\'ll just find that for you.', 'voice'],
   ['Let me make sure that\'s accurate.', 'checked'],
   ['Bear with me, I\'m checking now.', 'voice'],
-  ['Let me check, so I give you the right answer.', 'checked'],
+  ['Let me check, so I get this right.', 'checked'],
 ];
 export const ALL_HOLDING_LINES = HOLDING_SET.map(([line]) => line);
 export const VOICE_HOLDING_LINES = HOLDING_SET.filter(([, tags]) => tags.includes('voice')).map(([line]) => line);
