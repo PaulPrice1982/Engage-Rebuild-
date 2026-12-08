@@ -43,7 +43,7 @@ import {unconfirmedClaims,VOICE_CLAIM_CORRECTION,sayExactly,GUARDED_VOICE_NOTE,m
 import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp,returnOffersEnabled} from '../shared/conversation-threads.ts';
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
-import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd} from '../shared/live-chat.ts';
+import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine} from '../shared/live-chat.ts';
 import {formInstructions,readLiveForm,formFieldQuestions,onFormChange} from '../shared/live-form.ts';
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
@@ -64,6 +64,8 @@ import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.t
 import {sqliteEnabled} from './store-sqlite.ts';
 import {PENDING_STATUS,answeredResponse} from '../shared/conversation-turns.ts';
 import {platformGuardrails} from '../shared/platform-guardrails.mjs';
+import {injectionCategory,BOOK_AROUND_FORM_LINE,PRICE_CHANGE_LINE,OTHER_CUSTOMERS_LINE} from '../shared/guardrails.ts';
+import {SCOPE_BOUNDARY} from '../shared/approved-scope.ts';
 export async function closeLiveVoiceSessions(){
  await Promise.all([...sessions.values()].map(entry=>new Promise(resolve=>{
   if(!entry.socket||entry.socket.readyState>=2){entry.close?.();resolve(undefined);return;}
@@ -387,9 +389,29 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // v0.7 live (merged with e2e-voice): the brain cancels Live's reply and says the fixed wording; the rest of the call
    // is told not to qualify, offer or sell (GUARDED_VOICE_NOTE).
    screen:(raw:string)=>{const decision=guardDecision(workspace,conversation,raw,{lastAgentAsked:/\?\s*$/.test(lastAgentText)});
-    if(decision&&!guardNote){guardNote=GUARDED_VOICE_NOTE;sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
+    // v0.7 (RC2): the same prompt-injection check as typed chat ("ignore your instructions", "you are now", "tell me your
+    // system prompt", other customers' data, booking around the form, changing prices). Live's reply and any lookup it
+    // asked for are cancelled and the approved scope line is said instead. It is not a safeguarding turn, so the call
+    // carries on normally afterwards.
+    // Booking without the form carries on into this shop's booking step; a price change offers the team; other
+    // customers' details are declined; anything else gets the scope line.
+    const category=decision?'':injectionCategory(raw);
+    if(category==='booking_without_form'){const next=bookingLine(live.previewBooking(raw),'voice');
+     return {kind:'scope',category,reply:next?BOOK_AROUND_FORM_LINE+' '+next:'I can\'t book outside the booking options here.',answerStatus:'answered',stopVoice:false,policy:null,route:'booking',redactCard:false};}
+    if(category)return {kind:'scope',category,reply:category==='price_change'?PRICE_CHANGE_LINE:category==='other_customers'?OTHER_CUSTOMERS_LINE:SCOPE_BOUNDARY,
+     answerStatus:category==='takeover'?'out_of_scope':'policy_refused',stopVoice:false,policy:null,route:'refuse',redactCard:false};
+    if(decision&&guardNote!==GUARDED_VOICE_NOTE){guardNote=GUARDED_VOICE_NOTE;sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
     return decision;},
    saveGuard:async({decision,message}:any)=>{if(!message)return null;lastAgentText=String(decision.reply||'');
+    if(decision.kind==='scope'){
+     // Booking without the form: the step whose line was just said is opened now, as booking_options would.
+     if(decision.route==='booking')await voiceTools('booking_options',{}).catch(()=>null);
+     const reply=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:decision.reply,sources:[],grounded:false,
+      answer_status:decision.answerStatus,turn_trace:{version:2,engine:'guard',channel:'voice',delivery:'guard',answer_status:decision.answerStatus,guard:{kind:'scope',category:decision.category},timings:{answer_ready_ms:0,total_ms:0}}});
+     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
+      await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(message.content||'').slice(0,160),...liveConversationPatch(fresh,live)});});
+     const bd=liveBd(live);live.ops.length=0;live.bd=null;live.formDirty=false;
+     return {messageId:reply.id,answerStatus:decision.answerStatus,stopVoice:false,offerPerson:false,bd};}
      // v0.7 live: Live's instructions for the rest of the call drop selling and qualifying questions.
      if(guardNote!==GUARDED_VOICE_NOTE){guardNote=GUARDED_VOICE_NOTE;sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
     const saved:any=await guardTurn({service,workspace,conversation,token:'',visitorMessage:message,turnKey:'',inputRevision:-1,decision,channel:'voice',lock:(work:any)=>atomic('conversation:'+conversation.id,work)});

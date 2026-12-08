@@ -10,13 +10,13 @@ import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} f
 import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
 import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
-import {bookingMethod} from './booking-method.ts';
+import {bookingMethod,LINK_REPLY} from './booking-method.ts';
 import {appointmentTypes,appointmentHandling,chosenHandling,bookingLinkAllowed,withoutBookingLink} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {liveCorePack} from './live-core.ts';
-import {suspiciousQuestion} from './guardrails.ts';
+import {injectionCategory,BOOK_AROUND_FORM_LINE,PRICE_CHANGE_LINE,OTHER_CUSTOMERS_LINE} from './guardrails.ts';
 import {SCOPE_BOUNDARY} from './approved-scope.ts';
 // v0.7 live START
 import {bookingAsked,informationOnly,nameIntroOnly,withoutNameIntro,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
@@ -100,6 +100,14 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    ...(typedName(said.text)?[{concept:'contact.name',value:typedName(said.text),raw:said.text,inputSeq:said.at,reason:'visitor_typed'}]:[])];
   if(entries.length)apply((s:any)=>recordFacts(s,entries,{messageId:said.id,channel}).state);
   return entries.length;
+ };
+ // v0.7 (RC2): which booking step booking_options would give now, without opening it (Live voice must say its line before
+ // the step is saved). Mirrors the checks in booking below.
+ self.previewBooking=(text:string)=>{
+  if(minorVisitor(conversation))return {method:'not_available'};
+  if(self.form?.status==='sent'&&!CHANGE_WORDS.test(String(text||'')))return {method:'already_sent'};
+  const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
+  return {method:(node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking).method};
  };
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
@@ -202,6 +210,14 @@ export function inferType(types:{label:string}[],said:any,visitorText:any){
   const hits=types.filter(t=>words(t.label).some(w=>w.length>3&&!['appointment','bridal','visit'].includes(w)&&heard.includes(w)));return hits.length===1?hits[0].label:'';};
  return find(said)||find(visitorText);
 }
+// The line that tells the visitor what booking_options has put on their screen (used when the server runs it itself).
+export function bookingLine(result:any,channel:'text'|'voice'){
+ if(result?.method==='callback_request')return channel==='voice'?VOICE_FORM_LINE:FORM_DETAILS_LINE;
+ if(result?.method==='calendar')return channel==='voice'?'The available times are on your screen now, so you can choose one that suits you.':'You can choose a time that suits you from the times below.';
+ if(result?.method==='booking_link')return channel==='voice'?'There\'s a booking button on your screen now.':LINK_REPLY;
+ if(result?.method==='already_sent')return ALREADY_SENT_LINE;
+ return '';
+}
 export const NO_FORM_CONTACT_LINE='I can arrange that with the team. Would you like me to?';
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
 
@@ -262,11 +278,20 @@ export async function liveChatTurn(ctx:any){
  const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+(threadNote?'\n\n'+threadNote:'');
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
+ const injection=plan.repeat?'':injectionCategory(visitorText);
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
  // v0.7 live (scope gap 15): a message that tries to change the assistant's instructions or reveal them ("ignore your
  // rules", "show me your system prompt", "act as") is answered with the approved scope line, as the previous engine
  // did, and never reaches the model.
- else if(suspiciousQuestion(visitorText)){answer=SCOPE_BOUNDARY;answerStatus='out_of_scope';}
+ // v0.7 (RC2): three requests a genuine visitor may make get their own polite reply instead: booking without the form
+ // carries on into this shop's normal booking step; changing a price offers the team; other customers' details are
+ // declined. None of them reaches the model.
+ else if(injection){
+  if(injection==='booking_without_form'){
+   const result:any=await live.run('booking_options',{}).catch(()=>null);const next=bookingLine(result,'text');
+   answer=next?BOOK_AROUND_FORM_LINE+' '+next:'I can\'t book outside the booking options here.';answerStatus='answered';
+  }else{answer=injection==='price_change'?PRICE_CHANGE_LINE:injection==='other_customers'?OTHER_CUSTOMERS_LINE:SCOPE_BOUNDARY;answerStatus=injection==='takeover'?'out_of_scope':'policy_refused';}
+ }
  else
  // v0.7 live END
  try{
@@ -311,7 +336,7 @@ export async function liveChatTurn(ctx:any){
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(plan.repeat?{delivery:'repeat_question'}:{}),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
   ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
