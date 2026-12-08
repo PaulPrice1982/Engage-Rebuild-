@@ -22,7 +22,7 @@ export default function ShopPaymentsSettings({workspace}){
  useEffect(()=>{setData(null);setOff(false);setError('');
   call({action:'get'},result=>result?.featureOff?setOff(true):accept(result)).then(result=>{if(result&&!result.featureOff)call({action:'orders',limit:20},r=>setOrders(r.orders||[]));});
  },[workspace.id]);
- if(off)return <section className="rounded-lg border p-4"><h2 className="font-medium">Shop and payments</h2><p className="mt-1 text-sm text-muted-foreground">Selling through the assistant is not switched on for this workspace.</p></section>;
+ if(off)return <section className="rounded-lg border p-4"><p className="mt-1 text-sm text-muted-foreground">Selling through the assistant is not switched on for this workspace.</p></section>;
  if(error&&!data)return <section className="rounded-lg border p-4"><p role="alert" className="text-sm text-destructive">{error}</p></section>;
  if(!data||!draft)return <section className="rounded-lg border p-4"><p className="text-sm text-muted-foreground">Loading shop and payment settings…</p></section>;
  const s=data.settings,limits=data.limits;

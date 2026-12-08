@@ -1167,5 +1167,16 @@ console.log('9 small talk staff rule checks passed.');
  // L8: the conversation log is the only live region for what appears in it, so a holding line or reply is read once.
  const logPart=chatSource.slice(chatSource.indexOf('role="log"'),chatSource.indexOf('<div ref={endRef} />'));
  check(logPart.length>200&&!/role="(?:status|alert)"|aria-live=/.test(logPart.slice(logPart.indexOf('className="kb-scroll'))),'L8: no live region is nested inside the conversation log');
+ // L3: each console page has exactly one heading with its title: the page h1 from ConsoleLayout. No panel repeats the
+ // title as its own heading, except where the panel also appears without that h1 (guarded, so it is hidden under it).
+ const nav=await import('../src/lib/workspaceNavigation.js');
+ const titles=new Set([...Object.values(nav.SECTION_COPY),...Object.values(nav.STAFF_SECTION_COPY)].map(copy=>copy[0]));
+ check(/<h1>\{copy\[0\]\}<\/h1>/.test(fs.readFileSync('src/components/ConsoleLayout.jsx','utf8')),'L3: the page title is the page h1');
+ const standalone=new Set(['src/pages/AdminAskDetent.jsx','src/pages/AdminSupport.jsx']);
+ const sources=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?sources(dir+'/'+e.name):e.name.endsWith('.jsx')?[dir+'/'+e.name]:[]);
+ const repeats=sources('src').filter(f=>!standalone.has(f)).flatMap(f=>{const text=fs.readFileSync(f,'utf8');return [...text.matchAll(/<h([1-6])[^>]*>([^<{]+)<\/h\1>/g)]
+  .filter(m=>titles.has(m[2].trim())&&!/(?:!page|platform|showHeading)&&(?:<div>)?$/.test(text.slice(Math.max(0,m.index-20),m.index))).map(m=>f+': '+m[2].trim());});
+ check(repeats.length===0,'L3: no panel repeats its page title as a heading ('+repeats.join('; ')+')');
+ check(['src/pages/AskDetent.jsx','src/pages/AdminAskDetent.jsx'].every(f=>/<AskDetentPanel[^>]*showHeading=\{false\}/.test(fs.readFileSync(f,'utf8'))),'L3: Ask Detent pages show one Ask Detent h1');
  console.log(a11yChecks+' accessibility checks passed.');
 }

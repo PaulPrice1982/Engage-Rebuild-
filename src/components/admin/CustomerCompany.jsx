@@ -22,7 +22,7 @@ export default function CustomerCompany({workspace}){
  const address=(group,title)=><fieldset className="ep-card space-y-3" aria-label={title}><legend className="px-1 text-sm font-semibold">{title}</legend><div className="grid gap-3 sm:grid-cols-2">{ADDRESS.map(([key,label])=><label key={key} className="text-sm">{label}<input aria-label={title+' '+label} className={input} value={form[group]?.[key]||''} onChange={e=>setPart(group,key,e.target.value)}/></label>)}</div></fieldset>;
  const stageChanged=form.lifecycle_stage!==savedStage;
  return <form onSubmit={save} className="max-w-4xl space-y-5" aria-label="Company details">
-  <div><h2 className="text-2xl font-semibold">Company</h2><p className="mt-1 text-sm text-muted-foreground">{form.saved?'Last saved '+formatDateTime(form.updated_date)+(form.updated_by?' by '+form.updated_by:'')+'.':'Not saved yet. These details are filled in from the workspace; check them and save.'} Only Detent staff see this page.</p></div>
+  <div><p className="mt-1 text-sm text-muted-foreground">{form.saved?'Last saved '+formatDateTime(form.updated_date)+(form.updated_by?' by '+form.updated_by:'')+'.':'Not saved yet. These details are filled in from the workspace; check them and save.'} Only Detent staff see this page.</p></div>
   {error&&<p role="alert" className="rounded-sm border border-destructive p-3 text-sm text-destructive">{error}</p>}
   {notice&&<p role="status" className="rounded-sm border p-3 text-sm">{notice}</p>}
   <section className="ep-card grid gap-4 sm:grid-cols-2" aria-label="Company">

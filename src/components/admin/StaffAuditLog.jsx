@@ -19,7 +19,7 @@ export default function StaffAuditLog({workspaceId=undefined,customers=[]}){
  async function runVerify(){setVerifying(true);setVerify(null);try{const {data}=await base44.functions.invoke('manageStaffAudit',{action:'verify'});setVerify(data);}catch(err){setVerify({error:err?.response?.data?.error||'The chain could not be checked.'});}finally{setVerifying(false);}}
  const input='mt-1 w-full rounded-md border bg-background px-2 py-2 text-sm';
  return <div className="space-y-5">
-  {workspaceId&&<div><h2 className="text-2xl font-semibold">Audit</h2><p className="mt-1 text-sm text-muted-foreground">Every change Detent staff have made to this customer, newest first. Customers do not see this page.</p></div>}
+  {workspaceId&&<div><p className="mt-1 text-sm text-muted-foreground">Every change Detent staff have made to this customer, newest first. Customers do not see this page.</p></div>}
   <form className="ep-card grid gap-3 sm:grid-cols-3 lg:grid-cols-6 lg:items-end" aria-label="Audit log filters" onSubmit={e=>{e.preventDefault();setApplied(filters);}}>
    {!workspaceId&&<label className="text-sm">Customer<select aria-label="Customer" className={input} value={filters.workspaceId} onChange={e=>set('workspaceId',e.target.value)}><option value="">All customers</option>{customers.map(ws=><option key={ws.id} value={ws.id}>{ws.business_name}</option>)}</select></label>}
    <label className="text-sm">Actor<input aria-label="Actor" className={input} value={filters.actor} onChange={e=>set('actor',e.target.value)} placeholder="name@detent.example"/></label>

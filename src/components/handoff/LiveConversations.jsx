@@ -42,7 +42,7 @@ export default function LiveConversations({workspace}){
  </li>;
  return <div className="space-y-6">
   <div className="flex flex-wrap items-center justify-between gap-3">
-   <div><h2 className="font-display text-3xl">Live conversations</h2><p className="mt-1 text-sm text-muted-foreground">Visitors who asked for a person during opening hours. The first team member to accept takes the conversation and the assistant stays silent until it is handed back.</p></div>
+   <div><p className="mt-1 text-sm text-muted-foreground">Visitors who asked for a person during opening hours. The first team member to accept takes the conversation and the assistant stays silent until it is handed back.</p></div>
    {data?.member&&<div role="group" aria-label="Your availability" className="flex gap-2">
     <Button size="sm" variant={me?.status==='available'?'default':'outline'} aria-pressed={me?.status==='available'} disabled={busy} onClick={()=>act('availability',{status:'available'},'You are available for live conversations while this page is open.')}>Available</Button>
     <Button size="sm" variant={me?.status!=='available'?'default':'outline'} aria-pressed={me?.status!=='available'} disabled={busy} onClick={()=>act('availability',{status:'away'},'You are away. You will not be offered to visitors.')}>Away</Button>
