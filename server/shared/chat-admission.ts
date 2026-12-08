@@ -85,7 +85,10 @@ async function countUsage(counter:Counter,workspace:any,limits:ReturnType<typeof
 // taken), then counts the message against the customer's minute and day usage. Returns {refused:null, release, usage}
 // when admitted (release() gives every hit back if the turn is then not recorded), or {refused:'visitor'}.
 // usage: {day, allowance, minuteOver}, for the usage alerts (shared/usage-limits.ts).
-export function counterAdmission(counter:Counter,env:any=process.env){
+// Speed (lat-db): with deferUsage the usage count (measure only, never refuses) is started but not awaited, so the reply
+// no longer waits for its two or three counter statements. It still always runs; a failure is logged. The usage arrives
+// as pendingUsage (for the alerts, which were never awaited), and release() also gives back the usage hits once counted.
+export function counterAdmission(counter:Counter,env:any=process.env,{deferUsage=false,detach=(work:()=>Promise<any>)=>work()}:{deferUsage?:boolean,detach?:(work:()=>Promise<any>)=>Promise<any>}={}){
  return async(workspace:any,visitorKey:string,address:string='')=>{
   const limits=admissionLimits(workspace,env);
   const abuse:[string,string,number][]=[['chat-visitor',workspace.id+'\n'+visitorKey,limits.visitor]];
@@ -96,6 +99,12 @@ export function counterAdmission(counter:Counter,env:any=process.env){
    const result=await counter.hit(scope,key,{windowMs:MINUTE,limit});
    if(!result.allowed){await giveBack();return {refused:'visitor' as const};}
    taken.push([scope,key,MINUTE]);
+  }
+  if(deferUsage){
+   const counting:Promise<Awaited<ReturnType<typeof countUsage>>>=detach(()=>countUsage(counter,workspace,limits));
+   const pendingUsage=counting.then(counted=>counted.usage,error=>{console.error(JSON.stringify({event:'usage_count_failed',workspace_id:String(workspace?.id||''),message:error instanceof Error?error.message.slice(0,200):'unknown'}));return null;});
+   const release=async()=>{await giveBack();const counted=await counting.catch(()=>null);if(counted)await Promise.all(counted.taken.map(([s,k,w])=>counter.release(s,k,{windowMs:w})));};
+   return {refused:null,release,usage:null,pendingUsage};
   }
   const counted=await countUsage(counter,workspace,limits);taken.push(...counted.taken);
   return {refused:null,release:giveBack,usage:counted.usage};

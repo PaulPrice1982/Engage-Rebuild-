@@ -368,3 +368,27 @@ test('the earlier Customers list summaries and the go-live check cover every cus
  assert.equal(second.went_live,0,'recorded once');assert.equal(second.operations,undefined);
  assert.ok(statements<60,'the 15-minute care run over '+(total+1)+' customers costs a few dozen statements, not one or more per customer: '+statements);
 });
+
+// Speed (lat-db): what a typed turn's reply waits for in the database, from the per-request statement trace.
+test('a typed turn: usage counting runs beside the reply, writes are not read back, config is read beside admission, the turn is saved',async()=>{
+ const origin=await start();const ws=await business();
+ const send=async(body:any)=>{const id='lat'+randomUUID().replace(/-/g,'');const r=await fetch(origin+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':'10.77.0.1','x-request-id':id},body:JSON.stringify(body)});return {id,status:r.status,data:await r.json() as any};};
+ const body={key:ws.embed_key,message:'What are your opening hours?',turnId:randomUUID().replace(/-/g,'').slice(0,32),visitorId:'vlat'+randomUUID().slice(0,8),inputMode:'text',hostOrigin:'https://shop.scale.invalid'};
+ const first=await send(body);assert.equal(first.status,200);await settle();
+ const trace:any=store.statementTraces.find((t:any)=>t.id===first.id);assert.ok(trace,'the request was traced');
+ const before=trace.rows.filter((r:any)=>r.at<trace.sent&&!r.off),beside=trace.rows.filter((r:any)=>r.off);
+ const fromAdmission=(rows:any[])=>rows.filter((r:any)=>/shared\/chat-admission\.ts/.test(r.from));
+ assert.ok(fromAdmission(before).length>=2,'the per-visitor and per-address abuse limits are still taken before the reply');
+ assert.ok(fromAdmission(beside).length>=2,'the usage counters run beside the reply, not before it');
+ for(let i=1;i<trace.rows.length;i++){const a=trace.rows[i-1],b=trace.rows[i];
+  if(/^(INSERT INTO|UPDATE) "(Message|Conversation)"/.test(a.shape)&&a.from===b.from)assert.ok(!/^SELECT \* FROM "(Message|Conversation)" WHERE id=@p0/.test(b.shape),'a written row is not read straight back: '+a.shape+' then '+b.shape);}
+ const admission=trace.rows.findIndex((r:any)=>/shared\/chat-admission\.ts/.test(r.from)),config=trace.rows.findIndex((r:any)=>/"(BDConfigVersion|CallbackConfig)"/.test(r.shape)&&/bd\.ts|callback-config\.ts/.test(r.from));
+ assert.ok(config>=0&&config<admission,'a new conversation reads its configuration beside admission, not after it');
+ // CH03: the visitor's message and the reply are saved before the reply is returned (no early answer asked for here).
+ const messages=await store.entity('Message').filter({conversation_id:first.data.conversationId},'created_date',10);
+ assert.deepEqual(messages.map((m:any)=>m.role),['visitor','agent'],'both messages are saved when the reply arrives');
+ assert.equal(messages[1].id,first.data.messageId);
+ // Usage is still counted (it never refuses): the day counter holds the message once the turn is done.
+ const {dailyUsage}=await import('../../server/shared/chat-admission.ts');
+ assert.equal(await dailyUsage(coord.counterValue,ws.id),1,'the message is counted');
+});
