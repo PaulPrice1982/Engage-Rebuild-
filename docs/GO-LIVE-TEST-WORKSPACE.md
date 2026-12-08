@@ -39,7 +39,7 @@ Add these three sources, then approve each one.
 ## 5. Bookings and callbacks
 
 1. [ ] Calendar: Internal calendar. Working hours Monday to Saturday, 09:00 to 17:00. Call length 15 minutes. Publish callback changes.
-2. [ ] Enquiry setup, How visitors book: Collect details for my team. Save enquiry settings.
+2. [ ] Calendar, How appointment requests are handled: choose Book into our Engage calendar (this is how the console names the diary option once the provider is Internal calendar, step 1). It saves when chosen. The smoke test needs this: its "callback: open times listed" check expects free times from the calendar (scripts/smoke-prod.mjs, check 5) and warns when none are offered. Enquiry setup, How visitors book then shows Use How appointment requests are handled.
 3. [ ] Optional, once runbook section 16 part A is done: connect a Detent test Outlook calendar to prove the Microsoft connection end to end before the customer does.
 
 ## 6. Day-one features stay off

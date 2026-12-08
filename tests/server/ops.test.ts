@@ -294,6 +294,16 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  const consoleText=['src/components/handover/HandoverEmailSettings.jsx','src/components/bd/CallbackSettings.jsx','src/components/calendar/AppointmentHandling.jsx','src/components/leads/LeadsInbox.jsx'].map(read).join('\n');
  for(const label of ['Handover email addresses','Add and send confirmation','Resend confirmation','Pending confirmation','Add appointment type','Type name','Length (minutes)','Callback length (minutes)','Buffer minutes','Minimum notice (hours)','Offer next (days)','Book into our Outlook diary','Enquiry form only','No confirmed handover address.'])assert.ok(consoleText.includes(label),'console label still exists: '+label);
  assert.doesNotMatch(read('server/content/engage-help.json'),/one appointment length for every booking/);
+ // Every operational doc (not the historical audit, QA and assembly records) uses the current booking wording: the
+ // business-wide setting is Calendar, How appointment requests are handled; "Collect details for my team" survives
+ // only as a Conversation Web step outcome (src/lib/conversationFlow.js), never as the business setting.
+ const operational=['docs/GO-LIVE.md','docs/GO-LIVE-BRIDAL-SETUP.md','docs/GO-LIVE-TEST-WORKSPACE.md','docs/bridal/TONY-SETUP.md','docs/DAY-ONE-GATING.md'];
+ for(const doc of operational){const text=read(doc);for(const stale of [/Offer times from my calendar/,/one appointment length/i,/Collect details for my team/])assert.doesNotMatch(text,stale,doc+': '+stale);}
+ const allConsole=['src/components/calendar/AppointmentHandling.jsx','src/components/bd/BdHandoffSettings.jsx','src/lib/conversationFlow.js'].map(read).join('\n');
+ for(const label of ['How appointment requests are handled','How visitors book','Use How appointment requests are handled','Enquiry form only','Book into our Engage calendar','Book into our Outlook diary','Collect details for my team'])assert.ok(allConsole.includes(label),'console label still exists: '+label);
+ const testWorkspace=read('docs/GO-LIVE-TEST-WORKSPACE.md');
+ assert.match(testWorkspace,/How appointment requests are handled: choose Book into our Engage calendar/,'the test workspace offers calendar times');
+ assert.match(read('scripts/smoke-prod.mjs'),/name:'callback: open times listed',status:av\.status!==200\?'FAIL':slots\.length\?'PASS':'WARN'/,'the smoke test expects open times, which is why');
  for(const doc of ['docs/GO-LIVE.md','docs/bridal/TONY-SETUP.md','docs/SECURITY-REVIEW-v07.md'])assert.doesNotMatch(read(doc),/\u2014/,doc+' has no em dash');
 });
 

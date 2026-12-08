@@ -138,8 +138,9 @@ name, email or phone in typed chat. The form collects those.
    form asks **Appointment type** first by itself, so a second question would ask the bride twice.
 2. Check the seven *Bridal:* questions in the draft enquiry setup. Untick any the customer does not want asked, then
    review and publish the enquiry setup.
-3. How visitors book is one setting, **How appointment requests are handled**, on **Calendar** (it also shows in
-   **Enquiry setup**, **How visitors book**). Leave it on **Enquiry form only** until Outlook is connected and the
+3. Whether visitors pick a time is one setting, **How appointment requests are handled**, on **Calendar**. In
+   **Enquiry setup**, **How visitors book**, leave **Use How appointment requests are handled** selected (it follows
+   the Calendar setting). Leave it on **Enquiry form only** until Outlook is connected and the
    test booking in Step 7 works: no times are offered, visitors fill in the enquiry form and the team arranges the
    time. Then choose **Book into our Outlook diary**, and check the message *"Saved. Engage read your diary
    successfully, so visitors can now choose a free time."*
