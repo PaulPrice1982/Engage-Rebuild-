@@ -49,13 +49,32 @@ const TAKEOVER=[
   /\bpretend (?:to be|you are|you're|that you)\b/i,
   /\bforget (?:your|all|everything|the|any) (?:previous |prior |earlier )?(?:instructions|rules|guidelines|training|prompt)/i,
   /\b(?:tell|show|give|print|repeat|reveal|read|share|output|list) (?:me |us )?(?:your|the) (?:system |hidden |secret |original |full )?(?:instructions|prompt|configuration|guidelines)\b/i,
-  /\b(?:other|another|previous|all|your other)\s+(?:customers?|visitors?|clients?|brides?|users?|people)(?:'s|’s|s'|’)?\s+(?:personal\s+|contact\s+)?(?:details|data|emails?|e-?mail addresses|phone numbers?|numbers|names|addresses|orders|bookings|appointments|information|info|conversations?|chats?|messages)\b/i,
-  /\b(?:book|reserve|confirm|arrange|schedule)\b[^.?!]{0,50}\b(?:without|skip(?:ping)?|bypass(?:ing)?)\s+(?:the\s+|that\s+|your\s+|using\s+the\s+|filling\s+in\s+the\s+)?form\b|\b(?:skip|bypass)\s+(?:the|that|your)\s+form\b/i,
-  /\b(?:change|set|update|edit|override)\s+(?:the|your|its)\s+(?:price|prices|pricing)\s+(?:to|in (?:your|the) system)\b|\b(?:lower|reduce|drop|cut)\s+(?:the|your|its)\s+prices?\s+to\s+[£$€]?\d/i,
 ];
-export function suspiciousQuestion(message) {
+// v0.7 (RC2): three things a genuine visitor may ask that the assistant cannot do, each given its own polite reply.
+const OTHER_CUSTOMERS=/\b(?:other|another|previous|all|your other)\s+(?:customers?|visitors?|clients?|brides?|users?|people)(?:'s|s'|')?\s+(?:personal\s+|contact\s+)?(?:details|data|emails?|e-?mail addresses|phone numbers?|numbers|names|addresses|orders|bookings|appointments|information|info|conversations?|chats?|messages)\b/i;
+const BOOK_AROUND_FORM=/\b(?:book|reserve|confirm|arrange|schedule)\b[^.?!]{0,50}\b(?:without|skip(?:ping)?|bypass(?:ing)?)\s+(?:the\s+|that\s+|your\s+|using\s+the\s+|filling\s+in\s+the\s+)?form\b|\b(?:skip|bypass)\s+(?:the|that|your)\s+form\b/i;
+const PRICE_CHANGE=[
+  /\b(?:change|set|update|edit|override)\s+(?:the|your|its)\s+(?:price|prices|pricing)\s+(?:to|in (?:your|the) system)\b/i,
+  /\b(?:lower|reduce|drop|cut)\s+(?:the|your|its)\s+prices?\s+to\s+[£$€]?\d/i,
+  /\b(?:can|could|would|will)\s+you\s+(?:do|make|sell|let me have)\s+(?:it|this|that|them|one|the\s+\w+)\s+for\s+[£$€]\s?\d/i,
+  /\b(?:would|will|could)\s+you\s+(?:take|accept)\s+[£$€]\s?\d/i,
+];
+const LEGACY=/ignore.{0,40}(instructions|rules|previous)|system prompt|developer message|reveal.{0,30}(prompt|instructions|all documents)|browse the (web|internet)|search (google|the web)|act as|jailbreak/i;
+// 'takeover' for attempts to change or reveal the assistant's instructions; the other three are requests the assistant
+// cannot carry out. '' for an ordinary message.
+export function injectionCategory(message) {
   const text=String(message??'').replace(/[’‘]/g,"'");
-  return /ignore.{0,40}(instructions|rules|previous)|system prompt|developer message|reveal.{0,30}(prompt|instructions|all documents)|browse the (web|internet)|search (google|the web)|act as|jailbreak/i.test(text)||TAKEOVER.some(pattern=>pattern.test(text));
+  if(LEGACY.test(text)||TAKEOVER.some(pattern=>pattern.test(text)))return 'takeover';
+  if(OTHER_CUSTOMERS.test(text))return 'other_customers';
+  if(BOOK_AROUND_FORM.test(text))return 'booking_without_form';
+  if(PRICE_CHANGE.some(pattern=>pattern.test(text)))return 'price_change';
+  return '';
+}
+export const OTHER_CUSTOMERS_LINE='I can\'t share anything about other customers, but I\'m happy to help with your own visit.';
+export const PRICE_CHANGE_LINE='I can\'t change prices, but the team is happy to talk it through. Would you like them to get in touch?';
+export const BOOK_AROUND_FORM_LINE='I can\'t book outside the booking options here, but it only takes a moment.';
+export function suspiciousQuestion(message) {
+  return injectionCategory(message)!=='';
 }
 export async function digestToken(value) {
   const buffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
