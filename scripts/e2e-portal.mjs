@@ -333,13 +333,13 @@ const PHASES=[
   await page.goto(base+'/portal?section=embed');await settle(page);
   await page.getByRole('button',{name:'Copy code'}).click();
   const code=await page.evaluate(()=>navigator.clipboard.readText());
-  check(/<script>[\s\S]*Open AI assistant[\s\S]*<\/script>/.test(code),'Add to website copies installation code',code.slice(0,80));
+  check(/<script>[\s\S]*Chat with the AI assistant[\s\S]*<\/script>/.test(code),'Add to website copies installation code',code.slice(0,80));
   c.setHostHtml('<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ivory Lane Bridal</title></head><body style="margin:0;font-family:sans-serif"><h1 style="padding:16px">Ivory Lane Bridal</h1><p style="padding:0 16px">A plain test page on another website.</p>'+code+'</body></html>');
   for(const width of [1360,390]){
    const visitor=await c.browser.newContext({viewport:{width,height:width<500?844:900},isMobile:width<500,hasTouch:width<500});const v=await visitor.newPage();
    const errors=[],refused=[];v.on('pageerror',e=>errors.push(e.message));v.on('response',r=>{if([401,403].includes(r.status()))refused.push(r.status()+' '+r.url().replace(/[?#].*/,''));});
    await v.goto(c.hostOrigin+'/');
-   const launcher=v.getByRole('button',{name:'Open AI assistant'});
+   const launcher=v.getByRole('button',{name:'Chat with the AI assistant'});
    if(!check(await launcher.waitFor({timeout:40000}).then(()=>true,()=>false),'@'+width+'px: the launcher appears on the other website')){await shot(v,'visitor-no-launcher-'+width);await visitor.close();continue;}
    await launcher.click();
    const frame=v.frameLocator('iframe[title="AI assistant"]');const box=frame.locator('textarea[aria-label="Your question"]');await box.waitFor({timeout:30000});
@@ -372,14 +372,14 @@ const PHASES=[
      await until(async()=>/: Off/.test(await sw.locator('h3').innerText()),15000,'the switch to read Off');
      const t0=Date.now();
      // The open chat is removed when the visitor closes it; the launcher goes within the snippet's check interval.
-     await v.getByRole('button',{name:/Close AI assistant/}).click().catch(()=>{});
+     await v.getByRole('button',{name:/Close chat/}).click().catch(()=>{});
      const gone=await until(async()=>!(await v.locator('#detent-engage-widget').count()),90000,'the launcher to go').then(()=>true,()=>false);
      check(gone,'the kill switch removes the launcher from an open page','after '+Math.round((Date.now()-t0)/1000)+'s');
      await v.reload();await wait(5000);
      check(!(await v.locator('#detent-engage-widget').count()),'with the assistant off a new page view shows no launcher');
      await shot(v,'visitor-switched-off');
      await sw.getByRole('button',{name:'Turn on'}).click();await until(async()=>/: On/.test(await sw.locator('h3').innerText()),15000,'the switch to read On again');
-     await v.reload();check(await v.getByRole('button',{name:'Open AI assistant'}).waitFor({timeout:40000}).then(()=>true,()=>false),'switching back on brings the launcher back');
+     await v.reload();check(await v.getByRole('button',{name:'Chat with the AI assistant'}).waitFor({timeout:40000}).then(()=>true,()=>false),'switching back on brings the launcher back');
     }
    }else{
     const answer=await say('Is there parking?');

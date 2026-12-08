@@ -359,12 +359,12 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  let tree=designer.render(props);
  const shapes=kind=>nodes(tree).filter(n=>n.type==='g'&&n.props['data-shape']===kind);
  check(shapes('start').length===1&&shapes('step').length===5&&shapes('decision').length===1&&shapes('end').length===2&&shapes('note').length===2,'the flowchart shows Start, step, decision, End and note shapes');
- check(nodes(tree).find(n=>n.type==='svg'&&n.props.role==='application').props['data-direction']==='down','the flowchart runs top to bottom by default');
+ check(nodes(tree).find(n=>n.type==='svg'&&n.props.role==='group').props['data-direction']==='down','the flowchart runs top to bottom by default');
  const answers=nodes(tree).filter(n=>n.props['data-label']==='answer').map(words);
  check(['Gives budget','Asks about prices','Otherwise'].every(text=>answers.includes(text)),'connectors are labelled with the visitor\'s answer');
  check(words(tree).includes(L.LEGEND.needs)&&words(tree).includes('Can be asked at any point (1 instant reply)')===false,'the key explains Needs a fact; the any-point list is its own closed panel');
  byText(tree,'Left to right').props.onClick();tree=designer.render(props);
- check(nodes(tree).find(n=>n.type==='svg'&&n.props.role==='application').props['data-direction']==='right'&&byText(tree,'Top to bottom'),'Left to right switches the layout and offers Top to bottom');
+ check(nodes(tree).find(n=>n.type==='svg'&&n.props.role==='group').props['data-direction']==='right'&&byText(tree,'Top to bottom'),'Left to right switches the layout and offers Top to bottom');
  byText(tree,'Zoom in').props.onClick();tree=designer.render(props);
  check(words(tree).includes('125%'),'zoom in steps up the scale');
  shapes('decision')[0].props.onClick({stopPropagation(){}});tree=designer.render(props);
@@ -504,8 +504,30 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  let selected='prices';const dprops=()=>({graph:current,selected,onSelect:id=>{selected=id;},onChange:next=>{current=next;},replies});
  tree=designer.render(dprops());
  const addButton=()=>nodes(tree).find(n=>n.type==='Button'&&n.props['aria-haspopup']==='menu');
- check(nodes(tree).filter(n=>n.type==='g'&&n.props['data-shape']).every(n=>!n.props.onPointerDown)&&nodes(tree).filter(n=>n.props.onPointerDown).every(n=>n.type==='circle'||n.props.role==='application'),
+ check(nodes(tree).filter(n=>n.type==='g'&&n.props['data-shape']).every(n=>!n.props.onPointerDown)&&nodes(tree).filter(n=>n.props.onPointerDown).every(n=>n.type==='circle'||n.type==='svg'),
   'shapes cannot be dragged to a position (the layout is automatic, saved positions are not used): only the connect handle and panning take a drag');
+
+ // v0.7 accessibility (H5, H6, M6): keyboard focus is drawn on steps and paths, and "Connect this step to..." joins two
+ // existing steps without dragging. A fresh designer, so the checks below start from the same graph.
+ {let joined=bridal,picked='prices';const kd=mount('src/components/bd/ConversationFlowDesigner.jsx','ConversationFlowDesigner',{...icons,...L});
+  const kp=()=>({graph:joined,selected:picked,onSelect:id=>{picked=id;},onChange:next=>{joined=next;},replies});
+  let kt=kd.render(kp());
+  const connectButton=()=>nodes(kt).find(n=>n.type==='Button'&&words(n)==='Connect this step to...');
+  check(connectButton()&&connectButton().props.disabled===false,'Connect this step to... is offered for the chosen step');
+  check(nodes(kt).filter(n=>n.type==='circle'&&n.props['data-connect-handle']!==undefined).every(n=>n.props['aria-hidden']==='true'&&!n.props.role&&n.props.tabIndex===undefined),'the drag handle is hidden from screen readers; the toolbar does the same job');
+  connectButton().props.onClick();kt=kd.render(kp());
+  const chooser=nodes(kt).find(n=>n.type==='select'&&n.props['aria-label']==='Connect this step to');
+  const options=nodes(chooser).filter(n=>n.type==='option'&&n.props.value);
+  check(options.length===bridal.nodes.length-1&&!options.some(o=>o.props.value==='prices'),'the list offers every other step');
+  const before=L.pathsFrom(joined,'prices').length,to=options.find(o=>!L.pathsFrom(joined,'prices').some(e=>e.to===o.props.value))?.props.value;
+  chooser.props.onChange({target:{value:to}});kt=kd.render(kp());
+  check(L.pathsFrom(joined,'prices').length===before+1&&L.pathsFrom(joined,'prices').some(e=>e.to===to),'choosing a step joins the two, as the drag does');
+  check(!nodes(kt).some(n=>n.props?.['data-focus-ring']!==undefined),'no focus outline before anything has focus');
+  nodes(kt).find(n=>n.type==='g'&&n.props['data-shape']==='step').props.onFocus();kt=kd.render(kp());
+  check(nodes(kt).filter(n=>n.type==='rect'&&n.props['data-focus-ring']!==undefined&&n.props.stroke==='#0E1B2A').length===1,'a focused step is drawn with a navy outline');
+  nodes(kt).find(n=>n.type==='path'&&n.props.role==='button').props.onFocus();kt=kd.render(kp());
+  check(nodes(kt).some(n=>n.type==='path'&&n.props['data-focus-ring']!==undefined&&n.props.stroke==='#0E1B2A'),'a focused path is drawn as a visible navy line');
+  check(nodes(kt).find(n=>n.type==='svg'&&String(n.props['aria-label']||'').startsWith('Conversation flowchart')).props.role==='group','the chart is a group of buttons, not an application');}
  check(words(addButton())==='Add a step after this one'&&addButton().props['aria-expanded']===false,'the add button says it opens a menu');
  addButton().props.onClick();tree=designer.render(dprops());
  const shown=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette');

@@ -36,7 +36,7 @@ export default function BdAvailability({ bd, workspaceKey, hostOrigin, session, 
         {open ? 'Your appointment is ' + (booking.slot_label || '') + '. Pick another published time to move it.' : 'Published times from ' + (state.hostName || 'the host') + '\u2019s calendar. You review everything before it is sent.'}
       </p>
 
-      {state.loading && <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />Checking published times…</p>}
+      {state.loading && <p className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />Checking published times…</p>}
       {state.error && (
         <div className="mt-3 space-y-2">
           <p role="alert" className="text-[11px] text-rose-600">{state.error}</p>
