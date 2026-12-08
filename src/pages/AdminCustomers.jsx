@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {Plus} from 'lucide-react';
 import {base44,consoleEntities} from '@/api/base44Client';
@@ -32,13 +32,18 @@ export default function AdminCustomers(){
  // v0.7 scale START: the list is searched, filtered, sorted and paged on the server (listCustomers), so every customer
  // can be found however many there are. An API without listCustomers gets the earlier newest-100 list.
  const [paging,setPaging]=useState(null),[page,setPage]=useState(1),[allTags,setAllTags]=useState(null);
- async function load(){setLoading(true);setError('');
+ // RC2 F4: only the newest request may change the list. A filter or sort change while an earlier request is still
+ // running (or two loads for one change, when the page resets to 1) must not let the older answer land last.
+ const latestLoad=useRef(0);
+ async function load(){const ticket=++latestLoad.current,stale=()=>ticket!==latestLoad.current;setLoading(true);setError('');
   try{const {data}=await base44.functions.invoke('listCustomers',{search,state:filter,stage,manager,tag,region,riskOnly,sort:careSort==='health'?'health':'newest',page,pageSize:50});
+   if(stale())return;
    if(Array.isArray(data?.items)){setWorkspaces(data.items);setRecords(Object.fromEntries((data.records||[]).map(item=>[item.workspace_id,item])));setStaff(data.staff||[]);setAllTags(data.tags||[]);setPaging({page:data.page,pages:data.pages,total:data.total});if(data.page&&data.page!==page)setPage(data.page);setLoading(false);return;}
   }catch{/* the earlier list below */}
+  if(stale())return;
   setPaging(null);setAllTags(null);
  // v0.7 scale END
- try{const result=await consoleEntities.Workspace.list({sort:'-created_date',limit:100});setWorkspaces(Array.isArray(result)?result:result.items||[]);}catch{setError('Customers could not be loaded. Please retry.');}finally{setLoading(false);}
+ try{const result=await consoleEntities.Workspace.list({sort:'-created_date',limit:100});if(stale())return;setWorkspaces(Array.isArray(result)?result:result.items||[]);}catch{if(stale())return;setError('Customers could not be loaded. Please retry.');}finally{if(!stale())setLoading(false);}
   try{const {data}=await base44.functions.invoke('manageCustomerRecord',{action:'summaries'});setRecords(Object.fromEntries((data.items||[]).map(item=>[item.workspace_id,item])));setStaff(data.staff||[]);}catch{setRecords({});}}
  // v0.7 staff2 START: care figures for the list (worked out in the background), the At risk filter and sorting
  const [care,setCare]=useState([]),[careSort,setCareSort]=useState('newest'),[riskOnly,setRiskOnly]=useState(false);

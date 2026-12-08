@@ -214,10 +214,13 @@ try{
   await search.fill('');
   await owner.getByRole('button',{name:'Suspended',exact:true}).click();await owner.getByText('No customers match this view.').waitFor({timeout:5000});check(true,'Suspended filter hides active customers');
   await owner.getByRole('button',{name:'Current',exact:true}).click();
-  await owner.getByLabel('Lifecycle stage').selectOption('churned');check(await owner.getByText('No customers match this view.').count()===1,'lifecycle stage filter applies');
-  await owner.getByLabel('Lifecycle stage').selectOption('');
-  await owner.getByLabel('Sort customers').selectOption('health');check(await owner.getByText('Existing Florist').count()>0,'sorting by health keeps the list');
-  await owner.getByLabel('Sort customers').selectOption('newest');
+  // RC2 F4: the list is filtered and sorted on the server, so each change refetches it. Wait for the answer to the
+  // request that carries the change, and for the list to finish loading, before reading it.
+  const relisted=async(change,wanted)=>{await Promise.all([owner.waitForResponse(r=>{if(!r.url().endsWith('/api/functions/listCustomers')||r.request().method()!=='POST')return false;try{return wanted(r.request().postDataJSON()||{});}catch{return false;}},{timeout:30000}),change()]);await owner.getByText('Loading customers…').waitFor({state:'hidden',timeout:15000});};
+  await relisted(()=>owner.getByLabel('Lifecycle stage').selectOption('churned'),q=>q.stage==='churned');check(await owner.getByText('No customers match this view.').count()===1&&await owner.getByText('Existing Florist').count()===0,'lifecycle stage filter applies');
+  await relisted(()=>owner.getByLabel('Lifecycle stage').selectOption(''),q=>q.stage===''&&q.sort==='newest');
+  await relisted(()=>owner.getByLabel('Sort customers').selectOption('health'),q=>q.sort==='health'&&q.stage==='');check(await owner.getByText('Existing Florist').count()>0,'sorting by health keeps the list');
+  await relisted(()=>owner.getByLabel('Sort customers').selectOption('newest'),q=>q.sort==='newest');
   if(!readOnly){
    const row=owner.locator('li',{hasText:'Existing Florist'});
    await row.getByRole('button',{name:/Detent switch: On/}).click();
