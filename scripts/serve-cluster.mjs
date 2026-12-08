@@ -23,6 +23,13 @@ const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);return i<0?f
 const web=Math.max(1,Number(arg('web',2))),workers=Math.max(0,Number(arg('workers',1))),basePort=Number(arg('port',3101)),balancer=arg('balancer','');
 const secret=process.env.ENGAGE_INTERNAL_SECRET&&process.env.ENGAGE_INTERNAL_SECRET.length>=32?process.env.ENGAGE_INTERNAL_SECRET:randomBytes(32).toString('hex');
 const node=process.execPath,children=new Map();let stopping=false;
+// v0.7 fix-staff (security review S1): SQLite (the local copy) has no lock shared between processes, so per-account
+// sign-in limits, per-business locks and shared counters would only hold inside each process. Several processes need
+// SQL Server, whose application locks hold across all of them.
+if(String(process.env.DB_ENGINE||'').trim().toLowerCase()==='sqlite'&&web+workers>1){
+ console.error('DB_ENGINE=sqlite runs one serving process only (locks are per process on SQLite). Use SQL Server for several processes, or run --web 1 --workers 0.');
+ process.exit(1);
+}
 
 function start(name,args,env){
  let failures=0;
