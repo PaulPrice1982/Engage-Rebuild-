@@ -15,6 +15,9 @@
 // folder), E2E_SHOTS (screenshot folder, default <E2E_DIR>/shots), CHROME_PATH, E2E_KEEP=1 keeps the scratch folder.
 // The exit code is the number of failed checks (capped at 100); a summary and every finding are printed at the end.
 import {spawn} from 'node:child_process';
+import {ALL_HOLDING_LINES} from '../server/shared/holding-lines.mjs';
+// RC2.1: any of the rotating holding lines (with a full stop or the on-screen ellipsis) means the reply is not in yet.
+const HOLDING_ENDING=new RegExp('(?:'+ALL_HOLDING_LINES.map(line=>line.replace(/[.!]$/,'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')[.…]?\\s*$');
 import {mkdtempSync,mkdirSync,rmSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {createServer as httpServer} from 'node:http';
 import {tmpdir} from 'node:os';
@@ -372,7 +375,7 @@ const PHASES=[
    check(/AI assistant/i.test(await body.innerText()),'@'+width+'px: the AI disclosure is shown before the visitor types');
    if(width<500){await noHorizontalScroll(v,'Visitor page with chat open @'+width);const inner=await v.frames().find(f=>f.url().includes('/widget'))?.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:window.innerWidth}));check(inner&&inner.scroll<=inner.width+1,'Chat window @'+width+'px: no horizontal scroll',JSON.stringify(inner));}
    const say=async text=>{const count=await frame.locator('[data-role=assistant],.justify-start').count();await box.fill(text);await box.press('Enter');
-    await until(async()=>{const t=await body.innerText();return !/Let me find that for you\.?\s*$/.test(t)&&(await frame.locator('[data-role=assistant],.justify-start').count())>count&&!(await frame.locator('[aria-busy=true]').count());},30000,'a reply to "'+text+'"').catch(()=>{});
+    await until(async()=>{const t=await body.innerText();return !HOLDING_ENDING.test(t)&&(await frame.locator('[data-role=assistant],.justify-start').count())>count&&!(await frame.locator('[aria-busy=true]').count());},30000,'a reply to "'+text+'"').catch(()=>{});
     await wait(1500);const all=await frame.locator('.justify-start').allInnerTexts();return String(all.at(-1)||'').trim();};
    if(width===1360){
     const answer=await say('How long is a bridal appointment?');
