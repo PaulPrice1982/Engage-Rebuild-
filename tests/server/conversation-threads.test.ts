@@ -112,14 +112,14 @@ test('voice: the instructions carry the refreshed topics block, a spoken offer i
 async function withLive(reply:(args:any,n:number)=>Promise<any>|any,work:(ctx:any,calls:any[])=>Promise<void>,options:any={}){
  const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
  const calls:any[]=[];
- const search=(query:string)=>[{id:'c-'+query.length,source_id:/veil/i.test(query)?'s-veil':'s-aurora',source_title:/veil/i.test(query)?VEILS:AURORA,content:/veil/i.test(query)?'Synthetic approved passage: cathedral veils from £120.':'Synthetic approved passage.'}];
+ const search=(query:string)=>[{id:'c-'+query.length,source_id:/veil/i.test(query)?'s-veil':'s-aurora',source_title:/veil/i.test(query)?VEILS:AURORA,content:'Synthetic approved passage.'}];
  try{
   await withNonGuidedOrigin(async()=>{
    const ctx=await fixture({...options,modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search})},...(options.modules||{})}});
    useLiveTurn(async(args:any)=>{calls.push(args);const out=await reply(args,calls.length);
-    const found=out?.search?await args.tools('search_knowledge',{query:out.search}):null;
+    if(out?.search)await args.tools('search_knowledge',{query:out.search});
     if(out?.book)await args.tools('booking_options',{});
-    return {calls:[],lookups:found?[JSON.stringify(found)]:[],timings:{first_text_ms:5,total_ms:10},reply:typeof out==='string'?out:out.reply};});
+    return {calls:[],lookups:out?.search?['{"results":[]}']:[],timings:{first_text_ms:5,total_ms:10},reply:typeof out==='string'?out:out.reply};});
    await work(ctx,calls);
   });
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}

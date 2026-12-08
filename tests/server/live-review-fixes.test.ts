@@ -201,7 +201,7 @@ test('a plain knowledge question gets the answer, never the enquiry form, even i
    const ctx:any=await fixture({});
    // A model that always reaches for booking options: the server still opens nothing for a plain question.
    let told:any=null;
-   useLiveTurn(async({tools}:any)=>{told=await tools('booking_options',{});return {reply:'Bridal appointments last 90 minutes.',calls:[{name:'booking_options'}],lookups:['{"results":[{"text":"Bridal appointments last 90 minutes."}]}'],timings:{first_text_ms:1,total_ms:2}};});
+   useLiveTurn(async({tools}:any)=>{told=await tools('booking_options',{});return {reply:'Bridal appointments last 90 minutes.',calls:[{name:'booking_options'}],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
    const body=await (await ctx.post(ctx.chat,{message:'How long is a bridal appointment?'})).json();
    assert.equal(told.method,'answer_first');
    assert.ok(!body.bd?.detailsRequired,'no form is opened');assert.equal(body.answer,'Bridal appointments last 90 minutes.');

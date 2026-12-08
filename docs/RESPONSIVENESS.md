@@ -619,12 +619,20 @@ A typed Live reply can state a figure (a price, duration or date) that no lookup
 approved answer or the visitor's own message contains. Until now the audit (`auditReply`) only marked the reply as not
 grounded and the visitor still saw the figure. `LIVE_UNSOURCED_FIGURES` now chooses what happens, in typed chat only:
 
-- `hold` (the default for now; Paul chooses the final default): each sentence holding an unsupported figure is removed
+- `hold` (RC2.2; not the default): each sentence holding an unsupported figure is removed
   and the visitor is told "I'll need to check that figure with the team. Would you like them to get back to you?". Every
   other sentence is kept. A holding line with an unsupported figure is replaced by a neutral one. This runs locally
   before anything is released, shown or saved, with no model call. The trace records `figures_held` and the removed
   sentences (`figures_held_text`); the audit itself is unchanged.
-- `flag`: the previous behaviour exactly (shown as written, marked not grounded).
+- `flag` (the RC2.1 default): the previous behaviour exactly (shown as written, marked not grounded).
+
+**Why flag is the RC2.1 default.** The auditor's 12 probes (08/12/2026), run on hold: seven correct answers are cut ("9:30"
+against "9.30am" both ways, "£1200" against "£1,200.00", "7 days a week" against "Open every day", "up to 3 guests" against "three guests",
+"90 minutes" against "an hour and a half", "Book 2 weeks ahead" against "a fortnight"), and a made-up price confirmed
+from the visitor's own question ("Is the Ava gown £500?" / "Yes, that one is £500") is missed, because the visitor's
+words count as a source. Four are handled correctly. Hold is RC2.2, pending a shared figure normaliser (times, money with and
+without pence, numbers in words, durations) and not trusting a price the visitor only asked about. The test "H-REL-2
+auditor probes" records today's hold result for all 12 as known RC2.2 cases.
 
 On the evaluation set (evaluation/model-cases.json and lean-prompt-cases.json, built from the approved facts in
 scripts/build-journeys.mjs): 34 replies with approved figures kept, none held; 27 of 27 invented figures held. Another
