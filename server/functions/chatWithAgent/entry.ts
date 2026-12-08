@@ -21,6 +21,7 @@ import {similarQuestion,warmCandidates} from '../../shared/instant-match.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
+import {liveCorePack} from '../../shared/live-core.ts';
 import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
 import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
@@ -192,7 +193,22 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    ...(typedName(visitorText)?[{concept:'contact.name',value:typedName(visitorText),raw:visitorText,inputSeq,reason:'visitor_typed'}]:[]),
    ...declinedContacts(visitorText).map(concept=>({concept,status:'declined',inputSeq,reason:'visitor_declined'}))];
   if(volunteered.length)applyState(s=>recordFacts(s,volunteered,factOptions).state);
+  // RC2.1 speed (checked typed replies): reads that depend only on records already held start together, instead of one
+  // after another. Nothing is decided from them any earlier than before, so no reply changes: the history read runs
+  // alongside the behaviour read, and on a typed Live turn the enquiry configuration, guidance, calendar, core pack and
+  // knowledge index start as soon as the behaviour is known, alongside the handover, content and instant reply checks.
+  // A turn that is answered before Live (instant reply, handover, guard) simply leaves them unused.
+  const historyRead=(conversation.message_count||0)>0?Promise.resolve().then(()=>service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:guided?61:9})):null;
+  historyRead?.catch(()=>{});
   const [guardrails,behaviour]=await Promise.all([platformGuardrails.active(),readAssistantBehaviour(service,workspace)]);
+  const livePrefetch=liveEngineEnabled()&&!rehearsal&&!warm&&body.inputMode!=='voice'?(()=>{
+   const configService=cachedConfigReads(service);
+   const reads={engagement:handoffConfig(configService,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
+    guidance:adoptedGuidance(configService,workspace.id).catch(()=>[]),calendar:calendarReadiness(configService,workspace.id).catch(()=>({live:false})),
+    core:liveCorePack(service,workspace.id).catch(()=>''),index:Promise.resolve().then(()=>workspaceKnowledgeSearch(service,workspace.id))};
+   reads.index.catch(()=>{});
+   return reads;
+  })():null;
   const fallback=behaviour.unsupported||MISSING_KNOWLEDGE;
   // v0.7 handoff stream. A person in control (or a visitor waiting for one) silences the assistant; a visitor asking for a
   // person is offered a live handover only when the business is open and someone is available (server/shared/live-handover.ts);
@@ -287,24 +303,22 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
    }
   }
-  const history=(conversation.message_count||0)>0 ? asList(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:guided?61:9})).filter(item=>item.id!==visitorMessage.id||!item.id).reverse() : [];
+  const history=historyRead ? asList(await historyRead).filter(item=>item.id!==visitorMessage.id||!item.id).reverse() : [];
   // v0.14 ChatGPT Live: every typed turn is answered by the one Live model, with this business's knowledge, flow,
   // guidance, booking method and approved answers supplied as instructions and lookups (server/shared/live-chat.ts).
   // No other engine replies. LIVE_ENGINE=off (environment) returns to the previous engine; without an OpenAI key Live
   // cannot run. Voice turns use Live voice directly and do not come through here.
-  if(liveEngineEnabled()&&!rehearsal&&!warm&&body.inputMode!=='voice'){
+  if(livePrefetch){
    // v0.7 RC2.1 speed (Live review F17): the enquiry questions, adopted guidance and calendar connections are read through
    // this process's short configuration cache (shared/turn-config-cache.ts), not from the database on every turn.
-   const configService=cachedConfigReads(service);
-   const [engagement,guidanceRows,calendar]=await Promise.all([
-    handoffConfig(configService,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
-    adoptedGuidance(configService,workspace.id).catch(()=>[]),calendarReadiness(configService,workspace.id).catch(()=>({live:false}))]);
+   const [engagement,guidanceRows,calendar]=await Promise.all([livePrefetch.engagement,livePrefetch.guidance,livePrefetch.calendar]);
    return liveChatTurn({service,workspace,behaviour,guardrails,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,signal,
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
-    stateOps,handoffPrefix,contentSuffix,contentRecord,
-    search:async(query:string,limit:number)=>{const index=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
+    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,
+    // The index read at the start of this turn is used for every lookup in it, so no read runs between Live's rounds.
+    search:async(query:string,limit:number)=>{const index=await livePrefetch.index;return index?.search?index.search(query,false,limit):[];}});
   }
   const bridal=guided&&body.key===bridalDemoKey;
   const previous=history.at(-1);

@@ -112,3 +112,66 @@ delays audio. A finished field question ("When is the big day?") is caught when 
 question while it is still being said. How much of the question the visitor hears depends on how far the words run
 ahead of the audio on a real call, which these tests cannot reproduce; step 6 of docs/VOICE-MANUAL-TEST.md measures it.
 The saved transcript was already clean and still is.
+
+## RC2.1 speed: checked typed replies (08/12/2026)
+
+**What a checked typed reply actually runs through.** Since v0.14 every typed turn goes to ChatGPT Live whenever an
+OpenAI key is set (`chatWithAgent` hands it to `liveChatTurn`; `LIVE_ENGINE=off` is for diagnosis only and must not be
+set in production, docs/GO-LIVE.md). The v0.9 figures above (an answer call, then an AI check of about 1.8 s, and
+streamed answers) describe the previous engine, which now runs only with `LIVE_ENGINE=off`, for rehearsals and for
+warm-ups that build the pre-answered list. On Live, a new question is:
+
+1. admission (read the conversation, save the visitor's message, start the turn): 4 database calls;
+2. behaviour and history reads, the enquiry configuration, guidance, calendar, core knowledge pack and Detent Actions;
+3. Live round 1: the holding line and a `search_knowledge` call;
+4. the lookup on the workspace's knowledge index;
+5. Live round 2: the reply;
+6. the checks, all local string checks that take microseconds: the figure audit (`auditReply`), unconfirmed actions
+   (`gateClaims`), questions the visitor has settled, and form wording;
+7. saves: the reply, then the conversation under its lock (3 database calls), then the reply is returned.
+
+There is no AI check call on this path, so nothing here can be shortened by checking earlier. Live's two rounds are
+over 90% of the turn.
+
+**Shipped (no change to what Live is given or says).** In `chatWithAgent`, reads that depend only on records already
+held now start together instead of one after another: the history read runs alongside the behaviour read, and on a
+typed Live turn the enquiry configuration, guidance, calendar, core knowledge pack and knowledge index start as soon as
+the behaviour is known, alongside the handover, content and instant reply checks. The index read at the start of the
+turn serves every lookup Live makes in that turn, so no database read runs between Live's two rounds. Voice, rehearsals
+and warm-ups are unchanged.
+
+**Measured** with `node --import tsx scripts/bench-typed-path.ts 60`: the real chat handler on the in-memory test
+store, each database call delayed by `DB_MS` to stand in for SQL Server, Live simulated as two rounds of 450 ms and
+650 ms (the provider stub's defaults) with +/-20% jitter from a fixed seed. A typed price question asked as the second
+message of a conversation, 60 runs. Server time to the completed turn; the widget's own time to draw it is not included.
+
+| Stage | Before, 6 ms per call | After, 6 ms per call | Before, 15 ms per call | After, 15 ms per call |
+| --- | --- | --- | --- | --- |
+| Before Live starts (median / p95) | 52 / 59 ms | 46 / 52 ms | 125 / 128 ms | 109 / 125 ms |
+| Lookup between Live's rounds | 6 ms | 0 ms | 15 ms | 0 ms |
+| After Live: checks and saves | 20 ms | 20 ms | 47 ms | 47 ms |
+| All time outside Live (median / p95) | 72 / 79 ms | 65 / 71 ms | 172 / 175 ms | 156 / 172 ms |
+| Whole turn (median / p95) | 1,140 / 1,287 ms | 1,127 / 1,273 ms | 1,247 / 1,399 ms | 1,215 / 1,366 ms |
+
+The saving is two to three database round trips (about 7 ms at 6 ms per call, 16 ms at 15 ms per call). Whether
+checked typed replies are under 2 seconds at p95 is decided by Live's two rounds on Dev with the real key, which these
+tests cannot measure: with the stub's 450 + 650 ms the turn is about 1.3 s at p95; each extra 100 ms per round adds
+about 200 ms.
+
+**Not shipped, and why.**
+
+- *Checking the answer while it is still being written, and streaming the first checked sentence.* Both belong to the
+  previous engine. Typed chat on Live never reaches them, so neither can make a typed reply faster. Streaming stays off
+  (`STREAM_ANSWERS` unset, as docs/GO-LIVE.md requires).
+- *Searching the visitor's message before Live starts and giving Live the results*, so it can answer in one round. This
+  is the only change that would save a whole Live round (an estimated 0.4 to 0.9 s). It changes what Live is given, and
+  a search on the visitor's own words is weaker than Live's own query when the message refers back ("how much is
+  that?"). Decision for Paul, after an A/B on Dev.
+- *Showing the checked reply before the saves.* This would save the 3 saving calls (20 to 47 ms) when Live sends no
+  holding line. Once a holding line has gone out, the reply reaches the widget through its polling, which another
+  speed stream owns.
+
+**Found while mapping, for Paul.** On Live, a figure that no lookup returned is flagged by the figure audit (the turn is
+recorded as not grounded) but the reply is still shown as written. The test "a reply that fails a check is corrected
+before it is shown" records this. Holding or rewording such replies would change what visitors are told, so it is left
+as a decision.
