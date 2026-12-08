@@ -37,7 +37,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'CalendarGrid','MiniMonth','CalendarLegend',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
- 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
+ 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
+ // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
+ 'InstantReplyForm','InstantReplyImport'];
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
@@ -153,6 +155,12 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(words(typedTree).includes('Bridal try-on: 90 minutes · Fitting: 45 minutes')&&words(typedTree).includes('Book an appointment'),'the appointment form shows each type and its length');
  await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
  check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
+ // v0.7 polish D13: with Manual follow-up chosen there are no times to check, so the form goes straight to review.
+ const manualCalls=[];const manualForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{manualCalls.push(body);return {data:body.action==='context'?{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London',manual:true}}:{}};}}},crypto:{randomUUID:()=>'key'}});
+ let manualTree=manualForm.render(formProps);await flush();manualTree=manualForm.render(formProps);manualTree=manualForm.render(formProps);
+ check(!words(manualTree).includes('Check callback times')&&nodes(manualTree).some(n=>n.type==='button'&&words(n)==='Continue'),'with Manual follow-up the form offers Continue, not Check callback times');
+ await nodes(manualTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();manualTree=manualForm.render(formProps);
+ check(!manualCalls.some(c=>c.action==='availability')&&words(manualTree).includes('Check your callback details'),'no times are looked up; the visitor reviews the request');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
@@ -466,6 +474,51 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
  check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
 }
+// v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
+{const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
+ readingPanel.render(props());await flush();const rows=nodes(readingPanel.render(props())).find(node=>node.props['aria-label']==='Knowledge sources');
+ check(words(rows).includes('Uploaded, processing')&&!words(rows).includes('Awaiting approval'),'an upload still being read is labelled Uploaded, processing (the honest-upload label), not Awaiting approval');}
+// v0.7 knowledge stream: Instant replies opens Add instant reply and Import replies; Knowledge opens Find suggestions.
+{
+ const page=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async()=>({data:{items:[],live:true}})}}});
+ const ip={workspace:{id:'tenant-a'}};let view=page.render(ip);await flush();view=page.render(ip);
+ check(words(view).includes('Press Add instant reply to write one'),'an empty list explains how to add replies');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Add instant reply')).props.onClick();view=page.render(ip);
+ const form=nodes(view).find(n=>n.type==='InstantReplyForm');
+ check(form&&typeof form.props.call==='function','Add instant reply opens the form');
+ await form.props.onSaved({message:'Your instant reply is live.',items:[{question:'Do you do alterations?',status:'edited',source:'manual',business_answer:'Yes.',kept:false,needs_check:[]}]});view=page.render(ip);
+ check(!nodes(view).some(n=>n.type==='InstantReplyForm')&&words(view).includes('Your instant reply is live.')&&words(nodes(view).find(n=>n.props['aria-label']==='Instant replies')).includes('Do you do alterations?'),'a saved reply is listed at once and the form closes');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Import replies')).props.onClick();view=page.render(ip);
+ check(nodes(view).some(n=>n.type==='InstantReplyImport'),'Import replies opens the CSV import');
+ const row=nodes(view).find(n=>n.type==='li'&&words(n).startsWith('Do you do alterations?'));
+ nodes(row).find(n=>n.type==='Button'&&words(n).endsWith('Review')).props.onClick();view=page.render(ip);
+ check(words(view).includes('Added by you with Add instant reply'),'Review says a reply was added by hand');
+ const kcalls=[];
+ const panel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name,body)=>{kcalls.push({name,body});return {data:name==='getWorkspaceData'?{items:[]}:{items:[]}};}}}});
+ const kp={workspace:{id:'tenant-a'}};let kt=panel.render(kp);await flush();kt=panel.render(kp);
+ const drawer=()=>nodes(kt).find(n=>n.type==='SuggestionsDrawer');
+ check(drawer()?.props.kind==='knowledge'&&drawer().props.open===false,'Knowledge has a Find suggestions panel, closed at first');
+ nodes(kt).find(n=>n.type==='Button'&&words(n).endsWith('Find suggestions')).props.onClick();kt=panel.render(kp);
+ check(drawer().props.open===true&&kt.props.className.includes('ep-has-panel'),'Find suggestions docks the panel beside the list');
+ await drawer().props.call('proposals',{status:'needs_answer'});
+ check(kcalls.at(-1).name==='manageInstantReplies'&&kcalls.at(-1).body.workspaceId==='tenant-a'&&kcalls.at(-1).body.action==='proposals','the panel reads the shared analysis for this workspace');
+}
+// v0.7 uploads: a source the server is still reading is never shown as awaiting approval or in use, and a save is
+// reported as in use only when the server says the saved source is approved and ready.
+{const rowsPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name)=>name==='getWorkspaceData'?{data:{items:[
+  {id:'p',title:'Brochure',status:'processing',approved:false},{id:'r',title:'Prices',status:'ready',approved:true},{id:'w',title:'Hours',status:'ready',approved:false}]}}:{data:{}}}}});
+ rowsPanel.render(props());await flush();const view=rowsPanel.render(props());
+ const badge=title=>words(nodes(view).find(n=>n.type==='li'&&words(n).includes(title)).children.find(c=>c?.props?.className==='ep-row-actions')||'');
+ check(badge('Brochure').includes('Uploaded, processing')&&!badge('Brochure').includes('Awaiting approval')&&!badge('Brochure').includes('In use'),'a source still being read says Uploaded, processing');
+ check(badge('Prices').includes('In use')&&badge('Hours').includes('Awaiting approval'),'In use only for approved, ready knowledge');
+ for(const [source,expected] of [[{id:'t',status:'ready',approved:false},'Text saved. Review and approve it to put it in use.'],[{id:'t',status:'ready',approved:true},'Text saved and in use by your assistant.']]){
+  const toasts=[];const textDialog=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast:t=>toasts.push(t.title)}),base44:{functions:{invoke:async(name,body)=>{toasts.push('request:'+name+':'+(body.requestId?'id':''));return {data:{source}};}}}});
+  const tp={workspace:{id:'tenant-a'},sources:[],open:true,onOpenChange(){},onSaved(){}};
+  let tv=textDialog.render(tp);nodes(tv).find(n=>n.type==='Tabs').props.onValueChange('text');tv=textDialog.render(tp);
+  const form=nodes(tv).find(n=>n.type==='form'&&nodes(n).some(i=>i.type==='Textarea'));
+  await form.props.onSubmit({preventDefault(){}});
+  check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.
@@ -527,6 +580,18 @@ console.log('9 small talk staff rule checks passed.');
  const staffProps={...props,adminMode:true};const staff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
  staff.render(staffProps);await settle();tree=staff.render(staffProps);
  ok(uiMount.byText(tree,'Turn on').props.disabled===false&&text(tree).includes('Detent switch for this customer: Off')&&!!uiMount.byText(tree,'Switch on for this customer'),'Detent sees and can override both switches');
+ // v0.7 polish D11: Detent off while the customer's own switch is on shows Off with no Turn off button; staff read the
+ // customer's own switch-off in the third person.
+ reply=state({on:false,reason:'detent',detent:{on:false,available:true},switchedOffByDetent:true});
+ const detentOnly=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ detentOnly.render(props);await settle();tree=detentOnly.render(props);
+ ok(text(tree).includes('Assistant on website: Off')&&!uiMount.byText(tree,'Turn off')&&uiMount.byText(tree,'Turn on')?.props.disabled===true,'with Detent\'s switch off the customer sees Off and no Turn off button');
+ detentOnly.render(staffProps);await settle();tree=detentOnly.render(staffProps);
+ ok(!uiMount.byText(tree,'Turn off')&&!!uiMount.byText(tree,'Switch on for this customer'),'staff use the Detent switch instead');
+ reply=state({on:false,reason:'customer',customer:{on:false,changed_at:'',changed_by:'',reason:''}});
+ const ownOff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ ownOff.render(staffProps);await settle();tree=ownOff.render(staffProps);
+ ok(text(tree).includes('The customer has switched the assistant off')&&!text(tree).includes('You have switched'),'staff are told the customer switched it off, not "you"');
  // The visitor chat: a refused turn ends the conversation with one line and accepts nothing more.
  const win2={location:{origin:'https://engage-dev.example'}};win2.self=win2.top=win2;let stops=0;
  const refused=Object.assign(new Error('refused'),{response:{status:403,data:{error:'Sorry, this chat has been switched off.',switchedOff:true}}});
@@ -599,11 +664,15 @@ console.log('9 small talk staff rule checks passed.');
  ok(first.length===7&&calendarGrid.weekdayOf(first[0])===1&&gridProps().zone===z&&gridProps().hoursZone===z&&calNodes(panel).some(n=>n.type==='MiniMonth')&&calNodes(panel).some(n=>n.type==='CalendarLegend'),'the Calendar page opens on the Week view with the month mini-calendar and key');
  // Release candidate 2: the first free time is called that, and a request awaiting confirmation shows its type, the
  // requested time and links to contact the visitor.
- ok(calWords(panel).includes('Next free time: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
+ ok(calWords(panel).includes('Next free time visitors can book: Tuesday 8 December at 9am')&&!calWords(panel).includes('Next callback'),'the Calendar shows the next free time, not "Next callback"');
  const pendingRow=calNodes(panel).find(n=>n.props?.['aria-label']==='Awaiting confirmation: Iris Bell');
  ok(pendingRow&&calWords(pendingRow).includes('Fitting · Requested: Saturday morning')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='mailto:iris@example.invalid')&&calNodes(pendingRow).some(n=>n.type==='a'&&n.props.href==='tel:+447700900222'),'a pending request shows its name, type, requested time and contact links');
  const from=Date.parse(panelCalls[0].from),to=Date.parse(panelCalls[0].to);
  ok(panelCalls[0].action==='list'&&from<=calendarGrid.dayStart(first[0],z)&&to>=calendarGrid.dayEnd(first[6],z)&&to-from<=31*86400000,'the page loads every shown day within the 31-day list limit');
+ // v0.7 guide: the green line is the next free time a visitor can book, not the next booked callback.
+ {const freeView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:{...data,availability:{slots:[{label:'Tuesday 8 December at 10.45am'}]}}})}}});
+  freeView.render({workspace:ws});await flush();const text=calWords(freeView.render({workspace:ws}));
+  ok(text.includes('Next free time visitors can book: Tuesday 8 December at 10.45am')&&!text.includes('Next callback'),'the calendar names the next free time, not a booked callback');}
  press('Work week');ok(gridProps().days.length===5&&gridProps().days[0]===first[0],'Work week shows Monday to Friday');
  press('Day');const day=gridProps().days[0];press('Next');ok(gridProps().days.length===1&&gridProps().days[0]===calendarGrid.addDays(day,1),'Day view and Next move one day');
  press('Previous');press('Previous');ok(gridProps().days[0]===calendarGrid.addDays(day,-1),'Previous moves back');
@@ -757,6 +826,205 @@ console.log('9 small talk staff rule checks passed.');
  const poll=shopUi.mount('src/components/widget/ShopPanel.jsx','shouldPoll',{...icons,lazy:()=>'StripePayment',window:shopWindow,base44:{}});
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
+}
+// v0.7 Your best seller page: upload with the seller's name, the audio note, traits to edit or remove, Before and After
+// samples, scores and publish against the reviewed revision. Every action goes to manageSellerProfile.
+{
+ const ui=await import('./helpers/ui-mount.mjs');
+ let sellerChecks=0;const scheck=(value,label)=>{assert.ok(value,label);sellerChecks++;};
+ const evaluation={engine:'simulated',at:'2026-12-07T10:00:00Z',cases:20,before:{style:66,facts:100,repeats:65},after:{style:100,facts:100,repeats:100},seller:{style:91},instructions_overhead:{chars:1209}};
+ const profile={id:'p1',status:'draft',revision:3,seller_name:'Bridal Consultant',source_counts:{conversations:80,emails:2},unpublished_changes:false,eval_cases:20,evaluation,
+  compiled:{chars:1177,budget:1200,included:['questions'],left_out:['humour']},
+  traits:[{key:'tone',label:'Tone and register',summary:'Warm and informal.',examples:['Oh, how exciting!'],enabled:true,edited:false},{key:'humour',label:'Humour',summary:'Rarely jokes.',examples:[],enabled:false}]};
+ const view={profile,published:null,job:null,live_available:false,audio_supported:false,audio_message:'Audio recordings are not supported yet. Upload a transcript of the call instead (text, Word or a spreadsheet).',formats:['txt','xlsx'],budget:1200};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='compare')return {data:{engine:'simulated',samples:[{visitor:'Do you have lace?',before:'Yes. What is your date? What is your budget?',after:'Oh, lovely! Yes, we do. What style do you love?',seller:'Oh, how exciting! Yes, we have lace.'}]}};
+  if(body.action==='publish')return {data:{...view,published:{revision:3,published_at:'2026-12-07T10:00:00Z',published_by:'owner@example.com',chars:1177},notice:'Published. Your assistant now uses your best seller\'s style on the website.'}};return {data:view};};
+ const icons=Object.fromEntries(['Loader2','Pencil','Power','Trash2','Upload'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/seller/BestSellerPanel.jsx','BestSellerPanel',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},fileToBase64:async()=>'AAAA',waitForJob:async()=>({status:'completed'})});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ scheck(ui.words(tree).includes('Loading your best seller'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ scheck(calls[0].name==='manageSellerProfile'&&calls[0].body.action==='get'&&calls[0].body.workspaceId==='tenant-a','the profile is read for this workspace only');
+ const text=ui.words(tree);
+ scheck(text.includes('It learns style only')&&text.includes('your files are deleted once they have been read'),'the page says it learns style only and deletes the files');
+ scheck(text.includes('Audio recordings are not supported yet'),'audio is not supported, and the page says so');
+ scheck(ui.nodes(tree).some(n=>n.type==='input'&&n.props['aria-label']==='Seller name'),'the seller\'s name can be given');
+ scheck(text.includes('Tone and register')&&text.includes('Warm and informal.')&&text.includes('Not used: Rarely jokes.'),'traits show their summary, and removed ones say so');
+ scheck(text.includes('Learned from 80 conversations and 2 written messages by Bridal Consultant')&&text.includes('Not on your website yet'),'where the profile came from, and that it is not live');
+ scheck(text.includes('How close your assistant is to your best seller')&&text.includes('66%')&&text.includes('100%')&&text.includes('simulated style check, not ChatGPT Live'),'Before and After scores, and that they are simulated');
+ scheck(text.includes('1177 of 1200 characters'),'the size of what the assistant is given');
+ await ui.byText(tree,'Remove').props.onClick();
+ scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.key==='tone'&&calls.at(-1).body.enabled===false,'a trait can be removed');
+ tree=panel.render(props);
+ const remove=ui.nodes(tree).find(n=>n.props?.['aria-label']==='Remove example 1 from Tone and register');
+ await remove.props.onClick();scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.removeExample===0,'an example can be deleted');
+ tree=panel.render(props);
+ await ui.byText(tree,'Show Before and After').props.onClick();tree=panel.render(props);
+ const compared=ui.words(tree);
+ scheck(compared.includes('Before: Yes. What is your date?')&&compared.includes('After: Oh, lovely!')&&compared.includes('Your best seller said: Oh, how exciting!'),'Before and After samples sit next to the seller\'s own reply');
+ await ui.byText(tree,'Publish to my website').props.onClick();tree=panel.render(props);
+ scheck(calls.at(-1).body.action==='publish'&&calls.at(-1).body.expectedRevision===3,'publishing sends the revision that was reviewed');
+ scheck(ui.words(tree).includes('Published on 07/12/2026')&&ui.words(tree).includes('Stop using this style'),'the published date is DD/MM/YYYY and it can be switched off');
+ console.log(sellerChecks+' best seller page checks passed.');
+}
+// v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in
+// requests (/api/settings, then /api/auth/me) before it could ask for its configuration, adding round trips on a phone
+// connection and printing a 401 error in every visitor's browser console. The chat never uses a console sign-in.
+{
+ let authChecks=0;const check=(value,label)=>{assert.ok(value,label);authChecks++;};
+ const authFor=pathname=>{const calls=[];const provider=uiMount.mount('src/lib/AuthContext.jsx','AuthProvider',{createContext:()=>({Provider:'Provider'}),useContext:()=>null,window:{location:{pathname,search:'',href:'http://engage.test'+pathname}},sessionStorage:{getItem:()=>null,removeItem(){}},console:{error(){}},
+  base44:{app:{getPublicSettings:async()=>{calls.push('settings');return {};}},auth:{me:async()=>{calls.push('me');throw Object.assign(Error('Sign in to continue.'),{status:401});}},functions:{invoke:async()=>({data:{}})}}});return {provider,calls};};
+ const widget=authFor('/widget');widget.provider.render({children:'chat'});await uiMount.flush();await uiMount.flush();
+ const value=uiMount.nodes(widget.provider.render({children:'chat'})).find(n=>n.type==='Provider').props.value;
+ check(widget.calls.length===0,'the visitor chat makes no sign-in requests');
+ check(value.isLoadingAuth===false&&value.isLoadingPublicSettings===false&&!value.authError,'the visitor chat renders at once, with no sign-in error');
+ const portal=authFor('/portal');portal.provider.render({children:'console'});await uiMount.flush();await uiMount.flush();
+ check(portal.calls.join(',')==='settings,me','the console still checks the sign-in');
+ console.log(authChecks+' widget sign-in checks passed.');
+}
+// v0.7 widget e2e: on iPhone and iPad every text box in the chat was 12px or 14px, so iOS Safari zoomed the customer's
+// page whenever a visitor tapped the question box or a form field. Touch screens now get 16px boxes inside the chat.
+{
+ let zoomChecks=0;const check=(value,label)=>{assert.ok(value,label);zoomChecks++;};
+ const css=fs.readFileSync('src/index.css','utf8');
+ const coarse=/@media\s*\(pointer:\s*coarse\)\s*\{([^{}]*)\{([^{}]*)\}/.exec(css);
+ check(coarse&&/\.kb-widget textarea/.test(coarse[1])&&/\.kb-widget input/.test(coarse[1])&&/\.kb-widget select/.test(coarse[1])&&/font-size:\s*16px/.test(coarse[2]),'touch screens get 16px text boxes in the chat');
+ check(/className="kb-widget[^"]*"[^]*?<WidgetChat/.test(fs.readFileSync('src/pages/Widget.jsx','utf8')),'the visitor chat page carries the kb-widget scope');
+ console.log(zoomChecks+' widget touch text size checks passed.');
+}
+// v0.7 widget e2e: with booking off, the appointment (enquiry) form showed only "Check the highlighted details." when the
+// server refused a detail (for example a phone number that is too short) and nothing was highlighted. Each message now
+// appears under its own box, and a detail with no box (the time zone) is added to the message at the bottom.
+{
+ let formChecks=0;const check=(value,label)=>{assert.ok(value,label);formChecks++;};
+ const refused=Object.assign(Error('Request failed.'),{response:{status:400,data:{error:'Check the highlighted details.',fields:{phone:'Check the callback number.',timezone:'Choose a valid time zone, for example Europe/London.'}}}});
+ let calls=0;
+ const form=uiMount.mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:class{constructor(target){this.values=target.values;}get(key){return this.values[key]??null;}},base44:{functions:{invoke:async()=>{calls++;if(calls===1)throw refused;return {data:{message:'Your appointment request has been saved.'}};}}}});
+ const props={autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h'};
+ let tree=form.render(props);
+ const submit=()=>uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{values:{name:'Beth Green',email:'beth@example.invalid',phone:'12',details:'June wedding',consent:'on'}}});
+ await submit();tree=form.render(props);
+ const phone=uiMount.nodes(tree).find(n=>n.type==='input'&&n.props.name==='phone');
+ const phoneError=uiMount.nodes(tree).find(n=>n.props.id==='eq-error-phone');
+ check(phone.props['aria-invalid']===true&&phone.props['aria-describedby']==='eq-error-phone','the phone box is marked invalid and points to its message');
+ check(phoneError&&uiMount.words(phoneError)==='Check the callback number.'&&phoneError.props.role==='alert','the phone message is shown under the phone box');
+ check(uiMount.nodes(tree).find(n=>n.type==='input'&&n.props.name==='email').props['aria-invalid']===false,'boxes the server accepted are not marked');
+ const bottom=uiMount.nodes(tree).filter(n=>n.props.role==='alert'&&!n.props.id).map(uiMount.words).join(' ');
+ check(/Check the highlighted details\./.test(bottom)&&/time zone/.test(bottom),'a detail with no box is named in the message at the bottom');
+ await submit();tree=form.render(props);
+ check(!uiMount.nodes(tree).some(n=>n.props.id==='eq-error-phone'),'the messages clear when the request is sent again');
+ console.log(formChecks+' enquiry form field error checks passed.');
+}
+// v0.7 widget e2e (network): with the server unreachable the chat showed the browser's own "Failed to fetch" (on iPhone
+// "Load failed"), and when the configuration request stalled the chat showed a spinner for ever. A failed connection is
+// now one plain line, and a configuration that has not arrived after 20 seconds offers Try again.
+{
+ let netChecks=0;const check=(value,label)=>{assert.ok(value,label);netChecks++;};
+ const savedFetch=globalThis.fetch,savedSession=globalThis.sessionStorage;
+ globalThis.sessionStorage={getItem:()=>null};globalThis.fetch=async()=>{throw new TypeError('Failed to fetch');};
+ const client=await import('../src/api/base44Client.js');
+ const failure=await client.base44.functions.invoke('chatWithAgent',{}).catch(error=>error);
+ check(failure.message===client.NETWORK_ERROR&&failure.network===true&&!/fetch/i.test(failure.message),'an unreachable server is one plain line, not the browser\'s words');
+ globalThis.fetch=async()=>{throw Object.assign(new Error('The operation was aborted.'),{name:'AbortError'});};
+ check((await client.base44.functions.invoke('manageLiveVoice',{}).catch(error=>error)).name==='AbortError','a request the page cancelled is still reported as cancelled');
+ globalThis.fetch=savedFetch;globalThis.sessionStorage=savedSession;
+ const timers=[];let answer=null;
+ const widgetGlobals=reply=>({URLSearchParams,window:{location:{search:'?key=ek_test_0001'}},setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:id=>{if(timers[id-1])timers[id-1].cleared=true;},
+  Loader2:'Loader2',WidgetChat:'WidgetChat',widgetHostOrigin:()=>'https://shop.example',readMemoryToken:()=>'',announceProactive(){},notifyOff(){},base44:{functions:{invoke:()=>reply()}}});
+ const page=uiMount.mount('src/pages/Widget.jsx','Widget',widgetGlobals(()=>new Promise(resolve=>{answer=resolve;})));
+ let tree=page.render({});
+ check(uiMount.nodes(tree).some(n=>n.type==='Loader2'),'the chat shows a spinner while its configuration loads');
+ const wait=timers.find(t=>!t.cleared);
+ check(wait&&wait.ms===20_000,'a 20 second limit is set on the configuration');
+ wait.fn();tree=page.render({});
+ check(/taking longer than usual/.test(uiMount.words(tree))&&!uiMount.nodes(tree).some(n=>n.type==='Loader2'),'a stalled configuration ends in a plain line, not an endless spinner');
+ const retry=uiMount.nodes(tree).find(n=>n.type==='button'&&uiMount.words(n)==='Try again');
+ check(!!retry,'Try again is offered');
+ answer({data:{status:'on',config:{agentName:'Ivy'}}});await uiMount.flush();tree=page.render({});
+ check(uiMount.nodes(tree).some(n=>n.type==='WidgetChat'),'a late answer still opens the chat');
+ const refused=uiMount.mount('src/pages/Widget.jsx','Widget',widgetGlobals(async()=>{throw Object.assign(new Error(client.NETWORK_ERROR),{network:true});}));
+ refused.render({});await uiMount.flush();tree=refused.render({});
+ check(uiMount.words(tree).includes(client.NETWORK_ERROR)&&uiMount.nodes(tree).some(n=>n.type==='button'&&uiMount.words(n)==='Try again'),'an unreachable server offers Try again');
+ console.log(netChecks+' widget network checks passed.');
+}
+// v0.7 widget e2e (kill switch): a visitor with the chat open when the switch went off saw nothing until they typed
+// again; only then was the switched-off line shown. The embed script now tells the open chat, the chat confirms with a
+// fresh check and shows the line straight away. A page cannot switch a working chat off: the chat believes only the check.
+{
+ let offChecks=0;const check=(value,label)=>{assert.ok(value,label);offChecks++;};
+ const {buildSnippet}=await import('../src/components/embed/buildSnippet.js');
+ const made=[],events={};let mounted=null,state='on';const posted=[];
+ const document={body:{appendChild:e=>{mounted=e;},removeChild:e=>{if(mounted===e)mounted=null;}},createElement:tag=>{const e={tag,style:{},children:[],attrs:{},appendChild(c){this.children.push(c);},setAttribute(k,v){this.attrs[k]=v;},focus(){}};if(tag==='iframe')e.contentWindow={postMessage:(m,origin)=>posted.push({m,origin})};made.push(e);return e;},getElementById:()=>null,addEventListener:(n,f)=>{events[n]=f;}};
+ const timers=[];const html=buildSnippet('https://app.example.com','public-demo-key');
+ vm.runInNewContext(html.slice('<script>'.length,-'</script>'.length),{document,window:{addEventListener(){}},encodeURIComponent,fetch:async()=>({ok:true,json:async()=>({status:state})}),setInterval:f=>{timers.push(f);return 1;}});
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,0));await settle();
+ made.find(n=>n.tag==='button').onclick();await settle();
+ state='off';timers[0]();await settle();
+ check(posted.some(p=>p.m==='detent:off'&&p.origin==='https://app.example.com'),'the embed script tells the open chat that the switch is off');
+ check(mounted!==null,'the open chat stays until the visitor closes it');
+ // The chat: told by its page, it checks the switch itself before showing the line.
+ const listeners={};const parent={postMessage(){}};const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener:(n,f)=>{(listeners[n]||=[]).push(f);},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ let configState='on';const asked=[];
+ const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({status:configState})};},useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
+ const tell=async(origin,source)=>{for(const f of listeners.message||[])f({source,origin,data:'detent:off'});await uiMount.flush();await uiMount.flush();tree=chat.render(props);};
+ const line='Sorry, this chat has been switched off.';
+ await tell('https://evil.example',parent);
+ check(asked.length===0&&!uiMount.words(tree).includes(line),'a message from another page is ignored');
+ await tell('https://shop.example',parent);
+ check(asked.length===1&&/\/api\/widget-config\?fresh=1&key=demo-key/.test(asked[0])&&!uiMount.words(tree).includes(line),'the chat checks the switch itself and stays on when it is on');
+ configState='off';await tell('https://shop.example',parent);
+ check(uiMount.words(tree).split(line).length===2,'with the switch off the line is shown once, without the visitor typing');
+ check(uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.disabled===true,'and the chat accepts nothing more');
+ console.log(offChecks+' kill switch open chat checks passed.');
+}
+// v0.7 widget e2e (accessibility, keyboard and screen reader): new answers were not announced (no live region on the
+// conversation), the close button was a 16 x 16 px target, Escape did nothing while focus was inside the chat (it only
+// worked on the page), and the chat scrolled smoothly to new messages even when the device asked for reduced motion.
+{
+ let a11yChecks=0;const check=(value,label)=>{assert.ok(value,label);a11yChecks++;};
+ const docListeners={};const posted=[];const parent={postMessage:(m,origin)=>posted.push({m,origin})};
+ const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener:(n,f)=>{(docListeners[n]||=[]).push(f);},removeEventListener(){}},matchMedia:query=>({matches:reduce&&/prefers-reduced-motion: reduce/.test(query)}),localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'We are open until 4pm.',conversationId:'c1',sessionToken:'t1'}})}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);
+ const history=uiMount.nodes(tree).find(n=>n.props.role==='log');
+ check(history&&history.props['aria-live']==='polite'&&history.props['aria-label']==='Conversation','the conversation is a polite live log, so new answers are read out');
+ const close=uiMount.nodes(tree).find(n=>n.props['aria-label']==='Close chat');
+ check(/\bh-8\b/.test(close.props.className)&&/\bw-8\b/.test(close.props.className),'the close button is a 32 px target');
+ const scrolls=[];const end=uiMount.nodes(tree).find(n=>n.type==='div'&&n.props.ref&&!n.props.role&&!n.props.className);end.props.ref.current={scrollIntoView:o=>scrolls.push(o.behavior)};
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'When do you close?'}});tree=chat.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();tree=chat.render(props);
+ check(scrolls.length>0&&scrolls.every(b=>b==='auto'),'with reduced motion the chat jumps to the newest message without animating');
+ for(const f of docListeners.keydown||[])f({key:'Escape',defaultPrevented:false});
+ check(posted.some(p=>p.m==='detent:close'&&p.origin==='https://shop.example'),'Escape inside the chat closes it');
+ console.log(a11yChecks+' chat accessibility checks passed.');
+}
+// v0.7 widget e2e (logo): when the business's logo could not be loaded (moved, deleted or blocked), the launcher fell
+// back to the Detent mark but the chat header showed a broken image. The header now falls back to the default avatar.
+{
+ let logoChecks=0;const check=(value,label)=>{assert.ok(value,label);logoChecks++;};
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
+ const props={config:{greeting:'Hello',logoUrl:'https://logo.example/missing.png'},workspaceKey:'demo-key'};
+ const tree=widgetChat().render(props);
+ const avatar=uiMount.nodes(tree).find(n=>n.type==='img'&&n.props.src==='https://logo.example/missing.png');
+ check(typeof avatar?.props.onError==='function','the header logo has a fallback');
+ const image={src:'https://logo.example/missing.png'};avatar.props.onError({currentTarget:image});
+ check(image.src==='/brand/assistant-avatar-default.svg','a logo that fails to load is replaced by the default avatar');
+ image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
+ check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
+ console.log(logoChecks+' chat logo fallback checks passed.');
 }
 
 // v0.7 handover: the handover address card (Settings, Connections), a lead's Handover panel and the Customer care warning.

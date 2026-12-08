@@ -37,7 +37,7 @@ const req=body=>new Request('https://app.example',{method:'POST',headers:{'Conte
 const call=async(fn,body)=>{const response=await fn(req(body));return {status:response.status,data:await response.json()};};
 let r=await call(manage,{action:'list'});check(r.status===401,'Anonymous denied user management');
 user={email:'owner@example.com',role:'user'};check((await call(manage,{action:'add',email:'intruder@example.com',role:'customer_admin'})).status===403&&updates===0,'Customer owner cannot grant admin roles through super-admin endpoint');
-user={email:'super@example.com',role:'admin'};
+user={email:'super@example.com',role:'admin',staff_role:'owner'};
 check((await call(manage,{action:'add',email:'new@example.com',role:'admin'})).status===400,'Platform admin role cannot be assigned as tenant role');
 r=await call(manage,{action:'add',email:' NEW@Example.com ',role:'customer_admin'});
 check(r.status===200&&ws.admin_emails.includes('new@example.com')&&invites.length===0,'Adding normalizes customer admin and sends no email');
@@ -48,16 +48,16 @@ check(await guards.widgetAccess(globalThis.__client,ws,req({}),''),'Additional c
 r=await call(dataFn,{action:'workspaces'});check(r.data.workspaces[0].accessRole==='customer_admin','Additional admin discovers own workspace');
 check((await call(dataFn,{action:'sources'})).status===200,'Additional admin reads knowledge using checked endpoint');
 check((await call(dataFn,{action:'messages',conversationId:'other'})).status===404,'Cross-tenant conversation denied');
-user={email:'super@example.com',role:'admin'};
+user={email:'super@example.com',role:'admin',staff_role:'owner'};
 await call(manage,{action:'update',email:'new@example.com',role:'agent_user'});
 user={email:'new@example.com',role:'user'};
 check((await call(dataFn,{action:'sources'})).status===403,'Demoted user immediately loses knowledge-management access');
 r=await call(dataFn,{action:'workspaces'});check(r.data.workspaces[0].accessRole==='agent_user'&&!('owner_email' in r.data.workspaces[0].workspace),'Agent-only discovery does not expose admin settings');
 check(await guards.widgetAccess(globalThis.__client,ws,req({}),''),'Agent user retains internal chat access');
-user={email:'super@example.com',role:'admin'};await call(manage,{action:'remove',email:'new@example.com'});
+user={email:'super@example.com',role:'admin',staff_role:'owner'};await call(manage,{action:'remove',email:'new@example.com'});
 user={email:'new@example.com',role:'user'};check(!await guards.widgetAccess(globalThis.__client,ws,req({}),''),'Removed user loses internal agent access on next request');
 check((await call(dataFn,{action:'workspaces'})).data.workspaces.length===0,'Removed user no longer discovers workspace');
-user={email:'super@example.com',role:'admin'};
+user={email:'super@example.com',role:'admin',staff_role:'owner'};
 check((await call(manage,{action:'remove',email:ws.owner_email})).status===400,'Primary admin cannot be removed without transfer');
 await call(manage,{action:'add',email:'pending@example.com',role:'agent_user'});
 r=await call(manage,{action:'invite',email:'pending@example.com'});check(r.status===200&&invites[0].role==='user','Explicit invitation always uses global standard-user role');

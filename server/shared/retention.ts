@@ -1,6 +1,12 @@
 import {createHash} from 'node:crypto';
 import {allRows,DAY_MS} from './daily-maintenance.ts';
 import {archiveExpiry,encryptConversation} from './conversation-archive.mjs';
+import {billableReplyCount} from './billing.ts';
+import {recordStaffAudit} from './staff-audit.ts';
+// v0.7 fix-staff (review finding 4): the staff audit log is Detent's own, platform-wide hash chain. Deleting one
+// customer's rows would break verification for every customer, and lose the record of who archived the customer and
+// why, so a purge never deletes them, whatever the caller lists. The purge itself is audited first, in the same lock.
+export const KEPT_ON_PURGE=['StaffAuditEvent'];
 // eraseSpeech removes the tenant's pre-recorded approved wording (recommendation 1) and eraseAnswers its cached
 // answers (fast first words) before its records are deleted.
 export async function applyRetention({service,lock,now=new Date(),tenantEntities,eraseFiles,beforePurge=async()=>{},eraseSpeech=async(_workspaceId:string)=>{},eraseAnswers=async(_workspaceId:string)=>{},processTranscripts=true}){
@@ -13,11 +19,13 @@ export async function applyRetention({service,lock,now=new Date(),tenantEntities
     const sources=await allRows(service.entities.KnowledgeSource,{workspace_id:ws.id});
     const fileKeys=[...new Set(sources.map(source=>String(source.file_uri||'')).filter(uri=>uri.startsWith('local-private:')).map(uri=>uri.slice(14)))];
     const tenantKey=createHash('sha256').update(ws.id).digest('hex');
+    if(typeof service.entities.StaffAuditEvent?.create==='function'&&typeof service.entities.StaffAuditEvent?.list==='function')await recordStaffAudit(service,{workspaceId:ws.id,actor:'system',action:'customer.purged',
+     before:{customer_state:current.customer_state,archived_at:current.archived_at||null,purge_after:current.purge_after||null},after:{tenant_key:tenantKey,erased:true},reason:'Archived customer erased after the 30-day period. Staff audit entries are kept.'});
     await beforePurge(tenantKey);
     await service.entities.CustomerErasure.create({tenant_key:tenantKey,status:'pending_files',scheduled_at:current.purge_after,file_keys:fileKeys});
     await eraseSpeech(ws.id);
     await eraseAnswers(ws.id);
-    for(const name of tenantEntities)await service.entities[name].deleteMany({workspace_id:ws.id});
+    for(const name of tenantEntities.filter((entity:string)=>!KEPT_ON_PURGE.includes(entity)))await service.entities[name].deleteMany({workspace_id:ws.id});
     await service.entities.Workspace.delete(ws.id);report.purged++;
    });
    continue;
@@ -39,7 +47,10 @@ export async function applyRetention({service,lock,now=new Date(),tenantEntities
     const existing=await service.entities.ConversationArchive.filter({workspace_id:ws.id,conversation_id:current.id},'id',1);
     if(!existing.length){const metadata={workspace_id:ws.id,conversation_id:current.id,expires_at:expires};await service.entities.ConversationArchive.create({...metadata,archived_at:now.toISOString(),ciphertext:encryptConversation({conversation:current,messages},metadata),encryption_version:'aes-256-gcm-v1'});}
    }
-   await service.entities.Conversation.replace(current.id,{workspace_id:ws.id,anonymised:true,last_activity_at:current.updated_date,message_count:messages.length,visitor_message_count:visitors.length,agent_reply_count:answers.length,grounded_answer_count:answers.filter(row=>row.grounded===true).length,engaged:visitors.length>=2,expires_at:now.toISOString()});
+   // Review finding 9: billable_reply_count is what billing counted; test_harness and voice_used are kept so a later
+   // recalculation neither bills a test conversation nor reads a voice conversation as text.
+   const usage=service.entities.AgentUsage?.filter?await allRows(service.entities.AgentUsage,{workspace_id:ws.id,conversation_id:current.id}).catch(()=>[]):[];
+   await service.entities.Conversation.replace(current.id,{workspace_id:ws.id,anonymised:true,last_activity_at:current.updated_date,message_count:messages.length,visitor_message_count:visitors.length,agent_reply_count:answers.length,billable_reply_count:billableReplyCount(current,messages,usage),...(current.test_harness===true?{test_harness:true}:{}),...(current.voice_used===true?{voice_used:true}:{}),grounded_answer_count:answers.filter(row=>row.grounded===true).length,engaged:visitors.length>=2,expires_at:now.toISOString()});
    await service.entities.Message.deleteMany({workspace_id:ws.id,conversation_id:current.id});
    report.anonymised++;
   });

@@ -3,7 +3,7 @@ import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,A
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
-import {describeChange,linesToList,listToLines,withNode,fileToBase64,waitForJob,journeySummary} from '@/lib/conversationWebView';
+import {describeChange,linesToList,listToLines,withNode,fileToBase64,newRequestId} from '@/lib/conversationWebView';
 import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel,replyLinks,linkReply,unlinkReply,activeReply} from '@/lib/conversationFlow';
 import {routeRows,hasNoConversations} from '@/lib/conversationWebList';
 import ConversationFlowDesigner,{StepTypeChanger} from './ConversationFlowDesigner';
@@ -20,6 +20,7 @@ export function LinesTextarea({list,onList,...props}){
 import ConversationWebList from './ConversationWebList';
 import UploadAndGoPanel from './UploadAndGoPanel';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
+import UploadJobs from '@/components/knowledge/UploadJobs';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
@@ -34,7 +35,7 @@ export default function ConversationWebPanel({workspace,page=false}){
  const [view,setView]=useState(null),[draft,setDraft]=useState(null),[selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [suggest,setSuggest]=useState(false),[fromProposals,setFromProposals]=useState([]);
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
- const [screen,setScreen]=useState('list'),[rarePercent,setRarePercent]=useState(10);
+ const [screen,setScreen]=useState('list'),[rarePercent,setRarePercent]=useState(10),[jobsKey,setJobsKey]=useState(0);
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
  const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});return data;}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');return null;}};
  // The setup steps open by themselves only when there is nothing in the Conversation Web yet, draft or live.
@@ -54,12 +55,14 @@ export default function ConversationWebPanel({workspace,page=false}){
   setProgress('Reading '+list.length+' file'+(list.length===1?'':'s')+'…');
   try{
    const payload=[];for(const file of list)payload.push({fileName:file.name,contentBase64:await fileToBase64(file)});
-   setProgress('Uploading. Your conversations are turned into journeys in the background…');
-   const started=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload,rarePercent}));
-   const job=(started?.data??started)?.job;if(!job)return;
-   const done=await waitForJob((name,args)=>base44.functions.invoke(name,args),workspace.id,job.id,{onProgress:current=>setProgress('Building journeys: '+String(current.stage||'waiting to start')+' ('+(current.progress?.percent||0)+'%)…')});
-   const message=journeySummary(done);
-   if(done?.status==='completed'){toast({title:message});await load();}else setError(message);
+   setProgress('Uploading…');
+   // v0.7 uploads: the answer only means the files are stored and queued. The journeys are reported as added only
+   // when the server says the job has finished (Uploads list below, shared with every page of this workspace), so
+   // leaving the page and coming back shows the true state. The request id makes a resend return the same job.
+   const started=await run(()=>base44.functions.invoke('importConversationTranscript',{workspaceId:workspace.id,action:'buildJourneys',files:payload,rarePercent,requestId:newRequestId()}));
+   const data=started?.data??started;if(!data?.job)return;
+   toast({title:data.same_content?'These conversations are already being turned into journeys. Progress shows under Uploads.':'Uploaded, processing. The journeys are added to your draft when the server has finished; progress shows under Uploads. You can leave this page.'});
+   setJobsKey(k=>k+1);
   }finally{setProgress('');}
  };
  // Engage writes example conversations from this business's approved knowledge, for review like an upload.
@@ -126,9 +129,10 @@ export default function ConversationWebPanel({workspace,page=false}){
   {mode==='imports'&&<div className="space-y-4 text-sm">
    <section className="space-y-2 rounded border p-3" aria-label="Build journeys from conversations"><p className="font-medium">Build step-by-step journeys from your conversations</p>
     <p className="text-xs text-muted-foreground">Each type of conversation becomes one journey: every kind of thing visitors say is a step, arrows follow the order the conversations happen, and real branches keep their condition. Conversations of the same type are merged. Everything is added to your draft as Not published.</p>
-    <div className="flex flex-wrap items-center gap-3"><label className={'inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2 '+(busy||progress?'pointer-events-none opacity-50':'')}><Upload className="h-4 w-4"/>Upload conversations (.txt, .srt, .vtt, .docx or .xlsx; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx,.xlsx" disabled={busy||!!progress} onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>
+    <div className="flex flex-wrap items-center gap-3"><label className={'inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2 '+(busy||progress?'pointer-events-none opacity-50':'')}><Upload className="h-4 w-4"/>Upload conversations (.txt, .srt, .vtt, .docx, .xlsx, .xls or .csv; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx,.xlsx,.xls,.csv" disabled={busy||!!progress} onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>
      <label className="flex items-center gap-1 text-xs">Keep variations seen in fewer than<input aria-label="Rare variation percentage" type="number" min={1} max={50} className="w-14 rounded border bg-background px-1 py-0.5" value={rarePercent} onChange={e=>setRarePercent(Math.min(50,Math.max(1,Number(e.target.value)||10)))}/>% of a type's conversations as examples, not branches</label></div>
-    {progress&&<p role="status" className="text-xs text-muted-foreground">{progress}</p>}</section>
+    {progress&&<p role="status" className="text-xs text-muted-foreground">{progress}</p>}
+    <UploadJobs workspace={workspace} types={['journey_import']} title="Conversations being turned into journeys" refreshKey={jobsKey} onFinished={()=>{void load();}}/></section>
    <section className="rounded border p-3" aria-label="Create from approved knowledge"><p className="font-medium">Create from your approved knowledge</p>
     <p className="mt-1 text-xs text-muted-foreground">Engage writes realistic example conversations using only your approved products, services, brochures and FAQs, then proposes routes for you to adopt or leave out. Anything your knowledge does not cover is listed as a fact needed, never invented. Nothing is published until you choose to.</p>
     <div className="mt-2 flex flex-wrap items-end gap-2"><label className="grid gap-1 text-xs">Conversations<select aria-label="Number of conversations" className="rounded border bg-background px-2 py-1.5 text-sm" value={generateCount} disabled={busy} onChange={e=>setGenerateCount(Number(e.target.value))}>{[10,20,30].map(n=><option key={n} value={n}>{n}</option>)}</select></label>

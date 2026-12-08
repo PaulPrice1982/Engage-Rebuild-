@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "a38af58d5c943a379c19a9f3e17bd81d6a0dd5104afcbbad75a18b322e638c3f",
+  "sourceSchemaSha256": "fb2928b58e98891840ff002f186c6f6b2955251165181ff3ea739c1fb5bcf452",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -33,6 +33,14 @@
     {
       "sha256": "a38af58d5c943a379c19a9f3e17bd81d6a0dd5104afcbbad75a18b322e638c3f",
       "description": "Fresh-install baseline with every v0.7 table, regenerated from server/schemas (2026.12.07)"
+    },
+    {
+      "sha256": "e59be245a553834441eec33dab8c76c750d41c16ecfc23b5f68d51445b6c1425",
+      "description": "Fresh-install baseline with SellerProfile (018) and the 022 lookup indexes, regenerated from server/schemas (2026.12.08)"
+    },
+    {
+      "sha256": "fb2928b58e98891840ff002f186c6f6b2955251165181ff3ea739c1fb5bcf452",
+      "description": "RC2 fresh-install baseline: adds the read columns of the merged handover (handover, handover_kind, handover_recipients), job available_at and booking calendar_health fields, regenerated from server/schemas (2026.12.08)"
     }
   ],
   "migrations": [
@@ -168,6 +176,14 @@
         "DetentActionServer"
       ],
       "rollback": "database/rollback/016-detent-actions.sql (manual; refuses while any table holds rows)"
+    },
+    {
+      "file": "database/018-seller-profile.sql",
+      "sha256": "a244faf580f5e6831edb5873d4d8467a8619be3798522cba2d29b1fbeb47e271",
+      "tables": [
+        "SellerProfile"
+      ],
+      "rollback": "database/rollback/018-seller-profile.sql (manual; refuses while any table holds rows)"
     },
     {
       "file": "database/022-scale-indexes.sql",

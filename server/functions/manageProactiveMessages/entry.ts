@@ -5,6 +5,7 @@
 import {requestUser} from '../../shared/pilot.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
+import {featureEntitled,notEntitledResponse} from '../../shared/entitlements.ts';
 import {activeConfig} from '../../shared/bd.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
 import {PROACTIVE_LIMITS,PROACTIVE_TEMPLATES,CONDITION_TYPES,OPERATOR_LABELS,VALUE_LABELS,TOKENS,CONFIG_BUDGET_BYTES,
@@ -35,6 +36,8 @@ export default async function(req:Request){
   const body:any=await req.json().catch(()=>({}));
   const auth=await authorizeWorkspace(base44,user,body.workspaceId);
   if(auth.error)return Response.json({error:auth.error},{status:auth.status});
+  // v0.7 day-one gating: only for customers Detent staff have given Proactive messages (shared/entitlements.ts).
+  if(!featureEntitled(auth.workspace,'proactive_v1'))return notEntitledResponse('proactive_v1');
   const service=base44.asServiceRole,workspace=auth.workspace,actor=String(user.email||''),now=new Date().toISOString();
   const done=async(message:string)=>{clearProactiveCache(workspace.id);return Response.json({...await state(service,workspace),message});};
 

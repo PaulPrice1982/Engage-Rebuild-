@@ -7,8 +7,8 @@
 //  verify  walks the whole hash chain oldest first and reports the first event that does not match
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
-import {verifyStaffAudit} from '../../shared/staff-audit.ts';
-import {requireStaffRole,AUDIT_ACTION_LABELS,chainOrder} from '../../shared/staff-governance.ts';
+import {verifyStaffAudit,readAnchors,checkAnchors,anchorFile,auditKey} from '../../shared/staff-audit.ts';
+import {requireStaffRole,AUDIT_ACTION_LABELS,auditLabel,chainOrder} from '../../shared/staff-governance.ts';
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
 export function auditFilter(body:any){
@@ -32,15 +32,17 @@ export default async function(req:Request){
   if(body.action==='verify'){
    const events:any[]=[];
    for(let skip=0;skip<200_000;skip+=1000){const page=rows(await service.entities.StaffAuditEvent.filter({},{sort:'created_date',limit:1000,skip}));events.push(...page);if(page.length<1000)break;}
-   const result=verifyStaffAudit(chainOrder(events));
-   return Response.json({...result,verified_at:new Date().toISOString(),brokenEvent:result.ok?null:events.find(event=>event.id===result.brokenAt)||null});
+   const ordered=chainOrder(events),result=verifyStaffAudit(ordered);
+   // v0.7 fix-staff (review finding 13): the chain is also checked against the checkpoints written outside the database.
+   const anchors=await readAnchors().catch(()=>null),anchorCheck=anchors?checkAnchors(ordered,anchors):{ok:false,checked:0,unreadable:true};
+   return Response.json({...result,ok:result.ok&&anchorCheck.ok,chain_ok:result.ok,anchors:{...anchorCheck,configured:!!anchorFile()},keyed:!!auditKey(),verified_at:new Date().toISOString(),brokenEvent:result.ok?null:events.find(event=>event.id===result.brokenAt)||null});
   }
   if(body.action!=='list')return Response.json({error:'Unknown action.'},{status:400});
   const limit=Math.min(200,Math.max(1,Math.floor(Number(body.limit))||50)),skip=Math.max(0,Math.floor(Number(body.skip))||0);
   const items=rows(await service.entities.StaffAuditEvent.filter(auditFilter(body),{sort:'-created_date',limit:limit+1,skip}));
   const ids=[...new Set(items.map((item:any)=>item.workspace_id).filter(Boolean))];
   const names=new Map(ids.length?rows(await service.entities.Workspace.filter({id:{$in:ids}},'-created_date',ids.length)).map((ws:any)=>[ws.id,ws.business_name]):[]);
-  return Response.json({items:items.slice(0,limit).map((item:any)=>({id:item.id,at:item.at||item.created_date,workspace_id:item.workspace_id||'',customer:names.get(item.workspace_id)||'',actor:item.actor,action:item.action,label:AUDIT_ACTION_LABELS[item.action]||item.action,reason:item.reason||'',detail:detail(item.detail),hash:String(item.hash||'').slice(0,12)})),
+  return Response.json({items:items.slice(0,limit).map((item:any)=>({id:item.id,at:item.at||item.created_date,workspace_id:item.workspace_id||'',customer:names.get(item.workspace_id)||'',actor:item.actor,action:item.action,label:auditLabel(item.action),reason:item.reason||'',detail:detail(item.detail),hash:String(item.hash||'').slice(0,12)})),
    more:items.length>limit,actions:Object.entries(AUDIT_ACTION_LABELS).map(([value,label])=>({value,label}))});
  }catch(error){
   const status=(error as any)?.status===400?400:500;

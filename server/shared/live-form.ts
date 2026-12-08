@@ -3,6 +3,7 @@
 // a visitor's value). Every later Live turn reads it from the conversation row it already has, so the assistant knows
 // the form is there, does not ask in chat for anything the form collects, and, once the visitor sends it, knows their
 // details have gone to the team. Plain object and string work only: no extra model call and no extra database read.
+import {asksForContactDetails} from './form-details.ts';
 import {conceptForDetail} from './live-brain.ts';
 import {conceptLabel} from './live-labels.ts';
 import {currentContacts,currentFact} from './conversation-state.ts';
@@ -94,10 +95,8 @@ export function formInstructions(form:LiveForm|null,channel:'text'|'voice',{just
   +(justSent?'In this reply, confirm briefly and warmly that the team has their details and will be in touch. ':'You have already confirmed this; mention it again only if they ask. ')
   +'Do not ask for any of these details again and do not offer the form again, unless the visitor asks to change something. Keep answering their questions about the business normally.';
  if(channel==='voice'){
-  // Voice keeps collecting details aloud when the form was opened during the call. A form already open on screen
-  // from typed chat is pointed to rather than read out.
-  if(form.channel==='voice')return '';
-  return 'FORM ON SCREEN: the '+formName(form)+' is already on the visitor\'s screen, with: '+labels(form)+'. Say their details can go in the form on screen rather than asking for them aloud. If they say one of these anyway, save it with record_details and do not ask for it again.';
+  // v0.7 (auditor B5): whichever channel opened it, a form on screen is pointed to and its fields are never asked aloud.
+  return 'FORM ON SCREEN: the '+formName(form)+' is on the visitor\'s screen, with: '+labels(form)+'. Point to the form; do not ask for any of its fields aloud, even if a flow step, script or example says to. If they say one of these anyway, save it with record_details and do not ask for it again.';
  }
  const reminders=Number(form.reminders)||0;
  return 'FORM ON SCREEN: the '+formName(form)+' is on the visitor\'s screen. It collects: '+labels(form)+'. While it is open:'
@@ -110,3 +109,13 @@ export function formInstructions(form:LiveForm|null,channel:'text'|'voice',{just
 
 // True when a reply points the visitor to the form (counted so the gentle reminder is given once).
 export const mentionsForm=(text:any)=>/\bform\b/i.test(String(text??''));
+
+// v0.7 (auditor B5): sentences in a reply that ask for something the open form collects: a contact detail, or a question
+// naming one of the form's other fields (for example "When is your wedding date?" when the form has a wedding date box).
+const STOP_WORDS=new Set(['your','the','and','for','with','what','anything','else','should','know','team','preferred','other','details']);
+export function formFieldQuestions(text:any,form:LiveForm|null){
+ if(!form||form.status!=='open')return [] as string[];
+ const words=form.fields.filter(f=>!String(f.concept||'').startsWith('contact.')).flatMap(f=>String(f.label||'').toLowerCase().match(/[a-z]{4,}/g)||[]).filter(w=>!STOP_WORDS.has(w));
+ return String(text??'').split(/(?<=[.?!])\s+|\n+/).map(s=>s.trim()).filter(Boolean).filter(sentence=>
+  !/\bform\b/i.test(sentence)&&(asksForContactDetails(sentence)||(/\?\s*$/.test(sentence)&&words.some(w=>new RegExp('\\b'+w+'\\b','i').test(sentence)))));
+}

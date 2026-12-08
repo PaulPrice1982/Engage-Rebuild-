@@ -8,6 +8,7 @@ import {bridalUpstreamHeader,bridalWelcomeVoice,hasBridalUpstreamSecret,matchesB
 import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
 import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {elevenSpeech,recordElevenUsage} from '../shared/elevenlabs.ts';
+import {PENDING_STATUS,answeredResponse} from '../shared/conversation-turns.ts';
 
 const byConversation = new Map();
 const byLease = new Map();
@@ -146,13 +147,13 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
    const result = await conversationTurn(request,{...control,settleConfirmation:control.spoken});
    const reply = await result.json();
    if (result.status === 400 && control.fieldEdits) return {formEditErrors:reply.fields||{details:reply.error}};
-   if (result.status === 409) {
+   if (result.status === 409 || result.status === PENDING_STATUS) {
     const fresh = await entity('Conversation').get(conversation.id);
     entry.formVersion = fresh?.voice_form?.version;
     if (!control.isCurrent()) return null;
    }
    if (result.status === 403) { entry.close(); return null; }
-   if (!result.ok) throw Error('Voice answer unavailable.');
+   if (!answeredResponse(result)) throw Error('Voice answer unavailable.');
    if (!reply.knowledgeReview) entry.formVersion = reply.bd?.voiceForm?.version;
    return reply;
   });

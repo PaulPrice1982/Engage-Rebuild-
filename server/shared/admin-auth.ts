@@ -1,3 +1,4 @@
+import {storedStaffRole} from './staff-governance.ts';
 export const rows=value=>Array.isArray(value)?value:value?.items||[];
 export const secret=()=>[...crypto.getRandomValues(new Uint8Array(32))].map(n=>n.toString(16).padStart(2,'0')).join('');
 const hex=value=>[...new Uint8Array(value)].map(n=>n.toString(16).padStart(2,'0')).join('');
@@ -20,6 +21,6 @@ export async function adminPrincipal(base44,token){
  const credential=await service.entities.AdminCredential.get(session.credential_id).catch(()=>null);
  if(!activeCredential(credential)||credential.session_version!==session.session_version)return null;
  return {id:'detent-admin:'+credential.id,email:credential.email,full_name:credential.full_name||credential.email,
-  // v0.7: a credential issued before staff roles has no staff_role and is a platform owner.
-  role:'admin',staff_role:credential.staff_role==='administrator'?'administrator':'owner',auth_method:'detent_admin_password',admin_credential_id:credential.id,admin_session_id:session.id,expires_at:session.expires_at};
+  // v0.7 fix-staff: a credential with no staff_role is an administrator unless it is a configured platform owner.
+  role:'admin',staff_role:storedStaffRole(credential.staff_role,credential.email),auth_method:'detent_admin_password',admin_credential_id:credential.id,admin_session_id:session.id,expires_at:session.expires_at};
 }

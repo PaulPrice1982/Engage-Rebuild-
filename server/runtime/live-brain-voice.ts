@@ -42,12 +42,18 @@ export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream
 // screen and saveGuard: the same visitor guards as typed chat (visitor-guard.ts). A spoken card number is removed before
 // the transcript is saved or shown; a guarded turn (card details, safeguarding, a stop request, a sector refusal) cancels
 // Live's own reply and its lookups, Live says the fixed approved wording instead, and that wording is what is saved.
+export const TRANSCRIPT_WAIT_MS=2000;
 export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[]})=>Promise<any>,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>}){
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false;
+ // v0.7 live (review F13): OpenAI transcribes the visitor's speech separately, so Live's reply (response.done) can arrive
+ // before the transcript. Once the speech is committed, a reply waits for its transcript (at most TRANSCRIPT_WAIT_MS)
+ // before its lookups run or it is saved, so details are filed against the right message and the guards see it first.
+ let transcript:Promise<void>|null=null,transcribed:(()=>void)|null=null;
+ const heard=()=>{transcribed?.();transcript=null;transcribed=null;};
  // Lookups from earlier in this call: a figure found then is not new when Live repeats it.
  const earlier:string[]=[];
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
@@ -67,8 +73,10 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
    switch(event.type){
     case 'input_audio_buffer.speech_started':onState('listening');break;
     case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;onState('thinking');break;
+    case 'input_audio_buffer.committed':transcript=new Promise<void>(resolve=>{transcribed=resolve;});break;
+    case 'conversation.item.input_audio_transcription.failed':heard();break;
     case 'conversation.item.input_audio_transcription.completed':{
-     const raw=String(event.transcript||'').trim();if(!raw)break;
+     const raw=String(event.transcript||'').trim();if(!raw){heard();break;}
      // The raw words are only read here, in memory, by the guard; a card number is never saved, shown or sent on.
      const text=redactCardNumbers(raw);
      question=text;visitorSaved=saveVisitor(text).catch(()=>null);
@@ -81,10 +89,12 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       void saved.then(async message=>{const reply=await (saveGuard?saveGuard({decision,text,message}):Promise.resolve(null)).catch(()=>null);
        if(!closed)onTurn({question:text,reply:{answer:decision.reply,grounded:false,sources:[],bd:null,...(reply||{})},interrupted:false});});
      }
+     heard();
      break;}
     case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
     case 'response.done':{
+     if(transcript){const waiting=transcript;await Promise.race([waiting,new Promise(resolve=>setTimeout(resolve,TRANSCRIPT_WAIT_MS))]);if(transcript===waiting){transcript=null;transcribed=null;}}
      // A guarded turn: Live's own reply (and any lookups it asked for) and the fixed line it was told to say are
      // neither run nor saved; the guard already saved and showed the approved wording.
      if(guarded){lookups=[];firstAudio=0;break;}
@@ -93,6 +103,10 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      const calls=output.filter((item:any)=>item?.type==='function_call');
      const interrupted=event.response?.status==='cancelled';
      const onlySaving=!!said&&calls.length>0&&calls.every((call:any)=>call.name==='record_details');
+     // v0.7 live (review F13): details Live was saving when the visitor talked over it are still kept; no other lookup
+     // from a cancelled reply is run.
+     if(calls.length&&interrupted){await visitorSaved;
+      for(const call of calls.filter((item:any)=>item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}}
      if(calls.length&&!interrupted){
       if(said&&speechStopped&&firstAudio&&!onlySaving)keep(samples.holding,firstAudio-speechStopped);
       await visitorSaved;

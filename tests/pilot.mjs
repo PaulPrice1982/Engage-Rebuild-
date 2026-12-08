@@ -21,7 +21,7 @@ const check=(value,label)=>{assert.ok(value,label);checks++;};
 const env=process.env;globalThis.Deno={env:{get:name=>env[name]}};
 
 const pilot=await load('server/shared/pilot.ts'),login=(await load('server/functions/pilotLogin/entry.ts')).default,manage=(await load('server/functions/managePilotAccess/entry.ts')).default,access=await load('server/shared/access.ts'),guards=await load('server/shared/guardrails.ts');
-let user={email:'platform@example.com',role:'admin'},settings=[],grants=[],sessions=[];
+let user={email:'platform@example.com',role:'admin',staff_role:'owner'},settings=[],grants=[],sessions=[];
 const ws={id:'tenantA',business_name:'Synthetic pilot',status:'active',owner_email:'owner@example.com',admin_emails:[],member_emails:['staff@example.com'],access_mode:'internal'};
 function match(row,q){return Object.entries(q).every(([k,v])=>v&&typeof v==='object'&&'$in'in v?v.$in.includes(row[k]):row[k]===v);}
 function entity(rows,prefix){return {filter:async q=>rows.filter(row=>match(row,q)),get:async id=>rows.find(row=>row.id===id)||null,create:async values=>{const row={id:prefix+rows.length,...values};rows.push(row);return row;},update:async(id,values)=>Object.assign(rows.find(row=>row.id===id),values)};}
@@ -31,7 +31,7 @@ const call=async(fn,body)=>{const response=await fn(request(body));return {statu
 check((await call(manage,{workspaceId:ws.id})).data.enabled===false,'Pilot defaults disabled');
 check((await call(login,{workspaceId:ws.id,email:ws.owner_email,password:'x'.repeat(64)})).status===403,'Disabled mode rejects pilot sign-in');
 user={email:ws.owner_email,role:'user'};check((await call(manage,{action:'toggle',enabled:true})).status===403,'Customer cannot enable pilot mode');
-user={role:'admin',email:'platform@example.com'};await call(manage,{action:'toggle',enabled:true});
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};await call(manage,{action:'toggle',enabled:true});
 check((await call(manage,{action:'issue',workspaceId:ws.id,email:'unassigned@example.com'})).status===400,'Unassigned email cannot receive pilot access');
 check((await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email,days:31})).status===400,'Grant expiry capped at 30 days');
 let issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email,days:7});
@@ -51,23 +51,23 @@ const consumed=request({_pilotSession:token});await consumed.json();check(await 
 check(!await pilot.requestUser(client,request({_pilotSession:'forged'})),'Invalid pilot token never becomes native identity');
 const form=new FormData();form.set('_pilotSession',token);form.set('file',new File(['test'],'source.txt'));check((await pilot.requestUser(client,new Request('https://app.example',{method:'POST',body:form}))).email===ws.owner_email,'Multipart uploads carry pilot identity');
 check(!await guards.widgetAccess(client,{...ws,id:'tenantB'},request({_pilotSession:token}),''),'Pilot cannot ask another internal tenant');
-user={email:'platform@example.com',role:'admin'};await call(manage,{action:'revoke',workspaceId:ws.id,email:ws.owner_email});check(!await pilot.pilotPrincipal(client,token),'Revocation immediately invalidates sessions');
+user={email:'platform@example.com',role:'admin',staff_role:'owner'};await call(manage,{action:'revoke',workspaceId:ws.id,email:ws.owner_email});check(!await pilot.pilotPrincipal(client,token),'Revocation immediately invalidates sessions');
 issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;r=await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password});const second=r.data.token;
 sessions.at(-1).expires_at=new Date(Date.now()-1000).toISOString();check(!await pilot.pilotPrincipal(client,second),'Expired session is rejected');
 r=await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password});const third=r.data.token;
-user={role:'admin',email:'platform@example.com'};await call(manage,{action:'toggle',enabled:false});check(!await pilot.pilotPrincipal(client,third),'Global off switch immediately invalidates active sessions');
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};await call(manage,{action:'toggle',enabled:false});check(!await pilot.pilotPrincipal(client,third),'Global off switch immediately invalidates active sessions');
 await call(manage,{action:'toggle',enabled:true});user=null;check((await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password})).status===401,'Re-enabling never resurrects old passwords');
-user={role:'admin',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;
 for(let i=0;i<5;i++)await call(login,{workspaceId:ws.id,email:ws.owner_email,password:'wrong'.repeat(16)});
 check((await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password})).status===429,'Five failures temporarily lock credential');
-user={role:'admin',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:'staff@example.com'});user=null;r=await call(login,{workspaceId:ws.id,email:'staff@example.com',password:issued.data.password});principal=await pilot.pilotPrincipal(client,r.data.token);
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:'staff@example.com'});user=null;r=await call(login,{workspaceId:ws.id,email:'staff@example.com',password:issued.data.password});principal=await pilot.pilotPrincipal(client,r.data.token);
 check(principal.pilot_role==='agent_user'&&(await access.authorizeWorkspace(client,principal,ws.id)).status===403,'Pilot staff user cannot administer customer');
 ws.member_emails=[];check(!await pilot.pilotPrincipal(client,r.data.token),'Removing tenant membership also blocks pilot session');
 ws.member_emails=['staff@example.com'];await pilot.revokePilotEmails(client,ws.id,['staff@example.com']);check(!await pilot.pilotPrincipal(client,r.data.token),'Explicit membership revocation prevents old credentials being resurrected by re-adding the email');
-user={role:'admin',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;r=await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password});const priorToken=r.data.token;user={role:'admin',email:'platform@example.com'};await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});check(!await pilot.pilotPrincipal(client,priorToken),'Reissuing a password invalidates prior sessions');
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;r=await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password});const priorToken=r.data.token;user={role:'admin',staff_role:'owner',email:'platform@example.com'};await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});check(!await pilot.pilotPrincipal(client,priorToken),'Reissuing a password invalidates prior sessions');
 grants.find(g=>g.email===ws.owner_email).expires_at=new Date(Date.now()-1000).toISOString();user=null;check((await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password})).status===401,'Expired password grant cannot sign in');
 
-user={role:'admin',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;r=await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password});const uploadToken=r.data.token;
+user={role:'admin',staff_role:'owner',email:'platform@example.com'};issued=await call(manage,{action:'issue',workspaceId:ws.id,email:ws.owner_email});user=null;r=await call(login,{workspaceId:ws.id,email:ws.owner_email,password:issued.data.password});const uploadToken=r.data.token;
 ws.status='paused';check(!!await pilot.pilotPrincipal(client,uploadToken),'Pausing only the assistant does not suspend pilot customer portal access');ws.status='active';
 let uploadCount=0;const imported=[];
 client.asServiceRole.integrations={Core:{UploadPrivateFile:async({file})=>{uploadCount++;return {file_uri:'private://fresh-pilot-file'};},CreateFileSignedUrl:async()=>({signed_url:'https://files.example/fresh-pilot-file'}),InvokeLLM:async()=>({text:'Synthetic pilot document describing an approved consulting service and its delivery process.'})}};

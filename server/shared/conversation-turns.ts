@@ -17,7 +17,9 @@ export function replayDecision(turns:any[],turnId:string,now=Date.now()){
   try{return {kind:'replay',status:200,body:JSON.parse(prior.response)};}catch{return {kind:'error',status:409,body:{error:'This message was already answered. Refresh the conversation to see the reply.',replayed:true}};}
  }
  if(prior.status==='superseded')return {kind:'error',status:409,body:{error:'A newer message in this conversation replaced this reply.',superseded:true}};
- if(prior.status==='running'&&now-Date.parse(prior.at)<ABANDONED_AFTER_MS)return {kind:'error',status:409,body:{error:'This message is still being answered. Please wait.',pending:true}};
+// v0.7 live: a message still being answered is reported with 202 and pending:true, not 409, so a visitor's browser does
+// not log an error while the widget waits for the reply. Callers treat 202 as "no answer yet" (answeredResponse).
+ if(prior.status==='running'&&now-Date.parse(prior.at)<ABANDONED_AFTER_MS)return {kind:'error',status:PENDING_STATUS,body:{error:'This message is still being answered. Please wait.',pending:true}};
  return {kind:'error',status:409,body:{error:'This message could not be completed. Please send it again.',abandoned:true}};
 }
 
@@ -32,3 +34,6 @@ export function finishTurn(turns:any[],id:string,{status,messageId='',response=n
 }
 
 export const isCurrentRevision=(conversation:any,revision:number)=>(Number(conversation?.input_revision)||0)===revision;
+export const PENDING_STATUS=202;
+// True only for a response that carries an answer (a 202 pending turn is not one).
+export const answeredResponse=(response:{ok:boolean,status:number})=>response.ok&&response.status!==PENDING_STATUS;

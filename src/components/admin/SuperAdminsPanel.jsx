@@ -20,12 +20,13 @@ function statusOf(item){
 
 export default function SuperAdminsPanel(){
  const {user}=useAuth();
+ const [accounts,setAccounts]=useState([]);
  const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [busy,setBusy]=useState(false),[fullName,setFullName]=useState(''),[email,setEmail]=useState(''),[days,setDays]=useState('30'),[role,setRole]=useState('administrator');
  const owner=user?.staff_role!=='administrator';
  const [issued,setIssued]=useState(null),[confirm,setConfirm]=useState(null);
  const load=useCallback(async()=>{
-  try{const {data}=await base44.functions.invoke('manageAdminAccess',{action:'list'});setItems(data.items||[]);}
+  try{const {data}=await base44.functions.invoke('manageAdminAccess',{action:'list'});setItems(data.items||[]);setAccounts(data.accounts||[]);}
   catch(err){setError(err?.response?.data?.error||'Could not load super admins.');}
   finally{setLoading(false);}
  },[]);
@@ -34,7 +35,7 @@ export default function SuperAdminsPanel(){
  async function act(action,values){
   setBusy(true);setError('');setNotice('');
   try{
-   const {data}=await base44.functions.invoke('manageAdminAccess',{action,email:values.email,fullName:values.fullName,days:values.days,staffRole:values.staffRole});
+   const {data}=await base44.functions.invoke('manageAdminAccess',{action,email:values.email,fullName:values.fullName,days:values.days,staffRole:values.staffRole,kind:values.kind});
    if(data.password)setIssued(data);else setNotice(action==='setRole'?data.email+' is now '+(data.staff_role==='owner'?'a platform owner':'an administrator')+'. Their current sessions have ended.':data.email+' no longer has super admin access.');
    setFullName('');setEmail('');await load();
   }catch(err){setError(err?.response?.data?.error||'Could not update super admin access.');}
@@ -75,7 +76,15 @@ export default function SuperAdminsPanel(){
      </div>
      {!item.is_self&&owner&&<div className="flex flex-wrap gap-2">{!item.revoked&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>setConfirm({action:'setRole',email:item.email,staffRole:item.staff_role==='owner'?'administrator':'owner'})}>{item.staff_role==='owner'?'Make administrator':'Make platform owner'}</Button>}{!item.revoked&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>setConfirm({action:'revoke',email:item.email})}>Revoke access</Button>}<Button size="sm" variant="outline" disabled={busy} onClick={()=>setConfirm({action:'issue',email:item.email,fullName:item.full_name,days:30})}>New password</Button></div>}
     </li>;})}
-    {!items.length&&user?.auth_method==='detent_admin_password'&&<li className="py-4 text-sm text-muted-foreground">No super admin passwords have been issued yet.</li>}
+    {/* v0.7 staff e2e: staff who sign in with their own account. Only a platform owner changes a role; never their own. */}
+    {accounts.filter(item=>!item.is_self).map(item=><li key={'account-'+item.id} className="flex flex-wrap items-center justify-between gap-3 py-4">
+     <div>
+      <p className="text-sm font-medium">{item.full_name||item.email}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{item.email} · {ROLE_LABELS[item.staff_role]||ROLE_LABELS.owner} · signs in with their own account · last sign-in {item.last_login_at?when(item.last_login_at):'never'}</p>
+     </div>
+     {owner&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>setConfirm({action:'setRole',kind:'account',email:item.email,staffRole:item.staff_role==='owner'?'administrator':'owner'})}>{item.staff_role==='owner'?'Make administrator':'Make platform owner'}</Button>}
+    </li>)}
+    {!items.length&&!accounts.some(item=>!item.is_self)&&user?.auth_method==='detent_admin_password'&&<li className="py-4 text-sm text-muted-foreground">No super admin passwords have been issued yet.</li>}
    </ul>}
   </section>
  </div>;

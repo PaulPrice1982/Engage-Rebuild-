@@ -206,6 +206,14 @@ export function factsContext(state:any){
   .map(([concept,fact]:any)=>[concept,fact.status==='confirmed'?fact.value:fact.status==='declined'?'(visitor declined to say)':fact.status==='unknown'?'(visitor does not know yet)':'(unconfirmed) '+fact.value]));
 }
 
+// v0.7 live (scope gap 2): what Live is told the visitor has already said. The values of contact details are not
+// sent to the model, but which ones the visitor has given is, so Live does not ask for them again after a session
+// reopens or a switch between typed chat and voice.
+export function liveFactsContext(state:any){
+ const given=Object.entries({name:'contact.name',email:'contact.email',phone:'contact.phone'}).filter(([,concept])=>currentFact(state,concept)).map(([label])=>label);
+ return {...factsContext(state),...(given.length?{'contact details already given (do not ask again)':given.join(', ')}:{})};
+}
+
 export function stateUpdate(state:any){return {conversation_state:state};}
 
 // True when every fact in the state was taken from the given message: nothing from an earlier message and nothing

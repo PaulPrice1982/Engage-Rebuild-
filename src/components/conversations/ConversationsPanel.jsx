@@ -99,7 +99,7 @@ export default function ConversationsPanel({ workspace }) {
         <div className="border-b border-border px-4 py-3">
           <p className="font-heading text-sm font-medium">Transcript</p>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            Visitor {String(active?.visitor_id || '').slice(0, 8) || 'unknown'}
+            {active?.visitor_id ? 'Visitor ' + String(active.visitor_id).slice(0, 8) : 'Visitor'}
             {active?.page_url ? ` · ${active.page_url}` : ''}
           </p>
           {active&&<ConversationHandoverLink workspace={workspace} conversationId={active.id}/>}

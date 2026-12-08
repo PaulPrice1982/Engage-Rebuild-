@@ -110,6 +110,13 @@ const emptyDay=(date:string)=>({date,voice_conversations:0,text_conversations:0,
 // A reply counts towards a text conversation. In a conversation that also had voice, only replies explicitly sent as
 // text count (spoken replies are billed as call minutes); older messages without a channel in a voice conversation do not.
 const replyInVoiceConversation=(row:any)=>row?.turn_trace?.channel==='text';
+// v0.7 fix-staff (review finding 9): the billable replies of one conversation, stored by retention when its messages
+// are removed, so a later recalculation bills exactly what was billed before (no handover notices, person-typed
+// messages, Live failure lines, errors or safeguarding replies; in a voice conversation only replies sent as text).
+export function billableReplyCount(conversation:any,messages:any[],usage:any[]=[]){
+ const voice=voiceConversationIds({conversations:[conversation],messages,usage}).has(String(conversation?.id));
+ return messages.filter(row=>billableReply(row)&&(!voice||replyInVoiceConversation(row))).length;
+}
 
 // ---------- per-conversation cap (product owner, 07/12/2026) ----------
 // The chargeable value of one billing conversation is capped. Value = billable replies x the plan's overage price per
@@ -187,8 +194,10 @@ export function classifyUsage(data:any,timeZone=DEFAULT_TIME_ZONE,options:any={}
  for(const row of conversations){
   const counted=inRange(row.created_date),id=String(row.id);
   if(counted){const day=bucket(row.created_date);if(voice.has(id))day.voice_conversations++;else day.text_conversations++;}
-  const stored=Math.max(0,Number(row.agent_reply_count)||0);
-  if(row.anonymised===true&&!voice.has(id)&&stored)units.push({conversation_id:id,at:Date.parse(row.created_date),kind:'reply',count:stored,in_range:counted});
+  // billable_reply_count (stored by retention from v0.7 fix-staff) is exact; older rows fall back to agent_reply_count.
+  const exact=row.billable_reply_count!==undefined&&row.billable_reply_count!==null;
+  const stored=Math.max(0,Number(exact?row.billable_reply_count:row.agent_reply_count)||0);
+  if(row.anonymised===true&&(exact||!voice.has(id))&&stored)units.push({conversation_id:id,at:Date.parse(row.created_date),kind:'reply',count:stored,in_range:counted});
  }
  for(const row of data.usage||[]){
   if(!isVoiceCall(row)||tests.has(String(row.conversation_id||'')))continue;
@@ -315,7 +324,7 @@ export function termsOn(subscription:any,day:string){
  if(subscription.end_date&&day>=subscription.end_date)return null;
  const entries=[...(Array.isArray(subscription.history)?subscription.history:[]),{from:subscription.terms_from||subscription.start_date,terms:subscription.terms},
   ...(subscription.pending_change?.effective_date&&subscription.pending_change?.terms?[{from:subscription.pending_change.effective_date,terms:subscription.pending_change.terms}]:[])]
-  .filter((entry:any)=>entry?.terms&&entry.from).sort((a:any,b:any)=>a.from.localeCompare(b.from));
+  .filter((entry:any)=>entry?.terms&&entry.from&&entry.superseded!==true).sort((a:any,b:any)=>a.from.localeCompare(b.from));
  let found=null;for(const entry of entries)if(entry.from<=day)found=entry.terms;
  return found;
 }
@@ -326,39 +335,50 @@ export function monthCharges(subscription:any,month:string,dayRows:Map<string,an
  const rowFor=(day:string)=>dayRows instanceof Map?dayRows.get(day):(dayRows as any)[day];
  const total=daysInMonth(month),segments:any[]=[];
  for(const day of eachDay(monthFirst(month),monthLast(month))){
+  // v0.7 fix-staff (review finding 2): a discount starting or ending in the month does not cut the month in two. The
+  // allowance and overage stay with the plan terms; only the fee is worked out day by day with the discount that day.
   const resolved=resolveTerms(termsOn(subscription,day)),discount=discountActive(resolved,day);
-  const key=resolved?JSON.stringify(resolved)+'|'+discount:'none',last=segments[segments.length-1];
-  if(last&&last.key===key){last.to=day;last.days++;}else segments.push({key,from:day,to:day,days:1,resolved,discount});
+  const key=resolved?JSON.stringify({...resolved,discount_pct:0,discount_end_date:''}):'none',last=segments[segments.length-1];
+  if(last&&last.key===key){last.to=day;last.days++;}else segments.push({key,from:day,to:day,days:1,resolved,fee:0,discount_pct:0,discount_days:0});
   const row=rowFor(day),seg=segments[segments.length-1];
+  if(resolved){const pct=discount?resolved.discount_pct:0;seg.fee+=planMonthlyFee(resolved)/total*(1-pct/100);if(pct){seg.discount_days++;seg.discount_pct=Math.max(seg.discount_pct,pct);}}
   seg.used_minutes=(seg.used_minutes||0)+(Number(row?.voice_minutes)||0);seg.used_replies=(seg.used_replies||0)+(Number(row?.replies)||0);
   for(const key of VALUE_KEYS)seg[key]=(seg[key]||0)+(Number(row?.[key])||0);
  }
  const parts=segments.map(seg=>{
   const r=seg.resolved;
   if(!r)return {from:seg.from,to:seg.to,days:seg.days,plan:null,used_minutes:seg.used_minutes,used_replies:seg.used_replies,fee:0,included_minutes:0,included_replies:0,overage_minutes:0,overage_replies:0,overage_minutes_charge:0,overage_replies_charge:0};
-  const share=seg.days/total,discountPct=seg.discount?r.discount_pct:0;
-  const fee=round2(planMonthlyFee(r)*share*(1-discountPct/100));
+  const share=seg.days/total,discountPct=seg.discount_pct;
+  const fee=round2(seg.fee);
   const includedMinutes=seg.days===total?r.included_voice_minutes:Math.round(r.included_voice_minutes*share);
   const includedReplies=seg.days===total?r.included_replies:Math.round(r.included_replies*share);
   const overageMinutes=Math.max(0,seg.used_minutes-includedMinutes),overageReplies=Math.max(0,seg.used_replies-includedReplies);
-  return {from:seg.from,to:seg.to,days:seg.days,plan:{tier_key:r.tier_key,tier_name:r.tier_name,billing_cycle:r.billing_cycle,currency:r.currency,monthly_fee:round2(planMonthlyFee(r)),discount_pct:discountPct,overage_per_voice_minute:r.overage_per_voice_minute,overage_per_reply:r.overage_per_reply,included_voice_minutes:r.included_voice_minutes,included_replies:r.included_replies},
+  return {from:seg.from,to:seg.to,days:seg.days,plan:{tier_key:r.tier_key,tier_name:r.tier_name,billing_cycle:r.billing_cycle,currency:r.currency,monthly_fee:round2(planMonthlyFee(r)),discount_pct:discountPct,discount_days:seg.discount_days,overage_per_voice_minute:r.overage_per_voice_minute,overage_per_reply:r.overage_per_reply,included_voice_minutes:r.included_voice_minutes,included_replies:r.included_replies},
    used_minutes:seg.used_minutes,used_replies:seg.used_replies,fee,included_minutes:includedMinutes,included_replies:includedReplies,
    overage_minutes:overageMinutes,overage_replies:overageReplies,overage_minutes_charge:round2(overageMinutes*r.overage_per_voice_minute),overage_replies_charge:round2(overageReplies*r.overage_per_reply)};
  });
  const sum=(key:string)=>parts.reduce((n,part)=>n+(Number(part[key])||0),0),sumMoney=(key:string)=>parts.reduce((n,part)=>n+pennies(part[key]),0)/100;
  const planned=parts.filter(part=>part.plan),currency=planned.length?planned[planned.length-1].plan.currency:(subscription?.currency||'GBP');
  const planFee=sumMoney('fee'),overageMinutesCharge=sumMoney('overage_minutes_charge'),overageRepliesCharge=sumMoney('overage_replies_charge');
- const changes=parts.slice(1).filter((part,index)=>JSON.stringify(part.plan)!==JSON.stringify(parts[index].plan));
+ const planOnly=(plan:any)=>plan?{...plan,discount_pct:0,discount_days:0}:null;
+ const changes=parts.slice(1).filter((part,index)=>JSON.stringify(planOnly(part.plan))!==JSON.stringify(planOnly(parts[index].plan)));
  const values=Object.fromEntries(VALUE_KEYS.map(key=>[key,segments.reduce((n,seg)=>n+(Number(seg[key])||0),0)]));
  const lastDay=planned.length?planned[planned.length-1].to:monthLast(month);
+ // v0.7 fix-staff (QA D8): a month the plan only partly covers (it started or ended in the month, with no plan change)
+ // has an allowance shared by days. The dashboard and the Charges page both say so in the same words, with the
+ // part-month and full-month figures, so "68 of 84" is never left unexplained.
+ const coveredDays=planned.reduce((n,part)=>n+part.days,0);
+ const part_month=planned.length===1&&coveredDays<total?(()=>{const p=planned[0],from=p.from,to=p.to;
+  const text=(from>monthFirst(month)?'Your plan started on '+ukDate(from):'Your plan ended on '+ukDate(addDays(to,1)))+', so this part month includes '+p.included_minutes+' of the '+p.plan.included_voice_minutes+' voice minutes and '+p.included_replies+' of the '+p.plan.included_replies+' replies a full month includes (shared by days, '+p.days+' of '+total+').';
+  return {from,to,days:p.days,total_days:total,included_minutes:p.included_minutes,included_replies:p.included_replies,full_minutes:p.plan.included_voice_minutes,full_replies:p.plan.included_replies,text};})():null;
  return {month,currency,has_plan:planned.length>0,parts,cap_amount:capSettingsOn(capRow,lastDay).cap_amounts[currency]||0,
   capped_conversations:values.capped_conversations,billing_conversations:values.billing_conversations,raw_minutes:values.raw_voice_minutes,raw_replies:values.raw_replies,
   uncapped_value:round2(values.uncapped_value),capped_value:round2(values.capped_value),absorbed_value:round2(values.absorbed_value),plan_fee:planFee,included_minutes:sum('included_minutes'),included_replies:sum('included_replies'),
   used_minutes:sum('used_minutes'),used_replies:sum('used_replies'),overage_minutes:sum('overage_minutes'),overage_replies:sum('overage_replies'),
   overage_minutes_charge:overageMinutesCharge,overage_replies_charge:overageRepliesCharge,overage_charge:round2(overageMinutesCharge+overageRepliesCharge),
   total:round2(planFee+overageMinutesCharge+overageRepliesCharge),
-  plan_changes:changes.map(part=>({from:part.from,plan:part.plan?.tier_name||'No plan'})),
-  notes:changes.map(part=>part.plan?'Plan changed to '+part.plan.tier_name+' from '+ukDate(part.from)+'. The new plan applies from that date, with its fee and allowance shared by days.':'The plan ended on '+ukDate(part.from)+'.')};
+  plan_changes:changes.map(part=>({from:part.from,plan:part.plan?.tier_name||'No plan'})),part_month,
+  notes:[...(part_month?[part_month.text]:[]),...changes.map(part=>part.plan?'Plan changed to '+part.plan.tier_name+' from '+ukDate(part.from)+'. The new plan applies from that date, with its fee and allowance shared by days.':'The plan ended on '+ukDate(part.from)+'.')]};
 }
 
 const VALUE_KEYS=['uncapped_value','capped_value','absorbed_value','capped_conversations','billing_conversations','raw_voice_minutes','raw_replies'];
@@ -432,7 +452,10 @@ export async function ensureDailySummaries(service:any,workspace:any,from:string
  const result=new Map<string,any>();if(from>to)return result;
  const stored=listOf(await service.entities.UsageDailySummary.filter({workspace_id:workspace.id,date:{$gte:from,$lte:to}},'date',1000));
  const pricing=context||await pricingContext(service,workspace);
- const usable=new Map<string,any>();for(const row of stored)if(row.time_zone===timeZone&&row.version===SUMMARY_VERSION&&row.pricing_key===pricing.keyFor(row.date))usable.set(row.date,row);
+ // v0.7 fix-staff (review finding 9): a final summary for a day older than the 30-day transcript retention is kept
+ // across SUMMARY_VERSION bumps. Its messages are gone, so recomputing it could only change a closed, billed day.
+ const settled=addDays(today,-31);
+ const usable=new Map<string,any>();for(const row of stored)if(row.time_zone===timeZone&&(row.version===SUMMARY_VERSION||(row.final&&row.date<settled))&&row.pricing_key===pricing.keyFor(row.date))usable.set(row.date,row);
  const missing=eachDay(from,to).filter(day=>!usable.get(day)?.final);
  if(missing.length){
   const computed=await computeDays(service,workspace.id,missing[0],missing[missing.length-1],timeZone,pricing);
@@ -548,9 +571,15 @@ export function applySubscriptionChange(existing:any,input:any,tier:any,today:st
  if(terms.currency!==existing.terms?.currency&&effective.slice(8)!=='01'&&effective!==start_date)return {error:'A currency change can only take effect from the first day of a month, so no month mixes currencies.'};
  if(effective<String(existing.terms_from||existing.start_date))return {error:'A change cannot take effect before the current plan started ('+ukDate(String(existing.terms_from||existing.start_date))+').'};
  if(effective>today)return {record:{...record,...mirror(existing.terms),terms:existing.terms,terms_from:existing.terms_from,history:existing.history||[],pending_change:{effective_date:effective,terms}}};
- const history=[...(existing.history||[])];
- if(effective>String(existing.terms_from||existing.start_date))history.push({from:existing.terms_from||existing.start_date,terms:existing.terms});
- return {record:{...record,...mirror(terms),terms,terms_from:effective===start_date&&!history.length?start_date:effective,history:history.slice(-60),pending_change:null}};
+ // v0.7 fix-staff (review finding 8): months before the customer's current month are closed (already statemented). A
+ // change dated into one is refused unless a platform owner asks to restate them (restate:true with a reason; the
+ // caller checks both). Either way the replaced terms are kept in history, so the earlier plan is never lost.
+ const closedBefore=monthFirst(monthOf(today));
+ if(effective<closedBefore&&input.restate!==true)return {error:'A change cannot take effect before '+ukDate(closedBefore)+': earlier months are closed. A platform owner can restate them with a reason.'};
+ const history=[...(existing.history||[]),{from:existing.terms_from||existing.start_date,terms:existing.terms,replaced_on:today,...(effective<=String(existing.terms_from||existing.start_date)?{superseded:true}:{})}];
+ // v0.7 fix-staff (review finding 7): a pending change dated after this one stays pending; it is not dropped.
+ const keepPending=existing.pending_change?.effective_date>effective?existing.pending_change:null;
+ return {record:{...record,...mirror(terms),terms,terms_from:effective,history:history.slice(-60),pending_change:keepPending}};
 }
 // Folds a pending change whose date has arrived into the current terms (idempotent).
 export function settlePending(subscription:any,today:string){
@@ -587,7 +616,7 @@ export async function billingOverview(service:any,workspace:any,options:any={}){
  const usedMinutes=charges.used_minutes,usedReplies=charges.used_replies;
  const percent=(used:number,included:number)=>included>0?Math.round(used/included*1000)/10:null;
  return {month,timeZone,today,currency:charges.currency,plan,
-  allowance:{minutes:{used:usedMinutes,included:charges.included_minutes,percent:percent(usedMinutes,charges.included_minutes)},replies:{used:usedReplies,included:charges.included_replies,percent:percent(usedReplies,charges.included_replies)}},
+  allowance:{minutes:{used:usedMinutes,included:charges.included_minutes,percent:percent(usedMinutes,charges.included_minutes)},replies:{used:usedReplies,included:charges.included_replies,percent:percent(usedReplies,charges.included_replies)},part_month:exact.part_month||null},
   overage:{minutes:charges.overage_minutes,replies:charges.overage_replies,minutes_charge:charges.overage_minutes_charge,replies_charge:charges.overage_replies_charge,total:charges.overage_charge},
   cap:{amount:exact.cap_amount,capped_conversations:exact.capped_conversations,absorbed_value:exact.absorbed_value},
   forecast:forecastMonth({dayRows:rows,today,firstDay,charges:exact,prices:plan}),charges};
@@ -638,17 +667,34 @@ export async function sendPlanUsageAlerts({service,workspaces,lock=(_key:string,
 // ---------- maintenance ----------
 // Builds missing daily summaries for every active customer (the last 35 days), settles plan changes that have come
 // into effect, and is safe to repeat.
+// v0.7 fix-staff (scope audit gap 14): a voice call record still open 30 minutes after it started (calls are limited
+// to 15 minutes) belongs to a process that stopped mid-call. It is closed at the length last written (live-voice.ts
+// writes it every 15 seconds), so those minutes are billed and the record no longer looks live. A record that never had
+// a length written (the process stopped in the first 15 seconds) stays at no length: it is never guessed.
+export async function reconcileOpenVoiceRecords({service,now=new Date()}:any){
+ const cutoff=new Date(now.getTime()-30*60_000).toISOString();
+ const open=(await readAll(service.entities.AgentUsage,{operation:{$in:VOICE_SESSION_OPERATIONS},status:'open',created_date:{$lt:cutoff}})).rows;
+ let closed=0;
+ for(const row of open){
+  await service.entities.AgentUsage.update(row.id,{status:'closed',ended_reason:'reconciled',ended_at:row.last_seen_at||row.created_date,reconciled_at:now.toISOString()});closed++;
+ }
+ return closed;
+}
 export async function maintainBilling({service,lock=(_key:string,work:any)=>work(),now=new Date()}:any){
  const workspaces=(await readAll(service.entities.Workspace,{customer_state:{$nin:['deleted','archived']}})).rows;
- const report={summaries:0,settled:0,failed:0};
+ const report={summaries:0,settled:0,failed:0,reconciled:0};
+ try{report.reconciled=await reconcileOpenVoiceRecords({service,now});}catch{report.failed++;}
  for(const ws of workspaces){
   try{
    const timeZone=validTimeZone(ws.display_timezone),today=localDay(now,timeZone),first=localDay(ws.created_date||now,timeZone);
    const from=[addDays(today,-35),first].sort().reverse()[0];
    if(from<today){const rows=await ensureDailySummaries(service,ws,from,addDays(today,-1),{now,lock});report.summaries+=rows.size;}
    const subscription=await subscriptionFor(service,ws.id),patch=settlePending(subscription,today);
-   if(patch){await lock('billing:'+ws.id,async()=>service.entities.CustomerSubscription.update(subscription.id,patch));
-    await recordStaffAudit(service,{workspaceId:ws.id,actor:'system',action:'plan.change_applied',before:{tier:subscription.terms?.tier_name,from:subscription.terms_from},after:{tier:patch.terms?.tier_name,from:patch.terms_from},reason:'Scheduled plan change took effect.'});report.settled++;}
+   if(patch){await lock('billing:'+ws.id,async()=>{
+    // Re-read under the lock (a staff save may have settled it already), then change and audit in one transaction.
+    const current=await subscriptionFor(service,ws.id),due=settlePending(current,today);if(!due)return;
+    await service.entities.CustomerSubscription.update(current.id,due);
+    await recordStaffAudit(service,{workspaceId:ws.id,actor:'system',action:'plan.change_applied',before:{tier:current.terms?.tier_name,from:current.terms_from},after:{tier:due.terms?.tier_name,from:due.terms_from},reason:'Scheduled plan change took effect.'});report.settled++;});}
   }catch{report.failed++;}
  }
  return report;

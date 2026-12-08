@@ -37,7 +37,7 @@ export default async function(req:Request){try{
   const appointment=appointmentConversation(conversation,routed)&&!conversation.voice_form;
   const config=appointment?forAppointmentType(withAppointmentTypes(routed),body.answers?.[TYPE_KEY]):routed;
   const types=appointment?appointmentTypes(routed):[];
-  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types}});
+  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types,manual:config.provider==='manual'}});
   if(body.action==='availability'){
    if(types.length>1&&!config.appointment_type)return Response.json({error:'Choose the appointment type first.',fields:{[TYPE_KEY]:'Choose the appointment type first.'}},{status:400});
    if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');
@@ -94,7 +94,9 @@ export default async function(req:Request){try{
   return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  });}
  if(body.action==='publish'){
-  const result=await atomic('callback-config:'+ws.id,async()=>{const d=await callbackDraft(ws.id);const config=validateConfig(d.draft.config);if(config.provider!=='manual'){if(config.provider!=='internal'){const host=await entity('AuthAccount').get(config.host_account_id).catch(()=>null);if(!host||host.disabled||(![ws.owner_email,...(ws.admin_emails||[])].map(v=>String(v).toLowerCase()).includes(host.email.toLowerCase())&&host.role!=='admin'))fail(403,'Choose an active host with access to this workspace.');}const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}
+  const result=await atomic('callback-config:'+ws.id,async()=>{const d=await callbackDraft(ws.id);const config=validateConfig(d.draft.config);if(config.provider==='internal'){if(config.host_workspace_id!==ws.id||!(config.host_account_id==='internal:'+ws.id||String(config.host_account_id||'').startsWith('internal:'+ws.id+':')))fail(400,'Internal calendar is not configured.');}
+   // e2e-staff: the internal calendar needs no connection check, and probing it refuses a paused assistant, which every customer is while onboarding finishes.
+   else if(config.provider!=='manual'){const host=await entity('AuthAccount').get(config.host_account_id).catch(()=>null);if(!host||host.disabled||(![ws.owner_email,...(ws.admin_emails||[])].map(v=>String(v).toLowerCase()).includes(host.email.toLowerCase())&&host.role!=='admin'))fail(403,'Choose an active host with access to this workspace.');const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}
    const previous=await entity('CallbackConfig').filter({workspace_id:ws.id,kind:'published'},'-version',1),version=(previous[0]?.version||0)+1;return entity('CallbackConfig').create({workspace_id:ws.id,kind:'published',version,inherit:d.draft.inherit!==false,default_version:d.defaults.version,config,published_by:user.id});});
   return Response.json({published:result,...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  }

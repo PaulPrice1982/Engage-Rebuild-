@@ -12,7 +12,7 @@
 //  requests            the platform queue of upgrade and credit requests
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
-import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,DEFAULT_ON_TENANT_CAPABILITIES,environmentCapabilities,providerReady,workspaceHasCapability} from '../../shared/capabilities.ts';
+import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,DEFAULT_ON_TENANT_CAPABILITIES,environmentCapabilities,providerReady,workspaceHasCapability,PRODUCTION_CAPABILITIES,capabilityWarnings} from '../../shared/capabilities.ts';
 import {TUNING_LIMITS,EAGERNESS,DEVICE_CLASSES} from '../../shared/voice-tuning.ts';
 import {voiceLimits} from '../../shared/voice-capacity.ts';
 import {LIVE_VOICES} from '../../shared/tenant-preferences.mjs';
@@ -20,7 +20,10 @@ import {readSpeedReference,saveSpeedReference} from '../../shared/speed-referenc
 import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
 import {warmEnabled,warmLimit} from '../../shared/answer-warm.ts';
 import {admissionCeilings} from '../../shared/chat-admission.ts';
-import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
+import {auditStaff,changedFields,requireStaffRole} from '../../shared/staff-governance.ts';
+import {ENTITLED_FEATURES} from '../../shared/entitlements.ts';
+// Per-customer entitlements that need no environment capability: the staff switch alone turns them on.
+const ENTITLEMENT_ONLY=(ENTITLED_FEATURES as readonly string[]).filter(key=>!(ENVIRONMENT_CAPABILITIES as readonly string[]).includes(key));
 
 // Features a customer can be given, what each needs, and what it does, in plain words for the screen.
 export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
@@ -28,7 +31,12 @@ export const FEATURES:Record<string,{label:string,detail:string,requires?:string
  native_voice_v1:{label:'Continuous voice (pilot)',detail:'Natural, always-listening voice with interruptions and short acknowledgements.'},
  native_claims_v1:{label:'One voice from start to finish (pilot)',detail:'Prices and facts are spoken in the same live voice, each sentence checked before it plays.',requires:'native_voice_v1'},
  small_talk_v1:{label:'Small talk',detail:'Offers the owner a switch for short, claim-free replies to greetings, thanks and similar messages.'},
- commerce_v1:{label:'Shop and payments',detail:'The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
+ commerce_v1:{label:'Shop and payments',detail:'Platform owner only. The customer can connect their store and payment account, and the assistant can show products, build a basket and hand over to secure payment. Purchases also need the customer’s own switch.'},
+ // v0.7 day-one gating (shared/entitlements.ts): off for every customer until ticked here. Only Detent staff can change
+ // them, each change is in the staff audit log, and while one is off the customer never sees it anywhere.
+ proactive_v1:{label:'Proactive messages',detail:'The customer can add messages that greet website visitors at the right moment. Off: hidden from the customer, and the website never shows them.'},
+ live_handover_v1:{label:'Live conversations',detail:'Visitors can ask for a person and the customer’s team can join the chat. Off: hidden from the customer, and visitors are offered a callback instead.'},
+ detent_actions_v1:{label:'Detent Actions',detail:'The customer can let the assistant call their own systems for visitors. Off: hidden from the customer, and the assistant is never given these tools.'},
 };
 // The tenant capabilities this screen switches. streaming_answers_v1 is a tenant capability kept for reporting only
 // (streaming follows STREAM_ANSWERS and streaming_answers_off), so it has no switch here: listing it showed a blank
@@ -93,7 +101,7 @@ export function workspaceControls(workspace:any,env:any=process.env){
  const allowed=environmentCapabilities(env);
  const limits=voiceLimits(workspace,env);
  return {
-  features:STAFF_FEATURES.map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:allowed.has(key)})),
+  features:STAFF_FEATURES.map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:ENTITLEMENT_ONLY.includes(key)||allowed.has(key),entitlement:(ENTITLED_FEATURES as readonly string[]).includes(key)})),
   settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:LIVE_VOICES.includes(workspace?.realtime_voice_name)?workspace.realtime_voice_name:'marin',
    daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],limitsFor(env).daily_message_limit),minute_message_limit:clampInt(workspace?.minute_message_limit??20,limitsFor(env).minute_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),
@@ -107,6 +115,8 @@ export function platformControls(env:any=process.env){
  return {
   capabilities:ENVIRONMENT_CAPABILITIES.map(key=>({key,enabled:allowed.has(key),tenant:(TENANT_CAPABILITIES as readonly string[]).includes(key)})),
   configured:typeof env.ENGAGE_CAPABILITIES==='string',
+  // v0.7 day-one gating: the documented production list, and what is wrong with this environment's setting, if anything.
+  production:[...PRODUCTION_CAPABILITIES],warnings:capabilityWarnings(env),
   providers:{openai:providerReady('openai',env),elevenlabs:providerReady('elevenlabs',env)},
   switches:{answer_cache:answerCacheEnabled(env),answer_warm:warmEnabled(env),answer_warm_limit:warmLimit(env),speech_cache:env.SPEECH_CACHE!=='off',native_claims_verify:env.NATIVE_CLAIMS_VERIFY==='transcript'?'transcript':'audio',
    live_voice_max_sessions:voiceLimits({},env).platform,voice_tuning:!!env.VOICE_TUNING},
@@ -137,9 +147,15 @@ export default async function(req:Request){
   if(body.action==='save'){
    const result=staffChanges(workspace,body.values||{});
    if(result.error)return Response.json({error:result.error},{status:400});
+   // RC2 audit: Shop and payments takes payments for the customer, so only a platform owner switches it on or off. The
+   // other plan features stay with any Detent administrator; every change is audited below.
+   if('capabilities' in result.changes&&workspaceHasCapability(workspace,'commerce_v1')!==workspaceHasCapability({...workspace,...result.changes},'commerce_v1')){const denied=requireStaffRole(user,'owner');if(denied)return denied;}
    const updated=await service.entities.Workspace.update(workspace.id,{...result.changes,controls_updated_by:user.email,controls_updated_at:new Date().toISOString()});
    const diff=changedFields(workspace,result.changes,Object.keys(result.changes));
    if(diff.changed.length)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.staff_controls_saved',before:diff.before,after:diff.after});
+   // v0.7 day-one gating: each feature switched on or off for the customer is also its own audit entry, by name.
+   for(const key of ENTITLED_FEATURES){const was=workspaceHasCapability(workspace,key),now=workspaceHasCapability({...workspace,...result.changes},key);
+    if(was!==now)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.feature_'+(now?'on':'off'),before:{feature:FEATURES[key]?.label||key,on:was},after:{feature:FEATURES[key]?.label||key,on:now}});}
    return Response.json({workspace:updated,...workspaceControls(updated)});
   }
   if(body.action==='clearAnswers'||body.action==='refresh'){
