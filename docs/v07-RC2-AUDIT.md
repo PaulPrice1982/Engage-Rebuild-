@@ -398,6 +398,18 @@ fix-threads f2cdadd gate: 1129 tests, 1127 pass, 0 fail, 2 cancelled (Node 22); 
 
 **Scope conflict raised at 00:00 UTC:** the orchestrator decided to keep visio out of RC2 and cherry-pick only fix-a11y's accessibility commits. But all five visio commits (03e0bbf, 9fd9e8a, eed5bcb, fda6795, 23dc5fe) are ancestors of FINAL local-int f38e922. Three of them (03e0bbf, 9fd9e8a, eed5bcb) are also in fix-handover da2c6f3 and fix-qa. Excluding them would also fail A6 (step types plus instant replies returning to the flow). Auditor recommendation: keep visio and merge the a11y fixes on top. If it is excluded, A6 is a Blocker unless Paul accepts it in writing. On the candidate: check the shipped designer is the one the a11y fixes (H5, H6) were tested on. **Resolved at 23:59 UTC: decision reversed.** Visio stays in RC2 via local-int, and fix-a11y 28353ea is merged whole (its own 8 accessibility commits, 2db65ab to 28353ea). A6 is graded normally.
 
+**Feeder gates (Node 22, 08/12/2026, about 00:05 UTC):** each also ran lint, typecheck, workflows and build, all exit 0.
+
+| Feeder | pnpm test |
+|---|---|
+| fix-threads 3cc5e9d | 1128 pass, 0 fail, 10 cancelled |
+| fix-handover da2c6f3 | 1093 pass, 0 fail, 10 cancelled |
+| fix-sql f2af2e4 | 1041 pass, 0 fail, 10 cancelled |
+
+The cancellations are the Node 22 voice-client, mode-switch and answer-streaming ones; none of these branches carries fix-tests.
+
+From here on, branch heads get code reads only and full gates run on the merged rc2 head and the candidate, because heads now move faster than a gate run. Later finals noted: fix-threads 0ddf65d (1140/1140 claimed, with a new e2e-voice form-mid-reply test), fix-polish 3bc0fc2, fix-booking-mode 45ccf95.
+
 ## Findings
 
 _Final audit._
