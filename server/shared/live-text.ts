@@ -2,6 +2,8 @@
 // so each reply starts at once. A session closes after IDLE_MS without a message; the next message opens a new one and
 // replays the recent conversation into it, so a restart or an idle close loses nothing. Server-side only: the API key
 // never reaches the browser, and nothing from one conversation is ever sent to another conversation's session.
+// v0.7 provider busy: provider failures carry their status and Retry-After, so typed chat can retry or fall back calmly.
+import {providerError,parseRetryAfter,realtimeError} from './provider-retry.ts';
 import {liveModel,runTurn,TOOLS} from './live-brain.ts';
 
 export const IDLE_MS=3*60*1000;
@@ -48,12 +50,15 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
    // v0.7 fix-staff (scope audit gap 14): each response's provider usage goes to the turn that asked for it.
    if(event.response?.usage)try{holder.session?.onUsage?.(event.response.usage);}catch{}
    const w=waiting.shift();if(w)w.resolve(event);else done.push(event);}
-  else if(event.type==='error'&&event.error?.type!=='invalid_request_error'){fail(Error('Live error'));}
+  else if(event.type==='error'&&event.error?.type!=='invalid_request_error'){fail(realtimeError(event.error));}
  });
  socket.on('error',()=>{if(holder.session)holder.session.closed=true;fail(Error('Live connection error'));});
  socket.on('close',()=>{closed=true;if(holder.session)holder.session.closed=true;fail(Error('Live connection closed'));});
  await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Live connection timed out')),timeoutMs);(timer as any).unref?.();
-  socket.once('open',()=>{clearTimeout(timer);resolve();});socket.once('error',(e:any)=>{clearTimeout(timer);reject(e);});});
+  socket.once('open',()=>{clearTimeout(timer);resolve();});socket.once('error',(e:any)=>{clearTimeout(timer);reject(e);});
+  // A refused handshake (429 rate limit, 5xx) keeps its status and Retry-After.
+  socket.once('unexpected-response',(_req:any,res:any)=>{clearTimeout(timer);try{socket.terminate?.();}catch{}
+   reject(providerError('Live connection refused',{status:Number(res?.statusCode)||0,retryAfterMs:parseRetryAfter(res?.headers?.['retry-after'])}));});});
  const send=(event:any)=>{if(!closed)socket.send(JSON.stringify(event));};
  send({type:'session.update',session:{type:'realtime',instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['text']}});
  const session:Session={send,closed,lastUsed:Date.now(),busy:Promise.resolve(),responses,seen:new Set<string>(),
@@ -88,7 +93,7 @@ const connectionLost=(error:any)=>/Live connection (?:closed|error)/.test(String
 
 // One typed turn. history: earlier messages of THIS conversation only ({id?,role:'visitor'|'agent',content}).
 // userMessageId: the stored visitor message this turn answers, so a later turn knows Live already has it.
-export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,userMessageId='',tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions,onUsage,workspaceId='',visitorKey=''}:{conversationId:string,apiKey:string,instructions:string,
+export async function liveTextTurn({conversationId,apiKey,instructions,history=[],userText,userMessageId='',tools,onHolding=(_text:string)=>{},open=openTextSession,now=Date.now,toolDefinitions,onUsage,workspaceId='',visitorKey='',turnTimeoutMs=TURN_TIMEOUT_MS}:{conversationId:string,apiKey:string,instructions:string,turnTimeoutMs?:number,
  history?:{id?:string,role:string,content:string}[],userText:string,userMessageId?:string,tools:(name:string,args:any)=>Promise<any>,onHolding?:(text:string)=>void,open?:typeof openTextSession,now?:()=>number,toolDefinitions?:any[],onUsage?:(usage:any)=>void,workspaceId?:string,visitorKey?:string}){
  sweep(now());
  const recent=history.slice(-HISTORY_REPLAY);
@@ -124,7 +129,10 @@ export async function liveTextTurn({conversationId,apiKey,instructions,history=[
   const current=await connect();current.onUsage=onUsage;
   const before=current.responses||0;
   // One turn at a time per conversation.
-  const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:current.nextDone,userText,tools,onHolding}),TURN_TIMEOUT_MS));
+  const result=current.busy.catch(()=>{}).then(()=>timeout(runTurn({send:current.send,nextDone:()=>current.nextDone().then((done:any)=>{
+   // A response OpenAI failed (a rate limit or server error mid-session) is a provider error, not an empty reply.
+   if(done?.response?.status==='failed')throw realtimeError(done.response.status_details?.error||{type:done.response.status_details?.reason||'failed'});
+   return done;}),userText,tools,onHolding}),turnTimeoutMs));
   current.busy=result.catch(()=>{});current.lastUsed=now();current.inFlight=(current.inFlight||0)+1;
   try{const value=await result;if(userMessageId)current.seen?.add(String(userMessageId));return value;}
   catch(error){
