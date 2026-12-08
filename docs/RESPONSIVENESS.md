@@ -123,15 +123,20 @@ screen; voice from the end of the visitor's speech to the first audio of the ans
 **Benchmark (no OpenAI key needed).** `node --import tsx scripts/latency-bench.ts [--samples 20] [--profile file.json]`
 runs the real API on a temporary SQLite copy with invented businesses and replays every OpenAI call from a timing
 profile. Paths: typed through Live (with the widget's early answer and collect loop), spoken turns through
-converseWithAgent, and Live voice (the real voice brain and tools, with the model's events replayed). The default
+converseWithAgent, and Live voice (the real voice brain and tools, with the model's events replayed). Typed is timed
+in Chromium (`typed_browser`, the default): the widget is served by Vite, and a timer inside the page runs from the
+Enter key to the animation frame in which the reply's words are first in the page. Each row also gives the server's
+p95 (for Live voice, Live's tool call reaching Engage to Engage's `response.create`) and Live model rounds per turn.
+`--print-profile` writes the default profile to edit. The default
 profile is the doc estimates (answer call about 1.8 s, AI check about 1.8 s, Live 450 ms to first token, voice turn
 detection 650 ms of silence); `--profile` takes a JSON file with any part of `DEFAULT_PROFILE` replaced, for example
 real Dev timings. The figures are estimates: Engage's own time is real, provider time is assumed.
 
 **Release gate.** The last test in tests/server/responsiveness.test.ts runs the benchmark (20 samples per reply type and
 path) and always checks the measurement is sound. The 1 s and 2 s thresholds are reported, not enforced, until the speed
-work lands: `LATENCY_GATE=enforce pnpm test` enforces them on every path, `LATENCY_GATE=typed,live_voice` on the paths
-listed, and changing `GATE_DEFAULT` to `'enforce'` in that test makes it permanent.
+work lands: `LATENCY_GATE=enforce pnpm test` enforces them on every path, and a list such as
+`LATENCY_GATE=typed_browser,live_voice` on the paths listed (`typed_browser`, `converse`, `live_voice`). Changing
+`GATE_DEFAULT` to `'enforce'` in that test makes it permanent.
 
 **Procedure on Dev (Tony).** Use a test business with approved knowledge (including a price), published instant
 replies and an assistant that asks a follow-up question. Use a normal widget session on the customer's page, not Try
