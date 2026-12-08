@@ -654,6 +654,15 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **Still open before GO:** R1 (widget `randomUUID` on http pages), R2 (TONY-SETUP Team routing, appointment length and booking wording), and the three rehearsal Mediums.
 
+## Pre-reviews of the rehearsal fixes (08/12/2026)
+
+| Branch and commit | Item | Result |
+|---|---|---|
+| fix-sql df5caef | R2 labels | **PASS.** All 83 bold labels in `docs/bridal/TONY-SETUP.md` checked against `src/` and `server/content`. Every one exists in the UI apart from the doc's own checklist headings (lines 29, 46, 53). The Enquiry option reads "Use How appointment requests are handled" (`BdHandoffSettings.jsx:16`), as the UI does. Step order still to be walked against the screens on the candidate |
+| fix-limits b194ae6 | R1 `src/lib/randomId.js` | **PASS.** Falls back from `randomUUID` to `getRandomValues` to `Math.random`, each guarded, and builds a v4 UUID. Used by `BdCallbackForm` and `WidgetChat`. Portal and admin call sites (CustomerOnboardingWizard, AgentPlayground, QuestionEditorDialog, TeamHandoverEditor) and the voice-on-http message are still to land |
+| fix-limits b194ae6 | `server/shared/openai-log.ts` | **PASS, no leak path.** Logs only the call name, status, `error.code` or `error.type`, model and `x-request-id`, each through `^[A-Za-z0-9._:/-]{1,120}$`. `error.message` (which can echo part of a key) and request bodies are never read; AbortError is not logged. Wired into `ai.ts:36-37`, `live-voice.ts:212-214` and `live-brain-voice.ts:34-36` |
+| fix-limits b194ae6 | `server/runtime/startup-check.ts` | **Fatal split right.** SQL settings and the API's PUBLIC_ORIGIN stop start-up (`index.ts:18`, `worker.ts:18`); everything else is logged by name only. Two Low changes requested (owner fix-limits): (a) checks run only when NODE_ENV is production, so a box that forgets NODE_ENV gets no checks and no Secure cookie: add an error when PUBLIC_ORIGIN is https but NODE_ENV is not production; (b) STAFF_AUDIT_KEY, ENGAGE_PLATFORM_OWNERS and STAFF_AUDIT_ANCHOR_EMAIL are "Required" in GO-LIVE.md:78-80 but logged as warnings: log them as errors |
+
 ## Findings
 
 _Final audit._
