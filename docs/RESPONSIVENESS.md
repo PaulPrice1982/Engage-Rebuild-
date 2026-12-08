@@ -112,3 +112,39 @@ delays audio. A finished field question ("When is the big day?") is caught when 
 question while it is still being said. How much of the question the visitor hears depends on how far the words run
 ahead of the audio on a real call, which these tests cannot reproduce; step 6 of docs/VOICE-MANUAL-TEST.md measures it.
 The saved transcript was already clean and still is.
+
+## RC2.1 speed
+
+### Reply on screen sooner: the rest of a typed turn is pushed (review F15, 08/12/2026)
+
+**Problem.** A typed turn sends the checked answer early (`partial:true`), and the widget then resent the same `turnId` until the full reply was recorded (`collectTurn`: every 250 ms five times, then every 600 ms, then every 1.5 s). The full reply reached the screen only at the next resend after it was ready, and every resend cost a shared per-address `RateCounter` UPDATE (`server/app.ts`, the `/api` limit) plus a `Conversation` read and the turn checks (`server/functions/chatWithAgent/entry.ts`, the `conversationId` branch). For a checked question the early reply is Live's holding line, so the checked answer itself waited for a resend.
+
+**Change.** The widget now also sends `push:true`. The rest of a turn always finishes in the process that sent the early answer (it is the same request; `server/shared/early-answer.ts`, `withEarlyAnswer`), so that process sends it down the same HTTP response the moment it is ready. The reply is two JSON lines (`application/x-ndjson`): the early answer, then `{final:true,status,body}` where `body` is exactly what the resend would have collected (including a `409` "replaced by a newer message"). `server/app.ts` writes each line as it is produced (`sendPushed`) instead of gathering the reply first.
+
+- **Works across 4 serving processes.** No later request has to reach the process that holds the turn, so nothing depends on IIS ARR routing, cookies or shared state.
+- **Falls back to today's polling.** If the second line never arrives (a proxy cut the response, a turn failed, or it took longer than 30 seconds, `PUSH_LIMIT_MS`), the widget resends the turn exactly as before (`collectTurn`, unchanged). An older server, or `ENGAGE_TURN_PUSH=off`, replies with the single early-answer JSON and the widget polls as before.
+- **Unchanged:** the client's holding line ("Let me just check that for you…" while the visitor waits), the early checked answer and streamed first checked sentence (still the first line), every check on the answer (the pushed reply is the recorded, checked reply; nothing unchecked is sent), and the rate limit: the one request a turn now makes is still counted per address in the shared counter, the same as before. A turn simply stops costing three or more extra counted requests.
+- `chatWithAgent/entry.ts` is not touched.
+
+### Measured (before and after, same settings)
+
+`node scripts/load/scale-run.mjs --customers 25 --conversations 2 --turns 3 --instances 4 --widget-poll 0`, adding `--push` for "after". 150 typed turns each, 4 serving processes, local SQLite and the simulated model (about 1.1 s for a checked answer), so these are not SQL Server or provider times. **Screen gap** is the browser having the full reply minus the server having it (qualify's `full_ms` minus the reply's own `turn_trace.timings.answer_ready_ms`, both from the start of the request). It is the poll delay `client_displayed_ms - answer_ready_ms` was carrying, without the widget's drawing time. Statements are database statements counted by `/api/metrics` for the `chatWithAgent` route, all processes, divided by turns served.
+
+| Run | Screen gap p50 / p95 | Checked reply on screen p50 / p95 | Instant reply, full, p50 / p95 | Requests per turn | Statements per turn |
+|---|---|---|---|---|---|
+| Before, resend every 150 ms (harness default) | 140 ms / 165 ms | 1,198 ms / 1,363 ms | 161 ms / 175 ms | 4.13 | 35.5 |
+| Before, resend every 600 ms (the widget's interval after its first five resends) | 607 ms / 616 ms | 1,600 ms / 1,773 ms | 615 ms / 640 ms | 2.32 | 31.5 |
+| **After, pushed** | **5 ms / 11 ms** | **1,089 ms / 1,263 ms** | **9 ms / 48 ms** | **1.00** | **28.7** |
+
+All 150 turns were pushed in the "after" run (0 resends, 0 errors, 0 deadline misses in any run). Pushing removes 6.8 statements a turn against the 150 ms harness (19%) and 2.8 against the 600 ms widget schedule, and the per-address `RateCounter` UPDATE falls from 4.13 to 1 a turn. The widget's real schedule resends at 250 ms for the first 1.25 s and then 600 ms, so for a checked answer ready at about 1.1 to 1.5 s the visitor was waiting up to 600 ms more than they now do.
+
+The shared latency harness (`claude/v07-rc21-lat-bench`) was not pushed when this was measured; rerun these with it once it is. `scripts/load/qualify.mjs --push` and `scale-run.mjs --push --poll MS` reproduce the table.
+
+### IIS (production)
+
+The pushed reply needs IIS to pass the two lines on as they arrive. If IIS holds the response until it ends, nothing breaks: the visitor sees the client holding line, then the early answer and the full reply together, still sooner than the next resend would have brought them. To get the early line through at once:
+
+- **ARR response buffering:** IIS Manager, server node, Application Request Routing Cache, Server Proxy Settings, **Response buffer threshold (KB) = 0** (`system.webServer/proxy` `responseBufferLimit="0"`, server level). Tony: change this on Dev and production. Command: `Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/proxy' -Name 'responseBufferLimit' -Value 0`.
+- **Dynamic compression:** leave `application/x-ndjson` out of `dynamicTypes` (it is not in the IIS default list). If dynamic compression has been set to `*/*`, add `application/x-ndjson` with `enabled="false"`.
+- **Timeout:** the existing ARR proxy timeout (3 minutes, `deploy/Install-IIS.ps1`) is far above the 30 second push limit. No change.
+- **Check:** in a browser's network tab on the widget, a typed question's `chatWithAgent` reply has `Content-Type: application/x-ndjson` and `X-Engage-Push: 1`, and the early answer is drawn before the reply has finished. Rollback without a release: `ENGAGE_TURN_PUSH=off` on the API services.

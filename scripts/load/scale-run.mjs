@@ -19,6 +19,7 @@
 // SQLite serialises writes across processes (one writer at a time), so a two-process SQLite run shows correctness and
 // per-process cost, not SQL Server throughput. Simulated model times measure Engage's own overhead only.
 import {spawn} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -27,6 +28,8 @@ import {randomBytes} from 'node:crypto';
 const arg=(name,fallback)=>{const i=process.argv.indexOf('--'+name);if(i<0)return fallback;const v=process.argv[i+1];return v===undefined||v.startsWith('--')?true:v;};
 const customers=Math.max(1,Number(arg('customers',100))),conversations=Math.max(1,Number(arg('conversations',2))),turns=Math.max(1,Number(arg('turns',2)));
 const instances=Math.max(1,Math.min(8,Number(arg('instances',2)))),think=String(arg('think','2000-6000')),widgetPoll=Number(arg('widget-poll',20000));
+// RC2.1 speed (review F15): --push drives the widget's pushed reply; --poll sets the resend interval (default 150 ms).
+const push=arg('push',false)===true,pollMs=Number(arg('poll',150));
 const facts=Number(arg('facts',2)),label=String(arg('label','scale-'+customers+'x'+conversations+'-'+instances+'p')),out=String(arg('out',''));
 const basePort=Number(arg('port',3401));
 const dir=mkdtempSync(join(tmpdir(),'engage-scale-run-')),secret=randomBytes(32).toString('hex');
@@ -63,10 +66,17 @@ try{
  const users=customers*conversations;
  const loadStarted=Date.now();
  const qualifyOut=join(dir,'qualify.json');
- await run(['scripts/load/qualify.mjs','--bases',bases.join(','),'--tenants',keysFile,'--users',String(users),'--turns',String(turns),'--think',think,'--spread','--widget-poll',String(widgetPoll),'--label',label,'--out',qualifyOut]);
+ await run(['scripts/load/qualify.mjs','--bases',bases.join(','),'--tenants',keysFile,'--users',String(users),'--turns',String(turns),'--think',think,'--spread','--widget-poll',String(widgetPoll),'--label',label,'--out',qualifyOut,'--poll',String(pollMs),...(push?['--push']:[])]);
  sampling=false;await sampler;
  const finals=await Promise.all(bases.map(metrics));
- const load=JSON.parse(readFileSync(qualifyOut,'utf8'));delete load.turns_detail;
+ const load=JSON.parse(readFileSync(qualifyOut,'utf8'));
+ // RC2.1 speed (review F15): the gap between the server having the full reply (the reply's own turn trace, answer_ready_ms
+ // and total_ms from the start of the request) and the visitor's browser having it (qualify's full_ms from sending).
+ const screen=(()=>{try{const db=new DatabaseSync(join(dir,'engage.sqlite'),{readOnly:true});const read=db.prepare('SELECT json_extract([data],\'$.turn_trace.timings.answer_ready_ms\') AS ready,json_extract([data],\'$.turn_trace.timings.total_ms\') AS total FROM "Message" WHERE [id]=?');
+  const gaps=[],readyGaps=[];for(const row of load.turns_detail||[]){if(!row.messageId||row.full_ms==null)continue;const t=read.get(row.messageId);if(t?.total==null)continue;gaps.push(row.full_ms-Number(t.total));if(t.ready!=null)readyGaps.push(row.full_ms-Number(t.ready));}
+  db.close();const p=(list,q)=>{const s=[...list].sort((a,b)=>a-b);return s.length?s[Math.min(s.length-1,Math.ceil(q/100*s.length)-1)]:null;};
+  return {turns_measured:gaps.length,after_total_ms:{p50:p(gaps,50),p95:p(gaps,95),max:p(gaps,100)},after_answer_ready_ms:{p50:p(readyGaps,50),p95:p(readyGaps,95),max:p(readyGaps,100)}};}catch(error){return {error:String(error?.message||error)};}})();
+ delete load.turns_detail;load.screen_gap=screen;
  const routeDelta=(after,before,name)=>{const a=after.queries?.routes?.[name]||{requests:0,queries:0},b=before.queries?.routes?.[name]||{requests:0,queries:0};return {requests:a.requests-b.requests,statements:a.queries-b.queries};};
  const perInstance=bases.map((b,k)=>{
   const chat=routeDelta(finals[k],baseline[k],'chatWithAgent'),widget=routeDelta(finals[k],baseline[k],'widget-config');
@@ -75,7 +85,9 @@ try{
    widget_checks:widget.requests,widget_statements:widget.statements,statements_per_widget_check:widget.requests?+(widget.statements/widget.requests).toFixed(3):null,
    config_cache:finals[k].config_cache,lock_families:Object.fromEntries(Object.entries(finals[k].locks?.families||{}).map(([f,v])=>[f,{count:v.count,failed:v.failed,wait_ms_max:Math.round(v.wait_ms_max),waits_over_1s:v.waits_over_1s}]))};
  });
- const report={label,engine:'sqlite',customers,conversations_per_customer:conversations,visitors:users,turns_per_visitor:turns,instances,think_ms:think,widget_poll_ms:widgetPoll,facts_per_customer:facts,
+ const served=load.served_turns||0,chatStatements=perInstance.reduce((n,p)=>n+(p.chat_statements||0),0),chatRequests=perInstance.reduce((n,p)=>n+(p.chat_requests||0),0);
+ load.per_turn={chat_requests:served?+(chatRequests/served).toFixed(2):null,statements:served?+(chatStatements/served).toFixed(2):null};
+ const report={label,engine:'sqlite',push,poll_ms:pollMs,customers,conversations_per_customer:conversations,visitors:users,turns_per_visitor:turns,instances,think_ms:think,widget_poll_ms:widgetPoll,facts_per_customer:facts,
   seed_seconds:+seedSeconds.toFixed(1),load_seconds:+((Date.now()-loadStarted)/1000).toFixed(1),node:process.version,per_instance:perInstance,load,
   note:'Local SQLite with the simulated model (never production evidence). SQLite allows one writer at a time across processes, so throughput here is not SQL Server throughput; memory and statements per request are per process and carry over.'};
  console.log(JSON.stringify(report,null,1));

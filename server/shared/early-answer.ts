@@ -6,6 +6,20 @@
 // the recorded outcome, or "still being answered" until it is ready. No streaming is needed, so nothing depends on a
 // proxy passing chunked responses through. Turns without an early answer (clarifications, bookings, handoffs,
 // anything not grounded) reply exactly as before.
+//
+// RC2.1 speed (review F15, 08/12/2026): the resend loop added up to 600 ms (often 1.5 s) between "reply recorded on the
+// server" and "reply on screen", and each resend cost a shared rate-limit UPDATE and a Conversation read. The widget now
+// also sends push:true. The rest of the turn always finishes in the process that sent the early answer (it is the same
+// request), so that process can send it down the same HTTP response the moment it is ready: no polling, no extra
+// database statement, and nothing that depends on which of the serving processes a later request reaches. The reply is
+// then two JSON lines (application/x-ndjson): the early answer, then {final:true,status,body} with exactly the reply
+// the resend would have collected. If the second line never arrives (a proxy cut the response, the turn outlived
+// PUSH_LIMIT_MS, the turn failed), the widget falls back to the resend loop, which works exactly as before.
+// ENGAGE_TURN_PUSH=off turns pushing off (the reply is then the single early-answer JSON, as before).
+export const PUSH_CONTENT_TYPE='application/x-ndjson; charset=utf-8';
+// Longer than the turn's own deadlines (8 s connection, 20 s turn); after this the widget's resend loop takes over.
+export const PUSH_LIMIT_MS=30_000;
+export const turnPushEnabled=(env:any=process.env)=>String(env.ENGAGE_TURN_PUSH||'on').trim().toLowerCase()!=='off';
 
 export function earlyAnswerPayload(early:any){
  if(!early||typeof early.answer!=='string'||!early.answer.trim()||!early.conversationId||!early.sessionToken)return null;
@@ -16,7 +30,7 @@ export function earlyAnswerPayload(early:any){
 }
 
 // run(onAnswerReady) starts the turn and resolves to its normal Response.
-export async function withEarlyAnswer(run:(onAnswerReady:(early:any)=>void)=>Promise<Response>){
+export async function withEarlyAnswer(run:(onAnswerReady:(early:any)=>void)=>Promise<Response>,{push=false,limitMs=PUSH_LIMIT_MS}:{push?:boolean,limitMs?:number}={}){
  let release:(value:any)=>void=()=>{};
  const early=new Promise<any>(resolve=>{release=resolve;});
  const full=run(value=>{const payload=earlyAnswerPayload(value);if(payload)release(payload);});
@@ -25,5 +39,27 @@ export async function withEarlyAnswer(run:(onAnswerReady:(early:any)=>void)=>Pro
  if(first.error)throw first.error;
  // The rest of the turn finishes in the background and is recorded against the turn as usual.
  full.catch(()=>console.error('A turn failed after its early answer was sent.'));
- return Response.json(first.payload);
+ if(!push)return Response.json(first.payload);
+ return pushedReply(first.payload,full,limitMs);
+}
+
+// The early answer at once, then the full reply as it would have been collected. A failed turn, a server error or a
+// turn that outlives limitMs ends the response without the second line, so the widget collects it as before (the
+// recorded outcome, "still being answered", or "could not be completed").
+function pushedReply(payload:any,full:Promise<Response>,limitMs:number){
+ const encoder=new TextEncoder();let timer:any;
+ const body=new ReadableStream({
+  async start(controller){
+   controller.enqueue(encoder.encode(JSON.stringify(payload)+'\n'));
+   try{
+    const response=await Promise.race([full,new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),limitMs);timer.unref?.();})]);
+    if(response&&response.status<500){
+     const data=await response.json().catch(()=>null);
+     if(data&&typeof data==='object')controller.enqueue(encoder.encode(JSON.stringify({final:true,status:response.status,body:data})+'\n'));
+    }
+   }catch{/* the widget collects the outcome by resending the turn */}
+   finally{clearTimeout(timer);controller.close();}
+  },
+ });
+ return new Response(body,{status:200,headers:{'Content-Type':PUSH_CONTENT_TYPE,'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no','X-Engage-Push':'1'}});
 }
