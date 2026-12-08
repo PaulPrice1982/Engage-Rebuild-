@@ -35,7 +35,7 @@ export default function BdHandoffSettings({ workspace = null, meta, onChange, on
             {METHODS.map(([value, label, help]) => (
               <label key={value} className="ep-method">
                 <input type="radio" name="booking-method" value={value} checked={method === value} onChange={() => set({ booking_mode: value, booking_mode_requested: value })} />
-                <span><strong>{label}</strong><small>{help}</small>{value === 'booking_link' && handling?.bookingLink === false && <small role="note">Your Calendar setting is Enquiry form only, so no booking link is offered.</small>}</span>
+                <span><strong>{label}</strong><small>{help}</small>{value === 'booking_link' && handling?.bookingLink === false && <small role="note">Your appointment setting is Enquiry form only, so no booking link is offered.</small>}</span>
               </label>
             ))}
           </fieldset>

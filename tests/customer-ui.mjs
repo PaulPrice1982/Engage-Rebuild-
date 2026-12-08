@@ -186,7 +186,7 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const linkHow=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling',base44:{functions:{invoke:async()=>({data:{handling:{chosen:'enquiry',effective:'enquiry',bookingLink:false}}})}}});
  const linkProps={workspace:{id:'w-link'},meta:{booking_mode:'booking_link',booking_link_url:'https://ivorylane.example.invalid/book'},onChange(){},onSaveTeam(){}};
  linkHow.render(linkProps);await flush();const linkTree=linkHow.render(linkProps);
- check(words(linkTree).includes('Your Calendar setting is Enquiry form only, so no booking link is offered.'),'the booking link option says it is not offered under Enquiry form only');
+ check(words(linkTree).includes('Your appointment setting is Enquiry form only, so no booking link is offered.'),'the booking link option says it is not offered under Enquiry form only');
  // The diary option names the connected diary.
  for(const [provider,label] of [['outlook','Book into our Outlook diary'],['google-calendar','Book into our Google diary'],['internal','Book into our Engage calendar']]){
   const named=mount('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke:async()=>({data:{handling:{chosen:'diary',effective:'diary',provider,diary:'',changed_at:'',changed_by:'',unavailable:null,diaryReason:''}}})}}});

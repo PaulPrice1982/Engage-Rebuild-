@@ -30,7 +30,14 @@ const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('lis
 const API='http://127.0.0.1:'+(server.address() as any).port;
 test.after(async()=>{await handover.settleHandovers();await new Promise(resolve=>server.close(resolve));await store.closeDatabase().catch(()=>{});rmSync(dir,{recursive:true,force:true});});
 
-const outbox=()=>{try{return readdirSync(join(dir,'outbox')).sort().map(name=>JSON.parse(readFileSync(join(dir,'outbox',name),'utf8')));}catch{return [];}};
+// The outbox is read file by file: a message still being written (the background jobs send while a test runs) is skipped
+// rather than emptying the whole read, and new mail is found by file name, not by position, since two messages written in
+// the same millisecond can sort either way. Under full-suite load both happened and an alert was missed.
+const outboxNames=()=>{try{return readdirSync(join(dir,'outbox')).sort();}catch{return [];}};
+const readMail=(name:string)=>{try{return JSON.parse(readFileSync(join(dir,'outbox',name),'utf8'));}catch{return null;}};
+const outbox=()=>outboxNames().map(readMail).filter(Boolean);
+const mailMark=()=>new Set(outboxNames());
+const mailSince=(mark:Set<string>)=>outboxNames().filter(name=>!mark.has(name)).map(readMail).filter(Boolean);
 async function waitFor<T>(check:()=>Promise<T>|T,ms=5000):Promise<T>{const end=Date.now()+ms;for(;;){const value=await check();if(value||Date.now()>end)return value;await new Promise(r=>setTimeout(r,50));}}
 async function post(name:string,body:any,headers:any={}){
  const response=await fetch(API+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,...headers},body:JSON.stringify(body)});
@@ -111,7 +118,7 @@ test('H2: an Outlook refresh refused for good is never silent: booking falls bac
  const shop=await outlookShop('reconnect');
  await store.entity('OAuthConnection').update(shop.connection.id,{expires_at:new Date(Date.now()-60_000).toISOString()});
  graph.refuseRefresh=true;
- const before=outbox().length;
+ const before=mailMark();
  const {v,times}=await callbackVisitor(shop.workspace.embed_key);
  assert.deepEqual(times.slots,[],'no times are offered');
  assert.match(times.reason,/team will arrange a time/,'the visitor is told plainly what happens next');
@@ -120,7 +127,7 @@ test('H2: an Outlook refresh refused for good is never silent: booking falls bac
  assert.doesNotMatch(JSON.stringify(connection),/refresh-1|graph-access/,'tokens stay encrypted');
  const flagged=await waitFor(async()=>(await store.entity('Workspace').get(shop.workspace.id)).calendar_health?.state==='reconnect_needed');
  assert.ok(flagged,'the workspace is flagged');
- const mail=await waitFor(()=>outbox().slice(before).find((m:any)=>m.to===shop.email&&/reconnect your diary/.test(m.subject)));
+ const mail=await waitFor(()=>mailSince(before).find((m:any)=>m.to===shop.email&&/reconnect your diary/.test(m.subject)));
  assert.ok(mail,'the owner is emailed');assert.match(mail.body,/enquiry form/);assert.match(mail.body,/Calendar connections/);assert.doesNotMatch(mail.subject+mail.body,/—/,'no em dashes');
  // The visitor can still leave their details for the team.
  const manual=await v.call('manageCallbacks',{action:'submit',name:'Iris Bell',email:'iris@example.invalid',phone:'07700900666',answers:{appointment_type:'Fitting'},preferredTime:'Saturday morning',idempotencyKey:randomUUID(),consent:true,confirmed:true});
@@ -208,10 +215,10 @@ assert.equal(later.checked,1);assert.equal(later.reserved,1);
  const {v:w,times:t2}=await callbackVisitor(shop.workspace.embed_key);
  graph.loseNextPost=true;const second=await submit(w,t2.slots[2].start,'Jade Moor');
  await store.entity('CallbackRequest').update(second.data.requestId,{attempts:5});
- const before=outbox().length;
+ const before=mailMark();
  const stopped=await reconcile.reconcileWorkspace(shop.workspace,{now:Date.now()+10*60_000});
  assert.equal(stopped.alerted,1);
- const alert=outbox().slice(before).find((m:any)=>m.to===shop.email&&/Check a callback booking/.test(m.subject));
+ const alert=await waitFor(()=>mailSince(before).find((m:any)=>m.to===shop.email&&/Check a callback booking/.test(m.subject)));
  assert.ok(alert,'the owner is alerted');assert.match(alert.body,/UK time/);assert.doesNotMatch(alert.body,/holly@|07700/,'no visitor contact details in the alert');
  const again=await reconcile.reconcileWorkspace(shop.workspace,{now:Date.now()+12*60_000});
  assert.equal(again.alerted,0,'alerted once');
@@ -287,14 +294,14 @@ test('M5: two enquiry submits at once make one lead and one team email',async()=
  const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_rel_double_0001',owner:'double@reliability.invalid',calendar:false});
  const v=visitor(workspace.embed_key);
  const turn=await v.say('Hello, can I book a bridal appointment please?');assert.equal(turn.data.bd?.detailsRequired,true);
- const before=outbox().length;
+ const before=mailMark();
  const body={action:'submit',name:'Lily Shaw',email:'lily@example.invalid',phone:'07700 900777',details:'Bridal appointment',preferredTime:'Saturday',requestType:'booking',timezone:'Europe/London',consent:true};
  const [a,b]=await Promise.all([v.call('manageLeadRequest',body),v.call('manageLeadRequest',body)]);
  assert.equal(a.status,200,JSON.stringify(a.data));assert.equal(b.status,200,JSON.stringify(b.data));
  assert.equal(a.data.id,b.data.id,'the same lead');
  assert.equal((await store.entity('LeadRequest').filter({workspace_id:workspace.id})).length,1);
  await handover.settleHandovers();await new Promise(r=>setTimeout(r,300));
- assert.equal(outbox().slice(before).filter((m:any)=>m.to==='double@reliability.invalid'&&/New appointment request/.test(m.subject)).length,1,'one team email');
+ assert.equal(mailSince(before).filter((m:any)=>m.to==='double@reliability.invalid'&&/New appointment request/.test(m.subject)).length,1,'one team email');
 });
 
 // ---------------------------------------------------------------- M6
@@ -321,10 +328,10 @@ test('M6: a handover stuck in sending is sent; a failed one gets extra rounds, t
  assert.equal((await store.entity('CallbackRequest').get(id)).handover.email.state,'sent','the extra round delivered it');
  const r3=await store.entity('CallbackRequest').get(id);
  await store.entity('CallbackRequest').update(id,{handover:{...r3.handover,email:{...r3.handover.email,state:'failed',extra_rounds:2,recipients:[{email:shop.email,state:'failed'}],attempts:[]}}});
- const before=outbox().length;
+ const before=mailMark();
  const alerted=await reconcile.sweepHandovers(shop.workspace,{now:Date.now()+3*3600_000});
  assert.equal(alerted.alerted,1);
- const alert=outbox().slice(before).find((m:any)=>m.to===shop.email&&/handover email could not be sent/.test(m.subject));
+ const alert=await waitFor(()=>mailSince(before).find((m:any)=>m.to===shop.email&&/handover email could not be sent/.test(m.subject)));
  assert.ok(alert);assert.match(alert.body,/Leads/);
  assert.equal((await reconcile.sweepHandovers(shop.workspace,{now:Date.now()+4*3600_000})).alerted,0,'alerted once');
  const seen=await shop.staff('manageCallbacks',{action:'bookingHealth'});assert.equal(seen.data.handover_failed,1,'shown in the Command Centre');
