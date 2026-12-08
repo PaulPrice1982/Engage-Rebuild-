@@ -13,7 +13,7 @@ export const STAFF_ROLES=['owner','administrator'] as const;
 export type StaffRole=typeof STAFF_ROLES[number];
 export const STAFF_ROLE_LABELS:Record<StaffRole,string>={owner:'Platform owner',administrator:'Administrator'};
 // What only an owner may do. Other streams check these with requireStaffRole(user,'owner').
-export const OWNER_ONLY=['manage staff','archive or erase customers','export customer data','edit plans and prices','approve discounts'];
+export const OWNER_ONLY=['manage staff','archive or erase customers','export customer data','edit plans and prices','approve discounts','lift a legal hold','switch the platform off or on'];
 
 export const isStaff=(user:any)=>!!user&&user.role==='admin'&&!user.pilot_workspace_id&&!user.disabled;
 export const configuredOwners=(env:any=process.env)=>new Set(String(env.ENGAGE_PLATFORM_OWNERS||'').split(',').map(item=>item.trim().toLowerCase()).filter(Boolean));
@@ -92,7 +92,7 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'staff.access_issued':'Staff access issued','staff.access_revoked':'Staff access revoked','staff.role_changed':'Staff role changed',
  // e2e-staff: every action other streams record, so the audit log and timeline never show a raw code.
  'customer.created':'Customer created (onboarding started)','customer.purged':'Customer erased (30-day purge)','customer.legal_hold_lifted':'Legal hold lifted','customer.onboarding_finished':'Onboarding finished',
- 'kill_switch.platform.off':'Platform switch: every assistant off','kill_switch.platform.on':'Platform switch: assistants back on',
+ 'kill_switch.platform.off':'Platform switch: every assistant off','kill_switch.platform.on':'Platform switch: assistants back on','kill_switch.platform.refused':'Platform switch change refused (not a platform owner)',
  'kill_switch.detent.off':'Detent switch off for this customer','kill_switch.detent.on':'Detent switch on for this customer',
  'kill_switch.customer.off':'Customer switched their assistant off','kill_switch.customer.on':'Customer switched their assistant on',
  'plan.assign':'Plan assigned','plan.update':'Plan changed','plan.restated':'Plan changed with closed months restated','plan.change_applied':'Scheduled plan change applied','billing.alerts':'Usage alerts changed',

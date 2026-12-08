@@ -216,7 +216,8 @@ try{
   await owner.getByRole('button',{name:'Current',exact:true}).click();
   await owner.getByLabel('Lifecycle stage').selectOption('churned');check(await owner.getByText('No customers match this view.').count()===1,'lifecycle stage filter applies');
   await owner.getByLabel('Lifecycle stage').selectOption('');
-  await owner.getByLabel('Sort customers').selectOption('health');check(await owner.getByText('Existing Florist').count()>0,'sorting by health keeps the list');
+  // The list reloads from the server when the sort changes; wait for the reloaded list (it was read mid-reload before).
+  await owner.getByLabel('Sort customers').selectOption('health');check(await owner.getByText('Existing Florist').first().waitFor({timeout:10000}).then(()=>true,()=>false),'sorting by health keeps the list');
   await owner.getByLabel('Sort customers').selectOption('newest');
   if(!readOnly){
    const row=owner.locator('li',{hasText:'Existing Florist'});
@@ -363,6 +364,13 @@ try{
  await refused('edit a plan price','manageBilling',{action:'saveTier',tier:{key:'e2e-tier',name:'E2E tier',currency:'GBP',monthly_fee:1,annual_upfront_fee:1,included_voice_minutes:1,included_replies:1,overage_per_voice_minute:1,overage_per_reply:1},reason:'E2E'});
  await refused('change the conversation cap','manageBilling',{action:'saveCap',cap:{cap_amounts:{GBP:1,EUR:1,USD:1,AUD:1},resume_gap_minutes:30},reason:'E2E'});
  await refused('change health and alert settings','manageCustomerCare',{action:'saveSettings',settings:{},reason:'E2E'});
+ // The platform switch is owner-only in both directions (decision 08/12/2026); the refusal is recorded.
+ await refused('switch every assistant off','manageAssistantSwitch',{action:'setPlatform',on:false,confirm:true,reason:'E2E'});
+ await refused('switch every assistant back on','manageAssistantSwitch',{action:'setPlatform',on:true});
+ text=await visit(admin,adminWho,'/admin','Overview (administrator view of the platform switch)');
+ {const card=admin.locator('[aria-label="Assistant on every website"]');
+  check(await card.getByRole('button',{name:'Switch off for every customer'}).isDisabled(),'an administrator sees the platform switch locked');
+  check(/Only a platform owner can switch every customer/.test(await card.innerText()),'the platform switch tells an administrator it is owner-only');}
  // ...and allowed what administrators do.
  if(workspaceId&&!readOnly){
   const res=await call(admin,'manageBilling',{action:'saveSubscription',workspaceId,reason:'E2E: assign a catalogue plan',subscription:{tier_key:'tier-1',billing_cycle:'monthly',currency:'GBP'}});
