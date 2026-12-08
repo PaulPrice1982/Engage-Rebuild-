@@ -554,7 +554,7 @@ const PHASES=[
   const simple=await add({type:'Callback request',name:'Grace Callback',phone:'07700 900456',request:'Please call about alterations',when:'As soon as possible'});
   check(!!simple&&/Callback/.test(simple)&&/New/.test(simple)&&/As soon as possible/.test(simple)&&/Added by/.test(simple),'Add lead: a simple callback is listed as a New callback, as soon as possible',simple||'not listed');
   const scheduled=await add({type:'Enquiry form',name:'Henry Scheduled',email:'henry@e2e.invalid',request:'Price list for bridesmaid dresses',when:'At a time',date:day,time:'14:30'});
-  check(!!scheduled&&/Enquiry/.test(scheduled)&&new RegExp('Requested: '+day.replace(/\//g,'\\/')+' 14:30').test(scheduled),'Add lead: a scheduled enquiry shows its requested time in the Time column',scheduled||'not listed');
+  check(!!scheduled&&/Enquiry/.test(scheduled)&&new RegExp('Requested: '+day.replace(/\//g,'\\/')+' (?:14:30|2:30 pm)').test(scheduled)/* 24-hour, or 12-hour when the workspace chose it */,'Add lead: a scheduled enquiry shows its requested time in the Time column',scheduled||'not listed');
   await page.evaluate(()=>window.scrollTo(0,0));await shot(page,'leads-after-add-lead');
   const ws=c.workspace||await workspaceOf(page);
   const listed=await api(page,'manageLeads',{workspaceId:ws.id});const names=(listed.items||[]).map(i=>i.name);
