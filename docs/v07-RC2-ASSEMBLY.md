@@ -4,7 +4,7 @@ Branch `claude/v07-rc2`. Assembler for Detent Engage v0.7 release candidate 2. N
 coordinator cuts the release from this branch. Draft PR #1 (head claude/v07-rc2, base claude/elegant-brown-cys2p4)
 exists only so CI's SQL Server job runs on every push; it is never merged, marked ready or commented on.
 
-Status: RELEASE CANDIDATE (second, after the auditor's NO-GO on 3771543: G7, #44, #46), awaiting the independent auditor's GO. Updated 08/12/2026 02:43 UTC.
+Status: RELEASE CANDIDATE (third: after the auditor's NO-GO on 3771543 and the go-live rehearsal round), awaiting the independent auditor's GO. Updated 08/12/2026 03:22 UTC.
 
 ## How RC2 is being built
 
@@ -64,6 +64,12 @@ rerere, so the real merge replays them.
 | 68c0e05 | fix-staff (docs/PRIVACY-REQUESTS.md, auditor #44) | 4ea4293 |
 | 409de0c | fix-sql (TONY-SETUP bridal sector G7; framing headers except /widget, #46) | 17c4b97 |
 | 3229cec | e2e-staff: wait for the deliberate platform-switch refusals before the next page check (race seen once) | |
+| 1908aae | second candidate report | |
+| 3696092 | fix-limits (rehearsal R1 widget randomId on http, R3 retention warnings, R4 startup-check, R5 openai-log) | b194ae6 |
+| 7aef073 | fix-sql (TONY-SETUP rewrite, bridal help, label pinning) | 910a681 |
+| 9db7b05 | fix-sql (remaining guides' labels) | df5caef |
+| 70a126f | fix-limits (randomId at admin call sites, voice-on-http line) | f3a2126 |
+| cf37e15 | fix-limits (startup-check NODE_ENV/https error, three settings raised to errors) | 6ef22f0 |
 
 rc2-local 26ab31b is fully contained. Every feeder the orchestrator called final is merged; none is outstanding.
 
@@ -149,6 +155,7 @@ json.dumps(..., ensure_ascii=False, indent=2) and CRLF, and checked to parse.
   and adds fix-staff's administrator-refused and owner-only platform switch checks.
 - fix-handover f7514c3, fix-staff ec25053 and da296fe, fix-threads 2a8899e, fix-sql 0531cc2 and 753e5ae, fix-limits
   a7ad87f: clean merges.
+- Go-live rehearsal round (fix-limits b194ae6, f3a2126, 6ef22f0; fix-sql 910a681, df5caef): clean merges.
 - fix-staff 4ea4293 and fix-sql 17c4b97 (auditor NO-GO fixes): clean merges. runtime.test now forbids a blanket
   X-Frame-Options and requires the /widget exception (reason in 17c4b97); not weakened.
 - fix-a11y 810c7f9: help conversations keeps polish D7 and gains "under Visitor conversations".
@@ -165,6 +172,12 @@ json.dumps(..., ensure_ascii=False, indent=2) and CRLF, and checked to parse.
   ea0972e 1266; f2f75ba 1267; 52882b4 1268; 2cfa121 1268; d331c85 1269; 77eb139 1274; 68512eb 1276;
   77a6459 1281; every run all passing, 0 fail, 0 cancelled, and each head pushed only after its run.
   70d02a0 (Node 22): 1164/1164. booking-reliability H1 did not fail in any of these Node 24 runs.
+- Final candidate cf37e15: Node 24 1286/1286 and Node 22 1286/1286, both 0 fail, 0 cancelled; all tests/*.mjs pass;
+  build, local package-static and test-workflows pass; Chromium e2e-portal 391/0, e2e-staff 579/0, e2e-booking 20/0;
+  CI run 47976891093: pnpm test 1286/0/0, test:sql 14/14 (signin-lockout {"checked":5,"locked":45,"other":0} for
+  account, admin and pilot); only package-static fails on the missing version tag.
+- Rehearsal round: 3696092, 7aef073, 9db7b05, 70a126f each Node 24 1286/0/0 before push; on 7aef073 also Node 22
+  1286/0/0, all tests/*.mjs, build, package-static, e2e-portal 391/0, e2e-staff 579/0, e2e-booking 20/0.
 - Candidate 409de0c/3229cec (second candidate): Node 24 1283/1283 and Node 22 1283/1283, both 0 fail, 0 cancelled;
   all tests/*.mjs pass; build and local package-static pass; Chromium e2e-portal 391/0, e2e-booking 20/0, e2e-staff
   579/0 twice on 3229cec (on 409de0c one run was 578/1: the administrator Overview visit counted the two deliberate
@@ -345,10 +358,11 @@ Checked read-only in a detached worktree at `77a6459` (candidate head of `claude
 
 ## Summary
 
-RC2 candidate: `claude/v07-rc2` at the commit carrying this report (code at 3229cec). Every feeder the orchestrator
+RC2 candidate: `claude/v07-rc2` at the commit carrying this report (code at cf37e15). Every feeder the orchestrator
 called final is merged with merge commits only (no rebase, no force-push, CRLF kept), including the auditor's NO-GO
-fixes (G7 TONY-SETUP sector, #44 privacy requests procedure, #46 framing headers). Node 24 and Node 22 full suites are
-1283/1283 with 0 fail and 0 cancelled; Chromium e2e-portal, e2e-staff and e2e-booking have 0 failures; CI including SQL
+fixes (G7 TONY-SETUP sector, #44 privacy requests procedure, #46 framing headers) and the go-live rehearsal fixes
+(widget on http sites, startup checks, ops logs, TONY-SETUP). Node 24 and Node 22 full suites are
+1286/1286 with 0 fail and 0 cancelled; Chromium e2e-portal, e2e-staff and e2e-booking have 0 failures; CI including SQL
 Server is green apart from the version-tag step. All 11 Blocker and 28 High go-live risks are fixed. Of the Medium
 items, #46 is fixed and #44 is mitigated by a documented, tested procedure (no in-product action); three stay open as
 accepted risks: the staff audit store outside the database (#43), files left after erasing a whole customer (#45) and
