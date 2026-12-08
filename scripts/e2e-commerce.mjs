@@ -20,7 +20,7 @@ const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const apiPort=Number(process.env.E2E_API_PORT||3108),webPort=Number(process.env.E2E_WEB_PORT||5208);
 const dir=process.env.E2E_DIR||mkdtempSync(join(tmpdir(),'engage-commerce-e2e-'));
 const origin='http://localhost:'+webPort;
-const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'uploads'),
+const env={...process.env,NODE_ENV:'development',ENGAGE_ROLE:'all',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'uploads'),
  PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:origin,ENGAGE_CAPABILITIES:'commerce_v1',TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),
  OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:''};
 const started=[];

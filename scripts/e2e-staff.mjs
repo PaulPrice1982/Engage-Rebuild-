@@ -35,7 +35,7 @@ const staff={
  owner:{email:remote?process.env.E2E_OWNER_EMAIL:'owner@e2e-staff.invalid',password:remote?process.env.E2E_OWNER_PASSWORD:randomBytes(18).toString('base64url')},
  administrator:{email:remote?process.env.E2E_ADMIN_EMAIL:'administrator@e2e-staff.invalid',password:remote?process.env.E2E_ADMIN_PASSWORD:randomBytes(18).toString('base64url')},
 };
-const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir||'.',('engage.sqlite')),STORAGE_PATH:join(dir||'.','uploads'),
+const env={...process.env,NODE_ENV:'development',ENGAGE_ROLE:'all',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir||'.',('engage.sqlite')),STORAGE_PATH:join(dir||'.','uploads'),
  PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:origin,ENGAGE_CAPABILITIES:'',TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),
  ENGAGE_INTERNAL_SECRET:randomBytes(24).toString('hex'),LIVE_ENGINE:'off',ANSWER_CACHE:'off',ANSWER_WARM:'off',
  OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:'',E2E_OWNER_PASSWORD:staff.owner.password,E2E_ADMIN_PASSWORD:staff.administrator.password};

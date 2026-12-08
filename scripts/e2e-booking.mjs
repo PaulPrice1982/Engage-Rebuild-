@@ -33,7 +33,7 @@ const origin=remote?String(process.env.E2E_BASE_URL).replace(/\/+$/,''):'http://
 const confirm=!remote||process.env.E2E_CONFIRM==='1';
 const shots=process.env.E2E_SHOTS||'';if(shots)mkdirSync(shots,{recursive:true});
 const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir||'.','engage.sqlite'),STORAGE_PATH:join(dir||'.','uploads'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
- PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:origin,ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:'',
+ PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:origin,ENGAGE_PROVIDER_STUB:'on',ENGAGE_ROLE:'all',OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:'',
  ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',
  TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),ENGAGE_INTERNAL_SECRET:randomBytes(24).toString('hex'),PROVIDER_STUB_FIRST_MS:'50',PROVIDER_STUB_ANSWER_MS:'50',ANSWER_CACHE:'off',ANSWER_WARM:'off'};
 const started=[];

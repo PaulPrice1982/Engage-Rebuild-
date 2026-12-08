@@ -34,7 +34,7 @@ const hostOrigin=process.env.E2E_HOST_ORIGIN||(remote?'':'http://127.0.0.1:'+hos
 const staff={email:process.env.E2E_STAFF_EMAIL||(remote?'':'staff@e2e.invalid'),password:process.env.E2E_STAFF_PASSWORD||(remote?'':randomBytes(18).toString('base64url'))};
 const owner={email:process.env.E2E_OWNER_EMAIL||(remote?'':'owner@ivorylane.invalid'),password:process.env.E2E_OWNER_PASSWORD||(remote?'':randomBytes(18).toString('base64url'))};
 const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'uploads'),
- PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:base,TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),ENGAGE_PROVIDER_STUB:'on',
+ PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:base,TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),ENGAGE_PROVIDER_STUB:'on',ENGAGE_ROLE:'all',
  ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:join(dir,'local'),
  ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:''};
 for(const key of ['E2E_STAFF_PASSWORD','E2E_OWNER_PASSWORD'])delete env[key];
