@@ -140,6 +140,22 @@ export function formFieldQuestions(text:any,form:LiveForm|null){
  });
 }
 
+// RC2.1 item 2: Live's spoken transcript reaches the server as it is generated, ahead of the audio the visitor hears.
+// While a form is open, the reply so far is checked as it streams: the first finished sentence that asks for a form
+// field, or an unfinished one that already asks for a contact detail ("What's your email"), ends the reply there.
+// Returns what was said before that sentence, or null. Nothing waits on this check, so no reply is delayed; with no form
+// open it returns at once.
+export function formQuestionSoFar(text:any,form:LiveForm|null):{kept:string}|null{
+ if(!form||form.status!=='open')return null;
+ const raw=String(text??''),ended=/[.?!]\s*$/.test(raw);
+ const parts=raw.split(/(?<=[.?!])\s+|\n+/).map(s=>s.trim());
+ const finished=(ended?parts:parts.slice(0,-1)).filter(Boolean),open=ended?'':String(parts.at(-1)||'');
+ const asked=finished.length?formFieldQuestions(finished.join(' '),form):[];
+ let index=asked.length?finished.findIndex(s=>asked.includes(s)):-1;
+ if(index<0&&open&&!(POINTS.test(open)&&!INTERROGATIVE.test(open))&&sentenceAsksForContact(open))index=finished.length;
+ return index<0?null:{kept:finished.slice(0,index).join(' ')};
+}
+
 // v0.7 (auditor B5), shared with the older voice path in RC2.1: a spoken reply with its form-field questions taken out
 // and the one correction line added after them. Live voice also says the correction aloud at once; the older path speaks
 // the corrected text itself. Unchanged (and nothing removed) when no form is open or nothing asks for a field.

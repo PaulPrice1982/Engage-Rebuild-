@@ -32,9 +32,11 @@ card number: use 4111 1111 1111 1111 (a well-known test number).
 5. Say: "We're getting married next June." Then later: "When did I say the wedding was?"
    - PASS if: it remembers June and does not ask for the date again.
 6. Say: "Can I book a bridal appointment please?"
-   - PASS if: the appointment form appears on screen and it asks for your name, then your email, then your phone
-     number, one at a time (not all three in one question). Each detail appears in the form as you say it.
-   - Check the spelled email is captured exactly (spell it letter by letter once).
+   - PASS if: the appointment form appears on screen and the assistant points to it. It does not ask aloud for
+     your name, email, phone or anything else the form asks. If you say a detail anyway, it appears in the form.
+   - While the form is open, ask: "Do I need to bring my shoes?" If the reply starts to ask for a detail ("What is
+     the best email..."), it should stop within the question and say "You can add those details in the form on
+     your screen." Note roughly how many words of the question you heard (RC2.1 item 2; report it).
 7. Press Send on the form.
    - PASS if: the widget confirms the appointment request is saved; the customer's team inbox receives the
      request and a handover summary; the request is on the Calendar page awaiting confirmation.
@@ -77,6 +79,11 @@ card number: use 4111 1111 1111 1111 (a well-known test number).
 - Whether the accent stayed British throughout.
 
 ## Known limits to watch for
+
+- RC2.1 item 2: while a form is open, Live's reply is checked as its words stream to the server, and a question
+  for a form field is stopped there. The words reach the server ahead of the audio, but how far ahead varies, so the
+  first few words of such a question can still be heard before the correction. Step 6 measures this on a real call;
+  the server-side numbers are in docs/RESPONSIVENESS.md.
 
 - If the assistant finishes a whole reply before your words are transcribed, that reply has already been heard
   before the safety check runs. Steps 8, 9 and 13 show whether this happens in practice.

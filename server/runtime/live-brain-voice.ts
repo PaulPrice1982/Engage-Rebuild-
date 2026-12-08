@@ -48,9 +48,14 @@ export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream
 // the transcript is saved or shown; a guarded turn (card details, safeguarding, a stop request, a sector refusal) cancels
 // Live's own reply and its lookups, Live says the fixed approved wording instead, and that wording is what is saved.
 export const TRANSCRIPT_WAIT_MS=2000;
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard}:{
+// formCut (RC2.1 item 2): checks Live's spoken transcript as it streams (it runs ahead of the audio); when it returns
+// {kept}, the reply has started to ask for something the open form collects, so it is stopped at once, onFormCut says
+// the correction, and what is saved is the kept text with the correction (formCut on saveAgent). Without a form open it
+// returns null and nothing changes; nothing ever waits on it, so no reply is delayed.
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
- saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[]})=>Promise<any>,
+ saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean})=>Promise<any>,
+ formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>}){
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false;
@@ -63,12 +68,14 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  const earlier:string[]=[];
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
  const samples={useful:[] as number[],holding:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
- const finish=async(text:string,interrupted:boolean)=>{
+ // The spoken transcript so far, per response, and the responses stopped by formCut (with the text kept).
+ const spoken=new Map<string,string>(),cut=new Map<string,string>();
+ const finish=async(text:string,interrupted:boolean,formCutReply=false)=>{
   await Promise.race([visitorSaved,new Promise(resolve=>setTimeout(resolve,1500))]);
   const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
    ...(classify?{response_class:classify(question,lookups.length)}:{})};
   const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
-  const reply=await saveAgent({text,interrupted,timings,audit,lookups}).catch(()=>null);
+  const reply=await saveAgent({text,interrupted,timings,audit,lookups,...(formCutReply?{formCut:true}:{})}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
   earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];firstAudio=0;
  };
@@ -96,6 +103,13 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      }
      heard();
      break;}
+    case 'response.output_audio_transcript.delta':case 'response.audio_transcript.delta':{
+     if(!formCut||guarded)break;
+     const id=String(event.response_id||'');if(cut.has(id))break;
+     const text=(spoken.get(id)||'')+String(event.delta||'');spoken.set(id,text);if(spoken.size>8)spoken.delete(spoken.keys().next().value as string);
+     const stop=formCut(text);
+     if(stop){cut.set(id,stop.kept);if(cut.size>8)cut.delete(cut.keys().next().value as string);send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});onFormCut?.();}
+     break;}
     case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
     case 'response.done':{
@@ -104,6 +118,12 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      // neither run nor saved; the guard already saved and showed the approved wording.
      if(guarded){lookups=[];firstAudio=0;break;}
      const output=Array.isArray(event.response?.output)?event.response.output:[];
+     const responseId=String(event.response?.id||'');spoken.delete(responseId);
+     // RC2.1 item 2: a reply stopped as it began to ask for a form field. Details it was saving are kept; nothing else
+     // it asked for is run; the kept words and the correction are the reply.
+     if(cut.has(responseId)){const kept=cut.get(responseId) as string;cut.delete(responseId);await visitorSaved;
+      for(const call of output.filter((item:any)=>item?.type==='function_call'&&item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}
+      await finish(kept,false,true);break;}
      const said=output.filter((item:any)=>item?.type==='message').map(messageText).filter(Boolean).join(' ').trim();
      const calls=output.filter((item:any)=>item?.type==='function_call');
      const interrupted=event.response?.status==='cancelled';

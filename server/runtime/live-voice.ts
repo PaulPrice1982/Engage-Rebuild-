@@ -46,7 +46,7 @@ import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine} from '../shared/live-chat.ts';
-import {formInstructions,readLiveForm,withoutFormQuestions,onFormChange} from '../shared/live-form.ts';
+import {formInstructions,readLiveForm,withoutFormQuestions,formQuestionSoFar,onFormChange} from '../shared/live-form.ts';
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
@@ -438,6 +438,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    live.form=recorded;live.formShown=recorded?.status==='open';if(recorded)live.keptBd=null;refreshInstructions();};
   const stopFormWatch=onFormChange(conversation.id,()=>{void formFromChat();});
   const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
+   // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
+   // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
+   formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),
    saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,channel:'voice',input_mode:'voice',sources:[],grounded:false});
     lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};void formFromChat();return message;},
    // The typed-chat guards (visitor-guard.ts) on every spoken turn. A bare "no thanks" after a question answers it.
@@ -476,7 +479,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     if(guarded){for(const field of ['safeguarding','visitor_control'])if(guarded[field])conversation[field]=guarded[field];}
     live.apply((state:any)=>recordFacts(state,[{concept:'engagement.mode',value:'answer_only',inputSeq:Date.now(),reason:'guard_'+decision.category}],{messageId:message.id,channel:'voice'}).state);
     return {messageId:saved.messageId,answerStatus:saved.answerStatus,stopVoice:saved.stopVoice,offerPerson:saved.offerPerson};},
-   saveAgent:async({text,interrupted,timings,audit,lookups}:any)=>{if(!interrupted)lastAgentText=String(text||'');
+   saveAgent:async({text,interrupted,timings,audit,lookups,formCut}:any)=>{if(!interrupted)lastAgentText=String(text||'');
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
@@ -493,10 +496,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // v0.7 (auditor B5): while a form is on screen, a spoken question asking for one of its fields is corrected at once
     // ("You can add those details in the form on your screen.") and is not what is stored or shown.
     // RC2.1: the same shared helper corrects the older voice path (converseWithAgent).
-    const corrected=!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
-    if(formAsks.length){sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
+    // RC2.1 item 2: a reply stopped while it was starting such a question (formCut) has already been told to say the
+    // correction; the words before the question and the correction are what is stored.
+    const corrected=formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
+    if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
-     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
+     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
