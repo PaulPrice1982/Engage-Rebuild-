@@ -5,6 +5,7 @@
 // Nothing else speaks: there is no separate text-to-speech voice, pre-recorded clip or second engine.
 import {liveModel,auditReply,messageText,TOOLS} from '../shared/live-brain.ts';
 import {redactCardNumbers} from '../shared/card-data.ts';
+import {numbersIn} from '../shared/conversation-web.ts';
 import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
@@ -48,6 +49,31 @@ export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream
 // the transcript is saved or shown; a guarded turn (card details, safeguarding, a stop request, a sector refusal) cancels
 // Live's own reply and its lookups, Live says the fixed approved wording instead, and that wording is what is saved.
 export const TRANSCRIPT_WAIT_MS=2000;
+// H-REL-2 (RC2.1): a figure (price, duration, date, amount) Live says that nothing supports is stopped as its words
+// stream in, the way formCut stops a form question. Support is what auditReply uses (this call's knowledge lookups, the
+// core pack, approved answers, the visitor's words) plus the call's other lookup results and server wording.
+// LIVE_UNSOURCED_FIGURES=hold (default) stops and corrects; flag keeps today's behaviour (the audit flags the reply).
+export const FIGURE_CORRECTION='Sorry, I\'ll need to check that figure with the team. Would you like them to get back to you?';
+export const unsourcedFiguresMode=()=>String(process.env.LIVE_UNSOURCED_FIGURES||'').toLowerCase()==='flag'?'flag':'hold';
+// The number in a figure, so "£150", "150" and "150.00" are one figure; a figure differs when its number differs.
+const figureNumber=(figure:string)=>{const n=Number(String(figure).replace(/[^\d.]/g,'').replace(/\.$/,''));return Number.isFinite(n)?String(n):'';};
+// The figures in `text` that nothing in `support` has, counting only figures whose digits are complete (a following
+// character that cannot continue them, or the end of a finished reply). Returns the words before the sentence with the
+// first such figure, or null.
+export function unsupportedFigureSoFar(text:string,support:string[],{final=false}:{final?:boolean}={}){
+ const allowed=new Set(support.flatMap(item=>numbersIn(String(item||''))).map(figureNumber).filter(Boolean));
+ for(const match of String(text||'').matchAll(/[£$€]?\s?\d[\d,]*(?:\.\d+)?%?/g)){
+  const end=(match.index||0)+match[0].length,rest=text.slice(end);
+  const complete=final?true:/^(?:[^\d.,]|[.,][^\d])/.test(rest);
+  if(!complete)return null;
+  const number=figureNumber(match[0]);
+  if(!number||allowed.has(number))continue;
+  const before=text.slice(0,match.index||0);
+  const start=Math.max(...['.','!','?','\n'].map(mark=>before.lastIndexOf(mark)));
+  return {kept:(start>=0?text.slice(0,start+1):'').trim(),figure:match[0].trim()};
+ }
+ return null;
+}
 // formCut (RC2.1 item 2): checks Live's spoken transcript as it streams (it runs ahead of the audio); when it returns
 // {kept}, the reply has started to ask for something the open form collects, so it is stopped at once, onFormCut says
 // the correction, and what is saved is the kept text with the correction (formCut on saveAgent). Without a form open it
@@ -73,9 +99,10 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
  };
  return Object.assign(memo,{clear:()=>kept.clear()});
 }
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch}:{
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
- saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean})=>Promise<any>,
+ saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
+ figures?:{support:()=>string[],onCut:()=>void},
  formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,prefetch?:(name:string,args:any)=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>}){
@@ -91,17 +118,22 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
  const samples={useful:[] as number[],holding:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
  // The spoken transcript so far, per response, and the responses stopped by formCut (with the text kept).
- const spoken=new Map<string,string>(),cut=new Map<string,string>();
- const finish=async(text:string,interrupted:boolean,formCutReply=false)=>{
+ const spoken=new Map<string,string>(),cut=new Map<string,{kept:string,kind:'form'|'figure'}>();
+ // H-REL-2: this turn's other lookup results, earlier ones in the call, and everything the visitor has said in the call.
+ let toolOut:string[]=[];const earlierTools:string[]=[],visitorSaid:string[]=[];
+ const figureSupport=()=>[...lookups,...toolOut,...earlier,...earlierTools,core,question,...visitorSaid,...(figures?figures.support():[])];
+ const figureStop=(text:string,final=false)=>figures?unsupportedFigureSoFar(text,figureSupport(),{final}):null;
+ const finish=async(text:string,interrupted:boolean,cutKind:false|'form'|'figure'=false)=>{
   // L-RC21-3: the reply is saved only after the visitor's words, however slow that save is (the audio is already
   // playing, so this delays nothing the visitor hears); history never shows an answer above its question.
   await visitorSaved;
   const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
    ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{})};
   const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
-  const reply=await saveAgent({text,interrupted,timings,audit,lookups,...(formCutReply?{formCut:true}:{})}).catch(()=>null);
+  const reply=await saveAgent({text,interrupted,timings,audit,lookups,...(cutKind==='form'?{formCut:true}:cutKind==='figure'?{figureCut:true}:{})}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
-  earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];firstAudio=0;serverLookupMs=null;
+  earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];
+  earlierTools.push(...toolOut);if(earlierTools.length>40)earlierTools.splice(0,earlierTools.length-40);toolOut=[];firstAudio=0;serverLookupMs=null;
  };
  return {
   async handle(event:any){
@@ -115,7 +147,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      const raw=String(event.transcript||'').trim();if(!raw){heard();break;}
      // The raw words are only read here, in memory, by the guard; a card number is never saved, shown or sent on.
      const text=redactCardNumbers(raw);
-     question=text;visitorSaved=saveVisitor(text).catch(()=>null);
+     question=text;visitorSaid.push(text);if(visitorSaid.length>40)visitorSaid.shift();visitorSaved=saveVisitor(text).catch(()=>null);
      const decision=screen?.(raw)||null;guarded=!!decision;
      if(decision){
       lookups=[];
@@ -128,11 +160,11 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      heard();
      break;}
     case 'response.output_audio_transcript.delta':case 'response.audio_transcript.delta':{
-     if(!formCut||guarded)break;
+     if((!formCut&&!figures)||guarded)break;
      const id=String(event.response_id||'');if(cut.has(id))break;
      const text=(spoken.get(id)||'')+String(event.delta||'');spoken.set(id,text);if(spoken.size>8)spoken.delete(spoken.keys().next().value as string);
-     const stop=formCut(text);
-     if(stop){cut.set(id,stop.kept);if(cut.size>8)cut.delete(cut.keys().next().value as string);send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});onFormCut?.();}
+     const stop=formCut?.(text)||null,figure=stop?null:figureStop(text);
+     if(stop||figure){cut.set(id,{kept:(stop||figure)!.kept,kind:stop?'form':'figure'});if(cut.size>8)cut.delete(cut.keys().next().value as string);send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});if(stop)onFormCut?.();else figures!.onCut();}
      break;}
     case 'response.function_call_arguments.done':early(event.name,event.arguments);break;
     case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
@@ -148,10 +180,14 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      const responseId=String(event.response?.id||'');spoken.delete(responseId);
      // RC2.1 item 2: a reply stopped as it began to ask for a form field. Details it was saving are kept; nothing else
      // it asked for is run; the kept words and the correction are the reply.
-     if(cut.has(responseId)){const kept=cut.get(responseId) as string;cut.delete(responseId);await visitorSaved;
-      for(const call of output.filter((item:any)=>item?.type==='function_call'&&item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}
-      await finish(kept,false,true);break;}
+     // H-REL-2: the finished reply is checked once more, so a figure at its very end is also stopped (the rest of its audio
+     // is cleared) and is never saved.
      const said=output.filter((item:any)=>item?.type==='message').map(messageText).filter(Boolean).join(' ').trim();
+     if(!cut.has(responseId)&&said&&event.response?.status!=='cancelled'){const figure=figureStop(said,true);
+      if(figure){cut.set(responseId,{kept:figure.kept,kind:'figure'});send({type:'output_audio_buffer.clear'});figures!.onCut();}}
+     if(cut.has(responseId)){const {kept,kind}=cut.get(responseId)!;cut.delete(responseId);await visitorSaved;
+      for(const call of output.filter((item:any)=>item?.type==='function_call'&&item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}
+      await finish(kept,false,kind);break;}
      const calls=output.filter((item:any)=>item?.type==='function_call');
      const interrupted=event.response?.status==='cancelled';
      const onlySaving=!!said&&calls.length>0&&calls.every((call:any)=>call.name==='record_details');
@@ -167,7 +203,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       for(const call of calls){
        let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
        const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
-       if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));
+       if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));else if(figures)toolOut.push(JSON.stringify(result));
        send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
       }
       // Saving details only: what Live already said is the reply; no second response.
@@ -177,7 +213,8 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       break;
      }
      if(said&&!interrupted&&speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);
-     if(said)await finish(said,interrupted);
+     // H-REL-2: a reply the visitor talked over is saved without an unsupported figure it had begun to say.
+     if(said)await finish(interrupted&&figures?(figureStop(said,true)?.kept??said):said,interrupted);
      break;
     }
    }
