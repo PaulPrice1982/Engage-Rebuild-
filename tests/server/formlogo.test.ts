@@ -124,17 +124,23 @@ async function conversationFixture(){
  const call=async(message:string,inputMode:string)=>{const response=await conversationTurn(new Request('https://engage-dev.mialab.co.uk/api/functions/converseWithAgent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:workspace.embed_key,hostOrigin:'https://demo.example.invalid',conversationId:conversation.id,sessionToken:'synthetic-secret',message,turnId:crypto.randomUUID(),inputMode})}));return {status:response.status,data:await response.json()};};
  return {conversation,call};
 }
-test('D3 the conversational form is used only in voice calls; a typed turn gets the on-screen form',async()=>{
+test('D3 the conversational form is used only in voice calls, when the visitor asks for it (RC2.1); a typed turn gets the on-screen form',async()=>{
  const old=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
  try{
   const typed=await conversationFixture();
   const text=await typed.call('Yes please, I would like a callback','text');
   assert.equal(text.status,200);assert.equal(typed.conversation.voice_form,undefined,'no conversational form in text');
   assert.equal(text.data.answer,FORM_DETAILS_LINE);assert.equal(text.data.bd.detailsRequired,true);assert.equal(text.data.bd.voiceForm,undefined);
+  // RC2.1 (form rule on the older voice path): this test said a voice call always collects by voice, which the form
+  // rule now forbids. A call points to the on-screen form; the spoken form starts only when the visitor asks for it.
   const spoken=await conversationFixture();
   const voice=await spoken.call('Yes please, I would like a callback','voice');
-  assert.equal(voice.status,200);assert.ok(spoken.conversation.voice_form,'a voice call still collects by voice');
-  assert.equal(voice.data.bd.voiceForm.active,true);
+  assert.equal(voice.status,200);assert.equal(spoken.conversation.voice_form,undefined,'a call does not ask for the form\'s details aloud');
+  assert.equal(voice.data.bd.detailsRequired,true);assert.equal(voice.data.bd.voiceForm,undefined);assert.match(voice.data.answer,/form below/);
+  const aloud=await conversationFixture();
+  const chosen=await aloud.call('Can I just tell you my details?','voice');
+  assert.equal(chosen.status,200);assert.ok(aloud.conversation.voice_form,'a visitor who asks to give details aloud is asked one question at a time');
+  assert.equal(chosen.data.bd.voiceForm.active,true);
  }finally{if(old===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=old;}
 });
 

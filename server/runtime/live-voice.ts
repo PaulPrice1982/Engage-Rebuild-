@@ -46,7 +46,7 @@ import {readThreads,voiceThreadsTurn,offersAllowed,threadsInstructions,threadsOp
 import {guardDecision,guardTurn} from '../shared/visitor-guard.ts';
 import {realtimeRenderer,nativeClaimSpeech,audioTranscriber,verifyMode,newNativeClaimStats,NATIVE_CLAIMS_CAPABILITY} from '../shared/native-claims.ts';
 import {liveEngineEnabled,liveTools,liveConversationPatch,liveBd,bookingLine} from '../shared/live-chat.ts';
-import {formInstructions,readLiveForm,formFieldQuestions,onFormChange} from '../shared/live-form.ts';
+import {formInstructions,readLiveForm,withoutFormQuestions,onFormChange} from '../shared/live-form.ts';
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
@@ -492,9 +492,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const gap=Number(lastVisitor.at)-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
     // v0.7 (auditor B5): while a form is on screen, a spoken question asking for one of its fields is corrected at once
     // ("You can add those details in the form on your screen.") and is not what is stored or shown.
-    const formAsks=!interrupted?formFieldQuestions(text,live.form):[];
-    if(formAsks.length){sendProvider(sayExactly(VOICE_FORM_CORRECTION));
-     text=[String(text||'').split(/(?<=[.?!])\s+|\n+/).map((s:string)=>s.trim()).filter((s:string)=>s&&!formAsks.includes(s)).join(' '),VOICE_FORM_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
+    // RC2.1: the same shared helper corrects the older voice path (converseWithAgent).
+    const corrected=!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
+    if(formAsks.length){sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
      turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
