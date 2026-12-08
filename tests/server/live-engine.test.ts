@@ -130,3 +130,63 @@ test('RC2.1 holding lines: 50 in rotation, none repeated in a conversation, neve
  assert.ok(VOICE_HOLDING_LINES.every(line=>text.includes(line)),'Live is given every voice line');
  assert.match(text,/do not reuse a line you have already said in this conversation/);
 });
+
+// RC2.1 speed (checked typed replies): on a typed Live turn the knowledge index, core pack and enquiry configuration
+// are read once at the start of the turn, alongside the earlier checks, instead of one after another. These tests prove
+// the reply is unchanged: the lookups Live makes between its rounds read nothing new, answerable questions are still
+// answered from the same knowledge, and nothing reaches the visitor before the reply's checks except the holding line.
+test('typed Live turn: the index read at the start serves every lookup, and answerable questions are still answered',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ const passage='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey from £9,500 including VAT.';
+ let reads=0;
+ const search=async()=>{reads++;return {hasSources:true,indexStatus:'reused',search:(query:string)=>/garden|office|price|much/i.test(query)?[{id:'chunk-1',source_id:'source-1',source_title:'Services',content:passage}]:[]};};
+ try{
+  const ctx=await fixture({modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:search}}});
+  const found:any[]=[];
+  useLiveTurn(async(args:any)=>{
+   assert.equal(reads,1,'The index was read once, before Live started');
+   args.onHolding('Let me find that for you.');
+   const first:any=await args.tools('search_knowledge',{query:'garden office price'});
+   const second:any=await args.tools('search_knowledge',{query:'how much is a garden office'});
+   found.push(first,second);
+   return {reply:'A garden office starts from £9,500 including VAT.',calls:[{name:'search_knowledge'},{name:'search_knowledge'}],lookups:[JSON.stringify(first),JSON.stringify(second)],timings:{first_text_ms:300,total_ms:900}};
+  });
+  const released:any[]=[];
+  const body=await (await ctx.post(ctx.chat,{message:'How much is a garden office?'},{onAnswerReady:(e:any)=>released.push(e)})).json();
+  assert.equal(reads,1,'No read between Live rounds: both lookups used the index read at the start of the turn');
+  assert.ok(found.every(result=>JSON.stringify(result).includes('£9,500')),'Both lookups found the approved passage');
+  assert.equal(body.answer,'A garden office starts from £9,500 including VAT.');
+  assert.equal(body.answerStatus,'answered');assert.equal(body.grounded,true,'The figure is in the lookups, so the audit passes');
+  assert.deepEqual(released.map(e=>e.holding===true),[true],'Only the holding line is released before the checked reply');
+  const trace=ctx.tables.Message.find((m:any)=>m.role==='agent').turn_trace;
+  assert.equal(trace.engine,'live');assert.equal(trace.audit.ok,true);
+  // A later turn in the same conversation reads its history (now alongside the behaviour read) exactly as before.
+  let seenHistory:any=null;
+  useLiveTurn(async(args:any)=>{seenHistory=args.history;return {reply:'Yes, across Surrey.',calls:[],lookups:[],timings:{first_text_ms:200,total_ms:200}};});
+  await (await ctx.post(ctx.chat,{message:'Do you cover Surrey?',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
+  assert.deepEqual(seenHistory.map((m:any)=>[m.role,m.content]),[['visitor','How much is a garden office?'],['agent','A garden office starts from £9,500 including VAT.']]);
+  assert.equal(reads,2,'One index read per turn');
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('typed Live turn: a reply that fails a check is corrected before it is shown, and a figure no lookup returned is flagged',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  const ctx=await fixture();
+  useLiveTurn(async(args:any)=>{args.onHolding('Bear with me one moment.');const tool:any=await args.tools('search_knowledge',{query:'garden offices'});
+   return {reply:'I have booked your survey for Tuesday. Garden offices start from £7,000.',calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(tool)],timings:{first_text_ms:300,total_ms:900}};});
+  const released:any[]=[];
+  const body=await (await ctx.post(ctx.chat,{message:'Can you install a garden office?'},{onAnswerReady:(e:any)=>released.push(e)})).json();
+  assert.ok(!/booked your survey/i.test(body.answer),'An action the server has not confirmed is never claimed');
+  assert.ok(released.every(e=>e.holding===true),'Nothing but the holding line was released before the checks ran');
+  const trace=ctx.tables.Message.find((m:any)=>m.role==='agent').turn_trace;
+  assert.ok(trace.claim_gate?.length,'The claim gate removed the unconfirmed booking');
+  assert.equal(trace.audit.ok,false);assert.deepEqual(trace.audit.unsupported,['£7000']);assert.equal(body.grounded,false);
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('typed Live prefetch never runs for voice, rehearsals or warm-ups',async()=>{
+ const source=(await import('node:fs')).readFileSync(new URL('../../server/functions/chatWithAgent/entry.ts',import.meta.url),'utf8');
+ assert.match(source,/const livePrefetch=liveEngineEnabled\(\)&&!rehearsal&&!warm&&body\.inputMode!=='voice'\?/);
+ assert.match(source,/if\(livePrefetch\)\{/,'The Live branch runs exactly when the prefetch ran');
+});
