@@ -54,12 +54,46 @@ registerJobHandler('instant_reply_import',(job,{service,owner})=>runCheckpointed
 registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The handover could not be prepared. Use Resend in Leads.',
  work:(workspace)=>processHandover(service,{workspace,...(job.payload||{}),attempt:Number(job.attempts)||1})}));
 
+// QA item Q-1: a lane stops waiting for a handler once the job is no longer its own: its lease has lapsed (the handler
+// stopped heartbeating, as a provider, mail or extraction call that never answers would) or another worker holds it.
+// The job is then claimed again from its last checkpoint, or stopped by the sweep, and the lane moves on to other
+// jobs instead of waiting for ever. A handler that is still heartbeating is never abandoned, however long it runs.
+// If an abandoned handler wakes up later, its next heartbeat throws LeaseLost and nothing is written twice.
+export const laneWatch=(env:any=process.env)=>({
+ everyMs:Math.max(50,Math.floor(Number(env.ENGAGE_JOB_WATCH_MS))||15_000),
+ graceMs:env.ENGAGE_JOB_LAPSE_GRACE_MS!=null&&env.ENGAGE_JOB_LAPSE_GRACE_MS!==''&&Number.isFinite(Number(env.ENGAGE_JOB_LAPSE_GRACE_MS))?Math.max(0,Math.floor(Number(env.ENGAGE_JOB_LAPSE_GRACE_MS))):30_000,
+});
+export class LaneReleased extends Error{constructor(readonly job:any,readonly reason:string){super('Job '+job?.id+' released by its lane: '+reason);}}
+async function bounded<T>(job:any,owner:string,work:Promise<T>,env:any=process.env):Promise<T>{
+ const {everyMs,graceMs}=laneWatch(env);
+ work.catch(()=>{});// an abandoned handler that fails later must not become an unhandled rejection
+ let timer:any,done=false;
+ const watch=new Promise<never>((_,reject)=>{
+  const check=async()=>{
+   if(done)return;
+   const row=await mutateJob(job.id,()=>null).catch(()=>undefined);
+   if(done)return;
+   if(row===null||(row&&row.lease_owner!==owner))return reject(new LaneReleased(job,'held by another worker'));
+   if(row&&Date.parse(row.lease_expires_at||'')+graceMs<Date.now())return reject(new LaneReleased(job,'lease lapsed without a heartbeat'));
+   timer=setTimeout(check,everyMs);timer.unref?.();
+  };
+  timer=setTimeout(check,everyMs);timer.unref?.();
+ });
+ try{return await Promise.race([work,watch]);}finally{done=true;clearTimeout(timer);}
+}
+const released=(error:unknown)=>{
+ if(!(error instanceof LaneReleased))return false;
+ console.error(JSON.stringify({event:'job_lane_released',job:error.job?.id,type:error.job?.type,reason:error.reason}));
+ return true;
+};
+
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});
  if(!job)return null;
  const handler=handlers.get(job.type)!;
- try{return await handler(job,{service,owner});}
+ try{return await bounded(job,owner,handler(job,{service,owner}));}
  catch(error){
+  if(released(error))return null;// the job is not ours any more: another lane or the sweep deals with it
   if(error instanceof LeaseLost)return null;// another worker took the job over after this one stalled
   console.error(JSON.stringify({event:'job_failed',job:job.id,type:job.type,message:error instanceof Error?error.message.slice(0,200):'unknown'}));
   // Released for another attempt (attempts are capped when it is claimed again).
@@ -74,8 +108,9 @@ export async function runJobById(id:string,{owner=PROCESS_ID,service={entities:e
  if(!job)return null;
  const handler=handlers.get(job.type);
  if(!handler)return null;
- try{return await handler(job,{service,owner});}
+ try{return await bounded(job,owner,handler(job,{service,owner}));}
  catch(error){
+  if(released(error))return null;
   if(error instanceof LeaseLost)return null;
   await mutateJob(job.id,(row:any)=>row.lease_owner===owner?{status:'processing',lease_owner:'',lease_expires_at:'',event:{kind:'attempt_failed'}}:null).catch(()=>{});
   return null;
@@ -83,11 +118,14 @@ export async function runJobById(id:string,{owner=PROCESS_ID,service={entities:e
 }
 
 export function startJobRunner({concurrency=Math.max(1,Math.floor(Number(process.env.ENGAGE_WORKER_CONCURRENCY))||1),pollMs=Math.max(200,Number(process.env.ENGAGE_WORKER_POLL_MS)||1000)}:{concurrency?:number,pollMs?:number}={}){
- let stopped=false,active=0,swept=0;const idle:(()=>void)[]=[];
+ let stopped=false,active=0;const idle:(()=>void)[]=[];
+ // v0.7 uploads: once a minute, stop jobs that are past their deadline in any workspace (shared/jobs.ts failStuckJobs).
+ // Q-1: on its own timer, not inside a lane, so the sweep still runs while every lane is busy with a long job.
+ const sweep=()=>{void failStuckJobs().catch(()=>{});};
+ sweep();
+ const sweeper=setInterval(sweep,60_000);sweeper.unref?.();
  const lane=async()=>{
   while(!stopped){
-   // v0.7 uploads: once a minute, stop jobs that are past their deadline in any workspace (shared/jobs.ts failStuckJobs).
-   if(Date.now()-swept>60_000){swept=Date.now();await failStuckJobs().catch(()=>{});}
    active++;let ran=null;
    try{ran=await runOneJob();}catch{ran=null;}finally{active--;}
    if(!active)idle.splice(0).forEach(resolve=>resolve());
@@ -97,5 +135,5 @@ export function startJobRunner({concurrency=Math.max(1,Math.floor(Number(process
  for(let i=0;i<concurrency;i++)lane();
  // Stops claiming new jobs; resolves when the jobs in hand have finished (their leases would otherwise expire and
  // another worker would resume them from their last checkpoint).
- return async()=>{stopped=true;if(active)await new Promise<void>(resolve=>idle.push(resolve));};
+ return async()=>{stopped=true;clearInterval(sweeper);if(active)await new Promise<void>(resolve=>idle.push(resolve));};
 }

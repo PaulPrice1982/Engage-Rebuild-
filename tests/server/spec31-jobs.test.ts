@@ -150,3 +150,45 @@ test('zip uploads, refused conversation scripts and the job API are limited to t
  assert.equal((await call({action:'get',workspaceId:other.id,jobId:job.id})).status,404,'nor reach the job through their own workspace');
  caller=null;assert.equal((await call({action:'list',workspaceId:ws.id})).status,401);
 });
+
+// QA item Q-1 (08/12/2026): one hung handler must not stop a worker lane from running anyone else's jobs.
+test('a lane lets go of a job whose handler stopped heartbeating, and the job is recovered; a heartbeating handler is never abandoned',async()=>{
+ Object.assign(process.env,{ENGAGE_JOB_WATCH_MS:'50',ENGAGE_JOB_LAPSE_GRACE_MS:'0'});
+ const runner=await import('../../server/runtime/job-runner.ts');
+ const shop=await service.entities.Workspace.create({name:'Shop Q1',owner_email:user.email,status:'active',embed_key:'kq1'});
+ const logged:string[]=[];const error=console.error;console.error=(line:any)=>{logged.push(String(line));};
+ try{
+  // A handler that hangs for ever, the way a provider or mail call with no answer would. It stops heartbeating, so its
+  // lease lapses (set in the past here rather than waiting the 5 s lease out).
+  let woke:(()=>void)|null=null;
+  runner.registerJobHandler('customer_export',async job=>{
+   await jobsModule.mutateJob(job.id,()=>({lease_expires_at:new Date(Date.now()-1000).toISOString()}));
+   await new Promise<void>(resolve=>{woke=resolve;});
+   return jobsModule.heartbeat(job.id,'lane-1');// what the abandoned handler does if it ever wakes up
+  });
+  const {job}=await jobsModule.enqueueJob({workspace:shop,user,type:'customer_export'});
+  const started=Date.now();
+  const result=await runner.runJobById(job.id,{owner:'lane-1',service});
+  assert.equal(result,null,'the lane returns instead of waiting for the hung handler');
+  assert.ok(Date.now()-started<5000,'and does so within a few watch intervals, not the job deadline');
+  assert.ok(logged.some(line=>line.includes('job_lane_released')&&line.includes(job.id)),'the release is logged with the job id');
+  // The job is not lost: another lane claims it again from its checkpoint.
+  const again=await claimNextJob({owner:'lane-2',types:['customer_export']});
+  assert.equal(again?.id,job.id,'the job is claimed again');
+  assert.equal(again.events.at(-1).kind,'recovered');
+  // If the abandoned handler wakes up, it cannot write over the new owner's work.
+  woke!();await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal((await service.entities.BackgroundJob.get(job.id)).lease_owner,'lane-2','the new owner keeps the job');
+  await jobsModule.mutateJob(job.id,()=>({status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:'',finished_at:new Date().toISOString()}));
+
+  // A long job that keeps heartbeating runs to the end, however many watch intervals pass.
+  runner.registerJobHandler('customer_export',async job=>{
+   for(let i=0;i<8;i++){await new Promise(resolve=>setTimeout(resolve,40));await jobsModule.heartbeat(job.id,'lane-3');}
+   return jobsModule.mutateJob(job.id,()=>({status:'completed',stage:'completed',lease_owner:'',lease_expires_at:'',finished_at:new Date().toISOString()}));
+  });
+  const long=(await jobsModule.enqueueJob({workspace:shop,user,type:'customer_export',requestId:'q1-long'})).job;
+  const finished=await runner.runJobById(long.id,{owner:'lane-3',service});
+  assert.equal(finished?.status,'completed','the heartbeating job finished in the lane');
+  assert.ok(!logged.some(line=>line.includes(long.id)),'and was never released');
+ }finally{console.error=error;delete process.env.ENGAGE_JOB_WATCH_MS;delete process.env.ENGAGE_JOB_LAPSE_GRACE_MS;}
+});
