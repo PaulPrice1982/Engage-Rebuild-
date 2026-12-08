@@ -135,6 +135,15 @@ check(!words(tree).includes('Request a callback')&&!words(tree).includes('Contac
 check(nodes(tree).some(n=>n.type==='input'&&n.props.type==='checkbox'&&n.props.checked===false)&&words(tree).includes('Remember this conversation on this device'),'visitor memory is offered unticked by default');
 check(!nodes(tree).some(n=>n.props['aria-label']==='Voice mode')&&!words(tree).includes('Speak naturally'),'voice selector and speak-naturally guidance are removed');
 nodes(tree).find(n=>n.type==='button'&&words(n)==='Start voice conversation').props.onClick();
+// Auditor R1: inside a plain http:// retailer page the chat's frame is not a secure context and the browser blocks the
+// microphone. Start voice shows one plain line in the chat (not an error, not a blank) and starts nothing.
+{const insecureWin={...win,isSecureContext:false};let insecureStarts=0;
+ const insecureChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:insecureWin,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){insecureStarts++;}}),useLiveVoiceConversation:()=>({phase:'idle',start(){insecureStarts++;}}),base44:{functions:{invoke:async()=>({data:{}})}}});
+ let insecureTree=insecureChat.render(chatProps);
+ await nodes(insecureTree).find(n=>n.type==='button'&&words(n)==='Start voice conversation').props.onClick();insecureTree=insecureChat.render(chatProps);
+ check(insecureStarts===0,'R1: voice does not start on an insecure page');
+ check(words(insecureTree).includes('Voice needs a secure (https) page. You can keep typing here.'),'R1: voice on an http page shows one plain line in the chat');
+ check(!nodes(insecureTree).some(n=>n.props?.role==='alert'&&words(n).includes('https')),'R1: the line is a chat message, not an error');}
 check(liveStarts===1&&standardStarts===0,'Start voice uses natural conversation by default');
 check(unlocks===1,'Start voice unlocks sound for the reply within the tap (iPad and iPhone)');
 async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'A customer answer'}});tree=chat.render(chatProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(chatProps);}
@@ -164,6 +173,13 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
   const named=nodes(insecureTree).some(n=>n.type==='label'&&words(n).startsWith('Name'));
   check(named&&words(insecureTree).includes('Privacy'),'R1: the callback form renders without crypto.randomUUID ('+label+')');
  }
+ // Auditor R1: the same with globalThis.crypto.randomUUID itself deleted (as on an http page), then restored.
+ {const proto=Object.getPrototypeOf(globalThis.crypto),saved=Object.getOwnPropertyDescriptor(proto,'randomUUID');delete proto.randomUUID;
+  try{check(typeof globalThis.crypto.randomUUID==='undefined','R1: randomUUID is really gone for this check');
+   const deleted=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async()=>({data:{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}})}},crypto:globalThis.crypto});
+   let deletedTree=deleted.render(formProps);await flush();deletedTree=deleted.render(formProps);
+   check(nodes(deletedTree).some(n=>n.type==='label'&&words(n).startsWith('Name'))&&words(deletedTree).includes('Privacy'),'R1: the callback form renders with globalThis.crypto.randomUUID deleted');}
+  finally{Object.defineProperty(proto,'randomUUID',saved);}}
  {const {randomId}=await import('../src/lib/randomId.js');const saved=Object.getOwnPropertyDescriptor(globalThis,'crypto');
   Object.defineProperty(globalThis,'crypto',{value:{getRandomValues:bytes=>saved.value.getRandomValues(bytes)},configurable:true});
   try{const ids=new Set(Array.from({length:50},()=>randomId()));check(ids.size===50&&[...ids].every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)),'R1: without randomUUID the shared helper still gives unique version 4 UUIDs');}

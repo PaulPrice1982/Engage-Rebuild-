@@ -1,4 +1,5 @@
 import {sharedAudioContext} from './audioUnlock.js';
+import {VOICE_NEEDS_HTTPS} from './deviceSupport.js';
 export function encodeVoiceWav(samples,sourceRate) {
  const length=Math.floor(samples.length*16000/sourceRate),buffer=new ArrayBuffer(44+length*2),view=new DataView(buffer);
  const put=(offset,text)=>{for(let i=0;i<text.length;i++)view.setUint8(offset+i,text.charCodeAt(i));};
@@ -37,6 +38,7 @@ export const turnShouldEnd=({now,lastSound,seconds})=>now-lastSound>END_SILENCE_
 // A context created here, after the microphone prompt, would be suspended by Safari and the reply would be silent.
 // The shared context stays open after the session so the next session can still play.
 export async function createVoiceCapture(onTurn,onError,onSpeech,{context:provided=undefined}={}) {
+ if(globalThis.isSecureContext===false)throw new Error(VOICE_NEEDS_HTTPS);// go-live rehearsal R1: http page
  if(!navigator.mediaDevices?.getUserMedia||!(window.AudioContext||/** @type {any} */(window).webkitAudioContext))throw new Error('Voice is unavailable in this browser. Please type your question.');
  const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
  let context,closed=false;const shared=provided!==undefined?provided:sharedAudioContext();

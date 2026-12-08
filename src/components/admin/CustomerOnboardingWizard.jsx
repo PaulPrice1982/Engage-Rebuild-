@@ -1,3 +1,4 @@
+import {randomId} from '@/lib/randomId';
 import {useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
@@ -18,9 +19,9 @@ const select='mt-1 w-full rounded-md border bg-background p-2 text-sm';
 function formsFor(data){const ws=data.workspace;return {business:{...BUSINESS,...ws,allowed_origins:(ws.allowed_origins||[]).join('\n')},access:{admin_emails:(ws.admin_emails||[]).join('\n'),member_emails:(ws.member_emails||[]).join('\n')},assistant:{...data.ai.defaults,...ws},knowledge:{auto_approve_sources:ws.auto_approve_sources===true},enquiries:{fields:data.callback.fields},team:data.bank.meta.team_handover||{locations:[],departments:[],members:[]},calendar:data.callback};}
 export default function CustomerOnboardingWizard({open,onOpenChange,onCreated,onSaved,workspaceId=null}){
  const [data,setData]=useState(null),[forms,setForms]=useState(/** @type {Record<string, any>} */ ({business:BUSINESS})),[step,setStep]=useState('business'),[busy,setBusy]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[hours,setHours]=useState(false),[question,setQuestion]=useState(null),[inviteBusy,setInviteBusy]=useState(false);
- const requestId=useRef(crypto.randomUUID()),generation=useRef(0);
+ const requestId=useRef(randomId()),generation=useRef(0);
  const apply=(next,target)=>{setData(next);setForms(formsFor(next));setStep(target||next.workspace.onboarding.step||'business');onSaved?.(next.workspace);};
- useEffect(()=>{if(!open)return;const turn=++generation.current;setError('');setNotice('');setLoading(true);setData(null);if(!workspaceId){requestId.current=crypto.randomUUID();setForms({business:{...BUSINESS}});setStep('business');}
+ useEffect(()=>{if(!open)return;const turn=++generation.current;setError('');setNotice('');setLoading(true);setData(null);if(!workspaceId){requestId.current=randomId();setForms({business:{...BUSINESS}});setStep('business');}
   base44.functions.invoke('manageCustomerOnboarding',workspaceId?{action:'get',workspaceId}:{action:'bootstrap'}).then(({data:next})=>{if(turn!==generation.current)return;if(next.error)throw Error(next.error);if(next.workspace){setData(next);setForms(formsFor(next));setStep(next.workspace.onboarding.status==='complete'?'review':next.workspace.onboarding.step);}else setData(next);}).catch(err=>{if(turn===generation.current)setError(err?.response?.data?.error||err?.message||'Onboarding could not be loaded.');}).finally(()=>{if(turn===generation.current)setLoading(false);});return()=>{generation.current++;};
  },[open,workspaceId]);
  const set=(group,patch)=>setForms(current=>({...current,[group]:{...current[group],...patch}}));
