@@ -15,6 +15,7 @@
 // this conversation. Every reply is audited afterwards against what the lookups returned; anything unsupported is
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
 import {VOICE_HOLDING_LINES} from './holding-lines.mjs';
+import {UK_ACCENT} from './tenant-preferences.mjs';
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
 import {contactRule,LIVE_VOICE_CONTACT_RULE} from './form-details.ts';
@@ -94,7 +95,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  const goal=String(behaviour?.goal||workspace?.assistant_behaviour?.goal||'');
  const lines=[
   `You are the ${tone==='friendly'?'warm, ':''}knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
-  channel==='voice'?'You are speaking aloud: keep each reply to one to three short sentences, natural and conversational. Never read out lists, links or symbols.'
+  channel==='voice'?UK_ACCENT+' You are speaking aloud: keep each reply to one to three short sentences, natural and conversational. Never read out lists, links or symbols.'
    :'You are typing in a chat window: keep replies short (one to four sentences), friendly and easy to read. No markdown headings.',
   tone==='formal'?'Be courteous and professional. If the visitor mentions a wedding or another milestone, acknowledge it politely before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
    :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words. Ask one question at a time, and move the conversation towards the visitor\'s goal.'

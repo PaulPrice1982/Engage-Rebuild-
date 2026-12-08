@@ -14,7 +14,7 @@ export const NATIVE_CLAIMS_CAPABILITY='native_claims_v1';
 export const NATIVE_CLAIMS_PROVIDER='openai-realtime';
 export const PCM_RATE=24_000;
 export const RENDER_TIMEOUT_MS=8_000;
-export const RENDER_INSTRUCTIONS='You are a voice renderer. Read aloud the text you are given, exactly as written, in natural, warm, conversational British English. Say every word and figure exactly once, in order. Add nothing before or after it, do not answer it, do not comment on it and do not change any word. Say prices, dates, times and numbers naturally.';
+export const RENDER_INSTRUCTIONS='You are a voice renderer. Read aloud the text you are given, exactly as written, in natural, warm, conversational British English with a British (UK) accent, never an American accent. Say every word and figure exactly once, in order. Add nothing before or after it, do not answer it, do not comment on it and do not change any word. Say prices, dates, times and numbers naturally.';
 
 // The words in this set carry no claim and are allowed to differ ("on the fifth of June" and "on fifth June").
 const IGNORABLE=new Set(['the','of','a','an','and']);

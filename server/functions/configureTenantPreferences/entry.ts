@@ -1,7 +1,7 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
-import {LIVE_VOICES,REALTIME_VOICES,preferences,validatePreferences} from '../../shared/tenant-preferences.mjs';
+import {LIVE_VOICES,REALTIME_VOICES,preferences,validatePreferences,realtimeVoiceFor} from '../../shared/tenant-preferences.mjs';
 import {bridalDemoKey,bridalLiveProvider} from '../../shared/speech-engine.ts';
 import {AI_CATALOG,tenantAI,validateAI} from '../../shared/ai.ts';
 import {elevenLabsEnabled,elevenCatalog,validateElevenVoice} from '../../shared/elevenlabs.ts';
@@ -20,10 +20,10 @@ export default async function(req){try{
  const voiceKey=elevenSelected?'elevenlabs_voice_id':'voice_name';
  const speechSettings=tenantAI(auth.workspace);
  const selectedVoice=workspace=>elevenSelected?preferences(workspace)[voiceKey]:tenantAI(workspace)[voiceKey];
- const voices=elevenSelected?eleven.voices.map(({value,label})=>({value,label})):(AI_CATALOG.voices[speechSettings.speech_model]||[]).map(value=>({value,label:value[0].toUpperCase()+value.slice(1)}));
+ const voices=elevenSelected?eleven.voices.map(({value,label})=>({value,label})):(AI_CATALOG.voices[speechSettings.speech_model]||[]).filter(value=>REALTIME_VOICES.includes(value)&&LIVE_VOICES.includes(value)).map(value=>({value,label:value[0].toUpperCase()+value.slice(1)}));
  const payload=workspace=>{
   const settings=preferences(workspace);
-  const realtimeSettings=realtime?{bridal_voice_provider:bridalLiveProvider(workspace,{key:bridalDemoKey,hostOrigin:process.env.PUBLIC_ORIGIN}),realtime_voice_name:workspace.realtime_voice_name||'marin'}:{};
+  const realtimeSettings=realtime?{bridal_voice_provider:bridalLiveProvider(workspace,{key:bridalDemoKey,hostOrigin:process.env.PUBLIC_ORIGIN}),realtime_voice_name:realtimeVoiceFor(workspace)}:{};
   const realtimeCatalog=realtime?{realtimeVoices:REALTIME_VOICES}:{};
   return staff?{settings:{...settings,...realtimeSettings},catalog:{...catalog,elevenlabs:eleven,...realtimeCatalog}}:{settings:{...regional(settings),voice:selectedVoice(workspace),...realtimeSettings},catalog:{voiceChoices:voices,...realtimeCatalog}};
  };
@@ -74,10 +74,15 @@ export default async function(req){try{
    if(Object.keys(raw).some(key=>key!=='voice'&&key!=='realtime_voice_name'&&key!=='bridal_voice_provider'&&!regionalKeys.includes(key)))throw Error('Unsupported customer preference.');
    const {voice,...region}=raw;
    changes=validatePreferences(region);
-   if(voice!==undefined&&voice!==selectedVoice(auth.workspace)){
+   // First-look fix 08/12: a realtime voice chosen here is also the voice for the other engines, where they have it.
+   if(changes.realtime_voice_name&&!elevenSelected){if(LIVE_VOICES.includes(changes.realtime_voice_name))changes.live_voice_name=changes.realtime_voice_name;if((AI_CATALOG.voices[tenantAI(auth.workspace).speech_model]||[]).includes(changes.realtime_voice_name))changes.voice_name=changes.realtime_voice_name;}
+   // First-look fix 08/12: a save of the voice already shown is still written, so every engine holds it explicitly.
+   if(voice!==undefined){
     if(!voices.some(item=>item.value===voice))throw Error('Choose an available voice.');
     changes[voiceKey]=voice;
     if(!elevenSelected&&LIVE_VOICES.includes(voice))changes.live_voice_name=voice;
+    // First-look fix 08/12: the same choice also drives the realtime engines Try assistant and the website use.
+    if(!elevenSelected&&REALTIME_VOICES.includes(voice))changes.realtime_voice_name=voice;
    }
   }
  }catch(error){return Response.json({error:error.message},{status:400});}

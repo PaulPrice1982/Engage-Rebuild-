@@ -1,6 +1,14 @@
 export const REALTIME_VOICES=['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar'];
 export const ASSISTANT_LOCALE = 'en-GB';
 export const LIVE_VOICES=['vesper','marin','cedar','coral','sage','echo','alloy','ash','ballad','shimmer','verse','willow'];
+// First-look fix 08/12: every spoken path (preview, Try assistant, the live website session) says this, so a realtime
+// voice cannot drift into its default American accent. "British English" alone only steers vocabulary.
+export const UK_ACCENT='Speak English with a natural, neutral British (UK) accent throughout, never an American accent. Keep the accent stable from the first word to the last.';
+// One saved selection drives every engine. The realtime engines (GPT-Realtime and ChatGPT Live) use realtime_voice_name,
+// falling back to the voice the business chose under Voice & region (coral when never changed, the speech default)
+// when that voice exists there too. Before this, an unchanged default previewed as coral but went live as marin.
+export function realtimeVoiceFor(ws={}){return REALTIME_VOICES.includes(ws?.realtime_voice_name)?ws.realtime_voice_name:REALTIME_VOICES.includes(ws?.voice_name||'coral')?(ws?.voice_name||'coral'):'marin';}
+export function liveVoiceFor(ws={}){return LIVE_VOICES.includes(ws?.live_voice_name)?ws.live_voice_name:LIVE_VOICES.includes(ws?.voice_name||'coral')?(ws?.voice_name||'coral'):'vesper';}
 export function preferences(ws={}){return {voice_provider:ws.voice_provider==='elevenlabs'?'elevenlabs':'openai',elevenlabs_model:ws.elevenlabs_model||'eleven_flash_v2_5',elevenlabs_voice_id:ws.elevenlabs_voice_id||'',regional_locale:ws.regional_locale||'en-GB',display_timezone:ws.display_timezone||'Europe/London',date_format:ws.date_format||'day_month_year',time_format:ws.time_format||'12',live_voice_model:'gpt-live-1',live_voice_name:LIVE_VOICES.includes(ws.live_voice_name)?ws.live_voice_name:'vesper',speech_model:ws.speech_model||'gpt-4o-mini-tts',voice_name:ws.voice_name||'coral',transcription_model:ws.transcription_model||'whisper-1'};}
 export function validatePreferences(raw){
  const out={};

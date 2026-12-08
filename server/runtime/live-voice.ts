@@ -13,6 +13,7 @@ import {elevenSpeech,validateElevenVoice,recordElevenUsage} from '../shared/elev
 import {recordSpeechUsage,withUsageContext} from '../shared/usage.ts';
 import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {tenantAI,validateAI} from '../shared/ai.ts';
+import {realtimeVoiceFor,liveVoiceFor} from '../shared/tenant-preferences.mjs';
 import {openAIRequest} from '../shared/voice.ts';
 import {assistantOpening,readAssistantBehaviour,withVoiceDisclosure} from '../shared/assistant-behaviour.mjs';
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledResponses,deliveryPatch,confirmationPending,reviewDeliveryFrom,clipStillPlaying} from '../shared/voice-delivery.ts';
@@ -210,10 +211,10 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const openingQuestion=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:requestOpening,greeting:assistantOpening(behaviour),known}),behaviour);
  // P2-03: semantic turn-taking is part of the native voice pilot. The Bridal demo keeps its existing listening settings.
  const semantic=realtime&&tenantCapability(auth.workspace,'native_voice_v1'),profile=deviceProfile(body.device),deviceClassName=deviceClass(body.device),tuning=voiceTuning(auth.workspace,process.env,deviceClassName);
- const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,auth.workspace.realtime_voice_name,semantic?turnDetection(profile,{tuning}):null,noiseReductionFor(profile)):null;
+ const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,realtimeVoiceFor(auth.workspace),semantic?turnDetection(profile,{tuning}):null,noiseReductionFor(profile)):null;
  let data=null,providerId=null;
  if(!eleven&&!realtime){
-  let response;const liveSession:any=liveVoiceConfiguration({voice:auth.workspace.live_voice_name,openingQuestion,openingPrompt:requestOpening}),liveModelName=String(liveSession?.model||'');
+  let response;const liveSession:any=liveVoiceConfiguration({voice:liveVoiceFor(auth.workspace),openingQuestion,openingPrompt:requestOpening}),liveModelName=String(liveSession?.model||'');
   try{response=await upstream('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+auth.apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({session:liveSession,transport:{type:'webrtc',sdp:body.sdp}}),signal:AbortSignal.timeout(20000)});}
   catch(error){logOpenAIException('live/sessions',error,liveModelName);throw error;}
@@ -274,7 +275,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
   // fails the check, times out or cannot be rendered uses the exact engine below for that sentence.
   const nativeClaims=semantic&&tenantCapability(auth.workspace,NATIVE_CLAIMS_CAPABILITY);entry.nativeClaimStats=newNativeClaimStats();
   const usageService={entities:{AgentUsage:entity('AgentUsage')}};
-  const claimRenderer=nativeClaims?(dependencies.claimRenderer||realtimeRenderer({apiKey:auth.apiKey,voice:String(auth.workspace.realtime_voice_name||'marin'),model:BRIDAL_REALTIME_MODEL,Socket})):null;entry.claimRenderer=claimRenderer;
+  const claimRenderer=nativeClaims?(dependencies.claimRenderer||realtimeRenderer({apiKey:auth.apiKey,voice:realtimeVoiceFor(auth.workspace),model:BRIDAL_REALTIME_MODEL,Socket})):null;entry.claimRenderer=claimRenderer;
   const claimTranscriber=nativeClaims?(dependencies.claimTranscriber||audioTranscriber({apiKey:auth.apiKey,request:openAIRequest,onUsage:(seconds:number)=>void dbContext.run(undefined,()=>recordSpeechUsage(usageService,auth.workspace,'openai','gpt-4o-mini-transcribe','speech_recognition',{duration_seconds:Math.round(seconds),duration_reported:true})).catch(()=>console.error('Claim check usage failed.'))})):undefined;
   const withNativeClaims=(exact:any)=>claimRenderer?nativeClaimSpeech({fallback:exact,transcribe:claimTranscriber,verify:verifyMode(auth.workspace),stats:entry.nativeClaimStats,
    render:async(text:string,signal?:AbortSignal)=>{const result=await claimRenderer.render(text,signal);void dbContext.run(undefined,()=>recordSpeechUsage(usageService,auth.workspace,'openai',BRIDAL_REALTIME_MODEL,'speech',{characters_submitted:Array.from(text).length})).catch(()=>console.error('Claim render usage failed.'));return result;}}):exact;
@@ -283,7 +284,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
    const settings=validateAI(tenantAI(auth.workspace));
    const instructions='Speak English with a natural, neutral British (UK) accent, not an American accent. Keep the UK accent consistent. Speak warmly and conversationally. Use full weekday and month names; preserve names, email addresses, web addresses, reference codes and exact values. Read only the supplied words and preserve all conditions and facts. This is an AI assistant.';
    // P2-01: exact replies in native mode use the native voice so one conversation keeps one voice.
-   const model=realtime?'gpt-4o-mini-tts':settings.speech_model,voice=realtime?(auth.workspace.realtime_voice_name||'marin'):settings.voice_name;
+   const model=realtime?'gpt-4o-mini-tts':settings.speech_model,voice=realtime?realtimeVoiceFor(auth.workspace):settings.voice_name;
    const response=await openAIRequest('speech',auth.apiKey,{model,voice,input:text,response_format:'mp3',...(model==='gpt-4o-mini-tts'?{instructions}:{})},true,AbortSignal.any([signal,AbortSignal.timeout(12_000)]));
    const bytes=new Uint8Array(await response.arrayBuffer());await recordSpeechUsage({entities:{AgentUsage:entity('AgentUsage')}},auth.workspace,'openai',model,'speech',{characters_submitted:Array.from(text).length});if(bytes.length>4*1024*1024)throw new Error('Spoken reply too large.');let binary='';for(let i=0;i<bytes.length;i+=16000)binary+=String.fromCharCode(...bytes.subarray(i,i+16000));return {audio:btoa(binary),mimeType:'audio/mpeg'};
   })))),onAudio:clip=>{entry.voiceState=null;entry.audio.push(clip);issueClip(entry.issued,clip);entry.timing.issued(clip.seq,clip.progress?'holding':'useful','exact');entry.notify();while(entry.audio.length>24||entry.audio.reduce((total,item)=>total+item.audio.length,0)>8*1024*1024)entry.audio.shift();},onError:error=>{entry.audioError=error;entry.voiceState=null;entry.notify();}});
@@ -425,7 +426,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote+threadsNote();
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
- const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:workspace.realtime_voice_name,deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
+ const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
  const {id,secret}=reservation;
  const callLimitMs=voiceCallLimitMs(workspace);// v0.7 limits
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',

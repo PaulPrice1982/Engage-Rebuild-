@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import {BRIDAL_REALTIME_MODEL} from '../shared/speech-engine.ts';
+import {UK_ACCENT} from '../shared/tenant-preferences.mjs';
 
 export function realtimeVoiceSample(voice:string,sample:string,apiKey:string,Socket=WebSocket):Promise<string>{
  return new Promise((resolve,reject)=>{
@@ -14,7 +15,7 @@ export function realtimeVoiceSample(voice:string,sample:string,apiKey:string,Soc
    try{
     const event=JSON.parse(raw.toString());
     if(event.type==='session.created'){
-     socket.send(JSON.stringify({type:'response.create',response:{output_modalities:['audio'],audio:{output:{voice,format:{type:'audio/pcm',rate:24000}}},instructions:'Read this sample exactly once in a natural British voice: '+sample}}));
+     socket.send(JSON.stringify({type:'response.create',response:{output_modalities:['audio'],audio:{output:{voice,format:{type:'audio/pcm',rate:24000}}},instructions:UK_ACCENT+' Read this sample exactly once in a natural British voice: '+sample}}));
     }else if(event.type==='response.output_audio.delta'){
      const chunk=Buffer.from(event.delta,'base64');bytes+=chunk.length;
      if(bytes>2_000_000)return fail();
