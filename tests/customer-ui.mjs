@@ -1359,11 +1359,36 @@ console.log('9 small talk staff rule checks passed.');
 {
  let leadChecks=0;const lCheck=(value,label)=>{assert.ok(value,label);leadChecks++;};
  const data={items:[{id:'callback:1',requestId:'1',source:'callback',type:'Appointment',status:'Qualified',name:'Jane Example',email:'jane@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-07-08T14:30:00.000Z',createdAt:'2026-12-08T14:30:00.000Z',teamHandover:null,handover:null}],counts:{shown:1,callbacks:0,enquiries:0,appointments:1,followUp:1},statuses:['New','Qualified'],limited:false};
- const list=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data})}},Button:'Button',Badge:'Badge',Input:'Input',Link:'Link',QuickActions:'QuickActions',Plus:'Plus',X:'X',Search:'Search',Download:'Download',RefreshCw:'RefreshCw',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',URLSearchParams,useRegionalFormat:()=>({formatZonedDateTime:value=>formatZonedDateTime(value,{display_timezone:'Europe/London'})})});
+ const list=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data})}},Button:'Button',Badge:'Badge',Input:'Input',Link:'Link',QuickActions:'QuickActions',Plus:'Plus',X:'X',Search:'Search',Download:'Download',RefreshCw:'RefreshCw',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',AddLeadDialog:'AddLeadDialog',URLSearchParams,useRegionalFormat:()=>({formatZonedDateTime:value=>formatZonedDateTime(value,{display_timezone:'Europe/London'})})});
  const lprops={workspace:{id:'w-leads'}};list.render(lprops);await uiMount.flush();await uiMount.flush();const lt=uiMount.words(list.render(lprops));
  lCheck(lt.includes('Time')&&!lt.includes('Callback time'),'the time column is headed Time');
  lCheck(lt.includes('Bridal try-on'),'the appointment type is shown in the Enquiry column');
  lCheck(lt.includes('08/07/2026 15:30 BST')&&lt.includes('08/12/2026 14:30 GMT'),'times are UK time, 24-hour, with GMT or BST');
  lCheck(lt.includes('Times are shown in UK time (GMT or BST)')&&!lt.includes('Dates use UTC'),'the footer names the time zone');
+ // Leads, Add lead: the button opens the Add lead window on this page (not the Calendar's Add booking window). The
+ // window sends a callback request or an enquiry to manageCallbacks createLead, with the date as typed (DD/MM/YYYY) and
+ // one request id for the life of the window, so a retry is not a second lead. A requested time is shown as Requested.
+ {const addButton=uiMount.nodes(list.render(lprops)).find(n=>n.type==='button'&&uiMount.words(n).includes('Add lead'));
+  lCheck(addButton&&!uiMount.nodes(list.render(lprops)).some(n=>n.type==='Link'),'Add lead is a button on the Leads page, not a link to the Calendar');
+  addButton.props.onClick();const dialog=uiMount.nodes(list.render(lprops)).find(n=>n.type==='AddLeadDialog');lCheck(!!dialog,'Add lead opens the Add lead window');
+  const sent=[];const form=uiMount.mount('src/components/leads/AddLeadDialog.jsx','AddLeadDialog',{base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{lead:{id:'callback:9',name:body.name}}};}}},Button:'Button',Dialog:'Dialog',DialogContent:'DialogContent',DialogHeader:'DialogHeader',DialogTitle:'DialogTitle',DialogDescription:'DialogDescription',crypto:{randomUUID:()=>'11111111-2222-4333-8444-555555555555'}});
+  let saved=null;const fprops={workspace:{id:'w-leads'},onClose(){},onSaved:lead=>{saved=lead;}};let ft=form.render(fprops);
+  const input=label=>uiMount.nodes(ft).find(n=>n.type==='label'&&uiMount.words(n).startsWith(label)).children.find(c=>c&&(c.type==='input'||c.type==='textarea'));
+  lCheck(uiMount.words(ft).includes('Callback request')&&uiMount.words(ft).includes('Enquiry form')&&uiMount.words(ft).includes('As soon as possible')&&uiMount.words(ft).includes('At a time'),'the window offers both lead types and both call times');
+  input('Name').props.onChange({target:{value:'Alex'}});ft=form.render(fprops);input('What they want').props.onChange({target:{value:'A fitting'}});ft=form.render(fprops);
+  await uiMount.nodes(ft).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});ft=form.render(fprops);
+  lCheck(!sent.length&&/email address or a phone number/.test(uiMount.words(ft)),'an email address or a phone number is required');
+  input('Phone').props.onChange({target:{value:'07700 900123'}});ft=form.render(fprops);
+  uiMount.nodes(ft).find(n=>n.type==='input'&&n.props.name==='when'&&n.props.value==='time').props.onChange();ft=form.render(fprops);
+  input('Date (DD/MM/YYYY)').props.onChange({target:{value:'10/01/2027'}});ft=form.render(fprops);input('Time (24-hour)').props.onChange({target:{value:'14:30'}});ft=form.render(fprops);
+  await uiMount.nodes(ft).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+  lCheck(sent.length===1&&sent[0].name==='manageCallbacks'&&sent[0].body.action==='createLead'&&sent[0].body.date==='10/01/2027'&&sent[0].body.time==='14:30'&&sent[0].body.when==='time'&&sent[0].body.leadType==='callback'&&/^[a-zA-Z0-9-]{16,80}$/.test(sent[0].body.clientRequestId)&&saved?.name==='Alex','Add lead sends a scheduled callback with the UK date and a request id');
+  dialog.props.onSaved({name:'Alex'});
+ }
+ {const timed={...data,items:[{...data.items[0],id:'callback:5',type:'Callback',appointmentType:'',start:'',requestedTime:'2027-01-10T14:30:00.000Z',preferredTime:'10/01/2027 at 14:30 UK time',addedBy:'owner@example.invalid'},{...data.items[0],id:'callback:6',type:'Callback',appointmentType:'',start:'',preferredTime:'As soon as possible',status:'New'}]};
+  const timedList=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data:timed})}},Button:'Button',Badge:'Badge',QuickActions:'QuickActions',Plus:'Plus',X:'X',Search:'Search',Download:'Download',RefreshCw:'RefreshCw',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',AddLeadDialog:'AddLeadDialog',URLSearchParams,useRegionalFormat:()=>({formatZonedDateTime:value=>formatZonedDateTime(value,{display_timezone:'Europe/London'})})});
+  timedList.render(lprops);await uiMount.flush();await uiMount.flush();const tt=uiMount.words(timedList.render(lprops));
+  lCheck(tt.includes('Requested: 10/01/2027 14:30 GMT')&&tt.includes('As soon as possible')&&tt.includes('Added by owner@example.invalid'),'a requested time shows in the Time column, a simple callback says As soon as possible, and a lead added by hand says who added it');
+ }
  console.log(leadChecks+' leads list checks passed.');
 }

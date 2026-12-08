@@ -117,6 +117,9 @@ export default async function(req:Request){try{
   try{const config=validateConfig({...DEFAULT_CALLBACK,...body.config,provider:'manual',host_account_id:''});await atomic('callback-config:__platform__',async()=>{const before=await platformDefault();await entity('CallbackConfig').create({workspace_id:'__platform__',kind:'default',version:before.version+1,config,published_by:user.id});});}catch(e){if(e instanceof HttpError)throw e;fail(400,(e as Error).message);}
   return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:true,fieldTypes:FIELD_TYPES});
  }
+ // Leads, Add lead: a callback request or enquiry the business adds by hand (shared/manual-lead.ts, loaded on use so the
+ // callback path keeps its existing imports). Never reserves a calendar slot or emails the visitor.
+ if(body.action==='createLead'){const [{createManualLead},{normaliseLead}]=await Promise.all([import('../../shared/manual-lead.ts'),import('../../shared/unified-leads.ts')]);const result=await createManualLead(ws,body,String(user.email||user.id));return Response.json({lead:normaliseLead(result.row,'callback'),created:result.created});}
  if(body.action==='list'){
   const filter:any={workspace_id:ws.id};if(CALLBACK_STATUSES.includes(body.status))filter.status=body.status;
   if(body.since&&/^\d{4}-\d{2}-\d{2}$/.test(body.since))filter.created_date={$gte:body.since};

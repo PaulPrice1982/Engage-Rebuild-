@@ -527,3 +527,12 @@ button.ep-cal-event:hover{filter:brightness(.97);box-shadow:var(--ep-shadow)}
 }
 /* The sidebar artwork file has a pale rounded corner and edge at its bottom left; crop them off. */
 .ep-sidebar-art{background:linear-gradient(#10283c 0%,transparent 19%),url(/brand/engage/sidebar-art.webp) right -6px bottom -8px/112% auto no-repeat}
+/* first-look: Leads, Add lead window */
+.ep-add-lead .ep-choice{display:grid;gap:8px;border:0;margin:0;padding:0}
+.ep-add-lead .ep-choice legend{margin-bottom:6px;font-size:14px;font-weight:600}
+.ep-add-lead .ep-choice label{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--ep-line);border-radius:9px;padding:9px 12px;cursor:pointer;font-size:14px}
+.ep-add-lead .ep-choice label:has(input:checked){border-color:var(--ep-amber);background:#fff8ee}
+.ep-add-lead .ep-choice input{margin-top:3px;accent-color:#0e1b2a}
+.ep-add-lead .ep-choice span{display:grid;gap:2px}
+.ep-add-lead .ep-choice small{color:#5b6b7c;font-size:12px}
+.ep-add-lead textarea.ep-field{resize:vertical}

@@ -525,6 +525,51 @@ const PHASES=[
   }
   await context.close();
  }},
+ // Leads, Add lead (first look 08/12, product owner: "A lead is a form fill or the visitor asking for a call back. These
+ // could be scheduled or simply a call back."). Add lead opens its own window on the Leads page (it used to open the
+ // Calendar's Add booking window). A simple callback is listed as New; a scheduled enquiry shows its requested time in
+ // the Time column and is not booked in the calendar. The Calendar's own Add booking (?add=booking) still opens there.
+ {name:'Leads: Add lead adds a simple callback and a scheduled enquiry',when:c=>c.changes,run:async c=>{
+  const {context,page}=await ownerPage(c,1360);const watch=watchConsole(page,'leads add');
+  await page.goto(base+'/portal?section=leads');await settle(page);
+  const panel=page.locator('[data-section="leads"]'),rows=panel.locator('ul[aria-label="Leads"] > li');
+  const add=async({type,name,phone='',email='',request,when,date='',time=''})=>{
+   await panel.locator('.ep-toolbar').getByRole('button',{name:'Add lead'}).click();
+   const d=page.getByRole('dialog');await d.waitFor({timeout:10000});
+   check(!/section=calendar/.test(page.url()),'Add lead ('+name+'): the window opens on the Leads page, not the Calendar');
+   await d.getByRole('radio',{name:new RegExp('^'+type)}).check();
+   await d.getByLabel('Name',{exact:true}).fill(name);if(email)await d.getByLabel('Email',{exact:true}).fill(email);if(phone)await d.getByLabel('Phone',{exact:true}).fill(phone);
+   await d.getByLabel('What they want').fill(request);
+   await d.getByRole('radio',{name:new RegExp('^'+when)}).check();
+   if(date){await d.getByLabel('Date (DD/MM/YYYY)').fill(date);await d.getByLabel('Time (24-hour)').fill(time);}
+   textChecks('Add lead window',await readable(d));
+   await shot(page,'leads-add-lead-'+safeName(when));
+   await d.getByRole('button',{name:'Add lead'}).click();
+   const closed=await d.waitFor({state:'detached',timeout:15000}).then(()=>true,async()=>{check(false,'Add lead ('+name+'): the lead is saved',(await d.locator('[role=alert]').allInnerTexts()).join(' '));return false;});
+   if(!closed){await page.keyboard.press('Escape');return null;}
+   const row=rows.filter({hasText:name});await row.first().waitFor({timeout:15000}).catch(()=>{});
+   return (await row.count())?(await row.first().innerText()).replace(/\s+/g,' '):null;
+  };
+  const day=new Intl.DateTimeFormat('en-GB',{timeZone:c.workspace?.display_timezone||'Europe/London',day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date(Date.now()+9*86400000));
+  const simple=await add({type:'Callback request',name:'Grace Callback',phone:'07700 900456',request:'Please call about alterations',when:'As soon as possible'});
+  check(!!simple&&/Callback/.test(simple)&&/New/.test(simple)&&/As soon as possible/.test(simple)&&/Added by/.test(simple),'Add lead: a simple callback is listed as a New callback, as soon as possible',simple||'not listed');
+  const scheduled=await add({type:'Enquiry form',name:'Henry Scheduled',email:'henry@e2e.invalid',request:'Price list for bridesmaid dresses',when:'At a time',date:day,time:'14:30'});
+  check(!!scheduled&&/Enquiry/.test(scheduled)&&new RegExp('Requested: '+day.replace(/\//g,'\\/')+' 14:30').test(scheduled),'Add lead: a scheduled enquiry shows its requested time in the Time column',scheduled||'not listed');
+  await page.evaluate(()=>window.scrollTo(0,0));await shot(page,'leads-after-add-lead');
+  const ws=c.workspace||await workspaceOf(page);
+  const listed=await api(page,'manageLeads',{workspaceId:ws.id});const names=(listed.items||[]).map(i=>i.name);
+  check(names.includes('Grace Callback')&&names.includes('Henry Scheduled'),'Add lead: both leads are in the Leads list on the server',names.join(', '));
+  const [d,m,y]=day.split('/'),from=new Date(Date.UTC(+y,+m-1,+d)-86400000).toISOString(),to=new Date(Date.UTC(+y,+m-1,+d)+2*86400000).toISOString();
+  const calendar=await api(page,'manageInternalCalendar',{workspaceId:ws.id,action:'list',from,to});
+  check(!calendar.error&&!JSON.stringify(calendar).includes('Henry Scheduled'),'Add lead: the requested time is not booked in the calendar',calendar.error||'');
+  // The Calendar keeps its own Add booking window, opened with ?add=booking.
+  await page.goto(base+'/portal?section=calendar&add=booking');await settle(page);
+  const booking=page.getByRole('dialog').filter({hasText:'Add booking'});
+  check(await booking.waitFor({timeout:10000}).then(()=>true,()=>false),'Calendar: ?add=booking still opens the Add booking window');
+  await page.keyboard.press('Escape');
+  const errors=watch.take();check(!errors.length,'Add lead: no console errors',errors.slice(0,3).join(' | '));
+  await context.close();
+ }},
  {name:'Phone width 390px: every customer page',run:async c=>{
   const {context,page}=await ownerPage(c,390,{isMobile:true,hasTouch:true,height:844});
   const watch=watchConsole(page,'mobile');

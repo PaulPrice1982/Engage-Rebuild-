@@ -2,7 +2,6 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {Badge} from '@/components/ui/badge';
-import {Link} from 'react-router-dom';
 import {Download,Plus,RefreshCw,Search,X} from 'lucide-react';
 import {QuickActions} from '@/components/portal/ListParts';
 import {useRegionalFormat} from '@/lib/RegionalContext';
@@ -10,14 +9,15 @@ import LeadDetail from './LeadDetail';
 import CallbackCrm from './CallbackCrm';
 import HandoverPanel from '@/components/handover/HandoverPanel';
 import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
+import AddLeadDialog from './AddLeadDialog';
 // v0.7 handover: the email state of each lead's handover, and a link from a handover email (?lead=<source>:<id>).
 const HANDOVER_STATES={queued:'Being prepared',sending:'Sending',sent:'Emailed',retrying:'Email failed, retrying',failed:'Email failed',no_recipient:'Not emailed, no address',covered:'Covered by a later request',notice_sent:'Not emailed, no confirmed address'};
 const linkedLead=()=>{try{const m=/^(callback|enquiry|handover):([A-Za-z0-9_-]{1,80})$/.exec(new URLSearchParams(window.location?.search||'').get('lead')||'');return m?{source:m[1],requestId:m[2]}:null;}catch{return null;}};
 // First look 08/12 (approved Leads design): Add lead, search and filters in one row, Select all, one card row per lead
-// with its actions on the right, then Quick actions. Add lead opens the Calendar's Add booking window: a booking made
-// there is saved as a lead and listed here. Selected leads can be downloaded as a spreadsheet (CSV), built in the browser.
+// with its actions on the right, then Quick actions. Selected leads can be downloaded as a spreadsheet (CSV), built in the
+// browser. Add lead opens the Add lead window here (AddLeadDialog): a callback request or an enquiry, to call as soon as
+// possible or at a requested time. It no longer opens the Calendar's Add booking window, which the Calendar keeps.
 const EMPTY={type:'all',status:'all',search:'',dateFrom:'',dateTo:''};
-const addLeadSearch=()=>{try{const params=new URLSearchParams(window.location?.search||'');params.set('section','calendar');params.set('add','booking');params.delete('lead');return '?'+params.toString();}catch{return '?section=calendar&add=booking';}};
 // A cell starting with = + - or @ is prefixed so a spreadsheet never reads it as a formula.
 const cell=value=>{const text=String(value??'');return '"'+(/^[=+\-@]/.test(text)?"'"+text:text).replaceAll('"','""')+'"';};
 export default function LeadsInbox({workspace}){
@@ -26,20 +26,20 @@ function LeadList({workspace}){
  // v0.7 D6: Time and Received in the workspace time zone with GMT or BST, 24-hour unless the workspace chose 12-hour.
  const {formatZonedDateTime}=useRegionalFormat();
  const zone=workspace.display_timezone||'Europe/London',zoneLabel=zone==='Europe/London'?'UK time (GMT or BST)':zone.replaceAll('_',' ');
- const [data,setData]=useState(null),[filters,setFilters]=useState(EMPTY),[selected,setSelected]=useState([]),[active,setActive]=useState(linkedLead),[loading,setLoading]=useState(true),[error,setError]=useState('');const generation=useRef(0),addLead=useRef(null);
+ const [data,setData]=useState(null),[filters,setFilters]=useState(EMPTY),[selected,setSelected]=useState([]),[active,setActive]=useState(linkedLead),[loading,setLoading]=useState(true),[error,setError]=useState(''),[adding,setAdding]=useState(false),[notice,setNotice]=useState('');const generation=useRef(0);
  const load=useCallback(async()=>{const turn=++generation.current;setLoading(true);setError('');try{const {data:result}=await base44.functions.invoke('manageLeads',{workspaceId:workspace.id,...filters});if(turn===generation.current)setData(result);}catch(e){if(turn===generation.current)setError(e?.response?.data?.error||'Leads could not be loaded.');}finally{if(turn===generation.current)setLoading(false);}},[workspace.id,filters]);
  useEffect(()=>{load();return()=>{generation.current++;};},[load]);const set=(key,value)=>setFilters(current=>({...current,[key]:value}));const close=()=>{setActive(null);load();};
  if(active&&active.source==='handover')return <div className="space-y-4"><Button variant="outline" onClick={close}>Back to leads</Button><HandoverPanel workspace={workspace} source="handover" id={active.requestId}/></div>;
  if(active)return active.source==='callback'?<CallbackCrm workspace={workspace} requestId={active.requestId} onClose={close}/>:<LeadDetail workspace={workspace} leadId={active.requestId} onClose={close}/>;
  const items=data?.items||[],chosen=items.filter(lead=>selected.includes(lead.id)),allChosen=!!items.length&&chosen.length===items.length;
- const timeText=lead=>lead.start?formatZonedDateTime(lead.start):lead.preferredTime?'Preferred: '+lead.preferredTime:['Callback','Appointment'].includes(lead.type)?'To arrange':'None';
+ const timeText=lead=>lead.start?formatZonedDateTime(lead.start):lead.requestedTime?'Requested: '+formatZonedDateTime(lead.requestedTime):lead.preferredTime==='As soon as possible'?'As soon as possible':lead.preferredTime?'Preferred: '+lead.preferredTime:['Callback','Appointment'].includes(lead.type)?'To arrange':'None';
  const download=rows=>{const text=[['Name','Email','Phone','Type','Status','Request','Time','Received'],...rows.map(lead=>[lead.name||'Visitor',lead.email,lead.phone,lead.type,lead.status,[lead.appointmentType,lead.summary].filter(Boolean).join(': '),timeText(lead),formatZonedDateTime(lead.createdAt)])].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='leads.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  const open=lead=>setActive(lead);
  return <div className="ep-leads">
   {data&&data.handoverAddressConfirmed===false&&<p role="status" data-warning="handover-address" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> New handovers are kept here but not emailed to your team. Add an address in Settings, Connections, Handover email addresses, and click the link in its confirmation email.</p>}
   <BookingHealthBanner workspace={workspace}/>
   <div className="ep-toolbar">
-   <Link ref={addLead} to={{search:addLeadSearch()}} className="ep-btn ep-primary" title="Book a customer in on the Calendar. The booking is saved as a lead."><Plus aria-hidden="true"/>Add lead</Link>
+   <button type="button" className="ep-btn ep-primary" aria-haspopup="dialog" title="Add a callback request or an enquiry that reached you another way" onClick={()=>{setNotice('');setAdding(true);}}><Plus aria-hidden="true"/>Add lead</button>
    <label className="ep-search"><span className="sr-only">Search leads</span><Search aria-hidden="true"/><input aria-label="Search leads" className="ep-field" type="search" maxLength={80} value={filters.search} placeholder="Search name, email, phone or enquiry…" onChange={e=>set('search',e.target.value)}/></label>
    <label><span className="sr-only">Lead type</span><select aria-label="Lead type" className="ep-field" value={filters.type} onChange={e=>set('type',e.target.value)}><option value="all">All types</option><option>Appointment</option><option>Callback</option><option>Enquiry</option><option>Handover</option></select></label>
    <label><span className="sr-only">Lead status</span><select aria-label="Lead status" className="ep-field" value={filters.status} onChange={e=>set('status',e.target.value)}><option value="all">All statuses</option>{(data?.statuses||[]).map(status=><option key={status}>{status}</option>)}</select></label>
@@ -51,6 +51,7 @@ function LeadList({workspace}){
    {data&&<p className="ep-lead-counts" aria-label="Lead counts">{[['shown','shown',data.counts.shown],['appointment','appointments',data.counts.appointments||0],['callback','callbacks',data.counts.callbacks],['enquiry','enquiries',data.counts.enquiries],['to follow up','to follow up',data.counts.followUp]].map(([one,many,value])=><span key={many}><b>{value}</b> {value===1?one:many}</span>)}</p>}
   </div>
   {error&&<p role="alert" className="ep-error">{error}</p>}
+  {notice&&<p role="status" className="ep-notice" data-notice="lead-added">{notice}</p>}
   {loading?<p role="status" className="text-sm text-muted-foreground">Loading leads…</p>:data&&<>
    <div className="ep-bulk">
     <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!items.length} onChange={()=>setSelected(allChosen?[]:items.map(lead=>lead.id))}/>Select all</label>
@@ -62,7 +63,7 @@ function LeadList({workspace}){
      <div className="ep-lead-title"><button type="button" className="ep-lead-name" onClick={()=>open(lead)}>{name}</button><Badge variant="outline">{lead.type}</Badge>{lead.urgent&&<span data-urgent="true" className="ep-badge ep-review">{lead.urgent}</span>}</div>
      {lead.appointmentType&&lead.appointmentType!==lead.summary&&<p className="ep-lead-kind">{lead.appointmentType}</p>}
      <p>{lead.summary||'None'}</p>
-     <small className="ep-lead-contact">{[lead.email,lead.phone].filter(Boolean).join(' · ')||'No contact details'}{lead.teamHandover?' · '+[lead.teamHandover.location,lead.teamHandover.department,lead.teamHandover.memberName||'Unassigned'].filter(Boolean).join(' · '):''}</small>
+     <small className="ep-lead-contact">{[lead.email,lead.phone].filter(Boolean).join(' · ')||'No contact details'}{lead.teamHandover?' · '+[lead.teamHandover.location,lead.teamHandover.department,lead.teamHandover.memberName||'Unassigned'].filter(Boolean).join(' · '):''}{lead.addedBy?' · Added by '+lead.addedBy:''}</small>
     </div>
     <dl className="ep-lead-meta">
      <div><dt>Status</dt><dd><Badge variant="secondary">{lead.status}</Badge>{lead.handover&&<span className={'ep-lead-handover'+(['failed','retrying','no_recipient'].includes(lead.handover.state)?' ep-lead-bad':'')} data-handover={lead.handover.state}>{lead.handover.safeguarding?'Handle with care. ':''}{HANDOVER_STATES[lead.handover.state]||'Handover'}</span>}</dd></div>
@@ -73,6 +74,7 @@ function LeadList({workspace}){
    </li>;})}</ul>}
    <p className="mt-3 text-xs text-muted-foreground">Counts reflect this view. Times are shown in {zoneLabel}. Date filters use GMT, so in summer they run one hour behind UK time.{data.limited?' Showing recent results only. Narrow the date range or search to find older leads.':''}</p>
   </>}
-  <QuickActions items={[{label:'Add lead',detail:'Book a customer in on the Calendar',icon:Plus,onClick:()=>addLead.current?.click()},{label:'Clear filters',detail:'Return to all lead records',icon:X,onClick:()=>setFilters(EMPTY)},{label:'Download all shown',detail:'Save this view as a spreadsheet (CSV)',icon:Download,onClick:()=>download(items),disabled:!items.length}]}/>
+  {adding&&<AddLeadDialog workspace={workspace} onClose={()=>setAdding(false)} onSaved={async lead=>{setAdding(false);setNotice(lead?.name?'Lead added: '+lead.name+'.':'Lead added.');await load();}}/>}
+  <QuickActions items={[{label:'Add lead',detail:'A callback request or an enquiry',icon:Plus,onClick:()=>{setNotice('');setAdding(true);}},{label:'Clear filters',detail:'Return to all lead records',icon:X,onClick:()=>setFilters(EMPTY)},{label:'Download all shown',detail:'Save this view as a spreadsheet (CSV)',icon:Download,onClick:()=>download(items),disabled:!items.length}]}/>
  </div>;
 }
