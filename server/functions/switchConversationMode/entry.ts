@@ -11,7 +11,9 @@ import {validVoiceSession} from '../../shared/voice.ts';
 import {CHANNELS,SWITCH_SETTLE_MS,pendingOperation,recordSwitch} from '../../shared/mode-switch.ts';
 import resumeConversation from '../resumeConversation/entry.ts';
 
-const sleep=(ms:number)=>new Promise(resolve=>{const timer=setTimeout(resolve,ms);(timer as any).unref?.();});
+// v0.7 limits: the settle wait is bounded and awaited by the request, so its timer keeps the process running (an
+// unreferenced timer let a waiting request hang when nothing else was pending).
+const sleep=(ms:number)=>new Promise(resolve=>{setTimeout(resolve,ms);});
 
 export default async function(req:Request,{settleMs=SWITCH_SETTLE_MS}:any={}){
  try{

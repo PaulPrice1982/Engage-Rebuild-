@@ -170,10 +170,17 @@ export type StreamEvidenceOptions={
 export async function streamEvidence(service,workspace,request,{onField,fields=STREAMED_FIELDS,signal:cancel,channel,onFallback,fallback=generateEvidence,onChunk}:StreamEvidenceOptions={}){
  cancel?.throwIfAborted();
  const provider=tenantAI(workspace).answer_provider;
- if(provider!=='openai'&&provider!=='anthropic')return fallback(service,workspace,request,channel,cancel);
+ // v0.7 limits: tenantAI pins every answer to OpenAI, so the provider it returns is always 'openai'. A workspace whose
+ // saved provider has no streaming path (neither OpenAI nor a Claude setting now answered by OpenAI) still takes the
+ // non-streamed path, as before the pin; that check reads the saved setting.
+ const saved=String(workspace?.answer_provider||'openai');
+ if((provider!=='openai'&&provider!=='anthropic')||(saved!=='openai'&&saved!=='anthropic'))return fallback(service,workspace,request,channel,cancel);
  const budget=Number(request.timeoutMs)||DEFAULT_TIMEOUT_MS;
  const startedAt=Date.now();
- const timeout=AbortSignal.timeout(budget);
+ // v0.7 limits: the deadline is a normal timer (cleared when the turn ends), not AbortSignal.timeout, whose timer does
+ // not keep the process running: with nothing else pending, an expired deadline never fired and the turn hung.
+ const deadline=new AbortController(),deadlineTimer=setTimeout(()=>deadline.abort(new DOMException('The operation was aborted due to timeout','TimeoutError')),budget);
+ const timeout=deadline.signal;
  const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
  let emitted=false;
  const fieldExtractor=createFieldExtractor(fields,(name,text,done)=>{if(text)emitted=true;onField?.(name,text,done);});
@@ -192,4 +199,5 @@ export async function streamEvidence(service,workspace,request,{onField,fields=S
   try{onFallback?.({reason,emitted});}catch{}
   return fallback(service,workspace,{...request,timeoutMs:remaining},channel,cancel);
  }
+ finally{clearTimeout(deadlineTimer);}
 }

@@ -54,7 +54,7 @@ export function createWaiter(){
  let waiters:Array<()=>void>=[],closed=false;
  return {
   notify(){const waiting=waiters;waiters=[];for(const resolve of waiting)resolve();},
-  wait(ms:number){return new Promise<boolean>(resolve=>{if(closed){resolve(false);return;}let settled=false;const done=(woken:boolean)=>{if(settled)return;settled=true;clearTimeout(timer);resolve(woken);};const timer=setTimeout(()=>done(false),ms);(timer as any).unref?.();waiters.push(()=>done(true));if(waiters.length>4)waiters.shift()!();});},
+  wait(ms:number){return new Promise<boolean>(resolve=>{if(closed){resolve(false);return;}let settled=false;const done=(woken:boolean)=>{if(settled)return;settled=true;clearTimeout(timer);resolve(woken);};const timer=setTimeout(()=>done(false),ms);/* v0.7 limits: bounded and awaited, so not unreferenced */waiters.push(()=>done(true));if(waiters.length>4)waiters.shift()!();});},
   close(){closed=true;this.notify();},
   get size(){return waiters.length;},
  };
