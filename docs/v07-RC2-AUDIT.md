@@ -665,12 +665,35 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 | fix-limits f3a2126 | R1 completion | **PASS.** No unguarded `crypto.randomUUID` left in `src/`: 8 portal and admin sites moved to `randomId` (including CalendarPanel and AdminAskDetent); the 4 remaining inline uses check for it before calling it. Start voice on an http page adds the chat line "Voice needs a secure (https) page. You can keep typing here." as an agent message, not an error. `tests/customer-ui.mjs` passes at f3a2126 and fails with the voice files reverted to b194ae6 (auditor run). Help JSON CRLF on all 1052 lines and parses |
 | fix-limits 6ef22f0 | startup-check (a) and (b) | **PASS, both closed.** Outside production, an https PUBLIC_ORIGIN logs one non-fatal error, "NODE_ENV is not production on an https site: cookies are not Secure and settings are not checked"; http logs nothing, and unset NODE_ENV counts as not production. STAFF_AUDIT_KEY, ENGAGE_PLATFORM_OWNERS and STAFF_AUDIT_ANCHOR_EMAIL are errors, not fatal. `golive.test.ts` covers each case; the one changed assertion keeps its intent (no other checks run in development) |
 
+## Final candidate 65d1402 (code cf37e15), version commit 3924a98: final pass (08/12/2026, 03:30 to 04:00 UTC)
+
+**Verdict: NO-GO on one Low documentation finding (F-1). No Blockers, no Highs.** The code passes every check below. GO once F-1 lands as a documentation-only change and the version commit is cut again on top of it; that re-check takes about 10 minutes.
+
+| Check | Result |
+|---|---|
+| Clean checkout | Detached worktree at 3924a98, 0 untracked or modified files, `pnpm install --frozen-lockfile` |
+| Gate (Node 22) | pnpm test 1286 tests, 1286 pass, 0 fail, 0 cancelled, 0 skipped. Lint, typecheck, test-workflows (all `tests/*.mjs`) and build exit 0. 3 min 24 s |
+| Browser (Chromium, provider stub) | e2e-booking 20/0, e2e-portal 391/0, e2e-staff 579/0, e2e-a11y 23/0, kill switch browser 42/42 |
+| Clock shift | +400 days (clock read 2028-01-12): 1286/1286, 0 fail, 0 cancelled |
+| package-static | Repository unshallowed, local tag 2026.12.08v0.1 on 3924a98, `GITHUB_SHA` set: `commit-version` prints 2026.12.08v0.1 and `deployment.json` carries it. With the tag deleted it fails with "Each commit requires exactly one canonical version tag", as it should. The tag is deleted and none is on origin |
+| CI | Run 47976891093 (cf37e15) and run 47978570724 (65d1402, PR #1 head): pnpm test 1286/0/0, test:sql 14/0/0, sign-in lockout `{"checked":5,"locked":45,"other":0}` on account, admin and pilot. Only `package-static` fails, with the tag error above. cf37e15 to 65d1402 changes only `docs/v07-RC2-ASSEMBLY.md` |
+| Hygiene | `engage-help.json` parses, CRLF on all 1052 lines. No em dash added since 1908aae (5 remain in `src` code comments, not shown to users). No tracked build output, `.env` or archives; secret-pattern scan clean. `001-initial.sql` equals the generator output; LF-normalised SHA-256 matches `deploy/dev-schema-review.json`. Migrations 002 to 016, 018, 022, 024 in the same order in the manifest and `REVIEWED_MIGRATIONS` |
+| Version commit 3924a98 | Empty, parent 65d1402, dated 08/12/2026 UK, Summary/Changes/Validation present. Claims checked against code: base 4b82e8d, booking maintenance every 2 minutes, retention warning, service names, firewall rule, a11y and kill switch counts. One wording change requested (F-2) |
+
+**F-1 Low, owner fix-sql (`docs/bridal/TONY-SETUP.md`): the setup steps are out of order.**
+- `TONY-SETUP.md:119` (Step 4.6) says to publish the journeys, but `server/shared/conversation-web-authoring.ts:15,37` refuses with "Publish your enquiry setup first." The enquiry setup is published only at Step 5.2 (`TONY-SETUP.md:139-140`). Followed in order, Tony is blocked at Step 4.6.
+- The questions added at Step 5.1 (`TONY-SETUP.md:134`) reach visitors only after **Publish callback changes** at Step 7.5 (`:188`). The visitor form reads the published config (`server/shared/callback-config.ts:5`), so the Step 6.4 test runs on the default form without the bridal questions.
+- Fix: in Step 4.6, publish after Step 5.2 (or move the publish there); in Step 5.1, choose **Publish callback changes** after adding the questions.
+
+**F-2 Low, owner assembler (version commit text):** the Summary says "capacity designed for 1,000 voice calls and 5,000 typed conversations per customer". The shipped server handles about 100 typed visitors sending at once (`docs/CAPACITY.md:5-8`). Reword to "per-customer capacity limits of 1,000 voice calls and 5,000 typed conversations with alerts; the measured ceiling is in docs/CAPACITY.md" when the version commit is cut again for F-1.
+
 ## Findings
 
-_Final audit._
+Open: F-1 and F-2 above (both Low). Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
 
 ## Accepted items the product owner must know
 
 - **Decision made overnight by the orchestrator, for Paul to confirm:** switching every customer's assistant off or on (the platform kill switch) is now owner-only in both directions (fix-staff f7a69c7). Administrators get 403, and the attempt is audited as `kill_switch.platform.refused`. Administrators keep the per-customer Detent switch. Code read done; verified in e2e-staff on the candidate.
 
-_Phase 2._
+- **Capacity ceiling, for Paul to accept (agreed RC2.1 for the performance work):** one 4 vCPU server with 4 serving processes handles about 100 typed visitors sending at once at p95 2.5 s. 5,000 sending at once needs about 50 such servers; at a normal reply pace 2 servers carry 5,000 open conversations (`docs/CAPACITY.md`).
+- **Tony's human gates before customer testing on 10/12:** real-device accessibility pass; D12 and D15 real-key checks; the 17 injection phrases above against real ChatGPT Live, typed and voice; real OpenAI socket memory and CPU; one Windows install and one update; the IIS framing `curl.exe -sI` check (GO-LIVE section 8); the 250-at-once typed burst on the production SQL Server.
