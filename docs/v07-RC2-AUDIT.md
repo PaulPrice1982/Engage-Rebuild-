@@ -439,6 +439,8 @@ I probed `injectionCategory` (`server/shared/guardrails.ts:65`) directly with 28
 
   Three of them fall in categories the commit claims to cover. Tenant isolation still prevents a data leak, so the gap is the specific polite reply, not exposure.
 
+**fix-booking-mode FINAL 3a5e1b9 (00:25 UTC):** the H1 flake fix holds. `booking-reliability.test.ts` passed 12 of 12 under parallel load (two rounds of 6 concurrent runs). The root cause given: the outbox reader parsed all files at once, a half-written email emptied the read, and same-millisecond filenames sorted randomly. The flow-outcome-versus-switch fix (af127d8, with an e2e test in both directions) will be verified on the candidate.
+
 ## Findings
 
 _Final audit._
