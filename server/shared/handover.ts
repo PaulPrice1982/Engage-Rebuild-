@@ -381,7 +381,7 @@ function glanceHtml(g:any){
 // ---------------------------------------------------------------- the brief
 
 // The structured brief used when the model is unavailable: built only from the saved answers and the route.
-export function structuredBrief(ctx:any){
+export function structuredBrief(ctx:any,now=new Date()){
  const name=ctx.firstName||'The visitor';
  const ask={booked:'booked an appointment',appointment:'asked for an appointment',callback:'asked for a callback',enquiry:'left their details with an enquiry',person:'asked to speak to a person, but nobody from the team was free at the time'}[ctx.type as string];
  const r=ctx.record,facts=prospectDetails(ctx).filter(([label])=>!['Name','Email','Phone','Consent','Page','Details'].includes(label));
@@ -393,7 +393,7 @@ export function structuredBrief(ctx:any){
  const status=bookingStatus(ctx.kind,r),when=r.start?formatSlot(r.start,ctx.timezone):'';
  const time=status==='confirmed'?'They booked '+when+' (confirmed).':status==='unconfirmed'?'They chose '+when+' but the booking is not confirmed. Confirm it with them.'
   :status==='cancelled'?'The booking for '+when+' was cancelled.':r.preferred_time?'They would prefer '+clean(r.preferred_time,120)+'. Agree a time with them.':'No time has been booked. Arrange one with them.';
- const g=atAGlance(ctx);if(g.weddingLine&&!facts.some(([label])=>/wedding|event/i.test(label)))lines.push('',g.weddingLine+'.');
+ const g=atAGlance(ctx,now);if(g.weddingLine&&!facts.some(([label])=>/wedding|event/i.test(label)))lines.push('',g.weddingLine+'.');
  // Review M4: the fallback is never thinner than the transcript; with no saved wedding date, their first words.
  if(!weddingDate(ctx)||weddingDate(ctx)?.source==='chat'){const own=transcriptLines(ctx).filter((t:any)=>t.role==='visitor').slice(0,3).map((t:any)=>'"'+clean(t.text,300)+'"');
   if(own.length&&!ctx.safeguarding)lines.push('','In their own words (from the chat): '+own.join(' '));}
@@ -469,7 +469,8 @@ export function recordLink(workspaceId:string,kind:string,id:string){
  return (process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspaceId)+'&section=leads&lead='+encodeURIComponent(SOURCES[kind]+':'+id);
 }
 const shortFact=(value:any)=>clean(valueText(value),40).replace(/[.,;:]+$/,'');
-export function handoverSubject(ctx:any){
+// now is injectable so tests can pin the clock (urgency depends on today's date).
+export function handoverSubject(ctx:any,now=new Date()){
  const r=ctx.record,a=ctx.answers;
  const facts:string[]=[];
  const service=shortFact((r.service_label!==DEFAULT_SERVICE&&r.service_label)||a.appointment_type||a.service||r.need||r.product||a.need||'');
@@ -480,7 +481,7 @@ export function handoverSubject(ctx:any){
  else if(wedding?.iso)facts.push('wedding '+ukDay(wedding.iso));
  const ref=String(r.id).slice(-8).toUpperCase();
  // Review change 2: the subject leads with the same status as the At a glance line.
- const g=atAGlance(ctx);
+ const g=atAGlance(ctx,now);
  if(g.slot)facts.unshift(g.status==='confirmed'?g.slot:g.status==='unconfirmed'?g.slot+' NOT confirmed':g.slot+' cancelled');
  else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
  // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
@@ -492,8 +493,8 @@ export function handoverSubject(ctx:any){
  return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
 export const SAFEGUARDING_EMAIL_NOTE='The written brief and the conversation are in the Command Centre (sign in required). They are not included in this email because they contain personal information shared in confidence.';
-export function handoverEmail(ctx:any,brief:any){
- const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id),g=atAGlance(ctx);
+export function handoverEmail(ctx:any,brief:any,now=new Date()){
+ const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id),g=atAGlance(ctx,now);
  const care=ctx.safeguarding?'Handle with care: this conversation included a safeguarding signal ('+(SAFEGUARDING_LABELS[ctx.safeguarding]||'see the conversation')+'). Contact the visitor carefully, with no sales follow-up.':'';
  // Review H3: a safeguarding handover is emailed with the care note, the contact details and what they asked for
  // (their own Details text) only. The brief and the transcript stay in the Command Centre (signed in, audited).
@@ -514,7 +515,7 @@ export function handoverEmail(ctx:any,brief:any){
   (confidential?'':'<h2 style="font-size:18px">Conversation history</h2><p style="color:#52606d;font-size:12px">Times in '+escapeHtml(ctx.timezone)+'.</p>'+
   (lines.length?lines.map((t:any)=>'<p style="'+wrap+'"><span style="color:#52606d">['+escapeHtml(t.when)+']</span> <strong>'+escapeHtml(t.speaker)+':</strong> '+escapeHtml(t.text).replace(/\n/g,'<br>')+'</p>').join(''):'<p>No messages were kept for this conversation.</p>'))+
   '<p><a href="'+escapeHtml(link)+'">Open this handover in the Command Centre</a> (sign in required).</p></div>';
- return {subject:handoverSubject(ctx),body:text,html};
+ return {subject:handoverSubject(ctx,now),body:text,html};
 }
 
 // ---------------------------------------------------------------- the background job

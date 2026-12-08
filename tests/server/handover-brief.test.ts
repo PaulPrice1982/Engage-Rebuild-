@@ -153,13 +153,13 @@ test('H1: a time is only called booked when the calendar confirmed it, in the de
  assert.equal(handover.bookingStatus('LeadRequest',{}),'none');
  const booked=ctxFor('CallbackRequest',{...base,reservation_state:'reserved'},{answers:{appointment_type:'Bridal try-on appointment'}});
  assert.equal(booked.type,'booked');
- assert.match(handover.handoverSubject(booked),/^New appointment booked: Sophie, Tue 08\/12\/2026 09:45 GMT, bridal try-on appointment \(Ivory Lane Bridal, ref /);
+ assert.match(handover.handoverSubject(booked,NOW),/^New appointment booked: Sophie, Tue 08\/12\/2026 09:45 GMT, bridal try-on appointment \(Ivory Lane Bridal, ref /);
  assert.match(handover.atAGlance(booked,NOW).head,/^Appointment booked: Tue 08\/12\/2026 09:45 GMT \(Bridal try-on appointment\)\.$/);
  assert.match(handover.briefInput(booked,NOW),/Booking status: confirmed/);
- assert.match(handover.structuredBrief(booked),/They booked Tue 08\/12\/2026 09:45 GMT \(confirmed\)/);
+ assert.match(handover.structuredBrief(booked,NOW),/They booked Tue 08\/12\/2026 09:45 GMT \(confirmed\)/);
  const failed=ctxFor('CallbackRequest',{...base,reservation_state:'unknown',status:'Needs follow-up'});
  assert.equal(failed.type,'appointment');
- const subject=handover.handoverSubject(failed),glance=handover.atAGlance(failed,NOW),brief=handover.structuredBrief(failed),input=handover.briefInput(failed,NOW);
+ const subject=handover.handoverSubject(failed,NOW),glance=handover.atAGlance(failed,NOW),brief=handover.structuredBrief(failed,NOW),input=handover.briefInput(failed,NOW);
  assert.match(subject,/^New appointment request: Sophie, Tue 08\/12\/2026 09:45 GMT NOT confirmed/);
  assert.match(glance.head,/NOT confirmed: Tue 08\/12\/2026 09:45 GMT\. Check the diary, then confirm it with them/);
  assert.doesNotMatch(subject+glance.head+brief,/They booked|Booked slot|appointment booked|booked and confirmed/i,'never described as booked');
@@ -185,7 +185,7 @@ test('H2: the request type is right in the subject, the Handover label and Leads
  assert.equal(normaliseLead({id:'b',appointment_request:true,request_type:'booking'},'enquiry').type,'Appointment');
  assert.equal(normaliseLead({id:'c',request_type:'enquiry'},'enquiry').type,'Enquiry');
  const enquiry=ctxFor('LeadRequest',{name:'Margaret Hughes',request_type:'enquiry',service_label:'specialist callback',details:'Alterations to a dress bought elsewhere'});
- assert.match(handover.handoverSubject(enquiry),/^New enquiry: Margaret \(Ivory Lane Bridal, ref /,'no "specialist callback" noise');
+ assert.match(handover.handoverSubject(enquiry,NOW),/^New enquiry: Margaret \(Ivory Lane Bridal, ref /,'no "specialist callback" noise');
  assert.ok(!handover.prospectDetails(enquiry).some(([l])=>l==='Service'));
 });
 
@@ -199,8 +199,8 @@ test('At a glance: status, UK time, tap-to-call, wedding date and weeks away, ur
  assert.equal(g.head,'Urgent: wedding on 18/01/2027. Appointment request, preferred time: Today, any time after 4pm. Agree a time with them.');
  assert.equal(g.lines[1],'Priya Shah | 07700 900222 | priya@example.invalid');
  assert.equal(g.lines[2],'Wedding: 18/01/2027 (6 weeks away), from the chat');
- assert.match(handover.handoverSubject(ctx),/^Urgent: wedding on 18\/01\/2027\. New appointment request: Priya, preferred Today, any time after 4pm \(Ivory Lane Bridal, ref /,'urgency first, the date not repeated');
- const mail=handover.handoverEmail(ctx,{text:'Brief text.',source:'ai'});
+ assert.match(handover.handoverSubject(ctx,NOW),/^Urgent: wedding on 18\/01\/2027\. New appointment request: Priya, preferred Today, any time after 4pm \(Ivory Lane Bridal, ref /,'urgency first, the date not repeated');
+ const mail=handover.handoverEmail(ctx,{text:'Brief text.',source:'ai'},NOW);
  assert.match(mail.body,/^AT A GLANCE\n\nUrgent: wedding on 18\/01\/2027\. /);
  assert.ok(mail.html.includes('href="tel:07700900222"'),'tap to call');assert.ok(mail.html.includes('href="mailto:priya@example.invalid"'));
  // Form lines (fix-qa form-evidence.ts) are not the visitor's words, and their JSON is never shown or given to the model.
@@ -211,7 +211,7 @@ test('At a glance: status, UK time, tap-to-call, wedding date and weeks away, ur
  // Long unbroken text wraps on a 375px phone.
  assert.match(mail.html,/overflow-wrap:anywhere/);
  // The fallback carries the wedding date and their own words.
- const fallback=handover.structuredBrief(ctx);
+ const fallback=handover.structuredBrief(ctx,NOW);
  assert.match(fallback,/Wedding: 18\/01\/2027/);assert.match(fallback,/In their own words \(from the chat\): "Help, my wedding is in 6 weeks/);
  assert.doesNotMatch(fallback,/Reviewed callback/);
  // A wedding far away is not urgent.
@@ -281,7 +281,7 @@ test('RC2 (a): with a confirmed address, the full handover goes only to confirme
  const none=handover.handoverRecipients({...ws,handover_recipients:[{email:'pending@example.invalid',state:'pending'}]},{team_handover:{memberEmail:'member@example.invalid'}});
  assert.deepEqual(none,{recipients:[],fallback:true,noticeTo:'owner@example.invalid'},'nothing in full; only the owner notice');
  const ctx=ctxFor('LeadRequest',{name:'Sophie Turner',email:'sophie@example.invalid',request_type:'enquiry'});
- assert.match(handover.handoverEmail(ctx,{text:'Brief.',source:'ai'}).body,/Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for Ivory Lane Bridal\./);
+ assert.match(handover.handoverEmail(ctx,{text:'Brief.',source:'ai'},NOW).body,/Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for Ivory Lane Bridal\./);
 });
 
 test('RC2 (b): with no confirmed address the owner gets a notice with no visitor details; the handover is kept in Leads',async()=>{
@@ -309,7 +309,7 @@ test('RC2 (b): with no confirmed address the owner gets a notice with no visitor
 test('D5: the fallback brief gives a booked bride the Booked next step, never "No pressure to commit"',()=>{
  const ctx=ctxFor('CallbackRequest',{name:'Sophie Turner',start:'2026-12-08T09:45:00Z',reservation_state:'reserved',appointment_kind:'appointment',status:'Scheduled',qualification_outcome:{route:'research'}});
  ctx.route=handover.effectiveRoute('CallbackRequest',ctx.record);
- const brief=handover.structuredBrief(ctx);
+ const brief=handover.structuredBrief(ctx,NOW);
  assert.match(brief,/Agreed next step for the team: Get ready for the booked time/);
  assert.doesNotMatch(brief+handover.briefInput(ctx,NOW),/No pressure|obligation/);
  const request=ctxFor('LeadRequest',{name:'Sophie',request_type:'enquiry',qualification_outcome:{route:'research'}});
@@ -412,7 +412,7 @@ test('M6: a callback for today is urgent, safeguarding wins over urgency, and ur
  // Safeguarding wins: a wedding in 6 weeks with a safeguarding signal is handled with care, never "Urgent".
  const care=ctxFor('LeadRequest',{name:'Emma Lowe',request_type:'enquiry'},{safeguarding:'distress',messages:[{role:'visitor',content:'Our wedding is on 18/01/2027.',created_date:'2026-12-07T23:00:00Z'}]});
  assert.equal(handover.urgency(care,NOW).urgent,false);
- assert.match(handover.handoverSubject(care),/^Handle with care: /);assert.doesNotMatch(handover.handoverSubject(care)+handover.atAGlance(care,NOW).head,/Urgent/);
+ assert.match(handover.handoverSubject(care,NOW),/^Handle with care: /);assert.doesNotMatch(handover.handoverSubject(care,NOW)+handover.atAGlance(care,NOW).head,/Urgent/);
  // Leads: shown while it applies, not after the date or once closed.
  const wedding={reason:'wedding',text:'Urgent: wedding on 18/01/2027',until:'2027-01-18'};
  assert.equal(activeUrgency(wedding,'New',new Date('2026-12-08T09:00:00Z')),'Urgent: wedding on 18/01/2027');
