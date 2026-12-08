@@ -49,7 +49,8 @@ if(arg('serve',false)){
  const PER_PROCESS=Number(arg('per-process',1000));
  const dir=mkdtempSync(join(tmpdir(),'engage-multi-'));
  const server_exits:any[]=[];
- const env:any={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
+ const MSSQL=String(arg('db','sqlite'))==='mssql';
+ const env:any={...process.env,NODE_ENV:'development',...(MSSQL?{ENGAGE_LOAD_SQL:'1'}:{DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite')}),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
   ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'sk-stub-load-not-a-key',PROVIDER_STUB_FIRST_MS:'300',PROVIDER_STUB_ANSWER_MS:'900',ANSWER_CACHE:'off',ANSWER_WARM:'off',
   ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,conversation_examples,platform_guardrails',ENGAGE_INTERNAL_SECRET:'m'.repeat(48),
   ENGAGE_VOICE_PER_PROCESS:String(PER_PROCESS),ENGAGE_SERVING_PROCESSES:String(PROCS)};

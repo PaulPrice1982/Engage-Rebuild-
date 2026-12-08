@@ -6,7 +6,10 @@
 // large seed quick. An existing business is reused, so a seed can be grown by running it again with a larger count.
 import {entity,closeDatabase} from '../../server/runtime/store.ts';
 import {randomBytes} from 'node:crypto';
-if(String(process.env.DB_ENGINE||'').toLowerCase()!=='sqlite'){console.error('seed-local only runs against the local SQLite copy.');process.exit(1);}
+// v0.7 limits: it may also seed a disposable SQL Server load-test database (EngageTest or EngageLoad*, never anything
+// else) when ENGAGE_LOAD_SQL=1 is set, for the capacity runs against SQL Server (scripts/load/capacity-*.ts --db mssql).
+const disposableSql=process.env.ENGAGE_LOAD_SQL==='1'&&/^(EngageTest|EngageLoad[A-Za-z0-9]*)$/.test(String(process.env.SQL_DATABASE||''));
+if(String(process.env.DB_ENGINE||'').toLowerCase()!=='sqlite'&&!disposableSql){console.error('seed-local only runs against the local SQLite copy.');process.exit(1);}
 const count=Math.max(1,Math.min(5000,Number(process.argv[2]||2))),factCount=Math.max(1,Math.min(8,Number(process.argv[3]||8)));
 const FACTS=[
  ['Opening hours','Our showroom is open Monday to Saturday, 9am to 5pm. We are closed on Sundays and bank holidays.'],

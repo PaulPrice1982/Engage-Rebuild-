@@ -25,7 +25,9 @@ const VOICE=Number(arg('voice',250)),USERS=Number(arg('users',1000)),TURNS=Numbe
 const CLIENTS=Math.max(1,Number(arg('clients',Math.ceil(USERS/1000)))),FN=String(arg('fn','chatWithAgent')),THINK=String(arg('think','0-3000')),CAP=Number(arg('cap',VOICE||1)),EXTRA=Number(arg('extra',1)),HOLD=Number(arg('hold',0)),FAIL=Number(arg('fail',0)),RAMP=Number(arg('ramp',0));
 const dir=mkdtempSync(join(tmpdir(),'engage-capacity-'));
 const ORIGIN='https://loadtest.invalid';
-const env={NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
+// --db mssql: a disposable SQL Server database (SQL_SERVER, SQL_DATABASE=EngageTest, ... from the environment).
+const MSSQL=String(arg('db','sqlite'))==='mssql';
+const env:any={NODE_ENV:'development',...(MSSQL?{ENGAGE_LOAD_SQL:'1'}:{DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite')}),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
  ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'sk-stub-load-not-a-key',PROVIDER_STUB_FIRST_MS:'300',PROVIDER_STUB_ANSWER_MS:'900',ANSWER_CACHE:'off',ANSWER_WARM:'off',
  ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,conversation_examples,platform_guardrails',ENGAGE_INTERNAL_SECRET:'c'.repeat(48),
  // Platform at its default (250) unless the run asks for more; per customer raised so the platform limit is what is tested.
@@ -83,7 +85,7 @@ clearInterval(sampler);
 const pct=(list:number[],p:number)=>{const s=[...list].sort((a,b)=>a-b);return s.length?Math.round(s[Math.min(s.length-1,Math.ceil(p/100*s.length)-1)]):null;};
 const lat=open.map(s=>s.ms);
 const report={
- process:'one Node process, SQLite, provider stubbed (Realtime fake in-process; text model stub 300 ms first, 900 ms answer)',machine:{cpus:cpus().length,node:process.version},
+ process:'one Node process, '+(MSSQL?'SQL Server':'SQLite')+', provider stubbed (Realtime fake in-process; text model stub 300 ms first, 900 ms answer)',machine:{cpus:cpus().length,node:process.version},
  voice:{requested:VOICE,admitted:open.length,refused:starts.filter(s=>s.status===503).length,errors:starts.filter(s=>s.status!==200&&s.status!==503).map(s=>s.status+':'+String((s as any).data?.error||(s as any).error||'')).slice(0,5),
   start_ms:{p50:pct(lat,50),p95:pct(lat,95),max:pct(lat,100)},all_started_in_ms:voiceWallMs,still_open_after_typed_load:alive.filter(Boolean).length,
   provider_429_simulated:provider429,provider_unavailable_offered_typed:starts.filter((s:any)=>s.status===503&&s.data?.providerUnavailable).length,
