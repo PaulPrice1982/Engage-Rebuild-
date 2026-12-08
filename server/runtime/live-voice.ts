@@ -140,7 +140,6 @@ async function reserveSharedVoice(reservation:any,workspace:any){
  if(!admission.ok)await leaseRelease(name);
  return admission;
 }
-// Open voice leases (all, and this customer's). With `before` (a lease row id), only those created before that lease.
 // v0.7 limits: a dead process's calls stop counting within 15 s (they held capacity for up to 45 s, the call lease's
 // expiry). Each process holding voice calls renews one liveness lease (PROCESS_LEASE) every 5 s with a 15 s expiry; a
 // call counts while its owning process is alive. A call whose owner has no liveness lease at all (an older build during
@@ -155,17 +154,26 @@ export function ensureProcessLiveness(){
  processBeat=setInterval(beat,PROCESS_RENEW_MS);processBeat.unref?.();
 }
 // Open voice leases (all, and this customer's). With `before` (a lease row id), only those created before that lease.
+// Two statements: the few process liveness leases first, then one linear count of the call leases by owner (a
+// correlated lookup per call lease was quadratic on SQL Server: about 18,700 reads and 10 s per count at 1,000 calls).
 export async function voiceLeaseCounts(workspaceId:string,now=Date.now(),before=''){
  const lite=sqliteEnabled(),T=lite?'"ProcessLease"':'[engage].[ProcessLease]';
- const j=(alias:string,path:string)=>lite?"json_extract("+alias+".[data],'"+path+"')":"JSON_VALUE("+alias+".[data],'"+path+"')";
- const seek=!lite&&indexedFields('ProcessLease')?.has('name')?'v.[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'';
- const seekOwner=!lite&&indexedFields('ProcessLease')?.has('name')?'p.[idx_name]=CONVERT(nvarchar(254),@p3'+(lite?'||':'+')+j('v','$.owner')+') AND ':'';
- const ownerName=lite?"@p3||"+j('v','$.owner'):"CONCAT(@p3,"+j('v','$.owner')+")";
- const alive=' AND (EXISTS (SELECT 1 FROM '+T+' p WHERE '+seekOwner+j('p','$.name')+'='+ownerName+' AND '+j('p','$.expires_at')+'>@p1)'
-  +' OR (NOT EXISTS (SELECT 1 FROM '+T+' p WHERE '+seekOwner+j('p','$.name')+'='+ownerName+') AND v.[updated_date]>@p4))';
- const rank=before?' AND (v.[created_date]<(SELECT [created_date] FROM '+T+' WHERE [id]=@p5) OR (v.[created_date]=(SELECT [created_date] FROM '+T+' WHERE [id]=@p5) AND v.[id]<@p5))':'';
- const sql='SELECT COUNT(*) AS n, SUM(CASE WHEN '+j('v','$.meta.workspace_id')+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' v WHERE '+seek+j('v','$.name')+' LIKE @p0 AND '+j('v','$.expires_at')+'>@p1'+alive+rank;
- const row=(await query(sql,[VOICE_LEASE+'%',new Date(now).toISOString(),workspaceId,PROCESS_LEASE,new Date(now-LEGACY_FRESH_MS).toISOString(),...(before?[before]:[])])).recordset?.[0]||{};
+ const j=(path:string)=>lite?"json_extract([data],'"+path+"')":"JSON_VALUE([data],'"+path+"')";
+ const indexed=!lite&&indexedFields('ProcessLease')?.has('name');
+ const nowIso=new Date(now).toISOString();
+ const processes=(await query('SELECT '+j('$.owner')+' AS owner, '+j('$.expires_at')+' AS expires_at FROM '+T+' WHERE '+(indexed?'[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'')+j('$.name')+' LIKE @p0',[PROCESS_LEASE+'%'])).recordset||[];
+ const alive=[...new Set(processes.filter((row:any)=>String(row.expires_at)>nowIso).map((row:any)=>String(row.owner)))].slice(0,400);
+ const known=[...new Set(processes.map((row:any)=>String(row.owner)))].slice(0,400);
+ const params:any[]=[VOICE_LEASE+'%',nowIso,workspaceId,new Date(now-LEGACY_FRESH_MS).toISOString()];
+ const bind=(value:any)=>{params.push(value);return '@p'+(params.length-1);};
+ const owner=j('$.owner');
+ const aliveSql=alive.length?owner+' IN ('+alive.map(bind).join(',')+')':'1=0';
+ const legacySql=(known.length?owner+' NOT IN ('+known.map(bind).join(',')+') AND ':'')+'[updated_date]>@p3';
+ let rank='';
+ if(before){const p=bind(before);rank=' AND ([created_date]<(SELECT [created_date] FROM '+T+' WHERE [id]='+p+') OR ([created_date]=(SELECT [created_date] FROM '+T+' WHERE [id]='+p+') AND [id]<'+p+'))';}
+ const seek=indexed?'[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'';
+ const sql='SELECT COUNT(*) AS n, SUM(CASE WHEN '+j('$.meta.workspace_id')+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' WHERE '+seek+j('$.name')+' LIKE @p0 AND '+j('$.expires_at')+'>@p1 AND (('+aliveSql+') OR ('+legacySql+'))'+rank;
+ const row=(await query(sql,params)).recordset?.[0]||{};
  return {open:Number(row.n)||0,tenant:Number(row.t)||0};
 }
 export async function activeVoiceLeases(now=Date.now()){

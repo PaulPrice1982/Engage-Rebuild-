@@ -285,3 +285,19 @@ test('typed turns through converseWithAgent (spoken forms on) get the shared abu
  const usage=await messageUsage({entities:{UsageAlert:store.entity('UsageAlert')}},ws,{value:(await import('../../server/runtime/coordination.ts')).counterValue});
  assert.equal(usage.used,5,'admitted messages are counted in the shared daily usage');
 });
+
+test('SQL Server: usage counters run outside the turn transaction on their own pool, and voice capacity is counted linearly',async()=>{
+ // Measured on SQL Server 2022: counters held inside the turn transaction gave 2,144 s of update-lock waits and 197
+ // deadlocks in a 250-visitor burst; on the main pool they deadlocked the pool itself (a turn holding a connection
+ // waiting for a second one). The correlated liveness lookup took 10 s per voice count at 1,000 calls.
+ const storeSource=readFileSync(new URL('../../server/runtime/store.ts',import.meta.url),'utf8');
+ assert.match(storeSource,/context\?\.transaction\|\|\(context\?\.side\?await sideDatabase\(\):await database\(\)\)/,'a side statement never takes a main-pool connection');
+ assert.match(storeSource,/SQL_COUNTER_POOL_MAX/);
+ const appSource=readFileSync(new URL('../../server/app.ts',import.meta.url),'utf8');
+ for(const name of ['counterHit','counterRelease','counterValue'])assert.match(appSource,new RegExp('outsideTransaction\\(\\(\\)=>'+name+'\\('),name+' runs outside the turn transaction');
+ // On SQLite (one connection) the work runs unchanged, inside a transaction too.
+ assert.equal(await store.atomic('limits-side',()=>store.outsideTransaction(async()=>'ran')),'ran');
+ const voiceSource=readFileSync(new URL('../../server/runtime/live-voice.ts',import.meta.url),'utf8');
+ const counts=voiceSource.slice(voiceSource.indexOf('export async function voiceLeaseCounts'),voiceSource.indexOf('export async function activeVoiceLeases'));
+ assert.doesNotMatch(counts,/EXISTS \(SELECT/,'no correlated lookup per call lease');
+});

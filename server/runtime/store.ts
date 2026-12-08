@@ -29,7 +29,16 @@ export const onEntityWrite=(hook:(name:string)=>void)=>{writeHooks.push(hook);};
 const notifyWrite=(name:string)=>{if(!writeHooks.length)return;const context=dbContext.getStore();const run=()=>{for(const hook of writeHooks){try{hook(name);}catch{}}};if(context?.transaction)(context.after??=[]).push(run);else run();};
 const runAfter=(context:any)=>{for(const run of context?.after||[])run();};
 // v0.7 scale END
-export async function closeDatabase(){if(LITE)return closeSqlite();if(pool){await pool.close();pool=null;connecting=null;}}
+// v0.7 limits: shared counters (rate limits, usage counts) run on their own small connection pool, outside any turn
+// transaction, each as one auto-committed statement (outsideTransaction). Inside the turn transaction a counter row stayed
+// locked until the turn committed, so one busy customer's turns queued on it and deadlocked across shards (measured on
+// SQL Server: 2,144 s of update-lock waits and 197 deadlocks in one 250-visitor burst). A separate pool, not the main one:
+// a turn holding a main-pool connection for its transaction must never wait for a second main-pool connection.
+// SQL_COUNTER_POOL_MAX sets its size (default 10). SQLite keeps one connection, so there the work runs unchanged.
+let sidePool:any=null;let sideConnecting:any=null;
+async function sideDatabase(){if(!sidePool){await database();sidePool=new sql.ConnectionPool({server:process.env.SQL_SERVER,port:Number(process.env.SQL_PORT||1433),database:process.env.SQL_DATABASE,user:process.env.SQL_USER,password:process.env.SQL_PASSWORD,options:{encrypt:process.env.SQL_ENCRYPT!=='false',trustServerCertificate:process.env.SQL_TRUST_CERTIFICATE==='true'},pool:{max:Math.max(2,Math.min(50,Number(process.env.SQL_COUNTER_POOL_MAX)||10)),min:0,idleTimeoutMillis:30000},requestTimeout:30000});sideConnecting=sidePool.connect().catch((error:any)=>{sidePool=null;sideConnecting=null;throw error;});}return sideConnecting;}
+export function outsideTransaction<T>(work:()=>Promise<T>):Promise<T>{if(LITE)return work();return dbContext.run({side:true},work);}
+export async function closeDatabase(){if(LITE)return closeSqlite();if(sidePool){const side=sidePool;sidePool=null;sideConnecting=null;await side.close().catch(()=>{});}if(pool){await pool.close();pool=null;connecting=null;}}
 // v0.7 scale START: every statement is counted, per process and per request scope (server/app.ts opens a scope per
 // API request and adds the count to that function's totals in /api/metrics), so a hot path that grows with the number
 // of customers or rows shows up as queries per request instead of only as slow answers.
@@ -41,7 +50,7 @@ const shape=(text:string)=>text.replace(/\s+/g,' ').replace(/'(?!\$\.[A-Za-z0-9_
 const meter=(text?:string)=>{queryStats.total++;const scope=queryMeter.getStore();if(scope)scope.count++;
  if(TRACE&&text){const shapes=queryStats.shapes??={};const key=shape(text);if(shapes[key]||Object.keys(shapes).length<400)shapes[key]=(shapes[key]||0)+1;}};
 // v0.7 scale END
-export async function query(text:string,params:any[]=[]){meter(text);if(LITE)return sqliteQuery(text,params);const context=dbContext.getStore();const execute=async()=>{const connection=context?.transaction||await database();const request=new sql.Request(connection);for(let i=0;i<params.length;i++){const v=params[i];request.input('p'+i,typeof v==='number'?sql.Float:sql.NVarChar(sql.MAX),v==null?null:typeof v==='number'?v:String(v));}return request.query(text);};if(!context?.transaction)return execute();const pending=(context.queue||Promise.resolve()).then(execute);context.queue=pending.catch(()=>{});return pending;}
+export async function query(text:string,params:any[]=[]){meter(text);if(LITE)return sqliteQuery(text,params);const context=dbContext.getStore();const execute=async()=>{const connection=context?.transaction||(context?.side?await sideDatabase():await database());const request=new sql.Request(connection);for(let i=0;i<params.length;i++){const v=params[i];request.input('p'+i,typeof v==='number'?sql.Float:sql.NVarChar(sql.MAX),v==null?null:typeof v==='number'?v:String(v));}return request.query(text);};if(!context?.transaction)return execute();const pending=(context.queue||Promise.resolve()).then(execute);context.queue=pending.catch(()=>{});return pending;}
 
 // Spec v3.1 SCALE-07: lock waits and transaction lengths are measured, per lock family (the key up to its first ':'),
 // so contention shows in /api/metrics instead of only as slow answers. Keys are never recorded, only their family.

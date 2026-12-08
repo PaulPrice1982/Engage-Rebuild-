@@ -10,7 +10,7 @@ import {counterAdmission} from './shared/chat-admission.ts';
 import {enqueueUpload} from './shared/jobs.ts';
 import {guidanceStage} from './shared/guidance-retirement.ts';
 import {readdir} from 'node:fs/promises';
-import {atomic,query,entity,lockStats,queryMeter,queryStats} from './runtime/store.ts';
+import {atomic,query,entity,lockStats,queryMeter,queryStats,outsideTransaction} from './runtime/store.ts';
 import {capabilityEnabled} from './shared/capabilities.ts';
 import {authAction,invite,nativePrincipal} from './runtime/auth.ts';
 import {oauthStart,oauthCallback} from './runtime/oauth.ts';
@@ -101,7 +101,9 @@ export async function createApp(){
  app.use('/api',express.raw({type:()=>true,limit:'24mb'}));
  // v0.7 scale: body parsing leaves the request's metering scope; re-enter it for the handlers below.
  app.use('/api',(req,_res,next)=>{const bucket=(req as any).meter;if(bucket)queryMeter.run(bucket,next);else next();});
- const admission=counterAdmission({hit:counterHit,release:counterRelease,value:counterValue});
+ // v0.7 limits: the shared usage counters run outside the turn's transaction, on their own connection pool
+ // (runtime/store.ts outsideTransaction): held inside it, the counter rows queued and deadlocked a busy customer's turns.
+ const admission=counterAdmission({hit:(...a:Parameters<typeof counterHit>)=>outsideTransaction(()=>counterHit(...a)),release:(...a:Parameters<typeof counterRelease>)=>outsideTransaction(()=>counterRelease(...a)),value:(...a:Parameters<typeof counterValue>)=>outsideTransaction(()=>counterValue(...a))});
  // Spec v3.1 UP-01: uploads are queued for a worker unless ENGAGE_BACKGROUND_UPLOADS=off (the rollback switch).
  const backgroundUploads=String(process.env.ENGAGE_BACKGROUND_UPLOADS||'on').toLowerCase()!=='off';
  const handlers=new Map();for(const name of await readdir(new URL('./functions/',import.meta.url))){const module=await import('./functions/'+name+'/entry.ts');handlers.set(name,module.default);}
