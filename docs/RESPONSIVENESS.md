@@ -112,3 +112,98 @@ delays audio. A finished field question ("When is the big day?") is caught when 
 question while it is still being said. How much of the question the visitor hears depends on how far the words run
 ahead of the audio on a real call, which these tests cannot reproduce; step 6 of docs/VOICE-MANUAL-TEST.md measures it.
 The saved transcript was already clean and still is.
+
+## RC2.1 speed: Live voice replies (08/12/2026)
+
+Targets (product owner, 08/12/2026, p95, from the end of the visitor's speech to the first audio of the answer):
+instant replies under 1 s, replies that need checking under 2 s. Quality and every check stay as they were.
+
+### The server's part of a Live voice turn
+
+Live's audio goes from OpenAI straight to the visitor's browser over WebRTC. The server holds a side connection
+(server/runtime/live-voice.ts, server/runtime/live-brain-voice.ts) and is on the audio path only when Live asks it
+for a lookup.
+
+- **Instant replies** (approved Instant replies and the core knowledge pack, both in Live's instructions from the start
+  of the call): Live answers on its own. No server round trip, no database read, nothing awaited. Server share: 0 ms.
+  The whole budget is OpenAI: the end-of-speech silence (650 ms on loudspeakers, `liveTurnDetection`), the model's
+  first audio and the network.
+- **Replies to the assistant's own questions**: the same unless Live calls a tool.
+- **Checked replies** (Live calls `search_knowledge`, `conversation_guidance`, `record_details` or `booking_options`).
+  Before this change, on `response.done` the server did these in turn:
+  1. waited for the visitor's transcript from OpenAI, at most 2 s (review F13: the guards must see the words before
+     any lookup reaches Live, so a guarded turn gives Live nothing);
+  2. waited for the visitor's words to be saved (`Message.create`);
+  3. ran each lookup one after another (a knowledge search reads the knowledge revision, and on the first lookup of a
+     call also loads every approved source and chunk and builds the index);
+  4. sent the results and `response.create`; Live then writes and speaks the answer.
+  Saving the reply, the claim and form checks after it, the usage count and the form watch run after the answer has
+  started and are not on the audio path. The holding line in Live voice is said by Live itself in the same response as
+  the lookup; "Let me just check that for you." after 0.8 s belongs to the older path (LIVE_ENGINE=off).
+
+### What changed (LIVE_VOICE_PREFETCH, on unless off)
+
+- **The knowledge search starts as soon as Live asks for it** (`response.function_call_arguments.done`, and again on
+  `response.done`, shared through `createLookupMemo`: per call, so per workspace, cleared at the end of every turn
+  and after 10 s at most, so a knowledge change reaches the next turn as before), in parallel with the transcript wait
+  and the save. Only `search_knowledge` starts early: it is read-only. Its result is still given to Live only after the
+  transcript has arrived and the guards have passed, through the same lookup as before, which reuses the search
+  already found. A guarded turn still gives Live nothing.
+- **A search-only response no longer waits for the visitor's words to be saved.** The search does not use the saved
+  message. Details, guidance and booking lookups still wait for it, as before.
+- **The knowledge index is loaded while the call opens**, so the first lookup of a call does not load it.
+- **Measurement**: `turn_trace.timings.server_lookup_ms` on each spoken reply that needed a lookup records the server's
+  time from Live's lookup request to letting Live answer, so the Dev dashboard can show the server's share directly.
+
+Nothing Live is told or says changed. `LIVE_VOICE_PREFETCH=off` returns exactly to the earlier order.
+
+### Measured (synthetic; `node --import tsx scripts/measure-live-voice.ts --runs 200`)
+
+The real brain against a simulated side connection, Node 24.23, 4 vCPU. Each turn draws its delays from stated ranges:
+Live's lookup request 250 to 500 ms after the end of speech, holding line 300 to 700 ms, visitor transcript 300 to
+1,100 ms, saving the visitor's words 25 to 90 ms, revision read 8 to 30 ms, search 2 to 8 ms, cold index 250 to
+600 ms. The OpenAI ranges are assumptions until Dev is measured. "Server's own" is the time from the later of the
+lookup request and the transcript (both from OpenAI) to `response.create`; "after response.done" also includes the wait
+for the transcript.
+
+| Turn (p95, ms) | Server's own, before | Server's own, after | After response.done, before | After response.done, after | End of speech to Live may answer, before | after |
+| --- | --- | --- | --- | --- | --- | --- |
+| Warm index, no holding line | 109 | 0 | 759 | 606 | 1,126 | 1,058 |
+| Warm index, holding line first | 98 | 0 | 298 | 226 | 1,157 | 1,106 |
+| First lookup of the call (cold index) | 668 | 105 | 1,244 | 675 | 1,631 | 1,073 |
+
+(Medians: server's own time 77 ms to 0 ms warm, 520 ms to 0 ms cold.)
+
+### What remains for OpenAI
+
+- **Instant replies (under 1 s)**: server 0 ms; all of the 1 s is OpenAI's end-of-speech detection (650 ms silence on
+  loudspeakers, semantic detection on headsets), first audio and the network.
+- **Checked replies (under 2 s)**: the server's own share is now about 0 to 105 ms p95. The rest is OpenAI: the lookup
+  request (about 0.25 to 0.5 s), the visitor's transcript where it arrives later than that, and the answer's first audio
+  after `response.create` (a second model response, assumed here to be 0.5 to 0.9 s), plus the network. On these assumptions a
+  checked reply's first audio is about 1.6 to 2.0 s p95, so the target is reachable but has no slack. The transcript
+  wait (gpt-4o-mini-transcribe) is now the largest single wait the server holds, and it is there for the guards.
+- None of this is measured with the real key. Step 6 of docs/VOICE-MANUAL-TEST.md and the Latency budgets table
+  (`voice_grounded`, now with `server_lookup_ms` on each reply) confirm it on Dev.
+
+### Not shipped, and why
+
+- **Giving Live the lookup result before the transcript arrives.** It would let Live speak before the guards have seen
+  the visitor's words. Never.
+- **Starting `conversation_guidance` early.** It applies the turn plan to the conversation's state (step memory, route
+  changes), so it is not read-only. Running it twice or before the guard would change behaviour.
+- **Putting pre-answered (warmed) answers into Live's voice instructions**, so more questions are answered without a
+  lookup. It changes what the model is told; a decision for Paul (below).
+- **The older voice path (converseWithAgent, LIVE_ENGINE=off)**: not the default, not changed.
+
+### Decisions for Paul
+
+1. **Warmed answers in voice.** Live voice gets only confirmed Instant replies and the core pack. Adding the top
+   pre-answered questions (already checked) to its instructions would answer more questions in under 1 s with no
+   lookup, at the cost of a longer prompt (about 30 to 60 tokens each) and a change to what the model is told. Needs a
+   quality run before it ships.
+2. **End-of-speech silence on loudspeakers (650 ms).** It is spent before the clock starts for the server but the
+   visitor feels it. 500 ms would save 150 ms on every turn, with more risk of cutting in on a pause. Needs a test on
+   the iPad and laptop speakers.
+3. **Transcript wait.** The guards wait for OpenAI's transcript of the visitor (at most 2 s). A faster transcription
+   setting would shorten checked replies; it is an OpenAI choice to test on Dev, not a code change here.

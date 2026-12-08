@@ -52,8 +52,8 @@ import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
-import {buildInstructions,exampleExchanges,liveModel} from '../shared/live-brain.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER} from './live-brain-voice.ts';
+import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE} from './live-brain-voice.ts';
 import {handoffConfig} from '../shared/handoff.ts';
 import {applyDetentMemory} from '../shared/detent-memory.ts';
 import {adoptedGuidance} from '../shared/persona.ts';
@@ -391,10 +391,17 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   handoffConfig(service,workspace,conversation,behaviour).then((config:any)=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
   adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
  let lastVisitor={id:'',text:'',at:Date.now()},lastAgentText='';
+ // RC2.1 speed: the knowledge index is loaded while the call opens, so the first lookup does not wait for it, and a
+ // lookup Live asks for is started while the visitor's words are still being transcribed and saved (createLookupMemo,
+ // prefetch). LIVE_VOICE_PREFETCH=off turns both off. What Live is given, and when, is unchanged.
+ const prefetching=liveVoicePrefetchEnabled();
+ const rawSearch=async(query:string,limit:number)=>{const index:any=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];};
+ const knowledgeSearch:any=prefetching?createLookupMemo(rawSearch):rawSearch;
+ if(prefetching)void Promise.resolve().then(()=>workspaceKnowledgeSearch(service,workspace.id)).catch(()=>{});
  // v0.7 live: once a spoken turn is guarded (stop, safeguarding, policy), the rest of the call is answer-only.
  let guardNote=conversation?.safeguarding||conversation?.visitor_control?.request==='stop'?GUARDED_VOICE_NOTE:engagementMode(readState(conversation))==='answer_only'?ANSWER_ONLY_VOICE_NOTE:'';
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
-  search:async(query:string,limit:number)=>{const index:any=await workspaceKnowledgeSearch(service,workspace.id);return index?.search?index.search(query,false,limit):[];}});
+  search:knowledgeSearch});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
  // v0.7 live: a call started part-way through a typed conversation is given the recent messages as stored, so Live
  // knows what the visitor already asked and was told and does not greet them as a new visitor (read in parallel).
@@ -453,6 +460,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
    // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
    formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),
+   ...(prefetching?{prefetch:(name:string,args:any)=>{if(PREFETCHABLE.has(name))void runTool(name,args,{search:knowledgeSearch,guidance:()=>null,record:()=>null,booking:()=>null}).catch(()=>{});}}:{}),
    saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,channel:'voice',input_mode:'voice',sources:[],grounded:false});
     lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};void formFromChat();void countSpokenTurn();return message;},
    // The typed-chat guards (visitor-guard.ts) on every spoken turn. A bare "no thanks" after a question answers it.
@@ -529,7 +537,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      // Live keeps what the visitor has told it up to date for the rest of the call.
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
     return {messageId:message.id,sources,grounded,bd,...(formAsks.length||offerRemoved?{answer:text}:{})};},
-   onTurn:(turn:any)=>{entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
+   onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
