@@ -166,6 +166,9 @@ foreach ($app in $apps) {
   if ($Environment -eq 'Dev') { $checkArgs += '--dev' }
   & $node @checkArgs
   if ($LASTEXITCODE -ne 0) { throw 'The local HTTPS API check failed.' }
+  # RC2.1 speed (audit H-RC21-2): pushed chat replies only once IIS is proved to pass them on line by line (ARR
+  # responseBufferLimit 0, checked through this site). Otherwise ENGAGE_TURN_PUSH stays off and chat polls as before.
+  if ($app -eq 'engage') { & "$appRoot\scripts\Enable-PushedReplies.ps1" -AppRoot $appRoot -ServiceName $serviceName -Port $port -Environment $Environment -Node $node }
   # The website files staged with this release are published only now, after the new API reported the same release.
   # The GitHub workflow never publishes them ahead of it (.github/workflows/build.yml).
   $staticPublisher = "$staged\static\Deploy-Static.ps1"
