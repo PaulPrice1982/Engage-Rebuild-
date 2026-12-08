@@ -158,9 +158,9 @@ export async function conversationTurn(req:Request,control:any={}){
    if(form.phase==='complete'){operation={form,answer:formQuestion(form),effect:''};return;}
    if(body.formVersion!==undefined&&Number(body.formVersion)!==form.version)fail(409,'The request details changed. Refresh the conversation to continue.');
    if(body.turnId&&form.seen?.includes(String(body.turnId))){operation={form,answer:formQuestion(form),effect:form.phase==='submitting'?'submit':''};return;}
-   if(form.turns>=120||(fresh.message_count||0)>=180)fail(429,'This request has reached its conversation limit. Please contact the team.');
-   const today=new Date().toISOString().slice(0,10),recent=await entity('Message').filter({workspace_id:workspace.id,role:'visitor',created_date:{$gte:today}},'-created_date',1000);
-   if(recent.length>=Math.min(Number(workspace.daily_message_limit)||500,1000)||recent.filter(row=>Date.parse(row.created_date)>Date.now()-60000).length>=40)fail(429,'This assistant has reached its usage limit. Please try later.');
+   // v0.7 limits: no customer-wide or conversation-length stop here (the second copy of the limits is gone; typed turns
+   // are admitted by chatWithAgent with shared/chat-admission.ts). A single request form stuck past 120 answers is a loop.
+   if(form.turns>=120)fail(429,'This request could not be completed here. Please leave your details and the team will contact you.');
    try{if(body.fieldEdits!==undefined){operation=editVoiceForm(form,body.fieldEdits);if(operation.errors)throw Object.assign(new HttpError(400,'Check the edited details.'),{fields:operation.errors});}else operation=await advanceVoiceForm(form,text,context=>extractFormAnswer(service,workspace,context,generateTurn));}catch(error){if(error instanceof HttpError)throw error;operation={form:{...form,version:form.version+1,turns:form.turns+1},answer:'I could not catch that answer. '+formQuestion(form),effect:''};}await assertAccess();
    // P2-04: in voice, a "yes" only sends the request if the read-back for this exact version was heard in full.
    const delivery=control.reviewDelivery||fresh.review_delivery;

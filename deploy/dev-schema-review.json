@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "fb2928b58e98891840ff002f186c6f6b2955251165181ff3ea739c1fb5bcf452",
+  "sourceSchemaSha256": "301c15b356af9e692eecae842103d1ec5755d18840b998ce77fc3830b2361c2d",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -41,6 +41,14 @@
     {
       "sha256": "fb2928b58e98891840ff002f186c6f6b2955251165181ff3ea739c1fb5bcf452",
       "description": "RC2 fresh-install baseline: adds the read columns of the merged handover (handover, handover_kind, handover_recipients), job available_at and booking calendar_health fields, regenerated from server/schemas (2026.12.08)"
+    },
+    {
+      "sha256": "6e19c412f65ae6f4d8f64e1a0c87a84d766c7529491466f2910aecb7840c0b52",
+      "description": "Fresh-install baseline with SellerProfile (018) and the 022 and 024 lookup indexes, regenerated from server/schemas (2026.12.08)"
+    },
+    {
+      "sha256": "301c15b356af9e692eecae842103d1ec5755d18840b998ce77fc3830b2361c2d",
+      "description": "RC2 fresh-install baseline: SellerProfile (018), the 022 and 024 lookup indexes, and the read columns of the merged handover, job and booking fields, regenerated from server/schemas (2026.12.08)"
     }
   ],
   "migrations": [
@@ -196,6 +204,14 @@
         "Message",
         "OperationsSnapshot",
         "PilotSettings"
+      ]
+    },
+    {
+      "file": "database/024-voice-capacity.sql",
+      "sha256": "fa485b4a1d0ac76c073750d3627741c647c9cc9804b27c6c15b23ce2f6e32742",
+      "tables": [],
+      "indexOn": [
+        "ProcessLease"
       ]
     }
   ],

@@ -1,7 +1,8 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import WebSocket,{WebSocketServer} from 'ws';
 import {conversationTurn} from '../functions/converseWithAgent/entry.ts';
-import {LIVE_VOICE_MAX_MS,LIVE_VOICE_ORIGIN} from '../shared/live-voice.ts';
+import {LIVE_VOICE_ORIGIN} from '../shared/live-voice.ts';
+import {voiceCallLimitMs} from '../shared/voice-capacity.ts';
 import {bridalSpeechEngine,speechEnginePath} from '../shared/speech-engine.ts';
 import {dbContext,entity} from './store.ts';
 import {bridalUpstreamHeader,bridalWelcomeVoice,hasBridalUpstreamSecret,matchesBridalUpstreamToken} from './speech-engine-settings.ts';
@@ -114,6 +115,8 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
   headers.delete('transfer-encoding');
   const entry = {
    id:leaseToken(),secret:leaseToken(),workspaceId:auth.workspace.id,conversationId:conversation.id,
+   // The call length is decided here, where the workspace is known; the socket handler below has no auth in scope.
+   callLimitMs:voiceCallLimitMs(auth.workspace),
    providerId,closed:false,error:'',voiceState:'starting',seq:0,turns:[],
    formVersion:conversation.voice_form?.version,socket:null,controller:null,timer:null,close:null,
    audio:[],audioError:'',speech:null,ready:null,
@@ -186,7 +189,7 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
   byConversation.set(providerId,entry);
   entry.timer = setTimeout(entry.close,20000);
   entry.timer.unref();
-  return {id:entry.id,secret:entry.secret,conversationToken:token,voiceProvider:'elevenlabs-speech-engine',maxDurationMs:LIVE_VOICE_MAX_MS};
+  return {id:entry.id,secret:entry.secret,conversationToken:token,voiceProvider:'elevenlabs-speech-engine',maxDurationMs:voiceCallLimitMs(auth.workspace)};
  } finally { starting--; }
 }
 
@@ -219,7 +222,7 @@ export function attachSpeechEngine(server) {
      entry.socket = ws;
      entry.voiceState = null;
      clearTimeout(entry.timer);
-     entry.timer = setTimeout(entry.close,LIVE_VOICE_MAX_MS);
+     entry.timer = setTimeout(entry.close,entry.callLimitMs);
      entry.timer.unref();
      entry.ready();
      return;
