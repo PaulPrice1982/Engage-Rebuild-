@@ -50,6 +50,9 @@ const insecurePage = () => { try { return window.isSecureContext === false; } ca
 // retry after a dropped connection) plus a margin, so the server's own reply or fallback is always collected.
 export const COLLECT_LIMIT_MS=65000;
 export const SLOW_REPLY='That’s taking longer than usual. Please ask again in a moment.';
+// RC2.1 speed (review F15): what a collected reply means. The full reply; null for a final outcome with no reply (a
+// newer message replaced it, it could not be completed); undefined while it is still being answered.
+export const collectedOutcome=(status,data)=>{if(status<300&&data&&!data.error&&!data.partial&&!data.pending)return data;if(data?.pending||status===202)return undefined;return data?.error||status>=400?null:undefined;};
 async function collectTurn(fn,body,{wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),limitMs=COLLECT_LIMIT_MS}={}){
  const started=now();
  for(let attempt=0;now()-started<limitMs;attempt++){
@@ -266,7 +269,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         ...(engaged ? { proactive: { id: engaged.id, route: engaged.route || '' } } : {}),
       };
       // Speed step 1: typed turns ask for the checked answer first; the follow-up arrives a moment later.
-      const response = await base44.functions.invoke(fn, inputMode==='text'?{...request,earlyAnswer:true}:request);
+      // RC2.1 speed (review F15): and ask for the rest to be pushed down the same reply (push:true), so it is drawn the
+      // moment the server has it instead of at the next resend. Without it (older server, a proxy that cut the reply)
+      // the rest is collected by resending the turn, exactly as before.
+      const pushing=inputMode==='text'&&typeof base44.functions.stream==='function';
+      const response = pushing?await base44.functions.stream(fn,{...request,earlyAnswer:true,push:true}):await base44.functions.invoke(fn, inputMode==='text'?{...request,earlyAnswer:true}:request);
       let data = response?.data ?? response;
       let earlyMs=null;
       if(data?.partial){
@@ -276,7 +283,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[],early:true}]);
         earlyMs=Math.round(now()-sentAt);
         const early=data;
-        const full=await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
+        const pushed=response?.rest?await response.rest:null;
+        const pushedOutcome=pushed?collectedOutcome(pushed.status,pushed.data):undefined;
+        const full=pushedOutcome!==undefined?pushedOutcome:await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
         // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
         // A holding line ("Let me just check that for you") is never left as the answer: the visitor is told to ask again.
         if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY,sources:[]}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}

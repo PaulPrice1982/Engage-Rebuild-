@@ -281,6 +281,19 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(asks.slice(1).every(c=>c.body.turnId===asks[0].body.turnId&&c.body.earlyAnswer!==true&&c.body.conversationId==='c-early'),'the rest is collected on the same turn and conversation');
  check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2,'the follow-up arrives and the answer is not shown twice');
  check(calls.some(c=>c.name==='recordDisplayTiming'&&c.body.messageId==='m-early'),'on-screen time is reported for the reply');}
+// RC2.1 speed (review F15): the rest of a typed turn is pushed down the same reply and drawn without resending the turn;
+// a reply cut before the rest arrives falls back to resending the turn, as before.
+for(const cut of [false,true]){const calls=[];const streams=[];
+ const pushedChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),
+  base44:{functions:{stream:async(name,body)=>{streams.push({name,body});return {data:{answer:'Yes, we do.',partial:true,conversationId:'c-push',sessionToken:'s-push',grounded:true,sources:[]},rest:new Promise(resolve=>setTimeout(()=>resolve(cut?null:{status:200,data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-push',sessionToken:'s-push',messageId:'m-push',bd:null}}),30))};},
+   invoke:async(name,body)=>{calls.push({name,body});if(name==='recordDisplayTiming')return {data:{ok:true}};return {data:{answer:'Yes, we do.\n\nWhen is the wedding?',conversationId:'c-push',sessionToken:'s-push',messageId:'m-push',bd:null}};}}}});
+ let view=pushedChat.render(chatProps);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do made to order?'}});view=pushedChat.render(chatProps);
+ await nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});for(let i=0;i<40&&!calls.some(c=>c.name==='recordDisplayTiming');i++)await new Promise(r=>setTimeout(r,25));view=pushedChat.render(chatProps);
+ const resends=calls.filter(c=>c.name!=='recordDisplayTiming');
+ check(streams.length===1&&streams[0].body.earlyAnswer===true&&streams[0].body.push===true,'RC2.1: a typed turn asks for the answer first and for the rest to be pushed');
+ check(cut?resends.length===1&&resends[0].body.turnId===streams[0].body.turnId&&resends[0].body.conversationId==='c-push':resends.length===0,cut?'RC2.1: a reply cut before the rest arrives falls back to resending the same turn':'RC2.1: the pushed rest is used without resending the turn');
+ check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2,'RC2.1: the follow-up is drawn once and the answer is not shown twice'+(cut?' (fallback)':''));
+ check(calls.some(c=>c.name==='recordDisplayTiming'&&c.body.messageId==='m-push'),'RC2.1: on-screen time is still reported for the reply'+(cut?' (fallback)':''));}
 // v0.7 handoff stream: the visitor is offered a person, sees who joined, the assistant stays silent while a person is in
 // control, and the person's messages arrive by polling without touching the reply path.
 {const calls=[];let turn={answer:'Would you like me to bring a member of the team into this chat?',liveHandover:{status:'offered',actions:['Yes, bring them in','No thanks']}};

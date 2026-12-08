@@ -4,7 +4,7 @@
 // Synthetic data only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withEarlyAnswer,earlyAnswerPayload} from '../../server/shared/early-answer.ts';
+import {withEarlyAnswer,earlyAnswerPayload,turnPushEnabled} from '../../server/shared/early-answer.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
 test('only a complete early answer with its conversation and session can be sent early',()=>{
@@ -54,4 +54,66 @@ test('end to end: the chat handler releases the checked answer with its session,
  assert.ok(full.messageId);
  const visitorMessages=ctx.tables.Message.filter((row:any)=>row.role==='visitor');
  assert.equal(visitorMessages.length,1,'Collecting the rest never creates a second visitor message');
+}));
+
+// RC2.1 speed (review F15): the rest of the turn is pushed down the same reply, so the widget need not resend the turn.
+const lines=async(response:Response)=>(await response.text()).split('\n').filter(Boolean).map(line=>JSON.parse(line));
+
+test('push: the early answer, then the full reply on the same response the moment the turn finishes',async()=>{
+ const response=await withEarlyAnswer(async onAnswerReady=>{
+  onAnswerReady({answer:'Yes, we do.',conversationId:'c1',sessionToken:'s'});
+  await new Promise(resolve=>setTimeout(resolve,20));
+  return Response.json({answer:'Yes, we do.\n\nWhen is the wedding?',messageId:'m1'});
+ },{push:true});
+ assert.match(response.headers.get('content-type')||'',/ndjson/);
+ assert.equal(response.headers.get('x-engage-push'),'1');
+ const [first,final,...more]=await lines(response);
+ assert.equal(first.partial,true);assert.equal(first.answer,'Yes, we do.');
+ assert.deepEqual(final,{final:true,status:200,body:{answer:'Yes, we do.\n\nWhen is the wedding?',messageId:'m1'}});
+ assert.equal(more.length,0);
+});
+
+test('push: the early line reaches the reader before the turn has finished',async()=>{
+ let finish:any;const gate=new Promise(resolve=>{finish=resolve;});
+ const response=await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});await gate;return Response.json({answer:'Yes. More?'});},{push:true});
+ const reader=response.body!.getReader();
+ const {value}=await reader.read();
+ assert.equal(JSON.parse(new TextDecoder().decode(value).trim()).partial,true,'Readable while the turn is still running');
+ finish(true);
+ let rest='';for(;;){const chunk=await reader.read();if(chunk.done)break;rest+=new TextDecoder().decode(chunk.value);}
+ assert.equal(JSON.parse(rest.trim()).body.answer,'Yes. More?');
+});
+
+test('push: a superseded turn is pushed as its 409 outcome; a failed, server-error or over-long turn ends without a final line',async()=>{
+ const superseded=await lines(await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true},{status:409});},{push:true}));
+ assert.equal(superseded[1].status,409);assert.equal(superseded[1].body.superseded,true);
+ const failed=await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});await new Promise(resolve=>setTimeout(resolve,5));throw Error('boom');},{push:true});
+ assert.equal((await lines(failed)).length,1,'The widget collects the outcome by resending the turn');
+ const serverError=await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});return Response.json({error:'x'},{status:500});},{push:true});
+ assert.equal((await lines(serverError)).length,1);
+ const slow=await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});await new Promise(resolve=>setTimeout(resolve,200));return Response.json({answer:'late'});},{push:true,limitMs:20});
+ assert.equal((await lines(slow)).length,1,'A turn longer than the limit is left to the resend loop');
+});
+
+test('push: turns with no early answer, and push not asked for, reply exactly as before; ENGAGE_TURN_PUSH=off switches it off',async()=>{
+ const plain=await withEarlyAnswer(async()=>Response.json({answer:'Which service do you mean?'}),{push:true});
+ assert.match(plain.headers.get('content-type')||'',/application\/json/);assert.equal((await plain.json()).answer,'Which service do you mean?');
+ const unpushed=await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});return Response.json({answer:'Yes. More?'});});
+ assert.equal((await unpushed.json()).partial,true);
+ assert.equal(turnPushEnabled({}),true);assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:'off'}),false);assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:' OFF '}),false);
+});
+
+test('end to end, pushed: the chat handler sends the checked answer, then the recorded full reply on the same response, with no resend',()=>withNonGuidedOrigin(async()=>{
+ const ctx=await fixture();
+ const turnId='turn-push-0001';
+ const response=await withEarlyAnswer(onAnswerReady=>ctx.post(ctx.chat,{message:'Do you install garden offices?',turnId},{onAnswerReady}),{push:true});
+ const [first,final]=await lines(response);
+ assert.equal(first.partial,true);assert.equal(first.grounded,true);
+ assert.equal(final.final,true);assert.equal(final.status,200);
+ assert.ok(final.body.answer.startsWith(first.answer),'The full reply begins with the answer already shown');
+ assert.ok(final.body.messageId);assert.equal(final.body.partial,undefined);
+ // The pushed reply is the one a resend would have collected.
+ const replay=await (await ctx.post(ctx.chat,{message:'Do you install garden offices?',turnId,conversationId:first.conversationId,sessionToken:first.sessionToken})).json();
+ assert.equal(replay.answer,final.body.answer);assert.equal(replay.messageId,final.body.messageId);
+ assert.equal(ctx.tables.Message.filter((row:any)=>row.role==='visitor').length,1);
 }));

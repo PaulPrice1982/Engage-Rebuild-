@@ -24,6 +24,11 @@
 //        balancer would. Overrides --base.
 //   --widget-poll MS: while a visitor's page is open it also checks /api/widget-config every MS milliseconds, as the
 //        embed script does (20000 in production). Counted separately; never part of the turn timings.
+//   RC2.1 speed (review F15):
+//   --push: ask for the rest of the turn on the same reply, as the widget now does (push:true). The reply is then two
+//        JSON lines; if the second never arrives the visitor falls back to resending the turn every --poll ms.
+//        Each turn records messageId and how it was completed (pushed, or polls), so scale-run.mjs can measure the
+//        gap between the server's answer being ready and the visitor's browser having it.
 // Text only. Spoken onset needs real audio and is measured by scripts/load/voice-probe.mjs (target environment).
 import {readFileSync,writeFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
@@ -36,7 +41,7 @@ const users=Number(arg('users',50)),turns=Number(arg('turns',4));
 const [thinkMin,thinkMax]=String(arg('think','2000-6000')).split('-').map(Number);
 const burst=arg('burst',false)===true,spread=arg('spread',false)===true;
 const label=String(arg('label','run')),out=String(arg('out',''));
-const pollMs=Number(arg('poll',150)),turnTimeout=Number(arg('timeout',30000));
+const pollMs=Number(arg('poll',150)),turnTimeout=Number(arg('timeout',30000)),push=arg('push',false)===true;
 // v0.7 limits: --fn converseWithAgent drives the function the widget uses when spoken forms are on.
 const FN=String(arg('fn','chatWithAgent'))==='converseWithAgent'?'converseWithAgent':'chatWithAgent';
 const DEADLINE={instant:1000,verified:2000};
@@ -53,13 +58,30 @@ async function post(ip,body,target=base){
  return {status:response.status,data,ms:performance.now()-started};
 }
 
+// RC2.1 speed: a pushed reply is read line by line; onLine sees each line the moment it arrives.
+async function postPushed(ip,body,target,onLine){
+ const response=await fetch(target+'/api/functions/'+FN,{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(turnTimeout)});
+ if(!/ndjson/.test(response.headers.get('content-type')||'')){let data={};try{data=await response.json();}catch{}onLine({status:response.status,data});return;}
+ const decoder=new TextDecoder();let buffered='';
+ const emit=line=>{if(!line.trim())return;const parsed=JSON.parse(line);onLine(parsed.final===true?{status:parsed.status,data:parsed.body,pushed:true}:{status:response.status,data:parsed});};
+ for await(const chunk of response.body){buffered+=decoder.decode(chunk,{stream:true});let at;while((at=buffered.indexOf('\n'))>=0){emit(buffered.slice(0,at));buffered=buffered.slice(at+1);}}
+ emit(buffered);
+}
+
 async function turn(user,expected,message){
  const turnId=randomUUID().replace(/-/g,'').slice(0,32);
  const body={key:user.tenant.key,message,turnId,conversationId:user.conversationId,sessionToken:user.token,visitorId:user.visitorId,inputMode:'text',earlyAnswer:true,hostOrigin:'https://loadtest.invalid'};
- const t0=performance.now();let onset=0,full=0,status=0,data={},holding=false,error='',polls=0;
+ const t0=performance.now();let onset=0,full=0,status=0,data={},holding=false,error='',polls=0,pushed=false;
  inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
  try{
-  let r=await post(user.ip,body,user.base);status=r.status;data=r.data;
+  let r;
+  if(push){
+   // Onset is taken when the first line arrives, not when the whole reply has ended.
+   await postPushed(user.ip,{...body,push:true},user.base,line=>{const meaningful=line.data&&typeof line.data.answer==='string'&&line.data.answer.trim()&&line.data.holding!==true&&line.data.answerStatus!=='holding';if(line.data?.holding)holding=true;if(meaningful&&!onset)onset=performance.now()-t0;if(line.pushed)pushed=true;r=line;});
+   if(!r)throw new Error('empty reply');
+   if(pushed&&r.status===200&&r.data&&!r.data.partial)full=performance.now()-t0;
+  }else r=await post(user.ip,body,user.base);
+  status=r.status;data=r.data;
   while(true){
    if(status===429||status===503)break;
    if(status>=400&&status!==409){error='http_'+status;break;}
@@ -68,7 +90,7 @@ async function turn(user,expected,message){
    if(meaningful&&!onset)onset=performance.now()-t0;
    if(data?.conversationId){user.conversationId=data.conversationId;user.token=data.sessionToken||user.token;body.conversationId=user.conversationId;body.sessionToken=user.token;}
    const complete=status===200&&data&&!data.partial&&data.answer!==undefined;
-   if(complete){full=performance.now()-t0;break;}
+   if(complete){if(!full)full=performance.now()-t0;break;}
    if(performance.now()-t0>turnTimeout){error='timeout';break;}
    await sleep(pollMs);polls++;
    r=await post(user.ip,{...body,earlyAnswer:false},user.base);status=r.status;data=r.data;
@@ -79,7 +101,7 @@ async function turn(user,expected,message){
  const reported=data?.responseClass;
  const responseClass=reported==='instant'||reported==='verified'?reported:expected;
  results.push({tenant:user.tenant.name,base:user.base,channel:'text',expected,responseClass,classSource:reported?'server':'scenario',onset_ms:onset?Math.round(onset):null,full_ms:full?Math.round(full):null,
-  status,rejected:status===429||status===503,error,holding,polls,stage:users,simulatedProvider:!!data?.simulated,answerStatus:data?.answerStatus||''});
+  status,rejected:status===429||status===503,error,holding,polls,pushed,messageId:data?.messageId||'',stage:users,simulatedProvider:!!data?.simulated,answerStatus:data?.answerStatus||''});
 }
 
 async function visitor(index,gate){
@@ -121,7 +143,7 @@ const started=Date.now();
 const gate=burst?barrier():null;
 await Promise.all(Array.from({length:users},(_,i)=>visitor(i,gate)));
 const seconds=(Date.now()-started)/1000;
-const report={label,base,bases,users,turns,burst,spread,tenants:tenants.length,think_ms:[thinkMin,thinkMax],started_at:new Date(started).toISOString(),duration_s:+seconds.toFixed(1),
+const report={label,base,bases,users,turns,burst,spread,push,poll_ms:pollMs,turns_pushed:results.filter(r=>r.pushed).length,resends:results.reduce((n,r)=>n+r.polls,0),tenants:tenants.length,think_ms:[thinkMin,thinkMax],started_at:new Date(started).toISOString(),duration_s:+seconds.toFixed(1),
  offered_turns:results.length,served_turns:results.filter(r=>r.full_ms!=null).length,turns_per_second:+(results.length/seconds).toFixed(2),max_in_flight_turns:maxInFlight,max_active_sessions:maxSessions,
  simulated_provider:results.some(r=>r.simulatedProvider),summary:summarise(results),
  widget_checks:widgetChecks,widget_errors:widgetErrors,by_base:Object.fromEntries(bases.map(b=>{const rows=results.filter(r=>r.base===b);return [b,{turns:rows.length,errors:rows.filter(r=>r.error).length,rejected:rows.filter(r=>r.rejected).length}];})),

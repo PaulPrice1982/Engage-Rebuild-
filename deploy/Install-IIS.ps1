@@ -8,6 +8,8 @@ if (Test-Path "IIS:\Sites\$SiteName") { throw 'The site exists. Update its files
 if (!(Test-Path "Cert:\LocalMachine\My\$CertificateThumbprint")) { throw 'Certificate was not found in LocalMachine/My.' }
 Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/proxy' -Name 'enabled' -Value 'True'
 Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/proxy' -Name 'timeout' -Value '00:03:00'
+# RC2.1: no ARR response buffering, so a pushed chat reply's lines reach the visitor as they are written (docs/RESPONSIVENESS.md).
+Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Filter 'system.webServer/proxy' -Name 'responseBufferLimit' -Value 0
 New-WebAppPool -Name $SiteName
 Set-ItemProperty "IIS:\AppPools\$SiteName" -Name managedRuntimeVersion -Value ''
 New-Website -Name $SiteName -PhysicalPath $resolved -ApplicationPool $SiteName -Port 80 -HostHeader $HostName
