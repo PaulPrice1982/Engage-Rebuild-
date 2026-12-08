@@ -340,6 +340,7 @@ BEGIN
  CREATE TABLE [engage].[CallbackRequest] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
  [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
  [contact_id] AS JSON_VALUE([data], '$.contact_id'),
+ [email_normalized] AS JSON_VALUE([data], '$.email_normalized'),
  [conversation_id] AS JSON_VALUE([data], '$.conversation_id'),
  [idempotency_key] AS JSON_VALUE([data], '$.idempotency_key'),
  [payload_hash] AS JSON_VALUE([data], '$.payload_hash'),

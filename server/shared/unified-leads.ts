@@ -1,7 +1,8 @@
 // One tenant-scoped view of lead types; original requests retain their own workflows.
 export const LEAD_STATUSES=['New','Qualifying','Qualified','Pending','Scheduled','Contacted','Needs follow-up','Completed','Converted','Closed','Cancelled','No show'];
-// v0.7 handover review H2: an appointment request is listed as an Appointment (it was listed as an Enquiry).
-export function leadType(row:any){return row.appointment_request===true?'Appointment':row.request_type==='enquiry'||row.source==='enquiry'?'Enquiry':'Callback';}
+// v0.7 handover review H2: an appointment request is listed as an Appointment (it was listed as an Enquiry). RC2.1: a
+// visitor who chose A callback in the request form is listed as a Callback (the form's source is 'enquiry').
+export function leadType(row:any){return row.appointment_request===true?'Appointment':row.request_type==='callback'?'Callback':row.request_type==='enquiry'||row.source==='enquiry'?'Enquiry':'Callback';}
 export function leadStatus(row:any){if(row.stage==='converted')return 'Converted';if(row.stage==='closed'||row.status==='closed')return 'Closed';const callback={confirmed:'Scheduled',cancelled:'Cancelled',completed:'Completed',no_show:'No show',pending:'Pending'}[row.callback_state];if(callback)return callback;
  // v0.7 QA D6: an appointment request still waiting for the team to confirm a time is Pending (in To follow up), not Qualified.
  if(row.appointment_request===true&&row.status!=='contacted')return 'Pending';if(row.stage==='follow_up')return 'Needs follow-up';if(row.status==='contacted')return 'Contacted';return {qualified:'Qualified',qualifying:'Qualifying'}[row.stage]||'New';}
