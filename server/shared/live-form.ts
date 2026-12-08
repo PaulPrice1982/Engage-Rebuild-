@@ -3,7 +3,7 @@
 // a visitor's value). Every later Live turn reads it from the conversation row it already has, so the assistant knows
 // the form is there, does not ask in chat for anything the form collects, and, once the visitor sends it, knows their
 // details have gone to the team. Plain object and string work only: no extra model call and no extra database read.
-import {sentenceAsksForContact} from './form-details.ts';
+import {sentenceAsksForContact,VOICE_FORM_CORRECTION} from './form-details.ts';
 import {conceptForDetail} from './live-brain.ts';
 import {conceptLabel} from './live-labels.ts';
 import {currentContacts,currentFact} from './conversation-state.ts';
@@ -139,6 +139,45 @@ export function formFieldQuestions(text:any,form:LiveForm|null){
   return words.some(w=>new RegExp('\\b'+w+'\\b','i').test(sentence))||synonyms.some(pattern=>pattern.test(sentence));
  });
 }
+
+// RC2.1 item 2: Live's spoken transcript reaches the server as it is generated, ahead of the audio the visitor hears.
+// While a form is open, the reply so far is checked as it streams: the first finished sentence that asks for a form
+// field, or an unfinished one that already asks for a contact detail ("What's your email"), ends the reply there.
+// Returns what was said before that sentence, or null. Nothing waits on this check, so no reply is delayed; with no form
+// open it returns at once.
+export function formQuestionSoFar(text:any,form:LiveForm|null):{kept:string}|null{
+ if(!form||form.status!=='open')return null;
+ const raw=String(text??''),ended=/[.?!]\s*$/.test(raw);
+ const parts=raw.split(/(?<=[.?!])\s+|\n+/).map(s=>s.trim());
+ const finished=(ended?parts:parts.slice(0,-1)).filter(Boolean),open=ended?'':String(parts.at(-1)||'');
+ const asked=finished.length?formFieldQuestions(finished.join(' '),form):[];
+ let index=asked.length?finished.findIndex(s=>asked.includes(s)):-1;
+ if(index<0&&open&&!(POINTS.test(open)&&!INTERROGATIVE.test(open))&&sentenceAsksForContact(open))index=finished.length;
+ return index<0?null:{kept:finished.slice(0,index).join(' ')};
+}
+
+// v0.7 (auditor B5), shared with the older voice path in RC2.1: a spoken reply with its form-field questions taken out
+// and the one correction line added after them. Live voice also says the correction aloud at once; the older path speaks
+// the corrected text itself. Unchanged (and nothing removed) when no form is open or nothing asks for a field.
+export function withoutFormQuestions(text:any,form:LiveForm|null){
+ const removed=formFieldQuestions(text,form);
+ if(!removed.length)return {text:String(text??''),removed};
+ const kept=String(text??'').split(/(?<=[.?!])\s+|\n+/).map(s=>s.trim()).filter(s=>s&&!removed.includes(s)).join(' ');
+ return {text:[kept,VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed};
+}
+
+// RC2.1: the on-screen request form the older engine (LIVE_ENGINE=off, or no OpenAI key) shows, recorded in the same
+// shape Live records, so both engines and both channels read one record of what the form collects.
+// enquiry: the widget shows the appointment request form (EnquiryForm); otherwise the callback form (BdCallbackForm).
+export function requestFormFor({kind,enquiry=false,channel,callbackConfig,questions=[]}:{kind:any,enquiry?:boolean,channel:'text'|'voice',callbackConfig?:any,questions?:any[]}):LiveForm{
+ return openForm({kind:kind==='appointment'||enquiry?'appointment':'callback',channel,fields:enquiry?APPOINTMENT_FORM_FIELDS:callbackFormFields(callbackConfig,questions)});
+}
+
+// RC2.1: the visitor asks to give their details aloud instead of typing them into the form ("can I just tell you?",
+// "I can't see the form"). Only then does the older voice path take the details one question at a time; otherwise it
+// points to the form, as Live voice does.
+const SAY_DETAILS=/\b(?:can|could|may) i (?:just )?(?:tell|give|say|read)(?: you)?(?: (?:my details|them|it|those|these))?(?: (?:to you|instead|out loud|aloud|now|by voice))*\s*[?.!]*$|\b(?:i(?:'|\u2019)?d|i would) (?:rather|prefer to) (?:just )?(?:tell you|say (?:them|it)|give (?:them|it|my details) to you|do (?:it|this) by voice)|\b(?:can|could|would) you (?:take|fill in|fill out|complete|put in) (?:my details|the form|it|them)(?: in)?(?: for me)?\b|\bi (?:can(?:'|\u2019)?t|cannot|can not|am unable to) (?:see|read|use|reach|fill in|type(?: in| into)?)\b[^.?!]{0,30}\b(?:form|screen|boxes|it)\b|\bi(?:'|\u2019)?m (?:blind|partially sighted|visually impaired)\b|\b(?:by|over the) (?:voice|phone) (?:please|instead)\b/i;
+export const asksToSayDetails=(text:any)=>SAY_DETAILS.test(String(text??'').toLowerCase().replace(/\s+/g,' ').trim());
 
 // v0.7 (auditor B5): an open Live voice call is told at once when a form is opened or changed from typed chat in the
 // same conversation (one process; a call in another process picks it up on the visitor's next spoken turn).

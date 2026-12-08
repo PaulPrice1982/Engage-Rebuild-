@@ -23,6 +23,10 @@ import chatWithAgent from '../chatWithAgent/entry.ts';
 import manageCallbacks from '../manageCallbacks/entry.ts';
 import manageLeadRequest from '../manageLeadRequest/entry.ts';
 import {answeredResponse} from '../../shared/conversation-turns.ts';
+import {readLiveForm,requestFormFor,withoutFormQuestions,formFieldQuestions,formFieldFor,formPrefillFor,asksToSayDetails} from '../../shared/live-form.ts';
+import {liveEngineEnabled} from '../../shared/live-switch.ts';
+import {VOICE_FORM_LINE} from '../../shared/form-details.ts';
+import {unheardQuestionPatch} from '../../shared/voice-delivery.ts';
 
 const chatTurns=new Map();
 async function runChatTurn(key,work){
@@ -56,12 +60,46 @@ export async function eligibleForm(service:any,workspace:any,conversation:any,re
  const form={...newVoiceForm(conversation.guided_request_type==='appointment'?'appointment':'callback',callback,need),scopeKey:conversation.approved_handoff_scope_key};
  return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need,{...currentContacts(readState(conversation)),...currentBookingPreferences(readState(conversation))}));
 }
+// RC2.1: the older engine (LIVE_ENGINE=off, or no OpenAI key) obeys the form rule Live voice follows ("never ask what
+// the form asks"), with Live's own shared form logic (shared/live-form.ts), not a copy of it. When a turn puts the
+// request form on screen, the conversation records the form and its fields as Live does. While it is open, a spoken
+// reply never asks aloud for one of its fields: such a sentence is taken out and the correction line said instead, and
+// a qualification question about a field is not asked (and not counted as asked). Live records and corrects its own
+// forms, so this changes nothing while Live is on. Plain string work and one conversation read: no model call.
+async function obeyFormRule(response:Response,channel:'text'|'voice'):Promise<Response>{
+ if(liveEngineEnabled()||!answeredResponse(response))return response;
+ const data=await response.json().catch(()=>null);if(!data||typeof data!=='object')return response;
+ const id=String(data.conversationId||''),bd=data.bd||null;if(!id)return Response.json(data);
+ const opens=!!bd?.detailsRequired&&bd.qualifiedForHandoff!==false&&!bd.voiceForm&&!bd.bookingLink?.url&&!(bd.calendar?.live&&bd.state==='finding_time');
+ let form:any=null,opened=false,dropped='',state:any=null;
+ await atomic('conversation:'+id,async()=>{
+  const fresh=await entity('Conversation').get(id).catch(()=>null);if(!fresh)return;
+  form=readLiveForm(fresh).form;state=readState(fresh);const patch:any={};
+  if(opens&&form?.status!=='open'){
+   const config=fresh.callback_config||await callbackSnapshot(fresh.workspace_id).catch(()=>null);
+   form=requestFormFor({kind:bd.requestType||fresh.guided_request_type,enquiry:bd.enquiryOnly===true||(bd.requestType==='appointment'&&!bd.bookable),channel,callbackConfig:config});
+   patch.live_form=form;opened=true;
+  }
+  const question=bd?.question;
+  if(channel==='voice'&&form?.status==='open'&&question?.wording&&(formFieldQuestions(question.wording,form).length||formFieldFor(form,{concept:String(question.concept||''),label:String(question.label||'')}))){
+   dropped=String(question.key||'question');if(question.key)Object.assign(patch,unheardQuestionPatch({...fresh,...patch},String(question.key)));}
+  if(Object.keys(patch).length)await entity('Conversation').update(id,patch);
+ });
+ if(channel!=='voice'||form?.status!=='open')return Response.json(data);
+ const corrected=withoutFormQuestions(data.answer,form);let answer=corrected.text;
+ if(opened&&!/\b(?:form|below)\b/i.test(answer))answer=[answer.trim(),VOICE_FORM_LINE].filter(Boolean).join(' ');
+ if(answer!==String(data.answer??'')){data.answer=answer;if(data.messageId)await Promise.resolve().then(()=>entity('Message').update(data.messageId,{content:answer})).catch(()=>null);}
+ if(corrected.removed.length)data.formQuestionReplaced=corrected.removed.length;
+ if(dropped){if(data.questionMessageId)await Promise.resolve().then(()=>entity('Message').delete(data.questionMessageId)).catch(()=>null);data.bd={...data.bd,question:null};data.questionMessageId='';}
+ if(data.bd?.detailsRequired)data.bd={...data.bd,prefill:formPrefillFor(form,state)};
+ return Response.json(data);
+}
 export async function conversationTurn(req:Request,control:any={}){
  // v0.7 limits: typed turns that arrive here get the same admission as /chatWithAgent: the shared abuse limits and usage
  // counters (control.admission from server/app.ts; without it chatWithAgent fell back to reading up to 1,000 message rows
  // a turn and never applied the per-visitor limit), per-conversation admission locks, and conversation commit locks.
  const chatControl={admit:(work:any,key?:string)=>key?atomic(key,work):work(),lock:(key:string,work:any)=>atomic(key,work),...(control.admission?{admission:control.admission}:{})};
- if(!voiceFormsEnabled())return chatWithAgent(req,{...chatControl,...answerCacheOptions(),...(control.onAnswerReady?{onAnswerReady:control.onAnswerReady}:{})});
+ if(!voiceFormsEnabled()){const peek:any=await req.clone().json().catch(()=>({}));return obeyFormRule(await chatWithAgent(req,{...chatControl,...answerCacheOptions(),...(control.onAnswerReady?{onAnswerReady:control.onAnswerReady}:{})}),peek?.inputMode==='voice'?'voice':'text');}
  try{
   const body=await req.json(),client=createClientFromRequest(req),service=client.asServiceRole,workspace=await findWorkspaceByKey(client,body.key);
   if(!workspace||workspace.status!=='active'||!await widgetAccess(client,workspace,req,body.hostOrigin,body._pilotSession))fail(403,'Assistant unavailable.');
@@ -136,13 +174,20 @@ export async function conversationTurn(req:Request,control:any={}){
   // Existing qualified sessions can resume spoken collection without revisiting qualification.
   // Spec v3.2 D3: the conversational (one question at a time) form starts only in a voice call. A typed conversation
   // gets the on-screen form instead; a form already started in a call can still be answered by typing.
-  const spoken=channel==='voice';
-  if(spoken&&conversation&&!conversation.voice_form){const initial=await eligibleForm(service,workspace,conversation,false,channel);if(initial){await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form)await entity('Conversation').update(conversation.id,{voice_form:initial});});conversation=await entity('Conversation').get(conversation.id);}}
+  // RC2.1: in a call too the on-screen form is pointed to and its fields are not asked aloud (obeyFormRule). The spoken
+  // form starts only when the visitor asks to give their details aloud ("can I just tell you?", "I can't see the form");
+  // that choice is kept for the rest of the conversation, so a form opened later is spoken too.
+  const spoken=channel==='voice',asked=spoken&&asksToSayDetails(text);
+  const rememberAloud=async()=>{if(asked&&conversation&&conversation.voice_details_aloud!==true){await entity('Conversation').update(conversation.id,{voice_details_aloud:true});conversation={...conversation,voice_details_aloud:true};}};
+  await rememberAloud();
+  const saysDetails=spoken&&(asked||conversation?.voice_details_aloud===true);
+  if(saysDetails&&conversation&&!conversation.voice_form){const initial=await eligibleForm(service,workspace,conversation,false,channel);if(initial){await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form)await entity('Conversation').update(conversation.id,{voice_form:initial});});conversation=await entity('Conversation').get(conversation.id);}}
   if(!conversation?.voice_form||conversation.voice_form.phase==='cancelled'||conversation.voice_form.phase==='complete'){
    // Completed requests return to ordinary questions; they never submit again on another yes.
    const result=await answerConversation();if(!answeredResponse(result))return result;const data=await result.json();
-   if(spoken&&data.bd?.detailsRequired&&data.bd.qualifiedForHandoff){
+   if(saysDetails&&data.bd?.detailsRequired&&data.bd.qualifiedForHandoff){
     body.sessionToken=data.sessionToken||body.sessionToken;conversation=await validVoiceSession(client,workspace,data.conversationId,body.sessionToken);if(conversation)setUsageConversation(conversation.id);
+    await rememberAloud();
     const initial=conversation&&await eligibleForm(service,workspace,conversation,false,channel);
     if(initial){await assertAccess();await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);if(!fresh.voice_form||['cancelled','complete'].includes(fresh.voice_form.phase))await entity('Conversation').update(conversation.id,{voice_form:initial});});
      let form=(await entity('Conversation').get(conversation.id)).voice_form;
@@ -158,7 +203,7 @@ export async function conversationTurn(req:Request,control:any={}){
      const message=data.messageId?await entity('Message').update(data.messageId,fields):await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',...fields});
      return Response.json({...responseFor(form,answer,conversation,body.sessionToken,message.id),sources,grounded:fields.grounded,...(testTrace?{testTrace}:{})});}
    }
-   return Response.json(data);
+   return obeyFormRule(Response.json(data),channel);
   }
   let operation:any;
   await atomic('voice-form:'+conversation.id,async()=>{

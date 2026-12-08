@@ -582,3 +582,42 @@ test('RC2 voice: booking without the form carries on into the shop\'s booking st
  assert.ok(!stored.some((t:string)=>/Of course, done/.test(t)));
  await c.stop();
 });
+
+// RC2.1 item 2: Live's spoken transcript streams to the server ahead of the audio. While a form is on screen, a reply
+// that starts to ask for one of its fields is stopped there (cancel, clear the audio buffer, say the correction) before
+// the reply finishes, and the kept words plus the correction are stored. With no form open nothing is checked or cut.
+test('B5d. a field question is stopped as its words stream in, before the reply ends; with no form open nothing is cut',async()=>{
+ const {formQuestionSoFar,openForm,APPOINTMENT_FORM_FIELDS}=await import('../../server/shared/live-form.ts');
+ const form=openForm({kind:'appointment',channel:'voice',fields:APPOINTMENT_FORM_FIELDS});
+ assert.equal(formQuestionSoFar('Yes, bring your shoes. What is the best email',null),null,'No form: never cut');
+ assert.equal(formQuestionSoFar('Yes, bring your shoes. What is the best email',{...form,status:'sent'}),null,'A sent form: never cut');
+ assert.deepEqual(formQuestionSoFar('Yes, bring your shoes. What is the best email',form),{kept:'Yes, bring your shoes.'},'An unfinished contact question is enough');
+ assert.deepEqual(formQuestionSoFar('Lovely. Which day would suit you? ',form),{kept:'Lovely.'},'A finished field question');
+ assert.equal(formQuestionSoFar('Yes, bring your shoes. You can add your details in the form on your screen.',form),null,'Pointing to the form is not a question');
+ assert.equal(formQuestionSoFar('Yes, bring the shoes you plan to wear. Our fittings take about an hour',form),null);
+
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ // No form yet: a contact question streams through untouched (the end-of-reply check is the only one, as before).
+ c.speak('Do you sell veils?');
+ const before=c.sent().length;
+ c.event({type:'response.output_audio_transcript.delta',response_id:'resp_plain',delta:'Yes, we do. What is the best email'});
+ assert.equal(c.sent().slice(before).filter((e:any)=>e.type==='response.cancel').length,0,'Nothing is cut without a form');
+ c.respond([say('Yes, we do.')]);await c.turn();
+ await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.');
+ c.speak('Do I need to bring my shoes?');
+ const mark=c.sent().length;
+ for(const delta of ['Yes, do bring ','the shoes you plan to wear. ','What is the best ','email address'])c.event({type:'response.output_audio_transcript.delta',response_id:'resp_cut',delta});
+ const events=await until(()=>{const sent=c.sent().slice(mark);return sent.some((e:any)=>e.type==='response.create')&&sent;},2000,'the cut');
+ assert.deepEqual(events.slice(0,3).map((e:any)=>e.type),['response.cancel','output_audio_buffer.clear','response.create'],'Stopped, buffer cleared, correction said');
+ assert.match(events[2].response.instructions,/form on your screen/);
+ // The cancelled reply then finishes; its transcript may run past the cut, but only the kept words are stored.
+ c.event({type:'response.done',response:{id:'resp_cut',status:'cancelled',output:[say('Yes, do bring the shoes you plan to wear. What is the best email address for you?')]}});
+ const turn=await c.turn();
+ assert.equal(turn.reply.answer,'Yes, do bring the shoes you plan to wear. You can add those details in the form on your screen.');
+ assert.equal(c.sent().slice(mark).filter((e:any)=>e.type==='response.create'&&/form on your screen/.test(e.response?.instructions||'')).length,1,'The correction is said once');
+ const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent').at(-1);
+ assert.doesNotMatch(stored.content,/email/);assert.equal(stored.turn_trace.form_question_cut,true);assert.equal(stored.turn_trace.interrupted,false);
+ await c.stop();
+});

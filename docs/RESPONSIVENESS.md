@@ -77,3 +77,38 @@ ChatGPT cannot be timed from inside Engage. Detent staff enter reference times (
   2 to 2.5 s. Replies to the assistant's questions: about 1 to 1.5 s. These are estimates from the stage timings on the
   live dashboard; they have not been measured on Dev yet.
 
+## RC2.1: stopping a spoken form question sooner (item 2)
+
+On a Live voice call the assistant could start to speak a question the on-screen form asks before the correction
+("You can add those details in the form on your screen.") landed, because the check ran only on the finished reply.
+
+**Options looked at.**
+
+- **Hold the first audio until the reply is checked, only while a form is open.** Not possible on the server: Live's
+  audio goes from OpenAI straight to the visitor's browser over WebRTC; the server sees only the words. Holding it in
+  the browser would either drop live audio or need a delay buffer, which adds that delay to every reply while a form is
+  open (the time until the first sentence is finished and checked). Not shipped.
+- **Ask Live for text first, then speak it.** Adds a full extra step to every reply. Not shipped.
+- **Check the words as they stream, only while a form is open (shipped).** The server already receives Live's spoken
+  transcript as it is generated, ahead of the audio. With a form open, each piece is checked
+  (`formQuestionSoFar`, server/shared/live-form.ts, the same form logic as the end-of-reply check). A finished sentence
+  that asks for a form field, or an unfinished one that already asks for a name, email or phone, stops the reply
+  there (cancel, clear the audio still queued, say the correction once). The saved reply is the words before the
+  question plus the correction. Nothing waits on the check, so no reply starts later.
+
+**Measured (this container: Node 24.23, 4 vCPU Xeon 2.1 GHz; `formQuestionSoFar` over 6-character transcript pieces,
+2,000 runs after warm-up).**
+
+| Reply | Form open | Cost per piece | Cut at |
+| --- | --- | --- | --- |
+| Answer, then "What is the best email address for you?" (214 characters) | none | 0.09 µs | not checked |
+| same | appointment form | 5.0 µs | 16 characters before the end ("...best email" heard at most) |
+| same | callback form | 4.5 µs | 16 characters before the end |
+| Answer that points to the form (187 characters) | appointment form | 5.2 µs | not cut |
+| "Lovely. When is the big day?" | appointment form | 4.8 µs | at the end of the question's words |
+
+The check costs about 5 µs per piece with a form open and under 0.1 µs without one, on the side connection, and never
+delays audio. A finished field question ("When is the big day?") is caught when its words are complete, a contact
+question while it is still being said. How much of the question the visitor hears depends on how far the words run
+ahead of the audio on a real call, which these tests cannot reproduce; step 6 of docs/VOICE-MANUAL-TEST.md measures it.
+The saved transcript was already clean and still is.

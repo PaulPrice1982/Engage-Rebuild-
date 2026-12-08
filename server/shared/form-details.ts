@@ -4,14 +4,15 @@
 // form for "Collect details for my team", the time picker review for a calendar, the business's own page for a link).
 // So in text the assistant never asks for them in chat. When the callback form is shown it says once:
 // FORM_DETAILS_LINE. Details the visitor types anyway are kept as facts and put into the form for them to check.
-// The one-question-at-a-time conversational form is for voice calls only, where there is nothing to type into.
+// The one-question-at-a-time conversational form is for voice calls only, and since RC2.1 only when the visitor asks to
+// give their details aloud; otherwise a call points to the form too (converseWithAgent obeyFormRule).
 //
 // Everything here is plain string and regular-expression work, so it adds no time to a visitor's reply.
 
 export const FORM_DETAILS_LINE='Please add your details in the form below and I\'ll pass them to the team.';
 
 // v0.7 (product owner, auditor B5): in a ChatGPT Live voice call the assistant never asks for what the on-screen form
-// collects either. It points to the form, as typed chat does. (The older spoken request forms are unchanged.)
+// collects either. It points to the form, as typed chat does. RC2.1: so does the older voice path (LIVE_ENGINE=off).
 export const VOICE_FORM_LINE='I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.';
 export const VOICE_FORM_CORRECTION='You can add those details in the form on your screen.';
 export const LIVE_VOICE_CONTACT_RULE='CONTACT DETAILS (voice call): the visitor\'s name, email address, phone number and anything else the form asks go in the form on their screen. Never ask for any of them aloud, even if a flow step, script, guidance or example says to. When booking_options opens a form, say exactly once: "'+VOICE_FORM_LINE+'" If the visitor says one of these details anyway, save it with record_details so it is put into the form, thank them briefly and do not ask for it or anything else the form collects.';
