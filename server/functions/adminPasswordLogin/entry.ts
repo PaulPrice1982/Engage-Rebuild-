@@ -11,6 +11,10 @@ export default async function(req){
   }
   const email=String(body.email||'').trim().toLowerCase(),password=String(body.password||'');
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||password.length<16||password.length>128)return Response.json({error:'Invalid administrator credentials.'},{status:401});
+  // v0.7 fix-staff (security review S1): one credential's lock check, password check and failure count run under one
+  // lock (the store's cross-process lock), re-reading the credential inside it, so parallel guesses cannot overrun five.
+  const lock=typeof service.entities.AdminCredential.exclusive==='function'?(work:()=>Promise<Response>)=>service.entities.AdminCredential.exclusive('login:'+email,work):(work:()=>Promise<Response>)=>work();
+  return await lock(async()=>{
   const grant=rows(await service.entities.AdminCredential.filter({email,scope:'detent_admin'},undefined,1))[0];
   if(!activeCredential(grant)){await passwordHash(password,'invalid-admin-credential');return Response.json({error:'Invalid administrator credentials or expired access.'},{status:401});}
   if(Date.parse(grant.locked_until||'')>Date.now())return Response.json({error:'Too many attempts. Retry in 15 minutes or ask Tom to reissue access.'},{status:429});
@@ -23,5 +27,6 @@ export default async function(req){
   const token=secret(),expires_at=new Date(Math.min(Date.now()+8*3600000,Date.parse(grant.expires_at))).toISOString();
   await service.entities.AdminSession.create({credential_id:grant.id,token_digest:await tokenHash(token),session_version:grant.session_version,expires_at});
   return Response.json({token,expires_at},{headers:{'Cache-Control':'no-store'}});
+  });
  }catch{return Response.json({error:'Administrator sign-in could not be completed.'},{status:500});}
 }

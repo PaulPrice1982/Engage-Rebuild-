@@ -1,6 +1,6 @@
 import {randomBytes,randomInt,scrypt as scryptCallback,timingSafeEqual,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
-import {entity,atomic} from './store.ts';
+import {entity,atomic,exclusive} from './store.ts';
 import {fail} from './errors.ts';
 import {sendEmail} from './integrations.ts';
 import {storedStaffRole} from '../shared/staff-governance.ts';
@@ -18,18 +18,27 @@ export function cookie(token:string,maxAge=28800){return 'engage_session='+token
 // v0.7: every sign-in (password, verification code or Google/Microsoft) records last_login_at for the staff console.
 export async function issueSession(account:any){const token=secret();await entity('AuthAccount').update(account.id,{last_login_at:new Date().toISOString()});await entity('AuthSession').create({token_digest:digest(token),account_id:account.id,version:account.session_version,expires_at:new Date(Date.now()+28800000).toISOString()});return token;}
 async function challenge(account:any,purpose:string,otp=false){const raw=otp?String(randomInt(100000,1000000)):secret();await entity('AuthChallenge').deleteMany({email:account.email,purpose});await entity('AuthChallenge').create({email:account.email,account_id:account.id,purpose,token_digest:digest(raw),attempts:0,expires_at:new Date(Date.now()+900000).toISOString()});return raw;}
-async function takeChallenge(email:string,purpose:string,raw:string){const row=(await entity('AuthChallenge').filter({email,purpose},'-created_date',1))[0];if(!row||row.attempts>=5||Date.parse(row.expires_at)<=Date.now())fail(400,'The code is invalid or expired.');if(row.token_digest!==digest(String(raw||''))){await entity('AuthChallenge').update(row.id,{attempts:row.attempts+1});return null;}await entity('AuthChallenge').delete(row.id);return entity('AuthAccount').get(row.account_id);}
+// v0.7 fix-staff (security review S1): a code is checked and its attempt count raised under one lock per email and
+// purpose, so parallel guesses cannot each read the same count and overrun the five-attempt limit.
+async function takeChallenge(email:string,purpose:string,raw:string){return exclusive('auth-challenge:'+purpose+':'+email,async()=>{const row=(await entity('AuthChallenge').filter({email,purpose},'-created_date',1))[0];if(!row||row.attempts>=5||Date.parse(row.expires_at)<=Date.now())fail(400,'The code is invalid or expired.');if(row.token_digest!==digest(String(raw||''))){await entity('AuthChallenge').update(row.id,{attempts:row.attempts+1});return null;}await entity('AuthChallenge').delete(row.id);return entity('AuthAccount').get(row.account_id);});}
 export async function invite(emailInput:string){const email=emailAddress(emailInput);let account=(await entity('AuthAccount').filter({email},undefined,1))[0];if(!account)account=await entity('AuthAccount').create({email,role:'user',invited:true,verified:false,session_version:secret()});const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Your Detent Engage invitation',body:'Set your password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token,log:{template:'invitation',category:'invitation'}});return {ok:true};}
 export async function authAction(action:string,req:Request){
  const body:any=req.method==='GET'?{}:await req.json().catch(()=>({}));
  if(action==='me')return Response.json(await nativePrincipal(req));
  if(action==='logout'){const token=requestToken(req);if(token)await entity('AuthSession').deleteMany({token_digest:digest(token)});return Response.json({ok:true},{headers:{'Set-Cookie':cookie('',0)}});}
  if(action==='login'){
-  const email=emailAddress(body.email),account=(await entity('AuthAccount').filter({email},undefined,1))[0];
+  // v0.7 fix-staff (security review S1): the lock check, the password check and the failure count happen under one
+  // lock per account (per normalised email; on SQL Server an application lock held across every process), re-reading
+  // the account inside it, so parallel wrong passwords are checked one at a time and at most five are ever evaluated
+  // before the account locks.
+  const email=emailAddress(body.email);
+  return exclusive('auth-login:'+email,async()=>{
+  const account=(await entity('AuthAccount').filter({email},undefined,1))[0];
   if(account&&Date.parse(account.locked_until)>Date.now())fail(429,'Too many attempts. Try again in 15 minutes.');
   const good=await passwordMatches(body.password,account?.password_hash);
   if(!account||!good||account.disabled||!account.verified){if(account){const failures=(account.failures||0)+1;await entity('AuthAccount').update(account.id,{failures,locked_until:failures>=5?new Date(Date.now()+900000).toISOString():''});}return Response.json({error:'Invalid email or password.'},{status:401});}
   await entity('AuthAccount').update(account.id,{failures:0,locked_until:''});const token=await issueSession(account);return Response.json({access_token:token,user:publicAccount(account)},{headers:{'Set-Cookie':cookie(token)}});
+  });
  }
  if(action==='register'){
   const email=emailAddress(body.email),existing=(await entity('AuthAccount').filter({email},undefined,1))[0];

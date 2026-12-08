@@ -367,18 +367,62 @@ test('sign-in limit fails closed when the shared counter fails; other limits kee
  assert.ok(calls>0);
 });
 
-test('the running API: 50 parallel wrong-password sign-ins from one address let at most 40 reach the sign-in check',async()=>{
+// The running API on the throwaway SQLite database (started once, shared by the tests below).
+const apiServers:any[]=[];
+async function startApi(){
  Object.assign(process.env,{STORAGE_PATH:path.join(limitDir,'storage'),ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:path.join(limitDir,'local'),PUBLIC_ORIGIN:'https://engage.example.invalid',
   TOKEN_ENCRYPTION_KEY:process.env.TOKEN_ENCRYPTION_KEY||Buffer.alloc(32,5).toString('base64'),ENGAGE_CUSTOMER_CARE:'off'});
  const {createApp}=await import('../../server/app.ts');const app=await createApp();
- const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
- try{
-  const root='http://127.0.0.1:'+(server.address() as any).port;
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));apiServers.push(server);
+ return 'http://127.0.0.1:'+(server.address() as any).port;
+}
+test.after(async()=>{for(const server of apiServers)await new Promise(r=>server.close(r));});
+test('the running API: 50 parallel wrong-password sign-ins from one address let at most 40 reach the sign-in check',async()=>{
+ {
+  const root=await startApi();
   const statuses=await Promise.all(Array.from({length:50},(_,i)=>fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'nobody'+i+'@limit.invalid',password:'wrong-password-1234'})}).then(r=>r.status)));
   const through=statuses.filter(s=>s!==429);
   assert.equal(through.length,40,'exactly the limit reaches the password check: '+statuses.join(','));
   assert.ok(through.every(s=>s!==200),'no wrong password signs in');
   // Checking who is signed in is still never counted, even once the limit is used up.
   assert.notEqual((await fetch(root+'/api/auth/me')).status,429);
- }finally{await new Promise(r=>server.close(r));}
+ }
+});
+
+// ---------- per-account lockout: five wrong passwords, however they arrive (security review S1 and S2) ----------
+test('account lockout: 50 parallel wrong passwords from 50 addresses, through two servers, check at most five; then the right password gets 429 with the 15-minute wording',async()=>{
+ const store=await import('../../server/runtime/store.ts'),auth=await import('../../server/runtime/auth.ts');
+ const roots=[await startApi(),await startApi()];
+ const password='correct-'+'x'.repeat(20);
+ const post=(root:string,route:string,body:any,ip:string)=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':ip},body:JSON.stringify(body)});
+ for(const [label,route,email] of [['account sign-in','/api/auth/login','lock-a@limit.invalid'],['unified sign-in','/api/functions/unifiedLogin','lock-b@limit.invalid']] as const){
+  await store.entity('AuthAccount').create({email,password_hash:await auth.passwordHash(password),role:'user',verified:true,session_version:auth.secret()});
+  const statuses=await Promise.all(Array.from({length:50},(_,i)=>post(roots[i%2],route,{email:i%3?email:email.toUpperCase(),password:'wrong-password-'+i},'192.0.2.'+(i+1)).then(r=>r.status)));
+  assert.equal(statuses.filter(s=>s===401).length,5,label+': exactly five wrong passwords were checked: '+statuses.join(','));
+  assert.equal(statuses.filter(s=>s===429).length,45,label+': every other attempt is refused as locked');
+  const account=(await store.entity('AuthAccount').filter({email},undefined,1))[0];assert.equal(account.failures,5);assert.ok(Date.parse(account.locked_until)>Date.now());
+  // S2: the owner with the right password is told to wait, not that something broke.
+  const right=await post(roots[0],route,{email,password},'192.0.2.200');
+  assert.equal(right.status,429,label+': locked, even with the right password');assert.match((await right.json()).error,/Too many attempts\. Try again in 15 minutes\./);
+ }
+});
+
+test('staff password lockout: 30 parallel wrong passwords from 30 addresses, in any capitalisation, check at most five',async()=>{
+ const store=await import('../../server/runtime/store.ts'),{passwordHash}=await import('../../server/shared/admin-auth.ts');
+ const root=await startApi(),email='staff-lock@limit.invalid',salt='s'.repeat(32),good='staff-correct-password-1234';
+ await store.entity('AdminCredential').create({email,scope:'detent_admin',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString(),salt,password_hash:await passwordHash(good,salt),session_version:'v1',staff_role:'owner'});
+ const statuses=await Promise.all(Array.from({length:30},(_,i)=>fetch(root+'/api/functions/adminPasswordLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.'+(100+i)},body:JSON.stringify({email:i%3?email:email.toUpperCase(),password:'staff-wrong-password-'+String(i).padStart(4,'0')})}).then(r=>r.status)));
+ assert.equal(statuses.filter(s=>s===401).length,5,statuses.join(','));assert.equal(statuses.filter(s=>s===429).length,25);
+ const right=await fetch(root+'/api/functions/unifiedLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.250'},body:JSON.stringify({email,password:good})});
+ assert.equal(right.status,429);assert.match((await right.json()).error,/15 minutes/);
+});
+
+test('pilot password lockout: 30 parallel wrong passwords from 30 addresses, in any capitalisation, check at most five',async()=>{
+ const store=await import('../../server/runtime/store.ts'),pilot=await import('../../server/shared/pilot.ts');
+ const root=await startApi(),email='pilot-lock@limit.invalid',salt='p'.repeat(32),good='pilot-correct-password-123456';
+ const existing=(await store.entity('PilotSettings').filter({name:'pilot'},undefined,1))[0];
+ if(!existing)await store.entity('PilotSettings').create({name:'pilot',enabled:true,version:'pv1'});else await store.entity('PilotSettings').update(existing.id,{enabled:true,version:'pv1'});
+ await store.entity('PilotGrant').create({workspace_id:'ws-pilot',email,salt,password_hash:await pilot.passwordHash(good,salt),version:'pv1',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString(),session_version:'s1'});
+ const statuses=await Promise.all(Array.from({length:30},(_,i)=>fetch(root+'/api/functions/pilotLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.'+(150+i)},body:JSON.stringify({workspaceId:'ws-pilot',email:i%3?email:email.toUpperCase(),password:'pilot-wrong-password-'+String(i).padStart(8,'0')})}).then(r=>r.status)));
+ assert.equal(statuses.filter(s=>s===401).length,5,statuses.join(','));assert.equal(statuses.filter(s=>s===429).length,25);
 });
