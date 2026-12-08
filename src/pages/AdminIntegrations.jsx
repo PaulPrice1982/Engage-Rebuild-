@@ -2,6 +2,7 @@ import {createVoiceClipPlayer} from '@/lib/voiceClipPlayer';
 import {useEffect,useRef,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {base44} from '@/api/base44Client';
+import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
 import {Label} from '@/components/ui/label';
@@ -21,7 +22,13 @@ export default function AdminIntegrations({provider='openai'}){
   finally{setSpeechBusy(false);}
  }
  async function refresh(test=false){setBusy(true);setError('');try{const {data}=await base44.functions.invoke('getAIIntegrationStatus',{test,provider});setStatus(data);}catch(err){setError(err?.response?.data?.error||'Could not check the integration.');}finally{setBusy(false);}}
- useEffect(()=>{refresh();if(provider==='elevenlabs')bridalSpeech('status');},[provider]);
+ // RC2 F1: Claude and ElevenLabs pages ask the server only when it offers that provider (readiness anthropic-v1 or
+ // elevenlabs-v1), so a provider outside the catalogue is never called; the page says so plainly instead.
+ const [offered,setOffered]=useState(provider==='openai'?true:null);
+ useEffect(()=>{if(provider==='openai'){setOffered(true);return;}let current=true;loadBackendCapabilities().then(set=>{if(current)setOffered(!!set?.has?.(provider==='anthropic'?'anthropic-v1':'elevenlabs-v1'));}).catch(()=>{if(current)setOffered(false);});return()=>{current=false;};},[provider]);
+ useEffect(()=>{if(offered!==true)return;refresh();if(provider==='elevenlabs')bridalSpeech('status');},[provider,offered]);
+ if(offered===null)return <div className="max-w-4xl"><p className="text-sm text-muted-foreground">Checking which providers this server offers…</p></div>;
+ if(offered===false)return <div className="max-w-4xl"><h1 className="mt-2 font-display text-4xl">{name} integration</h1><p role="status" className="mt-4 max-w-2xl text-sm text-muted-foreground">{name} is not offered in this release. Engage answers and speaks with OpenAI; manage its key under Platform settings, OpenAI.</p><Link className="mt-4 inline-block text-sm underline" to="/admin/integrations">Open the OpenAI integration</Link></div>;
  async function saveKey(event){event.preventDefault();setSaving(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke(keyFunction,{apiKey});setApiKey('');setStatus(previous=>({...previous,...data,tested:false,availableModels:null}));setNotice('API key saved. It applies immediately. Test the connection to check access.');}catch(err){setError(err?.response?.data?.error||'The API key could not be saved.');}finally{setSaving(false);}}
  return <div className="max-w-4xl"><h1 className="mt-2 font-display text-4xl">{name} integration</h1><p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted-foreground">{provider==='elevenlabs'?'Use ElevenLabs for speech recognition and spoken replies. Engage controls knowledge, enquiries and bookings using the customer configured answer provider.':provider==='anthropic'?'Connect Claude for customer answers using approved knowledge. Choose each customer’s model in AI & voice. Choose the spoken voice provider in Voice & region.':'Connect OpenAI for customer answers and voice. Choose each customer’s models in AI & voice.'}</p>
  <section className="mt-8 rounded-sm border border-border bg-card p-6"><div className="flex flex-wrap items-center justify-between gap-4"><div><h2 className="font-heading text-lg font-semibold">Shared API connection</h2><p className="mt-2 text-sm" role="status">{status?(status.configured?(status.tested?'Connected · API key accepted':'Key configured · connection not tested'):'Awaiting API key'):'Checking configuration…'}</p></div><Button disabled={busy||saving||!!apiKey||!status?.configured} onClick={()=>refresh(true)}>{busy?'Checking…':'Test connection'}</Button></div>{provider==='elevenlabs'&&<p className="mt-3 text-xs text-muted-foreground">This check verifies key, model and voice access. It does not test speech recognition permission; the first voice turn verifies that access.</p>}

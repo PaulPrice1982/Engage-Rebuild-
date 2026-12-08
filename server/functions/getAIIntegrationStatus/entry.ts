@@ -18,6 +18,8 @@ export default async function(req){
  // Key status covers every provider whose key Engage manages. Answers are pinned to OpenAI by validateAI/tenantAI (v0.7 live);
  // the staff Claude page still shows whether the Anthropic key is set and works.
  if(!['openai','anthropic'].includes(provider))return Response.json({error:'Choose a supported provider.'},{status:400});
+ // RC2 F1: Claude is not offered while the answer catalogue is OpenAI-only; its page is hidden and this refuses plainly.
+ if(provider==='anthropic'&&!(AI_CATALOG.answer_provider as readonly string[]).includes('anthropic'))return Response.json({error:'Claude is not offered in this release. Engage answers with OpenAI only.',notOffered:true},{status:404});
  if(body.preview===true&&provider==='openai'){const text='Hello, I’m your AI assistant. Tell me what you need help with, and we’ll take it from there.';const response=await openAIRequest('speech',process.env.OPENAI_API_KEY,{model:'gpt-4o-mini-tts',voice:'coral',input:text,response_format:'mp3',instructions:'Speak naturally with a neutral British English accent. Read only the supplied text.'},true);const bytes=Buffer.from(await response.arrayBuffer());if(bytes.length>4*1024*1024)throw Error('Preview audio is too large.');await base44.asServiceRole.entities.AgentUsage.create({workspace_id:'__platform__',provider:'openai',model:'gpt-4o-mini-tts',operation:'speech',tokens_reported:false,characters_submitted:text.length,status:'completed'});return Response.json({audio:bytes.toString('base64'),mimeType:'audio/mpeg',text});}
  const configured=!!process.env[provider==='anthropic'?'ANTHROPIC_API_KEY':'OPENAI_API_KEY'];
  let availableModels=null,tested=false;

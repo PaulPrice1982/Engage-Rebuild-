@@ -5,7 +5,9 @@ const scriptValue=value=>JSON.stringify(value).replace(/</g,'\\u003c');
 // conditions are evaluated on the visitor's page with no extra script request.
 // Whole-line comments and indentation are dropped (the runtime has no multi-line strings, so this is safe).
 const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n').replace(/<\//g,'<\\/');
-export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
+// RC2 F5: {proactive:false} leaves the proactive runtime out entirely (a smaller embed and no dead code on the shop's
+// site) for a customer without Proactive messages. The product callers pass the customer's entitlement.
+export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {proactive: withProactive = true} = {}) {
  const safeLogo=scriptValue(logoUrl.startsWith('https://')?logoUrl:''), markJSON=scriptValue(DEFAULT_MARK);
  const safeOrigin=scriptValue(origin),safeKey=scriptValue(key),safeColour=scriptValue(/^#[a-f0-9]{6}$/i.test(colour)?colour:'#0E1B2A');
  // Spec v3.2 C1: the launcher is drawn only while the widget configuration says "on". The script reads it on load,
@@ -82,7 +84,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   };
   root.appendChild(panel); root.appendChild(button);
   document.body.appendChild(host);
-  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: ${safeColour}, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }
+${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: ${safeColour}, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }` : ''}
  }
  function apply(state) {
   if (state === 'on') { removeOnClose = false; draw(); }
@@ -96,7 +98,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   if (!frame || e.origin !== ORIGIN || e.source !== frame.contentWindow) return;
   if (e.data === 'detent:close') setOpen(false);
   if (e.data === 'detent:off') apply('off');
-  else if (proactive && e.data && e.data.type === 'detent:proactive-config') { try { proactive.config(e.data); } catch (error) {} }
+${withProactive ? `  else if (proactive && e.data && e.data.type === 'detent:proactive-config') { try { proactive.config(e.data); } catch (error) {} }` : ''}
  });
  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && open) setOpen(false); });
 })();
