@@ -3,6 +3,7 @@
 // network); the real one is proven on Dev. Synthetic data only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {ALL_HOLDING_LINES,VOICE_HOLDING_LINES,nextHoldingLine} from '../../server/shared/holding-lines.mjs';
 import {buildInstructions,exampleExchanges,looksLikeScript,runTool,runTurn,auditReply,conceptForDetail,HOLDING_LINES,TOOLS} from '../../server/shared/live-brain.ts';
 import {liveTextTurn,closeLiveTextSessions,openLiveSessions} from '../../server/shared/live-text.ts';
 import {useLiveTurn,useRetrySleep,LIVE_UNAVAILABLE,liveEngineEnabled} from '../../server/shared/live-chat.ts';
@@ -108,4 +109,24 @@ test('a product catalogue is knowledge, not a script; a short script is still re
  assert.equal(looksLikeScript('Aurora: lace fishtail gown, UK sizes 8 to 16, £1,450.\nIsla: satin A-line, UK sizes 6 to 24, £1,150.\nMarnie: tulle ball gown, UK sizes 10 to 30.'),false);
  assert.equal(looksLikeScript('Bride: I am getting married in November\nConsultant: Lovely!\nBride: Great\nConsultant: See you then'),true);
  assert.equal(looksLikeScript('Opening hours: 9 to 5\nAddress: 24 Manor Lane\nParking: free on site'),false,'Heading: value facts are knowledge');
+});
+
+test('RC2.1 holding lines: 50 in rotation, none repeated in a conversation, never two in a row with the same first word, and Live told to vary them',()=>{
+ assert.equal(ALL_HOLDING_LINES.length,50);assert.equal(new Set(ALL_HOLDING_LINES).size,50,'no duplicates');
+ for(const line of ALL_HOLDING_LINES){
+  assert.ok(!/\u2014/.test(line),'no em dash: '+line);
+  assert.ok(!/\b(team|colleague|someone|staff|manager|person)\b/i.test(line),'never hints that a person is checking: '+line);
+  assert.ok(!/£|\d/.test(line),'no figures: '+line);
+  assert.ok(!/\b(good question|worth checking|right answer|confirm)\b/i.test(line),'neutral, and no promise of an answer: '+line);
+ }
+ assert.ok(VOICE_HOLDING_LINES.length>=20&&VOICE_HOLDING_LINES.every(line=>line.split(/\s+/).length<8),'voice lines are short enough to say in about a second');
+ let seed=1;const random=()=>{seed=(seed*16807)%2147483647;return (seed-1)/2147483646;};
+ const used:string[]=[];
+ for(let i=0;i<120;i++){const line=nextHoldingLine(used,{random});
+  if(used.length){const first=(text:string)=>text.split(/\s+/)[0].replace(/[^A-Za-z']/g,'').toLowerCase();assert.notEqual(first(line),first(used[used.length-1]),'same first word twice running at '+i);}
+  if(i<50)assert.ok(!used.includes(line),'repeated before all 50 were used at '+i);
+  used.push(line);}
+ const text=buildInstructions({workspace:{business_name:'Synthetic Bridal'},guidance:[],examples:[],approved:[],channel:'voice'} as any);
+ assert.ok(VOICE_HOLDING_LINES.every(line=>text.includes(line)),'Live is given every voice line');
+ assert.match(text,/do not reuse a line you have already said in this conversation/);
 });
