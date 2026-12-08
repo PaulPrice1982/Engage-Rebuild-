@@ -1,7 +1,7 @@
-From 81d8e151d8d82a332d2cbc0d4ea5d31e7761f6a4 Mon Sep 17 00:00:00 2001
+From 2c66bb62c96eee50ab7c8875044684ef1c494076 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 7 Dec 2026 23:59:52 +0000
-Subject: [PATCH 5/8] Accessibility L2: phone section menu shows there is more
+Subject: [PATCH 1/3] Accessibility L2: phone section menu shows there is more
  to swipe to
 
 Summary:
@@ -38,7 +38,7 @@ Claude-Session: https://claude.ai/code/session_01DiPoYoxcLBySxLNp45sBVT
  create mode 100644 src/lib/navScrollCue.js
 
 diff --git a/server/content/engage-help.json b/server/content/engage-help.json
-index 0ba5449..62a53c2 100644
+index 58254d3..948a1a5 100644
 --- a/server/content/engage-help.json
 +++ b/server/content/engage-help.json
 @@ -10,7 +10,7 @@
@@ -113,10 +113,10 @@ index 81a43c5..0f925a3 100644
   .ep-nav-group #ep-settings-links{display:flex}
   .ep-nav-group #ep-settings-links[hidden]{display:none}
 diff --git a/tests/customer-ui.mjs b/tests/customer-ui.mjs
-index d40720b..2681f25 100644
+index a867578..2311a02 100644
 --- a/tests/customer-ui.mjs
 +++ b/tests/customer-ui.mjs
-@@ -1114,5 +1114,15 @@ console.log('9 small talk staff rule checks passed.');
+@@ -1152,5 +1152,15 @@ console.log('9 small talk staff rule checks passed.');
   check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
   check(/<main className="min-h-screen/.test(fs.readFileSync('src/components/AuthLayout.jsx','utf8')),'L5: the sign-in pages have a main landmark');
   check(['src/components/widget/WidgetChat.jsx','src/components/widget/BdAvailability.jsx'].every(f=>!/[" ]animate-spin/.test(fs.readFileSync(f,'utf8'))),'L4: the chat\'s spinners stop when the visitor asks for reduced motion');

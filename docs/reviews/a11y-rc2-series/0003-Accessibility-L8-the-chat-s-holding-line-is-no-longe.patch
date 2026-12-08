@@ -1,7 +1,7 @@
-From 07983db47de618b75307147b68a299a73567ae37 Mon Sep 17 00:00:00 2001
+From d352096c7d27bc436fff6b6e10e77e032ec39642 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 8 Dec 2026 00:01:36 +0000
-Subject: [PATCH 7/8] Accessibility L8: the chat's holding line is no longer a
+Subject: [PATCH 3/3] Accessibility L8: the chat's holding line is no longer a
  second live region inside the log
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -49,10 +49,10 @@ index 33eee2b..45c2630 100644
    const talk=frame.getByRole('button',{name:'Talk to a person'});
    await box.focus();for(let i=0;i<12&&!/Talk to a person/.test(await frameFocus(frame));i++)await p.keyboard.press('Shift+Tab');
 diff --git a/src/components/widget/WidgetChat.jsx b/src/components/widget/WidgetChat.jsx
-index bc25fe8..d74fffd 100644
+index 5e5338a..d6c78a3 100644
 --- a/src/components/widget/WidgetChat.jsx
 +++ b/src/components/widget/WidgetChat.jsx
-@@ -568,8 +568,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
+@@ -588,8 +588,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
            </div>
          ))}
  
@@ -64,10 +64,10 @@ index bc25fe8..d74fffd 100644
            </div>
          )}
 diff --git a/tests/customer-ui.mjs b/tests/customer-ui.mjs
-index 28cb3f0..38c6500 100644
+index e552087..7b84f0d 100644
 --- a/tests/customer-ui.mjs
 +++ b/tests/customer-ui.mjs
-@@ -1126,5 +1126,8 @@ console.log('9 small talk staff rule checks passed.');
+@@ -1164,5 +1164,8 @@ console.log('9 small talk staff rule checks passed.');
   check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
   // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
   check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
