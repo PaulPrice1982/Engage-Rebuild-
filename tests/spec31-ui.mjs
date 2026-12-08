@@ -527,7 +527,25 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
   check(nodes(kt).filter(n=>n.type==='rect'&&n.props['data-focus-ring']!==undefined&&n.props.stroke==='#0E1B2A').length===1,'a focused step is drawn with a navy outline');
   nodes(kt).find(n=>n.type==='path'&&n.props.role==='button').props.onFocus();kt=kd.render(kp());
   check(nodes(kt).some(n=>n.type==='path'&&n.props['data-focus-ring']!==undefined&&n.props.stroke==='#0E1B2A'),'a focused path is drawn as a visible navy line');
-  check(nodes(kt).find(n=>n.type==='svg'&&String(n.props['aria-label']||'').startsWith('Conversation flowchart')).props.role==='group','the chart is a group of buttons, not an application');}
+  check(nodes(kt).find(n=>n.type==='svg'&&String(n.props['aria-label']||'').startsWith('Conversation flowchart')).props.role==='group','the chart is a group of buttons, not an application');
+ // RC2.1 M6 follow-up: under the chart, the same journey as a plain list that works by keyboard and screen reader: each
+ // step's type, its text and where each answer leads, in conversation order. A step's name opens it, as a click does.
+ {const groups=L.stepList(bridal);
+  check(groups.map(g=>g.label).join('|')==='Wedding dress appointments|Veils'&&groups[0].steps.map(s=>s.id).join()==='open,prices,fitting,callme,form,online'&&groups[1].steps.map(s=>s.id).join()==='veils,bye','M6: the step list follows each conversation in order, every step once');
+  const open=groups[0].steps[0],price=groups[0].steps[1],bye=groups[1].steps[1];
+  check(open.type==='Question'&&open.title==='Opens an enquiry about wedding dresses'&&open.says==='Asks for when they need it'&&price.type==='Information'&&/^Says “Our gowns/.test(price.says),'M6: each step gives its type and its text');
+  check(open.question&&open.leads.map(l=>l.label+'>'+l.toTitle).join('|')===L.decisionFor(bridal,'open').branches.map(b=>b.label+'>'+bridal.nodes.find(n=>n.id===b.edge.to).purpose).join('|')&&open.leads.some(l=>l.toTitle==='Asks about prices')&&bye.ends&&!bye.leads.length,'M6: each answer says which step it leads to, and a last step says the conversation ends');
+  const sl=mount('src/components/bd/ConversationFlowDesigner.jsx','StepList',{...icons,...L});let pickedFromList='';const slp={groups,selected:'prices',onPick:id=>{pickedFromList=id;}};
+  let st=sl.render(slp);const toggle=nodes(st).find(n=>n.type==='button'&&n.props['aria-expanded']!==undefined);
+  check(nodes(st).find(n=>n.type==='section').props['aria-label']==='Steps in words'&&toggle&&toggle.props['aria-expanded']===false&&words(toggle).includes('Steps in words (8 steps)'),'M6: the step list is a named section with a button that says how many steps it holds');
+  toggle.props.onClick();st=sl.render(slp);
+  const lists=nodes(st).filter(n=>n.type==='ol'),names=nodes(st).filter(n=>n.type==='button'&&n.props['aria-pressed']!==undefined);
+  check(lists.length===2&&nodes(st).filter(n=>n.type==='h3').map(words).join('|')==='Wedding dress appointments|Veils'&&names.length===8&&names.every(n=>n.props.type==='button')&&names.find(n=>words(n)==='Asks about prices').props['aria-pressed']===true,'M6: one ordered list per conversation under its own heading, each step name a real button');
+  check(nodes(st).some(n=>n.type==='ul'&&n.props['aria-label']==='Where Opens an enquiry about wedding dresses leads'&&words(n).includes('goes to Asks about prices'))&&words(st).includes('The conversation ends here.'),'M6: where each answer leads is read out as a list');
+  names.find(n=>words(n)==='Says thank you').props.onClick();
+  check(pickedFromList==='bye','M6: choosing a step name in the list opens that step');
+  check(nodes(kt).some(n=>typeof n.type==='function'&&n.type.name==='StepList'&&n.props.groups.length===2),'M6: the designer shows the step list under the flowchart');}
+ }
  check(words(addButton())==='Add a step after this one'&&addButton().props['aria-expanded']===false,'the add button says it opens a menu');
  addButton().props.onClick();tree=designer.render(dprops());
  const shown=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette');

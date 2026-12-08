@@ -50,15 +50,23 @@ Customers must copy the installation code again for H1, H4 and M1 on their websi
 ## Checks
 
 - `tests/customer-ui.mjs`: 18 accessibility checks. `tests/spec31-ui.mjs`: 8 designer checks.
-- `scripts/e2e-a11y.mjs` (real Chromium, real embed code on a host page): 22 checks covering H1 to H4, M1 and M2 at
+- `scripts/e2e-a11y.mjs` (real Chromium, real embed code on a host page): 22 checks covering H1 to H4, M1 and M2 (27 with L8 and the RC2.1 launcher ring) at
   1280x800, 844x390, 390x330 and 640x400. Run with `node --import tsx scripts/e2e-a11y.mjs`.
+
+## Done in RC2.1
+
+- M6 follow-up: Steps in words, under the flowchart, lists each conversation's steps in order with their type, text and
+  where each answer leads. Closed by default with the step count; each step's name is a button that opens the step.
+  Checked in `tests/spec31-ui.mjs` (M6 block).
+- The launcher on the customer's own page has its own keyboard focus ring: white inside navy (3px each), set on the
+  button when it takes keyboard focus, so a host page's styles or content security policy cannot remove it. No ring on
+  a mouse click; Windows high contrast shows the outline. Customers copy the installation code again to get it.
+  Checked in `tests/customer-ui.mjs` and in a real browser on white, grey and navy pages in `scripts/e2e-a11y.mjs`.
 
 ## Left for RC2.1
 
 - L2 (phone navigation has no cue that more sections scroll into view), L3 (duplicate page and panel headings),
   L7 (Instant replies checkboxes 17px), L8 (confirm with a real screen reader that replies are read once).
-- M6 follow-up: a plain list of the steps under the chart for screen-reader users.
-- The launcher on the customer's own page uses the browser's default focus ring (it lives in the page, not the chat).
 - The device pass from the review: VoiceOver and TalkBack, real on-screen keyboards on iOS Safari and Android Chrome
   (H4 was tested by shrinking the viewport), and live voice by keyboard and screen reader.
 - Live voice guard choice above, for the Live owner to confirm.

@@ -17,6 +17,11 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  // chat, and the launcher comes before the chat in the page order so Tab goes into it (H1); closing returns focus to the
  // launcher. On a short screen (under 500px tall: phone landscape, on-screen keyboard open, 200% zoom) the open chat is a
  // full-height sheet sized to the visible area (visualViewport), with the launcher hidden while it is open (H4).
+ // RC2.1: the launcher's keyboard focus ring is its own, not the browser's: a white ring inside a navy ring, so one of
+ // the two contrasts with any page background and with any launcher colour.
+ // It is set on the button itself when it takes keyboard focus (no style sheet, so a shop's content security policy
+ // cannot block it and the shop's own styles are untouched). Mouse clicks show no ring; Windows high contrast shows the
+ // outline in the system colour.
  // Like the runtime, the snippet's indentation and whole-line comments are dropped, so it stays small.
  return `<script>
 (function () {
@@ -25,6 +30,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  var ORIGIN = ${safeOrigin};
  var KEY = ${safeKey};
  var CHECK_MS = 20000;
+ var SHADOW = '0 8px 25px #0e1b2a30';
  var host = null, root = null, panel = null, frame = null, button = null, label = null, open = false, removeOnClose = false;
  // v0.7 Proactive messages: started once, on the first draw (so never while the assistant is off). It shows nothing
  // until the chat frame sends this page view's configuration, which only happens while the assistant is on.
@@ -83,19 +89,21 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   button = document.createElement('button');
   button.type = 'button';
   var mark = document.createElement('span'); mark.style.cssText = 'display:inline-flex;align-items:center;margin-right:8px;';
-  var logo = ${safeLogo};
-  if (logo) { var image = document.createElement('img'); image.alt = ''; image.width = 20; image.height = 20; image.style.cssText = 'width:20px;height:20px;object-fit:contain;'; image.onerror = function () { mark.innerHTML = ${markJSON}; }; image.src = logo; mark.appendChild(image); }
-  else { mark.innerHTML = ${markJSON}; }
+  var logo = ${safeLogo}, MARK = ${markJSON};
+  if (logo) { var image = document.createElement('img'); image.alt = ''; image.width = 20; image.height = 20; image.style.cssText = 'width:20px;height:20px;object-fit:contain;'; image.onerror = function () { mark.innerHTML = MARK; }; image.src = logo; mark.appendChild(image); }
+  else { mark.innerHTML = MARK; }
   label = document.createElement('span'); label.textContent = 'Chat'; button.appendChild(mark); button.appendChild(label);
   button.setAttribute('aria-label','Chat with the AI assistant');
   button.setAttribute('aria-expanded','false');
   button.setAttribute('aria-controls',panel.id);
-  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + ${safeColour} + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 25px #0e1b2a30;';
+  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + ${safeColour} + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:' + SHADOW + ';';
   layout();
   button.onclick = function () {
    if (open) { setOpen(false); return; }
    status(true, function (state) { if (state === 'off') remove(); else setOpen(true); });
   };
+  button.onfocus = function () { var keyboard = true; try { keyboard = button.matches(':focus-visible'); } catch (e) {} if (keyboard) { button.style.outline = '3px solid transparent'; button.style.outlineOffset = '2px'; button.style.boxShadow = '0 0 0 3px #FFFFFF,0 0 0 6px #0E1B2A,' + SHADOW; } };
+  button.onblur = function () { button.style.outline = ''; button.style.boxShadow = SHADOW; };
   root.appendChild(button); root.appendChild(panel);
   document.body.appendChild(host);
 ${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: ${safeColour}, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }` : ''}

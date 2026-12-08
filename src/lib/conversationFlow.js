@@ -781,3 +781,28 @@ export function pointToNewStep(graph,edgeId,purpose='New step'){
  const {graph:withStep,id}=addStepAfter(graph,null,purpose);
  return {graph:updateConnection(withStep,edgeId,{to:id}),id};
 }
+
+// ---- RC2.1 accessibility (M6 follow-up): the flowchart as a plain list, for keyboard and screen-reader users. Each
+// kind of enquiry lists its steps in the order the visitor meets them (first step, then each way out in the order the
+// runtime checks them). A step reached by several conversations is listed once, under the first, as on the chart; steps
+// no conversation reaches are listed last. Each step gives its type, its name, what the assistant says or asks, and
+// where each answer leads. Nothing is stored: it is another reading of the same graph. ----
+export function stepList(graph){
+ const nodes=new Map((graph?.nodes||[]).map(node=>[node.id,node])),seen=new Set(),groups=[];
+ const titleOf=id=>stepSummary(nodes.get(id)).title;
+ const item=(id,number)=>{
+  const node=nodes.get(id),summary=stepSummary(node),decision=decisionFor(graph,id),paths=pathsFrom(graph,id);
+  const leads=decision?decision.branches.map(branch=>({label:branch.label,to:branch.edge.to,toTitle:titleOf(branch.edge.to),detail:branch.detail}))
+   :paths.map(edge=>({label:conditionsOf(edge).length?answerLabel(edge):'Next',to:edge.to,toTitle:titleOf(edge.to),detail:describeConditions(edge.when)}));
+  return {id,number,type:stepTypeLabel(node,graph)||'Step',title:summary.title,says:summary.assistant.replace(/^Assistant: /,''),collects:summary.collects,
+   needs:summary.needs,question:decision?decision.question:'',leads,ends:!paths.length};
+ };
+ for(const route of graph?.routes||[]){
+  const steps=[],queue=[route.entry];
+  while(queue.length){const id=queue.shift();if(!nodes.has(id)||seen.has(id))continue;seen.add(id);steps.push(item(id,steps.length+1));for(const edge of pathsFrom(graph,id))queue.push(edge.to);}
+  groups.push({key:route.id,label:String(route.label||'').trim()||'Untitled conversation',steps});
+ }
+ const loose=[...nodes.keys()].filter(id=>!seen.has(id));
+ if(loose.length)groups.push({key:'',label:'Not reached from any conversation',steps:loose.map((id,i)=>item(id,i+1))});
+ return groups;
+}
