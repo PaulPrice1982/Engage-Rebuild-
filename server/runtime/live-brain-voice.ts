@@ -52,13 +52,35 @@ export const TRANSCRIPT_WAIT_MS=2000;
 // {kept}, the reply has started to ask for something the open form collects, so it is stopped at once, onFormCut says
 // the correction, and what is saved is the kept text with the correction (formCut on saveAgent). Without a form open it
 // returns null and nothing changes; nothing ever waits on it, so no reply is delayed.
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut}:{
+// prefetch (RC2.1 speed): a read-only lookup Live has asked for is started as soon as its arguments are complete, while
+// the visitor's transcript is still arriving and their words are being saved. It changes nothing the visitor hears and
+// no check: the lookup's result is still given to Live only after the transcript has arrived and the guards have passed,
+// through `tools` as before (which then reuses the result already found). Only search_knowledge is started early.
+export const PREFETCHABLE=new Set(['search_knowledge']);
+export const liveVoicePrefetchEnabled=()=>String(process.env.LIVE_VOICE_PREFETCH||'').toLowerCase()!=='off';
+// One knowledge search per question and result count within one spoken turn, so the early start and the lookup Live is
+// then given share one search. Per call (one workspace), cleared at the end of every turn (clear()) and after ttlMs at
+// most, so an approved-knowledge change is seen by the next turn as before. A failed search is forgotten.
+export function createLookupMemo(search:(query:string,limit:number)=>Promise<any[]>,{ttlMs=10000,max=20,now=Date.now}:{ttlMs?:number,max?:number,now?:()=>number}={}){
+ const kept=new Map<string,{at:number,result:Promise<any[]>}>();
+ const memo=(query:string,limit:number)=>{
+  const key=limit+'|'+query,at=now(),hit=kept.get(key);
+  if(hit&&at-hit.at<ttlMs)return hit.result;
+  const result=Promise.resolve().then(()=>search(query,limit));kept.delete(key);kept.set(key,{at,result});
+  result.catch(()=>{if(kept.get(key)?.result===result)kept.delete(key);});
+  while(kept.size>max)kept.delete(kept.keys().next().value as string);
+  return result;
+ };
+ return Object.assign(memo,{clear:()=>kept.clear()});
+}
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean})=>Promise<any>,
- formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,
+ formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,prefetch?:(name:string,args:any)=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>}){
- let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false;
+ let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false,serverLookupMs:number|null=null;
+ const early=(name:any,args:any)=>{if(!prefetch||!PREFETCHABLE.has(String(name||'')))return;let parsed:any=args;if(typeof args==='string'){try{parsed=JSON.parse(args||'{}');}catch{return;}}try{prefetch(String(name),parsed);}catch{}};
  // v0.7 live (review F13): OpenAI transcribes the visitor's speech separately, so Live's reply (response.done) can arrive
  // before the transcript. Once the speech is committed, a reply waits for its transcript (at most TRANSCRIPT_WAIT_MS)
  // before its lookups run or it is saved, so details are filed against the right message and the guards see it first.
@@ -73,11 +95,11 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  const finish=async(text:string,interrupted:boolean,formCutReply=false)=>{
   await Promise.race([visitorSaved,new Promise(resolve=>setTimeout(resolve,1500))]);
   const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
-   ...(classify?{response_class:classify(question,lookups.length)}:{})};
+   ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{})};
   const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
   const reply=await saveAgent({text,interrupted,timings,audit,lookups,...(formCutReply?{formCut:true}:{})}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
-  earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];firstAudio=0;
+  earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];firstAudio=0;serverLookupMs=null;
  };
  return {
   async handle(event:any){
@@ -110,9 +132,12 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      const stop=formCut(text);
      if(stop){cut.set(id,stop.kept);if(cut.size>8)cut.delete(cut.keys().next().value as string);send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});onFormCut?.();}
      break;}
+    case 'response.function_call_arguments.done':early(event.name,event.arguments);break;
     case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
     case 'response.done':{
+     const doneAt=now();
+     if(event.response?.status!=='cancelled')for(const item of Array.isArray(event.response?.output)?event.response.output:[])if(item?.type==='function_call')early(item.name,item.arguments);
      if(transcript){const waiting=transcript;await Promise.race([waiting,new Promise(resolve=>setTimeout(resolve,TRANSCRIPT_WAIT_MS))]);if(transcript===waiting){transcript=null;transcribed=null;}}
      // A guarded turn: Live's own reply (and any lookups it asked for) and the fixed line it was told to say are
      // neither run nor saved; the guard already saved and showed the approved wording.
@@ -134,7 +159,9 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       for(const call of calls.filter((item:any)=>item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}}
      if(calls.length&&!interrupted){
       if(said&&speechStopped&&firstAudio&&!onlySaving)keep(samples.holding,firstAudio-speechStopped);
-      await visitorSaved;
+      // RC2.1 speed: a knowledge search does not use the saved visitor message, so with prefetch on it does not wait for
+      // that save; every other lookup (details, guidance, booking) still does. The reply is still saved after it.
+      if(!prefetch||!calls.every((call:any)=>PREFETCHABLE.has(String(call.name||''))))await visitorSaved;
       for(const call of calls){
        let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
        const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
@@ -143,6 +170,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       }
       // Saving details only: what Live already said is the reply; no second response.
       if(onlySaving){if(speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);await finish(said,false);break;}
+      serverLookupMs=(serverLookupMs||0)+Math.max(0,now()-doneAt);
       send({type:'response.create'});
       break;
      }
