@@ -426,3 +426,10 @@ test('pilot password lockout: 30 parallel wrong passwords from 30 addresses, in 
  const statuses=await Promise.all(Array.from({length:30},(_,i)=>fetch(root+'/api/functions/pilotLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.'+(150+i)},body:JSON.stringify({workspaceId:'ws-pilot',email:i%3?email:email.toUpperCase(),password:'pilot-wrong-password-'+String(i).padStart(8,'0')})}).then(r=>r.status)));
  assert.equal(statuses.filter(s=>s===401).length,5,statuses.join(','));assert.equal(statuses.filter(s=>s===429).length,25);
 });
+
+test('the SQLite local copy refuses to run several serving processes (its locks hold within one process)',async()=>{
+ const {execFile}=await import('node:child_process');
+ const result:any=await new Promise(resolve=>execFile(process.execPath,['scripts/serve-cluster.mjs','--web','2','--workers','1'],{env:{...process.env,DB_ENGINE:'sqlite'},timeout:20000},(error,stdout,stderr)=>resolve({code:(error as any)?.code??0,stderr})));
+ assert.equal(result.code,1);assert.match(result.stderr,/runs one serving process only/);
+ assert.match(await readFile('docs/LOCAL-COPY.md','utf8'),/One serving process/);
+});

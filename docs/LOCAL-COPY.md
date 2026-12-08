@@ -67,6 +67,10 @@ Nothing moves between the local copy's data and production's data in either dire
 
 - **Database:** SQLite keeps the same locking per business as SQL Server, but a request that fails half way keeps what
   it had already written instead of rolling back. Text matching is case-sensitive except in searches.
+- **One serving process:** the SQLite local copy runs one Engage process (the container starts one). Its locks (one
+  business's changes at a time, one sign-in check per account at a time, shared limits) hold inside that process only.
+  On SQL Server the same locks hold across every process. `scripts/serve-cluster.mjs` refuses to start more than one
+  process on SQLite; use SQL Server to run several.
 - **One machine, one user:** the local copy is for you to test. It is not a load test, and its speed says nothing about
   production capacity.
 - **Features:** the same feature switches as Dev (`ENGAGE_CAPABILITIES`), editable in `local/engage.env`.
