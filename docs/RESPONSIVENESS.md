@@ -532,3 +532,37 @@ server work in between. It cannot be released at Live's first text instead, beca
 line cannot be told apart from an unchecked direct answer. The model input is byte-identical to 6ca4297
 (claude/v07-rc21-lat-equiv `model-input-snapshot.ts --base 6ca4297`: identical for 25 cases, 136 model requests).
 Real-key Live round times on Dev remain a human gate.
+
+### Re-measured on the shared harness (scripts/latency-bench.ts, claude/v07-rc21-lat-bench c3d3ea0)
+
+Target as clarified by the product owner (08/12/2026): instant replies start within 1 s; for a checked reply the
+caller hears the start of the answer or a holding line within 2 s, and the whole answer may take 5 to 7.5 s.
+
+Live voice path, seed 1, concurrency 4, default profile (all OpenAI times assumed), 6ca4297 against this branch
+(7bbc8fc, which includes the rotating holding lines). Unmodified harness, 40 samples per row, end of speech to the
+answer's first audio, p50/p95 ms: instant 1,268/1,433 to 1,277/1,473; reply to the assistant's question 1,377/1,661 to
+1,409/1,645; plain 1,957/2,457 to 1,959/2,460; checked 1,974/2,383 to 1,945/2,264. The same within noise.
+
+A local variant of the harness (not committed to the harness branch) adds what the target needs: the visitor's
+transcript arrives 450 ms after the commit, Live says a holding line in the same response as the lookup (its audio
+starting with the tool call, `response.function_call_arguments.done` sent then), and the answer takes 4.5 s to say.
+60 samples per row, p50/p95 ms, before to after:
+
+| Reply | (a) first audio, holding or answer | (b) first useful audio | (c) answer finished | No audio by 2 s |
+| --- | --- | --- | --- | --- |
+| Instant | 1,198/1,453 to 1,182/1,429 | same as (a) | 5,795/7,502 to 5,719/7,419 | 0 to 0 |
+| Reply to the assistant's question | 1,352/1,738 to 1,315/1,630 | same as (a) | 6,002/7,197 to 5,901/7,618 | 0 to 0 |
+| Plain new question | 1,357/1,595 to 1,334/1,711 | 2,289/2,573 to 2,303/2,649 | 6,884/8,618 to 6,967/8,725 | 0 to 0 |
+| Checked question | 1,339/1,597 to 1,315/1,596 | 2,265/2,622 to 2,266/2,638 | 6,722/8,255 to 6,670/7,801 | 0 to 0 |
+
+The harness shows no gain, and no loss. Its database is an in-process SQLite file (saves and reads take well under a
+millisecond), its knowledge index is warm after the first call, and its transcript arrives before Live's lookup
+request. Those are exactly the waits this change overlaps, so on the harness the server's own time was already near
+zero. The gains in the synthetic table above come from SQL Server latency (25 to 90 ms per save, 8 to 30 ms per
+revision read), a late transcript and the first lookup of a call. Only Dev can show which of those happen in practice
+(`server_lookup_ms`).
+
+Under the clarified target every checked reply has audio (the holding line) by 2 s at p95 on these assumptions, and
+no turn in either run went past 2 s without audio. Instant replies miss 1 s at p95 (about 1.43 s) on the harness's
+assumed OpenAI times: 650 ms end-of-speech silence plus about 500 ms to Live's first audio. The server takes no part
+in that path.
