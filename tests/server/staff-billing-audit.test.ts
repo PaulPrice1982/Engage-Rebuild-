@@ -482,7 +482,7 @@ function subjectFixture(){
   LeadRequest:[{id:'L1',workspace_id:'A',email:'jo.visitor@example.com',phone:'',conversation_id:'C1',conversation_ids:['C1','C2']},{id:'L2',workspace_id:'A',email:'someone@else.example',conversation_id:'C9'},{id:'LB',workspace_id:'B',email:'jo.visitor@example.com',conversation_id:'CB'}],
   Contact:[{id:'K1',workspace_id:'A',email:'',phone:'+44 7700 900123'},{id:'KB',workspace_id:'B',phone:'07700900123'}],
   Booking:[{id:'B1',workspace_id:'A',visitor_email:'JO.VISITOR@example.com',conversation_id:'C3'},{id:'BB',workspace_id:'B',visitor_email:'jo.visitor@example.com',conversation_id:'CB'}],
-  CallbackRequest:[{id:'R1',workspace_id:'A',contact_id:'K1',conversation_id:'C3'}],
+  CallbackRequest:[{id:'R1',workspace_id:'A',contact_id:'K1',conversation_id:'C3'},{id:'R2',workspace_id:'A',contact_id:'',email_normalized:'jo.visitor@example.com',email:'Jo.Visitor@example.com',conversation_id:''},{id:'RB',workspace_id:'B',email_normalized:'jo.visitor@example.com'}],
   CallbackActivity:[{id:'RA1',workspace_id:'A',request_id:'R1',detail:'Called back'}],
   Conversation:[{id:'C1',workspace_id:'A',visitor_id:'vis-1',created_date:'2026-11-01T10:00:00Z'},{id:'C2',workspace_id:'A',visitor_id:'vis-1',created_date:'2026-11-02T10:00:00Z'},
    {id:'C3',workspace_id:'A',visitor_id:'vis-3',created_date:'2026-11-03T10:00:00Z'},{id:'C4',workspace_id:'A',visitor_id:'vis-1',created_date:'2026-11-04T10:00:00Z'},
@@ -526,7 +526,8 @@ test('#44 one person: owner only, finds by email in any case and phone in any fo
  const {data}=await call({action:'preview',email:PERSON,phone:PHONE});
  const count=(entity:string)=>data.tables.find((t:any)=>t.entity===entity).count;
  // Lead L1 (email, lower case), booking B1 (email, upper case), contact K1 (phone stored as +44 7700 900123).
- assert.deepEqual([count('LeadRequest'),count('Booking'),count('Contact'),count('CallbackRequest'),count('CallbackActivity')],[1,1,1,1,1]);
+ // Callback R2 has no contact or conversation: it is found by its own email_normalized (RC2.1); RB is customer B's.
+ assert.deepEqual([count('LeadRequest'),count('Booking'),count('Contact'),count('CallbackRequest'),count('CallbackActivity')],[1,1,1,2,1]);
  // C1 and C2 from the lead, C3 from the booking and callback, C4 from the same browser as C1; C9 only mentions the email.
  assert.deepEqual(data.conversations.map((c:any)=>[c.id,c.found_by.join('+'),c.selected]),[['C1','lead',true],['C2','lead',true],['C3','booking+callback',true],['C4','browser',true],['C9','mention',false]]);
  assert.deepEqual([count('Conversation'),count('Message'),count('ConversationArchive'),count('PipelineEvent'),count('ContentSend'),count('DetentActionRun'),count('CommunicationLog'),count('CommerceOrder'),count('CommerceOrderEvent'),count('AgentUsage')],[4,3,1,1,2,1,1,1,1,1]);
@@ -579,7 +580,8 @@ test('#44 one person: erasure needs confirm, the request date and a second perso
  assert.deepEqual(left('Conversation'),['C9','CB'],'the person’s conversations are gone; the mention-only one and customer B’s stay');
  assert.deepEqual(left('Message'),['M9','MB']);assert.deepEqual(left('LeadRequest'),['L2','LB']);assert.deepEqual(left('Contact'),['KB']);assert.deepEqual(left('Booking'),['BB']);
  assert.deepEqual(left('PipelineEvent'),['P9','PB']);assert.deepEqual(left('CommunicationLog'),['EB']);
- for(const table of ['ConversationArchive','LeadAnswer','LeadActivity','CallbackRequest','CallbackActivity','ContentSend','DetentActionRun'])assert.deepEqual(left(table),[],table);
+ for(const table of ['ConversationArchive','LeadAnswer','LeadActivity','CallbackActivity','ContentSend','DetentActionRun'])assert.deepEqual(left(table),[],table);
+ assert.deepEqual(left('CallbackRequest'),['RB'],'both of the person’s callback requests are erased; customer B’s stays');
  // Kept for accounts and billing, with the person removed.
  const o1=f.tables.CommerceOrder.find((o:any)=>o.id==='O1');assert.deepEqual([o1.customer,o1.customer_email_digest,o1.conversation_id],[{},'',null]);
  assert.equal(f.tables.CommerceOrderEvent[0].detail,null);assert.equal(f.tables.AgentUsage[0].conversation_id,null);assert.equal(f.tables.AgentUsage[0].duration_seconds,60);

@@ -135,7 +135,8 @@ export async function findSubject(service:any,workspaceId:string,subject:{email:
  const contacts=await scan(e.Contact,ws,person(['email'],['phone']));
  const bookingsByPerson=await scan(e.Booking,ws,person(['visitor_email'],['visitor_phone']));
  const leadIds=ids(leads),contactIds=ids(contacts);
- const callbacksByContact=await byField(e.CallbackRequest,ws,'contact_id',contactIds);
+ // Callback requests by contact, and (from RC2.1) by the email, email_normalized or phone saved on the request itself.
+ const callbacksByContact=merge(await byField(e.CallbackRequest,ws,'contact_id',contactIds),await scan(e.CallbackRequest,ws,person(['email','email_normalized'],['phone'])));
  // Conversations and how each was found.
  const found=new Map<string,Set<string>>();
  const add=(id:any,how:string)=>{if(!id)return;const key=String(id);(found.get(key)||found.set(key,new Set()).get(key)!).add(how);};

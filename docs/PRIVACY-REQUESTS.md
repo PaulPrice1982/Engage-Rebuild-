@@ -28,7 +28,7 @@ exports and erases is `server/shared/subject-request.ts`.
 1. **Find.** Enter the person's email address, phone number or both. Only that customer's records are searched (every
    lookup filters on its workspace id and every row read is checked against it again). Emails match in any case and
    phone numbers in any format (digits only, with +44 and 0044 read as 0). The action finds what step 2 finds: leads,
-   contacts and bookings by email or phone, callback requests by contact, and their conversations. It also lists
+   contacts, bookings and callback requests by email or phone, callback requests by contact, and their conversations. It also lists
    conversations from the same browser (visitor id) as a linked conversation, and conversations whose messages mention
    the email or phone; a mention-only conversation is left out unless the owner ticks it, and any conversation can be
    unticked (a shared device). Browser-keyed rows (pipeline events, content sends, Detent Action runs) are found from
@@ -110,9 +110,11 @@ INSERT INTO #conv SELECT DISTINCT c FROM (
   UNION SELECT JSON_VALUE([data],'$.conversation_id') FROM [engage].[Booking] WHERE JSON_VALUE([data],'$.workspace_id')=@ws
    AND ((@email<>'' AND LOWER(JSON_VALUE([data],'$.visitor_email'))=@email) OR (@phone<>'' AND JSON_VALUE([data],'$.visitor_phone')=@phone))
 ) s WHERE c IS NOT NULL AND c NOT IN (SELECT id FROM #conv);
--- Callback requests: by contact or conversation.
+-- Callback requests: by contact or conversation, or by the email or phone saved on the request.
 INSERT INTO #callback SELECT id FROM [engage].[CallbackRequest] WHERE JSON_VALUE([data],'$.workspace_id')=@ws
- AND (JSON_VALUE([data],'$.contact_id') IN (SELECT id FROM #contact) OR JSON_VALUE([data],'$.conversation_id') IN (SELECT id FROM #conv));
+ AND (JSON_VALUE([data],'$.contact_id') IN (SELECT id FROM #contact) OR JSON_VALUE([data],'$.conversation_id') IN (SELECT id FROM #conv)
+   OR (@email<>'' AND (JSON_VALUE([data],'$.email_normalized')=@email OR LOWER(JSON_VALUE([data],'$.email'))=@email))
+   OR (@phone<>'' AND JSON_VALUE([data],'$.phone')=@phone));
 -- If you now know the visitor id from a conversation, set @visitor and run the conversation line again.
 SELECT (SELECT COUNT(*) FROM #lead) leads,(SELECT COUNT(*) FROM #contact) contacts,(SELECT COUNT(*) FROM #conv) conversations,(SELECT COUNT(*) FROM #callback) callbacks;
 ```
@@ -141,7 +143,7 @@ Erase in this order (children first). Each row says how the person's rows are fo
 | 12 | `[engage].[LeadActivity]` | lead_id in #lead | D |
 | 13 | `[engage].[CallbackActivity]` | request_id in #callback | D |
 | 14 | `[engage].[Booking]` | lead_id in #lead, conversation_id in #conv, visitor_email = @email, or visitor_phone = @phone | D (cancel the diary event first, step 5) |
-| 15 | `[engage].[CallbackRequest]` | id in #callback | D |
+| 15 | `[engage].[CallbackRequest]` | id in #callback (by contact, conversation, email_normalized, email or phone) | D |
 | 16 | `[engage].[LeadRequest]` | id in #lead | D |
 | 17 | `[engage].[Contact]` | id in #contact | D |
 | 18 | `[engage].[CommunicationLog]` | recipient = @email | D |
