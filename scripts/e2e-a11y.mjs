@@ -1,4 +1,5 @@
-// v0.7 accessibility check of the visitor chat in a real browser (docs/reviews/REVIEW-A11Y.md, H1 to H4, M1, M2).
+// v0.7 accessibility check of the visitor chat in a real browser (docs/reviews/REVIEW-A11Y.md, H1 to H4, M1, M2), and
+// the launcher's own keyboard focus ring (RC2.1).
 //
 //   node --import tsx scripts/e2e-a11y.mjs
 //
@@ -133,6 +134,28 @@ try{
   if(shots)await p.screenshot({path:join(shots,'short-'+viewport.width+'x'+viewport.height+'.png')});
   await context.close();
  }
+ // RC2.1: the launcher's own keyboard focus ring (white inside navy), on light, mid and dark host pages; none on a click.
+ {const context=await browser.newContext({viewport:{width:1280,height:800}});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});
+  const launcher=p.getByRole('button',{name:'Chat with the AI assistant'});await launcher.waitFor({timeout:30000});
+  const ringOf=()=>p.evaluate(()=>{const b=document.getElementById('detent-engage-widget').shadowRoot.querySelector('button');const s=getComputedStyle(b);return {shadow:s.boxShadow,outline:s.outlineStyle+' '+s.outlineWidth};});
+  const lum=rgb=>{const [r,g,b]=rgb.match(/\d+/g).slice(0,3).map(Number).map(v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4;});return 0.2126*r+0.7152*g+0.0722*b;};
+  const contrast=(a,b)=>{const [x,y]=[lum(a),lum(b)].sort((m,n)=>n-m);return (x+0.05)/(y+0.05);};
+  for(const background of ['#FFFFFF','#777777','#0E1B2A']){
+   await p.evaluate(colour=>{document.body.style.background=colour;document.activeElement?.blur?.();},background);
+   await p.getByRole('link',{name:"A link on the shop's page"}).focus();await p.keyboard.press('Tab');
+   const ring=await ringOf(),page=await p.evaluate(()=>getComputedStyle(document.body).backgroundColor);
+   const best=Math.max(contrast('rgb(255, 255, 255)',page),contrast('rgb(14, 27, 42)',page));
+   check(/BUTTON:Chat with the AI assistant/.test(await hostFocus(p))&&ring.shadow.includes('rgb(255, 255, 255) 0px 0px 0px 3px')&&ring.shadow.includes('rgb(14, 27, 42) 0px 0px 0px 6px')&&best>=3,
+    'RC2.1: Tab to the launcher shows a white and navy ring on a '+background+' page (best contrast '+best.toFixed(1)+':1)',JSON.stringify(ring));
+   if(shots)await p.screenshot({path:join(shots,'launcher-focus-'+background.slice(1)+'.png'),clip:{x:1080,y:640,width:200,height:160}});
+  }
+  await p.evaluate(()=>{document.body.style.background='';document.activeElement?.blur?.();});
+  await launcher.click();await chatFrame(p);await p.getByRole('button',{name:'Close chat'}).click();
+  await until(async()=>/BUTTON:Chat with the AI assistant/.test(await hostFocus(p)),5000,'the launcher').catch(()=>{});
+  const clicked=await ringOf();
+  check(/BUTTON:Chat with the AI assistant/.test(await hostFocus(p))&&!clicked.shadow.includes('rgb(255, 255, 255)'),'RC2.1: a mouse click on the launcher shows no focus ring',JSON.stringify(clicked));
+  await context.close();}
  // M2: Send is 44 by 44 on a touch screen.
  {const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});const p=await context.newPage();
   const frame=await openChat(p);

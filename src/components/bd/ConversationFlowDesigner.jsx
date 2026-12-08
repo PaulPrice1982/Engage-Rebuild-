@@ -4,7 +4,7 @@ import {Button} from '@/components/ui/button';
 import {conceptLabel,conceptOptions,addRoute,removeStep,renameRoute,removeConnection,updateConnection,pathsFrom,movePath,describeConditions,
  CONDITION_OPERATORS,makeCondition,conditionValueText,visioLayout,routeSubgraph,decisionFor,shapeText,shapeOutline,flowchartSvg,escapeXml,addBranch,
  connectSteps,makeLastPath,LEGEND,ANYTIME_HELP,STEP_TYPES,stepType,inferStepType,setStepType,addTypedStep,followWarning,replyLinks,
- pointToNewStep,DETAILS_FORM_HELP,CHOOSE_CONCEPT,branchFact} from '@/lib/conversationFlow';
+ pointToNewStep,DETAILS_FORM_HELP,CHOOSE_CONCEPT,branchFact,stepList} from '@/lib/conversationFlow';
 
 // v0.7 flowchart designer, drawn the way you would draw a process in Visio (Paul's brief): a Start pill for each kind of
 // enquiry, a rectangle for each step saying what the assistant says or asks, a decision diamond wherever a step has more
@@ -198,6 +198,7 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
      </g>;})}
    </svg>
   </div>}
+  {!layout.empty&&<StepList groups={stepList(view)} selected={selected} onPick={id=>pick('step',id)}/>}
   {noteFor&&<section aria-label="Instant replies at this step" className="space-y-2 rounded-lg border p-4 text-sm">
    <div className="flex items-start justify-between gap-3"><p className="font-semibold">Instant replies at “{noteFor.node?.purpose||(graph?.nodes||[]).find(n=>n.id===noteFor.id)?.purpose||noteFor.id}”</p><button type="button" aria-label="Close" onClick={()=>setFocus(null)}><X className="h-4 w-4"/></button></div>
    <ul className="space-y-2">{noteFor.replies.map(item=><li key={item.key} className="rounded border p-2"><p className="font-medium">Visitor asks: {item.question||'a linked instant reply'}</p>
@@ -208,6 +209,34 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
   {decisionId&&<DecisionEditor graph={graph} nodeId={decisionId} disabled={disabled} onChange={onChange} onEditPath={id=>{setFocus(null);setSelectedEdge(id);}} onAddStep={id=>setPalette({kind:'edge',id})} onClose={()=>setFocus(null)}/>}
   {edge&&<BranchEditor graph={graph} edge={edge} disabled={disabled} onChange={onChange} onClose={()=>setSelectedEdge('')}/>}
  </div>;
+}
+
+// RC2.1 accessibility (M6 follow-up): the same journey as a plain list under the flowchart, for keyboard and screen-reader
+// users. Closed by default with the count, like Can be asked at any point. Each step's name is a real button that opens
+// the step editor, as clicking the rectangle does; each way out says the answer and the step it leads to.
+export function StepList({groups,selected,onPick}){
+ const [open,setOpen]=useState(false);
+ const count=groups.reduce((total,group)=>total+group.steps.length,0);
+ return <section aria-label="Steps in words" data-step-list="" className="rounded-lg border p-3 text-sm">
+  <button type="button" aria-expanded={open} aria-controls="flow-step-list" className="flex w-full items-center justify-between text-left font-medium" onClick={()=>setOpen(!open)}>
+   <span>Steps in words ({count} step{count===1?'':'s'})</span><span className="text-xs text-muted-foreground">{open?'Hide':'Show'}</span></button>
+  {open&&<div id="flow-step-list" className="mt-2 space-y-3">
+   <p className="text-xs text-muted-foreground">The same journey as the flowchart, as a list. Choose a step’s name to change it.</p>
+   {groups.map(group=><div key={group.key||'loose'} className="space-y-1">
+    <h3 className="font-semibold">{group.label}</h3>
+    <ol className="space-y-2">{group.steps.map(step=><li key={step.id} data-step-id={step.id} className="rounded border p-2">
+     <p><span className="text-xs font-semibold uppercase tracking-wide text-blue-700">{step.type}</span>{' '}
+      <button type="button" className="font-medium underline underline-offset-2" aria-pressed={step.id===selected} onClick={()=>onPick(step.id)}>{step.title}</button></p>
+     <p className="text-muted-foreground">{step.says}</p>
+     {step.collects&&<p className="text-muted-foreground">{step.collects}</p>}
+     {step.needs&&<p className="text-amber-700">Needs a fact: the reply at this step relied on a fact your approved knowledge does not have yet. Add it under Knowledge.</p>}
+     {step.ends?<p>The conversation ends here.</p>:<>
+      {step.question&&<p>{step.question}</p>}
+      <ul aria-label={'Where '+step.title+' leads'} className="list-disc pl-5">{step.leads.map((lead,i)=><li key={i}>{lead.label}: goes to {lead.toTitle}{lead.detail&&lead.detail!==lead.label?<span className="text-muted-foreground"> ({lead.detail})</span>:null}</li>)}</ul></>}
+    </li>)}</ol>
+   </div>)}
+  </div>}
+ </section>;
 }
 
 // Instant replies linked to no step: closed by default with the count, searchable, ten at a time.
