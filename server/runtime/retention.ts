@@ -12,9 +12,26 @@ const dev=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&pro
 // v0.7 security review: production runs retention only when ENGAGE_RETENTION=on and PRIVACY_ERASURE_LEDGER names the
 // ledger file (so Dev's default ledger path is never used elsewhere). Dev keeps running it as before.
 export const retentionEnabled=()=>dev()||(process.env.ENGAGE_RETENTION==='on'&&!!String(process.env.PRIVACY_ERASURE_LEDGER||'').trim());
+// Go-live rehearsal R3: when retention is off in production the jobs used to be skipped with nothing in the log. Name
+// each missing setting (never its value) so the operator can see why; the behaviour itself is unchanged.
+export function retentionMissing(){
+ if(dev())return [];
+ const missing:string[]=[];
+ if(process.env.ENGAGE_RETENTION!=='on')missing.push('ENGAGE_RETENTION');
+ if(!String(process.env.PRIVACY_ERASURE_LEDGER||'').trim())missing.push('PRIVACY_ERASURE_LEDGER');
+ return missing;
+}
+export const RETENTION_SKIPPED_JOBS=['retention','billing','usage_alerts','audit_anchor'];
+export function warnRetentionDisabled(when:string){
+ if(process.env.NODE_ENV!=='production')return false;
+ const missing=retentionMissing();if(!missing.length)return false;
+ console.warn(JSON.stringify({event:'retention_disabled',level:'warning',when,missing,skipped:RETENTION_SKIPPED_JOBS,
+  message:'Retention and the daily production jobs are not running: set '+missing.map(name=>name==='ENGAGE_RETENTION'?'ENGAGE_RETENTION=on':name).join(' and ')+' (docs/GO-LIVE.md section 2).'}));
+ return true;
+}
 const ledger=()=>path.resolve(process.env.PRIVACY_ERASURE_LEDGER||'C:/DetentData/engage-dev/privacy-erasure-ledger.jsonl');
 export async function runRetentionMaintenance(processTranscripts=true){
- if(!retentionEnabled())return {};
+ if(!retentionEnabled()){warnRetentionDisabled('retention_run');return {};}
  const service={entities:entities('retention-maintenance')};
  return applyRetention({service,lock:atomic,processTranscripts,eraseSpeech:workspaceId=>purgeSpeechCache(workspaceId),eraseAnswers:async workspaceId=>{await purgeAnswerCache(workspaceId);await purgeWorkspaceLogos(workspaceId);},tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseFiles:async keys=>{
   const root=path.resolve(process.env.STORAGE_PATH||'var/uploads');for(const key of keys){if(!/^[a-f0-9]{48}\.(docx|pdf)$/i.test(key))throw Error('Invalid private-file key.');const target=path.resolve(root,key);if(path.dirname(target)!==root)throw Error('Invalid private-file path.');await unlink(target).catch(error=>{if(error.code!=='ENOENT')throw error;});}

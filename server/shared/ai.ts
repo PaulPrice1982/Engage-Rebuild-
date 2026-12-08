@@ -1,4 +1,5 @@
 import {recordModelUsage} from './usage.ts';
+import {logOpenAIResponse,logOpenAIException} from './openai-log.ts';
 export const AI_CATALOG={
  // v0.7 live: ChatGPT (OpenAI) is the only answer engine. Claude models are no longer offered or used.
  answer_provider:['openai'],answer_model:['gpt-4.1-mini','gpt-4.1'],
@@ -28,7 +29,12 @@ export function validateAI(settings){
 export async function openAI(path,options={}){
  const key=process.env.OPENAI_API_KEY;
  if(!key)throw new Error('OpenAI is awaiting configuration in the Command Centre.');
- const response=await fetch('https://api.openai.com/v1/'+path,{...options,headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:options.signal||AbortSignal.timeout(45000)});
+ // Go-live rehearsal R5: a failure is logged with status, error code, model and request id only (shared/openai-log.ts).
+ const model=(()=>{try{return String(JSON.parse(String((options as any).body||'{}')).model||'');}catch{return '';}})();
+ let response;
+ try{response=await fetch('https://api.openai.com/v1/'+path,{...options,headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},signal:options.signal||AbortSignal.timeout(45000)});}
+ catch(error){logOpenAIException(path,error,model);throw error;}
+ if(!response.ok)await logOpenAIResponse(path,response,model);
  if(!response.ok)throw new Error(response.status===401?'OpenAI rejected the configured key.':response.status===429?'OpenAI quota or rate limit reached.':'OpenAI request failed. Check model access and connection settings.');
  return response;
 }

@@ -148,3 +148,81 @@ test('production schema tool --apply: 001 tables in one transaction, then each i
  const tool=read('scripts/prod-schema.ts');
  assert.match(tool,/for\(const batch of tables\)await new sql\.Request\(transaction\)/);assert.match(tool,/for\(const batch of indexes\)await new sql\.Request\(pool\)/);
 });
+
+// Go-live rehearsal R3, R4 and R5: the operator can see from the log alone what is missing or failing. Each log line
+// names a setting or gives a status, code, model and request id; a value, key, prompt or visitor's words never appear.
+const captureLog=async(work:()=>any)=>{
+ const lines:string[]=[];const saved={error:console.error,warn:console.warn,log:console.log};
+ console.error=(...a:any[])=>{lines.push(a.join(' '));};console.warn=(...a:any[])=>{lines.push(a.join(' '));};console.log=(...a:any[])=>{lines.push(a.join(' '));};
+ try{await work();}finally{Object.assign(console,saved);}
+ return lines;
+};
+const withEnv=async(env:Record<string,string|undefined>,work:()=>any)=>{
+ const saved=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+ for(const [k,v] of Object.entries(env))if(v===undefined)delete process.env[k];else process.env[k]=v;
+ try{return await work();}finally{for(const [k,v] of Object.entries(saved))if(v===undefined)delete process.env[k];else process.env[k]=v;}
+};
+
+test('R3: retention off in production is logged at start and on each skipped run, naming the setting, never its value',async()=>{
+ const {warnRetentionDisabled,retentionMissing,runRetentionMaintenance}=await import('../../server/runtime/retention.ts');
+ const ledgerValue='C:/Secret/Place/ledger-path-value.jsonl';
+ await withEnv({NODE_ENV:'production',ENGAGE_RETENTION:'yes',PRIVACY_ERASURE_LEDGER:ledgerValue,PUBLIC_ORIGIN:'https://engage.example.invalid'},async()=>{
+  assert.deepEqual(retentionMissing(),['ENGAGE_RETENTION'],'"yes" is not "on"');
+  const lines=await captureLog(async()=>{assert.equal(warnRetentionDisabled('start'),true);assert.deepEqual(await runRetentionMaintenance(),{});});
+  assert.equal(lines.length,2,'one warning at start, one for the skipped run');
+  for(const line of lines){const item=JSON.parse(line);assert.equal(item.event,'retention_disabled');assert.deepEqual(item.missing,['ENGAGE_RETENTION']);
+   assert.ok(item.message.includes('ENGAGE_RETENTION=on'));assert.ok(!line.includes(ledgerValue)&&!line.includes('"yes"'),'no setting value is logged');}
+ });
+ await withEnv({NODE_ENV:'production',ENGAGE_RETENTION:undefined,PRIVACY_ERASURE_LEDGER:undefined},async()=>{assert.deepEqual(retentionMissing(),['ENGAGE_RETENTION','PRIVACY_ERASURE_LEDGER']);});
+ // Behaviour unchanged: switched on, nothing is logged; outside production, nothing is logged either.
+ await withEnv({NODE_ENV:'production',ENGAGE_RETENTION:'on',PRIVACY_ERASURE_LEDGER:ledgerValue},async()=>{assert.equal(warnRetentionDisabled('start'),false);});
+ await withEnv({NODE_ENV:'development',ENGAGE_RETENTION:undefined},async()=>{assert.equal(await captureLog(()=>warnRetentionDisabled('start')).then(l=>l.length),0);});
+ const source=read('server/runtime/daily-maintenance.ts');
+ assert.match(source,/warnRetentionDisabled\('start'\)/);assert.match(source,/warnRetentionDisabled\('scheduled_run'\)/);
+});
+
+test('R4: API and worker start check the required settings, one line per setting by name, failing fast only for the database',async()=>{
+ const {checkRequiredSettings,reportRequiredSettings}=await import('../../server/runtime/startup-check.ts');
+ const secret='c2VjcmV0LXZhbHVlLW5vdC0zMi1ieXRlcw==';
+ const good={NODE_ENV:'production',PUBLIC_ORIGIN:'https://engage.example.invalid',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,7).toString('base64'),SQL_SERVER:'sql',SQL_DATABASE:'Engage',SQL_USER:'engage_app',SQL_PASSWORD:'pw-value-123',
+  STORAGE_PATH:'C:/data',SMTP_HOST:'smtp',SMTP_FROM:'a@b.invalid',OPENAI_API_KEY:'sk-value',ENGAGE_CAPABILITIES:'live_voice',ENGAGE_PLATFORM_OWNERS:'a@b.invalid',STAFF_AUDIT_KEY:'k'.repeat(40),STAFF_AUDIT_ANCHOR_EMAIL:'a@b.invalid'};
+ assert.deepEqual(checkRequiredSettings(good as any,'api'),[],'a complete production .env passes');
+ assert.deepEqual(checkRequiredSettings({...good,NODE_ENV:'development',TOKEN_ENCRYPTION_KEY:''} as any,'api'),[],'only production is checked');
+ // TOKEN_ENCRYPTION_KEY first: missing, or the wrong length, is an error that names it; the process still starts.
+ const missingKey=checkRequiredSettings({...good,TOKEN_ENCRYPTION_KEY:''} as any,'api');
+ assert.equal(missingKey[0].setting,'TOKEN_ENCRYPTION_KEY');assert.equal(missingKey[0].level,'error');
+ const shortKey=checkRequiredSettings({...good,TOKEN_ENCRYPTION_KEY:secret} as any,'worker');
+ assert.equal(shortKey[0].setting,'TOKEN_ENCRYPTION_KEY');assert.match(shortKey[0].reason,/not 32 bytes/);
+ const lines:string[]=[];const log={error:(l:string)=>lines.push(l),warn:(l:string)=>lines.push(l)};
+ const report=reportRequiredSettings('api',{...good,TOKEN_ENCRYPTION_KEY:secret,SMTP_HOST:'',SQL_PASSWORD:''} as any,log);
+ assert.equal(report.fatal,true,'without the database password nothing can work: start-up stops');
+ const named=lines.map(l=>JSON.parse(l)).filter(i=>i.event==='config_setting').map(i=>i.setting);
+ assert.deepEqual(named,['TOKEN_ENCRYPTION_KEY','SQL_PASSWORD','SMTP_HOST'],'one line per setting');
+ for(const line of lines)for(const value of [secret,'pw-value-123','sk-value','engage_app'])assert.ok(!line.includes(value),'never a value');
+ assert.equal(reportRequiredSettings('worker',{...good,SMTP_HOST:''} as any,{error(){},warn(){}}).fatal,false,'a missing SMTP host is logged, not fatal');
+ assert.deepEqual(checkRequiredSettings({...good,PUBLIC_ORIGIN:''} as any,'worker'),[],'the worker serves no pages, so PUBLIC_ORIGIN is the API\'s check');
+ assert.equal(checkRequiredSettings({...good,ENGAGE_SERVING_PROCESSES:'4'} as any,'api')[0]?.setting,'ENGAGE_INTERNAL_SECRET');
+ for(const file of ['server/index.ts','server/worker.ts'])assert.match(read(file),/if\(reportRequiredSettings\('(api|worker)'\)\.fatal\)process\.exit\(1\);/,file);
+});
+
+test('R5: a failed OpenAI call logs status, error code, model and request id only',async()=>{
+ const {logOpenAIResponse,logOpenAIException,logOpenAIFailure}=await import('../../server/shared/openai-log.ts');
+ const body={error:{code:'rate_limit_exceeded',type:'requests',message:'Visitor said: my wedding is on 12 June, call 07700 900123'}};
+ const response=new Response(JSON.stringify(body),{status:429,headers:{'x-request-id':'req_abc123','content-type':'application/json'}});
+ const lines=await captureLog(async()=>{
+  await logOpenAIResponse('responses',response,'gpt-4.1-mini');
+  logOpenAIException('live/sessions',Object.assign(Error('connect ETIMEDOUT sk-proj-secretkey'),{name:'TimeoutError'}),'gpt-realtime-2');
+  logOpenAIException('responses',Object.assign(Error('cancelled'),{name:'AbortError'}));// the caller cancelled: not logged
+  logOpenAIFailure('realtime/text',{status:503,code:'handshake_refused',model:'gpt-realtime-2',requestId:'Bearer sk-not-an-id with spaces'});
+ });
+ assert.equal(lines.length,3);
+ assert.deepEqual(JSON.parse(lines[0]),{event:'openai_call_failed',call:'responses',status:429,code:'rate_limit_exceeded',model:'gpt-4.1-mini',request_id:'req_abc123'});
+ assert.deepEqual(JSON.parse(lines[1]),{event:'openai_call_failed',call:'live/sessions',status:0,code:'TimeoutError',model:'gpt-realtime-2',request_id:''});
+ assert.equal(JSON.parse(lines[2]).request_id,'','anything that is not a plain identifier is dropped');
+ for(const line of lines)for(const text of ['wedding','07700','sk-proj','Bearer','message'])assert.ok(!line.includes(text),'no prompt, visitor text or key: '+text);
+ // Every OpenAI chat call and Live session start goes through the logger.
+ assert.match(read('server/shared/ai.ts'),/if\(!response\.ok\)await logOpenAIResponse\(path,response,model\);/);
+ assert.match(read('server/runtime/live-voice.ts'),/logOpenAIResponse\('live\/sessions',response,liveModelName\)/);
+ for(const file of ['server/runtime/bridal-realtime.ts','server/runtime/live-brain-voice.ts'])assert.match(read(file),/logOpenAIResponse\('realtime\/calls',result,/,file);
+ assert.match(read('server/shared/live-text.ts'),/logOpenAIFailure\('realtime\/text',\{status:/);
+});

@@ -11,6 +11,9 @@ import {mount as calMount,nodes as calNodes,words as calWords} from './helpers/u
 const nodes=tree=>!tree||typeof tree!=='object'?[]:Array.isArray(tree)?tree.flatMap(nodes):[tree,...tree.children.flatMap(nodes)];
 const words=tree=>Array.isArray(tree)?tree.map(words).join(''):tree&&typeof tree==='object'?words(tree.children):typeof tree==='string'?tree:'';
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+// The harness strips imports, so a component that imports the shared randomId helper (src/lib/randomId.js) gets the
+// real helper evaluated in its own context: it then sees the crypto the test provides, or none at all.
+const withRandomId=source=>/import \{\s*randomId\s*\}/.test(source)?fs.readFileSync('src/lib/randomId.js','utf8').replace(/\bexport (?=function)/,'')+'\n'+source:source;
 function mount(file,name,globals){
  const slots=[];let cursor=0,effects=[];
  const changed=(old,deps)=>!old||deps.some((value,i)=>value!==old[i]);
@@ -20,7 +23,7 @@ function mount(file,name,globals){
   useCallback(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,fn};return slots[i].fn;},
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
- const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
+ const source=withRandomId(fs.readFileSync(file,'utf8')).replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
  const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
@@ -152,6 +155,19 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const valueOf=label=>nodes(formTree).find(n=>n.type==='label'&&words(n).startsWith(label))?.children.flatMap(nodes).find(n=>n.type==='input')?.props.value;
  check(valueOf('Name')==='Jane Example'&&valueOf('Email address')==='jane@example.invalid'&&valueOf('Phone number')==='07700 900123','the callback form opens filled with the typed details');
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
+ // Go-live rehearsal R1: on a plain http:// retailer page crypto.randomUUID is undefined (secure contexts only), and the
+ // callback form called it unguarded, so "Talk to a person" blanked the whole widget. It must render with no randomUUID,
+ // and with no crypto at all; the request key is still a version 4 UUID.
+ for(const [label,cryptoApi] of [['crypto.getRandomValues only (http page)',{getRandomValues:bytes=>globalThis.crypto.getRandomValues(bytes)}],['no crypto at all',undefined]]){
+  const insecure=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async()=>({data:{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}})}},crypto:cryptoApi});
+  let insecureTree=insecure.render(formProps);await flush();insecureTree=insecure.render(formProps);
+  const named=nodes(insecureTree).some(n=>n.type==='label'&&words(n).startsWith('Name'));
+  check(named&&words(insecureTree).includes('Privacy'),'R1: the callback form renders without crypto.randomUUID ('+label+')');
+ }
+ {const {randomId}=await import('../src/lib/randomId.js');const saved=Object.getOwnPropertyDescriptor(globalThis,'crypto');
+  Object.defineProperty(globalThis,'crypto',{value:{getRandomValues:bytes=>saved.value.getRandomValues(bytes)},configurable:true});
+  try{const ids=new Set(Array.from({length:50},()=>randomId()));check(ids.size===50&&[...ids].every(id=>/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)),'R1: without randomUUID the shared helper still gives unique version 4 UUIDs');}
+  finally{Object.defineProperty(globalThis,'crypto',saved);}}
  // Release candidate 2: an appointment with types shows each type's length, starts on the inferred type and checks times
  // for that type.
  const typeCalls=[];const typedForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{typeCalls.push(body);return {data:body.action==='context'?{config:{fields:[{key:'appointment_type',label:'Appointment type',type:'single_select',required:true,options:['Bridal try-on','Fitting']}],appointment_types:[{label:'Bridal try-on',duration:90},{label:'Fitting',duration:45}],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}:{slots:[{start:'2026-12-08T09:00:00.000Z',end:'2026-12-08T09:45:00.000Z',label:'Tuesday 8 December at 9am'}],duration:45}};}}},crypto:{randomUUID:()=>'key'}});

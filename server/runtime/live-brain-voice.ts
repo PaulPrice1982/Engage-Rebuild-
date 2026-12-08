@@ -5,6 +5,7 @@
 // Nothing else speaks: there is no separate text-to-speech voice, pre-recorded clip or second engine.
 import {liveModel,auditReply,messageText,TOOLS} from '../shared/live-brain.ts';
 import {redactCardNumbers} from '../shared/card-data.ts';
+import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
 export const LIVE_VOICE_PROVIDER='openai-realtime';
 const realtimeApi='https://api.openai.com/v1/realtime';
 
@@ -28,7 +29,11 @@ export function liveVoiceSession({instructions,voice,deviceClassName,toolDefinit
 export async function openLiveCall(sdp:string,apiKey:string,session:any,upstream:any=fetch){
  const form=new FormData();form.set('sdp',sdp);form.set('session',JSON.stringify(session));
  const headers=new Headers();headers.set('Authorization','Bearer '+apiKey);
- const result=await upstream(realtimeApi+'/calls',{method:'POST',headers,body:form,signal:AbortSignal.timeout(20000)});
+ let result;
+ try{result=await upstream(realtimeApi+'/calls',{method:'POST',headers,body:form,signal:AbortSignal.timeout(20000)});}
+ catch(error){logOpenAIException('realtime/calls',error,String(session?.model||''));throw error;}
+ // Go-live rehearsal R5: status, error code, model and request id only (shared/openai-log.ts).
+ if(!result.ok)await logOpenAIResponse('realtime/calls',result,String(session?.model||''));
  if(!result.ok)throw Error('Live voice is unavailable for the configured OpenAI account. Please try again later or type your question.');
  const callId=result.headers.get('location')?.split('/').at(-1);
  if(!callId||!/^rtc_[a-zA-Z0-9_-]{1,150}$/.test(callId))throw Error('The voice service returned an invalid connection.');

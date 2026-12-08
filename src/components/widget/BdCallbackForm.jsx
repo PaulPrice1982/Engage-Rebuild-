@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
+import {randomId} from '@/lib/randomId';
 const input='w-full rounded-sm border border-input bg-background p-2 text-sm';
 // v0.7 booking reliability (L4): the time zone is said with every time ("UK time" for Europe/London).
 export const zoneText=zone=>!zone||zone==='Europe/London'?'UK time (Europe/London)':String(zone).replace(/_/g,' ')+' time';
@@ -14,7 +15,7 @@ export default function BdCallbackForm({workspaceKey,hostOrigin,session,onDone,p
  // The same form books an appointment straight into the business's calendar when the assistant offered an appointment
  // and the business published a bookable calendar; only the wording changes.
  const word=appointment?'appointment':'callback';
- const [config,setConfig]=useState(null),[step,setStep]=useState('form'),[values,setValues]=useState({name:'',email:'',phone:'',details:'',preferredTime:''}),[answers,setAnswers]=useState(()=>appointmentType?{appointment_type:appointmentType}:{}),[consent,setConsent]=useState(false),[marketing,setMarketing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[errors,setErrors]=useState({}),[slots,setSlots]=useState([]),[start,setStart]=useState(''),[reason,setReason]=useState(''),[key]=useState(()=>crypto.randomUUID()),[length,setLength]=useState(0);
+ const [config,setConfig]=useState(null),[step,setStep]=useState('form'),[values,setValues]=useState({name:'',email:'',phone:'',details:'',preferredTime:''}),[answers,setAnswers]=useState(()=>appointmentType?{appointment_type:appointmentType}:{}),[consent,setConsent]=useState(false),[marketing,setMarketing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[errors,setErrors]=useState({}),[slots,setSlots]=useState([]),[start,setStart]=useState(''),[reason,setReason]=useState(''),[key]=useState(()=>randomId()),[length,setLength]=useState(0);
  // The type the assistant inferred (Live) is chosen for the visitor; they can change it.
  useEffect(()=>{if(appointmentType)setAnswers(a=>a.appointment_type?a:{...a,appointment_type:appointmentType});},[appointmentType]);
  useEffect(()=>{setValues(v=>fillEmpty(v,prefill));},[prefill?.name,prefill?.email,prefill?.phone,prefill?.details,prefill?.preferredTime]);

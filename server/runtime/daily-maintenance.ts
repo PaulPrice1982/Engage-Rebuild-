@@ -1,4 +1,4 @@
-import {runRetentionMaintenance,retentionEnabled} from './retention.ts';
+import {runRetentionMaintenance,retentionEnabled,warnRetentionDisabled} from './retention.ts';
 import {entities,atomic} from './store.ts';
 import {integrations} from './integrations.ts';
 import {fetchWebsite} from '../shared/website.ts';
@@ -14,7 +14,13 @@ import {enqueueJob} from '../shared/jobs.ts';
 export function startDailyMaintenance(){
  // v0.7 security review: outside Dev only the retention job runs, and only when it is switched on (runtime/retention.ts).
  const devHost=process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev'&&Number(process.env.PORT)===3003;
- if(!devHost&&!retentionEnabled())return ()=>{};
+ // Go-live rehearsal R3: say so at start and at each run that would have happened (every 15 minutes), naming the
+ // missing setting. Nothing else changes: the jobs stay off.
+ if(!devHost&&!retentionEnabled()){
+  if(!warnRetentionDisabled('start'))return ()=>{};
+  const skipped=setInterval(()=>warnRetentionDisabled('scheduled_run'),15*60*1000);skipped.unref();
+  return ()=>clearInterval(skipped);
+ }
  const service={entities:entities('daily-maintenance'),integrations},client={asServiceRole:service};
  const jobs=[
   ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>storeWebsitePage(client,ws,source,page,now),// Spec v3.1 MIG-01: once retirement starts no new behaviour updates or shared sector guidance are generated; the

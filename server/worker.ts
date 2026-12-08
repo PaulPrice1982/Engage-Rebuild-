@@ -4,6 +4,7 @@
 // the same scheduled job twice at once. Start it with: node --import tsx server/worker.ts
 import 'dotenv/config';
 import {closeDatabase} from './runtime/store.ts';
+import {reportRequiredSettings} from './runtime/startup-check.ts';
 import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
 import {startMemoryAndWarm} from './runtime/memory-and-warm.ts';
 import {startJobRunner} from './runtime/job-runner.ts';
@@ -13,6 +14,8 @@ import {startCustomerCare} from './runtime/customer-care.ts';// v0.7 staff2: hea
 import {startCommerceSchedule} from './runtime/commerce-schedule.ts';
 import {startBookingMaintenance} from './runtime/booking-maintenance.ts';// v0.7 booking reliability
 import {PROCESS_ID} from './runtime/coordination.ts';
+// Go-live rehearsal R4: name each missing required setting (never its value); stop only where Engage cannot work.
+if(reportRequiredSettings('worker').fatal)process.exit(1);
 const stopJobs=startJobRunner();
 // The runner's poll timers do not hold the process open (so the API process can exit cleanly); the worker has nothing
 // else to do, so it holds itself open until it is told to stop.

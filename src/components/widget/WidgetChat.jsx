@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Loader2, X, Mic, Square, Volume2 } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { cn } from '@/lib/utils';
+import { randomId } from '@/lib/randomId';
 import EnquiryForm from './EnquiryForm';
 import BdPrompt from './BdPrompt';
 import BdCallbackForm from './BdCallbackForm';
@@ -34,13 +35,8 @@ const isConfirmedAppointment = data => {
     form.receipt?.status === 'Scheduled' && form.receipt.pending === false;
 };
 
-function createVisitorId() {
-  try {
-    return crypto.randomUUID();
-  } catch {
-    return `v_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  }
-}
+// Works on plain http:// pages too (lib/randomId.js), where crypto.randomUUID is undefined.
+const createVisitorId = () => randomId();
 
 // Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
 // replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly

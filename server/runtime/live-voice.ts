@@ -58,6 +58,7 @@ import {applyDetentMemory} from '../shared/detent-memory.ts';
 import {adoptedGuidance} from '../shared/persona.ts';
 import {calendarReadiness} from '../shared/calendar.ts';
 import {factsContext,liveFactsContext,readState,recordFacts} from '../shared/conversation-state.ts';
+import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
 import {liveCorePack} from '../shared/live-core.ts';
 import {offReason,readPlatformSwitch,SWITCHED_OFF_LINE} from '../shared/kill-switch.ts';
 
@@ -205,8 +206,12 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
  const realtimeCall=realtime?await openBridalRealtime(body.sdp,auth.apiKey,upstream,auth.workspace.realtime_voice_name,semantic?turnDetection(profile,{tuning}):null,noiseReductionFor(profile)):null;
  let data=null,providerId=null;
  if(!eleven&&!realtime){
-  const response=await upstream('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+auth.apiKey,'Content-Type':'application/json'},
-   body:JSON.stringify({session:liveVoiceConfiguration({voice:auth.workspace.live_voice_name,openingQuestion,openingPrompt:requestOpening}),transport:{type:'webrtc',sdp:body.sdp}}),signal:AbortSignal.timeout(20000)});
+  let response;const liveSession:any=liveVoiceConfiguration({voice:auth.workspace.live_voice_name,openingQuestion,openingPrompt:requestOpening}),liveModelName=String(liveSession?.model||'');
+  try{response=await upstream('https://api.openai.com/v1/live/sessions',{method:'POST',headers:{Authorization:'Bearer '+auth.apiKey,'Content-Type':'application/json'},
+   body:JSON.stringify({session:liveSession,transport:{type:'webrtc',sdp:body.sdp}}),signal:AbortSignal.timeout(20000)});}
+  catch(error){logOpenAIException('live/sessions',error,liveModelName);throw error;}
+  // Go-live rehearsal R5: status, error code, model and request id only (shared/openai-log.ts).
+  if(!response.ok)await logOpenAIResponse('live/sessions',response,liveModelName);
   if(!response.ok)throw Error('Live voice is unavailable for the configured OpenAI account. Please try again later or type your question.');
   data=await response.json();providerId=data.session?.id;
   if(typeof providerId!=='string'||!/^[-a-zA-Z0-9_]{1,160}$/.test(providerId)||typeof data.transport?.sdp!=='string')throw Error('The voice service returned an invalid connection.');
