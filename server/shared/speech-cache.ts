@@ -16,6 +16,7 @@ import {formFields,formQuestion,newVoiceForm} from './voice-form.ts';
 import {clarificationReply} from './conversation.ts';
 import {HANDOFF_SUBJECT_QUESTION,MISSING_KNOWLEDGE,SCOPE_BOUNDARY} from './approved-scope.ts';
 import {handoffOffer} from './request-type.mjs';
+import {realtimeVoiceFor} from './tenant-preferences.mjs';
 import {CONTINUATION_OPENING} from './mode-switch.ts';
 import {validateVariant} from './conversation-web.ts';
 import {tenantAI,validateAI} from './ai.ts';
@@ -104,13 +105,14 @@ export function withSpeechCache(speak:(text:string,signal?:AbortSignal)=>Promise
  return cached as ((text:string,signal?:AbortSignal)=>Promise<any>)&{stats:typeof stats,ready:Promise<void>,has:(text:string)=>boolean};
 }
 
-// The voice live voice uses for exact wording. Mirrors server/runtime/live-voice.ts: native sessions speak in the
+// The voice live voice uses for exact wording. Mirrors server/runtime/live-voice.ts (release audit 08/12: both use
+// realtimeVoiceFor, so cached clips and live speech are always the same voice): native sessions speak in the
 // workspace realtime voice through gpt-4o-mini-tts, ElevenLabs workspaces in their ElevenLabs voice, and others in
 // the settings voice. Returns null when the voice cannot be determined, which turns caching off for the session.
 export function speechVoice(workspace:any,{realtime=false,eleven=false,nativeClaims=false}:{realtime?:boolean,eleven?:boolean,nativeClaims?:boolean}={}):SpeechVoice|null{
  // native_claims_v1: approved wording is voiced by the live model itself, checked before it is stored or played.
- if(realtime&&nativeClaims)return {provider:'openai-realtime',model:BRIDAL_REALTIME_MODEL,voice:String(workspace?.realtime_voice_name||'marin')};
- if(realtime)return {provider:'openai',model:'gpt-4o-mini-tts',voice:String(workspace?.realtime_voice_name||'marin')};
+ if(realtime&&nativeClaims)return {provider:'openai-realtime',model:BRIDAL_REALTIME_MODEL,voice:realtimeVoiceFor(workspace||{})};
+ if(realtime)return {provider:'openai',model:'gpt-4o-mini-tts',voice:realtimeVoiceFor(workspace||{})};
  if(eleven)return workspace?.elevenlabs_model&&workspace?.elevenlabs_voice_id?{provider:'elevenlabs',model:String(workspace.elevenlabs_model),voice:String(workspace.elevenlabs_voice_id)}:null;
  try{const settings:any=validateAI(tenantAI(workspace||{}));return settings?.speech_model&&settings?.voice_name?{provider:'openai',model:String(settings.speech_model),voice:String(settings.voice_name)}:null;}catch{return null;}
 }

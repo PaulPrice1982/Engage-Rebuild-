@@ -1,7 +1,7 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
-import {LIVE_VOICES,REALTIME_VOICES,preferences,validatePreferences,realtimeVoiceFor} from '../../shared/tenant-preferences.mjs';
+import {LIVE_VOICES,REALTIME_VOICES,preferences,validatePreferences,realtimeVoiceFor,liveVoiceFor,syncedVoices} from '../../shared/tenant-preferences.mjs';
 import {bridalDemoKey,bridalLiveProvider} from '../../shared/speech-engine.ts';
 import {AI_CATALOG,tenantAI,validateAI} from '../../shared/ai.ts';
 import {elevenLabsEnabled,elevenCatalog,validateElevenVoice} from '../../shared/elevenlabs.ts';
@@ -68,24 +68,34 @@ export default async function(req){try{
   if(('realtime_voice_name' in raw||'bridal_voice_provider' in raw)&&!realtime)throw Error('Realtime voice unavailable.');
   if(staff){
    changes=validatePreferences(raw);
+   // Release audit 08/12: a staff voice change also reaches the engines it was not set for, unless set for them here.
+   if(changes.voice_name&&changes.voice_name!==tenantAI(auth.workspace).voice_name&&(changes.voice_provider||current.voice_provider)!=='elevenlabs')changes={...syncedVoices(changes.voice_name),...changes};
    validateAI({...auth.workspace,...changes});
    if(['voice_provider','elevenlabs_model','elevenlabs_voice_id'].some(key=>key in changes))await validateElevenVoice({...auth.workspace,...changes});
   }else{
    if(Object.keys(raw).some(key=>key!=='voice'&&key!=='realtime_voice_name'&&key!=='bridal_voice_provider'&&!regionalKeys.includes(key)))throw Error('Unsupported customer preference.');
    const {voice,...region}=raw;
    changes=validatePreferences(region);
-   // First-look fix 08/12: a realtime voice chosen here is also the voice for the other engines, where they have it.
-   if(changes.realtime_voice_name&&!elevenSelected){if(LIVE_VOICES.includes(changes.realtime_voice_name))changes.live_voice_name=changes.realtime_voice_name;if((AI_CATALOG.voices[tenantAI(auth.workspace).speech_model]||[]).includes(changes.realtime_voice_name))changes.voice_name=changes.realtime_voice_name;}
-   // First-look fix 08/12: a save of the voice already shown is still written, so every engine holds it explicitly.
-   if(voice!==undefined){
+   const ttsVoices=AI_CATALOG.voices[tenantAI(auth.workspace).speech_model]||[];
+   const explicitRealtime=changes.realtime_voice_name;
+   const voiceChanged=voice!==undefined&&voice!==selectedVoice(auth.workspace);
+   const realtimeChanged=explicitRealtime!==undefined&&explicitRealtime!==realtimeVoiceFor(auth.workspace);
+   // First-look fix 08/12: a save of the voice shown is written to every engine, so they all hold it explicitly.
+   // Release audit 08/12: the form always sends the voice it shows. A voice that is unchanged but no longer offered
+   // (an older choice such as fable) is left as it is, so the customer can still save their other settings.
+   if(voice!==undefined&&(voiceChanged||voices.some(item=>item.value===voice))){
     if(!voices.some(item=>item.value===voice))throw Error('Choose an available voice.');
     changes[voiceKey]=voice;
-    if(!elevenSelected&&LIVE_VOICES.includes(voice))changes.live_voice_name=voice;
-    // First-look fix 08/12: the same choice also drives the realtime engines Try assistant and the website use.
-    if(!elevenSelected&&REALTIME_VOICES.includes(voice))changes.realtime_voice_name=voice;
+    if(!elevenSelected)Object.assign(changes,syncedVoices(voice,ttsVoices));
    }
+   // Release audit 08/12: a realtime voice the customer changed in this save is kept, and when it is the only voice
+   // they changed it becomes the voice for the other engines too.
+   if(realtimeChanged){if(!voiceChanged&&!elevenSelected)Object.assign(changes,syncedVoices(explicitRealtime,ttsVoices));changes.realtime_voice_name=explicitRealtime;}
   }
  }catch(error){return Response.json({error:error.message},{status:400});}
  const workspace=await client.asServiceRole.entities.Workspace.update(auth.workspace.id,changes);
+ // Release audit 08/12: pre-recorded wording is re-recorded in the new voice, so a call never mixes two voices.
+ if(realtimeVoiceFor(workspace)!==realtimeVoiceFor(auth.workspace)||liveVoiceFor(workspace)!==liveVoiceFor(auth.workspace)||tenantAI(workspace).voice_name!==tenantAI(auth.workspace).voice_name)
+  void import('../../shared/speech-prewarm.ts').then(({schedulePrewarm})=>schedulePrewarm(client.asServiceRole,workspace,{invalidate:false})).catch(()=>{});
  return Response.json({...payload(workspace),workspace:staff?workspace:{id:workspace.id,...regional(preferences(workspace))}});
 }catch{return Response.json({error:'Preferences could not be saved.'},{status:500});}}

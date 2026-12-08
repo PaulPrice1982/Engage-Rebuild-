@@ -116,3 +116,12 @@ test('Add lead: every input is checked on the server',async()=>{
  assert.equal(manual.requestedTime('10/01/2027','14:30','Europe/London',Date.parse('2027-01-01T00:00:00Z')).iso,'2027-01-10T14:30:00.000Z','GMT is applied');
  assert.equal((await store.entity('CallbackRequest').filter({workspace_id:workspace.id},'-created_date',10)).length,0,'nothing was saved');
 });
+// Release audit 08/12, N3: a lead added by hand is not counted on the Dashboard as captured by the assistant.
+test('leads added by hand are not counted as assistant leads or callbacks on the Dashboard',async()=>{
+ const {summariseTelemetry}=await import('../../server/shared/telemetry.ts');
+ const at='2026-11-05T10:00:00.000Z';
+ const data={conversations:[],messages:[],leads:[],usage:[],voice:[],callbacks:[{id:'c1',created_date:at,status:'New',appointment_kind:'callback'},{id:'c2',created_date:at,status:'New',source:'manual',appointment_kind:'callback'}]};
+ const result=summariseTelemetry(data,new Date('2026-11-01T00:00:00.000Z'),new Date('2026-12-01T00:00:00.000Z'));
+ assert.equal(result.summary.leads,1);assert.equal(result.summary.callbacks,1);
+ assert.equal(result.byDay.reduce((n:number,row:any)=>n+(row.leads||0),0),1);
+});

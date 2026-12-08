@@ -151,7 +151,9 @@ test('a workspace prewarm loads approved inputs only when a voice is usable, and
  const none=await prewarmWorkspaceSpeech({},{id:'tenant-a',voice_enabled:false},{store,load:async()=>{loads++;return {};}});
  assert.equal(loads,0);assert.equal(none.approved,0);assert.deepEqual(await store.list('tenant-a'),[],'Voice off clears earlier recordings');
  assert.deepEqual(prewarmVoices({},{id:'tenant-a',voice_enabled:true},{env:{}}),[],'No provider key, no prewarm');
- assert.deepEqual(prewarmVoices({},{id:'tenant-a',voice_enabled:true,capabilities:['native_voice_v1']},{env:{OPENAI_API_KEY:'synthetic',ENGAGE_CAPABILITIES:'native_voice_v1'}}).map((v:any)=>[v.provider,v.model,v.voice]).at(-1),['openai','gpt-4o-mini-tts','marin']);
+ assert.deepEqual(prewarmVoices({},{id:'tenant-a',voice_enabled:true,capabilities:['native_voice_v1']},{env:{OPENAI_API_KEY:'synthetic',ENGAGE_CAPABILITIES:'native_voice_v1'}}).map((v:any)=>[v.provider,v.model,v.voice]).at(-1),['openai','gpt-4o-mini-tts','coral']);
+ // Test changed 08/12 (release audit B2): with no voice saved, cached speech now uses the live session's default
+ // (coral, via realtimeVoiceFor), not marin, so cached clips and live speech are the same voice.
  assert.deepEqual(speechVoice({realtime_voice_name:'cedar'},{realtime:true}),{provider:'openai',model:'gpt-4o-mini-tts',voice:'cedar'});
  assert.equal(speechVoice({},{eleven:true}),null,'An incomplete ElevenLabs voice turns caching off');
  const {speak}=provider();

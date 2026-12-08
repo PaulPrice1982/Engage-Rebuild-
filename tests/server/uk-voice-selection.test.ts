@@ -70,3 +70,49 @@ test('customers are offered only voices every engine has, and a realtime choice 
  for(const missing of ['fable','onyx','nova'])assert.ok(!choices.includes(missing));
  assert.equal((await f.call({action:'save',settings:{voice:'fable'}})).status,400);
 });
+// Release audit 08/12, B1: the form always sends the voice it shows. A customer whose saved voice is no longer offered
+// (fable here) must still be able to save their other settings; the old voice is left as it is.
+test('a workspace on a voice no longer offered can still save its other settings',async()=>{
+ const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',voice_name:'fable'}]});
+ const shown=(await f.call({action:'get'})).data.settings.voice;
+ assert.equal(shown,'fable');
+ const saved=await f.call({action:'save',settings:{voice:shown,display_timezone:'Europe/Paris'}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const row=f.tables.Workspace.find(item=>item.id==='A');
+ assert.equal(row.display_timezone,'Europe/Paris');assert.equal(row.voice_name,'fable');
+ assert.equal((await f.call({action:'save',settings:{voice:'onyx'}})).status,400,'a new choice must still be one on offer');
+});
+// Release audit 08/12, B2: pre-recorded wording is cached under the same voice the live session speaks in.
+test('cached speech and the live session use the same voice',async()=>{
+ const {speechVoice}=await import('../../server/shared/speech-cache.ts');
+ for(const row of [{voice_name:'coral'},{},{voice_name:'sage',realtime_voice_name:'cedar'},{voice_name:'fable'}]){
+  assert.equal(speechVoice(row,{realtime:true})!.voice,realtimeVoiceFor(row));
+  assert.equal(speechVoice(row,{realtime:true,nativeClaims:true})!.voice,realtimeVoiceFor(row));
+ }
+});
+// Release audit 08/12, N1: staff controls show and accept the voice the sessions really use.
+test('staff controls show the voice sessions speak in and refuse one the realtime engine lacks',async()=>{
+ const {staffChanges,workspaceControls}=await import('../../server/functions/manageStaffControls/entry.ts');
+ assert.equal(workspaceControls({voice_name:'coral'}).settings.realtime_voice_name,'coral');
+ assert.deepEqual([...workspaceControls({}).options.voices],REALTIME_VOICES);
+ assert.ok(staffChanges({},{realtime_voice_name:'vesper'}).error);
+ const changed=staffChanges({voice_name:'coral'},{realtime_voice_name:'cedar'}).changes;
+ assert.equal(changed.realtime_voice_name,'cedar');assert.equal(changed.live_voice_name,'cedar');
+});
+// Release audit 08/12, N2: on the bridal workspace a change to the realtime voice alone is kept, not overwritten by the
+// unchanged Assistant voice the form also sends.
+test('a realtime voice changed on its own is kept and becomes the voice for the other engines',async()=>{
+ const {bridalDemoKey}=await import('../../server/shared/speech-engine.ts');
+ const origin=process.env.PUBLIC_ORIGIN;process.env.PUBLIC_ORIGIN='https://engage-dev.mialab.co.uk';
+ try{
+  const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',embed_key:bridalDemoKey,voice_name:'coral',realtime_voice_name:'coral',live_voice_name:'coral'}]});
+  const saved=await f.call({action:'save',settings:{voice:'coral',realtime_voice_name:'cedar'}});
+  assert.equal(saved.status,200,JSON.stringify(saved.data));
+  const row=f.tables.Workspace.find(item=>item.id==='A');
+  assert.equal(row.realtime_voice_name,'cedar');assert.equal(row.live_voice_name,'cedar');
+  const both=await f.call({action:'save',settings:{voice:'sage',realtime_voice_name:'ash'}});
+  assert.equal(both.status,200);
+  const after=f.tables.Workspace.find(item=>item.id==='A');
+  assert.equal(after.realtime_voice_name,'ash');assert.equal(after.voice_name,'sage');
+ }finally{if(origin===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=origin;}
+});

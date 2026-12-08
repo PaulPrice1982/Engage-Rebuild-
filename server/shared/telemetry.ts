@@ -11,7 +11,8 @@ export function telemetryWindow(days=30,now=new Date()){
 export function summariseTelemetry(data,from,to,timeZone='Europe/London'){
  const inRange=row=>Date.parse(row.created_date)>=from.getTime()&&Date.parse(row.created_date)<to.getTime();
  const convos=data.conversations.filter(inRange),messages=data.messages.filter(inRange),leads=data.leads.filter(inRange),callbacks=data.callbacks.filter(inRange),usage=data.usage.filter(inRange),voice=data.voice.filter(inRange);
- const standaloneCallbacks=callbacks.filter(row=>!row.lead_id);
+ // Release audit 08/12: leads a team member adds by hand on the Leads page are not counted as captured by the assistant.
+ const standaloneCallbacks=callbacks.filter(row=>!row.lead_id&&row.source!=='manual');
  const visitor=messages.filter(m=>m.role==='visitor'),answers=messages.filter(m=>m.role==='agent'&&!m.clarification);
  const summary={conversations:convos.length,interactions:visitor.length+convos.reduce((n,c)=>n+(c.anonymised?c.visitor_message_count||0:0),0),agentReplies:answers.length+convos.reduce((n,c)=>n+(c.anonymised?c.agent_reply_count||0:0),0),groundedAnswers:answers.filter(m=>m.grounded===true).length+convos.reduce((n,c)=>n+(c.anonymised?c.grounded_answer_count||0:0),0),leads:leads.length+standaloneCallbacks.length,callbacks:leads.filter(l=>leadType(l)==='Callback').length+standaloneCallbacks.filter(c=>c.appointment_kind!=='appointment').length,bookings:callbacks.filter(c=>c.reservation_state==='reserved'&&c.status==='Scheduled').length,inputTokens:0,outputTokens:0,cachedTokens:0,totalTokens:0,modelCalls:0,unmeteredCalls:0,elevenSpeechRequests:0,elevenTranscriptionRequests:0,elevenCharacters:0,voiceSessions:0,voiceSeconds:0,standardVoiceRequests:voice.length,engagedConversations:0,visitors:0,visitorCoverage:convos.filter(c=>c.visitor_id&&!c.anonymised).length};
  // v0.7 billing (A1): voice and text conversations, billable voice minutes (P2) and billable replies (P1).

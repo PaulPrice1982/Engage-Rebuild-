@@ -37,7 +37,8 @@ export default function BdHandoffSettings({ workspace = null, meta, onChange, on
           </label>
         ))}
       </fieldset>
-      {method !== 'booking_link' && workspace?.id && <AppointmentHandling workspace={workspace} embedded onChange={setHandling} />}
+      {/* Release audit 08/12: shown for every method, because Enquiry form only also turns the booking link off. */}
+      {workspace?.id && <AppointmentHandling workspace={workspace} embedded onChange={setHandling} />}
       {method === 'booking_link' && (
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">

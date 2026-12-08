@@ -43,7 +43,7 @@ export default function TenantPreferences({workspace,onWorkspaceChange,adminMode
   <div className="pt-7"><VoicePreview key={workspace.id+JSON.stringify(settings)} workspaceId={workspace.id} settings={settings} disabled={!ready}/></div>
  </div>;
  return <form onSubmit={save} className="max-w-3xl space-y-6">
-  <h2 className="text-2xl font-semibold">Voice &amp; region</h2>
+  {/* First-look review 08/12: the page title already says Voice & region, so no second heading here. */}
   <section className="space-y-3 rounded-md border p-4" aria-label="Voice">
    <h3 className="font-medium">Voice</h3>
    {data.catalog.realtimeVoices&&select('bridal_voice_provider','Live conversation provider',[{value:'openai-realtime',label:'OpenAI GPT-Realtime-2'},{value:'elevenlabs-speech-engine',label:'ElevenLabs Speech Engine'}])}
