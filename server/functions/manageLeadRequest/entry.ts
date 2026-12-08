@@ -10,6 +10,7 @@ import { authorizeWorkspace, findWorkspaceByKey } from '../../shared/access.ts';
 import { widgetAccess, digestToken } from '../../shared/guardrails.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
 import { activeConfig, knownAnswers, list, normaliseAnswer, recordAnswers, scoreLead, DEFAULT_CONFIRMATION } from '../../shared/bd.ts';
+import { formSentLine } from '../../shared/form-evidence.ts';
 
 const STAGES = ['new', 'qualifying', 'qualified', 'follow_up', 'converted', 'closed'];
 const CALLBACK_STATES = ['none', 'requested', 'pending', 'confirmed', 'cancelled', 'completed', 'no_show'];
@@ -99,7 +100,7 @@ export default async function (req) {
       if (body.marketingOptIn === true) await log(service, { workspace: ws, leadId: lead.id, actor: email, action: 'Marketing opt-in recorded', detail: 'Separate choice, unticked by default' });
       const formEvidence = await service.entities.Message.create({
         workspace_id: ws.id, owner_email: ws.owner_email, conversation_id: conversation.id, role: 'visitor',
-        content: 'Reviewed callback request: ' + JSON.stringify({name,email,phone,timezone,preferred:fields.preferred_time,marketing_opt_in:body.marketingOptIn===true}),
+        content: formSentLine(appointmentRequest ? 'appointment request' : 'callback request', { preferredTime: fields.preferred_time }),
         sources: [], grounded: false,
       });
       if (config) {

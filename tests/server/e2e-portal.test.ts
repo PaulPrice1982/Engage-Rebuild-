@@ -91,6 +91,7 @@ test('portal dates never follow the browser locale (DD/MM/YYYY, not MM/DD/YYYY o
  assert.deepEqual(found,[]);
 });
 
+// Kept last (v0.7 QA merge): its 45 failed sign-ins use up this address's sign-in limit, so a later test's sign-in would get 429.
 test('checking who is signed in does not use up the sign-in attempt limit; real attempts still do',async()=>{
  // Break: the browser run was signed out part way through. Every portal page load and every widget load asks
  // /api/auth/me, and the sign-in limit (40 per 15 minutes per address) counted those, so the 41st page view from one
