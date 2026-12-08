@@ -723,6 +723,15 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **Release state (07:02 UTC):** RC2 stays at 2026.12.08v0.2 (3f99451). Paul's decision, relayed by the orchestrator: L-1 goes into RC2.1, not into a v0.3 before Thursday. The draft hardening is on `claude/v07-q1-job-lane` at 3f39a7b (parent 3f99451). It is not yet reviewed and has not had the full suite; it will be audited as its own change when RC2.1 opens.
 
+## RC2.1 rolling review (from 08/12/2026, 07:10 UTC)
+
+Integration branch `claude/v07-rc21` at 88adb79 = 3f99451 + L-1 (3f39a7b) + the e2e `ENGAGE_ROLE=all` harness fix (88adb79). The feeders (bridal, preset, privacy, erasure, alerts, voice, a11y, speed) were not on origin at 07:15 UTC.
+
+| Item | Result |
+|---|---|
+| Harness fix 88adb79 | **PASS.** All 5 e2e scripts set `ENGAGE_ROLE:'all'` in the spawned server's env, so a local `.env` can no longer switch off background jobs |
+| L-1 3f39a7b | **H-RC21-1 High, owner fix-limits.** `bounded()` releases a lane when the lease lapses, and the comment says an abandoned handler that wakes up "throws LeaseLost". That is only true when the new owner differs. Every lane in a process uses the same owner, `PROCESS_ID` (`coordination.ts:22`, `job-runner.ts:90,106`), and `heartbeat()` checks only `lease_owner!==owner` (`jobs.ts:207`). In a single-worker deployment (the default) the same process re-claims the job with the same owner, so the woken handler's heartbeat is accepted and two copies of the handler run on one job: double handover emails, double indexing. The old code never did this; it waited instead. **Auditor proof:** the new test in `spec31-jobs.test.ts`, re-run with one owner for both claims, as in production, prints "heartbeat ACCEPTED" and fails. The shipped test passes only because it uses `lane-1` then `lane-2`. Fix: give each claim its own lease token (for example `PROCESS_ID+':'+randomBytes(4)` per claim in `runOneJob` and `runJobById`, passed to the handler), and add the same-owner test. The sweep on its own timer is right |
+
 ## Findings
 
 F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
