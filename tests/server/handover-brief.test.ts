@@ -517,3 +517,40 @@ test('M5: a returning visitor sending the form again gets a handover that lists 
  assert.match(mail.body,new RegExp('Earlier requests with this email \\(unverified match\\): \\d{2}/\\d{2}/\\d{4} appointment request, ref '+ref));
  assert.ok(!/bridesmaid/i.test(mail.body),'the first conversation and its details are never included');
 });
+
+// ---------------------------------------------------------------- H2: the visitor's own choice (RC2.1)
+
+test('H2 (RC2.1): the visitor\'s choice of a callback or an appointment in the request form decides the handover, its subject and Leads',async()=>{
+ const ws=await workspace();
+ const before=outbox().length;
+ // Asked for an appointment in the chat, then chose A callback in the form.
+ const v=visitor(ws.embed_key);
+ await v.say('Hello, can I book a bridal appointment please?');
+ const noPhone=await v.call('manageLeadRequest',{action:'submit',name:'Cara Bell',email:'cara.h2@example.invalid',phone:'',details:'Alterations to my dress',requestType:'callback',consent:true});
+ assert.equal(noPhone.status,400,'a callback needs a number to call');
+ assert.equal(noPhone.data.fields.phone,'Add a phone number so the team can call you back.');
+ const sent=await v.call('manageLeadRequest',{action:'submit',name:'Cara Bell',email:'cara.h2@example.invalid',phone:'07700 900321',details:'Alterations to my dress',requestType:'callback',consent:true});
+ assert.equal(sent.status,200,JSON.stringify(sent.data));
+ assert.match(sent.data.message,/callback request has been saved/);
+ const lead:any=await store.entity('LeadRequest').get(sent.data.id);
+ assert.equal(lead.request_type,'callback');assert.equal(lead.appointment_request,false);
+ assert.equal((await store.entity('Conversation').get(v.session.conversationId) as any).guided_request_type,'callback','the conversation follows the visitor\'s choice');
+ assert.equal(normaliseLead(lead,'enquiry').type,'Callback','Leads lists it as a Callback, not an Enquiry');
+ const mail:any=await waitFor(()=>mailsTo(before).find((m:any)=>/Cara/.test(m.subject)));
+ assert.match(mail.subject,/^New callback request: Cara/);assert.doesNotMatch(mail.subject,/appointment/i);
+ assert.match(mail.body,/Callback request, no time given\. Agree a time with them\./);
+ assert.match(mail.body,/Form: Sent the callback request form/);
+ // Asked for a callback in the chat, then chose An appointment in the form.
+ const a=visitor(ws.embed_key);
+ await a.say('Hello, can I book a bridal appointment please?');
+ await store.entity('Conversation').update(a.session.conversationId,{guided_request_type:'callback'});
+ const appointment=await a.call('manageLeadRequest',{action:'submit',name:'Dina Moss',email:'dina.h2@example.invalid',phone:'',details:'First bridal appointment',requestType:'appointment',consent:true});
+ assert.equal(appointment.status,200,JSON.stringify(appointment.data));
+ const row:any=await store.entity('LeadRequest').get(appointment.data.id);
+ assert.equal(row.request_type,'booking');assert.equal(row.appointment_request,true);
+ assert.equal(normaliseLead(row,'enquiry').type,'Appointment');
+ const second:any=await waitFor(()=>mailsTo(before).find((m:any)=>/Dina/.test(m.subject)));
+ assert.match(second.subject,/^New appointment request: Dina/);
+ // Older widgets that send no choice keep the earlier behaviour.
+ assert.equal(handover.handoverKind('LeadRequest',{request_type:'callback',appointment_request:false},'appointment'),'callback');
+});

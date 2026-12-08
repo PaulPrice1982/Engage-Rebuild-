@@ -149,9 +149,10 @@ check(unlocks===1,'Start voice unlocks sound for the reply within the tap (iPad 
 async function answer(bd){reply={answer:'Answer',bd};tree=chat.render(chatProps);nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'A customer answer'}});tree=chat.render(chatProps);await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=chat.render(chatProps);}
 await answer({detailsRequired:true,qualifiedForHandoff:false});check(!nodes(tree).some(n=>n.type==='BdCallbackForm'||n.type==='EnquiryForm'),'unqualified requests cannot display contact forms');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback'});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&!n.props.appointment),'qualified accepted callback displays its form');
-await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');
+await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment'});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen&&n.props.requestType==='booking'),'qualified appointment displays only its request form');check(nodes(tree).find(n=>n.type==='EnquiryForm')?.props.kind==='appointment','RC2.1: the request form starts on An appointment when the visitor asked for one');
 // How appointment requests are handled, Enquiry form only: a callback request gets the enquiry form (no times), not the callback form.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'callback',enquiryOnly:true});check(nodes(tree).some(n=>n.type==='EnquiryForm'&&n.props.autoOpen)&&!nodes(tree).some(n=>n.type==='BdCallbackForm'),'under Enquiry form only, "call me back" opens the enquiry form, not the callback form with times');
+check(nodes(tree).find(n=>n.type==='EnquiryForm')?.props.kind==='callback','RC2.1: the request form starts on A callback when the visitor asked to be called back');
 // A business with a published bookable calendar lets the visitor pick the appointment time on the same calendar form.
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true});check(nodes(tree).some(n=>n.type==='BdCallbackForm'&&n.props.appointment===true)&&!nodes(tree).some(n=>n.type==='EnquiryForm'),'a bookable appointment shows appointment times, not a request form');
 await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',bookable:true,appointmentType:'Fitting'});check(nodes(tree).find(n=>n.type==='BdCallbackForm')?.props.appointmentType==='Fitting','the appointment type the assistant inferred is chosen in the form');
@@ -217,6 +218,24 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  let bridalTree=bridalForm.render(extraProps);await flush();bridalTree=bridalForm.render(extraProps);await flush();bridalTree=bridalForm.render(extraProps);
  const wedding=nodes(bridalTree).find(n=>n.type==='input'&&n.props['aria-label']==='Wedding date (optional)');
  check(wedding&&wedding.props.type==='date'&&wedding.props.required===false,'a bridal shop\'s enquiry form asks the wedding date, optional');
+ // RC2.1 (review H2): the visitor chooses An appointment or A callback; the choice is sent as the request type. No times
+ // are offered for either. A callback needs a phone number and makes the appointment type optional.
+ const choiceCalls=[];const choiceForm=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:function(){return {get:key=>filled[key]??null};},base44:{functions:{invoke:async(name,body)=>{choiceCalls.push({name,body});return name==='manageCallbacks'?{data:{config:{fields:[],enquiry_types:[{label:'Bridal try-on'},{label:'Alterations consultation'}]}}}:{data:{message:'Saved.'}};}}}});
+ const choiceProps={...extraProps,kind:'callback'};let choiceTree=choiceForm.render(choiceProps);await flush();choiceTree=choiceForm.render(choiceProps);
+ const radio=value=>nodes(choiceTree).find(n=>n.type==='input'&&n.props.type==='radio'&&n.props.value===value);
+ check(words(choiceTree).includes('Callback request')&&words(choiceTree).includes('What would you like?')&&radio('callback')?.props.checked===true&&radio('appointment')?.props.checked===false,'the form starts on A callback when the visitor asked for one');
+ check(nodes(choiceTree).find(n=>n.type==='input'&&n.props.name==='phone')?.props.required===true,'a callback asks for a phone number');
+ const aboutBox=nodes(choiceTree).find(n=>n.type==='select'&&n.props['aria-label']==='What is it about? (optional)');
+ check(aboutBox&&aboutBox.props.required===false&&words(aboutBox).includes('Alterations consultation')&&!words(choiceTree).includes('Check callback times'),'for a callback the appointment type is optional, and no times are offered');
+ await nodes(choiceTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{}});await flush();
+ check(choiceCalls.filter(c=>c.name==='manageLeadRequest').at(-1)?.body.requestType==='callback','the callback choice is sent as the request type');
+ const switched=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{FormData:function(){return {get:key=>filled[key]??null};},base44:{functions:{invoke:async(name,body)=>{choiceCalls.push({name,body});return name==='manageCallbacks'?{data:{config:{fields:[],enquiry_types:[{label:'Bridal try-on'},{label:'Alterations consultation'}]}}}:{data:{message:'Saved.'}};}}}});
+ choiceTree=switched.render(choiceProps);await flush();choiceTree=switched.render(choiceProps);
+ radio('appointment').props.onChange();choiceTree=switched.render(choiceProps);
+ check(words(choiceTree).includes('Appointment request')&&nodes(choiceTree).find(n=>n.type==='input'&&n.props.name==='phone')?.props.required===false&&nodes(choiceTree).find(n=>n.type==='select'&&n.props['aria-label']==='Appointment type')?.props.required===true,'choosing An appointment makes the phone optional and asks the appointment type');
+ nodes(choiceTree).find(n=>n.type==='select'&&n.props['aria-label']==='Appointment type').props.onChange({target:{value:'Bridal try-on'}});choiceTree=switched.render(choiceProps);
+ await nodes(choiceTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{}});await flush();
+ check(choiceCalls.filter(c=>c.name==='manageLeadRequest').at(-1)?.body.requestType==='appointment'&&!/\u2014/.test(words(choiceTree)),'the appointment choice is sent as the request type; no em dashes');
  // Under Enquiry form only the callback form has no "Check callback times" step: it says Continue and goes to review. (RC2: variables renamed; polish D13 uses manual* for its own check above.)
  const enquiryOnlyCalls=[];const enquiryOnlyForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{crypto:globalThis.crypto,base44:{functions:{invoke:async(name,body)=>{enquiryOnlyCalls.push(body);return {data:body.action==='context'?{config:{fields:[],manual:true,appointment_types:[]}}:{}};}}}});
  let enquiryOnlyTree=enquiryOnlyForm.render(formProps);await flush();enquiryOnlyTree=enquiryOnlyForm.render(formProps);

@@ -75,7 +75,7 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
   if (!data) return <p className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading lead…</p>;
 
   const { lead, answers, messages, activity } = data;
-  const callback=!(lead.appointment_request||lead.request_type==='enquiry'||lead.source==='enquiry');
+  const callback=lead.request_type==='callback'||!(lead.appointment_request||lead.request_type==='enquiry'||lead.source==='enquiry');
   const inbound = messages.filter((message) => message.role === 'visitor').length;
 
   return (
