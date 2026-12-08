@@ -221,12 +221,13 @@ grounded and the visitor still saw the figure. `LIVE_UNSOURCED_FIGURES` now choo
   sentences (`figures_held_text`); the audit itself is unchanged.
 - `flag` (the RC2.1 default): the previous behaviour exactly (shown as written, marked not grounded).
 
-**Why flag is the RC2.1 default.** The auditor's probes (08/12/2026), run on hold: six correct answers are cut ("9:30"
-against "9.30am" both ways, "7 days a week" against "Open every day", "up to 3 guests" against "three guests",
+**Why flag is the RC2.1 default.** The auditor's 12 probes (08/12/2026), run on hold: seven correct answers are cut ("9:30"
+against "9.30am" both ways, "£1200" against "£1,200.00", "7 days a week" against "Open every day", "up to 3 guests" against "three guests",
 "90 minutes" against "an hour and a half", "Book 2 weeks ahead" against "a fortnight"), and a made-up price confirmed
 from the visitor's own question ("Is the Ava gown £500?" / "Yes, that one is £500") is missed, because the visitor's
-words count as a source. Matching figures by meaning (times, numbers in words, durations) and not trusting a price the
-visitor only asked about are RC2.2 work. The test "H-REL-2 known gaps in hold" records each probe.
+words count as a source. Four are handled correctly. Hold is RC2.2, pending a shared figure normaliser (times, money with and
+without pence, numbers in words, durations) and not trusting a price the visitor only asked about. The test "H-REL-2
+auditor probes" records today's hold result for all 12 as known RC2.2 cases.
 
 On the evaluation set (evaluation/model-cases.json and lean-prompt-cases.json, built from the approved facts in
 scripts/build-journeys.mjs): 34 replies with approved figures kept, none held; 27 of 27 invented figures held. Another

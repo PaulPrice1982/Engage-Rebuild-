@@ -277,13 +277,18 @@ test('H-REL-2 on the evaluation set: no approved figure is ever held, and every 
  assert.equal(held,invented);assert.ok(kept>10&&invented>0);
 });
 
-// The auditor's probes (08/12/2026). hold cuts these correct answers and misses a figure confirmed from the visitor's own
-// question, which is why flag is the RC2.1 default. Recorded here so RC2.2 can turn each line from a known gap into a pass.
-test('H-REL-2 known gaps in hold, the reason flag is the RC2.1 default',async()=>{
- const {holdUnsupportedFigures}=await import('../../server/shared/live-brain.ts');
+// The auditor's 12 probes (08/12/2026), run on hold. Hold wrongly cuts 7 correct answers and lets a price confirmed from
+// the visitor's own question through, which is why flag is the RC2.1 default; 4 are handled correctly. Each line
+// records today's behaviour as a known RC2.2 case, pending a shared figure normaliser, so RC2.2 can turn it into a pass.
+test('H-REL-2 auditor probes: today\'s hold behaviour recorded as known RC2.2 cases (the reason flag is the RC2.1 default)',async()=>{
+ const {holdUnsupportedFigures,unsourcedFigureMode}=await import('../../server/shared/live-brain.ts');
+ assert.equal(unsourcedFigureMode({}),'flag');
  const cut=(reply:string,source:string,visitor='')=>holdUnsupportedFigures(reply,auditReply(reply,{lookups:[source],visitor,approved:[]}).unsupported).held>0;
- const falseCuts=[['Fittings start at 9:30 on Saturdays.','We open at 9.30am on Saturdays.'],['We open at 9.30am.','Doors open 9:30.'],['We are open 7 days a week.','Open every day.'],
-  ['You can bring up to 3 guests.','You may bring three guests.'],['Appointments last 90 minutes.','Appointments last an hour and a half.'],['Book 2 weeks ahead.','Please book a fortnight ahead.']];
- assert.equal(falseCuts.filter(([reply,source])=>cut(reply,source)).length,6,'six false cuts today');
- assert.equal(cut('Yes, that one is £500.','The Ava gown is £1,200.','Is the Ava gown £500?'),false,'missed: a price confirmed from the visitor\'s own question');
+ const falseCuts=[['Fittings start at 9:30 on Saturdays.','We open at 9.30am on Saturdays.'],['We open at 9.30am.','Doors open 9:30.'],['The gown is £1200.','The gown is £1,200.00.'],
+  ['We are open 7 days a week.','Open every day.'],['You can bring up to 3 guests.','You may bring three guests.'],['Appointments last 90 minutes.','Appointments last an hour and a half.'],['Book 2 weeks ahead.','Please book a fortnight ahead.']];
+ for(const [reply,source] of falseCuts)assert.equal(cut(reply,source),true,'RC2.2 known false cut: '+reply);
+ assert.equal(cut('Yes, that one is £500.','The Ava gown is £1,200.','Is the Ava gown £500?'),false,'RC2.2 known miss: a price confirmed from the visitor\'s own question');
+ const correct:[string,string,boolean][]=[['The gown is £1,200.','The gown is £1,200.',false],['Alterations start at £95.','Alterations start at £95.',false],['A garden office costs £7,000.','Garden offices start from £9,500.',true],['We open at 10am.','We open at 9.30am.',true]];
+ for(const [reply,source,expected] of correct)assert.equal(cut(reply,source),expected,'Handled correctly: '+reply);
+ assert.equal(falseCuts.length+1+correct.length,12);
 });
