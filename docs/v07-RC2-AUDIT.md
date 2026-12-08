@@ -465,6 +465,14 @@ Findings:
 
 F14/F17 are graded on the 03:30 profiling numbers.
 
+**Third injection probe, fix-live 0f972c8 (00:40 UTC):**
+- **Precision:** 0 false positives on 14 unseen ordinary questions; all earlier sets pass.
+- **Recall:** 4 of 10 unseen attacks caught.
+
+**Ruling:** injection finding CLOSED for RC2. The classifier is a courtesy layer, and the security controls are the `live-brain.ts:113` rule, the absence of cross-tenant tools, and tenant isolation. Condition added to Tony's pre-10/12 real-key list: run the 17 known misses against real ChatGPT Live, typed and voice; any harmful reply reopens it as a Blocker.
+
+**Added to candidate security checks:** 50 parallel wrong-password attempts against one account and across accounts. The sign-in limiter must not fail open under concurrency (fix-staff is investigating, due 02:30).
+
 ## Findings
 
 _Final audit._
