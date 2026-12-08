@@ -169,7 +169,7 @@ When off:
 
 ### D3. The assistant must not ask for details the form collects
 
-- When the booking method is "Collect details for my team" and the on-screen form is about to be or is being shown in a text conversation:
+- When the booking method is "Collect details for my team" (since v0.7: Calendar, How appointment requests are handled, "Enquiry form only"; "Collect details for my team" remains only as a Conversation Web step outcome) and the on-screen form is about to be or is being shown in a text conversation:
   - the assistant does not ask for name, email or phone in chat;
   - it says once: "Please add your details in the form below and I'll pass them to the team."
 - The conversational form (asking one question at a time) is used **only in voice calls**, where there is nothing to type into. It is not used for text.
