@@ -1,13 +1,13 @@
 // Go-live (08/12/2026): the production smoke test, the production schema tool and the operator runbook.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readdirSync} from 'node:fs';
 import {BUDGETS as CODE_BUDGETS} from '../../server/shared/latency-budgets.ts';
 import {WIDGET_CONFIG_MAX_AGE_S,EMBED_RECHECK_MS} from '../../server/shared/kill-switch.ts';
 import {OUTLOOK_SCOPES} from '../../server/shared/calendar.ts';
 import {ALL_FEATURE_TABLES,REVIEWED_MIGRATIONS} from '../../server/runtime/dev-schema-review.mjs';
 import {BUDGETS,DEADLINE,SWITCH_BUDGET_MS,readSettings,mask,syntheticOffer,timing,runSmoke,line} from '../../scripts/smoke-prod.mjs';
-import {schemaTables,planFromArgs,reviewPackage} from '../../scripts/prod-schema.ts';
+import {schemaTables,planFromArgs,reviewPackage,schemaSteps} from '../../scripts/prod-schema.ts';
 const read=(file:string)=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
 
 test('smoke test budgets are the budgets in the code',()=>{
@@ -107,7 +107,9 @@ test('Shop or proactive messages switched on fails the day-one scope check',asyn
 test('production schema tool: package review passes and covers every reviewed table',async()=>{
  const review=await reviewPackage();
  assert.equal(review.migrations.length,REVIEWED_MIGRATIONS.length);
- assert.equal(review.migrations.at(-1).file,'database/022-scale-indexes.sql');
+ // RC2: the package ends with the reviewed tail, and that is the highest-numbered migration in database/ (the list grows).
+ const numbered=readdirSync('database').filter(name=>/^\d{3}-.+\.sql$/.test(name)).sort();
+ assert.equal(review.migrations.at(-1).file,REVIEWED_MIGRATIONS.at(-1).file);assert.equal(review.migrations.at(-1).file,'database/'+numbered.at(-1));
  const tables=schemaTables(read('database/001-initial.sql'));
  for(const name of ALL_FEATURE_TABLES)assert.ok(tables.includes(name),name);
  assert.equal(new Set(tables).size,tables.length);
@@ -134,4 +136,15 @@ test('go-live documents: plain text, no em dashes, required settings and the Out
  assert.match(runbook,/MICROSOFT_TENANT_ID=common/);assert.match(runbook,/login\.microsoftonline\.com\/THEIR-TENANT\/adminconsent\?client_id=/);
  assert.ok(!/commerce_v1,|,commerce_v1/.test(runbook.match(/`ENGAGE_CAPABILITIES` \| Required: `([^`]*)`/)?.[1]||'commerce_v1,'));
  assert.ok(read('deploy/EngageWorker.xml').includes('server/worker.ts'));
+});
+
+test('production schema tool --apply: 001 tables in one transaction, then each index batch on its own',()=>{
+ // RC2: 001 ends with '-- engage:index-batches'; the guarded index batches must not run inside the table transaction.
+ const source=read('database/001-initial.sql');const {tables,indexes}=schemaSteps(source);
+ assert.ok(source.includes('-- engage:index-batches'));
+ assert.ok(tables.length>0&&indexes.length>0,'both parts are present');
+ assert.ok(tables.every(batch=>!/CREATE\s+(?:UNIQUE\s+)?(?:NONCLUSTERED\s+)?INDEX\s+\[IX_(?:ProcessLease_name|BackgroundJob_status)\]/i.test(batch)),'no reviewed index is built in the table transaction');
+ for(const name of ['IX_ProcessLease_name','IX_BackgroundJob_status','IX_PilotSettings_name'])assert.ok(indexes.some(batch=>batch.includes(name)),name+' is its own batch');
+ const tool=read('scripts/prod-schema.ts');
+ assert.match(tool,/for\(const batch of tables\)await new sql\.Request\(transaction\)/);assert.match(tool,/for\(const batch of indexes\)await new sql\.Request\(pool\)/);
 });

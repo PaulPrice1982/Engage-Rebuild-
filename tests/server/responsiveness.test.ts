@@ -101,7 +101,8 @@ test('staff switch features on with their dependencies, and every value is valid
  assert.equal(result.status,200);
  const ws=await service.entities.Workspace.get('ws-1');
  assert.deepEqual(ws.capabilities,['legacy_flag','conversation_web_v1','native_voice_v1','native_claims_v1'],'Other flags are kept');
- assert.equal(ws.daily_message_limit,1000);assert.equal(ws.live_voice_session_limit,1);assert.equal(ws.price_max_age_days,30);assert.equal(ws.realtime_voice_name,'cedar');
+ // v0.7 limits: the daily number is an alert threshold now (bounds 1 to 1,000,000), so 5,000 is kept as entered; the old 1,000 ceiling assertion was for the removed hard limit.
+ assert.equal(ws.daily_message_limit,5000);assert.equal(ws.live_voice_session_limit,1);assert.equal(ws.price_max_age_days,30);assert.equal(ws.realtime_voice_name,'cedar');
  assert.equal(ws.voice_tuning.confirm_ms,800,'Clamped to the safe limit');assert.equal(ws.voice_tuning.eagerness,undefined);
  assert.deepEqual(Object.keys(ws.voice_tuning.classes),['speakerphone'],'Unknown device classes are dropped');
  assert.equal(ws.controls_updated_by,'staff@detent.invalid');

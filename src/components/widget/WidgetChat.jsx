@@ -103,6 +103,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [busy, setBusy] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
+  // v0.7 limits: after a voice call reaches its time (or a visitor is slowed down), the offer to leave details stays on screen.
+  const [detailsOffer, setDetailsOffer] = useState(false);
+  const noticesRef = useRef(new Set());
   const [bd, setBd] = useState(null);
   // v0.7 handoff stream: a live handover to a team member (waiting or live) and the buttons offered with a handover or
   // content email question. While a person is in control the assistant is silent and the person's messages are polled.
@@ -306,12 +309,23 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     } catch (err) {
       if (err?.response?.data?.switchedOff) { switchOff(); throw err; }
       if (err?.response?.status === 403) { conversationRef.current=null;tokenRef.current='';try {sessionStorage.removeItem('detent_session_'+workspaceKey);} catch {} }
+      // v0.7 limits: messages sent faster than a person types are slowed down politely, with the enquiry form, never a bare error.
+      if (err?.response?.data?.rateLimited) { setMessages(prev=>[...prev,{role:'agent',content:err.response.data.error}]); if(err.response.data.offerEnquiry)setDetailsOffer(true); throw err; }
       setError(err?.response?.data?.error || err?.message || 'Something went wrong. Please try again.');
       throw err;
     } finally { busyRef.current=false;setBusy(false); }
   };
   const {voiceProvider,voiceReady}=config;
-  const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:showError});
+  // v0.7 limits: the voice call's two-minute warning and its graceful end appear in the chat; at the end the visitor can
+  // carry on typing (the same conversation) or leave their details. A full voice capacity offers typed chat at once.
+  const voiceNotice = notice => {
+    if (!notice?.text || noticesRef.current.has(notice.id || notice.text)) return;
+    noticesRef.current.add(notice.id || notice.text);
+    setMessages(prev => [...prev, { role: 'agent', content: notice.text }]);
+    if (notice.kind === 'time_up') { setDetailsOffer(true); setError(''); try { questionRef.current?.focus(); } catch { /* focus is optional */ } }
+  };
+  const voiceBusy = message => { setError(''); setMessages(prev => [...prev, { role: 'agent', content: message }]); try { questionRef.current?.focus(); } catch { /* focus is optional */ } };
+  const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:showError,onNotice:voiceNotice,callMinutes:config.voiceCallMinutes});
   // CH06: after a handover the transcript and request state come from the server, including any reply to the
   // last spoken turn that finished while switching.
   const applyHandover=data=>{
@@ -321,7 +335,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(data.handover?.recoverable)setError('Your last spoken request is still being finished. It will appear here shortly.');
     if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
   };
-  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:showError,onHandover:applyHandover,
+  const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:showError,onHandover:applyHandover,onNotice:voiceNotice,onVoiceBusy:voiceBusy,
     session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorId(),testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
@@ -623,6 +637,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       </section>}
       <form onSubmit={send} className="kb-chat-form border-t border-border px-4 py-3">
         {error && <p role="alert" className="mb-2 text-xs text-rose-600">{error}</p>}
+        {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
         <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[#0E1B2A]">
           {/* The message wraps onto new lines and the box grows upwards as you type (up to about six lines, then it
               scrolls), so the whole message stays visible. Enter sends; Shift+Enter starts a new line. */}

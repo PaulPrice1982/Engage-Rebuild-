@@ -342,7 +342,7 @@ const PHASES=[
    const launcher=v.getByRole('button',{name:'Chat with the AI assistant'});
    if(!check(await launcher.waitFor({timeout:40000}).then(()=>true,()=>false),'@'+width+'px: the launcher appears on the other website')){await shot(v,'visitor-no-launcher-'+width);await visitor.close();continue;}
    await launcher.click();
-   const frame=v.frameLocator('iframe[title="AI assistant"]');const box=frame.locator('textarea');await box.waitFor({timeout:30000});
+   const frame=v.frameLocator('iframe[title="AI assistant"]');const box=frame.locator('textarea[aria-label="Your question"]');await box.waitFor({timeout:30000});
    const body=frame.locator('body');
    check(/AI assistant/i.test(await body.innerText()),'@'+width+'px: the AI disclosure is shown before the visitor types');
    if(width<500){await noHorizontalScroll(v,'Visitor page with chat open @'+width);const inner=await v.frames().find(f=>f.url().includes('/widget'))?.evaluate(()=>({scroll:document.documentElement.scrollWidth,width:window.innerWidth}));check(inner&&inner.scroll<=inner.width+1,'Chat window @'+width+'px: no horizontal scroll',JSON.stringify(inner));}

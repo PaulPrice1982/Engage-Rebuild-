@@ -188,3 +188,108 @@ test('F11 typed Live never asks for contact details, even before a form is on sc
   });
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 });
+
+import {informationOnly} from '../../server/shared/live-turn-plan.ts';
+import {stubLiveTurn} from '../../server/shared/provider-stub.ts';
+
+test('a plain knowledge question gets the answer, never the enquiry form, even if Live asks for booking options',async()=>{
+ for(const text of ['How long is a bridal appointment?','Do you do fittings on Saturdays?','What happens at an appointment?'])assert.ok(informationOnly(text),text);
+ for(const text of ['I would like to book a bridal appointment on a Saturday morning','Can I book a fitting?','Can you call me back?','yes please'])assert.ok(!informationOnly(text),text);
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx:any=await fixture({});
+   // A model that always reaches for booking options: the server still opens nothing for a plain question.
+   let told:any=null;
+   useLiveTurn(async({tools}:any)=>{told=await tools('booking_options',{});return {reply:'Bridal appointments last 90 minutes.',calls:[{name:'booking_options'}],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+   const body=await (await ctx.post(ctx.chat,{message:'How long is a bridal appointment?'})).json();
+   assert.equal(told.method,'answer_first');
+   assert.ok(!body.bd?.detailsRequired,'no form is opened');assert.equal(body.answer,'Bridal appointments last 90 minutes.');
+   // The provider stub answers from knowledge instead of calling booking options.
+   const calls:string[]=[];const stub=stubLiveTurn({PROVIDER_STUB_FIRST_MS:'0',PROVIDER_STUB_ANSWER_MS:'0'});
+   await stub({userText:'How long is a bridal appointment?',tools:async(name:string)=>{calls.push(name);return {results:[{text:'Appointments last 90 minutes.'}]};},onHolding:()=>{}});
+   assert.deepEqual(calls,['search_knowledge']);
+   // Asking to book still opens the form.
+   useLiveTurn(async({tools}:any)=>{told=await tools('booking_options',{});return {reply:'Lovely.',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+   const book=await (await ctx.post(ctx.chat,{message:'I would like to book a bridal appointment on a Saturday morning',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
+   assert.equal(told.method,'callback_request');assert.ok(book.bd?.detailsRequired);
+  });
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+});
+
+import {replayDecision,PENDING_STATUS,answeredResponse} from '../../server/shared/conversation-turns.ts';
+test('a message still being answered is reported as 202 pending (no browser error), and is never taken as an answer',()=>{
+ const decision:any=replayDecision([{id:'turn-aaaaaaaa',status:'running',at:new Date().toISOString()}],'turn-aaaaaaaa');
+ assert.equal(decision.status,202);assert.equal(decision.body.pending,true);assert.equal(PENDING_STATUS,202);
+ assert.equal(answeredResponse({ok:true,status:202}),false);assert.equal(answeredResponse({ok:true,status:200}),true);assert.equal(answeredResponse({ok:false,status:409}),false);
+});
+
+import {DEFAULT_GUARDRAILS} from '../../server/shared/platform-guardrails.mjs';
+test('B-1 platform guardrails (sentence limit, negative prompts, response policy) reach Live text and voice, above the business settings',()=>{
+ const guardrails={...DEFAULT_GUARDRAILS,maxSentences:4,negativePrompts:'Do not mention competitor shops.\nDo not use vague filler.'};
+ const workspace={business_name:'Bridal',agent_instructions:'Mention the prosecco appointment.'};
+ const text=buildInstructions({workspace,guardrails,channel:'text'}),voice=buildInstructions({workspace,guardrails,channel:'voice'});
+ assert.match(text,/PLATFORM RULES[^]*Never use more than 4 sentences[^]*- Do not mention competitor shops\.[^]*Response policy/);
+ assert.match(voice,/Never use more than 3 sentences/,'voice keeps its shorter limit');
+ assert.ok(text.indexOf('PLATFORM RULES')<text.indexOf('ASSISTANT SETTINGS START'),'platform rules sit above the business settings');
+ assert.doesNotMatch(buildInstructions({workspace}),/PLATFORM RULES/);
+});
+
+test('B-1 the published behaviour wins over a tone stored on the workspace record',()=>{
+ const workspace={business_name:'Bridal',assistant_behaviour:{tone:'formal'}};
+ const published=buildInstructions({workspace,behaviour:{tone:'concise'}});
+ assert.match(published,/Tone: concise/);assert.doesNotMatch(published,/Tone: formal/);assert.match(published,/Be brief and to the point/);
+ const friendly=buildInstructions({workspace,behaviour:{tone:'friendly'}});
+ assert.match(friendly,/Tone: friendly/);assert.match(friendly,/congratulate them warmly/);
+ assert.doesNotMatch(buildInstructions({workspace:{business_name:'Plain'},behaviour:{tone:'friendly'}}),/ASSISTANT SETTINGS START/,'a default tone adds no settings block');
+});
+
+import {createLiveVoiceBrain} from '../../server/runtime/live-brain-voice.ts';
+test('F13 a voice reply that arrives before its transcript waits for it; details said while the visitor talks over Live are kept',async()=>{
+ const order:string[]=[];const sent:any[]=[];const turns:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),
+  tools:async(name:string,args:any)=>{order.push('tool:'+name+':'+JSON.stringify(args?.details?.[0]?.value||''));return {saved:['x']};},
+  saveVisitor:async(text:string)=>{order.push('visitor:'+text);return {id:'m-'+text};},
+  saveAgent:async({text}:any)=>{order.push('agent:'+text);return {messageId:'a'};},
+  onTurn:(turn:any)=>turns.push(turn)});
+ const reply={type:'response.done',response:{status:'completed',output:[{type:'message',content:[{type:'output_audio',transcript:'Lovely, June it is.'}]},{type:'function_call',name:'record_details',call_id:'c1',arguments:JSON.stringify({details:[{detail:'wedding date',value:'June'}]})}]}};
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'input_audio_buffer.committed',item_id:'i1'});
+ const done=brain.handle(reply);
+ await new Promise(resolve=>setTimeout(resolve,30));
+ assert.deepEqual(order,[],'nothing runs before the transcript');
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'i1',transcript:'The wedding is in June'});
+ await done;
+ assert.deepEqual(order,['visitor:The wedding is in June','tool:record_details:"June"','agent:Lovely, June it is.']);
+ assert.equal(turns.at(-1).question,'The wedding is in June');
+ // Talked over: the reply is cancelled, but the detail it was saving is kept.
+ order.length=0;
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',item_id:'i2',transcript:'Budget is about two thousand'});
+ await brain.handle({type:'response.done',response:{status:'cancelled',output:[{type:'message',content:[{type:'output_audio',transcript:'Great, and'}]},{type:'function_call',name:'record_details',call_id:'c2',arguments:JSON.stringify({details:[{detail:'budget',value:'£2,000'}]})},{type:'function_call',name:'search_knowledge',call_id:'c3',arguments:'{}'}]}});
+ assert.ok(order.includes('tool:record_details:"£2,000"'));assert.ok(!order.some(item=>item.startsWith('tool:search_knowledge')),'no other lookup from a cancelled reply');
+ brain.close();
+});
+
+import {formFieldQuestions,openForm,callbackFormFields} from '../../server/shared/live-form.ts';
+test('B5 form-field questions are caught by meaning, and pointing to the form is not a question',()=>{
+ const form=openForm({kind:'callback',channel:'voice',fields:callbackFormFields({fields:[{key:'wedding_date',label:'Wedding date'},{key:'guests',label:'Number of guests'}]},[])});
+ for(const text of ['When is the big day?','When are you getting married?','What date were you thinking?','How many people are coming with you?','What is your email, or you can pop it in the form?','What day suits you best?'])
+  assert.equal(formFieldQuestions(text,form).length,1,text);
+ for(const text of ['Please add your wedding date in the form on your screen.','You can add those details in the form on your screen.','Lovely, congratulations.','We are open on Saturdays.'])
+  assert.equal(formFieldQuestions(text,form).length,0,text);
+ assert.deepEqual(formFieldQuestions('When is the big day?',null),[]);
+});
+
+test('B-1 the published configuration\'s tone wins over the workspace record\'s tone, through the real chat handler',async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx:any=await fixture({workspaceExtra:{tone:'concise'},configExtra:{tone:'formal'}});
+   let instructions='';
+   useLiveTurn(async(args:any)=>{instructions=args.instructions;return {reply:'Hello.',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+   await (await ctx.post(ctx.chat,{message:'Hello'})).json();
+   assert.match(instructions,/Be courteous and professional/,'the published formal tone reaches Live');
+   assert.match(instructions,/Tone: formal/);assert.doesNotMatch(instructions,/Tone: concise|Be brief and to the point/);
+  });
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+});

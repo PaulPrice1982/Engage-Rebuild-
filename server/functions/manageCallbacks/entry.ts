@@ -12,7 +12,11 @@ import {createCallback,offerSlots,publicResult,recoverCallback,reserveCallback,a
 import {calendarClient} from '../../shared/callback-calendar.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
 import {recordAssignment,routedCallbackConfig} from '../../shared/team-calendars.ts';
+// v0.7 booking reliability: shared/calendar-health.ts is loaded on use, so the callback path keeps its existing imports.
+const calendarHealth=()=>import('../../shared/calendar-health.ts');
+const calendarNeedsReconnect=(ws:any)=>ws?.calendar_health?.state==='reconnect_needed';
 
+const RECONNECT_REASON='Our diary cannot be checked just now, so no times can be shown. Send your details and the team will arrange a time with you.';
 export default async function(req:Request){try{
  const body=await req.json(),client=createClientFromRequest(req);
  if(['start','context','availability','submit','personRequest'].includes(body.action)){
@@ -33,12 +37,19 @@ export default async function(req:Request){try{
   const appointment=appointmentConversation(conversation,routed)&&!conversation.voice_form;
   const config=appointment?forAppointmentType(withAppointmentTypes(routed),body.answers?.[TYPE_KEY]):routed;
   const types=appointment?appointmentTypes(routed):[];
-  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types}});
+  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types,manual:config.provider==='manual'}});
   if(body.action==='availability'){
    if(types.length>1&&!config.appointment_type)return Response.json({error:'Choose the appointment type first.',fields:{[TYPE_KEY]:'Choose the appointment type first.'}},{status:400});
    if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');
    await entity('Conversation').update(conversation.id,{callback_last_availability:new Date().toISOString()});
-   let result;try{result=await offerSlots(config);result={...result,slots:(result.slots||[]).map((s:any)=>({...s,...(config.appointment_type?{appointment_type:config.appointment_type}:{})}))};}catch{result={slots:[],reason:'Live availability could not be checked. You can request manual follow-up.'};console.warn(JSON.stringify({event:'callback_availability_failed',workspaceId:ws.id,conversationId:conversation.id}));}
+   // v0.7 booking reliability (H2): while the diary needs reconnecting no times are offered and the provider is not
+   // called; the visitor sends their details and the team arranges a time. A refusal seen here flags it at once.
+   let result;
+   if(['outlook','google-calendar'].includes(config.provider)&&calendarNeedsReconnect(ws))result={slots:[],reason:RECONNECT_REASON};
+   else try{result=await offerSlots(config);result={...result,slots:(result.slots||[]).map((s:any)=>({...s,...(config.appointment_type?{appointment_type:config.appointment_type}:{})}))};}catch(error:any){
+    if(error?.calendarReconnect){void calendarHealth().then(m=>m.flagCalendarReconnect(ws.id,{provider:config.provider,reason:'refresh_refused'})).catch(()=>{});result={slots:[],reason:RECONNECT_REASON};}
+    else result={slots:[],reason:'Live availability could not be checked. You can request manual follow-up.'};
+    console.warn(JSON.stringify({event:'callback_availability_failed',workspaceId:ws.id,conversationId:conversation.id,provider:config.provider,status:Number(error?.providerStatus)||0,reconnect:!!error?.calendarReconnect}));}
    await entity('Conversation').update(conversation.id,{callback_offers:result.slots,callback_offers_until:new Date(Date.now()+600000).toISOString()});return Response.json({...result,timezone:config.timezone,duration:config.duration,...(config.appointment_type?{appointmentType:config.appointment_type}:{})});
   }
   config.fields=scopedHandoverFields(config.fields,team,body.answers||{});
@@ -51,7 +62,18 @@ export default async function(req:Request){try{
   return Response.json(handoff&&!booked?{...publicResult(handoff.row),nextStep:handoff.route.visitorStep}:publicResult(handoff?.row||result.row));
  }
  const user=await requestUser(client,req);if(!user)fail(401,'Sign in to manage callbacks.');const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)fail(auth.status,auth.error);const ws=auth.workspace;
- const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};
+ const connections=async()=>{const rows=await entity('OAuthConnection').filter({account_id:user.id},undefined,20);return ['outlook','google-calendar'].map(provider=>({provider,connected:rows.some(r=>r.provider===provider),needs_reconnect:rows.some(r=>r.provider===provider&&r.needs_reconnect===true),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}));};
+ // v0.7 booking reliability: what the Command Centre and the staff console show about bookings: whether the diary needs
+ // reconnecting (checked again here, so a reconnection clears the banner at once), reservations the calendar has not
+ // confirmed, and handover emails that could not be sent.
+ if(body.action==='bookingHealth'){
+  const {checkCalendarHealth,calendarHealthView}=await calendarHealth();
+  const calendar=calendarNeedsReconnect(ws)?await checkCalendarHealth(ws,{probe:true}):calendarHealthView(ws);
+  const unconfirmed=await entity('CallbackRequest').count({workspace_id:ws.id,reservation_state:{$in:['unknown','processing']}});
+  const since=new Date(Date.now()-14*86400000).toISOString();
+  const failed=(await Promise.all(['CallbackRequest','LeadRequest'].map(kind=>entity(kind).filter({workspace_id:ws.id,created_date:{$gte:since}},'-created_date',500).catch(()=>[])))).flat().filter((r:any)=>r.handover?.email?.state==='failed').length;
+  return Response.json({calendar:{...calendarHealthView(ws),...calendar},unconfirmed,handover_failed:failed});
+ }
  if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
   const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;
@@ -72,7 +94,9 @@ export default async function(req:Request){try{
   return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  });}
  if(body.action==='publish'){
-  const result=await atomic('callback-config:'+ws.id,async()=>{const d=await callbackDraft(ws.id);const config=validateConfig(d.draft.config);if(config.provider!=='manual'){if(config.provider!=='internal'){const host=await entity('AuthAccount').get(config.host_account_id).catch(()=>null);if(!host||host.disabled||(![ws.owner_email,...(ws.admin_emails||[])].map(v=>String(v).toLowerCase()).includes(host.email.toLowerCase())&&host.role!=='admin'))fail(403,'Choose an active host with access to this workspace.');}const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}
+  const result=await atomic('callback-config:'+ws.id,async()=>{const d=await callbackDraft(ws.id);const config=validateConfig(d.draft.config);if(config.provider==='internal'){if(config.host_workspace_id!==ws.id||!(config.host_account_id==='internal:'+ws.id||String(config.host_account_id||'').startsWith('internal:'+ws.id+':')))fail(400,'Internal calendar is not configured.');}
+   // e2e-staff: the internal calendar needs no connection check, and probing it refuses a paused assistant, which every customer is while onboarding finishes.
+   else if(config.provider!=='manual'){const host=await entity('AuthAccount').get(config.host_account_id).catch(()=>null);if(!host||host.disabled||(![ws.owner_email,...(ws.admin_emails||[])].map(v=>String(v).toLowerCase()).includes(host.email.toLowerCase())&&host.role!=='admin'))fail(403,'Choose an active host with access to this workspace.');const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}
    const previous=await entity('CallbackConfig').filter({workspace_id:ws.id,kind:'published'},'-version',1),version=(previous[0]?.version||0)+1;return entity('CallbackConfig').create({workspace_id:ws.id,kind:'published',version,inherit:d.draft.inherit!==false,default_version:d.defaults.version,config,published_by:user.id});});
   return Response.json({published:result,...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  }
@@ -108,7 +132,14 @@ export default async function(req:Request){try{
   if(['processing','unknown'].includes(row.reservation_state)||(row.reservation_state==='cancelling'&&body.status!=='Cancelled'))fail(409,'Reconcile the calendar reservation before changing its status.');
   if(body.status==='Cancelled'&&row.event_id){
    const claimed=await atomic('callback-create',async()=>{const fresh=await entity('CallbackRequest').get(row.id);if(!['reserved','cancelling'].includes(fresh.reservation_state)||Date.parse(fresh.processing_until||'')>Date.now())fail(409,'Refresh this request before cancelling.');return entity('CallbackRequest').update(row.id,{reservation_state:'cancelling',processing_until:new Date(Date.now()+600000).toISOString()});});
-   try{await (await calendarClient(claimed.config)).cancel(claimed);}catch{await entity('CallbackRequest').update(row.id,{processing_until:''});await audit(row,'Cancellation requires host review',user.id);fail(409,'Cancellation could not be verified. Reconnect the host calendar if needed, then retry cancellation.');}
+   // v0.7 booking reliability (M7): staff can cancel while the workspace is paused. If the diary owner no longer has
+   // access, the request is cancelled in Engage and the team is told to remove the diary event by hand.
+   try{await (await calendarClient(claimed.config,{staff:true})).cancel(claimed);}catch(error:any){
+    if(error?.hostRevoked){
+     await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:'Cancelled',reservation_state:'none',processing_until:'',failure_reason:'Cancelled in Engage. The diary event could not be removed because the diary owner no longer has access: remove it in the diary by hand.'});await audit(row,'Cancelled; remove the diary event by hand (diary owner no longer has access)',user.id);});
+     return Response.json({saved:true,notice:'Cancelled in Engage. The diary event could not be removed because the diary owner no longer has access. Remove it from the diary by hand.'});
+    }
+    await entity('CallbackRequest').update(row.id,{processing_until:''});await audit(row,'Cancellation requires host review',user.id);fail(409,'Cancellation could not be verified. Reconnect the host calendar if needed, then retry cancellation.');}
   }
   await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:body.status,...(body.status==='Cancelled'?{reservation_state:'none'}:{})});await audit(row,'Status changed to '+body.status,user.id);});return Response.json({saved:true});
  }

@@ -26,7 +26,7 @@ export function onboardingLabel(onboarding){
  if(onboarding.live&&onboarding.done===onboarding.total)return 'Live'+(onboarding.days_to_go_live!==null&&onboarding.days_to_go_live!==undefined?' in '+onboarding.days_to_go_live+' days':'');
  return 'Onboarding '+onboarding.done+'/'+onboarding.total+(onboarding.overdue?' · '+onboarding.overdue+' overdue':'')+(onboarding.blocked?' · '+onboarding.blocked+' blocked':'');
 }
-export const hours=value=>{if(value===null||value===undefined)return '–';const n=Number(value);return n<1?Math.round(n*60)+' min':(Math.round(n*10)/10)+' h';};
+export const hours=value=>{if(value===null||value===undefined)return 'No data';const n=Number(value);return n<1?Math.round(n*60)+' min':(Math.round(n*10)/10)+' h';};
 // One line for a deadline: when it is due, or that it was met or missed.
 export function slaLine(leg,label){
  if(!leg)return '';
@@ -36,4 +36,4 @@ export function slaLine(leg,label){
 }
 export const breached=request=>!!request?.sla&&request.status!=='closed'&&((!request.first_response_at&&request.sla.first_response.breached)||request.sla.resolution.breached);
 export const STATUS_LABELS={open:'Waiting for Detent',answered:'Answered',closed:'Closed'};
-export const percent=value=>value===null||value===undefined?'–':value+'%';
+export const percent=value=>value===null||value===undefined?'No data':value+'%';

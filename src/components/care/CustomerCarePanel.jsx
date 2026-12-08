@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {RATING_CLASSES,healthLabel,day,when} from '@/lib/customerCare';
+import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
 // v0.7 staff2: the Customer care section of a customer (Detent staff only). Health score with its reasons and the
 // "At risk" suggestion (item 14), the onboarding checklist (item 21), this customer's operations figures (item 22)
 // and the emails the platform sent them (item 20). Everything shown was worked out in the background.
@@ -86,18 +87,19 @@ export function CommunicationsTable({rows,failures,onFailures,error,showCustomer
   <p className="text-xs text-muted-foreground">Message bodies are not kept: invitation and sign-in emails carry one-time links and codes.</p>
  </div>;
 }
-// v0.7 handover: warns staff when the customer has no confirmed handover address (handovers then go to the team
-// member or owner instead).
+// v0.7 handover: warns staff when the customer has no confirmed handover address (handovers are then not emailed;
+// the owner gets a short notice and every handover stays in Leads).
 export function HandoverAddressWarning({workspace}){
  const [state,setState]=useState(null);
  useEffect(()=>{let live=true;base44.functions.invoke('manageHandover',{workspaceId:workspace.id,action:'settings'}).then(r=>{if(live)setState(r.data);}).catch(()=>{});return()=>{live=false;};},[workspace.id]);
  if(!state||state.recipients.some(r=>r.state==='confirmed'))return null;
- return <p role="status" data-warning="handover-address" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> Handovers go to {state.receivingNow.length?state.receivingNow.join(', '):'nobody'} until the customer confirms one in Settings, Connections{state.recipients.length?' ('+state.recipients.length+' waiting for confirmation)':''}.</p>;
+ return <p role="status" data-warning="handover-address" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> Handovers are not emailed (the owner gets a short notice, every handover stays in Leads) until the customer confirms one in Settings, Connections{state.recipients.length?' ('+state.recipients.length+' waiting for confirmation)':''}.</p>;
 }
 export default function CustomerCarePanel({workspace}){
  const [tab,setTab]=useState('health');
  return <section aria-label="Customer care" className="space-y-4">
   <HandoverAddressWarning workspace={workspace}/>
+  <BookingHealthBanner workspace={workspace} staff/>
   <div className="flex flex-wrap gap-2" role="tablist">{TABS.map(([id,label])=><Button key={id} size="sm" role="tab" aria-selected={tab===id} variant={tab===id?'default':'outline'} onClick={()=>setTab(id)}>{label}</Button>)}</div>
   {tab==='health'&&<HealthTab workspace={workspace}/>}
   {tab==='onboarding'&&<OnboardingTab workspace={workspace}/>}

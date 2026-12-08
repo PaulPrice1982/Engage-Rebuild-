@@ -16,7 +16,8 @@ function fixture(){
    {id:'r4',workspace_id:'B',name:'Other tenant',start:'2026-12-08T10:00:00.000Z',end:'2026-12-08T11:00:00.000Z',status:'Scheduled',reservation_state:'reserved',provider:'internal',service_label:'Secret'},
   ],
   LeadRequest:[{id:'l1',workspace_id:'A',service_label:'Dress fitting'},{id:'l2',workspace_id:'B',service_label:'Other'}],
-  OAuthConnection:[],CalendarException:[],CallbackActivity:[],
+  // Staff confirmation reads the published calendar settings (RC2: a connected Outlook calendar is written to); none here.
+  OAuthConnection:[],CalendarException:[],CallbackActivity:[],CallbackConfig:[],
  };
  const matches=(r:any,q:any)=>Object.entries(q).every(([k,v]:any)=>v&&typeof v==='object'?Object.entries(v).every(([op,val]:any)=>op==='$in'?val.includes(r[k]):op==='$gte'?r[k]>=val:op==='$lt'?r[k]<val:op==='$ne'?r[k]!==val:false):r[k]===v);
  const queries:any[]=[];

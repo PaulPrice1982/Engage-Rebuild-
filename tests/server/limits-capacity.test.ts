@@ -1,0 +1,213 @@
+// v0.7 limits: no hard limit for a paying customer's genuine visitors; abuse controls and capacity instead.
+// Scope audit gaps 5, 7 and 12 (docs/v07-SCOPE-AUDIT.md). Typed chat runs end to end on the real API and a real SQLite
+// store with the provider stubbed; staff and customer screens are driven through their handlers. Synthetic data only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readdirSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+
+const dir=mkdtempSync(join(tmpdir(),'engage-limits-'));
+const ORIGIN='https://limits.example.invalid';
+Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
+ PUBLIC_ORIGIN:ORIGIN,ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'sk-stub-limits-not-a-key',PROVIDER_STUB_FIRST_MS:'5',PROVIDER_STUB_ANSWER_MS:'5',ANSWER_CACHE:'off',ANSWER_WARM:'off',
+ ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,conversation_examples,platform_guardrails',ENGAGE_INTERNAL_SECRET:'l'.repeat(48)});
+
+const store=await import('../../server/runtime/store.ts');
+const {createApp}=await import('../../server/app.ts');
+const {admissionLimits,scanAdmission,SLOW_DOWN_LINE,DEFAULT_DAILY_LIMIT,DEFAULT_MINUTE_LIMIT,DEFAULT_CONVERSATION_LIMIT}=await import('../../server/shared/chat-admission.ts');
+const {dailyThreshold,usageNotice,messageUsage,forgetSeenAlerts}=await import('../../server/shared/usage-limits.ts');
+const {voiceLimits,voiceCallLimitMs,VOICE_BUSY_LINE}=await import('../../server/shared/voice-capacity.ts');
+const timer=await import('../../server/shared/voice-timer.ts');
+const liveText=await import('../../server/shared/live-text.ts');
+const {REVIEWED_MIGRATIONS}=await import('../../server/runtime/dev-schema-review.mjs');
+const {loadSource}=await import('./helpers/load-source.ts');
+const {memoryService}=await import('./helpers/memory-service.ts');
+const app=await createApp();
+const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('listening',resolve));
+const API='http://127.0.0.1:'+(server.address() as any).port;
+test.after(async()=>{liveText.closeLiveTextSessions();await new Promise(resolve=>server.close(resolve));await store.closeDatabase().catch(()=>{});rmSync(dir,{recursive:true,force:true});});
+
+const read=(file:string)=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
+const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
+async function until(check:()=>any,ms=4000,what='condition'){const end=Date.now()+ms;for(;;){const value=await check();if(value)return value;if(Date.now()>end)assert.fail('Timed out waiting for '+what);await sleep(20);}}
+const outbox=()=>{try{return readdirSync(join(dir,'outbox')).sort().map(name=>JSON.parse(readFileSync(join(dir,'outbox',name),'utf8')));}catch{return [];}};
+async function post(name:string,body:any){
+ const response=await fetch(API+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN},body:JSON.stringify(body)});
+ return {status:response.status,data:await response.json().catch(()=>({})) as any};
+}
+async function workspace(extra:any={}){
+ const ws=await store.entity('Workspace').create({business_name:'Lace and Light Bridal',owner_email:'owner-'+randomUUID().slice(0,6)+'@limits.example',status:'active',customer_state:'active',
+  embed_key:'ek_limits_'+randomUUID().slice(0,12),onboarding:{status:'complete'},access_mode:'public',allowed_origins:[ORIGIN],access_version:'',
+  assistant_behaviour:{goal:'answer_questions',opening:'Hello, welcome to Lace and Light.'},...extra});
+ await store.entity('KnowledgeSource').create({workspace_id:ws.id,title:'Prices',approved:true,status:'ready',type:'text',content:'Lace and Light gowns start at £900. Veils start at £120.'});
+ return ws;
+}
+// One visitor typing in the widget: every turn continues the same conversation.
+function visitor(key:string){
+ const session:any={conversationId:null,sessionToken:null},visitorId='v-'+randomUUID().slice(0,8);
+ return {session,say:async(message:string)=>{const result=await post('chatWithAgent',{key,hostOrigin:ORIGIN,visitorId,message,turnId:randomUUID(),...session});
+  if(result.data?.conversationId){session.conversationId=result.data.conversationId;session.sessionToken=result.data.sessionToken||session.sessionToken;}return result;}};
+}
+const alerts=async(workspaceId:string)=>store.entity('UsageAlert').filter({workspace_id:workspaceId});
+
+test('one source of truth: the customer numbers are alert thresholds with the agreed defaults; only the visitor limit refuses',async()=>{
+ assert.deepEqual([DEFAULT_DAILY_LIMIT,DEFAULT_MINUTE_LIMIT,DEFAULT_CONVERSATION_LIMIT],[500,20,60]);
+ assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:12,address:60});
+ const busy={id:'ws-scan'},service={entities:{Message:{filter:async()=>Array.from({length:900},()=>({created_date:new Date().toISOString()}))}}};
+ const verdict:any=await scanAdmission(service,{})(busy,'v1');
+ assert.equal(verdict.refused,null,'900 messages today (past the 500 allowance) and many this minute: still admitted');
+ assert.equal(verdict.usage.minuteOver,true);
+ // converseWithAgent no longer keeps its own copy of the limits.
+ const converse=read('server/functions/converseWithAgent/entry.ts');
+ assert.doesNotMatch(converse,/daily_message_limit|usage limit|>=40/);
+ assert.doesNotMatch(read('server/functions/chatWithAgent/entry.ts'),/message_count\|\|0\)>=60|reached its current usage limit/);
+});
+
+test('typed chat past the daily allowance keeps answering, alerts at 80% and 100% once each, and emails the owner',async()=>{
+ forgetSeenAlerts();
+ const ws=await workspace({daily_message_limit:5});
+ const v=visitor(ws.embed_key),before=outbox().length;
+ const statuses=[];for(let i=0;i<7;i++){statuses.push((await v.say('What do your veils cost? '+i)).status);await sleep(30);}
+ assert.deepEqual(statuses,[200,200,200,200,200,200,200],'nobody is stopped at or past the allowance');
+ const rows=await until(async()=>{const r=(await alerts(ws.id)).filter((a:any)=>a.kind==='daily_messages');return r.length>=2&&r.every((a:any)=>a.status!=='sending')&&r;},5000,'two daily alerts');
+ assert.deepEqual(rows.map((a:any)=>a.threshold).sort((a:number,b:number)=>a-b),[80,100],'one alert at 80% and one at 100%, not one per message');
+ const mail=await until(()=>{const m=outbox().slice(before).filter((x:any)=>x.to===ws.owner_email);return m.length>=2&&m;},5000,'two alert emails');
+ assert.match(mail.map((m:any)=>m.subject).join('|'),/80% of today’s visitor message allowance/);
+ assert.match(mail.map((m:any)=>m.subject).join('|'),/100% of today’s visitor message allowance/);
+ assert.match(mail[0].body,/keeps answering every visitor/);assert.doesNotMatch(mail.map((m:any)=>m.subject+m.body).join(' '),/—/);
+ // The Command Centre figure for today.
+ const usage=await messageUsage({entities:{UsageAlert:store.entity('UsageAlert')}},ws,{value:(await import('../../server/runtime/coordination.ts')).counterValue});
+ assert.equal(usage.used,7);assert.equal(usage.allowance,5);assert.match(usage.notice,/more than the 5 a day in your plan\. It keeps answering every visitor/);
+});
+
+test('a long conversation is never stopped: it is flagged on the conversation and raised as an alert',async()=>{
+ forgetSeenAlerts();
+ const ws=await workspace({conversation_message_alert:10});
+ const v=visitor(ws.embed_key);
+ assert.equal((await v.say('Hello there')).status,200);
+ await store.entity('Conversation').update(v.session.conversationId,{message_count:80});
+ const reply=await v.say('Do you have veils?');
+ assert.equal(reply.status,200,'past 60 (and past this customer’s 10) the visitor is still answered');
+ const flagged=await until(async()=>(await store.entity('Conversation').get(v.session.conversationId)).length_alert_at,4000,'the conversation flag');
+ assert.ok(flagged);
+ const row=await until(async()=>(await alerts(ws.id)).find((a:any)=>a.kind==='conversation_length'),4000,'the long-conversation alert');
+ assert.equal(row.threshold,10);assert.equal(row.conversation_id,v.session.conversationId);
+});
+
+test('a visitor sending faster than a person types is slowed politely with the enquiry form, never a bare 429',async()=>{
+ forgetSeenAlerts();
+ const ws=await workspace({visitor_minute_limit:5});
+ const v=visitor(ws.embed_key);
+ const results=[];for(let i=0;i<6;i++)results.push(await v.say('Question number '+i+' about gowns'));
+ assert.deepEqual(results.map(r=>r.status),[200,200,200,200,200,429]);
+ const slowed=results[5].data;
+ assert.equal(slowed.error,SLOW_DOWN_LINE);assert.equal(slowed.rateLimited,true);assert.equal(slowed.offerEnquiry,true);
+ assert.match(SLOW_DOWN_LINE,/leave your details/);assert.doesNotMatch(SLOW_DOWN_LINE,/—|429|limit/i);
+ assert.ok(await until(async()=>(await alerts(ws.id)).find((a:any)=>a.kind==='visitor_abuse'),4000,'the abuse alert'));
+ // Another visitor of the same customer is unaffected.
+ assert.equal((await visitor(ws.embed_key).say('Do you sell veils?')).status,200);
+ // The widget turns the refusal into a chat message and opens the enquiry form.
+ const widget=read('src/components/widget/WidgetChat.jsx');
+ assert.match(widget,/rateLimited\) \{ setMessages\(prev=>\[\.\.\.prev,\{role:'agent',content:err\.response\.data\.error\}\]\); if\(err\.response\.data\.offerEnquiry\)setDetailsOffer\(true\)/);
+ assert.match(widget,/leave your details<\/button>/);
+});
+
+test('voice capacity: raised defaults from the environment, an indexed lease lookup, and typed chat when full',()=>{
+ assert.deepEqual(voiceLimits({},{}),{platform:100,tenant:10});
+ assert.deepEqual(voiceLimits({live_voice_session_limit:25},{LIVE_VOICE_MAX_SESSIONS:'400'}),{platform:400,tenant:25});
+ assert.deepEqual(voiceLimits({live_voice_session_limit:9999},{LIVE_VOICE_MAX_SESSIONS:'99999',ENGAGE_VOICE_PLATFORM_CEILING:'5000',ENGAGE_VOICE_TENANT_CEILING:'80'}),{platform:5000,tenant:80});
+ assert.match(VOICE_BUSY_LINE,/Type your question here and I will answer straight away/);
+ const migration=REVIEWED_MIGRATIONS.find((m:any)=>m.file==='database/024-voice-capacity.sql');
+ assert.deepEqual({indexOn:migration?.indexOn,indexes:migration?.indexes},{indexOn:['ProcessLease'],indexes:['IX_ProcessLease_name']});
+ const sql=read('database/024-voice-capacity.sql');
+ assert.match(sql,/ADD \[idx_name\] AS CONVERT\(nvarchar\(254\), JSON_VALUE\(\[data\], '\$\.name'\)\) PERSISTED/);
+ assert.match(read('server/runtime/live-voice.ts'),/\[idx_name\] LIKE CONVERT\(nvarchar\(254\),@p0\)/,'voice admission seeks the index when it is installed');
+ assert.match(read('.env.example'),/LIVE_VOICE_MAX_SESSIONS=[\s\S]*ENGAGE_VOICE_CALL_MINUTES=/,'documented for operators');
+ const hook=read('src/components/widget/useLiveVoiceConversation.js');
+ assert.match(hook,/voiceBusy&&latest\.current\.onVoiceBusy/,'a full voice capacity becomes a chat message, and the voice button stays usable');
+});
+
+test('voice call length: per customer (default 20 minutes), warned two minutes before, and the browser agrees with the server',()=>{
+ assert.equal(voiceCallLimitMs({},{}),20*60_000);
+ assert.equal(voiceCallLimitMs({voice_call_minutes:45},{}),45*60_000);
+ assert.equal(voiceCallLimitMs({voice_call_minutes:1},{}),5*60_000);assert.equal(voiceCallLimitMs({voice_call_minutes:500},{}),120*60_000);
+ assert.equal(voiceCallLimitMs({},{ENGAGE_VOICE_CALL_MINUTES:'30'}),30*60_000);
+ assert.deepEqual(timer.voiceTimerPlan(20*60_000),{warnAt:18*60_000,endAt:20*60_000,closeAt:20*60_000+15_000,clientMs:20*60_000+30_000});
+ const fired:string[]=[],set:any[]=[];
+ const cancel=timer.startVoiceTimers(10*60_000,{warn:()=>fired.push('warn'),end:()=>fired.push('end'),close:()=>fired.push('close'),setTimer:(run:any,ms:number)=>{set.push(ms);return {run,ms};},clearTimer:()=>{}});
+ assert.deepEqual(set,[8*60_000,10*60_000,10*60_000+15_000]);for(const t of cancel.timers)t.run();assert.deepEqual(fired,['warn','end','close']);
+ // The browser's copy (src/lib/voiceLimits.js) matches the server's wording and margin.
+ const client=read('src/lib/voiceLimits.js');
+ assert.ok(client.includes(timer.VOICE_TIME_UP_TEXT),'the same end-of-call wording');
+ assert.match(client,new RegExp('CLIENT_MARGIN_MS='+timer.CLIENT_MARGIN_MS.toString().replace(/(\d)(?=(\d{3})+$)/g,'$1_')));
+ assert.match(client,/DEFAULT_CALL_MS=20\*60_000/);
+ const live=read('src/lib/liveVoice.js');
+ assert.doesNotMatch(live,/300000|900000|<=900000/,'no five or fifteen minute client timer is left');
+ assert.match(live,/limitTimer=setTimeout\(endForTime,duration\+CLIENT_MARGIN_MS\)/,'the browser ends after the server, never before');
+ assert.match(live,/data\.notice&&data\.notice\.id!==noticeSeen/,'the warning and the end are shown on screen');
+ assert.doesNotMatch(read('src/components/widget/useVoiceConversation.js'),/300000|five minutes/);
+ assert.match(timer.VOICE_WARNING_TEXT,/two minutes left[\s\S]*take your details[\s\S]*typed chat/);
+ assert.match(timer.VOICE_TIME_UP_INSTRUCTIONS,/conversation is saved[\s\S]*typed chat[\s\S]*leave their details/);
+ for(const text of [timer.VOICE_WARNING_TEXT,timer.VOICE_TIME_UP_TEXT,VOICE_BUSY_LINE,SLOW_DOWN_LINE])assert.doesNotMatch(text,/—/);
+});
+
+test('Live text connections are capped per customer and per visitor without refusing a genuine visitor',async()=>{
+ liveText.closeLiveTextSessions();
+ const opened:any[]=[];
+ const open=async()=>{const s:any={closed:false,send:()=>{},nextDone:async()=>({response:{status:'completed',output:[]}}),close(){s.closed=true;}};opened.push(s);return s;};
+ const turn=(conversationId:string,visitorKey:string,now:number)=>liveText.liveTextTurn({conversationId,apiKey:'k',instructions:'i',userText:'hi',tools:async()=>({}),open,now:()=>now,workspaceId:'ws-cap',visitorKey}).catch(()=>null);
+ const caps=liveText.liveTextCaps({});assert.deepEqual(caps,{customer:100,visitor:2});
+ const t=Date.now();
+ await turn('c1','visitor-a',t);await turn('c2','visitor-a',t+1);await turn('c3','visitor-a',t+2);
+ assert.equal(liveText.openLiveSessionsFor('ws-cap'),2,'a visitor keeps at most two open connections');
+ assert.equal(opened[0].closed,true,'the least recently used idle one was closed (its conversation reopens with its history)');
+ liveText.closeLiveTextSessions();
+});
+
+test('staff set the thresholds, abuse limit and voice settings per customer (audited), and see today’s flags; customers see usage',async()=>{
+ const {service}=memoryService({Workspace:[{id:'ws-s',business_name:'Synthetic Bridal',owner_email:'owner@synthetic.example',capabilities:[]}],
+  UsageAlert:[{id:'a1',workspace_id:'ws-s',cycle:new Date().toISOString().slice(0,10),kind:'daily_messages',threshold:80,status:'sent'},{id:'a2',workspace_id:'ws-s',cycle:new Date().toISOString().slice(0,10),kind:'conversation_length',threshold:60,status:'recorded'},{id:'a3',workspace_id:'ws-s',cycle:'2020-01-01',kind:'replies',threshold:80}]});
+ const audits:any[]=[];
+ const staff=(await loadSource('server/functions/manageStaffControls/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},'../../shared/pilot.ts':{requestUser:async()=>({email:'staff@detent.example',role:'admin'})},
+  '../../shared/staff-governance.ts':{auditStaff:async(_s:any,_u:any,event:any)=>{audits.push(event);},changedFields:(before:any,after:any,keys:string[])=>({changed:keys,before:Object.fromEntries(keys.map(k=>[k,before?.[k]])),after:Object.fromEntries(keys.map(k=>[k,after[k]]))})}})).default;
+ const call=async(handler:any,body:any)=>{const r=await handler(new Request('https://engage.example.invalid/api/functions/x',{method:'POST',body:JSON.stringify(body)}));return {status:r.status,data:await r.json()};};
+ let result=await call(staff,{action:'save',workspaceId:'ws-s',values:{daily_message_limit:2000,conversation_message_alert:150,visitor_minute_limit:2,voice_call_minutes:30,live_voice_session_limit:15}});
+ assert.equal(result.status,200,JSON.stringify(result.data));
+ const ws=await service.entities.Workspace.get('ws-s');
+ assert.deepEqual([ws.daily_message_limit,ws.conversation_message_alert,ws.visitor_minute_limit,ws.voice_call_minutes,ws.live_voice_session_limit],[2000,150,5,30,15],'values are kept within bounds (one visitor at least 5 a minute)');
+ assert.equal(audits.at(-1).action,'customer.staff_controls_saved');assert.ok(audits.at(-1).after.voice_call_minutes===30);
+ assert.equal(result.data.settings.voice_call_minutes,30);assert.equal(result.data.settings.visitor_minute_limit,5);
+ result=await call(staff,{action:'usageFlags'});
+ assert.deepEqual(result.data.flags,[{workspace_id:'ws-s',kinds:['daily_messages','conversation_length'],daily:80,business_name:'Synthetic Bridal'}],'only today’s message alerts are flagged');
+ const customer=(await loadSource('server/functions/manageUsageLimits/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},'../../shared/pilot.ts':{requestUser:async()=>({email:'owner@synthetic.example',role:'user'})},
+  '../../shared/access.ts':{authorizeWorkspace:async(_c:any,_u:any,id:string)=>id==='ws-s'?{workspace:await service.entities.Workspace.get('ws-s')}:{error:'Forbidden',status:403}}})).default;
+ const status=await customer(new Request('https://engage.example.invalid/api/functions/manageUsageLimits',{method:'POST',body:JSON.stringify({action:'status',workspaceId:'ws-s'})}),{value:async()=>1700});
+ const body=await status.json();
+ assert.equal(body.usage.used,1700);assert.equal(body.usage.allowance,2000);assert.equal(body.usage.percent,85);
+ assert.match(body.usage.notice,/1,700 of the 2,000 visitor messages a day in your plan\. It keeps answering every visitor/);
+ assert.match(body.usage.notice,/unusually long/);assert.equal(body.voice.callMinutes,30);
+ assert.equal((await customer(new Request('https://e.invalid/',{method:'POST',body:JSON.stringify({workspaceId:'other'})}),{value:async()=>0})).status,403);
+ // Thresholds and wording.
+ assert.deepEqual([dailyThreshold(399,500),dailyThreshold(400,500),dailyThreshold(500,500),dailyThreshold(900,500)],[0,80,100,100]);
+ assert.equal(usageNotice({used:10,allowance:500,alerts:[]}),'');
+ assert.match(read('src/components/admin/StaffControlsPanel.jsx'),/An alert, not a stop/);
+ assert.match(read('src/components/billing/MessageUsageCard.jsx'),/It is an alert, not a stop/);
+});
+
+test('help explains allowances, alerts, the abuse limit, voice call length and busy voice, and nothing promises a hard stop',()=>{
+ const raw=read('server/content/engage-help.json');
+ assert.ok(raw.includes('\r\n'),'the help file keeps its Windows line endings');
+ const arts=JSON.parse(raw),by=Object.fromEntries(arts.map((a:any)=>[a.key,a]));
+ assert.match(by['message-limits'].body,/alerts, not limits[\s\S]*80% and again at 100%[\s\S]*keeps answering every visitor past 100%[\s\S]*12 messages a minute[\s\S]*60[\s\S]*leave their details/);
+ assert.doesNotMatch(by['message-limits'].body,/When a limit is reached|protect it from runaway use/);
+ assert.match(by['voice-call-length'].body,/20 minutes[\s\S]*Two minutes before the end[\s\S]*kept[\s\S]*10 voice calls[\s\S]*type their question/);
+ assert.match(by['voice-natural'].body,/up to 20 minutes/);assert.doesNotMatch(by['voice-natural'].body,/15-minute limit/);
+ assert.doesNotMatch(by['bridal-speech-engine'].body,/fifteen minutes/);
+ assert.match(by['staff-controls'].body,/no number here stops a paying customer's genuine visitors/);
+ assert.match(by['customer-dashboard'].body,/Visitor messages today/);
+ const all=arts.map((a:any)=>a.title+' '+a.body).join('\n');
+ assert.doesNotMatch(all,/—/);
+ assert.doesNotMatch(all,/reached its (?:current )?usage limit|message limit\. Start a new conversation|15-minute limit|session limit/i);
+});

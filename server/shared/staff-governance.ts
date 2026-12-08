@@ -2,8 +2,11 @@
 //
 // Roles (as in Revenue Office): a platform owner and a platform administrator. Owners manage staff, archive or erase
 // customers, export a customer's data, edit plans and prices and approve discounts. Administrators do everything
-// else. Every super admin from before v0.7 carries no staff_role and is read as an owner, so nobody lost access
-// when roles arrived; new staff are issued as administrators unless an owner chooses otherwise.
+// else. New staff are issued as administrators unless an owner chooses otherwise.
+// v0.7 fix-staff (RC2 audit): a staff account with no staff_role is an administrator, not an owner, so a forgotten or
+// lost role never grants owner powers. Owners are the accounts explicitly marked owner (the bootstrap account is), plus
+// every email in ENGAGE_PLATFORM_OWNERS, which are always owners whatever is stored: the operator's guarantee that the
+// platform always has at least one owner and can never be locked out of owner-only actions.
 import {recordStaffAudit} from './staff-audit.ts';
 
 export const STAFF_ROLES=['owner','administrator'] as const;
@@ -13,12 +16,14 @@ export const STAFF_ROLE_LABELS:Record<StaffRole,string>={owner:'Platform owner',
 export const OWNER_ONLY=['manage staff','archive or erase customers','export customer data','edit plans and prices','approve discounts'];
 
 export const isStaff=(user:any)=>!!user&&user.role==='admin'&&!user.pilot_workspace_id&&!user.disabled;
+export const configuredOwners=(env:any=process.env)=>new Set(String(env.ENGAGE_PLATFORM_OWNERS||'').split(',').map(item=>item.trim().toLowerCase()).filter(Boolean));
+// Stored value (and the account's email) to role: explicit 'owner', or a configured platform owner, is an owner;
+// anything else, including a missing value, is an administrator.
+export const storedStaffRole=(value:any,email:any=''):StaffRole=>value==='owner'||configuredOwners().has(String(email||'').trim().toLowerCase())?'owner':'administrator';
 export function staffRole(user:any):StaffRole|null{
  if(!isStaff(user))return null;
- return user.staff_role==='administrator'?'administrator':'owner';
+ return storedStaffRole(user.staff_role,user.email);
 }
-// Stored value to role: anything that is not 'administrator' (including a missing value) is an owner.
-export const storedStaffRole=(value:any):StaffRole=>value==='administrator'?'administrator':'owner';
 
 // Returns null when allowed, otherwise the Response to send. Use: const denied=requireStaffRole(user,'owner');if(denied)return denied;
 export function requireStaffRole(user:any,role:StaffRole='administrator'){
@@ -80,9 +85,26 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'customer.export_requested':'Data export requested','customer.export_downloaded':'Data export downloaded',
  'customer.user_added':'Customer user added','customer.user_role_changed':'Customer user role changed','customer.user_removed':'Customer user removed',
  'customer.owner_transferred':'Primary admin transferred','customer.user_invited':'Invitation sent','customer.user_deactivated':'Customer user deactivated','customer.user_reactivated':'Customer user reactivated',
- 'customer.staff_controls_saved':'Staff controls saved','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
+ 'customer.staff_controls_saved':'Staff controls saved','customer.feature_on':'Feature switched on for this customer','customer.feature_off':'Feature switched off for this customer','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
  'customer.ai_settings_saved':'AI and voice settings saved','customer.usage_settings_saved':'Usage and data settings saved','customer.commercial_request_status':'Upgrade or credit request status changed',
  'customer.pilot_issued':'Pilot access issued','customer.pilot_revoked':'Pilot access revoked','customer.settings_saved_by_staff':'Assistant settings saved by staff',
  'platform.pilot_toggled':'Pilot access switched','platform.speed_reference_saved':'Speed reference saved','platform.guardrails_saved':'Guardrails saved',
  'staff.access_issued':'Staff access issued','staff.access_revoked':'Staff access revoked','staff.role_changed':'Staff role changed',
+ // e2e-staff: every action other streams record, so the audit log and timeline never show a raw code.
+ 'customer.created':'Customer created (onboarding started)','customer.purged':'Customer erased (30-day purge)','customer.legal_hold_lifted':'Legal hold lifted','customer.onboarding_finished':'Onboarding finished',
+ 'kill_switch.platform.off':'Platform switch: every assistant off','kill_switch.platform.on':'Platform switch: assistants back on',
+ 'kill_switch.detent.off':'Detent switch off for this customer','kill_switch.detent.on':'Detent switch on for this customer',
+ 'kill_switch.customer.off':'Customer switched their assistant off','kill_switch.customer.on':'Customer switched their assistant on',
+ 'plan.assign':'Plan assigned','plan.update':'Plan changed','plan.restated':'Plan changed with closed months restated','plan.change_applied':'Scheduled plan change applied','billing.alerts':'Usage alerts changed',
+ 'plan_catalogue.create':'Plan added to the catalogue','plan_catalogue.update':'Catalogue plan changed','plan_catalogue.cap':'Conversation cap changed',
+ 'care.settings_changed':'Health and alert settings changed','onboarding.item_added':'Onboarding checklist item added','onboarding.item_changed':'Onboarding checklist item changed','onboarding.owner_changed':'Onboarding owner changed',
+ 'commerce.settings_saved':'Shop and payments settings saved','commerce.shopify_connected':'Shopify connected','commerce.stripe_connected':'Stripe connected','commerce.exception_resolved':'Order exception resolved','commerce.reconciliation_run':'Order reconciliation run',
+ 'detent_actions.set_policy':'Detent Actions policy changed','proactive_message.create':'Proactive message added','proactive_message.update':'Proactive message changed','proactive_message.delete':'Proactive message removed',
+ 'provider_rate.create':'Provider rate added','provider_rate.update':'Provider rate changed','provider_rate.delete':'Provider rate removed','provider_costs.import':'Provider costs imported',
+ 'logo.upload':'Logo uploaded','logo.remove':'Logo removed','workspace.openai_project':'OpenAI project changed',
 };
+// A readable name for any action, including one recorded by a stream that has not added a label yet.
+export function auditLabel(action:string){
+ if(AUDIT_ACTION_LABELS[action])return AUDIT_ACTION_LABELS[action];
+ const text=String(action||'').replace(/[._]+/g,' ').trim();return text?text[0].toUpperCase()+text.slice(1):'Staff action';
+}

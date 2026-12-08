@@ -3,6 +3,7 @@ import {base44} from '@/api/base44Client';
 import {createVoiceCapture} from '@/lib/voiceCapture';
 import {transcribeRecording} from '@/lib/voiceUpload';
 import {isLikelyEcho} from '@/lib/speechOnset';
+import {VOICE_TIME_UP_TEXT} from '@/lib/voiceLimits';
 const read=response=>response?.data??response;
 const errorText=error=>error?.name==='NotAllowedError'?'Microphone access was blocked. Allow it in your browser settings, or type your question.':error?.name==='NotFoundError'?'No microphone was found. Connect one or type your question.':error?.response?.data?.error||error?.message||'Voice could not complete this turn. Please type or try again.';
 export default function useVoiceConversation(options) {
@@ -47,7 +48,9 @@ export default function useVoiceConversation(options) {
    },fail,()=>{if(speaking.current&&!cut.current){cut.current=true;device.current?.interrupt();}latest.current.onVisitorSpeech?.();});
    if(!active.current||version!==epoch.current){capture.dispose();return;}
    device.current=capture;listen();
-   timer.current=setTimeout(()=>{stop();latest.current.onError('Voice session ended after five minutes. Start voice again to continue.');},300000);
+   // v0.7 limits: the same call length as the server (the customer's voice call minutes, default 20); it was a fixed 5 minutes.
+   const minutes=Math.min(120,Math.max(5,Number(latest.current.callMinutes)||20));
+   timer.current=setTimeout(()=>{stop();latest.current.onNotice?.({id:'time_up',kind:'time_up',text:VOICE_TIME_UP_TEXT});},minutes*60_000);
   }catch(error){if(active.current&&version===epoch.current)fail(error);}
  };
  useEffect(()=>{

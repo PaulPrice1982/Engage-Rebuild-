@@ -2,19 +2,21 @@
 //
 // Run from the application folder (the one holding .env) in an Administrator PowerShell window:
 //   node --env-file=.env --import tsx scripts/prod-schema.ts --review
-//       Package only, no database: database/001-initial.sql and every reviewed migration (002 to 016) must match the
+//       Package only, no database: database/001-initial.sql and every reviewed migration (002 to 024) must match the
 //       checksums in deploy/dev-schema-review.json and pass the additive-only rules in server/runtime/dev-schema-review.mjs.
 //   node --env-file=.env --import tsx scripts/prod-schema.ts --check
 //       The review, then a READ-ONLY look at the database named in .env: lists any Engage table that is missing.
 //       Exit code 0 means every table is present, 3 means tables are missing (run --apply), 1 means an error.
 //   node --env-file=.env --import tsx scripts/prod-schema.ts --apply --database <the SQL_DATABASE value from .env>
-//       The review, then 001-initial.sql in one transaction (it creates only tables that do not exist yet), then each
-//       reviewed migration 002 to 016 in order, each in its own transaction (each is a no-op when its tables exist),
+//       The review, then 001-initial.sql: its tables in one transaction (it creates only tables that do not exist yet) and each
+//       index batch after the index marker on its own, then each
+//       reviewed migration 002 to 024 in order, each in its own transaction (each is a no-op when its tables exist),
 //       then the check again. --database must repeat the database name, so the wrong database cannot be changed by mistake.
 //
 // The application's SQL login normally cannot create tables. For --apply, set DETENT_MIGRATION_SQL_USER and
 // DETENT_MIGRATION_SQL_PASSWORD in that PowerShell window only (never in .env); they replace SQL_USER and SQL_PASSWORD for
 // this run. Nothing here prints a password, a key or a connection string.
+import {splitSchemaScript} from '../server/runtime/schema-indexes.mjs';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -26,6 +28,9 @@ export const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'
 export function schemaTables(sqlText:string){return [...String(sqlText).matchAll(/CREATE TABLE \[engage\]\.\[([^\]]+)\]/g)].map(match=>match[1]);}
 
 // What to do, from the command line and environment. Throws a plain-English error for anything unsafe.
+// 001-initial.sql as production runs it: the table batches (one transaction) and the guarded index batches after the
+// '-- engage:index-batches' marker (each on its own).
+export const schemaSteps=(sourceSchema:string)=>splitSchemaScript(sourceSchema) as {tables:string[],indexes:string[]};
 export function planFromArgs(argv:string[],env:any=process.env){
  const mode=['--review','--check','--apply'].find(flag=>argv.includes(flag));
  if(!mode)throw Error('Choose --review, --check or --apply.');
@@ -77,8 +82,13 @@ async function main(){
   const sql=(await import('mssql')).default,pool=await store.database(),transaction=new sql.Transaction(pool);let begun=false;
   try{
    await transaction.begin();begun=true;
-   for(const batch of review.sourceSchema.split(/^GO\s*$/mi))if(batch.trim())await new sql.Request(transaction).batch(batch);
-   await transaction.commit();begun=false;console.log('Step 1 of 2: 001-initial.sql committed.');
+   const {tables,indexes}=schemaSteps(review.sourceSchema);
+   for(const batch of tables)await new sql.Request(transaction).batch(batch);
+   await transaction.commit();begun=false;
+   // RC2: after the '-- engage:index-batches' marker each guarded index batch runs on its own (its own transaction), as
+   // scripts/migrate.ts and Update-Application-Backends.ps1 do, so a long index build never holds the table transaction.
+   for(const batch of indexes)await new sql.Request(pool).batch(batch);
+   console.log('Step 1 of 2: 001-initial.sql committed ('+tables.length+' table batches in one transaction, '+indexes.length+' index batches each on its own).');
   }catch(error){if(begun)await transaction.rollback().catch(()=>{});throw error;}
   const {applyReviewedMigrations}=await import('../server/runtime/apply-dev-schema.ts');
   const applied=await applyReviewedMigrations(review.migrations);

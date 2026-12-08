@@ -1,13 +1,15 @@
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import WebSocket,{WebSocketServer} from 'ws';
 import {conversationTurn} from '../functions/converseWithAgent/entry.ts';
-import {LIVE_VOICE_MAX_MS,LIVE_VOICE_ORIGIN} from '../shared/live-voice.ts';
+import {LIVE_VOICE_ORIGIN} from '../shared/live-voice.ts';
+import {voiceCallLimitMs} from '../shared/voice-capacity.ts';
 import {bridalSpeechEngine,speechEnginePath} from '../shared/speech-engine.ts';
 import {dbContext,entity} from './store.ts';
 import {bridalUpstreamHeader,bridalWelcomeVoice,hasBridalUpstreamSecret,matchesBridalUpstreamToken} from './speech-engine-settings.ts';
 import {assistantOpening,readAssistantBehaviour} from '../shared/assistant-behaviour.mjs';
 import {createApplicationVoiceOutput} from '../shared/eleven-voice-output.ts';
 import {elevenSpeech,recordElevenUsage} from '../shared/elevenlabs.ts';
+import {PENDING_STATUS,answeredResponse} from '../shared/conversation-turns.ts';
 
 const byConversation = new Map();
 const byLease = new Map();
@@ -113,6 +115,8 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
   headers.delete('transfer-encoding');
   const entry = {
    id:leaseToken(),secret:leaseToken(),workspaceId:auth.workspace.id,conversationId:conversation.id,
+   // The call length is decided here, where the workspace is known; the socket handler below has no auth in scope.
+   callLimitMs:voiceCallLimitMs(auth.workspace),
    providerId,closed:false,error:'',voiceState:'starting',seq:0,turns:[],
    formVersion:conversation.voice_form?.version,socket:null,controller:null,timer:null,close:null,
    audio:[],audioError:'',speech:null,ready:null,
@@ -146,13 +150,13 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
    const result = await conversationTurn(request,{...control,settleConfirmation:control.spoken});
    const reply = await result.json();
    if (result.status === 400 && control.fieldEdits) return {formEditErrors:reply.fields||{details:reply.error}};
-   if (result.status === 409) {
+   if (result.status === 409 || result.status === PENDING_STATUS) {
     const fresh = await entity('Conversation').get(conversation.id);
     entry.formVersion = fresh?.voice_form?.version;
     if (!control.isCurrent()) return null;
    }
    if (result.status === 403) { entry.close(); return null; }
-   if (!result.ok) throw Error('Voice answer unavailable.');
+   if (!answeredResponse(result)) throw Error('Voice answer unavailable.');
    if (!reply.knowledgeReview) entry.formVersion = reply.bd?.voiceForm?.version;
    return reply;
   });
@@ -185,7 +189,7 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
   byConversation.set(providerId,entry);
   entry.timer = setTimeout(entry.close,20000);
   entry.timer.unref();
-  return {id:entry.id,secret:entry.secret,conversationToken:token,voiceProvider:'elevenlabs-speech-engine',maxDurationMs:LIVE_VOICE_MAX_MS};
+  return {id:entry.id,secret:entry.secret,conversationToken:token,voiceProvider:'elevenlabs-speech-engine',maxDurationMs:voiceCallLimitMs(auth.workspace)};
  } finally { starting--; }
 }
 
@@ -218,7 +222,7 @@ export function attachSpeechEngine(server) {
      entry.socket = ws;
      entry.voiceState = null;
      clearTimeout(entry.timer);
-     entry.timer = setTimeout(entry.close,LIVE_VOICE_MAX_MS);
+     entry.timer = setTimeout(entry.close,entry.callLimitMs);
      entry.timer.unref();
      entry.ready();
      return;

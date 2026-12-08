@@ -22,6 +22,7 @@ async function freshDatabase(name:string){
 // Tables this fixture lacks: TranscriptImport (003) and, since spec v3.1, the migration 004 tables (and since v0.7, 012). Updated because the
 // package now carries migration 004 as well; the checks on 003 itself are unchanged.
 const ADDED=REVIEWED_MIGRATIONS.slice(1).flatMap((item:any)=>item.tables);
+const INDEX_TABLES=new Set(REVIEWED_MIGRATIONS.flatMap((item:any)=>item.indexOn||[]));
 const job=(n:number)=>({id:'import-'+'b'.repeat(11)+n+'-1',revision:1,status:'proposed',file_name:'call-'+n+'.txt',format:'txt',purpose:'workflow_design',checksum:String(n).repeat(64),
  created_at:new Date().toISOString(),created_by:'owner@example.invalid',expires_at:expiry(),flags:[],redaction:{counts:{}},turns:[{id:'t1',speaker:'visitor',text:'Synthetic'}],proposal:{items:[{id:'p1',kind:'route'}]},merged_items:[]});
 
@@ -52,7 +53,10 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,[],'Repeatable');
   const after=await columns();
   for(const column of before)assert.ok(after.some(next=>JSON.stringify(next)===JSON.stringify(column)),'Existing column unchanged: '+column.table_name+'.'+column.column_name);
-  assert.ok(after.filter(column=>!ADDED.includes(column.table_name)).length===before.length,'No column was added to an existing table');
+  // RC2: an index-only migration (022) may add idx_ lookup columns to the tables its review names (indexOn); no other
+  // column may be added to an existing table.
+  const lookup=(column:any)=>INDEX_TABLES.has(column.table_name)&&/^idx_/.test(column.column_name);
+  assert.ok(after.filter(column=>!ADDED.includes(column.table_name)&&!lookup(column)).length===before.filter(column=>!lookup(column)).length,'No column was added to an existing table');
   const indexes=(await query("SELECT i.name FROM sys.indexes i JOIN sys.tables t ON t.object_id=i.object_id WHERE t.name='TranscriptImport' AND i.name IS NOT NULL ORDER BY i.name")).recordset.map((row:any)=>row.name);
   assert.ok(indexes.includes('IX_TranscriptImport_workspace_id')&&indexes.includes('IX_TranscriptImport_created'));
 
@@ -76,20 +80,14 @@ test('real SQL: migration 003 upgrades, rolls back on failure, repeats, moves in
   await entity('TranscriptImport').deleteMany({workspace_id:workspace.id});
   await atomic('rollback-003',()=>batches(rollback));
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,['TranscriptImport'],'An empty table is removed');
-  // v0.7: every reviewed v0.7 migration is rolled back with its own script, newest first, each refusing tables that hold
-  // rows (016 Detent Actions, 015 proactive messages, 014 handoff, 013 customer care, 012 conversation audit, 011 commerce, 010 provider costs,
-  // 007 billing, 005 staff console). Added because the package now carries them; without them the earlier schema is not reached.
-  await atomic('rollback-016',async()=>batches(await read('database/rollback/016-detent-actions.sql')));
-  await atomic('rollback-015',async()=>batches(await read('database/rollback/015-proactive-messages.sql')));
-  await atomic('rollback-014',async()=>batches(await read('database/rollback/014-handoff.sql')));
-  await atomic('rollback-013',async()=>batches(await read('database/rollback/013-customer-care.sql')));
-  await atomic('rollback-012',async()=>batches(await read('database/rollback/012-conversation-audit.sql')));
-  await atomic('rollback-011',async()=>batches(await read('database/rollback/011-commerce.sql')));
-  await atomic('rollback-010',async()=>batches(await read('database/rollback/010-provider-costs.sql')));
-  await atomic('rollback-007',async()=>batches(await read('database/rollback/007-billing.sql')));
-  await atomic('rollback-005',async()=>batches(await read('database/rollback/005-staff-console.sql')));
-  // Migration 004 is rolled back with its own script, which also refuses tables that hold rows.
-  await atomic('rollback-004',async()=>batches(await read('database/rollback/004-spec-v31.sql')));
+  // Every reviewed migration after 003 (004 to the newest) is rolled back with its own script in database/rollback/,
+  // newest first, each refusing tables that hold rows (an index-only one removes its indexes and lookup columns).
+  // RC2: derived from REVIEWED_MIGRATIONS so a new migration cannot leave the earlier schema unreachable (it once
+  // stopped at 016 and missed 018, 022 and 024).
+  for(const item of [...REVIEWED_MIGRATIONS].reverse()){
+   const name=String(item.file).split('/').pop() as string;if(name<='003')continue;
+   await atomic('rollback-'+name.slice(0,3),async()=>batches(await read('database/rollback/'+name)));
+  }
   assert.deepEqual((await featureSchemaState(ALL_FEATURE_TABLES)).missing,ADDED,'The empty v3.1 tables are removed');
   assert.deepEqual(await columns(),before,'Rolled back exactly to the earlier schema');
   assert.deepEqual(readState(await entity('Conversation').get(conversation.id)).facts,state.facts,'Conversations survive the rollback');

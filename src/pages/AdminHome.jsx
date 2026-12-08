@@ -1,6 +1,8 @@
 import TelemetryDashboard from '@/components/TelemetryDashboard';
 import PlatformControlsPanel from '@/components/admin/PlatformControlsPanel';
+import {PlatformSwitchCard} from '@/components/AssistantSwitch';
 import GuidanceRetirementPanel from '@/components/admin/GuidanceRetirementPanel';
+import UsageAlertFlags from '@/components/admin/UsageAlertFlags';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
@@ -59,6 +61,9 @@ export default function AdminHome() {
         </p>
       </div>
 
+      {/* v0.7 staff e2e: the platform kill switch sits at the top of Overview, before the figures, so it is found at once.
+          Its confirmation is unchanged (components/AssistantSwitch.jsx). */}
+      <section className="mt-6" aria-label="Platform kill switch"><PlatformSwitchCard/></section>
       {error && <p role="alert" className="mt-6 text-sm">{error}</p>}
       <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Customers" value={stats?.workspaces}  />
@@ -69,6 +74,7 @@ export default function AdminHome() {
         <StatCard label="ARR" value={revenue && !revenue.error ? perCurrency(revenue.arr) : undefined} hint="MRR x 12, per plan currency" />
       </div>
 
+      <div className="mt-8"><UsageAlertFlags/></div>
       <div className="mt-8"><TelemetryDashboard platform/></div>
       <div className="mt-8"><PlatformControlsPanel/></div>
       <div className="mt-8"><GuidanceRetirementPanel/></div>

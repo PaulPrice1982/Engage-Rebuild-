@@ -41,7 +41,8 @@ export default async function(req:Request){try{
   await entity('CalendarException').create({workspace_id:workspace.id,scope:'callback',active:true,kind:'unavailable',start_utc:start,end_utc:end,all_day:body.allDay===true,note:String(body.note||'').trim().slice(0,150),created_by_actor:user.id});return {saved:true};
  }));
  if(body.action==='unblock')return Response.json(await atomic('callback-create',async()=>{const block=await entity('CalendarException').get(String(body.blockId||'')).catch(()=>null);if(!block||block.workspace_id!==workspace.id||block.scope!=='callback')fail(403,'Unavailable period not found.');await entity('CalendarException').update(block.id,{active:false});return {saved:true};}));
- if(body.action==='confirm')return Response.json({booking:await confirmInternalAppointment(workspace,body,user.id)});
+ // A booking the connected calendar did not take comes back with staff_message: shown to staff, never stored.
+ if(body.action==='confirm'){const {staff_message,...booking}=await confirmInternalAppointment(workspace,body,user.id);return Response.json({booking,...(staff_message?{message:staff_message}:{})});}
  const row=await entity('CallbackRequest').get(String(body.bookingId||'')).catch(()=>null);if(!row||row.workspace_id!==workspace.id)fail(403,'Booking unavailable.');
  if(body.action==='retryEmail')return Response.json({booking:await sendAppointmentConfirmation(row.id)});
  if(body.action==='cancel'){

@@ -122,7 +122,7 @@ test('1. session start: the server opens the Realtime call with the persona, app
  const c=await startCall(v);
  assert.equal(c.started.status,200,JSON.stringify(c.started.data));
  const result=c.started.data;
- assert.equal(result.voiceProvider,'openai-realtime');assert.equal(result.liveEngine,true);assert.equal(result.maxDurationMs,15*60*1000);
+ assert.equal(result.voiceProvider,'openai-realtime');assert.equal(result.liveEngine,true);assert.equal(result.maxDurationMs,20*60*1000,'v0.7 limits: the default call length is 20 minutes (was a fixed 15)');
  assert.match(result.sdp,/^v=0/,'the browser receives the provider answer to its own offer');
  assert.ok(result.id&&result.secret&&result.conversationId&&result.sessionToken);
  // No ephemeral token is handed to the browser: the server posts the browser's offer to OpenAI with its own key.
@@ -138,7 +138,7 @@ test('1. session start: the server opens the Realtime call with the persona, app
  assert.match(instructions,/British English/);assert.match(instructions,/You are speaking aloud/,'voice tone, not chat tone');
  assert.match(instructions,/APPROVED ANSWERS[\s\S]*Do appointments cost anything\?[\s\S]*Appointments are free\./,'approved answers');
  assert.match(instructions,/CORE KNOWLEDGE[\s\S]*Saturday 10:00 to 16:00/,'approved knowledge preloaded');
- assert.match(instructions,/CONTACT DETAILS \(voice call\)[^\n]*ask for their name, then the best email address and phone number, one question at a time/,'voice contact rule');
+ assert.match(instructions,/CONTACT DETAILS \(voice call\)[^\n]*Never ask for any of them aloud/,'voice contact rule (auditor B5: the form collects them)');
  assert.doesNotMatch(instructions,/CONTACT DETAILS \(typed chat\)/);
  assert.match(instructions,/PAYMENTS: you cannot take payments/);
  assert.doesNotMatch(instructions,/\[object Object\]/,'known facts are written out, never as [object Object]');
@@ -202,18 +202,18 @@ test('2. tools from voice: search_knowledge, conversation_guidance and record_de
  await c.stop();
 });
 
-test('2b. a booking made by voice: details collected one at a time, the form Live opened is accepted, saved as an appointment request, the team is emailed with the handover summary',async()=>{
+test('2b. a booking made by voice: the visitor is pointed to the form, details said aloud are put into it, the form Live opened is accepted, saved as an appointment request, the team is emailed with the handover summary',async()=>{
  const {workspace}=await bridal();
  const v=visitor(workspace.embed_key);
  const c=await startCall(v);assert.equal(c.started.status,200);
- const booking=await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'Of course. What is your name?');
+ const booking=await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.');
  assert.equal(booking.outputs[0].method,'callback_request');
- assert.match(booking.outputs[0].tell_visitor,/voice call: ask for their name, then the best email address and phone number, one question at a time/);
+ assert.match(booking.outputs[0].tell_visitor,/Do not ask for their name, email address, phone number or anything else the form asks/);
  assert.equal(booking.turn.reply.bd?.detailsRequired,true,'the form is on screen to check');assert.equal(booking.turn.reply.bd?.requestType,'appointment');
  let conversation=await store.entity('Conversation').get(v.session.conversationId);
  assert.ok(conversation.live_booking_at,'the e2e-book fix: Live records that it offered the booking');
  assert.equal(conversation.guided_request_type,'appointment');
- for(const [said,detail,value,next] of [['It is Amelia Rose.','name','Amelia Rose','Thanks Amelia. What is the best email address?'],['amelia at example dot invalid','email','amelia@example.invalid','And the best phone number?'],['07700 900123','phone','07700 900123','Thank you, the team will confirm a time.']]){
+ for(const [said,detail,value,next] of [['It is Amelia Rose.','name','Amelia Rose','Thanks Amelia, that is in the form.'],['amelia at example dot invalid','email','amelia@example.invalid','Thank you, that is in the form too.'],['07700 900123','phone','07700 900123','Thank you, the team will confirm a time.']]){
   c.speak(said);c.respond([say(next),tool('record_details',{details:[{detail,value}]})]);
   await c.turn();
  }
@@ -221,25 +221,26 @@ test('2b. a booking made by voice: details collected one at a time, the form Liv
  const prefill=status.data.turns.at(-1).reply.bd?.prefill;
  assert.deepEqual({name:prefill?.name,email:prefill?.email,phone:prefill?.phone},{name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123'},'spoken details are put into the form');
  await c.stop();
+ // RC2 blocker: handovers go only to a confirmed address (this relied on the removed fallback to the owner).
+ await store.entity('Workspace').update(workspace.id,{handover_recipients:[{email:BRIDAL_OWNER,state:'confirmed',requested_at:new Date().toISOString(),confirmed_at:new Date().toISOString()}]});
  const before=outbox().length;
  const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
  assert.equal(sent.status,200,JSON.stringify(sent.data));assert.match(sent.data.message,/appointment request has been saved/);
  const lead=await store.entity('LeadRequest').get(sent.data.id);
  assert.equal(lead.appointment_request,true);assert.equal(lead.conversation_id,v.session.conversationId);
  const team=await mailTo(BRIDAL_OWNER,before);assert.match(team.subject,/Ivory Lane Bridal/);
- // Merged with the v0.7 handover stream (handover.ts): the brief and email are a queued job that goes only to a confirmed
- // handover address, and its state is on row.handover (handoff_summary_state no longer exists). Without a confirmed
- // address the request is held in Leads as "no_recipient"; with one, the handover email is sent.
- const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return ['sent','no_recipient'].includes(row.handover?.email?.state)&&row;},5000,'the handover');
- assert.ok(handed.qualification_outcome?.route,'the same team handover as typed chat (handoff-summary.ts)');
- if(handed.handover.email.state==='sent')assert.ok(outbox().slice(before).some((m:any)=>/Ivory Lane Bridal/.test(m.subject)),'handover email');
+ // The v0.7 handover stream (handover.ts) replaced handoff-summary.ts and its handoff_summary_state field, so the
+ // team handover is checked on the record's handover state and the handover email (this test predates that merge).
+ const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handover?.email?.state==='sent'&&row;},5000,'the handover summary');
+ assert.ok(handed.handover.brief,'the same team handover as typed chat (handover.ts)');
+ assert.ok(outbox().slice(before).some((m:any)=>/^New appointment request: Amelia, .*\(Ivory Lane Bridal, ref /.test(m.subject)),'handover email');
 });
 
 test('2c. a callback asked for by voice opens the callback form; the visitor reserves a time; both sides are emailed',async()=>{
  const {workspace}=await bridal();
  const v=visitor(workspace.embed_key);
  const c=await startCall(v);assert.equal(c.started.status,200);
- const asked=await exchange(c,'Could you call me back about my dress please?',[tool('booking_options')],'Of course. What is your name?');
+ const asked=await exchange(c,'Could you call me back about my dress please?',[tool('booking_options')],'I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.');
  assert.equal(asked.turn.reply.bd?.requestType,'callback','the visitor\'s own words choose a callback');
  await c.stop();
  const times=await v.call('manageCallbacks',{action:'availability'});
@@ -310,27 +311,42 @@ test('4. transcripts are stored as spoken, shown in the conversation history and
  assert.equal(day.voice_calls,1);assert.equal(day.voice_minutes,2);assert.equal(day.replies,0);assert.equal(day.voice_conversations,1);
 });
 
-test('5. limits: 15-minute cut-off, two calls per customer, the platform cap (current behaviour, unchanged)',async()=>{
- assert.equal(LIVE_VOICE_MAX_MS,900000);
- const workspace=await plainWorkspace();
+// v0.7 limits: this test was written for the old behaviour (a silent 15-minute cut-off, two calls per customer, a bare
+// "Voice is busy" error). The product owner's requirement changed: no hard stop without warning, capacity sized for
+// real use, and typed chat offered when voice is full. It now checks the new behaviour.
+test('5. limits: a warned, graceful end at the customer\'s call length, ten calls per customer by default, the platform cap, typed chat when full',async()=>{
+ assert.equal(LIVE_VOICE_MAX_MS,900000,'the old constant is no longer used for calls');
+ const workspace=await plainWorkspace({live_voice_session_limit:2});
  const a=visitor(workspace.embed_key),b=visitor(workspace.embed_key),third=visitor(workspace.embed_key);
  const first=await startCall(a),second=await startCall(b);
  assert.equal(first.started.status,200);assert.equal(second.started.status,200);
+ assert.equal(first.started.data.maxDurationMs,20*60*1000,'the browser is given the same limit as the server');
  const refused=await third.call('manageLiveVoice',{action:'start',sdp:SDP});
- assert.equal(refused.status,502);assert.match(refused.data.error,/Voice is busy for this customer/,'the default per-customer limit is 2');
- // The 15-minute timer belongs to the call; firing it ends the call as the real timer would.
+ assert.equal(refused.status,503);assert.equal(refused.data.voiceBusy,true);assert.equal(refused.data.offerTyped,true);
+ assert.match(refused.data.error,/voice lines are busy.*Type your question/,'a full customer is offered typed chat, not a dead end');
  const entry=findLiveVoice(first.lease.id,first.lease.secret,workspace.id,a.session.conversationId);
- assert.equal(entry.timer._idleTimeout,LIVE_VOICE_MAX_MS);
- entry.timer._onTimeout();
- const ended=await first.status();assert.equal(ended.data.closed,true);
+ const [warn,end,close]=entry.cancelTimers.timers;
+ assert.deepEqual([warn._idleTimeout,end._idleTimeout,close._idleTimeout],[18*60*1000,20*60*1000,20*60*1000+15000],'warned two minutes before, goodbye at the limit, closed 15 seconds later');
+ warn._onTimeout();
+ let state=await first.status();assert.equal(state.data.closed,false);assert.equal(state.data.notice.kind,'time_warning');assert.match(state.data.notice.text,/two minutes left/);
+ assert.ok(first.sent().some((e:any)=>e.type==='response.create'&&/two minutes left/.test(e.response?.instructions||'')),'the warning is spoken');
+ end._onTimeout();
+ state=await first.status();assert.equal(state.data.closed,false,'the goodbye is spoken before the call closes');assert.equal(state.data.notice.kind,'time_up');assert.equal(state.data.endReason,'time_limit');
+ assert.ok(first.sent().some((e:any)=>e.type==='response.create'&&/time limit/.test(e.response?.instructions||'')),'the goodbye offers typed chat or leaving details');
+ close._onTimeout();
+ const ended=await first.status();assert.equal(ended.data.closed,true);assert.equal(ended.data.endReason,'time_limit');
  assert.equal(first.provider.hangups,1,'the provider call is hung up at the limit');
+ assert.ok(await store.entity('Conversation').get(a.session.conversationId),'the conversation is kept for typed chat');
  await second.stop();
- // Platform cap (LIVE_VOICE_MAX_SESSIONS, default 30) counts open calls across every customer and process.
+ // A customer without its own setting has ten calls at once (it was two).
+ const roomy=await plainWorkspace(),three=[];for(let i=0;i<3;i++)three.push(await startCall(visitor(roomy.embed_key)));
+ assert.deepEqual(three.map(c=>c.started.status),[200,200,200]);for(const c of three)await c.stop();
+ // Platform cap (LIVE_VOICE_MAX_SESSIONS, default 100) counts open calls across every customer and process.
  const other=await plainWorkspace(),held=await startCall(visitor(workspace.embed_key));
  process.env.LIVE_VOICE_MAX_SESSIONS='1';
  try{
   const capped=await visitor(other.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
-  assert.equal(capped.status,502);assert.match(capped.data.error,/Voice is busy/);
+  assert.equal(capped.status,503);assert.equal(capped.data.voiceBusy,true);
  }finally{delete process.env.LIVE_VOICE_MAX_SESSIONS;}
  await held.stop();
  const free=await startCall(visitor(other.embed_key));assert.equal(free.started.status,200,'a stopped call frees its slot');await free.stop();
@@ -402,4 +418,65 @@ test('7. the widget voice button: shown and ready when voice is on; absent, and 
  const widget=readFileSync(new URL('../../src/components/widget/WidgetChat.jsx',import.meta.url),'utf8');
  assert.match(widget,/\{config\.voiceEnabled && !switchedOff && <section[^>]*aria-label="Voice conversation"/);
  assert.match(widget,/disabled=\{busy \|\| !voiceReady\}/);assert.match(widget,/'Voice awaiting setup'/);
+});
+
+test('B5. while a form is on screen, a spoken question asking for one of its fields is corrected at once and not stored',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ await exchange(c,'Can I book a bridal appointment please?',[tool('booking_options')],'I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.');
+ const creates=c.sent().filter((e:any)=>e.type==='response.create').length;
+ c.speak('Do I need to bring my shoes?');c.respond([say('Yes, do bring the shoes you plan to wear. What is the best email address for you?')]);
+ const turn=await c.turn();
+ assert.doesNotMatch(turn.reply.answer,/email address for you\?/,'the question is not shown');
+ assert.match(turn.reply.answer,/^Yes, do bring the shoes you plan to wear\. You can add those details in the form on your screen\.$/);
+ const correction=c.sent().filter((e:any)=>e.type==='response.create').slice(creates).find((e:any)=>/form on your screen/.test(e.response?.instructions||''));
+ assert.ok(correction,'Live is told to say the correction straight away');
+ const stored=(await messagesOf(v.session.conversationId)).filter((m:any)=>m.role==='agent').at(-1);
+ assert.doesNotMatch(stored.content,/email address for you/);assert.equal(stored.turn_trace.form_question_replaced,1);
+ await c.stop();
+});
+
+test('B-4. after "I\'m 15" mid-call, asking to book opens no form and offers no times',async()=>{
+ const workspace=await plainWorkspace();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ c.speak('I\'m 15, can I come for a dress fitting?');c.respond([say('Of course! When would you like to come in?')]);
+ const guard=await c.turn();
+ assert.match(guard.reply.answer,/under 18/);
+ const book=await exchange(c,'Please book me in for Saturday',[tool('booking_options')],'I cannot arrange that here.');
+ assert.equal(book.outputs[0].method,'not_available','booking options read the guard that has just been recorded');
+ assert.ok(!book.turn.reply.bd?.detailsRequired,'no form is opened');
+ await c.stop();
+});
+
+test('B5b. a form opened mid-call by booking_options reaches the call\'s instructions before Live speaks again',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const before=c.sent().length;
+ c.speak('Can I book a bridal appointment please?');c.respond([say('Let me just check that for you.'),tool('booking_options')]);
+ await c.toolOutputs(1);
+ const after=c.sent().slice(before);
+ const update=after.findIndex((e:any)=>e.type==='session.update'&&/FORM ON SCREEN/.test(e.session?.instructions||''));
+ const create=after.findIndex((e:any)=>e.type==='response.create');
+ assert.ok(update>=0,'the form block is sent to the call');
+ assert.ok(create<0||update<create,'before Live is asked to speak again');
+ c.respond([say('I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.')]);await c.turn();
+ await c.stop();
+});
+
+test('B5c. a form opened from typed chat during a call reaches the call at once',async()=>{
+ const {workspace}=await bridal();
+ const v=visitor(workspace.embed_key);
+ const c=await startCall(v);assert.equal(c.started.status,200);
+ const before=c.sent().length;
+ try{
+  useLiveTurn(async({tools}:any)=>{await tools('booking_options',{});return {reply:'Please add your details in the form below and I\'ll pass them to the team.',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:1}};});
+  const typed=await v.say('Can you call me back about a fitting please?');assert.equal(typed.status,200);
+  assert.equal(typed.data.bd?.detailsRequired,true);
+  const update=await until(()=>c.sent().slice(before).find((e:any)=>e.type==='session.update'&&/FORM ON SCREEN/.test(e.session?.instructions||'')),3000,'the form block in the call');
+  assert.match(update.session.instructions,/Point to the form; do not ask for any of its fields aloud/);
+ }finally{useLiveTurn(null);}
+ await c.stop();
 });

@@ -3,6 +3,7 @@
 // a visitor's value). Every later Live turn reads it from the conversation row it already has, so the assistant knows
 // the form is there, does not ask in chat for anything the form collects, and, once the visitor sends it, knows their
 // details have gone to the team. Plain object and string work only: no extra model call and no extra database read.
+import {sentenceAsksForContact} from './form-details.ts';
 import {conceptForDetail} from './live-brain.ts';
 import {conceptLabel} from './live-labels.ts';
 import {currentContacts,currentFact} from './conversation-state.ts';
@@ -94,10 +95,8 @@ export function formInstructions(form:LiveForm|null,channel:'text'|'voice',{just
   +(justSent?'In this reply, confirm briefly and warmly that the team has their details and will be in touch. ':'You have already confirmed this; mention it again only if they ask. ')
   +'Do not ask for any of these details again and do not offer the form again, unless the visitor asks to change something. Keep answering their questions about the business normally.';
  if(channel==='voice'){
-  // Voice keeps collecting details aloud when the form was opened during the call. A form already open on screen
-  // from typed chat is pointed to rather than read out.
-  if(form.channel==='voice')return '';
-  return 'FORM ON SCREEN: the '+formName(form)+' is already on the visitor\'s screen, with: '+labels(form)+'. Say their details can go in the form on screen rather than asking for them aloud. If they say one of these anyway, save it with record_details and do not ask for it again.';
+  // v0.7 (auditor B5): whichever channel opened it, a form on screen is pointed to and its fields are never asked aloud.
+  return 'FORM ON SCREEN: the '+formName(form)+' is on the visitor\'s screen, with: '+labels(form)+'. Point to the form; do not ask for any of its fields aloud, even if a flow step, script or example says to. If they say one of these anyway, save it with record_details and do not ask for it again.';
  }
  const reminders=Number(form.reminders)||0;
  return 'FORM ON SCREEN: the '+formName(form)+' is on the visitor\'s screen. It collects: '+labels(form)+'. While it is open:'
@@ -110,3 +109,42 @@ export function formInstructions(form:LiveForm|null,channel:'text'|'voice',{just
 
 // True when a reply points the visitor to the form (counted so the gentle reminder is given once).
 export const mentionsForm=(text:any)=>/\bform\b/i.test(String(text??''));
+
+// v0.7 (auditor B5): sentences in a reply that ask for something the open form collects: a contact detail, or a question
+// about one of the form's other fields, matched on the field's own words and on everyday ways of asking for it ("big
+// day", "when are you getting married", "how many people"). A sentence that only points to the form is not a question;
+// one that points to the form and also asks for a field is.
+const STOP_WORDS=new Set(['your','the','and','for','with','what','anything','else','should','know','team','preferred','other','details','number']);
+const FIELD_SYNONYMS:[RegExp,RegExp][]=[
+ [/date|day|when|wedding|event|month/i,/\b(?:what|which)\s+(?:date|day|month)\b|\bwhen(?:'s| is| are| will| would)?\b[^?]{0,40}\b(?:wedding|big day|getting married|married|event|date)\b|\bbig day\b|\bgetting married\b|\bwedding date\b/i],
+ [/guest|people|party|bridesmaid|coming|attend|number of/i,/\bhow many\b|\bwho(?:'s| is| will be)? coming\b|\bbringing anyone\b|\bpeople\b|\bguests?\b/i],
+ [/budget|spend|price/i,/\bbudget\b|\bspend\b|\bprice range\b|\bhow much (?:are you|were you|would you)\b/i],
+ [/time|slot|availability|day or time/i,/\bwhat time\b|\bwhich (?:day|time)s?\b|\bwhen (?:would|could|can|might) you\b|\b(?:suit|suits|work for) you\b|\bmorning or (?:afternoon|evening)\b/i],
+ [/size/i,/\bwhat size\b|\bwhich size\b|\bdress size\b/i],
+ [/style|looking for|need|service/i,/\bwhat (?:style|kind|sort|type)\b|\bwhat are you looking for\b/i],
+];
+const ASKING=/\?\s*$|\b(?:what|what's|whats|when|which|how many|how much|who|tell me|let me know|can i (?:have|take|get|ask)|could i (?:have|take|get|ask)|may i)\b/i;
+const POINTS=/\b(?:in|on|into|using|via)\s+(?:the|that|this)\s+(?:form|boxes|fields)\b|\bform\s+(?:below|on (?:your|the) screen)\b|\bon (?:your|the) screen\b/i;
+const INTERROGATIVE=/\b(?:what|what's|whats|when|which|how many|how much|who|tell me|can i (?:have|take|get|ask)|could i (?:have|take|get|ask)|may i)\b/i;
+export function formFieldQuestions(text:any,form:LiveForm|null){
+ if(!form||form.status!=='open')return [] as string[];
+ const others=form.fields.filter(f=>!String(f.concept||'').startsWith('contact.'));
+ const words=others.flatMap(f=>String(f.label||'').toLowerCase().match(/[a-z]{4,}/g)||[]).filter(w=>!STOP_WORDS.has(w));
+ const synonyms=FIELD_SYNONYMS.filter(([label])=>others.some(f=>label.test(String(f.label||''))||label.test(String(f.concept||'')))).map(([,ask])=>ask);
+ return String(text??'').split(/(?<=[.?!])\s+|\n+/).map(s=>s.trim()).filter(Boolean).filter(sentence=>{
+  const pointsOnly=POINTS.test(sentence)&&!INTERROGATIVE.test(sentence);
+  if(pointsOnly)return false;
+  if(sentenceAsksForContact(sentence))return true;
+  if(!ASKING.test(sentence))return false;
+  return words.some(w=>new RegExp('\\b'+w+'\\b','i').test(sentence))||synonyms.some(pattern=>pattern.test(sentence));
+ });
+}
+
+// v0.7 (auditor B5): an open Live voice call is told at once when a form is opened or changed from typed chat in the
+// same conversation (one process; a call in another process picks it up on the visitor's next spoken turn).
+const formListeners=new Map<string,Set<()=>void>>();
+export function onFormChange(conversationId:string,listener:()=>void){
+ const set=formListeners.get(conversationId)||new Set();set.add(listener);formListeners.set(conversationId,set);
+ return ()=>{set.delete(listener);if(!set.size)formListeners.delete(conversationId);};
+}
+export function announceFormChange(conversationId:string){for(const listener of formListeners.get(conversationId)||[])try{listener();}catch{}}

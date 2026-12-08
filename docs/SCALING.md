@@ -43,6 +43,8 @@ This page says what v0.7 changed, what was measured and how, what must still be 
 
 It creates no table and changes no row. The rollback loses no data; lookups then read whole tables again.
 
+Production runs only `database/001-initial.sql`, so the same guarded batches are generated into 001 (after every table, behind the `-- engage:index-batches` marker, from `server/runtime/schema-indexes.mjs`). `deploy/Update-Application-Backends.ps1` and `pnpm db:migrate` run the tables in one transaction and then each index batch in its own transaction. On Dev, `server/runtime/apply-dev-schema.ts` runs 022 the same way (one short transaction per batch) and stops if any 022 index is then missing. See `docs/SQLSERVER-SCHEMA.md`.
+
 ## What was measured
 
 ### Statements per visitor turn and per widget check
@@ -139,10 +141,10 @@ Each process opens up to `SQL_POOL_MAX` connections (default 20, allowed 5 to 20
 
 The three composite indexes on `Message`, `Conversation` and `AgentUsage` read each table once. As written, 022 builds them offline: while each builds, writes to that table wait, and `Message` is written on every visitor turn. The three lookup columns are added to small tables and are quick.
 
-Before running 022 on production:
+Production gets these indexes from 001 on its next backend update (above). Before that update on a production database that already holds data:
 
 1. On a restored copy, record each table's size (`sp_spaceused 'engage.Message'` and the same for the other two) and time the script with `SET STATISTICS TIME ON`. Nothing here estimates that time; it depends on the data and the server.
-2. If the edition supports online index builds (Enterprise, Developer, Azure SQL), build the three large-table indexes online and resumable before running 022; 022 then finds them and skips them:
+2. If the edition supports online index builds (Enterprise, Developer, Azure SQL), build the three large-table indexes online and resumable before the update; 001 (and 022 on Dev) then finds them and skips them:
 
 ```sql
 CREATE INDEX [IX_Message_workspace_created] ON [engage].[Message] ([idx_workspace_id],[created_date]) WITH (ONLINE = ON, RESUMABLE = ON, MAXDOP = 2);
@@ -150,7 +152,7 @@ CREATE INDEX [IX_Conversation_workspace_created] ON [engage].[Conversation] ([id
 CREATE INDEX [IX_AgentUsage_workspace_created] ON [engage].[AgentUsage] ([idx_workspace_id],[created_date]) WITH (ONLINE = ON, RESUMABLE = ON, MAXDOP = 2);
 ```
 
-3. On Standard edition (no online builds), run 022 in a quiet window. Expect visitor turns to wait while the `Message` index builds.
+3. On Standard edition (no online builds), run the update in a quiet window. Expect visitor turns to wait while the `Message` index builds.
 4. Check the log and tempdb have room for the largest index.
 
 ### 4. A load run against SQL Server

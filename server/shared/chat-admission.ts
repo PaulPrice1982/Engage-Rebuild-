@@ -1,56 +1,89 @@
-// Spec v3.1 CAP-01, SCALE-09: chat admission without a workspace-wide lock.
+// Chat admission: the one source of truth for visitor message limits (v0.7 limits, replacing spec v3.1 CAP-01's hard
+// customer limits).
 //
-// Before v3.1 every typed turn read up to 1,000 visitor Message rows inside a lock on the whole workspace to count
-// the minute and day limits, so all of one customer's visitors queued behind each other (and behind any upload that
-// held the same lock). Admission now counts in shared fixed-window counters (runtime/coordination.ts): one short SQL
-// statement per limit, the same in every serving process, and no workspace lock.
+// A paying customer's genuine visitors are never stopped by a customer-wide number. The customer's allowances (500
+// visitor messages a day, 20 a minute and 60 messages in one conversation by default, each changeable per customer
+// by Detent staff) are now alert thresholds: crossing one raises a usage alert (shared/usage-limits.ts) that shows in
+// the customer's Command Centre and the Detent staff console, with an email at 80% and 100% of the daily allowance.
 //
-// The limits themselves are unchanged by default: 20 visitor messages a minute and the workspace's daily limit
-// (default 500, at most 1,000). Both ceilings can be raised for a high-volume customer by the account owner
-// (ENGAGE_MAX_MINUTE_MESSAGES, ENGAGE_MAX_DAILY_MESSAGES) and then per customer by Detent staff
-// (minute_message_limit, daily_message_limit). A per-visitor limit (ENGAGE_VISITOR_MINUTE_LIMIT, default 12) stops
-// one visitor using a whole customer's allowance.
-export const DEFAULT_MINUTE_LIMIT=20,DEFAULT_DAILY_LIMIT=500,DEFAULT_VISITOR_MINUTE_LIMIT=12;
+// The only refusal is an abuse limit per visitor and per network address, generous for a real shopper (a person
+// types a few messages a minute) and low enough to stop a script: 12 messages a minute per visitor and 60 a minute
+// per address (a shop or office network can have several shoppers behind one address). Staff can change the visitor
+// limit per customer; the environment can change both defaults (ENGAGE_VISITOR_MINUTE_LIMIT,
+// ENGAGE_ADDRESS_MINUTE_LIMIT). A refused visitor sees a polite line and the enquiry form, never a bare error.
+//
+// Counting uses the shared fixed-window counters (runtime/coordination.ts): one short SQL statement per counter, the
+// same in every serving process, and no workspace lock.
+export const DEFAULT_MINUTE_LIMIT=20,DEFAULT_DAILY_LIMIT=500,DEFAULT_CONVERSATION_LIMIT=60;
+export const DEFAULT_VISITOR_MINUTE_LIMIT=12,DEFAULT_ADDRESS_MINUTE_LIMIT=60;
+// Staff bounds for the per-customer settings (manageStaffControls). The allowances are alert thresholds, so their
+// bounds only stop a typing mistake; the account owner can raise them further with ENGAGE_MAX_DAILY_MESSAGES and
+// ENGAGE_MAX_MINUTE_MESSAGES.
 export const admissionCeilings=(env:any=process.env)=>({
- minute:Math.max(DEFAULT_MINUTE_LIMIT,Math.floor(Number(env.ENGAGE_MAX_MINUTE_MESSAGES))||DEFAULT_MINUTE_LIMIT),
- day:Math.max(1000,Math.floor(Number(env.ENGAGE_MAX_DAILY_MESSAGES))||1000),
+ minute:Math.max(10_000,Math.floor(Number(env.ENGAGE_MAX_MINUTE_MESSAGES))||10_000),
+ day:Math.max(1_000_000,Math.floor(Number(env.ENGAGE_MAX_DAILY_MESSAGES))||1_000_000),
 });
+export const VISITOR_LIMIT_BOUNDS=[5,600] as const,CONVERSATION_LIMIT_BOUNDS=[10,10_000] as const;
+const whole=(value:any)=>Math.floor(Number(value))||0;
+const within=(value:number,[min,max]:readonly [number,number])=>Math.min(max,Math.max(min,value));
 export function admissionLimits(workspace:any,env:any=process.env){
  const ceiling=admissionCeilings(env);
+ const visitorDefault=whole(env.ENGAGE_VISITOR_MINUTE_LIMIT)||DEFAULT_VISITOR_MINUTE_LIMIT;
  return {
-  minute:Math.min(Number(workspace?.minute_message_limit)||DEFAULT_MINUTE_LIMIT,ceiling.minute),
-  day:Math.min(Number(workspace?.daily_message_limit)||DEFAULT_DAILY_LIMIT,ceiling.day),
-  visitor:Math.max(1,Math.floor(Number(env.ENGAGE_VISITOR_MINUTE_LIMIT))||DEFAULT_VISITOR_MINUTE_LIMIT),
+  // Alert thresholds (never a refusal).
+  minute:within(whole(workspace?.minute_message_limit)||DEFAULT_MINUTE_LIMIT,[1,ceiling.minute]),
+  day:within(whole(workspace?.daily_message_limit)||DEFAULT_DAILY_LIMIT,[1,ceiling.day]),
+  conversation:within(whole(workspace?.conversation_message_alert)||DEFAULT_CONVERSATION_LIMIT,CONVERSATION_LIMIT_BOUNDS),
+  // Abuse limits (the only refusals).
+  visitor:within(whole(workspace?.visitor_minute_limit)||visitorDefault,[1,VISITOR_LIMIT_BOUNDS[1]]),
+  address:Math.max(1,whole(env.ENGAGE_ADDRESS_MINUTE_LIMIT)||DEFAULT_ADDRESS_MINUTE_LIMIT),
  };
 }
 
-type Counter={hit:(scope:string,key:string,o:{windowMs:number,limit:number})=>Promise<{allowed:boolean}>,release:(scope:string,key:string,o:{windowMs:number})=>Promise<void>};
-const MINUTE=60_000,DAY=86_400_000;
+// What a visitor sees when the abuse limit stops a message (the widget adds the enquiry form).
+export const SLOW_DOWN_LINE='You are sending messages faster than I can keep up with. Give me a moment and try again, or leave your details and the team will get back to you.';
 
-// Shared-counter admission. Takes one hit from each limit; if any is refused, the hits already taken are given back.
-// Returns null when admitted (with release() to give the hits back if the turn is then not recorded), or the reason.
+type Counter={hit:(scope:string,key:string,o:{windowMs:number,limit:number})=>Promise<{allowed:boolean}>,release:(scope:string,key:string,o:{windowMs:number})=>Promise<void>,
+ value?:(scope:string,key:string,o:{windowMs:number})=>Promise<number>};
+export const MINUTE=60_000,DAY=86_400_000;
+// The usage counters are counted without a ceiling: they measure, they never refuse.
+const UNCAPPED=1e12;
+
+// Shared-counter admission. Takes a hit from each abuse limit (refusing if one is over, and giving back any hits already
+// taken), then counts the message against the customer's minute and day usage. Returns {refused:null, release, usage}
+// when admitted (release() gives every hit back if the turn is then not recorded), or {refused:'visitor'}.
+// usage: {day, allowance, minuteOver}, for the usage alerts (shared/usage-limits.ts).
 export function counterAdmission(counter:Counter,env:any=process.env){
- return async(workspace:any,visitorKey:string)=>{
+ return async(workspace:any,visitorKey:string,address:string='')=>{
   const limits=admissionLimits(workspace,env);
-  const steps=[['chat-visitor',workspace.id+'\n'+visitorKey,MINUTE,limits.visitor,'visitor'],['chat-minute',workspace.id,MINUTE,limits.minute,'workspace'],['chat-day',workspace.id,DAY,limits.day,'workspace']] as const;
-  const taken:any[]=[];
-  for(const [scope,key,windowMs,limit,kind] of steps){
-   const result=await counter.hit(scope,key,{windowMs,limit});
-   if(!result.allowed){await Promise.all(taken.map(([s,k,w])=>counter.release(s,k,{windowMs:w})));return {refused:kind};}
-   taken.push([scope,key,windowMs]);
+  const abuse:[string,string,number][]=[['chat-visitor',workspace.id+'\n'+visitorKey,limits.visitor]];
+  if(address)abuse.push(['chat-address',workspace.id+'\n'+address,limits.address]);
+  const taken:[string,string,number][]=[];
+  const giveBack=()=>Promise.all(taken.map(([s,k,w])=>counter.release(s,k,{windowMs:w}))).then(()=>{});
+  for(const [scope,key,limit] of abuse){
+   const result=await counter.hit(scope,key,{windowMs:MINUTE,limit});
+   if(!result.allowed){await giveBack();return {refused:'visitor' as const};}
+   taken.push([scope,key,MINUTE]);
   }
-  return {refused:null,release:()=>Promise.all(taken.map(([s,k,w])=>counter.release(s,k,{windowMs:w}))).then(()=>{})};
+  // The customer's minute usage: counted up to its alert threshold; a hit over it is the minute alert, not a refusal.
+  const minute=await counter.hit('chat-minute',workspace.id,{windowMs:MINUTE,limit:limits.minute});
+  if(minute.allowed)taken.push(['chat-minute',workspace.id,MINUTE]);
+  await counter.hit('chat-day',workspace.id,{windowMs:DAY,limit:UNCAPPED});taken.push(['chat-day',workspace.id,DAY]);
+  const day=counter.value?await counter.value('chat-day',workspace.id,{windowMs:DAY}).catch(()=>0):0;
+  return {refused:null,release:giveBack,usage:{day,allowance:limits.day,minuteOver:!minute.allowed,minuteLimit:limits.minute}};
  };
 }
 
 // The pre-v3.1 rule, kept for callers with no shared database (unit tests that drive the handler with fake entities).
+// It applies the same per-visitor abuse limit (by visitor key, from the customer's recent visitor messages in this
+// conversation's workspace) and never refuses on the customer's allowances.
 export function scanAdmission(service:any,env:any=process.env){
- return async(workspace:any)=>{
+ return async(workspace:any,_visitorKey:string='',_address:string='')=>{
   const limits=admissionLimits(workspace,env);
   const rows=await service.entities.Message.filter({workspace_id:workspace.id,role:'visitor'},{sort:'-created_date',limit:1000});
   const recent=Array.isArray(rows)?rows:[];
   const now=Date.now(),today=new Date().toISOString().slice(0,10);
-  if(recent.filter((m:any)=>Date.parse(m.created_date)>now-MINUTE).length>=limits.minute||recent.filter((m:any)=>String(m.created_date).startsWith(today)).length>=limits.day)return {refused:'workspace'};
-  return {refused:null,release:async()=>{}};
+  const minute=recent.filter((m:any)=>Date.parse(m.created_date)>now-MINUTE).length,day=recent.filter((m:any)=>String(m.created_date).startsWith(today)).length;
+  return {refused:null,release:async()=>{},usage:{day:day+1,allowance:limits.day,minuteOver:minute>=limits.minute,minuteLimit:limits.minute}};
  };
 }

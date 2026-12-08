@@ -12,11 +12,11 @@
 // source that was already live.
 import {mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import path from 'node:path';
-import {randomBytes} from 'node:crypto';
-import {entity,atomic} from '../runtime/store.ts';
+import {randomBytes,createHash} from 'node:crypto';
+import {entity,entities,atomic} from '../runtime/store.ts';
 import {PROCESS_ID,casUpdate} from '../runtime/coordination.ts';
 
-export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import','customer_export','handover'] as const;
+export const JOB_TYPES=['knowledge_upload','conversation_analysis','guidance_migration','journey_import','customer_export','seller_profile','instant_reply_import','handover'] as const;// v0.7 seller: seller_profile; knowledge: instant_reply_import; handover: handover
 export const TERMINAL=['completed','partially_failed','failed','cancelled'];
 export const ACTIVE=['queued','processing','cancel_requested'];
 export const jobLimits=(env:any=process.env)=>({
@@ -25,7 +25,35 @@ export const jobLimits=(env:any=process.env)=>({
  leaseMs:Math.max(5_000,Math.floor(Number(env.ENGAGE_JOB_LEASE_MS))||60_000),
  maxAttempts:Math.max(1,Math.floor(Number(env.ENGAGE_JOB_MAX_ATTEMPTS))||3),
  keepDays:Math.max(1,Math.floor(Number(env.ENGAGE_JOB_KEEP_DAYS))||7),
+ // v0.7 uploads: a job whose lease has expired and that has not reported progress for stuckMs is stopped as failed
+ // (no worker took it over), so the screen never spins for ever. A queued job waiting longer than queueWarnMs is
+ // shown as "taking longer than usual" (it is still queued; nothing is invented).
+ stuckMs:Math.max(10_000,Math.floor(Number(env.ENGAGE_JOB_STUCK_MS))||10*60_000),
+ queueWarnMs:Math.max(10_000,Math.floor(Number(env.ENGAGE_JOB_QUEUE_WARN_MS))||5*60_000),
 });
+
+// v0.7 uploads: one status model for every upload and background save, shown the same way on every screen.
+//   queued      the file is stored and waiting for a worker ("Uploaded, waiting to start")
+//   processing  a worker is reading it, with percent and step ("Uploaded, processing")
+//   cancelling  the business asked to stop; the worker stops after its current step
+//   ready       finished; ready_detail on the console view says whether the assistant uses it now
+//   partly_failed, failed, cancelled  finished with per-file reasons
+// Each file has its own state: received (stored, not started), processing, ready (read, and the job finished),
+// failed. A file that has been read but whose job has not finished is still 'processing': its sources go live
+// together with the others, so nothing is reported ready before the assistant could use it.
+export const JOB_STATE:Record<string,string>={queued:'queued',processing:'processing',cancel_requested:'cancelling',completed:'ready',partially_failed:'partly_failed',failed:'failed',cancelled:'cancelled'};
+export function fileState(file:any,jobStatus:string){
+ if(['failed','refused'].includes(file?.stage))return 'failed';
+ if(file?.stage==='queued')return TERMINAL.includes(jobStatus)?'failed':'received';
+ if(file?.stage==='indexed')return ['completed','partially_failed'].includes(jobStatus)?'ready':'processing';
+ return TERMINAL.includes(jobStatus)?'failed':'processing';
+}
+const leaseExpired=(job:any,at:number)=>!(Date.parse(job.lease_expires_at||'')>at);
+const lastSign=(job:any)=>Date.parse(job.heartbeat_at||job.started_at||job.updated_date||job.created_date||'')||0;
+// True when a processing job has no live lease and has reported nothing for stuckMs.
+export const isStuck=(job:any,at=Date.now(),env:any=process.env)=>['processing','cancel_requested'].includes(job?.status)&&leaseExpired(job,at)&&lastSign(job)+jobLimits(env).stuckMs<=at;
+export const contentDigest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
+const digestsOf=(files:any[])=>(files||[]).map((f:any)=>String(f.sha256||'')).sort().join(',');
 const jobRoot=()=>path.resolve(process.env.STORAGE_PATH||'var/uploads','jobs');
 // Where a job's saved file is (spec v3.2 D2: journey imports read their files here).
 export const jobFilePath=(job:any,index:number)=>path.join(jobRoot(),String(job?.payload?.dir||''),String(index));
@@ -38,16 +66,22 @@ export const safeError=(error:any,fallback='This file could not be processed. Tr
 };
 
 // The view of a job the console sees. Progress is the share of steps done; it is 100 only once the job has ended.
-export function publicJob(job:any){
+export function publicJob(job:any,{at=Date.now(),env=process.env}:{at?:number,env?:any}={}){
  if(!job)return null;
  const total=Math.max(1,Number(job.progress?.total)||1),done=Math.min(total,Number(job.progress?.done)||0);
- const terminal=TERMINAL.includes(job.status);
- return {id:job.id,type:job.type,status:job.status,stage:job.stage||'',workspace_id:job.workspace_id,request_id:job.request_id||'',
-  files:(job.files||[]).map((f:any)=>({index:f.index,name:f.name,size:f.size,stage:f.stage,error:f.error||'',sources:(f.sources||[]).map((s:any)=>({id:s.id,title:s.title,chunk_count:s.chunk_count||0,live:!!s.live})),refused:f.refused||[],skipped:f.skipped||[],chunks_done:f.chunks_done||0,chunks_total:f.chunks_total||0})),
+ const terminal=TERMINAL.includes(job.status),limits=jobLimits(env);
+ return {id:job.id,type:job.type,status:job.status,state:JOB_STATE[job.status]||job.status,stage:job.stage||'',workspace_id:job.workspace_id,request_id:job.request_id||'',
+  // stalled: no worker holds the job just now (it is picked up again, or stopped at deadline_at).
+  stalled:['processing','cancel_requested'].includes(job.status)&&leaseExpired(job,at),
+  waiting_long:job.status==='queued'&&Date.parse(job.queued_at||job.created_date||'')+limits.queueWarnMs<=at,
+  deadline_at:['processing','cancel_requested'].includes(job.status)?new Date(lastSign(job)+limits.stuckMs).toISOString():'',
+  dismissed:job.dismissed===true,requested_by:job.requested_by||'',
+  files:(job.files||[]).map((f:any)=>({index:f.index,name:f.name,size:f.size,stage:f.stage,state:fileState(f,job.status),error:f.error||'',sources:(f.sources||[]).map((s:any)=>({id:s.id,title:s.title,chunk_count:s.chunk_count||0,live:!!s.live})),refused:f.refused||[],skipped:f.skipped||[],chunks_done:f.chunks_done||0,chunks_total:f.chunks_total||0})),
   counts:job.counts||{},progress:{done,total,percent:terminal?100:Math.min(99,Math.floor(done/total*100))},
   attempts:job.attempts||0,max_attempts:job.max_attempts||0,error:job.error||'',result:job.result||null,
   queued_at:job.queued_at||job.created_date,started_at:job.started_at||'',finished_at:job.finished_at||'',updated_date:job.updated_date,
-  can_cancel:['queued','processing'].includes(job.status),can_retry:['failed','partially_failed'].includes(job.status)};
+  can_cancel:['queued','processing'].includes(job.status),can_retry:['failed','partially_failed'].includes(job.status)&&job.dismissed!==true,
+  can_remove:TERMINAL.includes(job.status)&&job.dismissed!==true};
 }
 
 // Reads and changes one job under its own short lock, so the worker and a cancel request never overwrite each other.
@@ -64,8 +98,25 @@ export async function mutateJob(id:string,change:(job:any)=>any){
 
 // Saves the files and records the job. A repeated request with the same request id returns the first job.
 // type and payload let another file job (spec v3.2 D2 'journey_import') use the same saving and recovery.
-export async function enqueueUpload({workspace,user,requestId='',files,type='knowledge_upload',payload={}}:{workspace:any,user:any,requestId?:string,files:{name:string,title?:string,format?:string,bytes:Buffer}[],type?:string,payload?:any}){
+// v0.7 uploads: the same files uploaded again (a second click, a second tab, another member of staff) return the job
+// that already holds them instead of a second copy: while that job is waiting or running, and for a finished
+// knowledge upload while any source it added is still on the Knowledge page. repeat:true skips this check.
+async function sameContentJob(workspaceId:string,type:string,digests:string){
+ const recent=await jobs().filter({workspace_id:workspaceId,type},'-created_date',50);
+ for(const job of recent){
+  if(job.dismissed===true||digestsOf(job.files)!==digests)continue;
+  if(ACTIVE.includes(job.status))return job;
+  if(type==='knowledge_upload'&&job.status==='completed'){
+   const ids=(job.result?.sources||[]).map((s:any)=>s.id).filter(Boolean).slice(0,500);
+   if(ids.length&&await entity('KnowledgeSource').count({workspace_id:workspaceId,id:{$in:ids}}))return job;
+  }
+ }
+ return null;
+}
+
+export async function enqueueUpload({workspace,user,requestId='',files,type='knowledge_upload',payload={},repeat=false}:{workspace:any,user:any,requestId?:string,files:{name:string,title?:string,format?:string,bytes:Buffer}[],type?:string,payload?:any,repeat?:boolean}){
  const token=randomBytes(12).toString('hex'),dir=path.join(jobRoot(),token);
+ const hashed=files.map(file=>({...file,sha256:contentDigest(file.bytes)}));
  await mkdir(dir,{recursive:true});
  try{
   for(const [index,file] of files.entries())await writeFile(path.join(dir,String(index)),file.bytes);
@@ -74,10 +125,14 @@ export async function enqueueUpload({workspace,user,requestId='',files,type='kno
     const existing=(await jobs().filter({workspace_id:workspace.id,request_id:requestId},'-created_date',1))[0];
     if(existing){await rm(dir,{recursive:true,force:true});return {job:publicJob(existing),duplicate:true};}
    }
+   if(!repeat){
+    const same=await sameContentJob(workspace.id,type,digestsOf(hashed));
+    if(same){await rm(dir,{recursive:true,force:true});return {job:publicJob(same),duplicate:true,same_content:true};}
+   }
    const limits=jobLimits();
    const job=await jobs().create({workspace_id:workspace.id,type,status:'queued',stage:'queued',requested_by:String(user?.email||'').slice(0,254),
     request_id:requestId,idempotency_key:requestId?workspace.id+':'+requestId:'',queued_at:now(),attempts:0,max_attempts:limits.maxAttempts,
-    files:files.map((file,index)=>({index,name:file.name,title:file.title||'',...(file.format?{format:file.format}:{}),size:file.bytes.length,stage:'queued',error:'',sources:[]})),
+    files:hashed.map((file,index)=>({index,name:file.name,title:file.title||'',...(file.format?{format:file.format}:{}),size:file.bytes.length,sha256:file.sha256,stage:'queued',error:'',sources:[]})),
     counts:{files:files.length,files_done:0,files_failed:0,sources:0,chunks:0},progress:{done:0,total:files.length+1},
     payload:{...payload,dir:token},checkpoint:{},events:[{at:now(),kind:'queued'}]});
    return {job:publicJob(job),duplicate:false};
@@ -271,10 +326,57 @@ export async function cancelJob(id:string){
 }
 export async function retryJob(id:string){
  return mutateJob(id,(job:any)=>{
-  if(!['failed','partially_failed'].includes(job.status))return null;
+  if(!['failed','partially_failed'].includes(job.status)||job.dismissed===true)return null;
   const files=(job.files||[]).map((f:any)=>f.stage==='failed'?{...f,stage:'queued',error:''}:f);
   return {status:'queued',stage:'queued',attempts:0,error:'',finished_at:'',files,progress:{done:files.filter((f:any)=>f.stage!=='queued').length,total:files.length+1},event:{kind:'retried'}};
  });
+}
+
+// v0.7 uploads: the deadline. A processing job with no live lease that has reported nothing for stuckMs is stopped
+// here, under the job's own lock (a worker that takes it over first renews the lease, and the check then fails).
+// Files that had not finished are marked failed with a plain reason, anything they had staged is removed (it was
+// never used by the assistant), and the business can retry or remove the job. Called by the console's status read
+// for one workspace and by every worker for all of them, so it works with or without a worker running.
+export async function failStuckJobs({workspaceId='',env=process.env,at=Date.now()}:{workspaceId?:string,env?:any,at?:number}={}){
+ const filter:any={status:{$in:['processing','cancel_requested']}};if(workspaceId)filter.workspace_id=workspaceId;
+ const stopped:any[]=[];
+ for(const row of await jobs().filter(filter,'created_date',200)){
+  if(!isStuck(row,at,env))continue;
+  let staged:any[]=[];
+  const job=await mutateJob(row.id,(job:any)=>{
+   if(!isStuck(job,at,env))return null;
+   if(job.status==='cancel_requested'){staged=(job.files||[]).flatMap((f:any)=>(f.sources||[]).filter((s:any)=>!s.live));return {status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:'',finished_at:now(),event:{kind:'cancelled',reason:'deadline'}};}
+   const files=(job.files||[]).map((f:any)=>{
+    const live=(f.sources||[]).length>0&&(f.sources||[]).every((s:any)=>s.live);
+    if(['failed','refused'].includes(f.stage)||live)return f;
+    staged.push(...(f.sources||[]).filter((s:any)=>!s.live));
+    return {...f,stage:'failed',sources:[],error:'Processing stopped before this file finished. Nothing from it is in use. Retry it, or remove it.'};
+   });
+   const failed=files.filter((f:any)=>f.stage!=='indexed').length;
+   const status=files.length&&failed<files.length?'partially_failed':'failed';
+   return {files,status,stage:status,lease_owner:'',lease_expires_at:'',finished_at:now(),
+    error:'This stopped responding and was stopped after '+Math.round(jobLimits(env).stuckMs/60_000)+' minutes without progress. Retry it, or remove it.',event:{kind:'deadline'}};
+  });
+  if(staged.length&&job.type==='knowledge_upload')await discardStaged({entities:entities('jobs')},staged).catch(()=>{});
+  if(TERMINAL.includes(job.status))stopped.push(job);
+ }
+ return stopped;
+}
+
+// v0.7 uploads: Remove on a finished job hides it from the console. Anything a failed or cancelled upload had staged is
+// removed with its saved files; knowledge that went live stays on the Knowledge page (delete it there).
+export async function dismissJob(id:string){
+ let staged:any[]=[];
+ const job=await mutateJob(id,(job:any)=>{
+  if(!TERMINAL.includes(job.status)||job.dismissed===true)return null;
+  staged=(job.files||[]).flatMap((f:any)=>(f.sources||[]).filter((s:any)=>!s.live));
+  return {dismissed:true,event:{kind:'removed'}};
+ });
+ if(job.dismissed===true){
+  if(staged.length&&job.type==='knowledge_upload')await discardStaged({entities:entities('jobs')},staged).catch(()=>{});
+  if(job.payload?.dir)await rm(path.join(jobRoot(),job.payload.dir),{recursive:true,force:true}).catch(()=>{});
+ }
+ return job;
 }
 
 // Removes the saved files of jobs that ended long ago, and the job rows themselves after the keep period.

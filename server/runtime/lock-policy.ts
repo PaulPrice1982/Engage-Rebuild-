@@ -14,6 +14,8 @@ export const UNLOCKED=new Set([
  'chatWithAgent','switchConversationMode','manageCallbacks','manageInternalCalendar','converseWithAgent','askDetent','manageCustomerOnboarding','manageBridalSpeechEngine',
  // v3.1: an upload only stages files and queues a job; the worker indexes under per-source locks (shared/jobs.ts).
  'ingestDocument','manageJobs',
+ // v0.7 seller: Your best seller queues jobs and takes its own 'seller-profile' lock; Before and After samples may call Live.
+ 'manageSellerProfile',
  // v3.1: Detent staff retirement control; queues jobs and takes its own 'guidance-retirement' lock.
  'manageGuidanceRetirement',
  // v0.7 cost: Detent staff provider rates and costs; reads, or writes under its own 'provider-rates' and workspace locks,
@@ -41,6 +43,8 @@ export const UNLOCKED=new Set([
  'manageBilling',
  // v0.7 handover: settings take a short 'handover-recipients:' lock and send confirmation emails outside any transaction.
  'manageHandover',
+ // v0.7 limits: today's message usage for the Command Centre; reads only.
+ 'manageUsageLimits',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

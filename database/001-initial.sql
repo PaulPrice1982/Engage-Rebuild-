@@ -202,7 +202,8 @@ BEGIN
  [payload] AS JSON_QUERY([data], '$.payload'),
  [checkpoint] AS JSON_QUERY([data], '$.checkpoint'),
  [priority] AS TRY_CONVERT(float,JSON_VALUE([data], '$.priority')),
- [events] AS JSON_QUERY([data], '$.events')
+ [events] AS JSON_QUERY([data], '$.events'),
+ [available_at] AS JSON_VALUE([data], '$.available_at')
  );
  CREATE INDEX [IX_BackgroundJob_created] ON [engage].[BackgroundJob] ([created_date]);
  ALTER TABLE [engage].[BackgroundJob] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -360,7 +361,8 @@ BEGIN
  [consent_at] AS JSON_VALUE([data], '$.consent_at'),
  [team_handover] AS JSON_QUERY([data], '$.team_handover'),
  [owner_host] AS JSON_VALUE([data], '$.owner_host'),
- [owner_host_name] AS JSON_VALUE([data], '$.owner_host_name')
+ [owner_host_name] AS JSON_VALUE([data], '$.owner_host_name'),
+ [handover] AS JSON_QUERY([data], '$.handover')
  );
  CREATE INDEX [IX_CallbackRequest_created] ON [engage].[CallbackRequest] ([created_date]);
  ALTER TABLE [engage].[CallbackRequest] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -743,6 +745,7 @@ BEGIN
  [evidence_refs] AS JSON_QUERY([data], '$.evidence_refs'),
  [excerpts] AS JSON_QUERY([data], '$.excerpts'),
  [distinct_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.distinct_count')),
+ [imported_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.imported_count')),
  [sample_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.sample_count')),
  [unanswered_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.unanswered_count')),
  [date_range] AS JSON_QUERY([data], '$.date_range'),
@@ -1156,7 +1159,8 @@ BEGIN
  [delivery_status] AS JSON_VALUE([data], '$.delivery_status'),
  [last_activity_at] AS JSON_VALUE([data], '$.last_activity_at'),
  [updated_by] AS JSON_VALUE([data], '$.updated_by'),
- [team_handover] AS JSON_QUERY([data], '$.team_handover')
+ [team_handover] AS JSON_QUERY([data], '$.team_handover'),
+ [handover] AS JSON_QUERY([data], '$.handover')
  );
  CREATE INDEX [IX_LeadRequest_created] ON [engage].[LeadRequest] ([created_date]);
  ALTER TABLE [engage].[LeadRequest] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -1215,7 +1219,9 @@ BEGIN
  [alerts] AS JSON_QUERY([data], '$.alerts'),
  [last_visitor_at] AS JSON_VALUE([data], '$.last_visitor_at'),
  [last_person_at] AS JSON_VALUE([data], '$.last_person_at'),
- [person_message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.person_message_count'))
+ [person_message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.person_message_count')),
+ [handover] AS JSON_QUERY([data], '$.handover'),
+ [handover_kind] AS JSON_VALUE([data], '$.handover_kind')
  );
  CREATE INDEX [IX_LiveHandover_created] ON [engage].[LiveHandover] ([created_date]);
  ALTER TABLE [engage].[LiveHandover] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -1539,6 +1545,31 @@ BEGIN
  CREATE INDEX [IX_SectorInsight_created] ON [engage].[SectorInsight] ([created_date]);
 END;
 GO
+IF OBJECT_ID(N'engage.SellerProfile',N'U') IS NULL
+BEGIN
+ CREATE TABLE [engage].[SellerProfile] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
+ [workspace_id] AS JSON_VALUE([data], '$.workspace_id'),
+ [status] AS JSON_VALUE([data], '$.status'),
+ [revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.revision')),
+ [traits] AS JSON_QUERY([data], '$.traits'),
+ [source_counts] AS JSON_QUERY([data], '$.source_counts'),
+ [eval_cases] AS JSON_QUERY([data], '$.eval_cases'),
+ [evaluation] AS JSON_QUERY([data], '$.evaluation'),
+ [seller_name] AS JSON_VALUE([data], '$.seller_name'),
+ [updated_by] AS JSON_VALUE([data], '$.updated_by'),
+ [job_id] AS JSON_VALUE([data], '$.job_id'),
+ [published_revision] AS TRY_CONVERT(float,JSON_VALUE([data], '$.published_revision')),
+ [published_at] AS JSON_VALUE([data], '$.published_at'),
+ [published_by] AS JSON_VALUE([data], '$.published_by'),
+ [published_block] AS JSON_VALUE([data], '$.published_block'),
+ [published_traits] AS JSON_QUERY([data], '$.published_traits'),
+ [compiled_hash] AS JSON_VALUE([data], '$.compiled_hash')
+ );
+ CREATE INDEX [IX_SellerProfile_created] ON [engage].[SellerProfile] ([created_date]);
+ ALTER TABLE [engage].[SellerProfile] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
+ CREATE INDEX [IX_SellerProfile_workspace_id] ON [engage].[SellerProfile] ([idx_workspace_id]);
+END;
+GO
 IF OBJECT_ID(N'engage.StaffAuditEvent',N'U') IS NULL
 BEGIN
  CREATE TABLE [engage].[StaffAuditEvent] ([id] nvarchar(64) NOT NULL PRIMARY KEY,[created_date] nvarchar(30) NOT NULL,[updated_date] nvarchar(30) NOT NULL,[created_by] nvarchar(254) NULL,[created_by_id] nvarchar(254) NULL,[data] nvarchar(max) NOT NULL CHECK (ISJSON([data])=1),
@@ -1839,7 +1870,9 @@ BEGIN
  [credits_url] AS JSON_VALUE([data], '$.credits_url'),
  [legal_hold] AS CASE JSON_VALUE([data], '$.legal_hold') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [legal_hold_reason] AS JSON_VALUE([data], '$.legal_hold_reason'),
- [openai_project_id] AS JSON_VALUE([data], '$.openai_project_id')
+ [openai_project_id] AS JSON_VALUE([data], '$.openai_project_id'),
+ [handover_recipients] AS JSON_QUERY([data], '$.handover_recipients'),
+ [calendar_health] AS JSON_QUERY([data], '$.calendar_health')
  );
  CREATE INDEX [IX_Workspace_created] ON [engage].[Workspace] ([created_date]);
  ALTER TABLE [engage].[Workspace] ADD [idx_embed_key] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.embed_key')) PERSISTED;
@@ -1903,4 +1936,38 @@ BEGIN
  ALTER TABLE [engage].[OAuthConnection] ADD [idx_account_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.account_id')) PERSISTED;
  CREATE INDEX [IX_OAuthConnection_account_id] ON [engage].[OAuthConnection] ([idx_account_id]);
 END;
+GO
+-- engage:index-batches (one guarded batch per statement; installers run each in its own transaction)
+IF COL_LENGTH(N'engage.BackgroundJob',N'idx_status') IS NULL
+ ALTER TABLE [engage].[BackgroundJob] ADD [idx_status] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.status')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_BackgroundJob_status' AND object_id=OBJECT_ID(N'engage.BackgroundJob'))
+ CREATE INDEX [IX_BackgroundJob_status] ON [engage].[BackgroundJob] ([idx_status],[created_date]);
+GO
+IF COL_LENGTH(N'engage.PilotSettings',N'idx_name') IS NULL
+ ALTER TABLE [engage].[PilotSettings] ADD [idx_name] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.name')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_PilotSettings_name' AND object_id=OBJECT_ID(N'engage.PilotSettings'))
+ CREATE INDEX [IX_PilotSettings_name] ON [engage].[PilotSettings] ([idx_name]);
+GO
+IF COL_LENGTH(N'engage.OperationsSnapshot',N'idx_scope') IS NULL
+ ALTER TABLE [engage].[OperationsSnapshot] ADD [idx_scope] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.scope')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_OperationsSnapshot_scope' AND object_id=OBJECT_ID(N'engage.OperationsSnapshot'))
+ CREATE INDEX [IX_OperationsSnapshot_scope] ON [engage].[OperationsSnapshot] ([idx_scope]);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Message_workspace_created' AND object_id=OBJECT_ID(N'engage.Message'))
+ CREATE INDEX [IX_Message_workspace_created] ON [engage].[Message] ([idx_workspace_id],[created_date]);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Conversation_workspace_created' AND object_id=OBJECT_ID(N'engage.Conversation'))
+ CREATE INDEX [IX_Conversation_workspace_created] ON [engage].[Conversation] ([idx_workspace_id],[created_date]);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_AgentUsage_workspace_created' AND object_id=OBJECT_ID(N'engage.AgentUsage'))
+ CREATE INDEX [IX_AgentUsage_workspace_created] ON [engage].[AgentUsage] ([idx_workspace_id],[created_date]);
+GO
+IF COL_LENGTH(N'engage.ProcessLease',N'idx_name') IS NULL
+ ALTER TABLE [engage].[ProcessLease] ADD [idx_name] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.name')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_ProcessLease_name' AND object_id=OBJECT_ID(N'engage.ProcessLease'))
+ CREATE INDEX [IX_ProcessLease_name] ON [engage].[ProcessLease] ([idx_name]);
 GO

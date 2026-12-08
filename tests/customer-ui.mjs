@@ -21,20 +21,25 @@ function mount(file,name,globals){
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
  const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
- const context=vm.createContext({...hooks,useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
+ const context=vm.createContext({...hooks,Fragment:'Fragment',useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
 const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
+ // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
+ 'BookingHealthBanner',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
  'CalendarGrid','MiniMonth','CalendarLegend',
  // UI prototype list pages: Instant replies and Knowledge render the shared usage row, hits line and Quick actions (from
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
- 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff'];
+ 'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
+ // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
+ 'InstantReplyForm','InstantReplyImport'];
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
@@ -150,6 +155,12 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(words(typedTree).includes('Bridal try-on: 90 minutes · Fitting: 45 minutes')&&words(typedTree).includes('Book an appointment'),'the appointment form shows each type and its length');
  await nodes(typedTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();typedTree=typedForm.render(typedProps);
  check(typeCalls.some(c=>c.action==='availability'&&c.answers?.appointment_type==='Fitting')&&words(typedTree).includes('Appointment length: 45 minutes.'),'times are checked for the chosen type and its length is shown');
+ // v0.7 polish D13: with Manual follow-up chosen there are no times to check, so the form goes straight to review.
+ const manualCalls=[];const manualForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async(name,body)=>{manualCalls.push(body);return {data:body.action==='context'?{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London',manual:true}}:{}};}}},crypto:{randomUUID:()=>'key'}});
+ let manualTree=manualForm.render(formProps);await flush();manualTree=manualForm.render(formProps);manualTree=manualForm.render(formProps);
+ check(!words(manualTree).includes('Check callback times')&&nodes(manualTree).some(n=>n.type==='button'&&words(n)==='Continue'),'with Manual follow-up the form offers Continue, not Check callback times');
+ await nodes(manualTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();manualTree=manualForm.render(formProps);
+ check(!manualCalls.some(c=>c.action==='availability')&&words(manualTree).includes('Check your callback details'),'no times are looked up; the visitor reviews the request');
  const enquiry=mount('src/components/widget/EnquiryForm.jsx','EnquiryForm',{base44:{functions:{invoke:async()=>({data:{}})}}});let enquiryTree=enquiry.render({autoOpen:true,requestType:'booking',session:()=>({}),workspaceKey:'k',hostOrigin:'h',prefill:{email:'jane@example.invalid'}});
  check(nodes(enquiryTree).find(n=>n.type==='input'&&n.props.name==='email')?.props.value==='jane@example.invalid','the appointment form opens filled with the typed email');}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
@@ -408,6 +419,18 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const editCall=learningCalls.find(c=>c.action==='edit_guidance');
  check(editCall.guidanceId==='g1'&&editCall.guidance==='New wording for the assistant.'&&editCall.title==='Old','Save sends the edited adopted guidance');
  check(!nodes(view).some(n=>n.props['aria-label']==='Guidance wording'),'the editor closes after saving');}
+// v0.7 guide: plain wording for shop staff. List rows say how often a record was used in answers (not "hits"), and
+// a saved request shows its consent time in UK format, with no raw conversation ID or ISO timestamp.
+{
+ const hitsLine=uiMount.mount('src/components/portal/ListParts.jsx','HitsLine',{});
+ check(uiMount.words(hitsLine.render({count:1}))==='Used in 1 answer this month'&&uiMount.words(hitsLine.render({count:3}))==='Used in 3 answers this month','list rows say Used in N answers this month');
+ const requests=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[
+  {id:'r1',name:'Emily Carter',email:'emily@example.com',phone:'',details:'Saturday appointment',request_type:'booking',status:'new',conversation_id:'5fb0185214a5fa542a3f01f6',consent_at:'2026-07-01T09:05:00.000Z',delivery_status:'Appointment request saved for the team.'},
+  {id:'r2',name:'Priya Shah',email:'priya@example.com',phone:'',details:'Alterations',request_type:'callback',status:'new'}]}})}}});
+ const ws={id:'w',display_timezone:'Europe/London'};requests.render({workspace:ws});await flush();await flush();const text=words(requests.render({workspace:ws}));
+ check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
+ check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
+}
 
 // Instant replies: the common questions, what the assistant says, and the business's control over each.
 {const instantCalls=[];let live=true;
@@ -466,7 +489,48 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
  readingPanel.render(props());await flush();const rows=nodes(readingPanel.render(props())).find(node=>node.props['aria-label']==='Knowledge sources');
- check(words(rows).includes('Still being read')&&!words(rows).includes('Awaiting approval'),'an upload still being read is labelled Still being read, not Awaiting approval');}
+ check(words(rows).includes('Uploaded, processing')&&!words(rows).includes('Awaiting approval'),'an upload still being read is labelled Uploaded, processing (the honest-upload label), not Awaiting approval');}
+// v0.7 knowledge stream: Instant replies opens Add instant reply and Import replies; Knowledge opens Find suggestions.
+{
+ const page=mount('src/components/InstantRepliesPanel.jsx','InstantRepliesPanel',{...components,base44:{functions:{invoke:async()=>({data:{items:[],live:true}})}}});
+ const ip={workspace:{id:'tenant-a'}};let view=page.render(ip);await flush();view=page.render(ip);
+ check(words(view).includes('Press Add instant reply to write one'),'an empty list explains how to add replies');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Add instant reply')).props.onClick();view=page.render(ip);
+ const form=nodes(view).find(n=>n.type==='InstantReplyForm');
+ check(form&&typeof form.props.call==='function','Add instant reply opens the form');
+ await form.props.onSaved({message:'Your instant reply is live.',items:[{question:'Do you do alterations?',status:'edited',source:'manual',business_answer:'Yes.',kept:false,needs_check:[]}]});view=page.render(ip);
+ check(!nodes(view).some(n=>n.type==='InstantReplyForm')&&words(view).includes('Your instant reply is live.')&&words(nodes(view).find(n=>n.props['aria-label']==='Instant replies')).includes('Do you do alterations?'),'a saved reply is listed at once and the form closes');
+ nodes(view).find(n=>n.type==='Button'&&words(n).endsWith('Import replies')).props.onClick();view=page.render(ip);
+ check(nodes(view).some(n=>n.type==='InstantReplyImport'),'Import replies opens the CSV import');
+ const row=nodes(view).find(n=>n.type==='li'&&words(n).startsWith('Do you do alterations?'));
+ nodes(row).find(n=>n.type==='Button'&&words(n).endsWith('Review')).props.onClick();view=page.render(ip);
+ check(words(view).includes('Added by you with Add instant reply'),'Review says a reply was added by hand');
+ const kcalls=[];
+ const panel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name,body)=>{kcalls.push({name,body});return {data:name==='getWorkspaceData'?{items:[]}:{items:[]}};}}}});
+ const kp={workspace:{id:'tenant-a'}};let kt=panel.render(kp);await flush();kt=panel.render(kp);
+ const drawer=()=>nodes(kt).find(n=>n.type==='SuggestionsDrawer');
+ check(drawer()?.props.kind==='knowledge'&&drawer().props.open===false,'Knowledge has a Find suggestions panel, closed at first');
+ nodes(kt).find(n=>n.type==='Button'&&words(n).endsWith('Find suggestions')).props.onClick();kt=panel.render(kp);
+ check(drawer().props.open===true&&kt.props.className.includes('ep-has-panel'),'Find suggestions docks the panel beside the list');
+ await drawer().props.call('proposals',{status:'needs_answer'});
+ check(kcalls.at(-1).name==='manageInstantReplies'&&kcalls.at(-1).body.workspaceId==='tenant-a'&&kcalls.at(-1).body.action==='proposals','the panel reads the shared analysis for this workspace');
+}
+// v0.7 uploads: a source the server is still reading is never shown as awaiting approval or in use, and a save is
+// reported as in use only when the server says the saved source is approved and ready.
+{const rowsPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async(name)=>name==='getWorkspaceData'?{data:{items:[
+  {id:'p',title:'Brochure',status:'processing',approved:false},{id:'r',title:'Prices',status:'ready',approved:true},{id:'w',title:'Hours',status:'ready',approved:false}]}}:{data:{}}}}});
+ rowsPanel.render(props());await flush();const view=rowsPanel.render(props());
+ const badge=title=>words(nodes(view).find(n=>n.type==='li'&&words(n).includes(title)).children.find(c=>c?.props?.className==='ep-row-actions')||'');
+ check(badge('Brochure').includes('Uploaded, processing')&&!badge('Brochure').includes('Awaiting approval')&&!badge('Brochure').includes('In use'),'a source still being read says Uploaded, processing');
+ check(badge('Prices').includes('In use')&&badge('Hours').includes('Awaiting approval'),'In use only for approved, ready knowledge');
+ for(const [source,expected] of [[{id:'t',status:'ready',approved:false},'Text saved. Review and approve it to put it in use.'],[{id:'t',status:'ready',approved:true},'Text saved and in use by your assistant.']]){
+  const toasts=[];const textDialog=mount('src/components/knowledge/AddKnowledgeDialog.jsx','AddKnowledgeDialog',{...components,FormData,useToast:()=>({toast:t=>toasts.push(t.title)}),base44:{functions:{invoke:async(name,body)=>{toasts.push('request:'+name+':'+(body.requestId?'id':''));return {data:{source}};}}}});
+  const tp={workspace:{id:'tenant-a'},sources:[],open:true,onOpenChange(){},onSaved(){}};
+  let tv=textDialog.render(tp);nodes(tv).find(n=>n.type==='Tabs').props.onValueChange('text');tv=textDialog.render(tp);
+  const form=nodes(tv).find(n=>n.type==='form'&&nodes(n).some(i=>i.type==='Textarea'));
+  await form.props.onSubmit({preventDefault(){}});
+  check(toasts[0]==='request:ingestText:id'&&toasts.at(-1)===expected,'a text save carries a request id and reports what the server says: '+expected);}
+}
 console.log(checks+' customer knowledge and conversation UI checks passed');
 
 // Published help is readable without exposing authoring controls in the customer view.
@@ -528,6 +592,18 @@ console.log('9 small talk staff rule checks passed.');
  const staffProps={...props,adminMode:true};const staff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
  staff.render(staffProps);await settle();tree=staff.render(staffProps);
  ok(uiMount.byText(tree,'Turn on').props.disabled===false&&text(tree).includes('Detent switch for this customer: Off')&&!!uiMount.byText(tree,'Switch on for this customer'),'Detent sees and can override both switches');
+ // v0.7 polish D11: Detent off while the customer's own switch is on shows Off with no Turn off button; staff read the
+ // customer's own switch-off in the third person.
+ reply=state({on:false,reason:'detent',detent:{on:false,available:true},switchedOffByDetent:true});
+ const detentOnly=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ detentOnly.render(props);await settle();tree=detentOnly.render(props);
+ ok(text(tree).includes('Assistant on website: Off')&&!uiMount.byText(tree,'Turn off')&&uiMount.byText(tree,'Turn on')?.props.disabled===true,'with Detent\'s switch off the customer sees Off and no Turn off button');
+ detentOnly.render(staffProps);await settle();tree=detentOnly.render(staffProps);
+ ok(!uiMount.byText(tree,'Turn off')&&!!uiMount.byText(tree,'Switch on for this customer'),'staff use the Detent switch instead');
+ reply=state({on:false,reason:'customer',customer:{on:false,changed_at:'',changed_by:'',reason:''}});
+ const ownOff=mountUi('src/components/AssistantSwitch.jsx','AssistantSwitch',{...ui,base44:{functions:{invoke}},formatDateTime});
+ ownOff.render(staffProps);await settle();tree=ownOff.render(staffProps);
+ ok(text(tree).includes('The customer has switched the assistant off')&&!text(tree).includes('You have switched'),'staff are told the customer switched it off, not "you"');
  // The visitor chat: a refused turn ends the conversation with one line and accepts nothing more.
  const win2={location:{origin:'https://engage-dev.example'}};win2.self=win2.top=win2;let stops=0;
  const refused=Object.assign(new Error('refused'),{response:{status:403,data:{error:'Sorry, this chat has been switched off.',switchedOff:true}}});
@@ -616,7 +692,12 @@ console.log('9 small talk staff rule checks passed.');
  press('Today');ok(gridProps().days[0]===calendarGrid.dayKeyOf(Date.now(),z),'Today returns to the current day');
  gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});ok(calWords(panel).includes('07/12/2026 at 11:00'),'an empty-slot click asks whether to add a booking or block time');
  press('New booking');const bookingNode=calNodes(panel).find(n=>n.type?.name==='BookingDialog');ok(bookingNode?.props.lead.localStart==='2026-12-07T11:00'&&bookingNode.props.timezone===z,'New booking opens the booking form at the clicked time');
- bookingNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
+ // Release candidate 2: a confirmation the connected calendar did not take is shown to staff, not reported as booked.
+ ok(bookingNode.props.provider==='internal','the booking form is told which calendar it books into');
+ await bookingNode.props.onSaved({id:'x'},'Outlook shows that time as busy, so nothing was booked. The request is still awaiting confirmation. Choose another time.');await flush();panel=panelView.render({workspace:ws});
+ ok(calWords(panel).includes('Outlook shows that time as busy, so nothing was booked.')&&!calWords(panel).includes('Booking confirmed.'),'staff see why the calendar did not take the booking');
+ gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('New booking');
+ calNodes(panel).find(n=>n.type?.name==='BookingDialog').props.onClose();panel=panelView.render({workspace:ws});gridProps().onSlot(slots[0]);panel=panelView.render({workspace:ws});press('Block time');
  const blockNode=calNodes(panel).find(n=>n.type?.name==='UnavailableDialog');ok(blockNode?.props.initial.date==='2026-12-07'&&blockNode.props.initial.start==='11:00'&&blockNode.props.initial.end==='12:00','Block time opens the unavailable-time form for that hour');
  blockNode.props.onClose();panel=panelView.render({workspace:ws});gridProps().onOpenBooking(data.items[2]);panel=panelView.render({workspace:ws});
  ok(calWords(panel).includes('Cancelled')&&!calNodes(panel).some(n=>n.type==='Button'&&calWords(n)==='Cancel booking'),'a cancelled booking opens without a second cancel action');
@@ -758,47 +839,47 @@ console.log('9 small talk staff rule checks passed.');
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
 }
-
-// v0.7 handover: the handover address card (Settings, Connections), a lead's Handover panel and the Customer care warning.
+// v0.7 Your best seller page: upload with the seller's name, the audio note, traits to edit or remove, Before and After
+// samples, scores and publish against the reviewed revision. Every action goes to manageSellerProfile.
 {
- let hChecks=0;const hCheck=(value,label)=>{assert.ok(value,label);hChecks++;};
- const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
- const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
- const hCalls=[];
- const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:['owner@ivorylane.invalid'],fallback:true,staff:false};
- const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
-  base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
- const props={workspace:{id:'tenant-h'}};
- settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
- hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
- hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the fallback recipient are shown');
- hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
- await hButton(tree,'Resend confirmation').props.onClick();
- hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');
- const input=hNodes(tree).find(n=>n.type==='Input');input.props.onChange({target:{value:'team@ivorylane.invalid'}});tree=settingsUi.render(props);
- await hNodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await hFlush();await hFlush();tree=settingsUi.render(props);
- hCheck(hCalls.at(-1).body.action==='add'&&hCalls.at(-1).body.emails==='team@ivorylane.invalid'&&hWords(tree).includes('emailed a confirmation link'),'adding an address sends its confirmation');
- const record={source:'enquiry',id:'lead-1',kind:'appointment',label:'New appointment request',safeguarding:'',brief:{text:'Sarah is getting married in June 2027 and wants an ivory lace gown.',source:'ai',version:1},versions:1,
-  details:[{label:'Name',value:'Sarah Example'},{label:'Phone',value:'07700 900000'}],transcript:[{when:'07/12/2026 10:00',speaker:'Visitor',role:'visitor',text:'Hello, I would like a fitting'}],
-  email:{state:'failed',recipients:[{email:'bookings@ivorylane.invalid',state:'failed',at:'2026-12-07T10:05:00Z'}],attempts:[],sent_at:'',next_attempt_at:'',fallback:false},would_send_to:['bookings@ivorylane.invalid']};
- const copied=[];const panelCalls=[];
- const panel=hMount('src/components/handover/HandoverPanel.jsx','HandoverPanel',{Button:'Button',Badge:'Badge',navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
-  base44:{functions:{invoke:async(name,body)=>{panelCalls.push(body);return {data:body.action==='resend'?{handover:{...record,email:{...record.email,state:'sending'}},notice:'Handover queued to send again.'}:{handover:record}};}}}});
- const panelProps={workspace:{id:'tenant-h'},source:'enquiry',id:'lead-1'};
- panel.render(panelProps);await hFlush();tree=panel.render(panelProps);
- hCheck(hWords(tree).includes('Sarah is getting married in June 2027')&&hWords(tree).includes('07700 900000')&&hWords(tree).includes('Hello, I would like a fitting'),'the brief, the prospect’s details and the conversation are shown');
- hCheck(hWords(tree).includes('Failed')&&hNodes(tree).some(n=>n.props?.['data-handover-state']==='failed'),'a failed email is shown as failed');
- await hButton(tree,'Copy brief').props.onClick();
- hCheck(copied[0]===record.brief.text,'Copy brief copies the brief');
- await hButton(tree,'Resend').props.onClick();tree=panel.render(panelProps);
- hCheck(panelCalls.at(-1).action==='resend'&&panelCalls.at(-1).source==='enquiry'&&panelCalls.at(-1).id==='lead-1'&&hWords(tree).includes('Handover queued to send again'),'Resend queues the handover again');
- const warning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:pending})}}});
- warning.render(props);await hFlush();tree=warning.render(props);
- hCheck(hWords(tree).includes('No confirmed handover address'),'Customer care warns when no handover address is confirmed');
- const okWarning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:{...pending,recipients:[{email:'a@b.invalid',state:'confirmed'}]}})}}});
- okWarning.render(props);await hFlush();
- hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
- console.log(hChecks+' handover UI checks passed.');
+ const ui=await import('./helpers/ui-mount.mjs');
+ let sellerChecks=0;const scheck=(value,label)=>{assert.ok(value,label);sellerChecks++;};
+ const evaluation={engine:'simulated',at:'2026-12-07T10:00:00Z',cases:20,before:{style:66,facts:100,repeats:65},after:{style:100,facts:100,repeats:100},seller:{style:91},instructions_overhead:{chars:1209}};
+ const profile={id:'p1',status:'draft',revision:3,seller_name:'Bridal Consultant',source_counts:{conversations:80,emails:2},unpublished_changes:false,eval_cases:20,evaluation,
+  compiled:{chars:1177,budget:1200,included:['questions'],left_out:['humour']},
+  traits:[{key:'tone',label:'Tone and register',summary:'Warm and informal.',examples:['Oh, how exciting!'],enabled:true,edited:false},{key:'humour',label:'Humour',summary:'Rarely jokes.',examples:[],enabled:false}]};
+ const view={profile,published:null,job:null,live_available:false,audio_supported:false,audio_message:'Audio recordings are not supported yet. Upload a transcript of the call instead (text, Word or a spreadsheet).',formats:['txt','xlsx'],budget:1200};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='compare')return {data:{engine:'simulated',samples:[{visitor:'Do you have lace?',before:'Yes. What is your date? What is your budget?',after:'Oh, lovely! Yes, we do. What style do you love?',seller:'Oh, how exciting! Yes, we have lace.'}]}};
+  if(body.action==='publish')return {data:{...view,published:{revision:3,published_at:'2026-12-07T10:00:00Z',published_by:'owner@example.com',chars:1177},notice:'Published. Your assistant now uses your best seller\'s style on the website.'}};return {data:view};};
+ const icons=Object.fromEntries(['Loader2','Pencil','Power','Trash2','Upload'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/seller/BestSellerPanel.jsx','BestSellerPanel',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},fileToBase64:async()=>'AAAA',waitForJob:async()=>({status:'completed'})});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ scheck(ui.words(tree).includes('Loading your best seller'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ scheck(calls[0].name==='manageSellerProfile'&&calls[0].body.action==='get'&&calls[0].body.workspaceId==='tenant-a','the profile is read for this workspace only');
+ const text=ui.words(tree);
+ scheck(text.includes('It learns style only')&&text.includes('your files are deleted once they have been read'),'the page says it learns style only and deletes the files');
+ scheck(text.includes('Audio recordings are not supported yet'),'audio is not supported, and the page says so');
+ scheck(ui.nodes(tree).some(n=>n.type==='input'&&n.props['aria-label']==='Seller name'),'the seller\'s name can be given');
+ scheck(text.includes('Tone and register')&&text.includes('Warm and informal.')&&text.includes('Not used: Rarely jokes.'),'traits show their summary, and removed ones say so');
+ scheck(text.includes('Learned from 80 conversations and 2 written messages by Bridal Consultant')&&text.includes('Not on your website yet'),'where the profile came from, and that it is not live');
+ scheck(text.includes('How close your assistant is to your best seller')&&text.includes('66%')&&text.includes('100%')&&text.includes('simulated style check, not ChatGPT Live'),'Before and After scores, and that they are simulated');
+ scheck(text.includes('1177 of 1200 characters'),'the size of what the assistant is given');
+ await ui.byText(tree,'Remove').props.onClick();
+ scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.key==='tone'&&calls.at(-1).body.enabled===false,'a trait can be removed');
+ tree=panel.render(props);
+ const remove=ui.nodes(tree).find(n=>n.props?.['aria-label']==='Remove example 1 from Tone and register');
+ await remove.props.onClick();scheck(calls.at(-1).body.action==='updateTrait'&&calls.at(-1).body.removeExample===0,'an example can be deleted');
+ tree=panel.render(props);
+ await ui.byText(tree,'Show Before and After').props.onClick();tree=panel.render(props);
+ const compared=ui.words(tree);
+ scheck(compared.includes('Before: Yes. What is your date?')&&compared.includes('After: Oh, lovely!')&&compared.includes('Your best seller said: Oh, how exciting!'),'Before and After samples sit next to the seller\'s own reply');
+ await ui.byText(tree,'Publish to my website').props.onClick();tree=panel.render(props);
+ scheck(calls.at(-1).body.action==='publish'&&calls.at(-1).body.expectedRevision===3,'publishing sends the revision that was reviewed');
+ scheck(ui.words(tree).includes('Published on 07/12/2026')&&ui.words(tree).includes('Stop using this style'),'the published date is DD/MM/YYYY and it can be switched off');
+ console.log(sellerChecks+' best seller page checks passed.');
 }
 // v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in
 // requests (/api/settings, then /api/auth/me) before it could ask for its configuration, adding round trips on a phone
@@ -956,6 +1037,60 @@ console.log('9 small talk staff rule checks passed.');
  image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
  check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
  console.log(logoChecks+' chat logo fallback checks passed.');
+}
+
+// v0.7 handover: the handover address card (Settings, Connections), a lead's Handover panel and the Customer care warning.
+{
+ let hChecks=0;const hCheck=(value,label)=>{assert.ok(value,label);hChecks++;};
+ const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
+ const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
+ const hCalls=[];
+ const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:[],noticeTo:'owner@ivorylane.invalid',fallback:true,staff:false};// RC2: nothing is emailed in full until confirmed; the owner only gets a notice (was receivingNow owner)
+ const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
+  base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
+ const props={workspace:{id:'tenant-h'}};
+ settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
+ hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
+ hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the owner notice address are shown');
+ hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
+ await hButton(tree,'Resend confirmation').props.onClick();
+ hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');
+ const input=hNodes(tree).find(n=>n.type==='Input');input.props.onChange({target:{value:'team@ivorylane.invalid'}});tree=settingsUi.render(props);
+ await hNodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await hFlush();await hFlush();tree=settingsUi.render(props);
+ hCheck(hCalls.at(-1).body.action==='add'&&hCalls.at(-1).body.emails==='team@ivorylane.invalid'&&hWords(tree).includes('emailed a confirmation link'),'adding an address sends its confirmation');
+ const record={source:'enquiry',id:'lead-1',kind:'appointment',label:'New appointment request',safeguarding:'',brief:{text:'Sarah is getting married in June 2027 and wants an ivory lace gown.',source:'ai',version:1},versions:1,
+  details:[{label:'Name',value:'Sarah Example'},{label:'Phone',value:'07700 900000'}],transcript:[{when:'07/12/2026 10:00',speaker:'Visitor',role:'visitor',text:'Hello, I would like a fitting'}],
+  email:{state:'failed',recipients:[{email:'bookings@ivorylane.invalid',state:'failed',at:'2026-12-07T10:05:00Z'}],attempts:[],sent_at:'',next_attempt_at:'',fallback:false},would_send_to:['bookings@ivorylane.invalid']};
+ const copied=[];const panelCalls=[];
+ const panel=hMount('src/components/handover/HandoverPanel.jsx','HandoverPanel',{Button:'Button',Badge:'Badge',navigator:{clipboard:{writeText:async text=>{copied.push(text);}}},
+  base44:{functions:{invoke:async(name,body)=>{panelCalls.push(body);return {data:body.action==='resend'?{handover:{...record,email:{...record.email,state:'sending'}},notice:'Handover queued to send again.'}:{handover:record}};}}}});
+ const panelProps={workspace:{id:'tenant-h'},source:'enquiry',id:'lead-1'};
+ panel.render(panelProps);await hFlush();tree=panel.render(panelProps);
+ hCheck(hWords(tree).includes('Sarah is getting married in June 2027')&&hWords(tree).includes('07700 900000')&&hWords(tree).includes('Hello, I would like a fitting'),'the brief, the prospect’s details and the conversation are shown');
+ hCheck(hWords(tree).includes('Failed')&&hNodes(tree).some(n=>n.props?.['data-handover-state']==='failed'),'a failed email is shown as failed');
+ await hButton(tree,'Copy brief').props.onClick();
+ hCheck(copied[0]===record.brief.text,'Copy brief copies the brief');
+ await hButton(tree,'Resend').props.onClick();tree=panel.render(panelProps);
+ hCheck(panelCalls.at(-1).action==='resend'&&panelCalls.at(-1).source==='enquiry'&&panelCalls.at(-1).id==='lead-1'&&hWords(tree).includes('Handover queued to send again'),'Resend queues the handover again');
+ const warning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:pending})}}});
+ warning.render(props);await hFlush();tree=warning.render(props);
+ hCheck(hWords(tree).includes('No confirmed handover address'),'Customer care warns when no handover address is confirmed');
+ const okWarning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:{...pending,recipients:[{email:'a@b.invalid',state:'confirmed'}]}})}}});
+ okWarning.render(props);await hFlush();
+ hCheck(okWarning.render(props)===null,'no warning once an address is confirmed');
+ // v0.7 booking reliability: the booking banner for the customer (Command Centre) and for Detent staff (customer care).
+ const broken={calendar:{state:'reconnect_needed',provider:'outlook',since:'2026-12-08T09:00:00.000Z'},unconfirmed:2,handover_failed:1};
+ const banner=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:broken})}}});
+ banner.render(props);await hFlush();tree=banner.render(props);
+ hCheck(hWords(tree).includes('Your Microsoft 365 Outlook diary needs reconnecting.')&&hWords(tree).includes('enquiry form')&&hNodes(tree).some(n=>n.type==='Button'&&hWords(n).includes('Reconnect diary')),'the Command Centre says the diary needs reconnecting, with a Reconnect button');
+ hCheck(hWords(tree).includes('2 bookings are not yet confirmed by the diary.')&&hWords(tree).includes('1 handover email could not be sent.'),'unconfirmed bookings and failed handover emails are shown');
+ hCheck(!/—/.test(hWords(tree)),'no em dashes in the booking banner');
+ tree=banner.render({...props,staff:true});
+ hCheck(hWords(tree).includes('The customer’s Microsoft 365 Outlook diary needs reconnecting.')&&!hNodes(tree).some(n=>n.type==='Button'),'staff see the same state without a Reconnect button');
+ const fine=hMount('src/components/calendar/BookingHealthBanner.jsx','BookingHealthBanner',{Button:'Button',base44:{functions:{invoke:async()=>({data:{calendar:{state:'ok'},unconfirmed:0,handover_failed:0}})}}});
+ fine.render(props);await hFlush();
+ hCheck(fine.render(props)===null,'no banner when all is well');
+ console.log(hChecks+' handover UI checks passed.');
 }
 // v0.7 widget e2e (storage): the chat frame loads hidden with every page of the business's website and wrote a
 // permanent visitor id (kb_visitor_id) to the visitor's device on every page view, before they had opened the chat.

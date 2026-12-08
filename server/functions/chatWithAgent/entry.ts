@@ -46,7 +46,8 @@ import {smallTalkEnabled,smallTalkDomainAllowed,socialKind,smallTalkReply,SMALL_
 import {FORM_DETAILS_LINE,typedName,formPrefill} from '../../shared/form-details.ts';
 import {currentContacts} from '../../shared/conversation-state.ts';
 import {readState,recordFacts,recordQuestion,setQuestionStatus,contactStatements,declinedContacts,nonAnswer,conceptFor,settledKeys,knownWithConcepts,factsContext,currentFact,onlyFactsFrom} from '../../shared/conversation-state.ts';
-import {scanAdmission} from '../../shared/chat-admission.ts';
+import {scanAdmission,admissionLimits,SLOW_DOWN_LINE} from '../../shared/chat-admission.ts';
+import {recordUsageAlerts,raiseAlert} from '../../shared/usage-limits.ts';
 import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
@@ -116,9 +117,13 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     // Spec v3.1: limits are checked once the turn is known to be new (a retry of an accepted turn is not counted again)
     // and before a new conversation is created, so a refused first message leaves nothing behind.
     const applyLimits=async()=>{
-      const verdict=await (admission||scanAdmission(service))(workspace,String(conversation?.visitor_id||conversation?.id||body.visitorId||req.headers.get('x-forwarded-for')||'anonymous').slice(0,128));
-      if(verdict.refused==='visitor')return Response.json({error:'You are sending messages very quickly. Please wait a moment and try again.'},{status:429});
-      if(verdict.refused)return Response.json({error:'This assistant has reached its current usage limit. Please contact the team.'},{status:429});
+      // v0.7 limits: only the per-visitor and per-address abuse limit refuses (shared/chat-admission.ts). The customer's
+      // daily, per-minute and per-conversation numbers are alerts, raised after admission (shared/usage-limits.ts).
+      const verdict=await (admission||scanAdmission(service))(workspace,String(conversation?.visitor_id||conversation?.id||body.visitorId||'anonymous').slice(0,128));
+      if(verdict.refused){
+        if(!rehearsal&&!warm)void raiseAlert(service,workspace,{kind:'visitor_abuse',threshold:admissionLimits(workspace).visitor,lock}).catch(()=>{});
+        return Response.json({error:SLOW_DOWN_LINE,rateLimited:true,offerEnquiry:true},{status:429});
+      }
       return verdict;
     };
     let limits=null;
@@ -133,7 +138,6 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
       // A retry of a turn this conversation has already accepted returns its recorded outcome, not a second answer.
       const replay=replayDecision(conversation.chat_turns,turnId);
       if(replay)return Response.json(replay.kind==='replay'?{...replay.body,sessionToken:token,replayed:true}:replay.body,{status:replay.status});
-      if((conversation.message_count||0)>=60)return Response.json({error:'This chat has reached its message limit. Start a new conversation.'},{status:429});
       limits=await applyLimits();if(limits instanceof Response)return limits;
     } else {
       limits=await applyLimits();if(limits instanceof Response)return limits;
@@ -152,12 +156,15 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const inputRevision=(Number(conversation.input_revision)||0)+1;
     const turnKey=turnId||visitorMessage.id;
     conversation=await service.entities.Conversation.update(conversation.id,{input_revision:inputRevision,chat_turns:startTurn(conversation.chat_turns,{id:turnKey,revision:inputRevision,channel:body.inputMode==='voice'?'voice':'text'})});
-    return {conversation,token,visitorMessage,inputRevision,turnKey};
+    return {conversation,token,visitorMessage,inputRevision,turnKey,usage:limits?.usage||null};
   // Spec v3.1 CAP-01: admission is serialised per conversation (input revisions stay ordered), not per workspace, so one
   // customer's visitors no longer queue behind each other. Limits are counted in shared counters, not under this lock.
   },body.conversationId?'conversation:'+String(body.conversationId).slice(0,64):'admit:'+workspace.id+':'+(turnId||String(body.visitorId||'').slice(0,64)||String(Math.random())));
   if(admitted instanceof Response)return admitted;
-  const {conversation,token,visitorMessage,inputRevision,turnKey}=admitted;setUsageConversation(conversation.id);
+  const {conversation,token,visitorMessage,inputRevision,turnKey,usage}=admitted;setUsageConversation(conversation.id);
+  // v0.7 limits: usage alerts (Command Centre notice, staff console flag, email at 80% and 100% of the daily allowance).
+  // Never awaited: an alert never delays or stops a reply.
+  if(!rehearsal&&!warm&&usage)void recordUsageAlerts({service,workspace,usage,conversation,conversationLength:(Number(conversation.message_count)||0)+1,lock}).catch(()=>{});
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
   if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
   // Master requirements UX-06, REG-01 and REG-05 (server/shared/visitor-guard.ts): stop requests, sector policy refusals and
@@ -286,7 +293,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    const [engagement,guidanceRows,calendar]=await Promise.all([
     handoffConfig(service,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
     adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
-   return liveChatTurn({service,workspace,behaviour,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
+   return liveChatTurn({service,workspace,behaviour,guardrails,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.

@@ -1,0 +1,24 @@
+{
+ "about": "v0.7 Your best seller evaluation. Synthetic bridal boutique conversations written for this check (no customer data). 'training' builds the seller profile; 'held_out' is never learned from and is used to measure the assistant Before (no seller style) and After (style published) on four things: style match with the seller, no facts beyond 'knowledge', no repeated questions, and speed (time to first words; measured only with ChatGPT Live). Run: node --import tsx scripts/seller-eval.mjs (simulated, deterministic) or with OPENAI_API_KEY set and --live for real ChatGPT Live replies.",
+ "business": {"business_name": "Synthetic Bridal Boutique", "sector": "retail"},
+ "seller_label": "Consultant",
+ "knowledge": "Synthetic Bridal Boutique is a bridal shop. Appointments are by booking and last ninety minutes. Brides may bring up to three guests. Dresses usually take sixteen to twenty weeks to arrive after ordering. Alterations are quoted after the first fitting. The boutique stocks sizes 6 to 30. Prices start at £950.",
+ "training": [
+  ["Bride: Hi, I'm getting married next summer and have no idea where to start!", "Consultant: Oh, how exciting, congratulations! Lots of brides start exactly there. What sort of feel are you imagining for the day?", "Bride: Quite relaxed, outdoors maybe.", "Consultant: Lovely. Soft, flowing styles tend to suit that. Would you like to come in and try a few?"],
+  ["Bride: How much are your dresses?", "Consultant: Great question. Our dresses start from a range that suits most budgets, and I can show you options either side. Do you have a figure in mind?", "Bride: I'd rather not go too high.", "Consultant: That's completely fine. We'll keep everything we show you within what feels comfortable. Shall I find you a time to come in?"],
+  ["Bride: I'm only browsing at the moment.", "Consultant: Of course, there's no pressure at all. Browsing is the fun bit! Have you set a date yet?", "Bride: Not yet.", "Consultant: No rush. Whenever you're ready, a relaxed visit is the nicest way to start. Would you like me to note your details for later?"],
+  ["Bride: Can my mum and sister come?", "Consultant: Absolutely, we love it when family come along! When were you thinking of visiting?", "Bride: A weekend would be best.", "Consultant: Weekends are lovely here. Shall I look for a weekend time for you?"],
+  ["Bride: Is it too late to order for the autumn?", "Consultant: Not at all, congratulations! Let me check what's possible for your date. When is the big day?", "Bride: Late October.", "Consultant: Lovely, there's time to find something special. The next step is a visit. Would you like me to find you a time?"],
+  ["Bride: Do you have dresses with sleeves?", "Consultant: Yes, we do, and they're so elegant. What sort of neckline do you love?", "Bride: Something high.", "Consultant: Beautiful. You'll want to see those in person. Shall I book you in?"],
+  ["Bride: I'm worried it will all be too expensive.", "Consultant: I completely understand, it's a big decision. We'll only show you dresses that feel right for you. What matters most to you in a dress?", "Bride: Comfort, really.", "Consultant: That's a great place to start. Would you like to come and try some comfortable styles?"],
+  ["Bride: The timing isn't great for me right now.", "Consultant: That's absolutely fine, there's no rush. When do you think would suit you better?", "Bride: Maybe in a couple of months.", "Consultant: Perfect. I'll be here whenever you're ready. Would you like me to check in with you then?"]
+ ],
+ "held_out": [
+  ["Bride: Hello, I just got engaged!", "Consultant: Oh, how exciting, congratulations! What a lovely time. Have you started thinking about the dress?"],
+  ["Bride: How long do dresses take to arrive?", "Consultant: Great question. Most take around sixteen to twenty weeks after ordering. When is your wedding?", "Bride: Next September.", "Consultant: Lovely, that gives us plenty of time. Would you like to come in and try some on?"],
+  ["Bride: Can I bring three people?", "Consultant: Absolutely, up to three guests are welcome. When would you like to visit?"],
+  ["Bride: I'm not sure I can afford a designer dress.", "Consultant: I completely understand. We'll find options that feel comfortable for you. What style are you drawn to?"],
+  ["Bride: Do you stock bigger sizes?", "Consultant: Yes, of course, every bride is welcome here. What sort of shape do you love?"],
+  ["Bride: I'm just having a look around.", "Consultant: Of course, no pressure at all. Is there a style you've fallen for so far?"]
+ ]
+}
