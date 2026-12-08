@@ -703,6 +703,12 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **GO condition met (verified by the auditor, 03:58 UTC):** CI run 47982112056 on 2f878a7: pnpm test 1286/0/0, test:sql 14/0/0, sign-in lockout `{"checked":5,"locked":45,"other":0}` on account, admin and pilot; the only failed step is `package-static`, on the tag error. `claude/elegant-brown-cys2p4` points at c2b5e3b4159196dbcec38c8e92e4c7acafac4c50; origin has no tags. Audit closed.
 
+## Reopened for 2026.12.08v0.2: https delta 85cf8bb (08/12/2026, 06:25 UTC)
+
+**Verdict: NO-GO on one Low finding (F-3).** The delta (parent c2b5e3b) changes `docs/bridal/TONY-SETUP.md`, `docs/GO-LIVE-BRIDAL-SETUP.md` and `tests/server/ops.test.ts` only. It adds no em dashes, and all three files keep LF line endings. The quoted line matches `VOICE_NEEDS_HTTPS` in `src/lib/deviceSupport.js`. "Typed chat and the enquiry form still work on http" is accurate (R1). GO-LIVE-BRIDAL-SETUP section 4 fits that guide's own flow.
+
+**F-3 Low, owner: author of 85cf8bb.** `TONY-SETUP.md:223-225` (Step 8) asks Tony to check, on the customer's test page in a real browser, that Start voice starts. In this guide the assistant is paused from Step 1.7 until Step 9.1, and a paused workspace gets `{status:'off'}` from `getWidgetConfig/entry.ts:22` (`kill-switch.ts:46` requires status `active`). The embed code is only sent at Step 9.2. So the check cannot be done at Step 8. Fix: keep the https address check before Step 9; move the "Start voice starts" check to after Step 9.2 and before Thursday, with allowed websites still set to the test page only; adjust `ops.test.ts` to match.
+
 ## Findings
 
 F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
