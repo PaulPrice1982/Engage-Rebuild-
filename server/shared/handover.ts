@@ -455,13 +455,16 @@ const BRIEF_INSTRUCTIONS=(ctx:any)=>['You write a handover brief for '+clean(ctx
  'End with one sentence: "Already answered, so do not ask again: " followed by what they already told you.',
  ...(ctx.safeguarding?['This conversation included a safeguarding signal. Do not repeat or summarise what the visitor disclosed about their safety, health, relationships or feelings. Say only that a safeguarding signal was recorded, what they asked the business to do, and that the team should contact them carefully, with no sales follow-up.']:[])].join(' ');
 export const BOOKING_STATUS_WORDS:Record<string,string>={confirmed:'confirmed',unconfirmed:'not confirmed (a time was chosen but the calendar did not confirm it)',cancelled:'cancelled',requested:'not booked (a preferred time was given)',none:'not booked'};
+// RC2.1: who is coming (the bridal form's guests question) is a fact in the brief's header, like the wedding date.
+const GUESTS=/who is coming|guests/i;
 export function briefInput(ctx:any,now=new Date()){
- const details=prospectDetails(ctx).filter(([label])=>!/^(Email|Phone|Consent)/.test(label)&&label!==EARLIER_LABEL).map(([l,v])=>l+': '+v).join('\n');
+ const details=prospectDetails(ctx).filter(([label])=>!/^(Email|Phone|Consent)/.test(label)&&label!==EARLIER_LABEL).map(([l,v])=>l+': '+(/^\d{4}-\d{2}-\d{2}$/.test(v)?ukDay(v):v)).join('\n');
+ const guestsKey=Object.keys(ctx.answers||{}).find(k=>GUESTS.test(k)||GUESTS.test(ctx.labels?.[k]||'')),guests=guestsKey?clean(valueText(ctx.answers[guestsKey]),200):'';
  let transcript=transcriptLines(ctx).filter((t:any)=>t.role!=='notice'&&t.role!=='form').map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text).join('\n');
  if(transcript.length>24000)transcript='(earlier messages omitted)\n'+transcript.slice(-24000);
  const g=atAGlance(ctx,now),route=ctx.route&&['safe_escalation','urgent'].includes(ctx.record.qualification_outcome?.route)?ctx.route:null;
  return 'Today: '+ukDay(dayIn(ctx.timezone,now))+' ('+ctx.timezone+')\nRequest: '+KIND_LABELS[ctx.type]+'\nBooking status: '+BOOKING_STATUS_WORDS[g.status]+(g.slot?'\nTime: '+g.slot:'')+
-  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(g.urgent?'\n'+g.urgency.text:'')+'\nReturning visitor: '+(ctx.earlier?.length?'yes, unverified email match (earlier requests on '+ctx.earlier.map((e:any)=>e.date).join(', ')+')':'no')+'\nFirst name: '+(ctx.firstName||'not given')+
+  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(guests?'\nComing with them: '+guests:'')+(g.urgent?'\n'+g.urgency.text:'')+'\nReturning visitor: '+(ctx.earlier?.length?'yes, unverified email match (earlier requests on '+ctx.earlier.map((e:any)=>e.date).join(', ')+')':'no')+'\nFirst name: '+(ctx.firstName||'not given')+
   '\n\nSaved details:\n'+(details||'none')+'\n\nConversation:\n'+(transcript||'(no messages kept)');
 }
 const textModel=(workspace:any)=>{const model=tenantAI(workspace||{}).answer_model;return AI_CATALOG.answer_models.openai.includes(model)?model:'gpt-4.1-mini';};
@@ -512,7 +515,7 @@ const shortFact=(value:any)=>clean(valueText(value),40).replace(/[.,;:]+$/,'');
 export function handoverSubject(ctx:any,now=new Date()){
  const r=ctx.record,a=ctx.answers;
  const facts:string[]=[];
- const service=shortFact((r.service_label!==DEFAULT_SERVICE&&r.service_label)||a.appointment_type||a.service||r.need||r.product||a.need||'');
+ const service=shortFact((r.service_label!==DEFAULT_SERVICE&&r.service_label)||(isAppointment(ctx.type)&&a.appointment_type)||a.service||r.need||r.product||a.need||'');
  if(service)facts.push(service.charAt(0).toLowerCase()===service.charAt(0)?service:service.charAt(0).toLowerCase()+service.slice(1));
  const dateKey=Object.keys(a).find(k=>/wedding|event/i.test(k+' '+(ctx.labels[k]||''))&&/date|month|when/i.test(k+' '+(ctx.labels[k]||'')));
  const wedding=weddingDate(ctx);
@@ -686,7 +689,7 @@ export const CANCEL_MAX_ATTEMPTS=3;
 const CANCELLED_BY:Record<string,string>={shop:'Cancelled by your team in the Command Centre.',visitor:'The visitor cancelled it through the website assistant.',calendar:'Cancelled after a calendar check.'};
 export function cancellationEmail(ctx:any,by='shop'){
  const r=ctx.record,business=clean(ctx.workspace.business_name||'your website',80),ref=String(r.id).slice(-8).toUpperCase();
- const type=shortFact(ctx.answers?.appointment_type||'')||(r.appointment_kind==='appointment'?'appointment':'callback');
+ const type=shortFact((r.appointment_kind==='appointment'&&ctx.answers?.appointment_type)||'')||(r.appointment_kind==='appointment'?'appointment':'callback');
  const when=r.start?formatSlot(r.start,ctx.timezone):'';
  const name=clean(r.name,120)||'Visitor';
  const line='Cancelled: '+[name,type.charAt(0).toLowerCase()+type.slice(1),when].filter(Boolean).join(', ');

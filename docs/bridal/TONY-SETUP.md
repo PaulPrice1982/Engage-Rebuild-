@@ -76,7 +76,12 @@ Send this list on Tuesday if you can. Tick each item off as it arrives.
    - ten **Bridal starter** guidance items: tone, the order of questions, and the safeguarding rules for body image,
      budget pressure, bereavement, cancelled or postponed weddings, family disagreement and short notice;
    - seven bridal questions in the draft enquiry setup (wedding date, venue or season, style, who is coming, budget
-     band, size range, how they heard).
+     band, size range, how they heard);
+   - two optional questions on the callback and enquiry form, **Wedding date (if you know it)** and **Who is coming
+     with you?**, already published, so the team's handover brief shows them from the first request;
+   - six starter appointment types, already published: Bridal try-on appointment 90 minutes, Second or final fitting
+     60, Bridesmaid appointment 60, Accessories appointment 30, Alterations consultation 30 and Alterations fitting
+     45. Step 7 sets the customer's own lengths. A question or type the customer already has is never replaced.
 4. If the customer already exists: open them, go to **Assistant**, set the sector to **Bridal and wedding wear** and
    save. The same preset loads. Doing it twice does not create duplicates.
 5. In the customer's **AI & voice** section, under **Sector policy**, choose **Retail (UK)**. There is no separate
@@ -142,13 +147,15 @@ name, email or phone in typed chat. The form collects those.
 
 ## Step 5. Enquiry form (about 15 minutes)
 
-1. On **Calendar**, **Callback form** (the same form shows in **Enquiry setup**), choose **+ Add question** and add:
+1. On **Calendar**, **Callback form** (the same form shows in **Enquiry setup**), check the two questions the preset
+   added and published (Step 1.3) are there:
    - **Wedding date (if you know it)**. Date, optional.
    - **Who is coming with you?** Short text, optional.
-   Do not add your own "Which appointment would you like?" question. With two or more appointment types (Step 7) the
-   form asks **Appointment type** first by itself, so a second question would ask the bride twice.
-   Then choose **Publish callback changes**. Visitors (and the Step 6 test) get the published form only; until you
-   publish, the form stays as it was when the wizard finished.
+   Do not add them again, and do not add your own "Which appointment would you like?" question. The form asks
+   **Appointment type** first by itself on appointments only, never on a callback, so a callback about alterations is
+   never labelled as a bridal appointment.
+   If you change a question, save it. Then choose **Publish callback changes**. Visitors (and the Step 6 test) get
+   the published form only; until you publish, the form stays as it was.
 2. The seven *Bridal:* questions were published with the enquiry setup when the wizard finished (Step 1.7). This
    release has no console page to edit them afterwards: if the customer wants one left out, ask Tom.
 3. Whether visitors pick a time is one setting, **How appointment requests are handled**, on **Calendar**. In
@@ -194,13 +201,15 @@ checked.
    app is not configured on this server yet: ask Tom before Wednesday.
 2. **Working hours**, **Edit hours**: set the shop's appointment hours, with two windows for a lunch break.
 3. **Timezone**: Europe/London. **Buffer minutes**: 15. **Minimum notice (hours)**: 24. **Offer next (days)**: 30.
-4. **Appointment types (optional)**: choose **Add appointment type** once per type and fill in **Type name** and
-   **Length (minutes)**. Use the customer's own lengths; our defaults are:
+4. **Appointment types (optional)**: the preset already added these, so do not add them by hand. Change each
+   **Length (minutes)** to the customer's own, remove any type they do not offer, and choose **Add appointment type**
+   only for a type of their own that is not listed. Our defaults are:
    - Bridal try-on appointment: 90
    - Second or final fitting: 60
    - Bridesmaid appointment: 60
    - Accessories appointment: 30
    - Alterations consultation: 30
+   - Alterations fitting: 45
    Each type can be 5 to 240 minutes, up to 10 types. Visitors choose the type before they see times, only times
    long enough for that type are offered, and the booking and the Outlook event use that length. With types added,
    the length field above becomes **Callback length (minutes)** and applies to callbacks only: set it to how long a
@@ -258,7 +267,8 @@ checked.
   Suggested behaviour updates are archived (the default). To change the wording, ask a Detent admin to switch
   **Retire Suggested behaviour updates** to Off on the Command Centre home page, then edit it in Suggested improvements,
   Adopted guidance. Or ask Tom to change the preset itself.
-- It does not add appointment types or the booking form questions: add them in Calendar (Steps 5 and 7).
+- It adds the starter appointment types and the two form questions, but not the customer's own lengths: set those in
+  Calendar (Step 7).
 - No live handover to a person on day one. Requests and callbacks are emailed to the shop's confirmed handover address
   (Step 6).
 - Instant replies and journeys only quote figures that are in approved knowledge. A placeholder left unanswered means
