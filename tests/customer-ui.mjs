@@ -419,6 +419,18 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const editCall=learningCalls.find(c=>c.action==='edit_guidance');
  check(editCall.guidanceId==='g1'&&editCall.guidance==='New wording for the assistant.'&&editCall.title==='Old','Save sends the edited adopted guidance');
  check(!nodes(view).some(n=>n.props['aria-label']==='Guidance wording'),'the editor closes after saving');}
+// v0.7 guide: plain wording for shop staff. List rows say how often a record was used in answers (not "hits"), and
+// a saved request shows its consent time in UK format, with no raw conversation ID or ISO timestamp.
+{
+ const hitsLine=uiMount.mount('src/components/portal/ListParts.jsx','HitsLine',{});
+ check(uiMount.words(hitsLine.render({count:1}))==='Used in 1 answer this month'&&uiMount.words(hitsLine.render({count:3}))==='Used in 3 answers this month','list rows say Used in N answers this month');
+ const requests=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[
+  {id:'r1',name:'Emily Carter',email:'emily@example.com',phone:'',details:'Saturday appointment',request_type:'booking',status:'new',conversation_id:'5fb0185214a5fa542a3f01f6',consent_at:'2026-07-01T09:05:00.000Z',delivery_status:'Appointment request saved for the team.'},
+  {id:'r2',name:'Priya Shah',email:'priya@example.com',phone:'',details:'Alterations',request_type:'callback',status:'new'}]}})}}});
+ const ws={id:'w',display_timezone:'Europe/London'};requests.render({workspace:ws});await flush();await flush();const text=words(requests.render({workspace:ws}));
+ check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
+ check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
+}
 
 // Instant replies: the common questions, what the assistant says, and the business's control over each.
 {const instantCalls=[];let live=true;
@@ -1079,4 +1091,29 @@ console.log('9 small talk staff rule checks passed.');
  fine.render(props);await hFlush();
  hCheck(fine.render(props)===null,'no banner when all is well');
  console.log(hChecks+' handover UI checks passed.');
+}
+// v0.7 widget e2e (storage): the chat frame loads hidden with every page of the business's website and wrote a
+// permanent visitor id (kb_visitor_id) to the visitor's device on every page view, before they had opened the chat.
+// Nothing is written now until the visitor opens the chat, asks something or starts voice.
+{
+ let storeChecks=0;const check=(value,label)=>{assert.ok(value,label);storeChecks++;};
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+  const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+  return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}})}},...extra});};
+ const saved=new Map();const local={getItem:k=>saved.has(k)?saved.get(k):null,setItem:(k,v)=>saved.set(k,String(v))};const sent=[];
+ const chat=widgetChat({localStorage:local,crypto:{randomUUID:()=>'visitor-0001'},base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{answer:'Yes.',conversationId:'c1',sessionToken:'t1'}};}}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};let tree=chat.render(props);await uiMount.flush();tree=chat.render(props);
+ check(!saved.has('kb_visitor_id'),'nothing is written to the device while the chat is closed');
+ uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do fittings?'}});tree=chat.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ const turn=sent.find(s=>/WithAgent$/.test(s.name));
+ check(saved.get('kb_visitor_id')==='visitor-0001'&&turn?.body.visitorId==='visitor-0001','the id is created when the visitor first asks something, and sent with the question');
+ saved.set('kb_visitor_id','returning-0002');sent.length=0;
+ const again=widgetChat({localStorage:local,crypto:{randomUUID:()=>'visitor-0003'},base44:{functions:{invoke:async(name,body)=>{sent.push({name,body});return {data:{answer:'Yes.',conversationId:'c2',sessionToken:'t2'}};}}}});
+ tree=again.render(props);uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'And alterations?'}});tree=again.render(props);
+ await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ check(sent.find(s=>/WithAgent$/.test(s.name))?.body.visitorId==='returning-0002','a returning visitor keeps their saved id');
+ console.log(storeChecks+' chat device storage checks passed.');
 }

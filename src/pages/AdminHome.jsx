@@ -2,6 +2,7 @@ import TelemetryDashboard from '@/components/TelemetryDashboard';
 import PlatformControlsPanel from '@/components/admin/PlatformControlsPanel';
 import {PlatformSwitchCard} from '@/components/AssistantSwitch';
 import GuidanceRetirementPanel from '@/components/admin/GuidanceRetirementPanel';
+import UsageAlertFlags from '@/components/admin/UsageAlertFlags';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight } from 'lucide-react';
@@ -73,6 +74,7 @@ export default function AdminHome() {
         <StatCard label="ARR" value={revenue && !revenue.error ? perCurrency(revenue.arr) : undefined} hint="MRR x 12, per plan currency" />
       </div>
 
+      <div className="mt-8"><UsageAlertFlags/></div>
       <div className="mt-8"><TelemetryDashboard platform/></div>
       <div className="mt-8"><PlatformControlsPanel/></div>
       <div className="mt-8"><GuidanceRetirementPanel/></div>

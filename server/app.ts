@@ -4,7 +4,7 @@ import express from 'express';
 import {randomUUID} from 'node:crypto';
 import {sharedRateLimit} from './runtime/shared-rate-limit.ts';
 import {lockKeyFor} from './runtime/lock-policy.ts';
-import {counterHit,counterRelease,PROCESS_ID} from './runtime/coordination.ts';
+import {counterHit,counterRelease,counterValue,PROCESS_ID} from './runtime/coordination.ts';
 import {isInternalRequest} from './runtime/internal.ts';
 import {counterAdmission} from './shared/chat-admission.ts';
 import {enqueueUpload} from './shared/jobs.ts';
@@ -95,7 +95,7 @@ export async function createApp(){
  app.use('/api',express.raw({type:()=>true,limit:'24mb'}));
  // v0.7 scale: body parsing leaves the request's metering scope; re-enter it for the handlers below.
  app.use('/api',(req,_res,next)=>{const bucket=(req as any).meter;if(bucket)queryMeter.run(bucket,next);else next();});
- const admission=counterAdmission({hit:counterHit,release:counterRelease});
+ const admission=counterAdmission({hit:counterHit,release:counterRelease,value:counterValue});
  // Spec v3.1 UP-01: uploads are queued for a worker unless ENGAGE_BACKGROUND_UPLOADS=off (the rollback switch).
  const backgroundUploads=String(process.env.ENGAGE_BACKGROUND_UPLOADS||'on').toLowerCase()!=='off';
  const handlers=new Map();for(const name of await readdir(new URL('./functions/',import.meta.url))){const module=await import('./functions/'+name+'/entry.ts');handlers.set(name,module.default);}
@@ -111,7 +111,7 @@ export async function createApp(){
  const transactional=(body:any)=>lockKeyFor(name,body,String(body.workspaceId||body.key||body.email||body.resetToken||req.path));// Chat is not run inside one workspace-wide transaction: that held a tenant lock across retrieval and model
  // calls, so one visitor's answer delayed every other visitor of the same customer. Admission (usage limits
  // and the visitor message) and each conversation's commits are serialised with short SQL locks instead.
- const base=req.params.name==='chatWithAgent'?(request:Request,extra:any={})=>handler(request,{admit:(run:any,key:string)=>atomic(key,run),admission,lock:(key:string,run:any)=>atomic(key,run),...answerCacheOptions(),...extra}):(request:Request,extra:any={})=>handler(request,extra);
+ const base=req.params.name==='chatWithAgent'?(request:Request,extra:any={})=>handler(request,{admit:(run:any,key:string)=>atomic(key,run),admission:(workspace:any,visitorKey:string)=>admission(workspace,visitorKey==='anonymous'?'address:'+String(req.ip||''):visitorKey,String(req.ip||'')),lock:(key:string,run:any)=>atomic(key,run),...answerCacheOptions(),...extra}):(request:Request,extra:any={})=>handler(request,extra);
  // Speed step 1: a typed turn can reply with its checked answer first (server/shared/early-answer.ts).
  const work=['chatWithAgent','converseWithAgent'].includes(req.params.name)?async(request:Request)=>{const body:any=await request.clone().json().catch(()=>({}));return body?.earlyAnswer===true&&body?.inputMode!=='voice'?withEarlyAnswer(onAnswerReady=>base(request,{onAnswerReady})):base(request);}:name==='ingestDocument'&&backgroundUploads?(request:Request)=>handler(request,{enqueue:enqueueUpload}):handler;
  return execute(req,res,work,transactional);});

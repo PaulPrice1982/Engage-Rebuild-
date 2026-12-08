@@ -8,7 +8,7 @@ import {liveTextTurn} from './live-text.ts';
 import {recordModelUsage,realtimeTokens} from './usage.ts';
 import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
 import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
-import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
+import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod} from './booking-method.ts';
 import {appointmentTypes} from './callback-schema.ts';
@@ -145,11 +145,11 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // change something.
    if(self.form?.status==='sent'&&!CHANGE_WORDS.test(visitor().text))return {method:'already_sent',tell_visitor:'The visitor has already sent their details to the team. Say exactly: "'+ALREADY_SENT_LINE+'" Do not open the form again or ask for those details.'};
    const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
-   self.requestType=requestType;
    // Which form is now on screen and its fields (labels only), recorded on the conversation for every later turn. The
    // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
    const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
    self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
+   self.requestType=requestType;
    // Appointment types: the type Live inferred, or the one the visitor named, is chosen in the form for them to check.
    if(requestType==='appointment'&&self.bookable)self.appointmentType=inferType(appointmentTypes(conversation?.callback_config),args?.appointment_type,visitor().text)||self.appointmentType||'';
    self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&self.bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[]};
@@ -234,7 +234,7 @@ export async function liveChatTurn(ctx:any){
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=holding;
   // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,
+  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,workspaceId:workspace.id,visitorKey:String(conversation.visitor_id||''),
    onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')});
   if(result?.reply){answer=result.reply;answerStatus='answered';}
  }catch{result=null;}
@@ -300,6 +300,8 @@ export async function liveChatTurn(ctx:any){
    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response})});
   return true;
  });
+ // v0.7 (auditor B5): a voice call open on this conversation hears about a form opened here straight away.
+ if(committed&&live.formDirty)announceFormChange(conversation.id);
  if(!committed){
   // A newer message replaced this turn: facts the visitor gave are kept; the reply is withdrawn (as the previous engine did).
   await service.entities.Message.delete(reply.id).catch(()=>{});

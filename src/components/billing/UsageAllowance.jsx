@@ -2,6 +2,7 @@ import {useEffect,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {base44} from '@/api/base44Client';
 import {money,count,ukDay,monthName,errorText,capProtected} from '@/lib/billingFormat';
+import MessageUsageCard from '@/components/billing/MessageUsageCard';
 
 // v0.7 billing on the customer dashboard (spec v3.2 A1 and A2): allowance bars, the overage card and the expected usage
 // for this month. Figures come from manageBilling (overview) and never include tokens, models or provider cost.
@@ -64,6 +65,7 @@ export default function UsageAllowance({workspace}){
    </div>:<p className="mt-2 text-sm">Detent will set up your plan. Usage is still counted below.</p>}
    <p className="mt-3 text-xs text-muted-foreground">Up to {ukDay(overview.today)} in your time zone. No single conversation uses more than {money(overview.cap?.amount||3,overview.currency)} of your allowance; the rest of it is not counted. <Link className="underline" to={{search:'?section=charges'}}>See your charges</Link></p>
   </article>
+  <MessageUsageCard workspace={workspace}/>
   <OverageCard overview={overview}/>
   <ExpectedUsage overview={overview}/>
  </section>;

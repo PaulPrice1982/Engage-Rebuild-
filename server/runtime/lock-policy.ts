@@ -43,6 +43,8 @@ export const UNLOCKED=new Set([
  'manageBilling',
  // v0.7 handover: settings take a short 'handover-recipients:' lock and send confirmation emails outside any transaction.
  'manageHandover',
+ // v0.7 limits: today's message usage for the Command Centre; reads only.
+ 'manageUsageLimits',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

@@ -269,3 +269,27 @@ test('F13 a voice reply that arrives before its transcript waits for it; details
  assert.ok(order.includes('tool:record_details:"£2,000"'));assert.ok(!order.some(item=>item.startsWith('tool:search_knowledge')),'no other lookup from a cancelled reply');
  brain.close();
 });
+
+import {formFieldQuestions,openForm,callbackFormFields} from '../../server/shared/live-form.ts';
+test('B5 form-field questions are caught by meaning, and pointing to the form is not a question',()=>{
+ const form=openForm({kind:'callback',channel:'voice',fields:callbackFormFields({fields:[{key:'wedding_date',label:'Wedding date'},{key:'guests',label:'Number of guests'}]},[])});
+ for(const text of ['When is the big day?','When are you getting married?','What date were you thinking?','How many people are coming with you?','What is your email, or you can pop it in the form?','What day suits you best?'])
+  assert.equal(formFieldQuestions(text,form).length,1,text);
+ for(const text of ['Please add your wedding date in the form on your screen.','You can add those details in the form on your screen.','Lovely, congratulations.','We are open on Saturdays.'])
+  assert.equal(formFieldQuestions(text,form).length,0,text);
+ assert.deepEqual(formFieldQuestions('When is the big day?',null),[]);
+});
+
+test('B-1 the published configuration\'s tone wins over the workspace record\'s tone, through the real chat handler',async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx:any=await fixture({workspaceExtra:{tone:'concise'},configExtra:{tone:'formal'}});
+   let instructions='';
+   useLiveTurn(async(args:any)=>{instructions=args.instructions;return {reply:'Hello.',calls:[],lookups:[],timings:{first_text_ms:1,total_ms:2}};});
+   await (await ctx.post(ctx.chat,{message:'Hello'})).json();
+   assert.match(instructions,/Be courteous and professional/,'the published formal tone reaches Live');
+   assert.match(instructions,/Tone: formal/);assert.doesNotMatch(instructions,/Tone: concise|Be brief and to the point/);
+  });
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+});

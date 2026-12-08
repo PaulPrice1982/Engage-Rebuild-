@@ -443,10 +443,14 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  // Decision: branches on the step before, never a step of its own.
  const decided=L.addTypedStep(bridal,{kind:'step',id:'bye'},'decision');
  const added=decided.graph.nodes.filter(n=>!bridal.nodes.some(o=>o.id===n.id));
- check(decided.decision==='bye'&&!decided.id&&L.decisionFor(decided.graph,'bye').branches.map(b=>b.label).join('|')==='Yes|No'&&L.decisionFor(decided.graph,'bye').question==='Know what they are looking for?'&&JSON.stringify(decided.graph.nodes.find(n=>n.id==='bye'))===JSON.stringify(bridal.nodes.find(n=>n.id==='bye')),
-  'Decision on a step with no way out adds an answer to fill in and an Otherwise branch (read as Yes and No, captioned Know what they are looking for?); the step itself is unchanged');
+ check(decided.decision==='bye'&&!decided.id&&L.decisionFor(decided.graph,'bye').branches.map(b=>b.label).join('|')==='Choose what to ask|Otherwise'&&L.decisionFor(decided.graph,'bye').question==='Choose what to ask?'&&JSON.stringify(decided.graph.nodes.find(n=>n.id==='bye'))===JSON.stringify(bridal.nodes.find(n=>n.id==='bye')),
+  'Decision on a step with no way out adds an answer to fill in and an Otherwise branch (a step that asks nothing starts the answer on the Choose what to ask placeholder); the step itself is unchanged');
  check(added.length===2&&added.every(n=>!('decision' in n)&&L.pathsFrom(decided.graph,'bye').some(e=>e.to===n.id))&&validateGraph(decided.graph).valid,'the only new steps are where the branches go: no decision step is stored');
  const more=L.addTypedStep(bridal,{kind:'step',id:'prices'},'decision');
+ check(L.describeConditions(L.pathsFrom(decided.graph,'bye')[0].when).startsWith('Choose what to ask')&&L.addTypedStep(bridal,{kind:'step',id:'open'},'decision').graph.edges.filter(e=>e.from==='open'&&e.when?.[0]?.op==='exists').every(e=>e.when[0].fact==='purchase.timeframe'),
+  'the placeholder says it is not taken until a detail is chosen; a step that asks something starts the answer on what it asks');
+ {const de=mount('src/components/bd/ConversationFlowDesigner.jsx','DecisionEditor',{...icons,...L});const t=de.render({graph:decided.graph,nodeId:'bye',disabled:false,onChange(){},onEditPath(){},onAddStep(){},onClose(){}});
+  check(words(t).includes('Choose what to ask: click Edit answer and pick the detail this branch depends on.'),'the decision editor asks the business to choose what the new branch depends on');}
  check(L.pathsFrom(more.graph,'prices').length===3&&L.pathsFrom(more.graph,'prices').at(-1).id==='p2'&&more.graph.nodes.length===bridal.nodes.length+1,'Decision on a step that already branches adds one more answer, checked first, and Otherwise stays last');
  check(L.addTypedStep(bridal,{kind:'edge',id:'f1'},'decision').decision==='fitting','Decision on a path adds branches at the step the path leaves');
  check(L.addTypedStep(bridal,{kind:'start',id:'gowns'},'decision').error!=='','Decision is not offered straight after Start');
@@ -500,6 +504,8 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  let selected='prices';const dprops=()=>({graph:current,selected,onSelect:id=>{selected=id;},onChange:next=>{current=next;},replies});
  tree=designer.render(dprops());
  const addButton=()=>nodes(tree).find(n=>n.type==='Button'&&n.props['aria-haspopup']==='menu');
+ check(nodes(tree).filter(n=>n.type==='g'&&n.props['data-shape']).every(n=>!n.props.onPointerDown)&&nodes(tree).filter(n=>n.props.onPointerDown).every(n=>n.type==='circle'||n.props.role==='application'),
+  'shapes cannot be dragged to a position (the layout is automatic, saved positions are not used): only the connect handle and panning take a drag');
  check(words(addButton())==='Add a step after this one'&&addButton().props['aria-expanded']===false,'the add button says it opens a menu');
  addButton().props.onClick();tree=designer.render(dprops());
  const shown=nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='StepPalette');
@@ -527,6 +533,22 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(cchanges[0].nodes.find(n=>n.id==='form').outcome==='booking_link'&&validateGraph(cchanges[0]).valid,'changing the type in the step editor goes through the same template and validation');
  tree=changer.render({...cprops,node:bridal.nodes.find(n=>n.id==='fitting')});
  check(words(tree).includes('This step ends the conversation, but it still has 1 path after it'),'a step that ends the conversation but has a step after it is flagged in the step editor');
+}
+// 9d. Crowded journeys: a label another branch's line runs through moves to a clearer spot on its own connector.
+// (Before this, a 14-step journey with three ways out of every step had 5 such labels top to bottom, 6 left to right.)
+{
+ const L=flowLib,facts=['purchase.budget','purchase.timeframe','service.need','booking.preferred_time','contact.email','custom.size'],nodes=[],edges=[];let k=0;
+ for(let i=0;i<14;i++)nodes.push({id:'n'+i,purpose:'Step '+i,follow_up_concepts:[facts[i%6]]});
+ for(let i=0;i<14;i++){const outs=[(i*3+1)%14,(i*5+2)%14,(i+1)%14].filter((v,j,a)=>v!==i&&a.indexOf(v)===j);outs.forEach((t,j)=>edges.push({id:'e'+(k++),from:'n'+i,to:'n'+t,priority:(outs.length-j)*10,on:'visitor_input',...(j<outs.length-1?{when:[{fact:facts[(i+j)%6],op:'exists'}]}:{})}));}
+ const area=l=>{const w=Math.max(...l.lines.map(t=>t.length))*5.8,h=12*l.lines.length;if(l.rotate)return l.anchor==='end'?{x0:l.x-11,x1:l.x+2,y0:l.y,y1:l.y+w}:{x0:l.x-11,x1:l.x+2,y0:l.y-w,y1:l.y};const x0=l.anchor==='end'?l.x-w:l.anchor==='middle'?l.x-w/2:l.x;return {x0,x1:x0+w,y0:l.y-10,y1:l.y-10+h};};
+ const through=(b,[x1,y1],[x2,y2])=>x1===x2?x1>b.x0&&x1<b.x1&&Math.max(y1,y2)>b.y0&&Math.min(y1,y2)<b.y1:y1>b.y0&&y1<b.y1&&Math.max(x1,x2)>b.x0&&Math.min(x1,x2)<b.x1;
+ const gapTo=(b,[x1,y1],[x2,y2])=>{const sx=Math.max(Math.min(x1,x2),Math.min(Math.max(x1,x2),(b.x0+b.x1)/2)),sy=Math.max(Math.min(y1,y2),Math.min(Math.max(y1,y2),(b.y0+b.y1)/2));return Math.hypot(Math.max(b.x0-sx,0,sx-b.x1),Math.max(b.y0-sy,0,sy-b.y1));};
+ for(const direction of ['down','right']){
+  const layout=L.visioLayout({routes:[{id:'r',label:'Crowded',entry:'n0'}],nodes,edges},{direction}),labelled=layout.connectors.filter(c=>c.label);
+  const crossed=labelled.filter(c=>{const b=area(c.label);return layout.connectors.some(o=>o!==c&&o.points.some((p,i)=>i&&through(b,o.points[i-1],p)));}).length;
+  check(labelled.length===38&&crossed<=1,direction+': in a crowded journey at most one label has another branch running through it ('+crossed+')');
+  check(labelled.every(c=>Math.min(...c.points.slice(1).map((p,i)=>gapTo(area(c.label),c.points[i],p)))<=20),direction+': every label still sits beside its own line');
+ }
 }
 // 10. v0.7 staff2: customer care. Customers list health and onboarding columns with the At risk filter and sorting,
 // the support panel for customers and staff (SLA breach highlighting, staff-only controls), and the Customer care

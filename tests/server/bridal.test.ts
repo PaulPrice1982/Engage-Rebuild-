@@ -120,8 +120,7 @@ test('choosing Bridal adds the script, starter guidance and draft questions once
  const typed=buildInstructions({workspace:{business_name:'Synthetic Bridal'},guidance:adopted.map((row:any)=>row.guidance),channel:'text'});
  assert.match(typed,/Never comment on weight, shape/);assert.ok(typed.includes(contactRule('text')));
  const voice=buildInstructions({workspace:{business_name:'Synthetic Bridal'},guidance:adopted.map((row:any)=>row.guidance),channel:'voice'});
- // RC2 (fix-live) gives Live voice its own contact rule (LIVE_VOICE_CONTACT_RULE); this asserted the earlier voice rule.
- assert.match(voice,/Acknowledge it gently/);assert.ok(voice.includes(LIVE_VOICE_CONTACT_RULE));
+ assert.match(voice,/Acknowledge it gently/);assert.ok(voice.includes(LIVE_VOICE_CONTACT_RULE));// RC2: Live voice uses its own contact rule (fix-live B5)
 });
 
 test('a typed Live conversation for a bridal workspace carries the starter guidance and never asks for contact details',()=>withNonGuidedOrigin(async()=>{
