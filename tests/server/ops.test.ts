@@ -379,3 +379,39 @@ test('RC2 #46: both web.config files protect every page from framing except /wid
  assert.match(read('src/components/embed/buildSnippet.js'),/frame\.src = ORIGIN \+ '\/widget\?key=' \+ encodeURIComponent\(KEY\)/);
  assert.match(read('docs/GO-LIVE.md'),/curl\.exe -sI https:\/\/YOUR-ADDRESS\/admin/);
 });
+
+// Audit M-RC21-5: scripts/Enable-PushedReplies.ps1 changes only the ENGAGE_TURN_PUSH line of the API .env. Approach:
+// pwsh is not available here, so (1) the script source is asserted to read and write raw bytes through Latin-1 (code
+// page 28591, one byte per character) and never through Get-Content, Set-Content or an ASCII encoding, and (2) the same
+// algorithm, with the regex taken verbatim from the script, is run on byte-for-byte fixtures (UTF-8 with accents and a
+// pound sign, with and without a BOM, CRLF and LF, the line present or absent) to show every other byte is unchanged.
+test('M-RC21-5: the push switch rewrites only its own .env line, byte for byte',()=>{
+ const source=readFileSync('scripts/Enable-PushedReplies.ps1','utf8');
+ assert.match(source,/\[IO\.File\]::ReadAllBytes\(\$envFile\)/);assert.match(source,/\[IO\.File\]::WriteAllBytes\(\$envFile,/);
+ assert.match(source,/GetEncoding\(28591\)/);
+ assert.doesNotMatch(source,/-Encoding\s+ASCII/i,'Never ASCII');
+ assert.doesNotMatch(source,/(Get|Set|Add)-Content[^\r\n]*envFile/i,'The .env is never read or written as text');
+ const pattern=/\$pushLine = '([^']+)'/.exec(source)?.[1];assert.ok(pattern,'The line pattern is declared once');
+ const rewrite=(bytes:Buffer,push:string)=>{
+  let text=bytes.toString('latin1');const re=new RegExp(pattern!,'gm');const found=text.match(re)||[];
+  const current=found.length?found[found.length-1].split('=').slice(1).join('=').trim().replace(/^['"]|['"]$/g,'').toLowerCase():'off';
+  if(current===push)return bytes;
+  if(found.length)text=text.replace(re,'ENGAGE_TURN_PUSH='+push);
+  else{const newline=text.includes('\r\n')?'\r\n':'\n';if(text.length&&!text.endsWith('\n'))text+=newline;text+='ENGAGE_TURN_PUSH='+push+newline;}
+  return Buffer.from(text,'latin1');
+ };
+ const secrets="SMTP_FROM='Ivory Café <hello@ivory.invalid>'\nSQL_PASSWORD='p£ss€word'\nPUBLIC_ORIGIN='https://x.invalid'\n";
+ for(const bom of [false,true])for(const newline of ['\r\n','\n'])for(const existing of ['','ENGAGE_TURN_PUSH=off'+newline,"ENGAGE_TURN_PUSH='on'"+newline]){
+  const body=secrets.replace(/\n/g,newline);
+  const original=Buffer.concat([bom?Buffer.from([0xef,0xbb,0xbf]):Buffer.alloc(0),Buffer.from(body.slice(0,40)+'','utf8'),Buffer.from(body.slice(40),'utf8'),Buffer.from(existing,'utf8')]);
+  const on=rewrite(original,'on');
+  const expected=Buffer.concat([bom?Buffer.from([0xef,0xbb,0xbf]):Buffer.alloc(0),Buffer.from(body,'utf8'),Buffer.from('ENGAGE_TURN_PUSH=on'+newline,'utf8')]);
+  if(existing.includes("'on'"))assert.ok(on.equals(original),'Already on: the file is not touched');
+  else assert.ok(on.equals(expected),'Only the push line differs (bom '+bom+', '+JSON.stringify(newline)+', '+JSON.stringify(existing)+')');
+  const text=on.toString('utf8');
+  assert.ok(text.includes("Ivory Café")&&text.includes('p£ss€word'),'Accents and the pound sign survive');
+  assert.ok(rewrite(rewrite(on,'off'),'on').equals(expected),'Switching off and on again changes nothing but the push line');
+ }
+ // A file whose last line has no line ending gets one, in the file's own style, before the new line.
+ assert.equal(rewrite(Buffer.from("A='é'\r\nB='£'",'utf8'),'on').toString('utf8'),"A='é'\r\nB='£'\r\nENGAGE_TURN_PUSH=on\r\n");
+});

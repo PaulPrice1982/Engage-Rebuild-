@@ -29,12 +29,25 @@ try {
     if ($LASTEXITCODE -eq 0) { $push = 'on' } else { Write-Warning 'IIS still delivers the push probe in one piece (buffering or compression). Pushed replies stay off; typed chat collects replies as before.' }
   }
 } catch { Write-Warning "Could not set or check ARR response buffering: $($_.Exception.Message). Pushed replies stay off." }
-$lines = @(Get-Content -LiteralPath $envFile)
-$current = ($lines | Where-Object { $_ -match '^\s*ENGAGE_TURN_PUSH\s*=' } | Select-Object -Last 1)
-$currentValue = if ($current) { ($current -split '=',2)[1].Trim().ToLowerInvariant() } else { 'off' }
+# Audit M-RC21-5: the .env holds SQL and SMTP secrets that may contain any character (accented letters, the pound sign), so it
+# is never read or written through a text encoding (Get-Content and Set-Content use the ANSI code page or ASCII on
+# Windows PowerShell 5.1 and replaced them with ?). The file's bytes are mapped one to one onto characters with
+# Latin-1 (code page 28591, every byte value 0 to 255 is one character and back), so UTF-8 with or without a BOM,
+# CRLF or LF, and every other line come back byte for byte. Only lines matching $pushLine (ASCII) are changed; a new
+# line is added with the file's own line ending when there is none.
+$pushLine = '^[ \t]*ENGAGE_TURN_PUSH[ \t]*=[^\r\n]*'
+$bytewise = [Text.Encoding]::GetEncoding(28591)
+$text = $bytewise.GetString([IO.File]::ReadAllBytes($envFile))
+$found = [regex]::Matches($text, $pushLine, 'Multiline')
+$currentValue = if ($found.Count -gt 0) { ($found[$found.Count - 1].Value -split '=',2)[1].Trim().Trim("'").Trim('"').ToLowerInvariant() } else { 'off' }
 if ($currentValue -ne $push) {
-  $kept = @($lines | Where-Object { $_ -notmatch '^\s*ENGAGE_TURN_PUSH\s*=' })
-  Set-Content -LiteralPath $envFile -Value ($kept + "ENGAGE_TURN_PUSH=$push") -Encoding ASCII
+  if ($found.Count -gt 0) { $text = [regex]::Replace($text, $pushLine, "ENGAGE_TURN_PUSH=$push", 'Multiline') }
+  else {
+    $newline = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    if ($text.Length -gt 0 -and !$text.EndsWith("`n")) { $text += $newline }
+    $text += "ENGAGE_TURN_PUSH=$push$newline"
+  }
+  [IO.File]::WriteAllBytes($envFile, $bytewise.GetBytes($text))
   Restart-Service -Name $ServiceName
   $ready = $false
   for ($attempt = 0; $attempt -lt 30 -and !$ready; $attempt++) {
