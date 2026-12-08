@@ -370,3 +370,48 @@ reach its two-conversation threshold a little sooner; the total stays inside the
   is recorded, so it needs its own quality tests; not attempted today.
 - Warming more questions at once (concurrency 4) or more questions (limit 120). Faster full coverage after a publish and
   more instant replies, at the cost of OpenAI rate limits and spend; decision for Paul.
+
+## RC2.1 speed
+
+### Proving the model input is unchanged (release criterion 3)
+
+Criterion (3) says the model input (prompt, tools, knowledge selection, model choice) stays the same unless an A/B on
+the eval set shows no quality loss. Without a provider key there is no A/B, so a speed change proves instead that it
+sends exactly the same requests as before. `scripts/model-input-snapshot.ts` does that.
+
+What it runs: a fixed corpus of 25 conversations through the real handlers on a scratch SQLite store. Typed turns go
+through converseWithAgent, chatWithAgent and Live typed chat (server/shared/live-chat.ts, live-text.ts). Spoken turns
+(inputMode voice) go through converseWithAgent and the checked-answer engine, including the extraction call, the answer
+call and the AI check. Live voice calls go through startLiveVoice in server/runtime/live-voice.ts with the Live brain
+tools. The bridal demo workspace (the e2e bridal seed with a pre-answered question and a second knowledge source) and a
+synthetic garden rooms business are covered: a pre-answered question, a reply to the assistant's own question, plain new
+questions, checked price, date, condition and promise questions, the AI check, a booking request, a callback form
+opening, prompt injection, multi-turn context, and voice turns. No address in it is real (example.invalid only).
+
+What it records: every request that would have gone to OpenAI, in send order. HTTP: method, path and the full body
+(model, prompt, schema, max_output_tokens, stream, store and every other parameter). The Live voice session config sent
+with the call (instructions, tools, voice, turn detection). Live sockets: the model in the URL and every event sent
+(session.update with instructions and tools, conversation items, the search_knowledge results with their passages in
+order, response.create). The provider replies are scripted, so later requests depend only on Engage's own code.
+
+Deterministic: the clock starts at 2026-06-10 09:00 London and moves on one minute per visitor turn (1 ms per read
+inside a turn), Math.random, randomUUID and randomBytes are seeded, and no other network is reachable. Normalised, and
+nothing else: UUIDs, 16+ character hex strings and 24+ character tokens (record ids, session tokens, secrets, provider
+call ids) become numbered placeholders in order of first appearance, so a changed id pattern still shows; the seconds
+and milliseconds of ISO timestamps become `<ss>`, because the clock ticks inside a turn. Words, prices, dates to the
+minute, passages, order, model names and parameters are compared byte for byte.
+
+How a stream proves criterion (3), on its branch:
+
+```
+node --import tsx scripts/model-input-snapshot.ts
+```
+
+prints `PASS: model input identical for 25 cases, N model requests` (exit 0), or `DIFF <case> request <n>` with a
+readable line diff for each request that changed (exit 1). To compare with any other commit rather than the committed
+baseline (from 6ca4297), add `--base <ref>`: the same corpus runs on that commit in a temporary worktree. The test
+"model input is byte-for-byte identical" in tests/server/lean-prompt.test.ts runs the same check, so a speed change
+cannot change answers silently. A change that does alter the model input is not a speed-only change: it needs the A/B
+before it ships, and only then a new baseline (`--write`, run on the approved commit, committed with the A/B result).
+Instant replies sent with no model call show as a case with no requests; a speed change that adds or removes a model
+call shows as a different request count.

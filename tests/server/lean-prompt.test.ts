@@ -210,3 +210,37 @@ test('the pass bar fails any case that moves from correct to incorrect, and only
  assert.match(summaryText(result,before,after),/^FAIL/m);
  assert.match(summaryText(regressions(before,before,cases),before,before),/PASS: no case moved from correct to incorrect\./);
 });
+
+// RC2.1 speed, release criterion (3): the model input (prompt, tools, knowledge selection, model choice and parameters)
+// must not change unless an A/B shows no quality loss. scripts/model-input-snapshot.ts runs a fixed corpus through the
+// real typed and voice handlers with a recording provider; this fails on any difference from the committed baseline.
+test('RC2.1 speed: model input is byte-for-byte identical to the committed baseline (scripts/model-input-snapshot.ts)',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const run=spawnSync(process.execPath,['--import','tsx','scripts/model-input-snapshot.ts'],{encoding:'utf8',timeout:240_000});
+ assert.equal(run.status,0,'Model input changed. If the change is intended, it needs an A/B on the eval set (docs/RESPONSIVENESS.md, RC2.1 speed).\n'+run.stdout.slice(-6000)+run.stderr.slice(-2000));
+ assert.match(run.stdout,/PASS: model input identical for \d+ cases, \d+ model requests/);
+});
+
+test('RC2.1 speed: the model-input compare reports a changed answer prompt and a dropped request, and normalises only volatile values',async()=>{
+ const {compare,normalise,CORPUS}=await import('../../scripts/model-input-snapshot.ts');
+ const base=JSON.parse(readFileSync('evaluation/model-input-baseline.json','utf8'));
+ assert.deepEqual(base.cases.map((c:any)=>c.id),CORPUS.map((c:any)=>c.id),'the baseline covers the whole corpus');
+ const channels=new Set(base.cases.map((c:any)=>c.channel));
+ for(const channel of ['text','spoken','voice'])assert.ok(channels.has(channel),channel+' turns are in the corpus');
+ const endpoints=new Set(base.cases.flatMap((c:any)=>c.requests.map((r:any)=>r.endpoint.replace(/\?.*$/,'').replace(/rtc_\w+/,'rtc'))));
+ for(const endpoint of ['POST /v1/responses','POST /v1/realtime/calls','SEND /v1/realtime'])assert.ok(endpoints.has(endpoint),endpoint+' is recorded');
+ assert.match(compare(base,base).report,/^PASS/);
+ const changed=structuredClone(base);
+ const isAnswer=(r:any)=>r.endpoint==='POST /v1/responses'&&r.body?.text?.format?.schema?.properties?.domain;
+ const answer=changed.cases.find((c:any)=>c.requests.some(isAnswer));
+ const request=answer.requests.find(isAnswer);assert.ok(request.body.input.includes('Do not invent'));request.body.input=request.body.input.replace('Do not invent','Feel free to invent');
+ const live=changed.cases.find((c:any)=>c.channel==='text'&&c.requests.length>2);live.requests.pop();
+ const result=compare(base,changed);
+ assert.equal(result.pass,false);
+ assert.match(result.report,new RegExp('DIFF '+answer.id+' request \\d+ \\(https POST /v1/responses\\)'));
+ assert.match(result.report,/Feel free to invent/);
+ assert.match(result.report,new RegExp('DIFF '+live.id+': \\d+ model requests in the baseline'));
+ // Only volatile values are normalised: ids, tokens and sub-minute timestamp parts, never words or prices.
+ assert.deepEqual(normalise({a:'conv 0f8fad5b-d9cb-469f-a165-70867728950e at 2026-06-10T08:01:02.345Z costs £18,500',b:'0f8fad5b-d9cb-469f-a165-70867728950e'}),
+  {a:'conv <id-1> at 2026-06-10T08:01:<ss>Z costs £18,500',b:'<id-1>'});
+});
