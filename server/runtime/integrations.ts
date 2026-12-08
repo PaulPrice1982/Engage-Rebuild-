@@ -2,7 +2,7 @@ import {entities} from './store.ts';
 import {recordModelUsage} from '../shared/usage.ts';
 import {smtpSettings} from './smtp.ts';
 import {sendRecorded} from '../shared/communications.ts';
-import {readFile,mkdir,writeFile} from 'node:fs/promises';
+import {readFile,mkdir,writeFile,rename} from 'node:fs/promises';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import mammoth from 'mammoth';
@@ -16,8 +16,14 @@ export async function sendEmail({log,...message}:any){
 }
 async function deliverEmail({to,subject,body,html:givenHtml=undefined,template_name,variables={},attachments=undefined}:any){
  if(process.env.ENGAGE_LOCAL_TEST==='true'){
-  const directory=path.join(process.env.LOCAL_DATA_DIR||'var/local-test','outbox');await mkdir(directory,{recursive:true});
-  await writeFile(path.join(directory,Date.now()+'-'+randomBytes(6).toString('hex')+'.json'),JSON.stringify({to,subject,body,...(givenHtml?{html:givenHtml}:{}),template_name,variables,attachments:attachments?.map((a:any)=>({filename:a.filename,bytes:a.content?.length||0})),created_at:new Date().toISOString()},null,2));return {sent:true,local:true};
+  // Local test outbox: each message is written whole in outbox.staging, then renamed into outbox, so a reader never sees
+  // a half-written message (the background job runner sends while tests read the outbox; a partial file broke readers
+  // under load). A rename within one directory tree is atomic.
+  const root=process.env.LOCAL_DATA_DIR||'var/local-test',directory=path.join(root,'outbox'),staging=path.join(root,'outbox.staging');
+  await mkdir(directory,{recursive:true});await mkdir(staging,{recursive:true});
+  const name=Date.now()+'-'+randomBytes(6).toString('hex')+'.json';
+  await writeFile(path.join(staging,name),JSON.stringify({to,subject,body,...(givenHtml?{html:givenHtml}:{}),template_name,variables,attachments:attachments?.map((a:any)=>({filename:a.filename,bytes:a.content?.length||0})),created_at:new Date().toISOString()},null,2));
+  await rename(path.join(staging,name),path.join(directory,name));return {sent:true,local:true};
  }
 
  // v0.7 handover: a caller may pass its own html (every visitor value in it already escaped).

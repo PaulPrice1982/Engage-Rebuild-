@@ -1,6 +1,11 @@
 // CH06 coverage: one conversation across text and voice, settled handover, recoverable timeout and no
 // restart greeting. Synthetic data only.
 import test from 'node:test';
+// The product's deadline timers (AbortSignal.timeout, settle and wait timers) are deliberately unref'd so they never hold a
+// server or worker open. With nothing else running, Node 22's test runner then sees an empty event loop while a test
+// still awaits such a deadline and cancels it and every later test in this file (Node 24 does not). One ref'd timer keeps
+// the loop alive for this file's tests only; every deadline is still measured as before.
+const keepAlive=setInterval(()=>{},1000);test.after(()=>clearInterval(keepAlive));
 import assert from 'node:assert/strict';
 import {memoryService} from './helpers/memory-service.ts';
 import {openStall} from './helpers/open-handle.ts';
