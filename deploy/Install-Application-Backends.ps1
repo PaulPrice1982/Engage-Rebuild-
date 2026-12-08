@@ -139,6 +139,13 @@ try {
     $apiPort = if ($app -eq 'engage') { 3001 } else { 3002 }
     if ($Environment -eq 'Dev') { $apiPort += 2 }
     if (Get-NetTCPConnection -State Listen -LocalPort $apiPort -ErrorAction SilentlyContinue) { throw "Port $apiPort is already in use." }
+    # RC2 security checklist item 8: the API listens on 0.0.0.0, and this rule blocks its port from every other computer.
+    # IIS on this server reaches it at 127.0.0.1, and Windows Firewall does not filter loopback traffic, so IIS is not
+    # affected. A block rule wins over any allow rule (for example one Windows added for node.exe). Idempotent: the rule
+    # is replaced each run, so the port always matches this environment's API port.
+    $firewallRule = "Detent-$deploymentName-API-block-remote"
+    Get-NetFirewallRule -Name $firewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    New-NetFirewallRule -Name $firewallRule -DisplayName "Detent $displayName $Environment API: block port $apiPort from other computers" -Direction Inbound -Protocol TCP -LocalPort $apiPort -RemoteAddress Any -Action Block -Profile Any | Out-Null
     Set-PrivateFolder $appRoot
     Set-PrivateFolder $dataRoot
     if (Test-Path -LiteralPath "$appRoot\.env") {
