@@ -151,7 +151,7 @@ node --import tsx scripts/model-input-snapshot.ts
 
 prints `PASS: model input identical for 25 cases, N model requests` (exit 0), or `DIFF <case> request <n>` with a
 readable line diff for each request that changed (exit 1). To compare with any other commit rather than the committed
-baseline (from 4f45332, which includes the product owner's holding-line change), add `--base <ref>`: the same corpus runs on that commit in a temporary worktree. The test
+baseline (from 716b4e9, which includes the product owner's holding lines and their audit L-RC21-4 rewording), add `--base <ref>`: the same corpus runs on that commit in a temporary worktree. The test
 "model input is byte-for-byte identical" in tests/server/lean-prompt.test.ts runs the same check, so a speed change
 cannot change answers silently. A change that does alter the model input is not a speed-only change: it needs the A/B
 before it ships, and only then a new baseline (`--write`, run on the approved commit, committed with the A/B result).
