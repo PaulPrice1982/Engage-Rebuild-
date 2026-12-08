@@ -1,0 +1,139 @@
+diff --git a/server/content/engage-help.json b/server/content/engage-help.json
+index 21e4186..3de5377 100644
+--- a/server/content/engage-help.json
++++ b/server/content/engage-help.json
+@@ -584,8 +584,8 @@
+     "key": "design-your-conversations",
+     "category": "Enquiry setup",
+     "title": "Design your conversation flows",
+-    "body": "Open Conversation Web in the menu. It lists your conversations with a status (Live, Draft with changes not yet live, or Not published), how often each was used this month, and Open and Simulate. Open shows the editor for that conversation (Back to Conversation Web returns to the list); Simulate opens the Test tab with an example message filled in. The editor is also under Enquiry setup. It is on for every business; Detent staff can switch it off for one business under AI & voice. Each band is one kind of enquiry, for example Wedding dress appointments. Each box is a step, and arrows show where the conversation goes next, with any condition written in plain English (If Wedding date is known).\n- Click a box to edit it: what happens at this step, what visitors might say, Then ask for (choose details by name, or name your own such as Wedding date), Skip this step once we know, and If the visitor wants to book at this step.\n- Drag a step to move it; its position is saved with the flow. Tidy layout puts every step back in order.\n- To connect two steps, drag from the round handle on the right of a step and drop it on another step. The new path opens for editing.\n- Click an arrow to edit that path: Goes to (which step), Moves on (after the visitor replies, or straight away), Only take this path when (for example Wedding date is known, Budget is more than 1500, Dress style is one of lace, satin), Check earlier or Check later when a step has several paths (the first path whose conditions are met is taken), and Delete this path.\n- Add a conversation (at the top of the list or in Quick actions) asks for a name and saves a new kind of enquiry to your draft; Add a step after this one and Remove this step change the flow. Removing a step joins up the steps either side.\n- On an iPad, drag with your finger; with a keyboard, select a step and use the arrow keys to move it.\n- Journeys made from your uploaded conversations appear here as their own bands, laid out in the order the conversations happen and ready to adjust. A step drawn with a dashed amber border and Needs a fact relied on something your approved knowledge does not contain; add it under Knowledge. A branch from uploaded conversations can read If the visitor asks about prices.\n- Test: type example visitor messages and run the test, then choose Show this path on the flow. The steps the conversation took are numbered and highlighted.\nChanges are a draft until you publish. Approved replies must still quote your approved knowledge, and any price must appear in the quote.",
+-    "reviewed_at": "2026-12-07"
++    "body": "Open Conversation Web in the menu. It lists your conversations with a status (Live, Draft with changes not yet live, or Not published), how often each was used this month, and Open and Simulate. Open shows the editor for that conversation (Back to Conversation Web returns to the list); Simulate opens the Test tab with an example message filled in. The editor is also under Enquiry setup. It is on for every business; Detent staff can switch it off for one business under AI & voice. Each band is one kind of enquiry, for example Wedding dress appointments. Each box is a step, and arrows show where the conversation goes next, with any condition written in plain English (If Wedding date is known).\n- Click a box to edit it: what happens at this step, what visitors might say, Then ask for (choose details by name, or name your own such as Wedding date), Skip this step once we know, and If the visitor wants to book at this step.\n- Drag a step to move it; its position is saved with the flow. Tidy layout puts every step back in order.\n- To connect two steps, drag from the round handle on the right of a step and drop it on another step. Without dragging (keyboard, switch device or a simpler way on an iPad), choose the step, then Connect this step to... in the toolbar, and pick the other step from the list. The step or path you reach with Tab is drawn with a dark navy outline. The new path opens for editing.\n- Click an arrow to edit that path: Goes to (which step), Moves on (after the visitor replies, or straight away), Only take this path when (for example Wedding date is known, Budget is more than 1500, Dress style is one of lace, satin), Check earlier or Check later when a step has several paths (the first path whose conditions are met is taken), and Delete this path.\n- Add a conversation (at the top of the list or in Quick actions) asks for a name and saves a new kind of enquiry to your draft; Add a step after this one and Remove this step change the flow. Removing a step joins up the steps either side.\n- On an iPad, drag with your finger; with a keyboard, select a step and use the arrow keys to move it.\n- Journeys made from your uploaded conversations appear here as their own bands, laid out in the order the conversations happen and ready to adjust. A step drawn with a dashed amber border and Needs a fact relied on something your approved knowledge does not contain; add it under Knowledge. A branch from uploaded conversations can read If the visitor asks about prices.\n- Test: type example visitor messages and run the test, then choose Show this path on the flow. The steps the conversation took are numbered and highlighted.\nChanges are a draft until you publish. Approved replies must still quote your approved knowledge, and any price must appear in the quote.",
++    "reviewed_at": "2026-12-08"
+   },
+   {
+     "key": "how-the-assistant-replies",
+diff --git a/src/components/bd/ConversationFlowDesigner.jsx b/src/components/bd/ConversationFlowDesigner.jsx
+index 70808be..6678e96 100644
+--- a/src/components/bd/ConversationFlowDesigner.jsx
++++ b/src/components/bd/ConversationFlowDesigner.jsx
+@@ -21,6 +21,9 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
+  const lit=new Set(highlight),order=new Map(highlight.map((id,i)=>[id,i+1]));
+  const svgRef=useRef(null),scrollRef=useRef(null),gesture=useRef(null),suppressClick=useRef(false);
+  const [drag,setDrag]=useState(null),[selectedEdge,setSelectedEdge]=useState('');
++ // v0.7 accessibility: the step or path that has keyboard focus is drawn with a navy outline (H5), and "Connect this
++ // step to..." joins two existing steps without dragging (H6).
++ const [focused,setFocused]=useState(''),[connecting,setConnecting]=useState(false);
+  const edit=(next,select)=>{onChange(next);if(select!==undefined)onSelect(select);};
+  const selectedRoute=(graph?.routes||[]).find(route=>route.entry===selected);
+  const edge=(graph?.edges||[]).find(item=>item.id===selectedEdge)||null;
+@@ -42,7 +45,9 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
+   if(g.kind==='pan')return;
+   if(g.kind==='move'){if(g.moved)onChange(setStepPosition(graph,g.id,g.origin.x+p.x-g.start.x,g.origin.y+p.y-g.start.y));else{setSelectedEdge('');onSelect(g.id);}return;}
+   const target=boxAt(p.x,p.y);
+-  if(target&&target.id!==g.from){const {graph:next,id}=addConnection(graph,g.from,target.id);onChange(next);setSelectedEdge(id);onSelect('');}};
++  if(target&&target.id!==g.from)joinSteps(g.from,target.id);};
++ // The drag and the keyboard "Connect this step to..." both end here.
++ const joinSteps=(from,to)=>{const {graph:next,id}=addConnection(graph,from,to);onChange(next);setSelectedEdge(id);onSelect('');setConnecting(false);};
+  const keyMove=(event,box)=>{
+   if(event.key==='Enter'||event.key===' '){event.preventDefault();setSelectedEdge('');onSelect(box.id);return;}
+   const step={ArrowLeft:[-8,0],ArrowRight:[8,0],ArrowUp:[0,-8],ArrowDown:[0,8]}[event.key];
+@@ -56,15 +61,19 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
+   <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Edit the flow">
+    <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={()=>{const {graph:next,id}=addRoute(graph,globalThis.prompt?.('What kind of enquiry is this? For example "Wedding dress appointments"')||'New conversation');edit(next,id);}}><GitBranch className="mr-1.5 h-4 w-4"/>Add a conversation</Button>
+    <Button type="button" size="sm" variant="outline" disabled={disabled||!selected} onClick={()=>{const {graph:next,id}=addStepAfter(graph,selected);edit(next,id);}}><Plus className="mr-1.5 h-4 w-4"/>Add a step after this one</Button>
++   <Button type="button" size="sm" variant="outline" disabled={disabled||!selected} aria-expanded={connecting&&Boolean(selected)} onClick={()=>setConnecting(!connecting)}>Connect this step to...</Button>
++   {connecting&&selected&&!disabled&&<label className="flex items-center gap-2 text-xs">Connect to<select aria-label="Connect this step to" className="rounded border bg-background px-2 py-1" value="" autoFocus
++    onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setConnecting(false);}}} onChange={event=>{if(event.target.value)joinSteps(selected,event.target.value);}}>
++    <option value="">Choose a step</option>{(graph?.nodes||[]).filter(n=>n.id!==selected).map(n=><option key={n.id} value={n.id}>{n.purpose||'Untitled step'}</option>)}</select></label>}
+    <Button type="button" size="sm" variant="outline" disabled={disabled||!selected} onClick={()=>edit(removeStep(graph,selected),'')}><Trash2 className="mr-1.5 h-4 w-4"/>Remove this step</Button>
+    <Button type="button" size="sm" variant="ghost" disabled={disabled||!(graph?.nodes||[]).some(node=>node.layout)} onClick={()=>onChange(clearPositions(graph))}>Tidy layout</Button>
+    {selectedRoute&&<label className="flex items-center gap-2 text-xs">Conversation name<input aria-label="Conversation name" className="rounded border px-2 py-1" value={selectedRoute.label} disabled={disabled} onChange={e=>onChange(renameRoute(graph,selectedRoute.id,e.target.value))}/></label>}
+    {highlight.length>0&&<span className="text-xs text-emerald-700">Highlighted: the path your test conversation took</span>}
+   </div>
+-  {layout.boxes.length>0&&<p className="text-xs text-muted-foreground">Drag a step to move it. Drag from the round handle on a step onto another step to connect them. Click an arrow to set when that path is taken.</p>}
++  {layout.boxes.length>0&&<p className="text-xs text-muted-foreground">Drag a step to move it. Drag from the round handle on a step onto another step to connect them, or choose a step and use Connect this step to. Click an arrow to set when that path is taken.</p>}
+   {!layout.boxes.length&&<p className="rounded border border-dashed p-6 text-center text-sm text-muted-foreground">No conversations yet. Upload example conversations, create them from your knowledge, or choose Add a conversation.</p>}
+   {layout.boxes.length>0&&<div ref={scrollRef} className="overflow-auto rounded-lg border bg-muted/20" style={{maxHeight:600}}>
+-   <svg ref={svgRef} role="application" aria-label="Conversation flow" width={layout.width+(dragged?BOX.width:0)} height={layout.height+20+(dragged?BOX.height:0)} className="block select-none" style={{touchAction:'none'}}
++   <svg ref={svgRef} role="group" aria-label="Conversation flow" width={layout.width+(dragged?BOX.width:0)} height={layout.height+20+(dragged?BOX.height:0)} className="block select-none" style={{touchAction:'none'}}
+     onPointerDown={startPan} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={()=>{gesture.current=null;setDrag(null);}} onClick={event=>{if(suppressClick.current){suppressClick.current=false;return;}if(event.target===svgRef.current)setSelectedEdge('');}}>
+     <defs>{[['flow-arrow',COLOURS.line],['flow-arrow-lit',COLOURS.lit],['flow-arrow-selected',COLOURS.selected]].map(([id,colour])=><marker key={id} id={id} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill={colour}/></marker>)}</defs>
+     {layout.bands.map(band=><g key={band.route.id||'loose'}>
+@@ -74,8 +83,10 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
+     {layout.lines.map(line=>{const on=lit.has(line.edge.from)&&lit.has(line.edge.to),picked=line.edge.id===selectedEdge;const colour=picked?COLOURS.selected:on?COLOURS.lit:COLOURS.line;
+      const hidden=drag?.kind==='move'&&(line.edge.from===drag.id||line.edge.to===drag.id);
+      return <g key={line.edge.id} opacity={hidden?0.25:1}>
++      {focused==='p:'+line.edge.id&&<path d={line.path} fill="none" stroke="#0E1B2A" strokeWidth="3" pointerEvents="none" data-focus-ring=""/>}
+       <path d={line.path} fill="none" stroke={colour} strokeWidth={picked||on?2.5:1.5} markerEnd={`url(#${picked?'flow-arrow-selected':on?'flow-arrow-lit':'flow-arrow'})`}/>
+-      <path d={line.path} fill="none" stroke="transparent" strokeWidth="16" style={{cursor:'pointer'}} role="button" aria-label={'Path to '+((graph.nodes||[]).find(n=>n.id===line.edge.to)?.purpose||line.edge.to)} tabIndex={0}
++      <path d={line.path} fill="none" stroke="transparent" strokeWidth="16" style={{cursor:'pointer'}} role="button" aria-label={'Path to '+((graph.nodes||[]).find(n=>n.id===line.edge.to)?.purpose||line.edge.to)} tabIndex={0} className="kb-svg-focus"
++       onFocus={()=>setFocused('p:'+line.edge.id)} onBlur={()=>setFocused(current=>current==='p:'+line.edge.id?'':current)}
+        onClick={event=>{event.stopPropagation();setSelectedEdge(line.edge.id);onSelect('');}} onKeyDown={event=>{if(event.key==='Enter'){setSelectedEdge(line.edge.id);onSelect('');}}}/>
+       {line.label&&<foreignObject x={line.labelX-(BOX.gapX-10)/2} y={line.labelY-30} width={BOX.gapX-10} height="30" pointerEvents="none"><div className="flex h-full items-end justify-center text-center text-[10px] leading-tight text-muted-foreground">{line.label}</div></foreignObject>}
+      </g>;})}
+@@ -85,14 +96,16 @@ export default function ConversationFlowDesigner({graph,selected,onSelect,onChan
+      const needs=Array.isArray(node.needs_facts)&&node.needs_facts.length>0;
+      const asks=(node.follow_up_concepts||[]).map(conceptLabel),target=connectFrom&&connectFrom.id!==box.id&&boxAt(drag.x,drag.y)?.id===box.id;
+      return <g key={box.id} transform={`translate(${at.x},${at.y+12})`} role="button" tabIndex={0} aria-label={'Step: '+node.purpose} aria-pressed={isSelected}
+-      onPointerDown={event=>startMove(event,box)} onKeyDown={event=>keyMove(event,box)} style={{cursor:disabled?'pointer':'grab',touchAction:'none'}} className="focus:outline-none">
+-      <rect width={BOX.width} height={BOX.height} rx="8" fill={isSelected?COLOURS.selectedFill:on?COLOURS.litFill:COLOURS.box} stroke={isSelected||target?COLOURS.selected:on?COLOURS.lit:needs?COLOURS.needs:COLOURS.border} strokeWidth={isSelected||on||target||needs?2:1} strokeDasharray={needs&&!isSelected&&!on?'5 3':undefined}/>
++      onPointerDown={event=>startMove(event,box)} onKeyDown={event=>keyMove(event,box)} style={{cursor:disabled?'pointer':'grab',touchAction:'none'}} className="kb-svg-focus focus:outline-none"
++      onFocus={()=>setFocused('s:'+box.id)} onBlur={()=>setFocused(current=>current==='s:'+box.id?'':current)}>
++      {focused==='s:'+box.id&&<rect x={-5} y={-5} width={BOX.width+10} height={BOX.height+10} rx="11" fill="none" stroke="#0E1B2A" strokeWidth="2" pointerEvents="none" data-focus-ring=""/>}
++      <rect width={BOX.width} height={BOX.height} rx="8" fill={isSelected?COLOURS.selectedFill:on?COLOURS.litFill:COLOURS.box} stroke={isSelected||target||focused==='s:'+box.id?COLOURS.selected:on?COLOURS.lit:needs?COLOURS.needs:COLOURS.border} strokeWidth={focused==='s:'+box.id?3:isSelected||on||target||needs?2:1} strokeDasharray={needs&&!isSelected&&!on?'5 3':undefined}/>
+       <foreignObject x="8" y="6" width={BOX.width-22} height={BOX.height-12} pointerEvents="none"><div className="flex h-full flex-col justify-between text-[11px] leading-tight">
+        <span className="line-clamp-2 font-medium">{on&&<span className="mr-1 rounded bg-emerald-600 px-1 text-[9px] text-white">{order.get(box.id)}</span>}{node.purpose||'Untitled step'}</span>
+        <span className="flex items-center gap-1 truncate text-muted-foreground">{(node.variants||[]).length?<MessageSquare className="h-3 w-3 shrink-0" aria-label="Has approved replies"/>:null}{Icon&&<Icon className="h-3 w-3 shrink-0" aria-hidden="true"/>}
+         {needs&&<AlertTriangle className="h-3 w-3 shrink-0 text-amber-700" aria-label="Needs a fact"/>}<span className="truncate">{needs?'Needs a fact':Icon?OUTCOME_SHORT[node.outcome]:asks.length?'Asks: '+asks.join(', '):(node.phrases||[]).length?(node.phrases.length+' example phrases'):'Click to edit'}</span></span>
+       </div></foreignObject>
+-      {!disabled&&<circle cx={BOX.width} cy={BOX.height/2} r="8" fill={COLOURS.box} stroke={COLOURS.selected} strokeWidth="2" style={{cursor:'crosshair',touchAction:'none'}} role="button" aria-label={'Connect '+node.purpose+' to another step'} onPointerDown={event=>startConnect(event,box)}/>}
++      {!disabled&&<circle cx={BOX.width} cy={BOX.height/2} r="8" fill={COLOURS.box} stroke={COLOURS.selected} strokeWidth="2" style={{cursor:'crosshair',touchAction:'none'}} aria-hidden="true" data-connect-handle="" onPointerDown={event=>startConnect(event,box)}><title>{'Drag to connect '+(node.purpose||'this step')+' to another step'}</title></circle>}
+      </g>;})}
+    </svg>
+   </div>}
+diff --git a/src/index.css b/src/index.css
+index 72120ad..d3fe142 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -164,4 +164,6 @@ h1,h2,h3{letter-spacing:-.035em}
+ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;line-height:40px} .bg-emerald-50{background:#E4F3EA}.text-emerald-800{color:#1F7A4D} .text-rose-600{color:#A32B1F}
+ /* Visitor chat (/widget) on phones and tablets: iOS Safari zooms the whole page when a text box under 16px is focused,
+    so every box in the chat is 16px on touch screens. Desktop keeps the smaller size. */
+-@media (pointer: coarse){.kb-widget input:not([type=checkbox]):not([type=radio]),.kb-widget textarea,.kb-widget select{font-size:16px}}
+\ No newline at end of file
++@media (pointer: coarse){.kb-widget input:not([type=checkbox]):not([type=radio]),.kb-widget textarea,.kb-widget select{font-size:16px}}
++/* v0.7 accessibility (H5): Conversation Web designer steps and paths draw their own navy focus outline inside the chart. */
++.kb-svg-focus:focus-visible{outline:none!important}
+\ No newline at end of file
+diff --git a/tests/spec31-ui.mjs b/tests/spec31-ui.mjs
+index b6699b7..c7b118b 100644
+--- a/tests/spec31-ui.mjs
++++ b/tests/spec31-ui.mjs
+@@ -284,6 +284,26 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
+  check(words(tree).includes('If the visitor asks about prices'),'the branch shows its condition from what visitors said');
+  check(words(tree).includes('Needs a fact')&&nodes(tree).some(n=>n.type==='AlertTriangle'),'a step that needs a fact from approved knowledge is marked');
+  check(words(tree).includes('Dress appointments'),'the journey is its own band, named after the conversation type');
++ // v0.7 accessibility (H5, H6, M6): keyboard focus is drawn on steps and paths, and "Connect this step to..." joins two
++ // existing steps without dragging.
++ {let joined=graph,picked='dresses-budget';const kd=mount('src/components/bd/ConversationFlowDesigner.jsx','ConversationFlowDesigner',{...icons,...flowLib});
++  const kp=()=>({graph:joined,selected:picked,onSelect:id=>{picked=id;},onChange:next=>{joined=next;}});
++  let kt=kd.render(kp());
++  const connectButton=()=>nodes(kt).find(n=>n.type==='Button'&&words(n)==='Connect this step to...');
++  check(connectButton()&&connectButton().props.disabled===false,'Connect this step to... is offered for the chosen step');
++  check(nodes(kt).filter(n=>n.type==='circle'&&n.props['data-connect-handle']!==undefined).length===4&&nodes(kt).filter(n=>n.type==='circle').every(n=>n.props['aria-hidden']==='true'&&!n.props.role),'the drag handle is hidden from screen readers; the toolbar does the same job');
++  connectButton().props.onClick();kt=kd.render(kp());
++  const chooser=nodes(kt).find(n=>n.type==='select'&&n.props['aria-label']==='Connect this step to');
++  const options=nodes(chooser).filter(n=>n.type==='option'&&n.props.value);
++  check(options.length===3&&!options.some(o=>o.props.value==='dresses-budget'),'the list offers every other step');
++  chooser.props.onChange({target:{value:'dresses-ask-pricing'}});kt=kd.render(kp());
++  check(flowLib.pathsFrom(joined,'dresses-budget').some(e=>e.to==='dresses-ask-pricing'),'choosing a step joins the two, as the drag does');
++  check(!nodes(kt).some(n=>n.props?.['data-focus-ring']!==undefined),'no focus outline before anything has focus');
++  nodes(kt).find(n=>n.type==='g'&&String(n.props['aria-label']||'').startsWith('Step: ')).props.onFocus();kt=kd.render(kp());
++  check(nodes(kt).filter(n=>n.type==='rect'&&n.props['data-focus-ring']!==undefined&&n.props.stroke==='#0E1B2A').length===1,'a focused step is drawn with a navy outline');
++  nodes(kt).find(n=>n.type==='path'&&n.props.role==='button').props.onFocus();kt=kd.render(kp());
++  check(nodes(kt).some(n=>n.type==='path'&&n.props['data-focus-ring']!==undefined&&n.props.stroke==='#0E1B2A'),'a focused path is drawn as a visible navy line');
++  check(nodes(kt).find(n=>n.type==='svg'&&n.props['aria-label']==='Conversation flow').props.role==='group','the chart is a group of buttons, not an application');}
+  const summary=webView.journeySummary({status:'completed',result:{counts:{conversations:30},journeys:[{steps:7},{steps:5}],skipped:[]}});
+  check(summary==='30 conversations read. 2 journeys with 12 steps added to your draft as Not published. Review each one on the Flow tab, then publish.','the finished upload says what was added and that it is not published');
+  let polls=0;const done=await webView.waitForJob(async()=>({data:{job:{id:'j',status:++polls<3?'processing':'completed',progress:{percent:50}}}}),'w1','j',{sleep:async()=>{}});
