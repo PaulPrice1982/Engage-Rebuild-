@@ -587,3 +587,31 @@ Under the clarified target every checked reply has audio (the holding line) by 2
 no turn in either run went past 2 s without audio. Instant replies miss 1 s at p95 (about 1.43 s) on the harness's
 assumed OpenAI times: 650 ms end-of-speech silence plus about 500 ms to Live's first audio. The server takes no part
 in that path.
+
+**After merging claude/v07-rc21 (34c65e1) and adding H-REL-2** (same bench, 40 samples, seed 1, p50 / p95 ms; before
+is 6ca4297). On typed Live the first useful answer is the full reply: Live's answer arrives whole after its second round.
+
+| Reply type | First response, before | First response, after | Full answer, before | Full answer, after |
+| --- | --- | --- | --- | --- |
+| Checked question | 1,202 / 1,561 | 1,236 / 1,490 | 2,437 / 3,119 | 2,490 / 2,963 |
+| Plain new question | 1,180 / 1,390 | 1,158 / 1,446 | 2,429 / 2,988 | 2,468 / 2,856 |
+| Reply to the assistant's question | 1,179 / 1,731 | 1,276 / 1,585 | 1,190 / 1,728 | 1,279 / 1,581 |
+| Instant (pre-answered) | 121 / 204 | 122 / 218 | 122 / 199 | 124 / 215 |
+
+## RC2.1 H-REL-2: unsourced figures in typed Live replies
+
+A typed Live reply can state a figure (a price, duration or date) that no lookup, the core pack, an earlier reply, an
+approved answer or the visitor's own message contains. Until now the audit (`auditReply`) only marked the reply as not
+grounded and the visitor still saw the figure. `LIVE_UNSOURCED_FIGURES` now chooses what happens, in typed chat only:
+
+- `hold` (the default for now; Paul chooses the final default): each sentence holding an unsupported figure is removed
+  and the visitor is told "I'll need to check that figure with the team. Would you like them to get back to you?". Every
+  other sentence is kept. A holding line with an unsupported figure is replaced by a neutral one. This runs locally
+  before anything is released, shown or saved, with no model call. The trace records `figures_held` and the removed
+  sentences (`figures_held_text`); the audit itself is unchanged.
+- `flag`: the previous behaviour exactly (shown as written, marked not grounded).
+
+On the evaluation set (evaluation/model-cases.json and lean-prompt-cases.json, built from the approved facts in
+scripts/build-journeys.mjs): 34 replies with approved figures kept, none held; 27 of 27 invented figures held. Another
+product's real price is not caught by this check (it is a real figure); the product check is separate. Spoken replies
+are unchanged (flag only). Live's input is byte-identical to 34c65e1 (lat-equiv: 25 cases, 136 requests).

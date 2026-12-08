@@ -227,6 +227,27 @@ export function auditReply(reply:string,{lookups=[],visitor='',approved=[]}:{loo
  return {ok:unsupported.length===0,unsupported};
 }
 
+// RC2.1 H-REL-2: what typed chat does with a figure no lookup, the core pack, an earlier reply, an approved answer or
+// the visitor's own message contains. "hold" (the default) removes each sentence holding one and says the figure will be
+// checked with the team instead; "flag" keeps today's behaviour (the reply is shown as written and only marked not
+// grounded). LIVE_UNSOURCED_FIGURES=flag switches back. Local string work only: no model call, nothing added to the reply time.
+export const UNSOURCED_FIGURE_DEFAULT:'hold'|'flag'='hold';
+export const UNSOURCED_FIGURE_LINE='I\'ll need to check that figure with the team. Would you like them to get back to you?';
+export const unsourcedFigureMode=(env:any=process.env):'hold'|'flag'=>{const value=String(env?.LIVE_UNSOURCED_FIGURES||'').trim().toLowerCase();return value==='hold'||value==='flag'?value:UNSOURCED_FIGURE_DEFAULT;};
+// Removes every sentence that holds one of the unsupported figures (as auditReply reports them) and adds the check line
+// once. Paragraph breaks between the remaining sentences are kept.
+export function holdUnsupportedFigures(reply:string,unsupported:string[]){
+ const bad=new Set((unsupported||[]).map(f=>String(f).replace(/[\s,]/g,'')));
+ if(!bad.size)return {text:reply,held:0,removed:[] as string[]};
+ const removed:string[]=[];
+ const paragraphs=String(reply||'').split(/\n{2,}/).map(paragraph=>{
+  // A sentence ends at . ! or ? followed by a space, so a figure such as £9.50 is never split.
+  return paragraph.split(/(?<=[.!?])\s+/).filter(sentence=>{const hit=numbersIn(sentence).some(f=>bad.has(f.replace(/[\s,]/g,'')));if(hit)removed.push(sentence.trim());return !hit;}).map(s=>s.trim()).filter(Boolean).join(' ');
+ }).filter(Boolean);
+ const held=removed.reduce((n,sentence)=>n+numbersIn(sentence).filter(f=>bad.has(f.replace(/[\s,]/g,''))).length,0);
+ return {text:[...paragraphs,UNSOURCED_FIGURE_LINE].join(paragraphs.length&&/\n\n/.test(String(reply||''))?'\n\n':' '),held,removed};
+}
+
 // The text of an assistant message item in a Realtime response (text or spoken transcript).
 export function messageText(item:any){
  return (Array.isArray(item?.content)?item.content:[]).map((part:any)=>part?.text??part?.transcript??'').join('').trim();
