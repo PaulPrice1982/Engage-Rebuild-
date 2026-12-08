@@ -17,7 +17,8 @@ import {adoptedGuidance,profileGuidance,scriptQuestions} from '../../shared/pers
 import {knowledgeReviewTurn,workspaceKnowledgeSearch} from '../../shared/knowledge-review.ts';
 import {generateEvidence} from '../../shared/ai.ts';
 import {lowRiskAnswer,riskBasedChecksEnabled} from '../../shared/risk-check.ts';
-import {similarQuestion,warmCandidates} from '../../shared/instant-match.ts';
+import {similarQuestions,warmCandidates} from '../../shared/instant-match.ts';
+import {removedQuestion} from '../../shared/instant-replies.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
@@ -422,17 +423,23 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const context=contextDigest({channel,guided,lead:leadConversation,bridal,provider:workspace.answer_provider||'',model:workspace.answer_model||'',time:workspace.time_format||'',business:String(workspace.business_name||''),profile:assistantProfile,guardrails,behaviour});
     const key=answerCacheKey(workspace.id,channel,cacheQuestion,context,evidence.fingerprint);
     cacheCheck={key,evidence:evidence.fingerprint};
-    cacheHit=await readAnswer(answerCache,workspace.id,key,{evidence:evidence.fingerprint});
+    // RC2.1 speed: the exact lookup and the pre-answered list are read together, not one after the other. A question the
+    // business removed on the Instant replies page is never answered from kept answers (exact or near).
+    const removed=removedQuestion(workspace,cacheQuestion);
+    const candidatesPromise=instantMatching&&!removed?warmCandidates(workspace.id,evidence.fingerprint,()=>import('../../shared/answer-warm.ts').then(warm=>warm.collectWarmQuestions(service,workspace))):null;
+    candidatesPromise?.catch(()=>{});
+    cacheHit=removed?null:await readAnswer(answerCache,workspace.id,key,{evidence:evidence.fingerprint});
     // v0.9 instant replies: no answer kept for this exact wording, so look for the pre-answered common question that
     // means the same (instant-match.ts), and use the answer kept under it. Strict; no match falls through as before.
-    if(!cacheHit&&instantMatching)try{
-     const candidates=await warmCandidates(workspace.id,evidence.fingerprint,()=>import('../../shared/answer-warm.ts').then(warm=>warm.collectWarmQuestions(service,workspace)));
-     const near=similarQuestion(message,candidates);
-     const nearKey=near?normaliseQuestion(near.question):'';
-     if(nearKey&&nearKey!==cacheQuestion){
-      cacheHit=await readAnswer(answerCache,workspace.id,answerCacheKey(workspace.id,channel,nearKey,context,evidence.fingerprint),{evidence:evidence.fingerprint});
-      if(cacheHit)instantMatch=Math.round(near.score*100)/100;
-     }
+    // RC2.1: every pre-answered wording that means the same is tried (read together, first in list order wins), so one
+    // wording whose warm-up was not kept no longer loses the hit.
+    if(!cacheHit&&candidatesPromise)try{
+     const candidates=await candidatesPromise;
+     const near=similarQuestions(message,candidates).map(item=>({...item,key:normaliseQuestion(item.question)}))
+      .filter(item=>item.key&&item.key!==cacheQuestion&&!removedQuestion(workspace,item.key)).slice(0,3);
+     const kept=await Promise.all(near.map(item=>readAnswer(answerCache,workspace.id,answerCacheKey(workspace.id,channel,item.key,context,evidence.fingerprint),{evidence:evidence.fingerprint})));
+     const at=kept.findIndex(Boolean);
+     if(at>=0){cacheHit=kept[at];instantMatch=Math.round(near[at].score*100)/100;}
     }catch{cacheHit=null;instantMatch=0;/* A failed near-match never affects the exact lookup or the normal answer. */}
    }catch{cacheCheck=null;cacheHit=null;}
    answerCacheMs=Math.round(performance.now()-started);

@@ -132,7 +132,11 @@ export function scheduleAnswerWarm(service:any,workspace:any){
    if(!fresh?.embed_key||!origin)return;
    // Questions the business removed on the Instant replies page are never pre-answered.
    const {removedQuestion}=await import('./instant-replies.ts');
-   const questions=(await warm.collectWarmQuestions(service,fresh)).filter(question=>!removedQuestion(fresh,question));
+   // RC2.1 speed: the evidence is read first, then the list, and the list is handed to the instant matcher straight away.
+   const evidence=await import('./answer-cache.ts').then(cache=>cache.readEvidence(service,fresh.id)).catch(()=>null);
+   const all=await warm.collectWarmQuestions(service,fresh);
+   if(evidence)await import('./instant-match.ts').then(match=>match.primeWarmCandidates(fresh.id,evidence.fingerprint,all)).catch(()=>{});
+   const questions=all.filter(question=>!removedQuestion(fresh,question));
    const base=process.env.PUBLIC_ORIGIN||'http://localhost';
    const report=await warm.warmAnswers({questions,channels:fresh.voice_enabled===true?['text','voice']:['text'],ask:async(question,channel)=>{
     const response=await handler(new Request(base+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json'},

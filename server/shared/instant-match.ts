@@ -6,7 +6,9 @@
 // The match is deliberately strict, and errs towards no match (the normal answer path then runs):
 //  - both questions are reduced to their content words (filler such as "do you", "offer", "provide" removed, plurals
 //    and common endings stemmed, a few synonyms joined: cost/price/how much, booking/appointment...);
-//  - the sets must be nearly identical (Dice score of at least 0.8), with at least one content word;
+//  - the sets must be identical, with at least one content word. RC2.1: was a Dice score of at least 0.8, which let one
+//    extra content word through ("How much are your bridesmaid dresses?" took the answer kept for "How much do dresses
+//    cost?"); an extra topic on either side now means no match (scripts/measure-instant-hits.ts measures it);
 //  - a question with a digit or an @, or a negation that the other does not have, never matches;
 //  - 2026.12.02 audit: words that carry a specific fact must be the same in both, or there is no match: month and
 //    weekday names, colours, sizes, number words (one to twenty, tens, hundred, thousand, first to tenth) and any
@@ -19,8 +21,13 @@
 
 const FILLER=new Set(('a an and are as at be been but by can could do does did doing for from had has have having how i if in into is it its '+
  'me my of on or our so than that the their them then there these they this to us was we were what when where which who whom why will with would you '+
- 'your yours about also any very just some please tell know like want need get offer offers offered offering provide provides provided providing '+
- 'available availability there hi hello hey thanks thank much many which whats whose kind kinds sort sorts type types make arrange').split(' '));
+ 'your yours about also any very just some please tell know like want get offer offers offered offering provide provides provided providing '+
+ 'available availability there hi hello hey thanks thank much many which whats whose kind kinds sort sorts type types make arrange '+
+ // RC2.1: text-speak pronouns, the business's own premises (like "you") and the verbs of having something on offer
+ // (like "offer" and "provide" above), and the modal verbs not already listed ("May I bring a guest?" is "Can I bring a
+// guest?"; the month May is still compared by factWords). "need" is no longer filler: "Do I need an appointment?" is not
+// "Can I book one?".
+ 'u ur yr hiya shop store boutique showroom sell sells selling sold stock stocks stocked stocking carry carries may might shall should must').split(' '));
 const SYNONYMS:Record<string,string>={cost:'price',costs:'price',pricing:'price',prices:'price',charge:'price',charges:'price',fee:'price',fees:'price',expensive:'price',
  booking:'appointment',bookings:'appointment',book:'appointment',consultation:'appointment',consultations:'appointment',appointments:'appointment',
  located:'location',based:'location',address:'location',where:'location',find:'location',
@@ -28,7 +35,11 @@ const SYNONYMS:Record<string,string>={cost:'price',costs:'price',pricing:'price'
  gown:'dress',gowns:'dress',dresses:'dress',
  alter:'alteration',altered:'alteration',alterations:'alteration',
  deliver:'delivery',delivered:'delivery',deliveries:'delivery',ship:'delivery',shipping:'delivery',
- park:'parking',parked:'parking'};
+ park:'parking',parked:'parking',
+ // RC2.1: same-meaning words seen in visitor rewordings of the bridal demo questions (scripts/measure-instant-hits.ts).
+ brand:'designer',brands:'designer',label:'designer',labels:'designer',
+ guest:'people',guests:'people',person:'people',
+ move:'change',moving:'change',reschedule:'change',rearrange:'change'};
 const NEGATION=/\b(?:not|no|never|don'?t|doesn'?t|isn'?t|aren'?t|can'?t|cannot|won'?t|without)\b/i;
 
 // Plurals and the commonest endings only: offices/office, dresses/dress, enquiries/enquiry, fitting/fit.
@@ -44,6 +55,8 @@ export function meaningWords(text:string){
  const out=new Set<string>();
  // "how much" is a price question; the words themselves are filler.
  if(/\bhow much\b/i.test(text))out.add('price');
+ // "Do I have to book?" and "must I pay a deposit?" ask whether something is needed.
+ if(/\b(?:have|has|got) to\b|\bmust\b/i.test(text))out.add('need');
  for(const raw of String(text||'').toLowerCase().replace(/['’`]/g,'').match(/[\p{L}]+/gu)||[]){
   if(FILLER.has(raw))continue;
   const mapped=SYNONYMS[raw]||stem(raw);
@@ -55,11 +68,13 @@ export function meaningWords(text:string){
 // A question: it ends with a question mark or opens with a question word. Shared with answer-warm.ts, so only
 // questions are ever pre-answered.
 const QUESTION_OPENING=/^(?:what|whats|how|why|where|wheres|when|which|who|whos|whom|whose|do|does|did|is|isnt|are|arent|can|cant|could|would|will|should|shall|may|might|have|has|was|were|am)\b/;
+// RC2.1: a greeting in front of the question ("hi what are your opening hours") does not stop it being a question.
+const GREETING=/^(?:hi|hiya|hello|hey|good (?:morning|afternoon|evening))\b[\s,!.]*(?:there\b[\s,!.]*)?/;
 export function questionLike(text:any){
  const clean=String(text||'').trim();
  if(!clean)return false;
  if(/\?\s*$/.test(clean))return true;
- return QUESTION_OPENING.test(clean.toLowerCase().replace(/['’`]/g,'').replace(/^[^\p{L}]+/u,''));
+ return QUESTION_OPENING.test(clean.toLowerCase().replace(/['’`]/g,'').replace(/^[^\p{L}]+/u,'').replace(GREETING,''));
 }
 
 const MONTHS='january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec';
@@ -95,23 +110,45 @@ function factsAgree(message:string,candidate:string){
  return [...a.names].every(name=>wordsB.has(name))&&[...b.names].every(name=>wordsA.has(name));
 }
 
-export const MATCH_THRESHOLD=0.8;
-export function similarQuestion(message:string,candidates:string[],{threshold=MATCH_THRESHOLD}:{threshold?:number}={}){
- const text=String(message||'');
- if(/[\d@]/.test(text)||!questionLike(text))return null;
- const asked=meaningWords(text);if(!asked.size)return null;
- const negated=NEGATION.test(text);
- let best:{question:string,score:number}|null=null;
+export const MATCH_THRESHOLD=1;
+type Prepared={question:string,words:Set<string>,negated:boolean};
+// RC2.1 speed: the candidates' meaning words are worked out once per list (the chat handler reuses the same list
+// object until the evidence changes, see warmCandidates) and indexed by their exact word set, so an identical-set
+// lookup reads one bucket instead of scoring every candidate.
+const prepared=new WeakMap<string[],{all:Prepared[],bySet:Map<string,Prepared[]>}>();
+const setKey=(words:Set<string>)=>[...words].sort().join(' ');
+function prepare(candidates:string[]){
+ let held=prepared.get(candidates);
+ if(held)return held;
+ const all:Prepared[]=[],bySet=new Map<string,Prepared[]>();
  for(const candidate of candidates){
   if(/[\d@]/.test(String(candidate||''))||!questionLike(candidate))continue;
-  if(NEGATION.test(candidate)!==negated)continue;
-  if(!factsAgree(text,candidate))continue;
   const words=meaningWords(candidate);if(!words.size)continue;
-  let shared=0;for(const word of asked)if(words.has(word))shared++;
-  const score=2*shared/(asked.size+words.size);
-  if(score>=threshold&&(!best||score>best.score))best={question:candidate,score};
+  const item={question:candidate,words,negated:NEGATION.test(candidate)};
+  all.push(item);const key=setKey(words);bySet.set(key,[...(bySet.get(key)||[]),item]);
  }
- return best;
+ held={all,bySet};prepared.set(candidates,held);
+ return held;
+}
+// Every pre-answered question that means the same as the message, best first (all score 1 at the default threshold).
+export function similarQuestions(message:string,candidates:string[],{threshold=MATCH_THRESHOLD}:{threshold?:number}={}){
+ const text=String(message||'');
+ if(/[\d@]/.test(text)||!questionLike(text))return [];
+ const asked=meaningWords(text);if(!asked.size)return [];
+ const negated=NEGATION.test(text);
+ const {all,bySet}=prepare(Array.isArray(candidates)?candidates:[]);
+ const pool=threshold>=1?bySet.get(setKey(asked))||[]:all;
+ const out:{question:string,score:number}[]=[];
+ for(const item of pool){
+  if(item.negated!==negated||!factsAgree(text,item.question))continue;
+  let shared=0;for(const word of asked)if(item.words.has(word))shared++;
+  const score=2*shared/(asked.size+item.words.size);
+  if(score>=threshold)out.push({question:item.question,score});
+ }
+ return out.sort((a,b)=>b.score-a.score);
+}
+export function similarQuestion(message:string,candidates:string[],options:{threshold?:number}={}){
+ return similarQuestions(message,candidates,options)[0]||null;
 }
 
 // The pre-answered questions for a workspace, cached against the evidence fingerprint.
@@ -126,3 +163,11 @@ export async function warmCandidates(workspaceId:string,fingerprint:string,load:
  return questions;
 }
 export const clearWarmCandidates=()=>cache.clear();
+// RC2.1 speed: the background warm-up has just collected the same list, so it is held at once and the first visitor
+// after a publish does not wait for it to be read again. The fingerprint must be read before the list is collected, so
+// a list can only ever be held under evidence as old as itself or older (an older fingerprint is simply never asked for).
+export function primeWarmCandidates(workspaceId:string,fingerprint:string,questions:string[],now=Date.now()){
+ if(!workspaceId||!fingerprint||!Array.isArray(questions))return;
+ if(!cache.has(workspaceId)&&cache.size>=CACHE_LIMIT)cache.delete(cache.keys().next().value as string);
+ cache.set(workspaceId,{fingerprint,questions,at:now});
+}
