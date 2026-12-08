@@ -159,6 +159,20 @@ Security Mediums 3 to 10 were fixed on `claude/v07-security`. I will confirm the
 | E10 | Version notes accurate | Commit message Summary/Changes/Validation per `docs/COMMIT_VERSIONS.md`; claims match my gate results | |
 | E11 | All DB access via `server/runtime/store.ts` | Grep new code for direct `mssql`/`better-sqlite3` imports | |
 
+## G. Deployment (added 08/12/2026 01:27 UTC, from the go-live rehearsal; owner fix-sql, due 03:30)
+
+| ID | Issue | How I will verify on the candidate | Result |
+|---|---|---|---|
+| G1 | The update script applies only 001, but GO-LIVE.md uses prod-schema plus migrations | Read `deploy/Update-Application-Backends.ps1`, `Install-Application-Backends.ps1` and `scripts/prod-schema*`; one documented path, applied identically on install and update; GO-LIVE.md steps match the scripts line for line | |
+| G2 | Install writes `SQL_DATABASE=Detent-Engage-Live`, but update migrates only `Detent-Engage` | Grep all `deploy/*.ps1` and docs for the database name; a single source (parameter or .env); no hard-coded name divergence | |
+| G3 | Update ignores the worker service and calendar recovery; service id `DetentEngage` (EngageService.xml) vs `DetentEngageAPI` (scripts) | Cross-check service ids in `EngageService.xml`, `EngageWorker.xml` and every `.ps1`; update stops and starts API and worker; calendar recovery step present or documented | |
+| G4 | `build.yml` publishes the website when the OLD API reports callbacks-v1 | Read the publish gating in `.github/workflows/build.yml` (and voice-dev.yml): static publish waits for the NEW API version or build id, not a capability the old API already has | |
+| G5 | Daily jobs may be Dev-only | Code: `daily-maintenance.ts`, `retention.ts` and worker startup run in production when `ENGAGE_RETENTION=on`; GO-LIVE lists it; worker runs them | |
+| G6 | Security checklist says bind 127.0.0.1; the rule is 0.0.0.0 plus a firewall | `docs/SECURITY-REVIEW-v07.md` checklist item 8 and GO-LIVE.md agree with AGENTS rule (0.0.0.0, firewall restricts the port to IIS) and `server/index.ts` default | |
+| G7 | `TONY-SETUP.md` vs `GO-LIVE-BRIDAL-SETUP.md` differ on live handover and the bridal preset | The two docs agree; live handover OFF on day one; preset steps identical | |
+| G8 | `STAFF_AUDIT_*` settings missing from install docs | GO-LIVE.md and install script prompt or list `STAFF_AUDIT_KEY`, `STAFF_AUDIT_ANCHOR_FILE`, `STAFF_AUDIT_ANCHOR_EMAIL`, `ENGAGE_PLATFORM_OWNERS`, `ENGAGE_RETENTION`, `PRIVACY_ERASURE_LEDGER`, `ENGAGE_CAPABILITIES` | |
+| G9 | Release packaging | `pnpm package` and `node scripts/package-static.mjs` on a local-only tag `2026.12.08v0.1`; zip contains only dist/server/database/deploy, no .env, tests or keys | |
+
 ## F. Browser smoke (Playwright, pre-installed Chromium, provider stub)
 
 | ID | Surface | Step | Result |
