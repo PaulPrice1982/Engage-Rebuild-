@@ -314,6 +314,12 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  assert.match(testWorkspace,/How appointment requests are handled: choose Book into our Engage calendar/,'the test workspace offers calendar times');
  assert.match(read('scripts/smoke-prod.mjs'),/name:'callback: open times listed',status:av\.status!==200\?'FAIL':slots\.length\?'PASS':'WARN'/,'the smoke test expects open times, which is why');
  for(const doc of ['docs/GO-LIVE.md','docs/bridal/TONY-SETUP.md','docs/SECURITY-REVIEW-v07.md'])assert.doesNotMatch(read(doc),/\u2014/,doc+' has no em dash');
+ // Voice needs a secure page: both bridal setup documents tell Tony to check https, quoting the line the widget
+ // actually shows (src/lib/deviceSupport.js VOICE_NEEDS_HTTPS), so the check cannot drift from the product.
+ const httpsLine=read('src/lib/deviceSupport.js').match(/VOICE_NEEDS_HTTPS='([^']+)'/)?.[1];
+ assert.ok(httpsLine,'the widget has its https voice line');
+ for(const doc of ['docs/bridal/TONY-SETUP.md','docs/GO-LIVE-BRIDAL-SETUP.md']){const text=read(doc).replace(/\s+/g,' ');assert.match(text,/https/,doc+' mentions https');assert.ok(text.includes(httpsLine!),doc+' quotes the widget line: '+httpsLine);}
+ assert.ok(at('voice needs https')<at('## Step 9.'),'the https check is made before switch-on');
 });
 
 test('RC2 deploy: the firewall rule for the 0.0.0.0 bind is in both scripts and both documents, exactly the same',()=>{

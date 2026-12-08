@@ -15,7 +15,7 @@ Day-one scope: typed chat and Live voice chat (ChatGPT Live), bookings and callb
 | Policies | Deposits, payments, cancellations and rescheduling, returns, ordering lead times, alterations, privacy | A document |
 | Best-seller transcripts | Two to ten real conversations from their best salesperson (chats, emails or a written-up phone call), with names, emails and phone numbers removed | A spreadsheet (one conversation per row, with a column for the type of enquiry) or Word/text files |
 | Brand | Logo (PNG, JPEG, SVG or WebP, up to 1 MB), brand colour, the assistant's name, the tone they want (for example warm, calm, never pushy) | Files and a few lines of text |
-| Website | The exact addresses of the pages that will show the assistant (test page first, then the live site), and who can add code to the site | Addresses |
+| Website | The exact addresses of the pages that will show the assistant (test page first, then the live site), and who can add code to the site. Every page must be https: on a plain http page voice cannot start (the browser blocks the microphone) and visitors see "Voice needs a secure (https) page. You can keep typing here." | Addresses, each starting https:// |
 | Diary | Who owns the Outlook diary that takes appointments, their Microsoft 365 email, and their Microsoft 365 administrator's contact (for admin consent) | Names and emails |
 | People | Who in the business should have a sign-in, and who should receive callback and booking emails | Names and emails |
 
@@ -70,6 +70,7 @@ Bookings and callbacks
 - [ ] "Can I talk to a person?": the callback route is offered (live handover is off).
 
 Voice
+- [ ] The test page address starts https:// (and the live page's too, once it is known). If voice shows "Voice needs a secure (https) page. You can keep typing here.", the page is http: the shop's web person must switch it to https before Thursday.
 - [ ] A voice conversation on a phone and on a computer with a headset: greeting, an opening hours question, a price question, and asking to book. The assistant collects name, email and phone by voice and they appear in the form.
 - [ ] Interrupting the assistant stops it speaking.
 

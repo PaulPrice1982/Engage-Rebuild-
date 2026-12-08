@@ -56,7 +56,11 @@ Send this list on Tuesday if you can. Tick each item off as it arrives.
       Wednesday (their IT person if Microsoft asks for admin approval)
 - [ ] The email address (or addresses) for new enquiries and handovers
 - [ ] Who should have portal access, and their email addresses
-- [ ] The website page(s) the assistant will sit on, and who can add the embed code
+- [ ] The website page(s) the assistant will sit on, and who can add the embed code. Every one of those pages, the
+      test page included, must open with an address that starts `https://` (a padlock in the browser). On a plain
+      `http://` page typed chat and the enquiry form still work, but voice cannot start: the browser blocks the
+      microphone, and visitors see *"Voice needs a secure (https) page. You can keep typing here."* If a page is
+      `http://`, the shop's web person must switch it to `https://` before Thursday.
 - [ ] What the assistant should be called, the welcome line, logo and brand colour
 
 ---
@@ -65,7 +69,8 @@ Send this list on Tuesday if you can. Tick each item off as it arrives.
 
 1. Command Centre, **Customers**, **New customer**.
 2. On **Business**, fill in the details and set **Business sector: Bridal and wedding wear** (this applies the
-   bridal preset). Allowed websites: the customer's test page only. Save and continue.
+   bridal preset). Allowed websites: the customer's test page only, entered with its `https://` address (see the
+   checklist: voice needs https). Save and continue.
 3. That one choice loads the Bridal preset:
    - the bridal script (the steps a top stylist follows);
    - ten **Bridal starter** guidance items: tone, the order of questions, and the safeguarding rules for body image,
@@ -214,7 +219,10 @@ a short notice, not the details.
      times offered; then set it back;
    - check the shop's confirmed handover address received the handover email for each test (Step 6);
    - in typed chat, check the assistant never asks for a name, email or phone;
-   - by voice, check it asks for name, email and phone one at a time.
+   - by voice, check it asks for name, email and phone one at a time;
+   - on the customer's test page in a real browser, check the address starts `https://` and that **Start voice**
+     starts a voice conversation. If the widget shows *"Voice needs a secure (https) page. You can keep typing
+     here."*, the page is not https: stop and ask the shop's web person to fix it before Thursday.
 3. Any red flag in EVAL.md is a stop. Fix the knowledge or the journey wording, then test that case again.
 
 ## Step 9. Switch on
@@ -223,7 +231,8 @@ a short notice, not the details.
    **Customers**, the switch button on the customer's row (or open the customer, **Staff controls**), as in
    `docs/GO-LIVE.md` section 12. If anything is still waiting on the customer, leave it off and switch on after
    Thursday's call. Allowed websites still list only the test page.
-2. Send the customer the embed code and their portal invitation.
+2. Send the customer the embed code and their portal invitation. Remind their web person that every page carrying
+   the assistant must be `https://`, or voice will not start there.
 3. Thursday: walk the customer through EVAL.md cases 1 to 8 on their own site, and collect anything still marked
    "to confirm".
 
