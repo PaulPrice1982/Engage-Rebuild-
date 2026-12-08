@@ -14,6 +14,7 @@ const DIMENSIONS=[['','All'],['channel','Channel'],['page','Entry page'],['perso
 
 // A plain function rather than a component so the console checks see the rendered funnel. The six steps read in three
 // labelled blocks (first-look review): how interest turns into leads, what happens to meetings, and what was won.
+/** @type {[string,string,string[]][]} */
 const FUNNEL_GROUPS=[['Funnel','From opening the assistant to a qualified lead',['opened','conversations','qualified']],['Meetings','Meetings booked from those leads and whether they took place',['booked','held']],['Outcome','Business won and its value',['won']]];
 export function funnelView(result,currency){
  if(!result)return null;

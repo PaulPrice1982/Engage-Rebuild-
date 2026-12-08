@@ -8,7 +8,7 @@ import * as webView from '../src/lib/conversationWebView.js';
 // v0.7 uploads: UploadJobs now reads through the shared per-page jobs feed; the harness strips imports, so it is passed in.
 import * as jobsLib from '../src/lib/workspaceJobs.js';
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
-const components=Object.fromEntries(['Button','Loader2','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','WebsiteManager'].map(n=>[n,n]));
+const components=Object.fromEntries(['Button','Loader2','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','WebsiteManager','Download'].map(n=>[n,n]));
 const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',files:[{index:0,name:'Prices.csv',size:10,stage:'indexing',error:'',sources:[{id:'s1',title:'Prices.csv',chunk_count:300,live:false}],refused:[],skipped:[],chunks_done:100,chunks_total:300}],
  progress:{done:0,total:2,percent:40},can_cancel:true,can_retry:false,updated_date:new Date().toISOString(),finished_at:'',request_id:'r1',...patch});
 

@@ -18,7 +18,7 @@ const METHODS = [
   ['booking_link', 'Send my booking link', 'Open your booking page in a new tab. The click is counted as an outcome.'],
 ];
 
-export default function BdHandoffSettings({ workspace = null, meta, onChange, onSaveTeam, part = 'all' }) {
+export default function BdHandoffSettings({ workspace = null, meta, onChange, onSaveTeam = undefined, part = 'all' }) {
   const set = (patch) => onChange({ ...meta, ...patch });
   // Under "Enquiry form only" no booking link is offered (no self-booking anywhere), so the link option says so.
   const [handling, setHandling] = useState(null);
