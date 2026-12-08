@@ -187,7 +187,7 @@ test('R4: API and worker start check the required settings, one line per setting
  const good={NODE_ENV:'production',PUBLIC_ORIGIN:'https://engage.example.invalid',TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,7).toString('base64'),SQL_SERVER:'sql',SQL_DATABASE:'Engage',SQL_USER:'engage_app',SQL_PASSWORD:'pw-value-123',
   STORAGE_PATH:'C:/data',SMTP_HOST:'smtp',SMTP_FROM:'a@b.invalid',OPENAI_API_KEY:'sk-value',ENGAGE_CAPABILITIES:'live_voice',ENGAGE_PLATFORM_OWNERS:'a@b.invalid',STAFF_AUDIT_KEY:'k'.repeat(40),STAFF_AUDIT_ANCHOR_EMAIL:'a@b.invalid'};
  assert.deepEqual(checkRequiredSettings(good as any,'api'),[],'a complete production .env passes');
- assert.deepEqual(checkRequiredSettings({...good,NODE_ENV:'development',TOKEN_ENCRYPTION_KEY:''} as any,'api'),[],'only production is checked');
+ assert.deepEqual(checkRequiredSettings({...good,NODE_ENV:'development',TOKEN_ENCRYPTION_KEY:''} as any,'api').map(i=>i.setting),['NODE_ENV'],'only production is checked; an https site not in production says so instead');
  // TOKEN_ENCRYPTION_KEY first: missing, or the wrong length, is an error that names it; the process still starts.
  const missingKey=checkRequiredSettings({...good,TOKEN_ENCRYPTION_KEY:''} as any,'api');
  assert.equal(missingKey[0].setting,'TOKEN_ENCRYPTION_KEY');assert.equal(missingKey[0].level,'error');
@@ -202,6 +202,18 @@ test('R4: API and worker start check the required settings, one line per setting
  assert.equal(reportRequiredSettings('worker',{...good,SMTP_HOST:''} as any,{error(){},warn(){}}).fatal,false,'a missing SMTP host is logged, not fatal');
  assert.deepEqual(checkRequiredSettings({...good,PUBLIC_ORIGIN:''} as any,'worker'),[],'the worker serves no pages, so PUBLIC_ORIGIN is the API\'s check');
  assert.equal(checkRequiredSettings({...good,ENGAGE_SERVING_PROCESSES:'4'} as any,'api')[0]?.setting,'ENGAGE_INTERNAL_SECRET');
+ // Auditor (Low a): not production on an https site is one error, not fatal; plain http or production: no such line.
+ const {NODE_ENV_NOT_PRODUCTION}=await import('../../server/runtime/startup-check.ts');
+ const devLines:string[]=[];const devReport=reportRequiredSettings('api',{...good,NODE_ENV:'development',TOKEN_ENCRYPTION_KEY:''} as any,{error:(l:string)=>devLines.push(l),warn:(l:string)=>devLines.push(l)});
+ assert.equal(devReport.fatal,false);assert.equal(devLines.length,1);
+ assert.deepEqual(JSON.parse(devLines[0]),{event:'config_setting',level:'error',process:'api',setting:'NODE_ENV',reason:NODE_ENV_NOT_PRODUCTION});
+ assert.equal(NODE_ENV_NOT_PRODUCTION,'NODE_ENV is not production on an https site: cookies are not Secure and settings are not checked');
+ assert.deepEqual(checkRequiredSettings({...good,NODE_ENV:'development',PUBLIC_ORIGIN:'http://localhost:5173'} as any,'api'),[]);
+ assert.deepEqual(checkRequiredSettings({...good,NODE_ENV:undefined} as any,'worker').map(i=>i.setting),['NODE_ENV'],'unset NODE_ENV counts as not production');
+ // Auditor (Low b): the staff audit settings and platform owners are Required in GO-LIVE.md, so they are errors (not fatal).
+ const audit=checkRequiredSettings({...good,STAFF_AUDIT_KEY:'',ENGAGE_PLATFORM_OWNERS:'',STAFF_AUDIT_ANCHOR_EMAIL:''} as any,'api');
+ assert.deepEqual(audit.map(i=>[i.setting,i.level]),[['ENGAGE_PLATFORM_OWNERS','error'],['STAFF_AUDIT_KEY','error'],['STAFF_AUDIT_ANCHOR_EMAIL','error']]);
+ assert.equal(reportRequiredSettings('api',{...good,STAFF_AUDIT_KEY:''} as any,{error(){},warn(){}}).fatal,false);
  for(const file of ['server/index.ts','server/worker.ts'])assert.match(read(file),/if\(reportRequiredSettings\('(api|worker)'\)\.fatal\)process\.exit\(1\);/,file);
 });
 
