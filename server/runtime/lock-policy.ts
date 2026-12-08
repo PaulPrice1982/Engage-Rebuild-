@@ -52,7 +52,11 @@ export const SCOPED:Record<string,string>={
  manageTeamCalendars:'team-calendars',manageContent:'content',
 };
 // Live voice actions that run against an open call and take no transaction (unchanged from before v3.1).
-const VOICE_UNLOCKED=['edit','answer','transcript','status'];
+// v0.7 limits: start, ready and stop are unlocked too. A start held the customer's 'voice:' transaction lock for its
+// whole length, including the provider call (up to 20 s), so one customer's voice starts queued behind each other
+// (measured with 1,000 calls on one customer). Admission is lock-free on the shared voice leases, a start writes one
+// new conversation row, ready only asks Live to greet, and stop closes this call.
+const VOICE_UNLOCKED=['edit','answer','transcript','status','start','ready','stop'];
 
 // Returns null for no wrapper transaction, or the lock key to hold.
 export function lockKeyFor(name:string,body:any,fallback:string){

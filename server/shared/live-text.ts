@@ -34,9 +34,9 @@ export function makeRoom(workspaceId:string,visitorKey:string,caps=liveTextCaps(
 }
 // Lazily loaded so this module stays free of the database for its unit tests.
 async function liveTextAlert(workspaceId:string,open:number,alert:number){
- try{console.warn(JSON.stringify({event:'live_text_customer_alert',workspace_id:workspaceId,open,alert}));
-  const [{raiseAlert},{entity}]=await Promise.all([import('./usage-limits.ts'),import('../runtime/store.ts')]);
-  await raiseAlert({entities:{UsageAlert:entity('UsageAlert')}},{id:workspaceId},{kind:'typed_connections',threshold:alert,detail:{open}});}catch{}
+ try{const [{raiseAlert},{entity}]=await Promise.all([import('./usage-limits.ts'),import('../runtime/store.ts')]);
+  if(await raiseAlert({entities:{UsageAlert:entity('UsageAlert')}},{id:workspaceId},{kind:'typed_connections',threshold:alert,detail:{open}}))
+   console.warn(JSON.stringify({event:'live_text_customer_alert',workspace_id:workspaceId,open,alert}));}catch{}
 }
 export const openLiveSessionsFor=(workspaceId:string)=>[...sessions.values()].filter(s=>!s.closed&&s.workspaceId===workspaceId).length;
 

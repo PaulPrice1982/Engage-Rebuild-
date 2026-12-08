@@ -9,7 +9,7 @@
 //
 // Usage: node --import tsx scripts/load/capacity-multi.ts --procs 2 --voice 1000 --users 2000 [--ramp 30] [--kill] [--out report.json]
 // Internal: --serve PORT (a server process; started by the driver).
-import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,readFileSync,rmSync,openSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {EventEmitter} from 'node:events';
@@ -37,6 +37,7 @@ if(arg('serve',false)){
  const PROCS=Number(arg('procs',2)),VOICE=Number(arg('voice',1000)),USERS=Number(arg('users',2000)),RAMP=Number(arg('ramp',0)),KILL=arg('kill',false)===true,OUT=String(arg('out','')),TENANTS=Number(arg('tenants',1));
  const PER_PROCESS=Number(arg('per-process',1000));
  const dir=mkdtempSync(join(tmpdir(),'engage-multi-'));
+ const server_exits:any[]=[];
  const env:any={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
   ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'sk-stub-load-not-a-key',PROVIDER_STUB_FIRST_MS:'300',PROVIDER_STUB_ANSWER_MS:'900',ANSWER_CACHE:'off',ANSWER_WARM:'off',
   ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,conversation_examples,platform_guardrails',ENGAGE_INTERNAL_SECRET:'m'.repeat(48),
@@ -48,7 +49,9 @@ if(arg('serve',false)){
  await store.closeDatabase();
  const ports=Array.from({length:PROCS},(_,i)=>39100+i+Math.floor(Math.random()*500)*4);
  const servers=await Promise.all(ports.map((port,i)=>new Promise<any>((resolve,reject)=>{
-  const child=spawn(process.execPath,['--import','tsx','scripts/load/capacity-multi.ts','--serve',String(port)],{env:{...env,PORT:String(port),ENGAGE_INSTANCE:'proc'+i,ENGAGE_INTERNAL_URL:'http://127.0.0.1:'+port},stdio:['ignore','pipe','ignore']});
+  const log=openSync(String(arg('logs',dir))+'/server'+i+'.log','w');
+  const child=spawn(process.execPath,['--import','tsx','scripts/load/capacity-multi.ts','--serve',String(port)],{env:{...env,PORT:String(port),ENGAGE_INSTANCE:'proc'+i,ENGAGE_INTERNAL_URL:'http://127.0.0.1:'+port},stdio:['ignore','pipe',log]});
+  child.on('exit',(code:any,signal:any)=>{server_exits.push({process:i,code,signal});});
   child.stdout.on('data',(d:any)=>{if(String(d).includes('ready'))resolve({child,port,base:'http://127.0.0.1:'+port});});child.on('exit',(code:any)=>reject(Error('server exited '+code)));})));
  const keysFile=join(dir,'keys.json');writeFileSync(keysFile,JSON.stringify(keys));
  const post=async(base:string,name:string,body:any,ip:string)=>{const t=performance.now();try{const r=await fetch(base+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,'x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});return {status:r.status,data:await r.json().catch(()=>({})) as any,ms:performance.now()-t};}catch(e:any){return {status:0,data:{error:String(e?.message||e)},ms:performance.now()-t};}};
@@ -84,7 +87,7 @@ if(arg('serve',false)){
  }
  const stats=await Promise.all(servers.map(s=>fetch(s.base+'/__stats').then(r=>r.json()).catch(()=>null)));
  const onset=rows.filter((r:any)=>r.onset_ms!=null).map((r:any)=>r.onset_ms);
- const report={processes:PROCS,platform_cap:PER_PROCESS*PROCS,voice:{requested:VOICE,admitted:open.length,offered_typed:starts.filter(s=>s.status===503).length,errors:[...new Set(starts.filter(s=>s.status!==200&&s.status!==503).map(s=>s.status+':'+String(s.data?.error||'')))].slice(0,3),
+ const report={server_exits:server_exits.filter(e=>!(KILL&&e.process===0&&e.signal==='SIGKILL')),processes:PROCS,platform_cap:PER_PROCESS*PROCS,voice:{requested:VOICE,admitted:open.length,offered_typed:starts.filter(s=>s.status===503).length,errors:[...new Set(starts.filter(s=>s.status!==200&&s.status!==503).map(s=>s.status+':'+String(s.data?.error||'')))].slice(0,3),
    start_ms:{p50:pct(open.map(s=>s.ms),50),p95:pct(open.map(s=>s.ms),95),max:pct(open.map(s=>s.ms),100)},ramp_s:RAMP,all_started_in_ms:startWall,
    per_process:servers.map((_,i)=>open.filter(s=>s.server===i).length),status_via_another_process_ok:forwarded.filter(Boolean).length+' of '+forwarded.length},
   typed:{users:USERS,turns:rows.length,served:rows.filter((r:any)=>r.full_ms!=null).length,errors:rows.filter((r:any)=>r.error).length,rejected:rows.filter((r:any)=>r.rejected).length,first_reply_ms:{p50:pct(onset,50),p95:pct(onset,95),max:pct(onset,100)}},

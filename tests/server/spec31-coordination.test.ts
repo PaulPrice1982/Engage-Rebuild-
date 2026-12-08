@@ -78,7 +78,9 @@ test('lock policy: uploads, chat and reads take no workspace lock; feature areas
  assert.notEqual(lockKeyFor('manageInstantReplies',body,'w1'),lockKeyFor('manageConversationWeb',body,'w1'),'an instant-reply decision does not wait for a flow edit');
  assert.equal(lockKeyFor('manageKnowledgeSource',{sourceId:'s9'},'/functions/manageKnowledgeSource'),'knowledge-source:s9','a source-only call no longer falls back to a platform-wide key');
  assert.equal(lockKeyFor('manageLiveVoice',{action:'status',workspaceId:'w1'},'w1'),null);
- assert.equal(lockKeyFor('manageLiveVoice',{action:'start',workspaceId:'w1'},'w1'),'voice:w1','voice start no longer takes the whole workspace lock');
+ // v0.7 limits: start no longer takes the customer's voice lock either (it serialised one customer's starts behind each
+ // provider call); the old assertion of 'voice:w1' described the replaced behaviour.
+ assert.equal(lockKeyFor('manageLiveVoice',{action:'start',workspaceId:'w1'},'w1'),null,'voice start takes no transaction lock');
  assert.equal(lockKeyFor('updateAgentSettings',body,'w1'),'w1','everything else keeps the workspace lock');
 });
 

@@ -139,12 +139,13 @@ export async function platformVoiceFull({service,limit,open,send,now=new Date()}
 export async function voiceCapacityAlerts({service,workspace,admission,now=new Date()}:{service:any,workspace:any,admission:any,now?:Date}){
  const raised:string[]=[];
  if(admission?.alerts?.customer){
-  console.warn(JSON.stringify({event:'voice_customer_alert',workspace_id:workspace.id,open:admission.tenantOpen+1,alert:admission.tenantAlert,at:now.toISOString()}));
-  if(await raiseAlert(service,workspace,{kind:'voice_calls',threshold:admission.tenantAlert,now,detail:{open:admission.tenantOpen+1}}))raised.push('voice_calls');
+  // Logged once, when the day's alert is recorded (not on every call past the threshold).
+  if(await raiseAlert(service,workspace,{kind:'voice_calls',threshold:admission.tenantAlert,now,detail:{open:admission.tenantOpen+1}})){raised.push('voice_calls');
+   console.warn(JSON.stringify({event:'voice_customer_alert',workspace_id:workspace.id,open:admission.tenantOpen+1,alert:admission.tenantAlert,at:now.toISOString()}));}
  }
  if(admission?.alerts?.platform){
-  console.warn(JSON.stringify({event:'voice_platform_alert',open:admission.open+1,alert:admission.platformAlert,limit:admission.platform,at:now.toISOString()}));
-  if(await raiseAlert(service,{id:PLATFORM_SCOPE},{kind:'voice_platform_alert',threshold:admission.platformAlert,now,detail:{open:admission.open+1,limit:admission.platform}}))raised.push('voice_platform_alert');
+  if(await raiseAlert(service,{id:PLATFORM_SCOPE},{kind:'voice_platform_alert',threshold:admission.platformAlert,now,detail:{open:admission.open+1,limit:admission.platform}})){raised.push('voice_platform_alert');
+   console.warn(JSON.stringify({event:'voice_platform_alert',open:admission.open+1,alert:admission.platformAlert,limit:admission.platform,at:now.toISOString()}));}
  }
  return raised;
 }

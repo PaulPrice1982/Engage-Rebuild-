@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import {BRIDAL_REALTIME_MODEL,BRIDAL_REALTIME_PROVIDER} from '../shared/speech-engine.ts';
 import {createRealtimeSpeech,createRealtimeTranscriptRouter,openBridalRealtime} from './bridal-realtime.ts';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {entity} from './store.ts';
 import {dbContext} from './store.ts';
 import {conversationTurn} from '../functions/converseWithAgent/entry.ts';
@@ -116,21 +116,27 @@ const reportPlatformFull=(admission:any)=>{void platformVoiceFull({service:{enti
 const reportVoiceAlerts=(workspace:any,admission:any)=>{if(admission?.alerts?.customer||admission?.alerts?.platform)void voiceCapacityAlerts({service:{entities:{UsageAlert:entity('UsageAlert')}},workspace,admission}).catch(()=>{});};
 export const VOICE_LEASE='voice-session:';
 const VOICE_LEASE_MS=45_000;
+// v0.7 limits: lock-free shared admission. The global 'voice-admission' lock serialised every voice start on the
+// platform (measured: mean wait 170 ms, max 1.4 s at about 33 starts a second). Now each start takes its lease first,
+// then counts the open voice leases created before it (its rank). It is admitted when its rank is below the cap, and
+// otherwise gives its lease back. Two starts at the edge cannot both pass (the earlier one ranks below the later one),
+// so the cap is never exceeded; at worst a start racing a release is offered typed chat and can retry.
+const leaseRowId=(name:string)=>createHash('sha256').update('lease\n'+name).digest('hex').slice(0,40);
 async function reserveSharedVoice(reservation:any,workspace:any){
- return atomic('voice-admission',async()=>{
-  // v0.7 limits: one aggregate statement (two counts) instead of reading and parsing every open lease inside the lock.
-  const counts=await voiceLeaseCounts(workspace.id);
-  const admission=voiceAdmissionCounts(counts.open,counts.tenant,workspace);
-  if(!admission.ok)return admission;
-  await leaseAcquire(VOICE_LEASE+reservation.id,{ttlMs:VOICE_LEASE_MS,meta:{workspace_id:workspace.id,url:internalUrl()}});
-  return admission;
- });
+ const name=VOICE_LEASE+reservation.id;
+ await leaseAcquire(name,{ttlMs:VOICE_LEASE_MS,meta:{workspace_id:workspace.id,url:internalUrl()}});
+ const counts=await voiceLeaseCounts(workspace.id,Date.now(),leaseRowId(name));
+ const admission=voiceAdmissionCounts(counts.open,counts.tenant,workspace);
+ if(!admission.ok)await leaseRelease(name);
+ return admission;
 }
-export async function voiceLeaseCounts(workspaceId:string,now=Date.now()){
+// Open voice leases (all, and this customer's). With `before` (a lease row id), only those created before that lease.
+export async function voiceLeaseCounts(workspaceId:string,now=Date.now(),before=''){
  const lite=sqliteEnabled(),T=lite?'"ProcessLease"':'[engage].[ProcessLease]';
  const name=lite?"json_extract([data],'$.name')":"JSON_VALUE([data],'$.name')",exp=lite?"json_extract([data],'$.expires_at')":"JSON_VALUE([data],'$.expires_at')",ws=lite?"json_extract([data],'$.meta.workspace_id')":"JSON_VALUE([data],'$.meta.workspace_id')";
  const seek=!lite&&indexedFields('ProcessLease')?.has('name')?'[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'';
- const row=(await query('SELECT COUNT(*) AS n, SUM(CASE WHEN '+ws+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' WHERE '+seek+name+' LIKE @p0 AND '+exp+'>@p1',[VOICE_LEASE+'%',new Date(now).toISOString(),workspaceId])).recordset?.[0]||{};
+ const rank=before?' AND ([created_date]<(SELECT [created_date] FROM '+T+' WHERE [id]=@p3) OR ([created_date]=(SELECT [created_date] FROM '+T+' WHERE [id]=@p3) AND [id]<@p3))':'';
+ const row=(await query('SELECT COUNT(*) AS n, SUM(CASE WHEN '+ws+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' WHERE '+seek+name+' LIKE @p0 AND '+exp+'>@p1'+rank,[VOICE_LEASE+'%',new Date(now).toISOString(),workspaceId,before])).recordset?.[0]||{};
  return {open:Number(row.n)||0,tenant:Number(row.t)||0};
 }
 export async function activeVoiceLeases(now=Date.now()){
