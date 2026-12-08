@@ -42,5 +42,6 @@ test('a reserved time is announced as booked; a request stays a request; the def
  assert.equal(handoverSubject(ctx()),'New appointment booked: Amelia, Tue 08/12/2026 09:00 GMT, bridal appointment (Ivory Lane Bridal, ref 09ED8000)');
  assert.match(handoverSubject(ctx({record:{...ctx().record,status:'New',start:''}})),/^New appointment request: Amelia, bridal appointment /);
  assert.match(handoverSubject(ctx({kind:'LeadRequest',answers:{},record:{id:'x1',service_label:'specialist callback'}})),/^New appointment request: Amelia \(/);
- assert.match(handoverSubject(ctx({type:'callback',answers:{},record:{...ctx().record,service_label:'Alterations'}})),/^New callback booked: Amelia, Tue 08\/12\/2026 09:00 GMT, alterations /);
+ // A callback on 08/12/2026 is "Urgent: callback today" when the suite runs on that date (handover M6); any other day it is not.
+ assert.match(handoverSubject(ctx({type:'callback',answers:{},record:{...ctx().record,service_label:'Alterations'}})),/^(?:Urgent: callback today\. )?New callback booked: Amelia, Tue 08\/12\/2026 09:00 GMT, alterations /);
 });

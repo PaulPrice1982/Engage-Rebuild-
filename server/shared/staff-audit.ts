@@ -30,13 +30,31 @@ export function chainHead(recent:Array<Record<string,any>>){
  const named=new Set(recent.map(row=>String(row.prev_hash||'')));
  return recent.find(row=>!named.has(String(row.hash||'')))||recent[0];
 }
+// v0.7 audit order: each event's time is strictly after the previous event's (both under the chain lock), so two staff
+// actions in the same millisecond still read in the order they happened. The time is part of the hashed event.
+export function nextAuditAt(previousAt:any,now=Date.now()){const prev=Date.parse(String(previousAt||''));return new Date(Number.isFinite(prev)&&prev>=now?prev+1:now).toISOString();}
+// Order for reading (timeline, customer record): by event time, and for events saved with the same time before the
+// rule above, by the chain itself (an event comes after the one its prev_hash names). Newest first unless asc.
+export function auditOrder(rows:any[],{asc=false}:{asc?:boolean}={}){
+ const time=(row:any)=>String(row?.at||row?.created_date||'');
+ const sorted=[...rows].sort((a,b)=>time(a).localeCompare(time(b)));
+ const out:any[]=[];
+ for(let i=0;i<sorted.length;){let j=i+1;while(j<sorted.length&&time(sorted[j])===time(sorted[i]))j++;
+  const group=sorted.slice(i,j);
+  if(group.length>1){const hashes=new Set(group.map(row=>String(row.hash||'')));const placed:any[]=[];let next=group.filter(row=>!hashes.has(String(row.prev_hash||'')));
+   while(next.length){placed.push(...next);const done=new Set(next.map(row=>String(row.hash||'')));next=group.filter(row=>!placed.includes(row)&&done.has(String(row.prev_hash||'')));}
+   out.push(...placed,...group.filter(row=>!placed.includes(row)));}
+  else out.push(group[0]);
+  i=j;}
+ return asc?out:out.reverse();
+}
 export async function recordStaffAudit(service:any,input:StaffAuditInput){
  const events=service.entities.StaffAuditEvent;
  return chainLock(events,async()=>{
   const previous=chainHead((await events.list('-created_date',20).catch(()=>[]))||[]);
   const prev_hash=String(previous?.hash||'');
   const key=auditKey();
-  const event:Record<string,unknown>={workspace_id:String(input.workspaceId||''),actor:String(input.actor||''),action:String(input.action||''),detail:JSON.stringify({before:input.before??null,after:input.after??null}),reason:String(input.reason||'').slice(0,1000),at:new Date().toISOString(),prev_hash,...(key?{keyed:true}:{})};
+  const event:Record<string,unknown>={workspace_id:String(input.workspaceId||''),actor:String(input.actor||''),action:String(input.action||''),detail:JSON.stringify({before:input.before??null,after:input.after??null}),reason:String(input.reason||'').slice(0,1000),at:nextAuditAt(previous?.at),prev_hash,...(key?{keyed:true}:{})};
   return events.create({...event,hash:key?keyedAuditHash(key,prev_hash,event):auditHash(prev_hash,event)});
  });
 }

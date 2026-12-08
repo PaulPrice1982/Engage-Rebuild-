@@ -21,7 +21,7 @@ const auth=await import('../../server/runtime/auth.ts');
 const {createApp}=await import('../../server/app.ts');
 const {seedBridalWorkspace,BRIDAL_OWNER,BRIDAL_PASSWORD}=await import('../../scripts/e2e-booking-seed.ts');
 const handover=await import('../../server/shared/handover.ts');
-const {normaliseLead}=await import('../../server/shared/unified-leads.ts');
+const {normaliseLead,activeUrgency}=await import('../../server/shared/unified-leads.ts');
 const app=await createApp();
 const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('listening',resolve));
 const API='http://127.0.0.1:'+(server.address() as any).port;
@@ -196,18 +196,18 @@ test('At a glance: status, UK time, tap-to-call, wedding date and weeks away, ur
    {role:'visitor',content:'Reviewed callback request: {"name":"Priya Shah","email":"priya@example.invalid","phone":"07700 900222"}',created_date:'2026-12-07T23:08:00Z'}]});
  const g=handover.atAGlance(ctx,NOW);
  assert.equal(g.urgent,true);
- assert.match(g.head,/^URGENT \(wedding within 8 weeks\): New appointment request|^URGENT \(wedding within 8 weeks\): Appointment request, preferred time: Today, any time after 4pm/);
+ assert.equal(g.head,'Urgent: wedding on 18/01/2027. Appointment request, preferred time: Today, any time after 4pm. Agree a time with them.');
  assert.equal(g.lines[1],'Priya Shah | 07700 900222 | priya@example.invalid');
  assert.equal(g.lines[2],'Wedding: 18/01/2027 (6 weeks away), from the chat');
- assert.match(handover.handoverSubject(ctx),/^Urgent: New appointment request: Priya, preferred Today, any time after 4pm, wedding 18\/01\/2027 /);
+ assert.match(handover.handoverSubject(ctx),/^Urgent: wedding on 18\/01\/2027\. New appointment request: Priya, preferred Today, any time after 4pm \(Ivory Lane Bridal, ref /,'urgency first, the date not repeated');
  const mail=handover.handoverEmail(ctx,{text:'Brief text.',source:'ai'});
- assert.match(mail.body,/^AT A GLANCE\n\nURGENT/);
+ assert.match(mail.body,/^AT A GLANCE\n\nUrgent: wedding on 18\/01\/2027\. /);
  assert.ok(mail.html.includes('href="tel:07700900222"'),'tap to call');assert.ok(mail.html.includes('href="mailto:priya@example.invalid"'));
  // Form lines (fix-qa form-evidence.ts) are not the visitor's words, and their JSON is never shown or given to the model.
  assert.match(mail.body,/\] Form: Sent the request form with their contact details\./);
  assert.ok(!mail.body.includes('{"name"')&&!mail.html.includes('{&quot;name'));
  assert.doesNotMatch(handover.briefInput(ctx,NOW),/Notice|Reviewed callback/);
- assert.match(handover.briefInput(ctx,NOW),/Wedding: 18\/01\/2027 \(6 weeks away\)/);assert.match(handover.briefInput(ctx,NOW),/Urgent: yes/);
+ assert.match(handover.briefInput(ctx,NOW),/Wedding: 18\/01\/2027 \(6 weeks away\)/);assert.match(handover.briefInput(ctx,NOW),/\nUrgent: wedding on 18\/01\/2027/);
  // Long unbroken text wraps on a 375px phone.
  assert.match(mail.html,/overflow-wrap:anywhere/);
  // The fallback carries the wedding date and their own words.
@@ -314,4 +314,130 @@ test('D5: the fallback brief gives a booked bride the Booked next step, never "N
  assert.doesNotMatch(brief+handover.briefInput(ctx,NOW),/No pressure|obligation/);
  const request=ctxFor('LeadRequest',{name:'Sophie',request_type:'enquiry',qualification_outcome:{route:'research'}});
  assert.equal(handover.effectiveRoute('LeadRequest',request.record).label,'Researching','an enquiry keeps its own route');
+});
+
+// ---------------------------------------------------------------- L5: cancellation update
+
+async function bookedSlot(ws:any,name:string,email:string){
+ const v=visitor(ws.embed_key);
+ await v.say('Could I book a bridal appointment please?');
+ const times=await v.call('manageCallbacks',{action:'availability',answers:{appointment_type:'Bridal appointment'}});
+ assert.equal(times.status,200,JSON.stringify(times.data));assert.ok(times.data.slots?.length,'times offered');
+ const saved=await v.call('manageCallbacks',{action:'submit',name,email,phone:'07700 900321',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const id=saved.data.requestId||saved.data.id;assert.ok(id,'request id');
+ return {v,id,start:times.data.slots[0].start};
+}
+
+test('L5: a booking the shop cancels in Leads sends one short update to the confirmed address, recorded on the request',async()=>{
+ const ws=await workspace();
+ const {id,start}=await bookedSlot(ws,'Ruby Shaw','ruby@example.invalid');
+ const row:any=await waitFor(async()=>{const r=await store.entity('CallbackRequest').get(id);return r.handover?.email?.state==='sent'?r:null;});
+ assert.ok(row,'the booking handover was emailed first');
+ const before=outbox().length;
+ const owner=await signIn(BRIDAL_OWNER,BRIDAL_PASSWORD);
+ const cancelled=await owner('manageCallbacks',{workspaceId:ws.id,action:'status',requestId:id,status:'Cancelled'});
+ assert.equal(cancelled.status,200,JSON.stringify(cancelled.data));
+ const update:any=await waitFor(()=>outbox().slice(before).find((m:any)=>/^Cancelled: /.test(m.subject)));
+ assert.ok(update,'the cancellation update is emailed');
+ assert.equal(update.to,TEAM,'to the confirmed address');
+ assert.equal(update.subject,'Cancelled: Ruby Shaw, bridal appointment, '+handover.formatSlot(start,'Europe/London')+' (Ivory Lane Bridal, ref '+String(id).slice(-8).toUpperCase()+')');
+ assert.match(update.body,/Cancelled by your team in the Command Centre\./);assert.doesNotMatch(update.subject+update.body,/[—–]/);
+ const after:any=await store.entity('CallbackRequest').get(id);
+ assert.equal(after.handover.cancellation.state,'sent');assert.deepEqual(after.handover.cancellation.sent_to,[TEAM]);assert.equal(after.handover.cancellation.by,'shop');
+ assert.equal(after.handover.email.state,'sent','the original handover record is untouched');
+ // Once: a second trigger, the sweep and a resend of the status change send nothing more.
+ await handover.notifyCancellation(svc,{workspaceId:ws.id,id});
+ const reconcile=await import('../../server/shared/calendar-reconcile.ts');
+ await reconcile.sweepHandovers(await store.entity('Workspace').get(ws.id),{now:Date.now()+20*60_000});
+ await owner('manageCallbacks',{workspaceId:ws.id,action:'status',requestId:id,status:'Cancelled'});
+ await handover.settleHandovers();await new Promise(r=>setTimeout(r,200));
+ assert.equal(outbox().slice(before).filter((m:any)=>/^Cancelled: /.test(m.subject)).length,1,'sent once');
+ // The Command Centre shows it.
+ const view=await owner('manageHandover',{workspaceId:ws.id,action:'record',source:'callback',id});
+ assert.equal(view.data.handover.cancellation.state,'sent');
+});
+
+test('L5: a failed update is retried by the sweep, a trigger at the same time sends no second copy, never to an unconfirmed address',async()=>{
+ const ws=await workspace();
+ const {id}=await bookedSlot(ws,'Iris Moon','iris@example.invalid');
+ await waitFor(async()=>(await store.entity('CallbackRequest').get(id)).handover?.email?.state==='sent');
+ // An unconfirmed address added later never receives it.
+ await store.entity('Workspace').update(ws.id,{handover_recipients:[...(await store.entity('Workspace').get(ws.id)).handover_recipients,{email:'unconfirmed@ivorylane.invalid',state:'pending'}]});
+ await store.entity('CallbackRequest').update(id,{status:'Cancelled',reservation_state:'none'});
+ let calls=0;const failing=async()=>{calls++;throw new Error('synthetic smtp failure');};
+ const first=await handover.notifyCancellation(svc,{workspaceId:ws.id,id,send:failing});
+ assert.equal(first.state,'failed');assert.equal(calls,1);
+ // The sweep retries the failed update (as the safety net does every few minutes), and a trigger at the same moment
+ // does not send a second copy.
+ const sent:any[]=[];const ok=async(m:any)=>{sent.push(m);};
+ const reconcile=await import('../../server/shared/calendar-reconcile.ts');
+ const fresh=await store.entity('Workspace').get(ws.id);
+ const [swept,direct]=await Promise.all([reconcile.sweepHandovers(fresh,{now:Date.now()+20*60_000,queue:async()=>null,send:ok}),handover.notifyCancellation(svc,{workspaceId:ws.id,id,send:ok})]);
+ assert.ok(swept.cancellations+(direct.state==='sent'?1:0)===1,'exactly one of them sent it');
+ const updates=sent.filter(m=>/^Cancelled: /.test(m.subject));
+ assert.deepEqual(updates.map(m=>m.to),[TEAM],'only the confirmed address, once');
+ const row:any=await store.entity('CallbackRequest').get(id);
+ assert.equal(row.handover.cancellation.state,'sent');assert.equal(row.handover.cancellation.attempts,2,'one failed attempt, one that sent');
+ assert.ok(!JSON.stringify(row.handover.cancellation).includes('unconfirmed@'),'never the unconfirmed address');
+ // Restore the address list for later tests.
+ await store.entity('Workspace').update(ws.id,{handover_recipients:(await store.entity('Workspace').get(ws.id)).handover_recipients.filter((r:any)=>r.state==='confirmed')});
+});
+
+test('L5: no update when the team was never emailed the booking or no address is confirmed',async()=>{
+ const {workspace:ws}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_handover_brief_cancel01',owner:'cancel.owner@example.invalid'});
+ const {id}=await bookedSlot(ws,'Nell Price','nell@example.invalid');
+ await waitFor(async()=>(await store.entity('CallbackRequest').get(id)).handover?.email?.state==='notice_sent');
+ const before=outbox().length;
+ await store.entity('CallbackRequest').update(id,{status:'Cancelled',reservation_state:'none'});
+ const result=await handover.notifyCancellation(svc,{workspaceId:ws.id,id});
+ assert.equal(result.skipped,'covered','the team only had the notice, which names nobody');
+ assert.equal(outbox().slice(before).filter((m:any)=>/^Cancelled: /.test(m.subject)).length,0);
+ // Not cancelled: nothing.
+ assert.equal((await handover.notifyCancellation(svc,{workspaceId:ws.id,id:'missing-id'})).skipped,'missing');
+});
+
+// ---------------------------------------------------------------- M6: urgency
+
+test('M6: a callback for today is urgent, safeguarding wins over urgency, and urgency expires in Leads',()=>{
+ const today='2026-12-07T23:10:00Z';
+ const asked=ctxFor('LeadRequest',{name:'Priya Shah',request_type:'callback',preferred_time:'Today please, after 4pm',created_date:'2026-12-07T21:00:00Z'});
+ assert.equal(asked.type,'callback');
+ assert.equal(handover.urgency(asked,new Date(today)).text,'Urgent: callback today');
+ assert.match(handover.atAGlance(asked,new Date(today)).head,/^Urgent: callback today\. Callback request/);
+ assert.equal(handover.urgency(asked,new Date('2026-12-09T10:00:00Z')).urgent,false,'"today" on an older request is not today');
+ const booked=ctxFor('CallbackRequest',{name:'Kate Fern',appointment_kind:'callback',start:'2026-12-07T16:00:00Z',reservation_state:'reserved',status:'Scheduled'});
+ assert.equal(handover.urgency(booked,new Date(today)).reason,'callback_today');
+ assert.equal(handover.urgency(booked,new Date('2026-12-06T10:00:00Z')).urgent,false);
+ // Safeguarding wins: a wedding in 6 weeks with a safeguarding signal is handled with care, never "Urgent".
+ const care=ctxFor('LeadRequest',{name:'Emma Lowe',request_type:'enquiry'},{safeguarding:'distress',messages:[{role:'visitor',content:'Our wedding is on 18/01/2027.',created_date:'2026-12-07T23:00:00Z'}]});
+ assert.equal(handover.urgency(care,NOW).urgent,false);
+ assert.match(handover.handoverSubject(care),/^Handle with care: /);assert.doesNotMatch(handover.handoverSubject(care)+handover.atAGlance(care,NOW).head,/Urgent/);
+ // Leads: shown while it applies, not after the date or once closed.
+ const wedding={reason:'wedding',text:'Urgent: wedding on 18/01/2027',until:'2027-01-18'};
+ assert.equal(activeUrgency(wedding,'New',new Date('2026-12-08T09:00:00Z')),'Urgent: wedding on 18/01/2027');
+ assert.equal(activeUrgency(wedding,'New',new Date('2027-01-19T09:00:00Z')),'','after the wedding');
+ assert.equal(activeUrgency(wedding,'Closed',new Date('2026-12-08T09:00:00Z')),'','closed');
+ assert.equal(activeUrgency({reason:'callback_today',text:'Urgent: callback today',until:'2026-12-08'},'New',new Date('2026-12-09T08:00:00Z')),'','next day');
+});
+
+test('M6: an urgent handover is stored with its reason and listed first in Leads',async()=>{
+ const ws=await workspace();
+ const soon=new Date(Date.now()+28*86400000),date=String(soon.getUTCDate()).padStart(2,'0')+'/'+String(soon.getUTCMonth()+1).padStart(2,'0')+'/'+soon.getUTCFullYear();
+ const v=visitor(ws.embed_key);
+ await v.say('Hello, can I book a bridal appointment please? My wedding is on '+date+'.');
+ const saved=await v.call('manageLeadRequest',{action:'submit',name:'Tara Bell',email:'tara@example.invalid',phone:'07700 900432',details:'Bridal appointment',preferredTime:'Saturday',requestType:'booking',timezone:'Europe/London',consent:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const row:any=await waitFor(async()=>{const r=await store.entity('LeadRequest').get(saved.data.id);return r.handover?.brief?r:null;});
+ assert.deepEqual(row.handover.urgent,{reason:'wedding',text:'Urgent: wedding on '+date,until:row.handover.urgent.until});
+ const mail:any=await waitFor(()=>outbox().find((m:any)=>m.to===TEAM&&/Tara/.test(m.subject)));
+ assert.ok(mail.subject.startsWith('Urgent: wedding on '+date+'. New appointment request: Tara'),mail.subject);
+ // A later, ordinary request does not push it down.
+ const later=visitor(ws.embed_key);await later.say('Hello, can I book a bridal appointment please?');
+ const plain=await later.call('manageLeadRequest',{action:'submit',name:'Lily Hart',email:'lily.h@example.invalid',phone:'07700 900433',details:'Bridal appointment',preferredTime:'Friday',requestType:'booking',timezone:'Europe/London',consent:true});
+ assert.equal(plain.status,200);
+ const owner=await signIn(BRIDAL_OWNER,BRIDAL_PASSWORD);
+ const leads=await owner('manageLeads',{workspaceId:ws.id});
+ assert.equal(leads.data.items[0].requestId,saved.data.id,'urgent first');assert.equal(leads.data.items[0].urgent,'Urgent: wedding on '+date);
+ assert.ok(leads.data.counts.urgent>=1);
 });

@@ -26,7 +26,9 @@ async function customer(extra:any={}){
 }
 async function start(){const app=await createApp();const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));servers.push(server);return 'http://127.0.0.1:'+(server.address() as any).port;}
 async function setPlatform(on:boolean){await killAdmin.setPlatformSwitch(service,{actor:'super@detent.invalid',on,confirm:true});}
-const audits=async()=>(await store.entity('StaffAuditEvent').list('created_date',1000));
+// Read in the product's order (auditOrder: event time, strictly increasing since v0.7, ties in chain order). Listing by
+// created_date alone left two switch changes in the same millisecond in random order, so C1 failed now and then.
+const audits=async()=>(await import('../../server/shared/staff-audit.ts')).auditOrder(await store.entity('StaffAuditEvent').list('created_date',1000),{asc:true});
 
 // The console function, with the real store and audit log; only the signed-in user is supplied by the test.
 let user:any=null;const swept:number[]=[];

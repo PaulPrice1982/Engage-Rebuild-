@@ -88,6 +88,8 @@ export async function conversationTurn(req:Request,control:any={}){
     await assertAccess();let attemptId='';
     await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);const begun=beginAttempt(fresh.action_attempts,{action:'cancel_booking',reviewDigest:String(pending.request_id),idempotencyKey:'cancel:'+pending.request_id});attemptId=begun.attempt.id;await entity('Conversation').update(conversation.id,{pending_cancellation:null,action_attempts:begun.attempts});});
     let result:any;try{result=await cancelVisitorBooking(workspace,conversation);}catch{result={outcome:'unverified',message:'I couldn’t confirm whether the cancellation went through. The team will check and confirm with you.'};}
+    // v0.7 handover L5: the team that was emailed this booking gets a short cancellation update (background, once).
+    if(result.outcome==='cancelled'&&result.row?.id)void import('../../shared/handover.ts').then(m=>m.queueCancellationNotice({workspaceId:workspace.id,id:result.row.id,by:'visitor'})).catch(()=>null);
     const status=result.outcome==='cancelled'?'succeeded':result.outcome==='unverified'?'unknown':'failed';
     await atomic('voice-form:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);await entity('Conversation').update(conversation.id,{action_attempts:settleAttempt(fresh.action_attempts,attemptId,{status,receipt:{outcome:result.outcome}})});});
     return reply(result.message,{actionResult:{action:'cancel_booking',status:result.outcome}});
