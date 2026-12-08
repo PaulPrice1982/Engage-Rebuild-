@@ -13,6 +13,7 @@ import {requestUser} from '../../shared/pilot.ts';
 import {requireStaffRole,auditStaff,changedFields,AUDIT_ACTION_LABELS} from '../../shared/staff-governance.ts';
 import {RecordError,profileInput,viewProfile,staffDirectory,buildTimeline,customerSummary,LIFECYCLE_STAGES,LIFECYCLE_LABELS,REGIONS,REGION_LABELS,COMPANY_SIZES} from '../../shared/customer-record.ts';
 import {readFields} from '../../shared/scan-rows.ts';// v0.7 scale
+import {auditOrder} from '../../shared/staff-audit.ts';
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
 const SUMMARY_WORKSPACE_FIELDS=['business_name','owner_email','contact_email','business_address','primary_contact_name','contact_phone','website_url','sector'],SUMMARY_PROFILE_FIELDS=['workspace_id','legal_name','trading_name','account_manager','tags','lifecycle_stage','region'];
 const PROFILE_FIELDS=['legal_name','trading_name','company_number','vat_number','registered_address','billing_address','billing_contact','website','sector','company_size','account_manager','tags','lifecycle_stage','region'];
@@ -78,7 +79,7 @@ export default async function(req:Request){
   }
   if(action==='timeline'){
    const [saved,notes,events]=await Promise.all([savedProfile(service,workspace.id),service.entities.StaffNote.filter({workspace_id:workspace.id},'-created_date',500),service.entities.StaffAuditEvent.filter({workspace_id:workspace.id},'-created_date',500)]);
-   return Response.json({items:buildTimeline(workspace,saved,rows(notes),rows(events),AUDIT_ACTION_LABELS)});
+   return Response.json({items:buildTimeline(workspace,saved,rows(notes),auditOrder(rows(events)),AUDIT_ACTION_LABELS)});
   }
   return Response.json({error:'Unknown action.'},{status:400});
  }catch(error){
