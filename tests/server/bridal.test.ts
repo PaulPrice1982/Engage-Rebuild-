@@ -11,7 +11,7 @@ import {BRIDAL_PRESET,sectorPreset,presetQuestions} from '../../server/shared/br
 import {applySectorPreset,presetInsightId} from '../../server/shared/sector-preset.ts';
 import {defaultQuestionCollection} from '../../server/shared/question-collection.ts';
 import {rowFor,validateBank} from '../../server/shared/bd.ts';
-import {validateConfig,DEFAULT_CALLBACK} from '../../server/shared/callback-schema.ts';
+import {validateConfig,DEFAULT_CALLBACK,withAppointmentTypes} from '../../server/shared/callback-schema.ts';
 import {classifyGuidance} from '../../server/shared/guidance-retirement.ts';
 import {asksForContactDetails,scriptForChannel,scriptAsksForContact,FORM_DETAILS_LINE,contactRule,LIVE_VOICE_CONTACT_RULE} from '../../server/shared/form-details.ts';
 import {buildInstructions} from '../../server/shared/live-brain.ts';
@@ -89,12 +89,14 @@ test('the qualification questions join the question bank for a bridal workspace 
 
 test('appointment types and the booking form template are editable defaults that the booking settings accept',()=>{
  const types=BRIDAL_PRESET.appointment_types;
- assert.deepEqual(types.map(t=>t.label),['Bridal try-on appointment','Second or final fitting','Bridesmaid appointment','Accessories appointment','Alterations consultation']);
+ assert.deepEqual(types.map(t=>t.label),['Bridal try-on appointment','Second or final fitting','Bridesmaid appointment','Accessories appointment','Alterations consultation','Alterations fitting']);
  assert.equal(types[0].minutes,90);
  assert.ok(types.every(t=>/\[CUSTOMER TO CONFIRM\]/.test(t.note)));
  const config=validateConfig({...DEFAULT_CALLBACK,...BRIDAL_PRESET.booking,provider:'internal'});
  assert.equal(config.duration,90);
- assert.deepEqual(config.fields.find((f:any)=>f.key==='appointment_type').options,types.map(t=>t.label));
+ // QA D12: the type is not a form question (it would be asked on callbacks too); appointment_types ask it on appointments.
+ assert.deepEqual(config.fields.map((f:any)=>f.key),['wedding_date','guests']);
+ assert.ok(config.fields.every((f:any)=>f.required===false));
  assert.ok(config.fields.every((f:any)=>!['name','email','phone'].includes(f.key)),'the form already collects contact details');
 });
 
@@ -103,7 +105,7 @@ test('choosing Bridal adds the script, starter guidance and draft questions once
  const draft=defaultQuestionCollection().slice(0,3).map((q,i)=>({id:'d'+i,...rowFor(workspace,q,0,'draft','tony@example.invalid')}));
  const {service,tables}=memoryService({Workspace:[structuredClone(workspace)],AgentGuidance:[],BDQuestion:draft});
  const first=await applySectorPreset(service,workspace,'tony@example.invalid','2026-12-09T09:00:00.000Z');
- assert.deepEqual(first,{applied:true,script:true,guidance:10,questions:7});
+ assert.deepEqual(first,{applied:true,script:true,guidance:10,questions:7,form:2});
  assert.equal(tables.Workspace[0].sector_script,sectorTemplate('bridal')!.script);
  assert.equal(tables.AgentGuidance.length,10);
  assert.ok(tables.AgentGuidance.every((row:any)=>row.status==='adopted'&&row.origin==='client_learning'&&row.sector==='bridal'&&row.adopted_by==='tony@example.invalid'));
@@ -111,9 +113,9 @@ test('choosing Bridal adds the script, starter guidance and draft questions once
  // A retired starter item stays retired, a customer's own script is kept, and nothing is duplicated.
  const retired=tables.AgentGuidance.find((row:any)=>row.insight_id===presetInsightId('bridal','tone'));retired.status='retired';
  const again=await applySectorPreset(service,{...workspace,sector_script:'Our own script.'},'tony@example.invalid');
- assert.deepEqual(again,{applied:true,script:false,guidance:0,questions:0});
+ assert.deepEqual(again,{applied:true,script:false,guidance:0,questions:0,form:0});
  assert.equal(tables.AgentGuidance.length,10);assert.equal(retired.status,'retired');
- assert.deepEqual(await applySectorPreset(service,{...workspace,sector:'retail'},'x'),{applied:false,script:false,guidance:0,questions:0});
+ assert.deepEqual(await applySectorPreset(service,{...workspace,sector:'retail'},'x'),{applied:false,script:false,guidance:0,questions:0,form:0});
  // The adopted starter guidance is what typed chat, Live text and Live voice receive.
  const adopted=await adoptedGuidance(service,workspace.id);
  assert.equal(adopted.length,9);
@@ -121,6 +123,37 @@ test('choosing Bridal adds the script, starter guidance and draft questions once
  assert.match(typed,/Never comment on weight, shape/);assert.ok(typed.includes(contactRule('text')));
  const voice=buildInstructions({workspace:{business_name:'Synthetic Bridal'},guidance:adopted.map((row:any)=>row.guidance),channel:'voice'});
  assert.match(voice,/Acknowledge it gently/);assert.ok(voice.includes(LIVE_VOICE_CONTACT_RULE));// RC2: Live voice uses its own contact rule (fix-live B5)
+});
+
+test('RC2.1: choosing Bridal publishes the wedding date and guests questions and the starter appointment types, never over the customer\'s own',async()=>{
+ const workspace={id:'ws-form',owner_email:'owner@example.invalid',sector:'bridal',sector_script:'Own.'};
+ const {service,tables}=memoryService({Workspace:[structuredClone(workspace)],AgentGuidance:[],BDQuestion:[]});
+ const first=await applySectorPreset(service,workspace,'tony@example.invalid');
+ assert.equal(first.form,2,'draft and published');
+ const published=tables.CallbackConfig.find((row:any)=>row.kind==='published'),draft=tables.CallbackConfig.find((row:any)=>row.kind==='draft');
+ assert.equal(published.version,1);assert.equal(published.config.provider,'internal');assert.equal(published.config.host_account_id,'internal:ws-form');
+ for(const row of [published,draft]){
+  assert.deepEqual(row.config.fields.map((f:any)=>[f.key,f.label,f.type,f.required]),[['wedding_date','Wedding date (if you know it)','date',false],['guests','Who is coming with you?','short_text',false]]);
+  assert.deepEqual(row.config.appointment_types,BRIDAL_PRESET.appointment_types.map(t=>({label:t.label,duration:t.minutes})));
+  assert.ok(row.config.appointment_types.some((t:any)=>t.label==='Alterations fitting'),'QA D12: alterations have their own type');
+  assert.doesNotThrow(()=>validateConfig(row.config));
+ }
+ // QA D12: a callback form never asks the type; an appointment asks it first.
+ assert.ok(!published.config.fields.some((f:any)=>f.key==='appointment_type'));
+ assert.equal(withAppointmentTypes(published.config).fields[0].key,'appointment_type');
+ // Idempotent.
+ assert.equal((await applySectorPreset(service,workspace,'tony@example.invalid')).form,0);
+ assert.equal(tables.CallbackConfig.filter((row:any)=>row.kind==='published').length,1);
+ // A live customer's own questions, types and calendar are kept; only what is missing is added and published.
+ const own={id:'ws-own',owner_email:'owner@example.invalid',sector:'bridal',sector_script:'Own.'};
+ const ownConfig={...DEFAULT_CALLBACK,provider:'manual',host_account_id:'',appointment_types:[{label:'Try-on',duration:60},{label:'Fitting',duration:30}],
+  fields:[{key:'event_date',label:'Event date',type:'date',required:true,help:'',max_length:300,options:[],condition:null}]};
+ const seeded=memoryService({Workspace:[structuredClone(own)],AgentGuidance:[],BDQuestion:[],CallbackConfig:[{id:'p1',workspace_id:'ws-own',kind:'published',version:3,inherit:true,config:ownConfig}]});
+ assert.equal((await applySectorPreset(seeded.service,own,'tony@example.invalid')).form,2);
+ const latest=seeded.tables.CallbackConfig.filter((row:any)=>row.kind==='published').sort((a:any,b:any)=>b.version-a.version)[0];
+ assert.equal(latest.version,4);assert.equal(latest.config.provider,'manual','the handling is unchanged');
+ assert.deepEqual(latest.config.appointment_types,[{label:'Try-on',duration:60},{label:'Fitting',duration:30}],'own types kept');
+ assert.deepEqual(latest.config.fields.map((f:any)=>f.key),['event_date','guests'],'no second date question');
 });
 
 test('a typed Live conversation for a bridal workspace carries the starter guidance and never asks for contact details',()=>withNonGuidedOrigin(async()=>{

@@ -219,6 +219,28 @@ test('At a glance: status, UK time, tap-to-call, wedding date and weeks away, ur
  const lg=handover.atAGlance(later,NOW);assert.equal(lg.urgent,false);assert.equal(lg.lines[2],'Wedding: 12/06/2027 (26 weeks away)');
 });
 
+test('RC2.1: the bridal form\'s wedding date and guests reach the brief as facts; QA D12: a callback is never called an appointment type',()=>{
+ // The labels are the bridal preset's form questions (server/content/bridal-preset.json), as saved on the request.
+ const labels={wedding_date:'Wedding date (if you know it)',guests:'Who is coming with you?'};
+ const ctx=ctxFor('CallbackRequest',{name:'Sophie Turner',appointment_kind:'appointment',start:'2026-12-12T10:00:00Z',status:'Scheduled',reservation_state:'reserved'},
+  {answers:{appointment_type:'Bridal try-on appointment',wedding_date:'2027-06-12',guests:'My mum and two bridesmaids'},labels});
+ const input=handover.briefInput(ctx,NOW);
+ assert.match(input,/\nWedding: 12\/06\/2027 \(26 weeks away\)\n/);
+ assert.match(input,/\nComing with them: My mum and two bridesmaids\n/);
+ assert.match(input,/Wedding date \(if you know it\): 12\/06\/2027/,'saved dates are DD/MM/YYYY');
+ assert.doesNotMatch(input,/2027-06-12/);
+ assert.match(handover.handoverSubject(ctx,NOW),/bridal try-on appointment/,'an appointment keeps its type');
+ // D12: a callback about alterations whose form carried an appointment type answer.
+ const callback=ctxFor('CallbackRequest',{name:'Margaret Hughes',need:'Alterations to a dress bought elsewhere',status:'New'},{answers:{appointment_type:'Bridal appointment'},labels:{appointment_type:'Appointment type'}});
+ assert.equal(callback.type,'callback');
+ const subject=handover.handoverSubject(callback,NOW);
+ assert.match(subject,/^New callback request: Margaret, alterations to a dress bought elsewhere \(/);assert.doesNotMatch(subject,/bridal appointment/i);
+ assert.doesNotMatch(handover.cancellationEmail({...callback,record:{...callback.record,status:'Cancelled'}}).subject,/bridal appointment/i);
+ assert.doesNotMatch(handover.atAGlance(callback,NOW).head,/bridal appointment/i);
+ // No guests answer, no line.
+ assert.doesNotMatch(handover.briefInput(ctxFor('LeadRequest',{name:'Ava'}),NOW),/Coming with them/);
+});
+
 test('Live voice turns are labelled as voice in the transcript',()=>{
  const ctx=ctxFor('LeadRequest',{name:'Hannah Price'},{messages:[{role:'visitor',channel:'voice',input_mode:'voice',content:'hannah at example dot invalid',created_date:'2026-12-07T23:00:00Z'}]});
  assert.equal(handover.transcriptLines(ctx)[0].speaker,'Visitor (voice, as transcribed)');

@@ -261,6 +261,12 @@
       "label": "Alterations consultation",
       "minutes": 30,
       "note": "Suggested default. [CUSTOMER TO CONFIRM] length and whether dresses bought elsewhere are altered."
+    },
+    {
+      "key": "alterations_fitting",
+      "label": "Alterations fitting",
+      "minutes": 45,
+      "note": "Suggested default. [CUSTOMER TO CONFIRM] length and how many fittings alterations usually need."
     }
   ],
   "booking": {
@@ -270,20 +276,6 @@
     "horizon_days": 30,
     "timezone": "Europe/London",
     "fields": [
-      {
-        "key": "appointment_type",
-        "label": "Which appointment would you like?",
-        "type": "single_select",
-        "required": true,
-        "options": [
-          "Bridal try-on appointment",
-          "Second or final fitting",
-          "Bridesmaid appointment",
-          "Accessories appointment",
-          "Alterations consultation"
-        ],
-        "help": ""
-      },
       {
         "key": "wedding_date",
         "label": "Wedding date (if you know it)",
