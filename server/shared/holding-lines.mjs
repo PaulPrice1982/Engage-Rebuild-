@@ -42,7 +42,7 @@ export const HOLDING_SET = [
   ['Checking that for you now.', 'voice'],
   ['Let me take a quick look.', 'voice'],
   ['One moment, please.', 'voice'],
-  ['Let me check before I answer.', 'checked'],
+  ['Let me check that first.', 'voice checked'],
   ['Checking the details now.', 'voice'],
   ['Let me check the exact details.', 'checked'],
   ['Just a moment while I look into that.', ''],
