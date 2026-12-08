@@ -6,11 +6,12 @@ import {Label} from '@/components/ui/label';
 import {Textarea} from '@/components/ui/textarea';
 import FloatingWidgetPreview from './FloatingWidgetPreview';
 import {buildSnippet} from './buildSnippet';
+import {sectionEntitled} from '@/lib/workspaceNavigation';// RC2 F5: proactive runtime only for customers with Proactive messages
 import {effectiveLogoUrl} from '../../../server/shared/logo-url.mjs';
 export default function EmbedPanel({workspace}){
  const [origins,setOrigins]=useState((workspace.allowed_origins||[]).join('\n')),[base,setBase]=useState(window.location.origin),[note,setNote]=useState(''),[busy,setBusy]=useState(false);
  const [copied,setCopied]=useState(false);let validBase='';try{const u=new URL(base);if((u.protocol==='https:'||u.protocol==='http:'&&['localhost','127.0.0.1'].includes(u.hostname))&&!u.username&&!u.password&&!/preview|sandbox/.test(u.hostname))validBase=u.origin;}catch{}
- const snippet=validBase?buildSnippet(validBase,workspace.embed_key,workspace.accent_colour,effectiveLogoUrl(workspace,validBase)):'Enter the published app URL to generate installation code.';
+ const snippet=validBase?buildSnippet(validBase,workspace.embed_key,workspace.accent_colour,effectiveLogoUrl(workspace,validBase),{proactive:sectionEntitled(workspace,'proactive')}):'Enter the published app URL to generate installation code.';
  const save=async()=>{setBusy(true);try{await base44.functions.invoke('updateAgentSettings',{workspaceId:workspace.id,settings:{allowed_origins:origins.split(/\n|,/).map(s=>s.trim()).filter(Boolean)}});setNote('Allowed websites saved.');}catch(e){setNote(e?.response?.data?.error||'Could not save websites.');}finally{setBusy(false);}};
  return <div className="max-w-3xl space-y-6"><div><p className="mt-2 text-sm text-muted-foreground">Allow your website, then copy the code into it before the closing &lt;/body&gt; tag.</p></div>
  <FloatingWidgetPreview workspace={workspace}/>
