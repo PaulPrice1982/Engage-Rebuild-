@@ -570,4 +570,6 @@ _Final audit._
 
 ## Accepted items the product owner must know
 
+- **Decision made overnight by the orchestrator, for Paul to confirm:** switching every customer's assistant off or on (the platform kill switch) is now owner-only in both directions (fix-staff f7a69c7). Administrators get 403, and the attempt is audited as `kill_switch.platform.refused`. Administrators keep the per-customer Detent switch. Code read done; verified in e2e-staff on the candidate.
+
 _Phase 2._
