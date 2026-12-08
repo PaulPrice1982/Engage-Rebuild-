@@ -609,6 +609,21 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 | G9 | `pnpm package` gives 696 files: no env values, keys, tests or local data. `package-static` passes with a local-only tag `2026.12.08v0.1` (commit and tag deleted, nothing pushed). The static package is 36 files and clean |
 | Security | Sign-in burst: 5 checked, 45 refused; locked plus correct password gives 429. Injection: 0 false positives across 52 ordinary questions; all 20 earlier attacks caught; the 6 round-3 misses are on Tony's list |
 
+**Local gate and journeys on 3771543 (Node 22, Chromium, provider stub):**
+
+| Check | Result |
+|---|---|
+| G7 `pnpm test` | **1281 pass, 0 fail, 0 cancelled** |
+| G3 to G6 | lint, typecheck, `test-workflows.mjs` and build exit 0 |
+| e2e-booking | 20/20: appointment, callback, Calendar page, team email |
+| e2e-portal | 391/391: customer portal and the widget on another website, with disclosure, answers, person, stop and kill switch |
+| e2e-staff | 579/579, including an administrator refused the platform switch both ways (403) with the owner-only notice, and the Customers filter and sort |
+| e2e-a11y | 23/23: chat focus on open, after messages and on form steps; designer keyboard |
+| G9 kill switch browser | 42/42 |
+| Clock shift +2 / +30 | 1281/1281 each |
+| Forced 429 in typed Live | `provider-busy.test.ts` 7/7: calm line plus enquiry form, `provider_busy`, never billed; no form under 18, after stop or in answer-only mode |
+| L3, one h1 per page | Asserted at source level for every console page (`tests/customer-ui.mjs:1251-1261`, in the passing workflow gate). Not counted in a live browser |
+
 **Findings on 3771543 (sent 02:15 UTC):**
 - **G7 (High, doc):** `docs/bridal/TONY-SETUP.md` wrongly said there is no bridal sector. The code offers it at `persona.ts:34-35` and applies the preset at `updateAgentSettings/entry.ts:74` and in onboarding. GO-LIVE-BRIDAL-SETUP.md is correct.
 - **#44 (Medium):** no written per-person subject-access or erasure procedure.
