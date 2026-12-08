@@ -631,6 +631,11 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **Rulings:** #43, #45 and #47 accepted, with the product owner told (see below).
 
+**Go-live rehearsal findings, confirmed independently by the auditor at 02:40 UTC (GO held):**
+- **R1 (High, fix-rehearsal):** `src/components/widget/BdCallbackForm.jsx:17` `useState(()=>crypto.randomUUID())` has no guard. A frame inside an `http://` retailer page is not a secure context, so "Talk to a person" or the callback form throws and the widget blanks. `WidgetChat.jsx:39` is safe (try/catch). Unguarded portal and admin calls (Low): `CustomerOnboardingWizard.jsx:21`, `AgentPlayground.jsx:25`, `QuestionEditorDialog.jsx:27`, `TeamHandoverEditor.jsx:8`. I found no explicit message for a missing `mediaDevices` (voice) on an http page; the owner is asked to confirm or add a plain line.
+- **R2 (High, doc, fix-tonydoc):** `docs/bridal/TONY-SETUP.md` at 17c4b97 line 127 puts the handover email in Team routing; handovers go only to confirmed addresses (`handover.ts:54-58`). Lines 140 and 173 say there is one appointment length, but appointment types exist. Line 123 uses the old "Collect details for my team" wording.
+- **Mediums (fix-rehearsal):** retention jobs are skipped silently without settings; there is no startup settings check; failed OpenAI calls are not logged.
+
 **Fixes pre-checked:**
 - fix-sql 17c4b97: TONY-SETUP lines 60, 68 and 75 now say "Bridal and wedding wear (this applies the bridal preset)". IIS outbound rules in `public/web.config` and `deploy/static.web.config` set X-Frame-Options SAMEORIGIN and `frame-ancestors 'self'` except `^/widget`, appending to an existing CSP.
 - fix-staff 4ea4293: `docs/PRIVACY-REQUESTS.md` gives workspace-scoped (`@ws`) find, export (`FOR JSON`), child-first erase in one transaction, confirm and record, plus a drift test.
