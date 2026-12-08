@@ -4,7 +4,7 @@
 // Each severity has a first-response and a resolution deadline, in UK business hours (09:00 to 17:00, Monday to
 // Friday) or around the clock, from the owner-tunable settings in shared/customer-care-settings.ts.
 import {randomBytes} from 'node:crypto';
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {SEVERITY_IDS,SEVERITY_LABELS,type CareSettings,type Severity} from './customer-care-settings.ts';
 export const SUPPORT_CATEGORIES:Record<string,string>={question:'A question',fault:'Something is not working',voice:'Voice or the website launcher',leads:'Leads, callbacks or the calendar',account:'Access or account',feature:'A suggestion',other:'Something else'};
@@ -91,6 +91,11 @@ export async function readScreenshot(workspaceId:string,key:string){
  const bytes=await readFile(path.join(supportRoot(),workspaceId,key)).catch(()=>null);if(!bytes)return null;
  const mime=key.endsWith('.png')?'image/png':key.endsWith('.webp')?'image/webp':'image/jpeg';
  return 'data:'+mime+';base64,'+bytes.toString('base64');
+}
+// Audit #45: a whole-customer erasure removes the customer's screenshot folder.
+export async function purgeSupportScreenshots(workspaceId:string){
+ if(!safeWorkspace(String(workspaceId||'')))throw Error('Invalid workspace.');
+ await rm(path.join(supportRoot(),workspaceId),{recursive:true,force:true});
 }
 // The view a customer gets: their own request, the conversation and the deadlines, without staff assignment details.
 export function customerView(row:any,settings:CareSettings,now=new Date()){

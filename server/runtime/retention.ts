@@ -1,4 +1,4 @@
-import {appendFile,mkdir,readFile,unlink} from 'node:fs/promises';
+import {appendFile,mkdir,readFile,rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {entities,atomic} from './store.ts';
@@ -8,6 +8,8 @@ import {applyRetention} from '../shared/retention.ts';
 import {purgeSpeechCache} from '../shared/speech-cache.ts';
 import {purgeAnswerCache} from '../shared/answer-cache.ts';
 import {purgeWorkspaceLogos} from '../shared/workspace-logo.ts';
+import {purgeSupportScreenshots} from '../shared/support-requests.ts';
+import {forgetContentCache} from '../shared/content-send.ts';
 const dev=()=>process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk'&&process.env.SQL_DATABASE==='Detent-Engage-Dev'&&Number(process.env.PORT)===3003;
 // v0.7 security review: production runs retention only when ENGAGE_RETENTION=on and PRIVACY_ERASURE_LEDGER names the
 // ledger file (so Dev's default ledger path is never used elsewhere). Dev keeps running it as before.
@@ -33,8 +35,15 @@ const ledger=()=>path.resolve(process.env.PRIVACY_ERASURE_LEDGER||'C:/DetentData
 export async function runRetentionMaintenance(processTranscripts=true){
  if(!retentionEnabled()){warnRetentionDisabled('retention_run');return {};}
  const service={entities:entities('retention-maintenance')};
- return applyRetention({service,lock:atomic,processTranscripts,eraseSpeech:workspaceId=>purgeSpeechCache(workspaceId),eraseAnswers:async workspaceId=>{await purgeAnswerCache(workspaceId);await purgeWorkspaceLogos(workspaceId);},tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseFiles:async keys=>{
-  const root=path.resolve(process.env.STORAGE_PATH||'var/uploads');for(const key of keys){if(!/^[a-f0-9]{48}\.(docx|pdf)$/i.test(key))throw Error('Invalid private-file key.');const target=path.resolve(root,key);if(path.dirname(target)!==root)throw Error('Invalid private-file path.');await unlink(target).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+ return applyRetention({service,lock:atomic,processTranscripts,eraseSpeech:workspaceId=>purgeSpeechCache(workspaceId),eraseAnswers:async workspaceId=>{await purgeAnswerCache(workspaceId);await purgeWorkspaceLogos(workspaceId);},tenantEntities:Object.keys(schemas).filter(name=>schemas[name].properties.workspace_id),beforePurge:async tenantKey=>{const file=ledger();await mkdir(path.dirname(file),{recursive:true});await appendFile(file,JSON.stringify({tenantKey,erasedAt:new Date().toISOString()})+'\n',{encoding:'utf8',flush:true});},eraseStorage:async workspaceId=>{await purgeSupportScreenshots(workspaceId);forgetContentCache(workspaceId);},eraseFiles:async keys=>{
+  // Audit #45: a key is a private upload (<48 hex>.docx|pdf), a job folder (jobs/<24 hex>) or an export (exports/<32 hex>.zip).
+  const root=path.resolve(process.env.STORAGE_PATH||'var/uploads');
+  for(const key of keys){
+   const valid=/^[a-f0-9]{48}\.(docx|pdf)$/i.test(key)||/^jobs\/[a-f0-9]{24}$/.test(key)||/^exports\/[a-f0-9]{32}\.zip$/.test(key);
+   if(!valid)throw Error('Invalid private-file key.');
+   const target=path.resolve(root,key);if(!target.startsWith(root+path.sep))throw Error('Invalid private-file path.');
+   await rm(target,{recursive:true,force:true});
+  }
  }});
 }
 export async function reconcileErasureLedger(){
