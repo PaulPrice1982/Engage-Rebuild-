@@ -152,3 +152,27 @@ The live comparison needs Dev and provider keys, so it was not run here. It uses
 ### Expected time saving (judgement, not measured)
 
 No live timing was possible here. Judgement: about 1,550 fewer input tokens per answer call should shorten time to first output token by roughly 50 to 150 ms on gpt-4.1-mini and more on larger models. Not asking for `next_question` outside lead conversations saves generating it when the model would have filled it, perhaps 100 to 250 ms on those turns. Together, roughly 100 to 400 ms off a new-question answer, around 5 to 15% of the 1,200 ms answer generation assumed in the first-words harness above. The output cap does not speed a normal answer; it ends a runaway reply at 900 tokens instead of 1,600 or 4,096. Medians from step 4 of the Dev check are the real figure and replace this estimate once recorded.
+
+## Database work on a typed turn (RC2.1 speed, lat-db)
+
+`scripts/load/turn-path.ts` runs the real API on a temporary SQLite copy with the text model stubbed, sends typed turns one at a time the way the widget does, and, with `ENGAGE_QUERY_TRACE=on`, lists every statement each request ran, where from, and whether it started before the reply left the server. `--delay N` adds N ms before each statement (3N per lock) as a stand-in for SQL Server round trips. Widget polling for the full result is reported separately.
+
+What a first typed turn waits for, in order (after the change): the API rate limit counter; the kill switch (workspace by key, platform switch); the admission lock with the per-visitor and per-address abuse limits; the new conversation's enquiry and callback configuration (now read beside admission); the conversation, the visitor message and the input revision; assistant behaviour, content items and approved knowledge; the reply message and the conversation commit under the conversation lock. On SQL Server each statement is one round trip (about 1 to 2 ms in region), each lock is three (begin, `sp_getapplock`, commit) and statements inside a lock run one after another; the knowledge scan grows with the tenant's approved knowledge.
+
+Changed:
+- Writes return the row as written instead of reading it straight back (create one statement, update two).
+- The customer's usage counters (alerts only, never a refusal) run beside the reply. They always run, failures are logged, and an unrecorded turn still gives its hits back. The abuse limits still refuse before anything is saved.
+- A new conversation's configuration reads overlap admission.
+
+Measured (80 turns each, same harness and settings, provider stub 300 ms first and 900 ms answer; synthetic, not live and not SQL Server):
+
+| | before | after |
+|---|---|---|
+| Statements before the reply, mean (p50, p95) | 21.9 (21, 28) | 14.4 (14, 19) |
+| With 2 ms per statement: statements before the reply, mean (p95) | 19.4 (26) | 13.0 (17) |
+| With 2 ms per statement: database busy time before the reply, p50 / p95 | 44.3 / 61.1 ms | 30.5 / 39.6 ms |
+| With 2 ms per statement: instant reply, first turn, server p50 / p95 | 60.5 / 78.7 ms | 38.1 / 49.3 ms |
+| With 2 ms per statement: instant reply, later turn, server p50 / p95 | 42.6 / 50.6 ms | 31.4 / 37.6 ms |
+| With 2 ms per statement: checked reply, first turn, server p50 / p95 | 368.7 / 429.8 ms | 332.5 / 387.2 ms |
+
+Not changed and why: the read inside a conversation update after the locked read (other writers take the record lock, not the conversation lock); the approved knowledge read twice on a checked turn (once for instant replies, once by the answer's lookup), because sharing it within a turn could use a source withdrawn during the turn; the two abuse limits still run in order.
