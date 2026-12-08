@@ -510,3 +510,25 @@ about 200 ms.
 recorded as not grounded) but the reply is still shown as written. The test "a reply that fails a check is corrected
 before it is shown" records this. Holding or rewording such replies would change what visitors are told, so it is left
 as a decision.
+
+**On the shared bench (claude/v07-rc21-lat-bench c3d3ea0, `scripts/latency-bench.ts --paths typed --samples 40`,
+default profile, seed 1)**, base 6ca4297 against this branch. The time to the first response (the first reply the
+widget draws: the holding line, or the answer itself) was added locally for this run. Send to on screen, in
+milliseconds, p50 / p95:
+
+| Reply type | First response, before | First response, after | Full answer, before | Full answer, after |
+| --- | --- | --- | --- | --- |
+| Checked question (price, date, condition) | 1,202 / 1,561 | 1,249 / 1,485 | 2,437 / 3,119 | 2,482 / 2,961 |
+| Plain new question | 1,180 / 1,390 | 1,170 / 1,457 | 2,429 / 2,988 | 2,444 / 2,828 |
+| Reply to the assistant's question | 1,179 / 1,731 | 1,232 / 1,641 | 1,190 / 1,728 | 1,220 / 1,651 |
+| Instant (pre-answered) | 121 / 204 | 126 / 202 | 122 / 199 | 131 / 196 |
+
+Against the clarified target (a checked reply shows the start of the answer or a holding line within 2 s), checked
+typed replies pass at p95 before and after this change. The differences are within the bench's provider spread: on
+its local SQLite store each database call takes well under a millisecond, so the round trips saved here are too small to
+show. They matter on SQL Server (the stub bench above). The holding line is released straight from Live's first round
+to the reply (`runTurn` calls `onHolding`, which calls `onAnswerReady`, which ends the early-answer response), with no
+server work in between. It cannot be released at Live's first text instead, because until that round ends a holding
+line cannot be told apart from an unchecked direct answer. The model input is byte-identical to 6ca4297
+(claude/v07-rc21-lat-equiv `model-input-snapshot.ts --base 6ca4297`: identical for 25 cases, 136 model requests).
+Real-key Live round times on Dev remain a human gate.
