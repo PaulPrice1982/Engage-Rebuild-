@@ -1029,5 +1029,8 @@ console.log('9 small talk staff rule checks passed.');
  check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
  // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
  check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
+ // L8: the conversation log is the only live region for what appears in it, so a holding line or reply is read once.
+ const logPart=chatSource.slice(chatSource.indexOf('role="log"'),chatSource.indexOf('<div ref={endRef} />'));
+ check(logPart.length>200&&!/role="(?:status|alert)"|aria-live=/.test(logPart.slice(logPart.indexOf('className="kb-scroll'))),'L8: no live region is nested inside the conversation log');
  console.log(a11yChecks+' accessibility checks passed.');
 }

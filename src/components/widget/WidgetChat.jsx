@@ -574,8 +574,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           </div>
         ))}
 
+        {/* L8: no live region of its own: the conversation log around it already announces it once, as it appears. */}
         {busy && (restoring || slowReply) && (
-          <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
+          <div data-holding="" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
             <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
           </div>
         )}
