@@ -178,13 +178,15 @@ try{
  const newContext=()=>browser.newContext({viewport:{width:1440,height:1000},locale:'en-GB',timezoneId:'Europe/London'});
  const owner=await signIn(await newContext(),'owner');
 
- // ---- Owner: every Command Centre page. Guardrails and ElevenLabs are visited only where the menu offers them.
+ // ---- Owner: every Command Centre page. Guardrails, Claude and ElevenLabs are visited only where the menu offers them
+ // (RC2 F1: Claude only while the server's answer catalogue offers it; v0.7 is OpenAI-only, so it is not in the menu).
  await visit(owner,'owner','/admin','Overview');
  const offered=async path=>(await owner.locator('a[href="'+path+'"]').count())>0;
  for(const [path,label] of CC_PAGES.slice(1)){
-  if(['/admin/guardrails','/admin/integrations/elevenlabs'].includes(path)&&!await offered(path)){check(true,'owner '+label+': not in the menu here (server has it switched off), not visited');continue;}
+  if(['/admin/guardrails','/admin/integrations/anthropic','/admin/integrations/elevenlabs'].includes(path)&&!await offered(path)){check(true,'owner '+label+': not in the menu here (server has it switched off), not visited');continue;}
   await visit(owner,'owner',path,label);
  }
+ check(!await offered('/admin/integrations/anthropic'),'owner: no Claude page in the menu while answers are OpenAI-only (RC2 F1)');
 
  // ---- Overview: recurring revenue and the platform kill switch.
  let text=await visit(owner,'owner','/admin','Overview (revenue and kill switch)');
@@ -214,10 +216,13 @@ try{
   await search.fill('');
   await owner.getByRole('button',{name:'Suspended',exact:true}).click();await owner.getByText('No customers match this view.').waitFor({timeout:5000});check(true,'Suspended filter hides active customers');
   await owner.getByRole('button',{name:'Current',exact:true}).click();
-  await owner.getByLabel('Lifecycle stage').selectOption('churned');check(await owner.getByText('No customers match this view.').count()===1,'lifecycle stage filter applies');
-  await owner.getByLabel('Lifecycle stage').selectOption('');
-  await owner.getByLabel('Sort customers').selectOption('health');check(await owner.getByText('Existing Florist').count()>0,'sorting by health keeps the list');
-  await owner.getByLabel('Sort customers').selectOption('newest');
+  // RC2 F4: the list is filtered and sorted on the server, so each change refetches it. Wait for the answer to the
+  // request that carries the change, and for the list to finish loading, before reading it.
+  const relisted=async(change,wanted)=>{await Promise.all([owner.waitForResponse(r=>{if(!r.url().endsWith('/api/functions/listCustomers')||r.request().method()!=='POST')return false;try{return wanted(r.request().postDataJSON()||{});}catch{return false;}},{timeout:30000}),change()]);await owner.getByText('Loading customers…').waitFor({state:'hidden',timeout:15000});};
+  await relisted(()=>owner.getByLabel('Lifecycle stage').selectOption('churned'),q=>q.stage==='churned');check(await owner.getByText('No customers match this view.').count()===1&&await owner.getByText('Existing Florist').count()===0,'lifecycle stage filter applies');
+  await relisted(()=>owner.getByLabel('Lifecycle stage').selectOption(''),q=>q.stage===''&&q.sort==='newest');
+  await relisted(()=>owner.getByLabel('Sort customers').selectOption('health'),q=>q.sort==='health'&&q.stage==='');check(await owner.getByText('Existing Florist').count()>0,'sorting by health keeps the list');
+  await relisted(()=>owner.getByLabel('Sort customers').selectOption('newest'),q=>q.sort==='newest');
   if(!readOnly){
    const row=owner.locator('li',{hasText:'Existing Florist'});
    await row.getByRole('button',{name:/Detent switch: On/}).click();
@@ -346,7 +351,7 @@ try{
  const admin=await signIn(await newContext(),adminWho);
  const me=await admin.evaluate(async()=>{const token=sessionStorage.getItem('detent_admin_session');if(!token)return (await fetch('/api/auth/me')).json().catch(()=>({}));const r=await fetch('/api/functions/adminPasswordLogin',{method:'POST',headers:{'content-type':'application/json','X-Detent-Admin':token},body:JSON.stringify({action:'me',token})});return ((await r.json().catch(()=>({})))||{}).user||{};});
  for(const [path,label] of CC_PAGES){
-  if(['/admin/guardrails','/admin/integrations/elevenlabs'].includes(path)&&!(await admin.locator('a[href="'+path+'"]').count())){continue;}
+  if(['/admin/guardrails','/admin/integrations/anthropic','/admin/integrations/elevenlabs'].includes(path)&&!(await admin.locator('a[href="'+path+'"]').count())){continue;}
   await visit(admin,adminWho,path,label);
  }
  if(workspaceId)for(const section of ['company','timeline','audit','care','billing','data','users','ai'])await visit(admin,adminWho,'/admin/customers/'+workspaceId+'?section='+section,'customer '+section);

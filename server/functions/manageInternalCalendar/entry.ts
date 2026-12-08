@@ -48,7 +48,9 @@ export default async function(req:Request){try{
  if(body.action==='cancel'){
   if(row.provider!=='internal')fail(400,'Cancel this third-party booking in Leads.');
   if(row.status==='Cancelled')fail(409,'This booking is already cancelled.');
-  await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:'Cancelled',reservation_state:'none',internal_reserved:false});await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:row.id,actor_id:user.id,action:'Appointment cancelled'});if(row.lead_id)await entity('LeadRequest').update(row.lead_id,{callback_state:'cancelled'});});return Response.json({saved:true});
+  await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:'Cancelled',reservation_state:'none',internal_reserved:false});await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:row.id,actor_id:user.id,action:'Appointment cancelled'});if(row.lead_id)await entity('LeadRequest').update(row.lead_id,{callback_state:'cancelled'});});
+  // v0.7 handover L5: a short cancellation update to the confirmed handover addresses (background, once).
+  void import('../../shared/handover.ts').then(m=>m.queueCancellationNotice({workspaceId:workspace.id,id:row.id,by:'shop'})).catch(()=>null);return Response.json({saved:true});
  }
  fail(400,'Unknown calendar action.');
 }catch(error){const status=error instanceof HttpError?error.status:500;return Response.json({error:status<500?(error as Error).message:'The calendar could not be updated. Please retry.'},{status});}}

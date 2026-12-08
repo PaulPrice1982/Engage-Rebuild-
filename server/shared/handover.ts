@@ -318,6 +318,23 @@ export function weddingDate(ctx:any){
  return null;
 }
 export const URGENT_DAYS=56;
+// Review M6: why a handover is urgent, first in the subject, the At a glance line and Leads. A wedding within 8 weeks
+// ("Urgent: wedding on 18/01/2027"), a callback for today ("Urgent: callback today": a callback booked for today, or
+// one asked for "today" on a request made today), or a conversation the policy marked urgent. Safeguarding wins: a
+// handle-with-care handover is never marked urgent. until (YYYY-MM-DD) is when it stops being urgent in Leads.
+const TODAY_WORDS=/\b(today|this (morning|afternoon|evening)|tonight|asap|as soon as possible|right away|straight away|urgently)\b/i;
+export function urgency(ctx:any,now=new Date()){
+ if(ctx.safeguarding)return {urgent:false,reason:'',text:'',until:''};
+ const r=ctx.record,today=dayIn(ctx.timezone,now),wedding=weddingDate(ctx);
+ if(wedding?.iso){const days=Math.round((Date.parse(wedding.iso+'T12:00:00Z')-Date.parse(today+'T12:00:00Z'))/86400000);
+  if(days>=0&&days<=URGENT_DAYS)return {urgent:true,reason:'wedding',text:'Urgent: '+(wedding.label==='Event'?'event':'wedding')+' on '+ukDay(wedding.iso),until:wedding.iso};}
+ const callback=ctx.type==='callback';
+ const startToday=!!r.start&&bookingStatus(ctx.kind,r)!=='cancelled'&&dayIn(ctx.timezone,new Date(r.start))===today;
+ const askedToday=!r.start&&TODAY_WORDS.test(String(r.preferred_time||''))&&!!r.created_date&&dayIn(ctx.timezone,new Date(r.created_date))===today;
+ if(callback&&(startToday||askedToday))return {urgent:true,reason:'callback_today',text:'Urgent: callback today',until:today};
+ if(r.qualification_outcome?.route==='urgent')return {urgent:true,reason:'route',text:'Urgent: they said it is urgent',until:''};
+ return {urgent:false,reason:'',text:'',until:''};
+}
 // Review change 2: one deterministic block, built from the record (never the model), first in every email and in the
 // Handover panel. It says what to do, when, and how to reach them; the subject uses the same status.
 export function atAGlance(ctx:any,now=new Date()){
@@ -341,12 +358,12 @@ export function atAGlance(ctx:any,now=new Date()){
   weddingLine=wedding.label+': '+(wedding.iso?ukDay(wedding.iso):wedding.text)+away+(wedding.source==='chat'?', from the chat':'');
  }
  const soon=days!==null&&days>=0&&days<=URGENT_DAYS;
- const urgent=r.qualification_outcome?.route==='urgent'||soon;
+ const u=urgency(ctx,now),urgent=u.urgent;
  const chat=ctx.chatContact||{};
  const contact={name:clean(r.name||chat.name,120),phone:clean(r.phone||chat.phone,60),email:clean(r.email||chat.email,254),fromChat:!r.email&&!r.phone&&!!(chat.email||chat.phone)};
  const contactLine=[contact.name,contact.phone,contact.email].filter(Boolean).join(' | ')+(contact.fromChat?' (typed in chat, not verified)':'');
- const head=(urgent?'URGENT'+(soon?' (wedding within 8 weeks)':'')+': ':'')+status_line+'.';
- return {status,urgent,soon,head,statusLine:status_line,contact,contactLine:contactLine||'No contact details were given.',weddingLine,slot,
+ const head=(urgent?u.text+'. ':'')+status_line+'.';
+ return {status,urgent,urgency:u,soon,head,statusLine:status_line,contact,contactLine:contactLine||'No contact details were given.',weddingLine,slot,
   lines:[head,contactLine||'No contact details were given.',...(weddingLine?[weddingLine]:[])]};
 }
 const telHref=(phone:string)=>'tel:'+phone.replace(/[^\d+]/g,'');
@@ -364,7 +381,7 @@ function glanceHtml(g:any){
 // ---------------------------------------------------------------- the brief
 
 // The structured brief used when the model is unavailable: built only from the saved answers and the route.
-export function structuredBrief(ctx:any){
+export function structuredBrief(ctx:any,now=new Date()){
  const name=ctx.firstName||'The visitor';
  const ask={booked:'booked an appointment',appointment:'asked for an appointment',callback:'asked for a callback',enquiry:'left their details with an enquiry',person:'asked to speak to a person, but nobody from the team was free at the time'}[ctx.type as string];
  const r=ctx.record,facts=prospectDetails(ctx).filter(([label])=>!['Name','Email','Phone','Consent','Page','Details'].includes(label));
@@ -376,7 +393,7 @@ export function structuredBrief(ctx:any){
  const status=bookingStatus(ctx.kind,r),when=r.start?formatSlot(r.start,ctx.timezone):'';
  const time=status==='confirmed'?'They booked '+when+' (confirmed).':status==='unconfirmed'?'They chose '+when+' but the booking is not confirmed. Confirm it with them.'
   :status==='cancelled'?'The booking for '+when+' was cancelled.':r.preferred_time?'They would prefer '+clean(r.preferred_time,120)+'. Agree a time with them.':'No time has been booked. Arrange one with them.';
- const g=atAGlance(ctx);if(g.weddingLine&&!facts.some(([label])=>/wedding|event/i.test(label)))lines.push('',g.weddingLine+'.');
+ const g=atAGlance(ctx,now);if(g.weddingLine&&!facts.some(([label])=>/wedding|event/i.test(label)))lines.push('',g.weddingLine+'.');
  // Review M4: the fallback is never thinner than the transcript; with no saved wedding date, their first words.
  if(!weddingDate(ctx)||weddingDate(ctx)?.source==='chat'){const own=transcriptLines(ctx).filter((t:any)=>t.role==='visitor').slice(0,3).map((t:any)=>'"'+clean(t.text,300)+'"');
   if(own.length&&!ctx.safeguarding)lines.push('','In their own words (from the chat): '+own.join(' '));}
@@ -405,7 +422,7 @@ export function briefInput(ctx:any,now=new Date()){
  if(transcript.length>24000)transcript='(earlier messages omitted)\n'+transcript.slice(-24000);
  const g=atAGlance(ctx,now),route=ctx.route&&['safe_escalation','urgent'].includes(ctx.record.qualification_outcome?.route)?ctx.route:null;
  return 'Today: '+ukDay(dayIn(ctx.timezone,now))+' ('+ctx.timezone+')\nRequest: '+KIND_LABELS[ctx.type]+'\nBooking status: '+BOOKING_STATUS_WORDS[g.status]+(g.slot?'\nTime: '+g.slot:'')+
-  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(g.urgent?'\nUrgent: yes':'')+'\nFirst name: '+(ctx.firstName||'not given')+
+  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(g.urgent?'\n'+g.urgency.text:'')+'\nFirst name: '+(ctx.firstName||'not given')+
   '\n\nSaved details:\n'+(details||'none')+'\n\nConversation:\n'+(transcript||'(no messages kept)');
 }
 const textModel=(workspace:any)=>{const model=tenantAI(workspace||{}).answer_model;return AI_CATALOG.answer_models.openai.includes(model)?model:'gpt-4.1-mini';};
@@ -452,7 +469,8 @@ export function recordLink(workspaceId:string,kind:string,id:string){
  return (process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspaceId)+'&section=leads&lead='+encodeURIComponent(SOURCES[kind]+':'+id);
 }
 const shortFact=(value:any)=>clean(valueText(value),40).replace(/[.,;:]+$/,'');
-export function handoverSubject(ctx:any){
+// now is injectable so tests can pin the clock (urgency depends on today's date).
+export function handoverSubject(ctx:any,now=new Date()){
  const r=ctx.record,a=ctx.answers;
  const facts:string[]=[];
  const service=shortFact((r.service_label!==DEFAULT_SERVICE&&r.service_label)||a.appointment_type||a.service||r.need||r.product||a.need||'');
@@ -463,18 +481,20 @@ export function handoverSubject(ctx:any){
  else if(wedding?.iso)facts.push('wedding '+ukDay(wedding.iso));
  const ref=String(r.id).slice(-8).toUpperCase();
  // Review change 2: the subject leads with the same status as the At a glance line.
- const g=atAGlance(ctx);
+ const g=atAGlance(ctx,now);
  if(g.slot)facts.unshift(g.status==='confirmed'?g.slot:g.status==='unconfirmed'?g.slot+' NOT confirmed':g.slot+' cancelled');
  else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
  // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
- const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?'Urgent: ':'';
+ // Review M6: "Urgent: wedding on <date>" or "Urgent: callback today" first; safeguarding wins over urgency.
+ const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?g.urgency.text+'. ':'';
+ if(g.urgency.reason==='wedding')for(let i=facts.length-1;i>=0;i--)if(/wedding|event/i.test(facts[i])&&/\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.test(facts[i]))facts.splice(i,1);
  // The label follows the record's booking status (H1): booked only when the calendar confirmed the time.
  const label=g.status==='confirmed'?BOOKED_LABELS[isAppointment(ctx.type)?'appointment':'callback']:ctx.type==='booked'?KIND_LABELS.appointment:KIND_LABELS[ctx.type];
  return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
 export const SAFEGUARDING_EMAIL_NOTE='The written brief and the conversation are in the Command Centre (sign in required). They are not included in this email because they contain personal information shared in confidence.';
-export function handoverEmail(ctx:any,brief:any){
- const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id),g=atAGlance(ctx);
+export function handoverEmail(ctx:any,brief:any,now=new Date()){
+ const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id),g=atAGlance(ctx,now);
  const care=ctx.safeguarding?'Handle with care: this conversation included a safeguarding signal ('+(SAFEGUARDING_LABELS[ctx.safeguarding]||'see the conversation')+'). Contact the visitor carefully, with no sales follow-up.':'';
  // Review H3: a safeguarding handover is emailed with the care note, the contact details and what they asked for
  // (their own Details text) only. The brief and the transcript stay in the Command Centre (signed in, audited).
@@ -495,7 +515,7 @@ export function handoverEmail(ctx:any,brief:any){
   (confidential?'':'<h2 style="font-size:18px">Conversation history</h2><p style="color:#52606d;font-size:12px">Times in '+escapeHtml(ctx.timezone)+'.</p>'+
   (lines.length?lines.map((t:any)=>'<p style="'+wrap+'"><span style="color:#52606d">['+escapeHtml(t.when)+']</span> <strong>'+escapeHtml(t.speaker)+':</strong> '+escapeHtml(t.text).replace(/\n/g,'<br>')+'</p>').join(''):'<p>No messages were kept for this conversation.</p>'))+
   '<p><a href="'+escapeHtml(link)+'">Open this handover in the Command Centre</a> (sign in required).</p></div>';
- return {subject:handoverSubject(ctx),body:text,html};
+ return {subject:handoverSubject(ctx,now),body:text,html};
 }
 
 // ---------------------------------------------------------------- the background job
@@ -562,7 +582,7 @@ export async function processHandover(service:any,{workspace,kind,id,regenerate=
  let handover=ctx.record.handover||{};
  if(!handover.brief||regenerate){
   const brief=await generateBrief(service,ctx,{invoke});
-  handover=await save(h=>{const version=(Number(h.brief?.version)||0)+1;return {kind:ctx.type,safeguarding:ctx.safeguarding||'',brief:{...brief,version},brief_versions:[...(h.brief_versions||[]),...(h.brief?[h.brief]:[])].slice(-5)};});
+  handover=await save(h=>{const version=(Number(h.brief?.version)||0)+1;const u=urgency(ctx);return {kind:ctx.type,safeguarding:ctx.safeguarding||'',urgent:u.urgent?{reason:u.reason,text:u.text,until:u.until}:null,brief:{...brief,version},brief_versions:[...(h.brief_versions||[]),...(h.brief?[h.brief]:[])].slice(-5)};});
   if(regenerate&&!resend)return {brief:handover.brief};
  }
  const email=handover.email||{};
@@ -614,6 +634,74 @@ async function activity(service:any,ctx:any,state:string,recipients:string[]){
  if(ctx.record.conversation_id)await recordConversationAudit(service,{workspaceId:ctx.workspace.id,conversationId:ctx.record.conversation_id,kind:'handoff',action:state==='sent'?'summary_sent':'summary_failed',reason:ctx.record.qualification_outcome?.route||ctx.type,outcome:state==='sent'?'Handover emailed to the team.':'Team must follow up from Leads.'}).catch(()=>null);
 }
 
+// ---------------------------------------------------------------- cancellation update (review L5)
+
+// When a booked appointment or callback is cancelled (by the shop in Leads or the calendar page, by the visitor, or by
+// a calendar check), the confirmed handover addresses get one short update, so the email they acted on is not left
+// stale. Only confirmed addresses, never the owner notice or an unconfirmed address. Sent once: the state is kept on
+// the request (handover.cancellation) under the same lock as the handover, so two triggers or several instances never
+// send it twice. Not sent when the team was never emailed the booking (the handover itself then shows the
+// cancellation) or when no address is confirmed. Nothing here writes personal data to a log.
+export const CANCEL_STATES=['sending','sent','failed','covered','no_recipient'];
+export const CANCEL_MAX_ATTEMPTS=3;
+const CANCELLED_BY:Record<string,string>={shop:'Cancelled by your team in the Command Centre.',visitor:'The visitor cancelled it through the website assistant.',calendar:'Cancelled after a calendar check.'};
+export function cancellationEmail(ctx:any,by='shop'){
+ const r=ctx.record,business=clean(ctx.workspace.business_name||'your website',80),ref=String(r.id).slice(-8).toUpperCase();
+ const type=shortFact(ctx.answers?.appointment_type||'')||(r.appointment_kind==='appointment'?'appointment':'callback');
+ const when=r.start?formatSlot(r.start,ctx.timezone):'';
+ const name=clean(r.name,120)||'Visitor';
+ const line='Cancelled: '+[name,type.charAt(0).toLowerCase()+type.slice(1),when].filter(Boolean).join(', ');
+ const link=recordLink(ctx.workspace.id,ctx.kind,r.id);
+ const body=[line+'.','',CANCELLED_BY[by]||CANCELLED_BY.shop,'The time is free again in the diary.','',
+  'Open it in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+business+'.'].join('\n');
+ const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px;word-break:break-word;overflow-wrap:anywhere">'+
+  '<p><strong>'+escapeHtml(line)+'.</strong></p><p>'+escapeHtml(CANCELLED_BY[by]||CANCELLED_BY.shop)+' The time is free again in the diary.</p>'+
+  '<p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
+  '<p style="color:#52606d;font-size:12px">Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+escapeHtml(business)+'.</p></div>';
+ return {subject:noDashes(line+' ('+business+', ref '+ref+')'),body:noDashes(body),html};
+}
+export async function notifyCancellation(service:any,{workspaceId,id,by='shop',send=sendEmail,lock=atomic}:{workspaceId:string,id:string,by?:string,send?:(m:any)=>Promise<any>,lock?:(k:string,w:()=>Promise<any>)=>Promise<any>}){
+ const workspace=await service.entities.Workspace.get(String(workspaceId)).catch(()=>null);
+ if(!workspace)return {skipped:'missing'};
+ const ctx=await gatherHandover(service,{workspace,kind:'CallbackRequest',id});
+ if(!ctx)return {skipped:'missing'};
+ if(ctx.record.status!=='Cancelled')return {skipped:'not_cancelled'};
+ const key='handover:CallbackRequest:'+id;
+ const claim=await lock(key,async()=>{
+  const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{},c=h.cancellation||{};
+  if(fresh.status!=='Cancelled')return {skip:'not_cancelled'};
+  if(['sent','sending','covered','no_recipient'].includes(c.state))return {skip:c.state};
+  if(c.state==='failed'&&(Number(c.attempts)||0)>=CANCEL_MAX_ATTEMPTS)return {skip:'failed'};
+  const write=async(cancellation:any)=>{await service.entities.CallbackRequest.update(id,{handover:{...h,cancellation:{...c,...cancellation}}});};
+  // The team was never emailed this booking: the handover (sent later, or kept in Leads) already shows it cancelled.
+  if(h.email?.state!=='sent'){await write({state:'covered',by,at:nowIso()});return {skip:'covered'};}
+  const recipients=confirmedRecipients(workspace);
+  if(!recipients.length){await write({state:'no_recipient',by,at:nowIso()});return {skip:'no_recipient'};}
+  await write({state:'sending',by,at:c.at||nowIso(),recipients,attempts:(Number(c.attempts)||0)+1});
+  return {recipients};
+ });
+ if(claim.skip)return {skipped:claim.skip};
+ const message=cancellationEmail(ctx,by);
+ const sent:string[]=[],failed:string[]=[];
+ for(const to of claim.recipients){try{await send({to,...message});sent.push(to);}catch{failed.push(to);}}
+ const state=failed.length?'failed':'sent';
+ await lock(key,async()=>{
+  const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{},c=h.cancellation||{};
+  await service.entities.CallbackRequest.update(id,{handover:{...h,cancellation:{...c,state,sent_to:[...new Set([...(c.sent_to||[]),...sent])],...(state==='sent'?{sent_at:nowIso()}:{failed_to:failed})}}});
+ });
+ await service.entities.CallbackActivity.create({workspace_id:workspace.id,request_id:id,action:state==='sent'?'Cancellation emailed to '+sent.join(', '):'Cancellation email failed',actor_id:'system',detail:''}).catch(()=>null);
+ return {state,sent:sent.length};
+}
+// Called (never awaited) right after a cancellation is saved. Runs outside the caller's transaction.
+export function queueCancellationNotice({workspaceId,id,by='shop'}:{workspaceId:string,id:string,by?:string}){
+ const task=new Promise<any>(resolve=>dbContext.exit(()=>setImmediate(async()=>{
+  try{const {entity}=await import('../runtime/store.ts');const service={entities:new Proxy({},{get:(_t,name:string)=>entity(name)})};
+   resolve(await notifyCancellation(service,{workspaceId,id,by}));}catch{resolve(null);}
+ })));
+ running.add(task);task.finally(()=>running.delete(task));
+ return task;
+}
+
 // ---------------------------------------------------------------- Command Centre view
 
 export function handoverSummary(row:any){
@@ -632,6 +720,7 @@ export async function handoverView(service:any,workspace:any,{source,id}:{source
   details:prospectDetails(ctx).map(([label,value])=>({label,value})),transcript:transcriptLines(ctx),conversation_id:ctx.record.conversation_id||'',
   email:{state:STATES.includes(email.state)?email.state:'queued',recipients:(email.recipients||[]).map((r:any)=>({email:r.email,state:r.state,at:r.at||''})),attempts:(email.attempts||[]).slice(-10),
    sent_at:email.sent_at||'',next_attempt_at:email.next_attempt_at||'',covered_by:email.covered_by||'',fallback:email.fallback===true},
+  cancellation:h.cancellation?{state:h.cancellation.state,by:h.cancellation.by||'',sent_at:h.cancellation.sent_at||'',sent_to:h.cancellation.sent_to||[]}:null,
   would_send_to:recipients,would_use_fallback:fallback,notice_to:noticeTo,notice:email.notice||null,can_resend:!['sending','queued'].includes(email.state||'queued')||!h.brief};
 }
 // Finds the handover for a conversation (the request saved from it, or a person request), for the Conversations view.

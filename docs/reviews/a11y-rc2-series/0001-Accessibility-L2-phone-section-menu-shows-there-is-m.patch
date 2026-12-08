@@ -1,0 +1,137 @@
+From 2c66bb62c96eee50ab7c8875044684ef1c494076 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 23:59:52 +0000
+Subject: [PATCH 1/3] Accessibility L2: phone section menu shows there is more
+ to swipe to
+
+Summary:
+On phones the portal and Command Centre section menus are one row that scrolls sideways (1,227px of
+links in 372px), with nothing to say that sections exist past "Knowledge". The menu now fades at
+whichever edge has more sections beyond it, and the page you are on is scrolled into view, so it is
+never hidden off the edge. Desktop and iPad, where the menu is the full sidebar, are unchanged.
+
+Changes:
+- src/lib/navScrollCue.js (new, CRLF): markScrollCue sets data-more (right, left, both or empty) from
+  the menu's scroll position; showCurrentSection scrolls the current link into view when the menu
+  overflows.
+- src/components/ConsoleLayout.jsx: an effect after each render runs both on every nav.ep-nav, on
+  scroll and on window resize, and removes its listeners on cleanup.
+- src/styles/engage-portal.css: inside the existing max-width:600px block, a 44px mask fade for
+  data-more right, left and both (with the -webkit- prefix for iOS Safari).
+- tests/customer-ui.mjs: 3 checks (fade side for start, middle, end and no overflow; current section
+  scrolled into view; the CSS is present).
+- Help: navigation explains the swipeable row, the fade and that the current page is kept in view.
+
+Validation:
+node tests/customer-ui.mjs (21 accessibility checks) and tests/workspace-navigation.mjs (183 checks)
+pass; eslint clean on ConsoleLayout.jsx.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DiPoYoxcLBySxLNp45sBVT
+---
+ server/content/engage-help.json  |  2 +-
+ src/components/ConsoleLayout.jsx | 10 ++++++++++
+ src/lib/navScrollCue.js          | 13 +++++++++++++
+ src/styles/engage-portal.css     |  4 ++++
+ tests/customer-ui.mjs            | 10 ++++++++++
+ 5 files changed, 38 insertions(+), 1 deletion(-)
+ create mode 100644 src/lib/navScrollCue.js
+
+diff --git a/server/content/engage-help.json b/server/content/engage-help.json
+index 58254d3..948a1a5 100644
+--- a/server/content/engage-help.json
++++ b/server/content/engage-help.json
+@@ -10,7 +10,7 @@
+     "key": "navigation",
+     "category": "Getting started",
+     "title": "Find your way around the portal",
+-    "body": "The left menu has three groups. Workspace: Dashboard, Instant replies, Conversation Web and Knowledge. Growth: Enquiry setup, Your best seller, Leads, Calendar, Team calendars and Content. Settings: Voice & region, Assistant, Connections, Charges, Conversations, Try assistant, Add to website and Support. Ask Detent is its own page. Some pages appear only when they are part of your plan. If you open the address of a page that is not part of your plan, you see a short page saying so; ask your Detent account manager if you would like it added. Live conversations is in Growth. Proactive messages is in Growth. Detent Actions is in Settings. Shop and payments is in Settings. Choose Settings to show or hide its pages; it opens automatically when you are on one of them. The page title and a short description appear at the top of each page, with your business name, the assistant status (Live, Switched off, Switched off by Detent, Suspended or Deleted) and Log out.\nDashboard shows usage, your plan allowance, trends and outcomes. Instant replies lists the quick answers Engage prepares for common questions. Knowledge holds business facts. Conversation Web lists your conversations (the journeys the assistant follows); open one to change its steps, or use Quick actions to add one or run the four-step setup. Live conversations is where your team takes over a chat when a visitor asks to speak to a person. Enquiry setup controls how visitors book, contact details, team routing and the callback form. Proactive messages greet visitors at the right moment with a message that starts a conversation. Leads holds submitted requests; Calendar controls availability and bookings; Team calendars routes meetings to the right person; Content holds the brochures and guides the assistant may email to visitors. Assistant controls presentation, Connections lists published integrations and accepts suggestions, and Voice & region manages speech and display preferences. Detent Actions sets up tasks the assistant can carry out for visitors. Shop and payments connects your store and payments and controls whether visitors can buy through the assistant. Charges shows your plan, this month so far and the last 12 months, and your usage alerts. Conversations shows retained messages. Try assistant opens a real test conversation, while Add to website supplies installation code. Support is where you raise a request with Detent support and follow the replies.\nAsk Detent opens shared product help. On a small screen the menu runs across the top of the page. If you can select several workspaces, check the selected business before editing. Customer administrators and assistant-only users have different access. Detent-only pages and platform settings remain with Detent staff. When Detent staff open your workspace they also see a Staff group: Usage & data, Team access, AI & voice, Company, Notes & timeline, Audit, Customer care, Plan and billing and Orders.\nThe software release appears at the bottom of the menu. Include it when reporting a problem. A local or preview copy that has no release number shows Local build and a short code instead. You cannot manage another customer's workspace through your portal.\nDetent super admins use Customers → New customer to open the onboarding wizard. Resume onboarding continues a saved setup; customer users do not have this command-centre feature.\nInstant replies, Knowledge and Conversation Web share one layout: the main buttons and search at the top, then Usage month and Activity (show everything, only what was used that month, or only what was not), a short explanation you can close, the list with tick boxes, and Quick actions at the bottom. Each record shows how many times it was used that month. How answers work together explains how the three fit. Suggestion panels open beside the list and the list narrows; close them with Cancel, the × or Escape.",
++    "body": "The left menu has three groups. Workspace: Dashboard, Instant replies, Conversation Web and Knowledge. Growth: Enquiry setup, Your best seller, Leads, Calendar, Team calendars and Content. Settings: Voice & region, Assistant, Connections, Charges, Conversations, Try assistant, Add to website and Support. Ask Detent is its own page. Some pages appear only when they are part of your plan. If you open the address of a page that is not part of your plan, you see a short page saying so; ask your Detent account manager if you would like it added. Live conversations is in Growth. Proactive messages is in Growth. Detent Actions is in Settings. Shop and payments is in Settings. Choose Settings to show or hide its pages; it opens automatically when you are on one of them. On a phone the menu is a single row at the top that you swipe sideways; it fades at the edge where more pages are, and the page you are on is always scrolled into view. The page title and a short description appear at the top of each page, with your business name, the assistant status (Live, Switched off, Switched off by Detent, Suspended or Deleted) and Log out.\nDashboard shows usage, your plan allowance, trends and outcomes. Instant replies lists the quick answers Engage prepares for common questions. Knowledge holds business facts. Conversation Web lists your conversations (the journeys the assistant follows); open one to change its steps, or use Quick actions to add one or run the four-step setup. Live conversations is where your team takes over a chat when a visitor asks to speak to a person. Enquiry setup controls how visitors book, contact details, team routing and the callback form. Proactive messages greet visitors at the right moment with a message that starts a conversation. Leads holds submitted requests; Calendar controls availability and bookings; Team calendars routes meetings to the right person; Content holds the brochures and guides the assistant may email to visitors. Assistant controls presentation, Connections lists published integrations and accepts suggestions, and Voice & region manages speech and display preferences. Detent Actions sets up tasks the assistant can carry out for visitors. Shop and payments connects your store and payments and controls whether visitors can buy through the assistant. Charges shows your plan, this month so far and the last 12 months, and your usage alerts. Conversations shows retained messages. Try assistant opens a real test conversation, while Add to website supplies installation code. Support is where you raise a request with Detent support and follow the replies.\nAsk Detent opens shared product help. On a small screen the menu runs across the top of the page. If you can select several workspaces, check the selected business before editing. Customer administrators and assistant-only users have different access. Detent-only pages and platform settings remain with Detent staff. When Detent staff open your workspace they also see a Staff group: Usage & data, Team access, AI & voice, Company, Notes & timeline, Audit, Customer care, Plan and billing and Orders.\nThe software release appears at the bottom of the menu. Include it when reporting a problem. A local or preview copy that has no release number shows Local build and a short code instead. You cannot manage another customer's workspace through your portal.\nDetent super admins use Customers → New customer to open the onboarding wizard. Resume onboarding continues a saved setup; customer users do not have this command-centre feature.\nInstant replies, Knowledge and Conversation Web share one layout: the main buttons and search at the top, then Usage month and Activity (show everything, only what was used that month, or only what was not), a short explanation you can close, the list with tick boxes, and Quick actions at the bottom. Each record shows how many times it was used that month. How answers work together explains how the three fit. Suggestion panels open beside the list and the list narrows; close them with Cancel, the × or Escape.",
+     "reviewed_at": "2026-12-08"
+   },
+   {
+diff --git a/src/components/ConsoleLayout.jsx b/src/components/ConsoleLayout.jsx
+index eb51d4e..af3a261 100644
+--- a/src/components/ConsoleLayout.jsx
++++ b/src/components/ConsoleLayout.jsx
+@@ -11,6 +11,7 @@ import {useAuth} from '@/lib/AuthContext';
+ import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
+ import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled} from '@/lib/workspaceNavigation';
+ import '@/styles/engage-portal.css';
++import {markScrollCue,showCurrentSection} from '@/lib/navScrollCue';
+ const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
+ icons.Award=Award;// v0.7 seller
+ const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
+@@ -21,6 +22,15 @@ export default function ConsoleLayout(){
+  // Staff links follow what the running server reports, not the build label, so a feature the server has switched on
+  // is never hidden from the menu.
+  const [backend,setBackend]=useState(null);
++ // L2: keep each section menu's edge fade in step with scrolling and the window size, after every navigation.
++ useEffect(()=>{
++  if(typeof document==='undefined')return undefined;
++  const navs=[...document.querySelectorAll('nav.ep-nav')];
++  const update=()=>navs.forEach(markScrollCue);
++  navs.forEach(nav=>{showCurrentSection(nav);nav.addEventListener('scroll',update,{passive:true});});
++  window.addEventListener('resize',update);update();
++  return ()=>{navs.forEach(nav=>nav.removeEventListener('scroll',update));window.removeEventListener('resize',update);};
++ });
+  useEffect(()=>{if(!platformMode)return;let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[platformMode]);
+  // The customer sidebar keeps the last workspace it was shown, so Ask Detent (which has no workspace page) still shows
+  // the workspace name and its sections.
+diff --git a/src/lib/navScrollCue.js b/src/lib/navScrollCue.js
+new file mode 100644
+index 0000000..6d77d8e
+--- /dev/null
++++ b/src/lib/navScrollCue.js
+@@ -0,0 +1,13 @@
++// v0.7 accessibility (L2): on phones the section menu is one row that scrolls sideways. data-more marks which edge has
++// sections out of view, so the menu fades there (engage-portal.css), and the current section is scrolled into view.
++export function markScrollCue(nav){
++ if(!nav)return;
++ const left=nav.scrollLeft>2,right=nav.scrollLeft+nav.clientWidth<nav.scrollWidth-2;
++ nav.dataset.more=left&&right?'both':left?'left':right?'right':'';
++}
++export function showCurrentSection(nav){
++ if(!nav||nav.scrollWidth<=nav.clientWidth+2)return;
++ const active=nav.querySelector('[aria-current=page]');if(!active)return;
++ const box=nav.getBoundingClientRect(),link=active.getBoundingClientRect();
++ if(link.left<box.left||link.right>box.right)nav.scrollLeft+=link.left-box.left-16;
++}
+diff --git a/src/styles/engage-portal.css b/src/styles/engage-portal.css
+index 81a43c5..0f925a3 100644
+--- a/src/styles/engage-portal.css
++++ b/src/styles/engage-portal.css
+@@ -175,6 +175,10 @@ select.ep-field{max-width:190px;background:linear-gradient(#fff,#f3f6fb);box-sha
+  .ep-workspace{margin:0 0 4px;padding:0 2px}
+  .ep-sidebar-art,.ep-sidebar-foot,.ep-nav-label{display:none}
+  .ep-nav{display:flex;overflow-x:auto}
++ /* v0.7 accessibility (L2): the sideways menu fades at an edge with more sections beyond it (set by ConsoleLayout). */
++ .ep-nav[data-more=right]{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 44px),transparent)}
++ .ep-nav[data-more=left]{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 44px),transparent)}
++ .ep-nav[data-more=both]{-webkit-mask-image:linear-gradient(to right,transparent,#000 44px,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(to right,transparent,#000 44px,#000 calc(100% - 44px),transparent)}
+  .ep-nav-group{display:flex;flex:none;padding:0;border:0}
+  .ep-nav-group #ep-settings-links{display:flex}
+  .ep-nav-group #ep-settings-links[hidden]{display:none}
+diff --git a/tests/customer-ui.mjs b/tests/customer-ui.mjs
+index a867578..2311a02 100644
+--- a/tests/customer-ui.mjs
++++ b/tests/customer-ui.mjs
+@@ -1152,5 +1152,15 @@ console.log('9 small talk staff rule checks passed.');
+  check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
+  check(/<main className="min-h-screen/.test(fs.readFileSync('src/components/AuthLayout.jsx','utf8')),'L5: the sign-in pages have a main landmark');
+  check(['src/components/widget/WidgetChat.jsx','src/components/widget/BdAvailability.jsx'].every(f=>!/[" ]animate-spin/.test(fs.readFileSync(f,'utf8'))),'L4: the chat\'s spinners stop when the visitor asks for reduced motion');
++ // L2: the phone section menu marks the edge with more sections beyond it, and brings the current section into view.
++ const {markScrollCue,showCurrentSection}=await import('../src/lib/navScrollCue.js');
++ const navAt=(scrollLeft,clientWidth,scrollWidth)=>({scrollLeft,clientWidth,scrollWidth,dataset:{}});
++ const cues=[navAt(0,372,1227),navAt(400,372,1227),navAt(855,372,1227),navAt(0,240,240)].map(nav=>{markScrollCue(nav);return nav.dataset.more;});
++ check(cues.join(',')==='right,both,left,','L2: the menu fades on the side that has more sections, and not at all when everything fits');
++ const strip={scrollLeft:0,clientWidth:372,scrollWidth:1227,querySelector:()=>({getBoundingClientRect:()=>({left:900,right:980})}),getBoundingClientRect:()=>({left:0,right:372})};
++ showCurrentSection(strip);
++ check(strip.scrollLeft===884,'L2: a current section past the edge is scrolled into view');
++ const portalCss=fs.readFileSync('src/styles/engage-portal.css','utf8');
++ check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
+  console.log(a11yChecks+' accessibility checks passed.');
+ }
+-- 
+2.43.0
+

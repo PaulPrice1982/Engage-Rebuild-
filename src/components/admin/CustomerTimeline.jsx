@@ -14,7 +14,7 @@ export default function CustomerTimeline({workspace}){
  const pinned=notes.filter(note=>note.pinned);
  const shown=items.filter(item=>kind==='all'||item.kind===kind);
  return <div className="max-w-4xl space-y-5">
-  <div><h2 className="text-2xl font-semibold">Notes & timeline</h2><p className="mt-1 text-sm text-muted-foreground">Notes are for Detent staff only. You can edit your own notes; anyone on the team can pin one.</p></div>
+  <div><p className="mt-1 text-sm text-muted-foreground">Notes are for Detent staff only. You can edit your own notes; anyone on the team can pin one.</p></div>
   {error&&<p role="alert" className="rounded-sm border border-destructive p-3 text-sm text-destructive">{error}</p>}
   <form className="ep-card space-y-3" aria-label="Add a note" onSubmit={e=>{e.preventDefault();act('addNote',{body:draft,pinned:pin},()=>{setDraft('');setPin(false);});}}>
    <label className="block text-sm font-medium" htmlFor="staff-note">Add a note</label>

@@ -111,7 +111,9 @@ export function buildTimeline(workspace:any,profile:any,notes:any[],events:any[]
  if(workspace.archived_at&&!near('customer.archived',workspace.archived_at))lifecycle('archived',workspace.archived_at,'Customer archived',workspace.archived_by||'');
  if(workspace.restored_at&&!near('customer.restored',workspace.restored_at))lifecycle('restored',workspace.restored_at,'Customer restored',workspace.restored_by||'');
  for(const [index,change] of (profile?.lifecycle_history||[]).entries())lifecycle('stage-'+index,change.at,'Lifecycle stage: '+(LIFECYCLE_LABELS[change.from]||'not set')+' to '+(LIFECYCLE_LABELS[change.to]||change.to),change.by||'',change.reason||'');
- return items.filter(item=>Number.isFinite(Date.parse(item.at))).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)||String(b.id).localeCompare(String(a.id)));
+ // Equal times keep the order given (staff audit events arrive newest first in chain order, see auditOrder), not a
+ // random id order.
+ return items.map((item,index)=>({item,index})).filter(({item})=>Number.isFinite(Date.parse(item.at))).sort((a,b)=>Date.parse(b.item.at)-Date.parse(a.item.at)||(a.item.kind==='audit'&&b.item.kind==='audit'?a.index-b.index:String(b.item.id).localeCompare(String(a.item.id)))).map(({item})=>item);
 }
 
 // One row per customer for the Customers list: lifecycle, account manager, tags and region (saved or prefilled).

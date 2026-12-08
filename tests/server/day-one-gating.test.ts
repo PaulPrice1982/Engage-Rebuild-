@@ -329,3 +329,17 @@ test('customers are not shown the Dev voice demo guide or any provider choice',a
  const staff=await signIn('staff7@detent.invalid','admin');
  assert.ok((await call(staff,'askDetent',{action:'list',workspaceId:ws.id})).data.articles.some((a:any)=>a.key==='bridal-realtime-voice-comparison'),'staff still see the demo guide');
 });
+
+test('RC2 F5: the embed code carries the proactive runtime only for a customer with Proactive messages',async()=>{
+ const {buildSnippet}=await import('../../src/components/embed/buildSnippet.js');
+ const off=buildSnippet('https://app.example.invalid','kb_key','#0E1B2A','',{proactive:false});
+ const on=buildSnippet('https://app.example.invalid','kb_key','#0E1B2A','',{proactive:true});
+ assert.doesNotMatch(off,/c\.open === null|detent:proactive-config.*proactive\.config|proactive = \(/,'no proactive runtime is shipped');
+ assert.match(on,/proactive = \(/);
+ assert.ok(off.length<on.length/2,'the code without it is much smaller ('+off.length+' against '+on.length+' characters)');
+ assert.ok(off.includes("fetch(ORIGIN + '/api/widget-config"),'the launcher and kill switch check are still there');
+ assert.doesNotThrow(()=>new Function(off.replace(/^<script>|<\/script>$/g,'')),'still valid JavaScript');
+ // The product screens pass the customer's entitlement.
+ const {readFileSync}=await import('node:fs');
+ for(const file of ['src/components/embed/EmbedPanel.jsx','src/components/admin/CustomerOnboardingWizard.jsx'])assert.match(readFileSync(new URL('../../'+file,import.meta.url),'utf8'),/proactive:sectionEntitled\(/,file);
+});

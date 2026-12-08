@@ -102,6 +102,10 @@ const PAGES=[
  ['embed','Add to website',/Assistant on website/],
  ['support','Support',/support|request/i],
 ];
+// v0.7 day-one gating (RC2 F2): these four pages are plan features, off for every customer until Detent staff switch one
+// on. Off: no menu item, and the address shows the not-in-plan page. c.entitled holds what staff have switched on.
+const PLAN_PAGES={live:'live_handover_v1',proactive:'proactive_v1',actions:'detent_actions_v1',shop:'commerce_v1'};
+const pageFor=(c,item)=>PLAN_PAGES[item[0]]&&!(c.entitled||[]).includes(PLAN_PAGES[item[0]])?[item[0],item[1],/not part of your plan/]:item;
 async function settle(page){
  await page.waitForLoadState('networkidle',{timeout:15000}).catch(()=>{});
  await until(async()=>!(await page.locator('[data-section] [role=status]:has-text("Loading"), [data-section] :text-matches("^Loading[^.]*…$")').count()),15000,'loading to finish').catch(()=>{});
@@ -225,11 +229,32 @@ const PHASES=[
   c.workspace=await workspaceOf(page);
   const settings=page.locator('button.ep-settings-toggle');if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
   const menu=page.locator('nav[aria-label="Workspace sections"]');
-  const missing=[];for(const [,title] of PAGES)if(!await menu.locator('a[aria-label="'+title+'"]').count())missing.push(title);
-  check(!missing.length,'every customer page is in the menu',missing.join(', '));
+  // Changed by design (RC2 F2; the old check was wrong once day-one gating landed): every page that is not a plan feature
+  // is in the menu, and the four plan features are absent until Detent staff switch them on.
+  const missing=[],extra=[];for(const [id,title] of PAGES){const there=await menu.locator('a[aria-label="'+title+'"]').count();if(PLAN_PAGES[id]){if(there)extra.push(title);}else if(!there)missing.push(title);}
+  check(!missing.length,'every customer page that is not a plan feature is in the menu',missing.join(', '));
+  check(!extra.length,'Live conversations, Proactive messages, Detent Actions and Shop and payments are not in the menu by default',extra.join(', '));
   watch.take();
-  for(const item of PAGES)await checkPage(page,watch,item,0,{allowAlert:item[0]==='preview'?/switched off/:null});
+  for(const item of PAGES)await checkPage(page,watch,pageFor(c,item),0,{allowAlert:item[0]==='preview'?/switched off/:null});
   await context.close();
+ }},
+ {name:'Detent staff switch plan features on; they appear for the customer only then',when:c=>!c.remote,run:async c=>{
+  const context=await c.browser.newContext({viewport:{width:1360,height:900}});const page=await context.newPage();
+  await signIn(page,c.staff);
+  const want=['conversation_web_v1','live_handover_v1','proactive_v1','detent_actions_v1'];
+  const saved=await api(page,'manageStaffControls',{action:'save',workspaceId:c.workspace.id,values:{capabilities:want}});
+  check(Array.isArray(saved?.features)&&want.slice(1).every(key=>saved.features.some(f=>f.key===key&&f.enabled)),'staff switched on Live conversations, Proactive messages and Detent Actions',JSON.stringify(saved).slice(0,200));
+  await context.close();
+  c.entitled=want.slice(1);
+  const owner=await ownerPage(c,1360);const watch=watchConsole(owner.page,'plan');
+  await owner.page.goto(base+'/portal');await owner.page.locator('[data-section]').waitFor({timeout:30000});
+  const settings=owner.page.locator('button.ep-settings-toggle');if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
+  const menu=owner.page.locator('nav[aria-label="Workspace sections"]');
+  for(const title of ['Live conversations','Proactive messages','Detent Actions'])check(await menu.locator('a[aria-label="'+title+'"]').count()===1,title+' is in the menu once switched on');
+  check(await menu.locator('a[aria-label="Shop and payments"]').count()===0,'Shop and payments stays hidden (not allowed in this environment)');
+  watch.take();
+  for(const id of ['live','proactive','actions'])await checkPage(owner.page,watch,pageFor(c,PAGES.find(p=>p[0]===id)),0);
+  await owner.context.close();
  }},
  {name:'Knowledge upload: what the screen says against what the server has finished',when:c=>c.changes,run:async c=>{
   const {context,page}=await ownerPage(c,1360);
@@ -397,7 +422,7 @@ const PHASES=[
   const {context,page}=await ownerPage(c,390,{isMobile:true,hasTouch:true,height:844});
   const watch=watchConsole(page,'mobile');
   await page.goto(base+'/portal');await page.locator('[data-section]').waitFor({timeout:30000});watch.take();
-  for(const item of PAGES)await checkPage(page,watch,item,390);
+  for(const item of PAGES)await checkPage(page,watch,pageFor(c,item),390);
   await context.close();
  }},
 ];

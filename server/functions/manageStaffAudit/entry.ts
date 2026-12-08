@@ -7,7 +7,7 @@
 //  verify  walks the whole hash chain oldest first and reports the first event that does not match
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
-import {verifyStaffAudit,readAnchors,checkAnchors,anchorFile,auditKey} from '../../shared/staff-audit.ts';
+import {verifyStaffAudit,readAnchors,checkAnchors,anchorFile,auditKey,auditOrder} from '../../shared/staff-audit.ts';
 import {requireStaffRole,AUDIT_ACTION_LABELS,auditLabel,chainOrder} from '../../shared/staff-governance.ts';
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
@@ -39,7 +39,8 @@ export default async function(req:Request){
   }
   if(body.action!=='list')return Response.json({error:'Unknown action.'},{status:400});
   const limit=Math.min(200,Math.max(1,Math.floor(Number(body.limit))||50)),skip=Math.max(0,Math.floor(Number(body.skip))||0);
-  const items=rows(await service.entities.StaffAuditEvent.filter(auditFilter(body),{sort:'-created_date',limit:limit+1,skip}));
+  // Newest first by event time, ties in chain order (two actions in the same millisecond keep their real order).
+  const items=auditOrder(rows(await service.entities.StaffAuditEvent.filter(auditFilter(body),{sort:'-created_date',limit:limit+1,skip})));
   const ids=[...new Set(items.map((item:any)=>item.workspace_id).filter(Boolean))];
   const names=new Map(ids.length?rows(await service.entities.Workspace.filter({id:{$in:ids}},'-created_date',ids.length)).map((ws:any)=>[ws.id,ws.business_name]):[]);
   return Response.json({items:items.slice(0,limit).map((item:any)=>({id:item.id,at:item.at||item.created_date,workspace_id:item.workspace_id||'',customer:names.get(item.workspace_id)||'',actor:item.actor,action:item.action,label:auditLabel(item.action),reason:item.reason||'',detail:detail(item.detail),hash:String(item.hash||'').slice(0,12)})),

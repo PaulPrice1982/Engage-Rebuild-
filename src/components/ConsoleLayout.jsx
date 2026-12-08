@@ -11,6 +11,7 @@ import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
+import {markScrollCue,showCurrentSection} from '@/lib/navScrollCue';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
 icons.Award=Award;// v0.7 seller
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
@@ -21,6 +22,15 @@ export default function ConsoleLayout(){
  // Staff links follow what the running server reports, not the build label, so a feature the server has switched on
  // is never hidden from the menu.
  const [backend,setBackend]=useState(null);
+ // L2: keep each section menu's edge fade in step with scrolling and the window size, after every navigation.
+ useEffect(()=>{
+  if(typeof document==='undefined')return undefined;
+  const navs=[...document.querySelectorAll('nav.ep-nav')];
+  const update=()=>navs.forEach(markScrollCue);
+  navs.forEach(nav=>{showCurrentSection(nav);nav.addEventListener('scroll',update,{passive:true});});
+  window.addEventListener('resize',update);update();
+  return ()=>{navs.forEach(nav=>nav.removeEventListener('scroll',update));window.removeEventListener('resize',update);};
+ });
  useEffect(()=>{if(!platformMode)return;let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[platformMode]);
  // The customer sidebar keeps the last workspace it was shown, so Ask Detent (which has no workspace page) still shows
  // the workspace name and its sections.
@@ -76,10 +86,12 @@ export default function ConsoleLayout(){
  // Command Centre: the same Engage shell as the customer portal. Inside a customer workspace staff get the customer's
  // own groups plus a Staff group; everywhere else they get the Command Centre links.
  const items=[{to:'/admin/connections',label:'Connections',Icon:Code2},{to:'/admin',label:'Overview',Icon:LayoutDashboard,end:true},{to:'/admin/customers',label:'Customers',Icon:Building2},{to:'/admin/sector-learning',label:'Insights',Icon:Lightbulb}];
- const platformItems=[{to:'/admin/ask-detent',label:'Ask Detent',Icon:CircleHelp},{to:'/admin/integrations',label:'OpenAI',Icon:MessageSquare,end:true},{to:'/admin/integrations/anthropic',label:'Claude',Icon:MessageSquare},{to:'/admin/email',label:'Email',Icon:Mail},{to:'/admin/plans',label:'Plans and prices',Icon:Receipt},{to:'/admin/access',label:'Admin access',Icon:UserRoundCog},{to:'/admin/provider-rates',label:'Provider rates',Icon:ListChecks},{to:'/admin/provider-costs',label:'Provider costs',Icon:History}];
+ const platformItems=[{to:'/admin/ask-detent',label:'Ask Detent',Icon:CircleHelp},{to:'/admin/integrations',label:'OpenAI',Icon:MessageSquare,end:true},{to:'/admin/email',label:'Email',Icon:Mail},{to:'/admin/plans',label:'Plans and prices',Icon:Receipt},{to:'/admin/access',label:'Admin access',Icon:UserRoundCog},{to:'/admin/provider-rates',label:'Provider rates',Icon:ListChecks},{to:'/admin/provider-costs',label:'Provider costs',Icon:History}];
  if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'||backend?.has('platform-guardrails-v1'))platformItems.unshift({to:'/admin/guardrails',label:'Guardrails',Icon:ShieldCheck});
+ // RC2 F1: Claude only while the server's answer catalogue offers it (readiness anthropic-v1); OpenAI-only in v0.7.
+ if(backend?.has('anthropic-v1'))platformItems.splice(platformItems.findIndex(item=>item.to==='/admin/integrations')+1,0,{to:'/admin/integrations/anthropic',label:'Claude',Icon:MessageSquare});
  // ElevenLabs is Dev only on the server; elsewhere its page could only show errors, so the link follows the server too.
- if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'||backend?.has('elevenlabs-v1'))platformItems.splice(platformItems.findIndex(item=>item.to==='/admin/integrations/anthropic')+1,0,{to:'/admin/integrations/elevenlabs',label:'ElevenLabs',Icon:MessageSquare});
+ if(import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'||backend?.has('elevenlabs-v1'))platformItems.splice(platformItems.findIndex(item=>item.to==='/admin/integrations')+(backend?.has('anthropic-v1')?2:1),0,{to:'/admin/integrations/elevenlabs',label:'ElevenLabs',Icon:MessageSquare});
  // v0.7 staff2 (support queue, operations, communications log, health and alert settings) START
  const careItems=[{to:'/admin/support',label:'Support',Icon:LifeBuoy},{to:'/admin/operations',label:'Operations',Icon:Activity},{to:'/admin/communications',label:'Communications',Icon:Mail}];
  platformItems.push({to:'/admin/care-settings',label:'Health and alerts',Icon:SlidersHorizontal});

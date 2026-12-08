@@ -137,7 +137,6 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     <div className="max-w-3xl space-y-6">
       <form onSubmit={save} className="space-y-5">
         <div>
-          <h2 className="font-heading text-lg font-semibold tracking-tight">Assistant</h2>
           <p className="mt-1.5 text-sm text-muted-foreground">
             Set how your assistant opens conversations and looks on your website.
           </p>

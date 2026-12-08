@@ -17,6 +17,12 @@ import {chainOrder} from '../../server/shared/staff-governance.ts';
 import {realtimeTokens} from '../../server/shared/usage.ts';
 import {rateTable,seedRows,rateFor} from '../../server/shared/provider-rates.ts';
 
+// The sign-in limit tests at the end use the real shared counter on a throwaway SQLite database. Nothing above them
+// loads the store, so it is chosen here before anything imports it.
+import {mkdtempSync} from 'node:fs';
+const limitDir=mkdtempSync(path.join(tmpdir(),'engage-limit-'));
+Object.assign(process.env,{DB_ENGINE:'sqlite',SQLITE_PATH:path.join(limitDir,'engage.sqlite')});
+test.after(async()=>{const store=await import('../../server/runtime/store.ts');await store.closeDatabase().catch(()=>{});await rm(limitDir,{recursive:true,force:true});});
 const {applySubscriptionChange,catalogueSeed,termsOn,monthCharges,classifyUsage,billableReplyCount,reconcileOpenVoiceRecords,callSeconds,billableMinutes}=billing;
 const tiers=catalogueSeed(),tier=(key:string)=>tiers.find(row=>row.key===key);
 const subscribe=(key:string,start:string,extra:any={})=>({id:'sub-1',...applySubscriptionChange(null,{tier_key:key,billing_cycle:'monthly',currency:'GBP',start_date:start,workspace_id:'A',...extra},tier(key),start).record});
@@ -316,4 +322,114 @@ test('a part month: the dashboard and Charges use the same allowance figures and
  assert.equal(overview.allowance.minutes.included,december.included_minutes);assert.equal(overview.allowance.replies.included,december.included_replies);
  assert.equal(overview.allowance.part_month.text,december.notes[0]);
  const ui=await readFile('src/components/billing/UsageAllowance.jsx','utf8');assert.match(ui,/overview\.allowance\.part_month\.text/);
+});
+
+// ---------- sign-in attempt limit: never more than the limit, whatever the timing ----------
+const limiterCall=async(mw:any,ip:string)=>{let status=200;const res:any={setHeader(){},status(code:number){status=code;return res;},send(){return res;}};let passed=false;
+ await mw({ip,get:()=>undefined,socket:{remoteAddress:'203.0.113.1'}},res,()=>{passed=true;});return passed?200:status;};
+test('sign-in limit: 50 and 200 parallel attempts, and two processes at once, let exactly the limit through',async()=>{
+ const {sharedRateLimit,CREDENTIAL_LIMITS}=await import('../../server/runtime/shared-rate-limit.ts');
+ assert.deepEqual(CREDENTIAL_LIMITS,['auth','adminPasswordLogin','unifiedLogin','pilotLogin']);
+ const limit=sharedRateLimit({name:'auth',windowMs:900_000,limit:40});
+ const burst=async(mws:any[],count:number,ip:string)=>(await Promise.all(Array.from({length:count},(_,i)=>limiterCall(mws[i%mws.length],ip))));
+ let statuses=await burst([limit],50,'198.51.100.1');
+ assert.equal(statuses.filter(s=>s===200).length,40,'50 parallel attempts: exactly 40 through');assert.ok(statuses.every(s=>s===200||s===429));
+ statuses=await burst([limit],200,'198.51.100.2');assert.equal(statuses.filter(s=>s===200).length,40,'200 parallel attempts: exactly 40 through');
+ // Two serving processes share only the database.
+ const other=sharedRateLimit({name:'auth',windowMs:900_000,limit:40});
+ statuses=await burst([limit,other],60,'198.51.100.3');assert.equal(statuses.filter(s=>s===200).length,40,'two processes together: 40, not 80');
+});
+
+test('sign-in limit: a burst across the 15-minute boundary still gets no more than the limit',async()=>{
+ const {sharedRateLimit}=await import('../../server/runtime/shared-rate-limit.ts');
+ const realNow=Date.now,windowMs=900_000,boundary=Math.ceil(realNow()/windowMs)*windowMs+windowMs;let clock=boundary-1000;Date.now=()=>clock;
+ try{
+  const limit=sharedRateLimit({name:'auth',windowMs,limit:40}),ip='198.51.100.9';
+  const run=async(n:number)=>{let ok=0;for(let i=0;i<n;i++)if(await limiterCall(limit,ip)===200)ok++;return ok;};
+  assert.equal(await run(45),40,'one second before the boundary: 40');
+  clock=boundary+1000;assert.equal(await run(45),0,'one second after it: none (the old fixed window let 40 more through)');
+  // Half way through the next window half of the earlier 40 still count: 20 more are allowed.
+  clock=boundary+windowMs/2;assert.equal(await run(45),20);
+  clock=boundary+windowMs+windowMs;assert.equal(await run(45),40,'a quiet window later the full limit is back');
+ }finally{Date.now=realNow;}
+});
+
+test('sign-in limit fails closed when the shared counter fails; other limits keep counting in memory from what they saw',async()=>{
+ const {sharedRateLimit}=await import('../../server/runtime/shared-rate-limit.ts');
+ let fail=false,calls=0;const hit=async(...args:any[])=>{calls++;if(fail)throw new Error('database down');const {counterHit}=await import('../../server/runtime/coordination.ts');return (counterHit as any)(...args);};
+ const signIn=sharedRateLimit({name:'auth',windowMs:900_000,limit:40,hit,value:async()=>{if(fail)throw new Error('database down');return 0;}});
+ fail=true;assert.deepEqual(await Promise.all([1,2,3].map(()=>limiterCall(signIn,'198.51.100.20'))),[503,503,503],'no sign-in attempt goes uncounted');
+ // A general limit: three requests counted by the database, then it fails. The memory fallback already saw those three.
+ fail=false;const api=sharedRateLimit({name:'api-fallback',windowMs:60_000,limit:4,hit});
+ for(let i=0;i<3;i++)assert.equal(await limiterCall(api,'198.51.100.21'),200);
+ fail=true;assert.deepEqual([await limiterCall(api,'198.51.100.21'),await limiterCall(api,'198.51.100.21'),await limiterCall(api,'198.51.100.21')],[200,429,429],
+  'the fallback allows only the one request left, not a fresh four');
+ assert.ok(calls>0);
+});
+
+// The running API on the throwaway SQLite database (started once, shared by the tests below).
+const apiServers:any[]=[];
+async function startApi(){
+ Object.assign(process.env,{STORAGE_PATH:path.join(limitDir,'storage'),ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:path.join(limitDir,'local'),PUBLIC_ORIGIN:'https://engage.example.invalid',
+  TOKEN_ENCRYPTION_KEY:process.env.TOKEN_ENCRYPTION_KEY||Buffer.alloc(32,5).toString('base64'),ENGAGE_CUSTOMER_CARE:'off'});
+ const {createApp}=await import('../../server/app.ts');const app=await createApp();
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));apiServers.push(server);
+ return 'http://127.0.0.1:'+(server.address() as any).port;
+}
+test.after(async()=>{for(const server of apiServers)await new Promise(r=>server.close(r));});
+test('the running API: 50 parallel wrong-password sign-ins from one address let at most 40 reach the sign-in check',async()=>{
+ {
+  const root=await startApi();
+  const statuses=await Promise.all(Array.from({length:50},(_,i)=>fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'nobody'+i+'@limit.invalid',password:'wrong-password-1234'})}).then(r=>r.status)));
+  const through=statuses.filter(s=>s!==429);
+  assert.equal(through.length,40,'exactly the limit reaches the password check: '+statuses.join(','));
+  assert.ok(through.every(s=>s!==200),'no wrong password signs in');
+  // Checking who is signed in is still never counted, even once the limit is used up.
+  assert.notEqual((await fetch(root+'/api/auth/me')).status,429);
+ }
+});
+
+// ---------- per-account lockout: five wrong passwords, however they arrive (security review S1 and S2) ----------
+test('account lockout: 50 parallel wrong passwords from 50 addresses, through two servers, check at most five; then the right password gets 429 with the 15-minute wording',async()=>{
+ const store=await import('../../server/runtime/store.ts'),auth=await import('../../server/runtime/auth.ts');
+ const roots=[await startApi(),await startApi()];
+ const password='correct-'+'x'.repeat(20);
+ const post=(root:string,route:string,body:any,ip:string)=>fetch(root+route,{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':ip},body:JSON.stringify(body)});
+ for(const [label,route,email] of [['account sign-in','/api/auth/login','lock-a@limit.invalid'],['unified sign-in','/api/functions/unifiedLogin','lock-b@limit.invalid']] as const){
+  await store.entity('AuthAccount').create({email,password_hash:await auth.passwordHash(password),role:'user',verified:true,session_version:auth.secret()});
+  const statuses=await Promise.all(Array.from({length:50},(_,i)=>post(roots[i%2],route,{email:i%3?email:email.toUpperCase(),password:'wrong-password-'+i},'192.0.2.'+(i+1)).then(r=>r.status)));
+  assert.equal(statuses.filter(s=>s===401).length,5,label+': exactly five wrong passwords were checked: '+statuses.join(','));
+  assert.equal(statuses.filter(s=>s===429).length,45,label+': every other attempt is refused as locked');
+  const account=(await store.entity('AuthAccount').filter({email},undefined,1))[0];assert.equal(account.failures,5);assert.ok(Date.parse(account.locked_until)>Date.now());
+  // S2: the owner with the right password is told to wait, not that something broke.
+  const right=await post(roots[0],route,{email,password},'192.0.2.200');
+  assert.equal(right.status,429,label+': locked, even with the right password');assert.match((await right.json()).error,/Too many attempts\. Try again in 15 minutes\./);
+ }
+});
+
+test('staff password lockout: 30 parallel wrong passwords from 30 addresses, in any capitalisation, check at most five',async()=>{
+ const store=await import('../../server/runtime/store.ts'),{passwordHash}=await import('../../server/shared/admin-auth.ts');
+ const root=await startApi(),email='staff-lock@limit.invalid',salt='s'.repeat(32),good='staff-correct-password-1234';
+ await store.entity('AdminCredential').create({email,scope:'detent_admin',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString(),salt,password_hash:await passwordHash(good,salt),session_version:'v1',staff_role:'owner'});
+ const statuses=await Promise.all(Array.from({length:30},(_,i)=>fetch(root+'/api/functions/adminPasswordLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.'+(100+i)},body:JSON.stringify({email:i%3?email:email.toUpperCase(),password:'staff-wrong-password-'+String(i).padStart(4,'0')})}).then(r=>r.status)));
+ assert.equal(statuses.filter(s=>s===401).length,5,statuses.join(','));assert.equal(statuses.filter(s=>s===429).length,25);
+ const right=await fetch(root+'/api/functions/unifiedLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.250'},body:JSON.stringify({email,password:good})});
+ assert.equal(right.status,429);assert.match((await right.json()).error,/15 minutes/);
+});
+
+test('pilot password lockout: 30 parallel wrong passwords from 30 addresses, in any capitalisation, check at most five',async()=>{
+ const store=await import('../../server/runtime/store.ts'),pilot=await import('../../server/shared/pilot.ts');
+ const root=await startApi(),email='pilot-lock@limit.invalid',salt='p'.repeat(32),good='pilot-correct-password-123456';
+ const existing=(await store.entity('PilotSettings').filter({name:'pilot'},undefined,1))[0];
+ if(!existing)await store.entity('PilotSettings').create({name:'pilot',enabled:true,version:'pv1'});else await store.entity('PilotSettings').update(existing.id,{enabled:true,version:'pv1'});
+ await store.entity('PilotGrant').create({workspace_id:'ws-pilot',email,salt,password_hash:await pilot.passwordHash(good,salt),version:'pv1',revoked:false,expires_at:new Date(Date.now()+86400000).toISOString(),session_version:'s1'});
+ const statuses=await Promise.all(Array.from({length:30},(_,i)=>fetch(root+'/api/functions/pilotLogin',{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'192.0.2.'+(150+i)},body:JSON.stringify({workspaceId:'ws-pilot',email:i%3?email:email.toUpperCase(),password:'pilot-wrong-password-'+String(i).padStart(8,'0')})}).then(r=>r.status)));
+ assert.equal(statuses.filter(s=>s===401).length,5,statuses.join(','));assert.equal(statuses.filter(s=>s===429).length,25);
+});
+
+test('the SQLite local copy refuses to run several serving processes (its locks hold within one process)',async()=>{
+ const {execFile}=await import('node:child_process');
+ const result:any=await new Promise(resolve=>execFile(process.execPath,['scripts/serve-cluster.mjs','--web','2','--workers','1'],{env:{...process.env,DB_ENGINE:'sqlite'},timeout:20000},(error,stdout,stderr)=>resolve({code:(error as any)?.code??0,stderr})));
+ assert.equal(result.code,1);assert.match(result.stderr,/runs one serving process only/);
+ assert.match(await readFile('docs/LOCAL-COPY.md','utf8'),/One serving process/);
 });

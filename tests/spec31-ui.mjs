@@ -1071,7 +1071,7 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(timers.length===2,'nothing active: it stops asking');
 }
 // e2e-portal: Add to website makes installation code for the local copy (http://localhost), not only for https.
-{const embed=origin=>mount('src/components/embed/EmbedPanel.jsx','EmbedPanel',{...components,FloatingWidgetPreview:'FloatingWidgetPreview',buildSnippet:(o,k)=>'SNIPPET '+o+' '+k,effectiveLogoUrl:()=>'',base44:{functions:{invoke:async()=>({data:{}})}},window:{location:{origin}},URL});
+{const embed=origin=>mount('src/components/embed/EmbedPanel.jsx','EmbedPanel',{...components,sectionEntitled:()=>false,FloatingWidgetPreview:'FloatingWidgetPreview',buildSnippet:(o,k)=>'SNIPPET '+o+' '+k,effectiveLogoUrl:()=>'',base44:{functions:{invoke:async()=>({data:{}})}},window:{location:{origin}},URL});
  const ws={id:'tenant-e',embed_key:'kb_e2e',allowed_origins:[]};
  check(words(embed('http://localhost:8080').render({workspace:ws})).includes('SNIPPET http://localhost:8080 kb_e2e'),'the local copy at http://localhost gets installation code');
  check(words(embed('https://engage.example.invalid').render({workspace:ws})).includes('SNIPPET https://engage.example.invalid kb_e2e'),'an https app address gets installation code');
@@ -1108,5 +1108,21 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(listed().at(-1).region==='EU'&&listed().at(-1).page===1,'a new filter is applied on the server and starts again at page 1');
  nodes(tree).find(n=>n.props?.['aria-label']==='Sort customers').props.onChange({target:{value:'health'}});tree=await settle();tree=await settle();
  check(listed().at(-1).sort==='health','the health sort is done on the server, across every customer');
+}
+// RC2 F4: a filter change while an earlier list request is still running must not let the older answer land last.
+{
+ const care=await import('../src/lib/customerCare.js');
+ const pending=[];const invoke=(name,body)=>name==='listCustomers'?new Promise(resolve=>pending.push({body,resolve})):Promise.resolve({data:{customers:[]}});
+ const answer=(name,stage)=>({data:{items:[{id:name,business_name:name,owner_email:name+'@example.invalid',status:'active',created_date:'2026-12-01T10:00:00Z'}],records:[{workspace_id:name,lifecycle_stage:stage,tags:[]}],total:1,page:1,pages:1,pageSize:50,tags:[],staff:[]}});
+ const list=mount('src/pages/AdminCustomers.jsx','AdminCustomers',{...components,...care,useSearchParams:()=>[new URLSearchParams(''),()=>{}],consoleEntities:{Workspace:{list:async()=>[]}},base44:{functions:{invoke}},
+  Link:'Link',Plus:'Plus',CreateCustomerDialog:'CreateCustomerDialog',CustomerActions:'CustomerActions',DetentSwitchButton:'DetentSwitchButton',CareColumns:'CareColumns',formatDate:value=>String(value).slice(0,10)});
+ let tree=list.render();await flush();tree=list.render();
+ pending[0].resolve(answer('Everyone customer',''));await flush();await flush();tree=list.render();
+ nodes(tree).find(n=>n.props?.['aria-label']==='Lifecycle stage').props.onChange({target:{value:'churned'}});tree=list.render();await flush();tree=list.render();
+ nodes(tree).find(n=>n.props?.['aria-label']==='Lifecycle stage').props.onChange({target:{value:''}});tree=list.render();await flush();tree=list.render();
+ const [,churned,all]=pending;check(churned?.body.stage==='churned'&&all?.body.stage==='','each stage change asks the server again');
+ all.resolve(answer('Everyone again',''));await flush();await flush();tree=list.render();
+ churned.resolve(answer('Churned only','churned'));await flush();await flush();tree=list.render();
+ check(words(tree).includes('Everyone again')&&!words(tree).includes('Churned only'),'an older list answer arriving last does not replace the newer one');
 }
 console.log(checks+' spec v3.1 console checks passed.');

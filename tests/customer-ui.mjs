@@ -1233,6 +1233,32 @@ console.log('9 small talk staff rule checks passed.');
  check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
  check(/<main className="min-h-screen/.test(fs.readFileSync('src/components/AuthLayout.jsx','utf8')),'L5: the sign-in pages have a main landmark');
  check(['src/components/widget/WidgetChat.jsx','src/components/widget/BdAvailability.jsx'].every(f=>!/[" ]animate-spin/.test(fs.readFileSync(f,'utf8'))),'L4: the chat\'s spinners stop when the visitor asks for reduced motion');
+ // L2: the phone section menu marks the edge with more sections beyond it, and brings the current section into view.
+ const {markScrollCue,showCurrentSection}=await import('../src/lib/navScrollCue.js');
+ const navAt=(scrollLeft,clientWidth,scrollWidth)=>({scrollLeft,clientWidth,scrollWidth,dataset:{}});
+ const cues=[navAt(0,372,1227),navAt(400,372,1227),navAt(855,372,1227),navAt(0,240,240)].map(nav=>{markScrollCue(nav);return nav.dataset.more;});
+ check(cues.join(',')==='right,both,left,','L2: the menu fades on the side that has more sections, and not at all when everything fits');
+ const strip={scrollLeft:0,clientWidth:372,scrollWidth:1227,querySelector:()=>({getBoundingClientRect:()=>({left:900,right:980})}),getBoundingClientRect:()=>({left:0,right:372})};
+ showCurrentSection(strip);
+ check(strip.scrollLeft===884,'L2: a current section past the edge is scrolled into view');
+ const portalCss=fs.readFileSync('src/styles/engage-portal.css','utf8');
+ check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
+ // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
+ check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
+ // L8: the conversation log is the only live region for what appears in it, so a holding line or reply is read once.
+ const logPart=chatSource.slice(chatSource.indexOf('role="log"'),chatSource.indexOf('<div ref={endRef} />'));
+ check(logPart.length>200&&!/role="(?:status|alert)"|aria-live=/.test(logPart.slice(logPart.indexOf('className="kb-scroll'))),'L8: no live region is nested inside the conversation log');
+ // L3: each console page has exactly one heading with its title: the page h1 from ConsoleLayout. No panel repeats the
+ // title as its own heading, except where the panel also appears without that h1 (guarded, so it is hidden under it).
+ const nav=await import('../src/lib/workspaceNavigation.js');
+ const titles=new Set([...Object.values(nav.SECTION_COPY),...Object.values(nav.STAFF_SECTION_COPY)].map(copy=>copy[0]));
+ check(/<h1>\{copy\[0\]\}<\/h1>/.test(fs.readFileSync('src/components/ConsoleLayout.jsx','utf8')),'L3: the page title is the page h1');
+ const standalone=new Set(['src/pages/AdminAskDetent.jsx','src/pages/AdminSupport.jsx']);
+ const sources=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?sources(dir+'/'+e.name):e.name.endsWith('.jsx')?[dir+'/'+e.name]:[]);
+ const repeats=sources('src').filter(f=>!standalone.has(f)).flatMap(f=>{const text=fs.readFileSync(f,'utf8');return [...text.matchAll(/<h([1-6])[^>]*>([^<{]+)<\/h\1>/g)]
+  .filter(m=>titles.has(m[2].trim())&&!/(?:!page|platform|showHeading)&&(?:<div>)?$/.test(text.slice(Math.max(0,m.index-20),m.index))).map(m=>f+': '+m[2].trim());});
+ check(repeats.length===0,'L3: no panel repeats its page title as a heading ('+repeats.join('; ')+')');
+ check(['src/pages/AskDetent.jsx','src/pages/AdminAskDetent.jsx'].every(f=>/<AskDetentPanel[^>]*showHeading=\{false\}/.test(fs.readFileSync(f,'utf8'))),'L3: Ask Detent pages show one Ask Detent h1');
  console.log(a11yChecks+' accessibility checks passed.');
 }
 // v0.7 polish D6: the Leads list says Time (not Callback time), shows the appointment type, and gives times in the

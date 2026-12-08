@@ -6,7 +6,7 @@ import {inflateRawSync} from 'node:zlib';
 import os from 'node:os';import path from 'node:path';
 import {loadSource} from './helpers/load-source.ts';
 import {requireStaffRole,staffRole,redact,changedFields,chainOrder,auditStaff} from '../../server/shared/staff-governance.ts';
-import {verifyStaffAudit} from '../../server/shared/staff-audit.ts';
+import {verifyStaffAudit,nextAuditAt,auditOrder,auditHash} from '../../server/shared/staff-audit.ts';
 import {prefillProfile,profileInput,buildTimeline,derivedLifecycle,normaliseTags} from '../../server/shared/customer-record.ts';
 import {runCustomerExport,crc32,publicExport} from '../../server/shared/customer-export.ts';
 import {publicAccount} from '../../server/runtime/auth.ts';
@@ -265,4 +265,20 @@ test('helpers: tags, lifecycle and validation messages, and the audit log and ex
  assert.throws(()=>profileInput({legal_name:'A',lifecycle_stage:'live',website:'not a url'},new Set()),/website/);
  assert.equal(lockKeyFor('manageStaffAudit',{},'x'),null);assert.equal(lockKeyFor('manageCustomerExport',{workspaceId:'ws1'},'x'),null);
  assert.equal(lockKeyFor('manageCustomerRecord',{workspaceId:'ws1'},'x'),'ws1');
+});
+
+// v0.7 audit order: two staff actions in the same millisecond keep the order they happened in (kill.test C1 failed
+// now and then because a listing by created_date put them in random id order).
+test('audit events in the same millisecond get strictly increasing times, and older tied events read in chain order',()=>{
+ const now=Date.parse('2026-12-08T00:20:00.000Z');
+ assert.equal(nextAuditAt('',now),'2026-12-08T00:20:00.000Z');
+ assert.equal(nextAuditAt('2026-12-08T00:20:00.000Z',now),'2026-12-08T00:20:00.001Z','same millisecond: one later');
+ assert.equal(nextAuditAt('2026-12-08T00:20:00.005Z',now),'2026-12-08T00:20:00.006Z','a clock step back never reorders');
+ assert.equal(nextAuditAt('2026-12-08T00:19:59.000Z',now),'2026-12-08T00:20:00.000Z');
+ // Events saved before the rule, all at the same time and listed in random id order, read in chain order.
+ const at='2026-12-08T00:20:00.000Z',chain:any[]=[];let prev='';
+ for(const [i,action] of ['kill_switch.detent.off','kill_switch.customer.off','kill_switch.detent.on','kill_switch.customer.on'].entries()){const event={id:'z'+(9-i),action,at,prev_hash:prev};const hash=auditHash(prev,event);chain.push({...event,hash});prev=hash;}
+ const shuffled=[chain[2],chain[0],chain[3],chain[1]];
+ assert.deepEqual(auditOrder(shuffled,{asc:true}).map((e:any)=>e.action),chain.map(e=>e.action));
+ assert.deepEqual(auditOrder(shuffled).map((e:any)=>e.action),chain.map(e=>e.action).reverse(),'newest first by default');
 });

@@ -20,7 +20,7 @@ export default function ContentLibrary({workspace}){
   catch(e){setError(errorText(e));}finally{setBusy(false);}};
  const remove=async id=>{setBusy(true);try{const r=await call('remove',{id});setItems(r.items);setMessage('Content removed.');}catch(e){setError(errorText(e));}finally{setBusy(false);}};
  return <div className="space-y-6">
-  <div><h2 className="font-display text-3xl">Content</h2><p className="mt-1 text-sm text-muted-foreground">Brochures, guides and case studies the assistant can email to a visitor who asks for them. The assistant only sends items listed here, always asks first, and never treats a send as marketing permission.</p></div>
+  <div><p className="mt-1 text-sm text-muted-foreground">Brochures, guides and case studies the assistant can email to a visitor who asks for them. The assistant only sends items listed here, always asks first, and never treats a send as marketing permission.</p></div>
   {message&&<p role="status" className="text-sm">{message}</p>}{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   <div className="flex justify-end"><Button size="sm" onClick={()=>{setItem({...EMPTY});setFile(null);}}>Add content</Button></div>
   {item&&<form onSubmit={save} aria-label="Content item" className="space-y-3 rounded-md border p-4 text-sm">

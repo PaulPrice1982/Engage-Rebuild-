@@ -85,7 +85,6 @@ export default function DetentActionsPanel({ workspace, adminMode = false }) {
   return (
     <div className="ep-detent-actions space-y-6">
       <section className="ep-card">
-        <h2 className="text-lg font-semibold">Detent Actions</h2>
         <p className="text-sm">Let your assistant do things for visitors, such as checking an order or booking a callback. Describe when to use each action in plain language, choose the details to collect and say what the assistant should say. Engage checks every request before anything runs, and the assistant never sees your web addresses or secrets.</p>
         <p className="text-sm" data-testid="detent-actions-limit">Using {state.count} of {state.limit} Detent Actions on your plan.</p>
         {error && <p role="alert" className="ep-error">{error}</p>}
