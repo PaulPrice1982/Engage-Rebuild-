@@ -78,6 +78,12 @@ Send this list on Tuesday if you can. Tick each item off as it arrives.
    bridal policy pack.
 6. In the same **AI & voice** staff controls, check that **Live conversations**, **Proactive messages**,
    **Detent Actions** and **Shop and payments** are unticked (`docs/DAY-ONE-GATING.md`).
+7. Finish the wizard now, with the assistant kept off. Go through **Portal access**, **Assistant**, **Knowledge**,
+   **Enquiries**, **Team routing** and **Calendar** with what you have (on **Calendar** choose **Internal calendar**;
+   Outlook is connected in Step 7), then on **Review & finish** choose **Finish and keep paused**. Finishing is what
+   publishes the enquiry setup (with the seven bridal questions) and the callback form; the journeys in Step 4 cannot
+   be published before it ("Publish your enquiry setup first."). The assistant stays paused until Step 9. Steps 2 to 7
+   then complete everything in the console.
 
 Check: on **Assistant**, the profile preview should show Sector *Bridal and wedding wear*, the script, and the ten
 *Bridal starter* items.
@@ -116,8 +122,8 @@ Check: on **Assistant**, the profile preview should show Sector *Bridal and wedd
 4. The import lists each `[PLACEHOLDER]` as a **fact needed**. Every one must be answered in approved knowledge from
    Step 3. If the shop does not want something said online, change that step's wording instead.
 5. Open each journey and read it as the shop's best stylist would. Change any wording that does not sound like them.
-6. Publish. Publishing needs the enquiry setup published first. If approval by a second person is switched on, ask
-   Paul or Tom to approve.
+6. Publish. Publishing needs the enquiry setup published first, which finishing the wizard did (Step 1.7). If
+   approval by a second person is switched on, ask Paul or Tom to approve.
 
 7. Open **Instant replies**. After the Step 3 knowledge is approved, Engage prepares replies to common questions.
    Review each one: **Mark as reviewed** if it is right, or **Edit** to use the shop's exact wording. (**Import
@@ -136,14 +142,15 @@ name, email or phone in typed chat. The form collects those.
    - **Who is coming with you?** Short text, optional.
    Do not add your own "Which appointment would you like?" question. With two or more appointment types (Step 7) the
    form asks **Appointment type** first by itself, so a second question would ask the bride twice.
-2. Check the seven *Bridal:* questions in the draft enquiry setup. Untick any the customer does not want asked, then
-   review and publish the enquiry setup.
+   Then choose **Publish callback changes**. Visitors (and the Step 6 test) get the published form only; until you
+   publish, the form stays as it was when the wizard finished.
+2. The seven *Bridal:* questions were published with the enquiry setup when the wizard finished (Step 1.7). This
+   release has no console page to edit them afterwards: if the customer wants one left out, ask Tom.
 3. Whether visitors pick a time is one setting, **How appointment requests are handled**, on **Calendar**. In
    **Enquiry setup**, **How visitors book**, leave **Use How appointment requests are handled** selected (it follows
-   the Calendar setting). Leave it on **Enquiry form only** until Outlook is connected and the
-   test booking in Step 7 works: no times are offered, visitors fill in the enquiry form and the team arranges the
-   time. Then choose **Book into our Outlook diary**, and check the message *"Saved. Engage read your diary
-   successfully, so visitors can now choose a free time."*
+   the Calendar setting). Leave it on **Enquiry form only** for now: no times are offered, visitors fill in the
+   enquiry form and the team arranges the time. Step 7.6 switches it to **Book into our Outlook diary** once Outlook
+   is connected.
 
 ## Step 6. Handover email addresses (about 10 minutes, needs someone at the shop)
 
@@ -186,9 +193,13 @@ a short notice, not the details.
    the length field above becomes **Callback length (minutes)** and applies to callbacks only: set it to how long a
    callback takes (for example 15).
 5. **Publish callback changes**. Nothing reaches visitors until it is published.
-6. Test booking and cancellation exactly as in `docs/GO-LIVE.md` section 16, part B: book a try-on with Tony's details,
-   check the 90-minute event appears in Outlook, cancel it in Leads and check it disappears. Then switch **How
-   appointment requests are handled** to **Book into our Outlook diary** (Step 5).
+6. Under **How appointment requests are handled**, choose **Book into our Outlook diary** and check the message
+   *"Saved. Engage read your diary successfully, so visitors can now choose a free time."* Times are only offered
+   with this setting, so it comes before the test. The assistant is still paused and only on the test page, so no
+   real visitor sees it.
+7. Test booking and cancellation exactly as in `docs/GO-LIVE.md` section 16, part B: book a try-on with Tony's
+   details, check the 90-minute event appears in Outlook, cancel it in Leads and check it disappears. If either fails,
+   set **How appointment requests are handled** back to **Enquiry form only** and tell engineering.
 
 ## Step 8. Test on the internal workspace (about 45 minutes)
 
@@ -208,8 +219,10 @@ a short notice, not the details.
 
 ## Step 9. Switch on
 
-1. **Review & finish**. When the readiness checklist is all green, choose **Finish and activate**. If anything is
-   still waiting on the customer, choose **Finish and keep paused** and switch on after Thursday's call.
+1. The wizard was finished paused in Step 1.7, so switch the assistant on with the Detent switch: Command Centre,
+   **Customers**, the switch button on the customer's row (or open the customer, **Staff controls**), as in
+   `docs/GO-LIVE.md` section 12. If anything is still waiting on the customer, leave it off and switch on after
+   Thursday's call. Allowed websites still list only the test page.
 2. Send the customer the embed code and their portal invitation.
 3. Thursday: walk the customer through EVAL.md cases 1 to 8 on their own site, and collect anything still marked
    "to confirm".

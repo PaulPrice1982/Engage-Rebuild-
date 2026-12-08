@@ -301,6 +301,15 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  for(const doc of operational){const text=read(doc);for(const stale of [/Offer times from my calendar/,/one appointment length/i,/Collect details for my team/])assert.doesNotMatch(text,stale,doc+': '+stale);}
  const allConsole=['src/components/calendar/AppointmentHandling.jsx','src/components/bd/BdHandoffSettings.jsx','src/lib/conversationFlow.js'].map(read).join('\n');
  for(const label of ['How appointment requests are handled','How visitors book','Use How appointment requests are handled','Enquiry form only','Book into our Engage calendar','Book into our Outlook diary','Collect details for my team'])assert.ok(allConsole.includes(label),'console label still exists: '+label);
+// F-1: no step needs something a later step creates. The wizard finish publishes the enquiry setup
+ // (manageCustomerOnboarding/entry.ts:62), which journey publishing needs (conversation-web-authoring.ts:15,37); the
+ // visitor form is the published callback config (callback-config.ts:5); times are offered only under the diary option.
+ const at=(text:string)=>{const i=tony.indexOf(text);assert.ok(i>=0,'TONY-SETUP has: '+text);return i;};
+ assert.ok(at('choose **Finish and keep paused**')<at('6. Publish. Publishing needs the enquiry setup published first'),'wizard finished before journeys publish');
+ const step5=tony.slice(at('## Step 5.'),at('## Step 6.'));assert.match(step5,/Then choose \*\*Publish callback changes\*\*/,'Step 5 publishes the form before the Step 6 test');
+ assert.ok(at('## Step 5.')<at('4. Send a test: in **Try assistant**'),'form published before the test callback');
+ assert.ok(at('choose **Book into our Outlook diary** and check the message')<at('Test booking and cancellation exactly as'),'times switched on before the test booking');
+ assert.doesNotMatch(tony,/choose \*\*Finish and activate\*\*/,'switch-on is the Detent switch after a paused finish');
  const testWorkspace=read('docs/GO-LIVE-TEST-WORKSPACE.md');
  assert.match(testWorkspace,/How appointment requests are handled: choose Book into our Engage calendar/,'the test workspace offers calendar times');
  assert.match(read('scripts/smoke-prod.mjs'),/name:'callback: open times listed',status:av\.status!==200\?'FAIL':slots\.length\?'PASS':'WARN'/,'the smoke test expects open times, which is why');

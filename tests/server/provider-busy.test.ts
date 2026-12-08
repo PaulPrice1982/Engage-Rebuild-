@@ -107,7 +107,10 @@ test('429 on every try: a calm line and the enquiry form, recorded as provider_b
  assert.equal(body.answer,PROVIDER_BUSY_LINE);assert.equal(body.answerStatus,'provider_busy');
  assert.equal(calls.length,3,'two retries');assert.deepEqual(waits,[500,1500]);
  assert.equal(body.bd?.detailsRequired,true);assert.equal(body.bd?.enquiryOnly,true,'the enquiry form opens');
- assert.doesNotMatch(JSON.stringify(body),/429|rate.?limit|Live connection/i,'no provider detail reaches the visitor');
+ // The random session token and record ids are hex and can contain "429" by chance (a flaky failure), so they are left
+ // out; every other field the visitor receives is still checked.
+ const {sessionToken:_token,conversationId:_conversation,messageId:_message,questionMessageId:_question,...visible}=body as any;
+ assert.doesNotMatch(JSON.stringify(visible),/429|rate.?limit|Live connection/i,'no provider detail reaches the visitor');
  const message=lastAgent(ctx);
  assert.equal(message.content,PROVIDER_BUSY_LINE);assert.equal(message.turn_trace.answer_status,'provider_busy');assert.equal(message.turn_trace.delivery,'provider_busy');
  assert.deepEqual(message.turn_trace.provider.failures,['rate_limit','rate_limit','rate_limit']);
