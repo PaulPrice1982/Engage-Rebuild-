@@ -1,4 +1,7 @@
 import {emailDisplay,emailCaption} from '@/lib/contactDisplay';
+import {ALL_HOLDING_LINES,nextHoldingLine} from '../../../server/shared/holding-lines.mjs';
+// The line ends with an ellipsis on screen while the reply is being checked.
+const onScreenHolding=(line)=>String(line).replace(/[.!]$/,'')+'…';
 import ConversationForm from './ConversationForm';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Loader2, X, Mic, Square, Volume2 } from 'lucide-react';
@@ -148,9 +151,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // Holding line: shown only when a reply is still being checked after half a second, so instant replies never flash it.
   const [slowReply, setSlowReply] = useState(false);
   // v0.14: a varied holding line, never the same twice running (Live's own line replaces it when it arrives).
-  const holdingLines=['Let me just check that for you…','Bear with me one moment…','Let me find that for you…','Let me just have a look…','One second, I’ll check…'];
-  const lastHolding=useRef(-1);
-  const [holdingLine,setHoldingLine]=useState(holdingLines[0]);
+  // RC2.1: the shared set of 50 (server/shared/holding-lines.mjs), none repeated in a conversation until all are used,
+  // and never two in a row starting with the same word.
+  const usedHolding=useRef([]);
+  const [holdingLine,setHoldingLine]=useState(()=>onScreenHolding(ALL_HOLDING_LINES[0]));
   const framed = typeof window !== 'undefined' && window.self !== window.top;
   // Spec v3.2 C1: switched off mid-conversation. Any voice call stops, the line is written and spoken once, and the
   // chat accepts nothing more. The embed script removes the launcher when the visitor closes the chat.
@@ -233,7 +237,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   }, [messages, busy, slowReply]);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
-    let next=Math.floor(Math.random()*holdingLines.length);if(next===lastHolding.current)next=(next+1)%holdingLines.length;lastHolding.current=next;setHoldingLine(shopTurnRef.current?'Checking with the shop…':holdingLines[next]);
+    const line=nextHoldingLine(usedHolding.current);usedHolding.current=[...usedHolding.current,line];setHoldingLine(shopTurnRef.current?'Checking with the shop…':onScreenHolding(line));
     const timer=setTimeout(()=>setSlowReply(true),500);
     return ()=>clearTimeout(timer);
   }, [busy]);

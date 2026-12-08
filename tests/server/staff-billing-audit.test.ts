@@ -228,6 +228,7 @@ test('audit chain: keyed events cannot be forged with a plain hash, and checkpoi
   const sent:any[]=[];
   const anchor=await anchorStaffAudit({ordered:chainOrder(events),file,now:new Date('2026-12-08T01:00:00Z'),log:()=>{},send:async(mail:any)=>sent.push(mail),to:'owner@detent.example'});
   assert.equal(anchor.count,3);assert.equal(anchor.emailed,true);assert.equal(sent.length,1);assert.match(sent[0].body,/Latest event hash: [a-f0-9]{64}/);
+  assert.match(sent[0].subject,/checkpoint 08\/12\/2026$/,'the subject date is DD/MM/YYYY, as everything a person reads');
   await anchorStaffAudit({ordered:chainOrder(events),file,now:new Date('2026-12-08T01:15:00Z'),log:()=>{},send:async(mail:any)=>sent.push(mail),to:'owner@detent.example'});
   assert.equal(sent.length,1,'one email a day');assert.equal((await readAnchors(file)).length,1,'an unchanged head is not written again');
   const truncated=chainOrder(events).slice(0,2);
