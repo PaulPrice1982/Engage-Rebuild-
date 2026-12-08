@@ -315,6 +315,23 @@ export function weddingDate(ctx:any){
  return null;
 }
 export const URGENT_DAYS=56;
+// Review M6: why a handover is urgent, first in the subject, the At a glance line and Leads. A wedding within 8 weeks
+// ("Urgent: wedding on 18/01/2027"), a callback for today ("Urgent: callback today": a callback booked for today, or
+// one asked for "today" on a request made today), or a conversation the policy marked urgent. Safeguarding wins: a
+// handle-with-care handover is never marked urgent. until (YYYY-MM-DD) is when it stops being urgent in Leads.
+const TODAY_WORDS=/\b(today|this (morning|afternoon|evening)|tonight|asap|as soon as possible|right away|straight away|urgently)\b/i;
+export function urgency(ctx:any,now=new Date()){
+ if(ctx.safeguarding)return {urgent:false,reason:'',text:'',until:''};
+ const r=ctx.record,today=dayIn(ctx.timezone,now),wedding=weddingDate(ctx);
+ if(wedding?.iso){const days=Math.round((Date.parse(wedding.iso+'T12:00:00Z')-Date.parse(today+'T12:00:00Z'))/86400000);
+  if(days>=0&&days<=URGENT_DAYS)return {urgent:true,reason:'wedding',text:'Urgent: '+(wedding.label==='Event'?'event':'wedding')+' on '+ukDay(wedding.iso),until:wedding.iso};}
+ const callback=ctx.type==='callback';
+ const startToday=!!r.start&&bookingStatus(ctx.kind,r)!=='cancelled'&&dayIn(ctx.timezone,new Date(r.start))===today;
+ const askedToday=!r.start&&TODAY_WORDS.test(String(r.preferred_time||''))&&!!r.created_date&&dayIn(ctx.timezone,new Date(r.created_date))===today;
+ if(callback&&(startToday||askedToday))return {urgent:true,reason:'callback_today',text:'Urgent: callback today',until:today};
+ if(r.qualification_outcome?.route==='urgent')return {urgent:true,reason:'route',text:'Urgent: they said it is urgent',until:''};
+ return {urgent:false,reason:'',text:'',until:''};
+}
 // Review change 2: one deterministic block, built from the record (never the model), first in every email and in the
 // Handover panel. It says what to do, when, and how to reach them; the subject uses the same status.
 export function atAGlance(ctx:any,now=new Date()){
@@ -338,12 +355,12 @@ export function atAGlance(ctx:any,now=new Date()){
   weddingLine=wedding.label+': '+(wedding.iso?ukDay(wedding.iso):wedding.text)+away+(wedding.source==='chat'?', from the chat':'');
  }
  const soon=days!==null&&days>=0&&days<=URGENT_DAYS;
- const urgent=r.qualification_outcome?.route==='urgent'||soon;
+ const u=urgency(ctx,now),urgent=u.urgent;
  const chat=ctx.chatContact||{};
  const contact={name:clean(r.name||chat.name,120),phone:clean(r.phone||chat.phone,60),email:clean(r.email||chat.email,254),fromChat:!r.email&&!r.phone&&!!(chat.email||chat.phone)};
  const contactLine=[contact.name,contact.phone,contact.email].filter(Boolean).join(' | ')+(contact.fromChat?' (typed in chat, not verified)':'');
- const head=(urgent?'URGENT'+(soon?' (wedding within 8 weeks)':'')+': ':'')+status_line+'.';
- return {status,urgent,soon,head,statusLine:status_line,contact,contactLine:contactLine||'No contact details were given.',weddingLine,slot,
+ const head=(urgent?u.text+'. ':'')+status_line+'.';
+ return {status,urgent,urgency:u,soon,head,statusLine:status_line,contact,contactLine:contactLine||'No contact details were given.',weddingLine,slot,
   lines:[head,contactLine||'No contact details were given.',...(weddingLine?[weddingLine]:[])]};
 }
 const telHref=(phone:string)=>'tel:'+phone.replace(/[^\d+]/g,'');
@@ -402,7 +419,7 @@ export function briefInput(ctx:any,now=new Date()){
  if(transcript.length>24000)transcript='(earlier messages omitted)\n'+transcript.slice(-24000);
  const g=atAGlance(ctx,now),route=ctx.route&&['safe_escalation','urgent'].includes(ctx.record.qualification_outcome?.route)?ctx.route:null;
  return 'Today: '+ukDay(dayIn(ctx.timezone,now))+' ('+ctx.timezone+')\nRequest: '+KIND_LABELS[ctx.type]+'\nBooking status: '+BOOKING_STATUS_WORDS[g.status]+(g.slot?'\nTime: '+g.slot:'')+
-  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(g.urgent?'\nUrgent: yes':'')+'\nFirst name: '+(ctx.firstName||'not given')+
+  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(g.urgent?'\n'+g.urgency.text:'')+'\nFirst name: '+(ctx.firstName||'not given')+
   '\n\nSaved details:\n'+(details||'none')+'\n\nConversation:\n'+(transcript||'(no messages kept)');
 }
 const textModel=(workspace:any)=>{const model=tenantAI(workspace||{}).answer_model;return AI_CATALOG.answer_models.openai.includes(model)?model:'gpt-4.1-mini';};
@@ -464,7 +481,9 @@ export function handoverSubject(ctx:any){
  if(g.slot)facts.unshift(g.status==='confirmed'?g.slot:g.status==='unconfirmed'?g.slot+' NOT confirmed':g.slot+' cancelled');
  else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
  // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
- const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?'Urgent: ':'';
+ // Review M6: "Urgent: wedding on <date>" or "Urgent: callback today" first; safeguarding wins over urgency.
+ const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?g.urgency.text+'. ':'';
+ if(g.urgency.reason==='wedding')for(let i=facts.length-1;i>=0;i--)if(/wedding|event/i.test(facts[i])&&/\d{2}\/\d{2}\/\d{4}|\d{4}-\d{2}-\d{2}/.test(facts[i]))facts.splice(i,1);
  // The label follows the record's booking status (H1): booked only when the calendar confirmed the time.
  const label=g.status==='confirmed'?BOOKED_LABELS[isAppointment(ctx.type)?'appointment':'callback']:ctx.type==='booked'?KIND_LABELS.appointment:KIND_LABELS[ctx.type];
  return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
@@ -559,7 +578,7 @@ export async function processHandover(service:any,{workspace,kind,id,regenerate=
  let handover=ctx.record.handover||{};
  if(!handover.brief||regenerate){
   const brief=await generateBrief(service,ctx,{invoke});
-  handover=await save(h=>{const version=(Number(h.brief?.version)||0)+1;return {kind:ctx.type,safeguarding:ctx.safeguarding||'',brief:{...brief,version},brief_versions:[...(h.brief_versions||[]),...(h.brief?[h.brief]:[])].slice(-5)};});
+  handover=await save(h=>{const version=(Number(h.brief?.version)||0)+1;const u=urgency(ctx);return {kind:ctx.type,safeguarding:ctx.safeguarding||'',urgent:u.urgent?{reason:u.reason,text:u.text,until:u.until}:null,brief:{...brief,version},brief_versions:[...(h.brief_versions||[]),...(h.brief?[h.brief]:[])].slice(-5)};});
   if(regenerate&&!resend)return {brief:handover.brief};
  }
  const email=handover.email||{};

@@ -21,7 +21,7 @@ const auth=await import('../../server/runtime/auth.ts');
 const {createApp}=await import('../../server/app.ts');
 const {seedBridalWorkspace,BRIDAL_OWNER,BRIDAL_PASSWORD}=await import('../../scripts/e2e-booking-seed.ts');
 const handover=await import('../../server/shared/handover.ts');
-const {normaliseLead}=await import('../../server/shared/unified-leads.ts');
+const {normaliseLead,activeUrgency}=await import('../../server/shared/unified-leads.ts');
 const app=await createApp();
 const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('listening',resolve));
 const API='http://127.0.0.1:'+(server.address() as any).port;
@@ -196,18 +196,18 @@ test('At a glance: status, UK time, tap-to-call, wedding date and weeks away, ur
    {role:'visitor',content:'Reviewed callback request: {"name":"Priya Shah","email":"priya@example.invalid","phone":"07700 900222"}',created_date:'2026-12-07T23:08:00Z'}]});
  const g=handover.atAGlance(ctx,NOW);
  assert.equal(g.urgent,true);
- assert.match(g.head,/^URGENT \(wedding within 8 weeks\): New appointment request|^URGENT \(wedding within 8 weeks\): Appointment request, preferred time: Today, any time after 4pm/);
+ assert.equal(g.head,'Urgent: wedding on 18/01/2027. Appointment request, preferred time: Today, any time after 4pm. Agree a time with them.');
  assert.equal(g.lines[1],'Priya Shah | 07700 900222 | priya@example.invalid');
  assert.equal(g.lines[2],'Wedding: 18/01/2027 (6 weeks away), from the chat');
- assert.match(handover.handoverSubject(ctx),/^Urgent: New appointment request: Priya, preferred Today, any time after 4pm, wedding 18\/01\/2027 /);
+ assert.match(handover.handoverSubject(ctx),/^Urgent: wedding on 18\/01\/2027\. New appointment request: Priya, preferred Today, any time after 4pm \(Ivory Lane Bridal, ref /,'urgency first, the date not repeated');
  const mail=handover.handoverEmail(ctx,{text:'Brief text.',source:'ai'});
- assert.match(mail.body,/^AT A GLANCE\n\nURGENT/);
+ assert.match(mail.body,/^AT A GLANCE\n\nUrgent: wedding on 18\/01\/2027\. /);
  assert.ok(mail.html.includes('href="tel:07700900222"'),'tap to call');assert.ok(mail.html.includes('href="mailto:priya@example.invalid"'));
  // Form lines (fix-qa form-evidence.ts) are not the visitor's words, and their JSON is never shown or given to the model.
  assert.match(mail.body,/\] Form: Sent the request form with their contact details\./);
  assert.ok(!mail.body.includes('{"name"')&&!mail.html.includes('{&quot;name'));
  assert.doesNotMatch(handover.briefInput(ctx,NOW),/Notice|Reviewed callback/);
- assert.match(handover.briefInput(ctx,NOW),/Wedding: 18\/01\/2027 \(6 weeks away\)/);assert.match(handover.briefInput(ctx,NOW),/Urgent: yes/);
+ assert.match(handover.briefInput(ctx,NOW),/Wedding: 18\/01\/2027 \(6 weeks away\)/);assert.match(handover.briefInput(ctx,NOW),/\nUrgent: wedding on 18\/01\/2027/);
  // Long unbroken text wraps on a 375px phone.
  assert.match(mail.html,/overflow-wrap:anywhere/);
  // The fallback carries the wedding date and their own words.
@@ -395,4 +395,49 @@ test('L5: no update when the team was never emailed the booking or no address is
  assert.equal(outbox().slice(before).filter((m:any)=>/^Cancelled: /.test(m.subject)).length,0);
  // Not cancelled: nothing.
  assert.equal((await handover.notifyCancellation(svc,{workspaceId:ws.id,id:'missing-id'})).skipped,'missing');
+});
+
+// ---------------------------------------------------------------- M6: urgency
+
+test('M6: a callback for today is urgent, safeguarding wins over urgency, and urgency expires in Leads',()=>{
+ const today='2026-12-07T23:10:00Z';
+ const asked=ctxFor('LeadRequest',{name:'Priya Shah',request_type:'callback',preferred_time:'Today please, after 4pm',created_date:'2026-12-07T21:00:00Z'});
+ assert.equal(asked.type,'callback');
+ assert.equal(handover.urgency(asked,new Date(today)).text,'Urgent: callback today');
+ assert.match(handover.atAGlance(asked,new Date(today)).head,/^Urgent: callback today\. Callback request/);
+ assert.equal(handover.urgency(asked,new Date('2026-12-09T10:00:00Z')).urgent,false,'"today" on an older request is not today');
+ const booked=ctxFor('CallbackRequest',{name:'Kate Fern',appointment_kind:'callback',start:'2026-12-07T16:00:00Z',reservation_state:'reserved',status:'Scheduled'});
+ assert.equal(handover.urgency(booked,new Date(today)).reason,'callback_today');
+ assert.equal(handover.urgency(booked,new Date('2026-12-06T10:00:00Z')).urgent,false);
+ // Safeguarding wins: a wedding in 6 weeks with a safeguarding signal is handled with care, never "Urgent".
+ const care=ctxFor('LeadRequest',{name:'Emma Lowe',request_type:'enquiry'},{safeguarding:'distress',messages:[{role:'visitor',content:'Our wedding is on 18/01/2027.',created_date:'2026-12-07T23:00:00Z'}]});
+ assert.equal(handover.urgency(care,NOW).urgent,false);
+ assert.match(handover.handoverSubject(care),/^Handle with care: /);assert.doesNotMatch(handover.handoverSubject(care)+handover.atAGlance(care,NOW).head,/Urgent/);
+ // Leads: shown while it applies, not after the date or once closed.
+ const wedding={reason:'wedding',text:'Urgent: wedding on 18/01/2027',until:'2027-01-18'};
+ assert.equal(activeUrgency(wedding,'New',new Date('2026-12-08T09:00:00Z')),'Urgent: wedding on 18/01/2027');
+ assert.equal(activeUrgency(wedding,'New',new Date('2027-01-19T09:00:00Z')),'','after the wedding');
+ assert.equal(activeUrgency(wedding,'Closed',new Date('2026-12-08T09:00:00Z')),'','closed');
+ assert.equal(activeUrgency({reason:'callback_today',text:'Urgent: callback today',until:'2026-12-08'},'New',new Date('2026-12-09T08:00:00Z')),'','next day');
+});
+
+test('M6: an urgent handover is stored with its reason and listed first in Leads',async()=>{
+ const ws=await workspace();
+ const soon=new Date(Date.now()+28*86400000),date=String(soon.getUTCDate()).padStart(2,'0')+'/'+String(soon.getUTCMonth()+1).padStart(2,'0')+'/'+soon.getUTCFullYear();
+ const v=visitor(ws.embed_key);
+ await v.say('Hello, can I book a bridal appointment please? My wedding is on '+date+'.');
+ const saved=await v.call('manageLeadRequest',{action:'submit',name:'Tara Bell',email:'tara@example.invalid',phone:'07700 900432',details:'Bridal appointment',preferredTime:'Saturday',requestType:'booking',timezone:'Europe/London',consent:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const row:any=await waitFor(async()=>{const r=await store.entity('LeadRequest').get(saved.data.id);return r.handover?.brief?r:null;});
+ assert.deepEqual(row.handover.urgent,{reason:'wedding',text:'Urgent: wedding on '+date,until:row.handover.urgent.until});
+ const mail:any=await waitFor(()=>outbox().find((m:any)=>m.to===TEAM&&/Tara/.test(m.subject)));
+ assert.ok(mail.subject.startsWith('Urgent: wedding on '+date+'. New appointment request: Tara'),mail.subject);
+ // A later, ordinary request does not push it down.
+ const later=visitor(ws.embed_key);await later.say('Hello, can I book a bridal appointment please?');
+ const plain=await later.call('manageLeadRequest',{action:'submit',name:'Lily Hart',email:'lily.h@example.invalid',phone:'07700 900433',details:'Bridal appointment',preferredTime:'Friday',requestType:'booking',timezone:'Europe/London',consent:true});
+ assert.equal(plain.status,200);
+ const owner=await signIn(BRIDAL_OWNER,BRIDAL_PASSWORD);
+ const leads=await owner('manageLeads',{workspaceId:ws.id});
+ assert.equal(leads.data.items[0].requestId,saved.data.id,'urgent first');assert.equal(leads.data.items[0].urgent,'Urgent: wedding on '+date);
+ assert.ok(leads.data.counts.urgent>=1);
 });
