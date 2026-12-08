@@ -109,3 +109,18 @@ test('RC2.1 speed: the lookup memo shares one search, expires, forgets failures;
  try{process.env.LIVE_VOICE_PREFETCH='off';assert.equal(liveVoicePrefetchEnabled(),false);delete process.env.LIVE_VOICE_PREFETCH;assert.equal(liveVoicePrefetchEnabled(),true);}
  finally{if(before===undefined)delete process.env.LIVE_VOICE_PREFETCH;else process.env.LIVE_VOICE_PREFETCH=before;}
 });
+
+test('L-RC21-3: with a slow visitor save, a search-only reply is still saved after the visitor\'s words',async()=>{
+ const order:string[]=[];let release:(()=>void)|null=null;
+ const brain=createLiveVoiceBrain({send:()=>{},prefetch:()=>{},tools:async()=>({results:[]}),
+  saveVisitor:()=>new Promise(resolve=>{release=()=>{order.push('visitor');resolve({id:'m1'});};}),
+  saveAgent:async()=>{order.push('agent');return {};},onTurn:()=>{}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'How long is a fitting?'});
+ await brain.handle(done([call('search_knowledge',{query:'fitting'})]));
+ const answer=brain.handle(done([msg('A fitting lasts an hour.')]));
+ await new Promise(resolve=>setTimeout(resolve,1700));
+ assert.deepEqual(order,[],'Past the old 1.5 s limit the reply still waits for the visitor\'s words');
+ release?.();await answer;
+ assert.deepEqual(order,['visitor','agent']);
+});
