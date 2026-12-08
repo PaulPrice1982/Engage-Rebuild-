@@ -457,4 +457,159 @@ test('docs/PRIVACY-REQUESTS.md names every table with an email, phone or visitor
  for(const phrase of ['platform owner','one calendar month','privacy-subject-erasures.jsonl','PRIVACY_ERASURE_LEDGER','Confirm the person is gone'])assert.ok(doc.includes(phrase),phrase);
  assert.doesNotMatch(doc,/—/,'no em dashes');
  for(const linked of ['docs/GO-LIVE.md','docs/SECURITY-REVIEW-v07.md'])assert.match(await readFile(linked,'utf8'),/PRIVACY-REQUESTS\.md/,linked+' links the procedure');
+ // RC2.1 (#44): the in-product action covers the same tables. Every table the scan found is erased or anonymised by the
+ // action, or listed in SUBJECT_NOT_ERASED with a reason; and the action's order and D/A match section 3 rows 1 to 20.
+ const {SUBJECT_TABLES,SUBJECT_NOT_ERASED}=await import('../../server/shared/subject-request.ts');
+ const handled=new Set<string>(SUBJECT_TABLES.map(t=>t.entity));
+ for(const table of tables.keys()){
+  assert.ok(handled.has(table)!==(table in SUBJECT_NOT_ERASED),table+' ('+[...tables.get(table)!].join(', ')+') must be handled by the subject action or listed in SUBJECT_NOT_ERASED, not both and not neither');
+  if(table in SUBJECT_NOT_ERASED)assert.ok(SUBJECT_NOT_ERASED[table].length>=20,table+' needs a real reason');
+ }
+ const rows=[...doc.matchAll(/^\| (\d+) \| `\[engage\]\.\[([A-Za-z]+)\]` \| [^|]+ \| ([DA])\b/gm)].filter(m=>Number(m[1])<=20).map(m=>[m[2],m[3]==='D'?'delete':'anonymise']);
+ assert.deepEqual(SUBJECT_TABLES.map(t=>[t.entity,t.action]),rows,'the action erases the section 3 tables in the documented order (children first) with the documented action');
+ for(const phrase of ["One person's data",'manageSubjectRequest','customer.subject_erased','customer.subject_exported','manual procedure'])assert.ok(doc.includes(phrase),'the procedure describes the in-product action: '+phrase);
+});
+
+// ---------- auditor #44 (RC2.1): one person's subject access or erasure request, in the product ----------
+// Customer A holds the person (found by email in another case, and by phone in another format) and someone else;
+// customer B holds a record with the same email, which must never be touched. Synthetic data only.
+const PERSON='Jo.Visitor@Example.com',PHONE='07700 900123';
+function subjectFixture(){
+ const order=(id:string,ws:string,conversation:string,email:string)=>({id,workspace_id:ws,conversation_id:conversation,customer:{email,name:'Jo'},customer_email_digest:createHashOf('engage-order-email|'+email.toLowerCase())});
+ return memoryService({
+  Workspace:[{id:'A',business_name:'Bridal Synthetic',owner_email:'boss@shop.example'},{id:'B',business_name:'Other Shop',owner_email:'b@other.example'}],
+  StaffAuditEvent:[],
+  LeadRequest:[{id:'L1',workspace_id:'A',email:'jo.visitor@example.com',phone:'',conversation_id:'C1',conversation_ids:['C1','C2']},{id:'L2',workspace_id:'A',email:'someone@else.example',conversation_id:'C9'},{id:'LB',workspace_id:'B',email:'jo.visitor@example.com',conversation_id:'CB'}],
+  Contact:[{id:'K1',workspace_id:'A',email:'',phone:'+44 7700 900123'},{id:'KB',workspace_id:'B',phone:'07700900123'}],
+  Booking:[{id:'B1',workspace_id:'A',visitor_email:'JO.VISITOR@example.com',conversation_id:'C3'},{id:'BB',workspace_id:'B',visitor_email:'jo.visitor@example.com',conversation_id:'CB'}],
+  CallbackRequest:[{id:'R1',workspace_id:'A',contact_id:'K1',conversation_id:'C3'}],
+  CallbackActivity:[{id:'RA1',workspace_id:'A',request_id:'R1',detail:'Called back'}],
+  Conversation:[{id:'C1',workspace_id:'A',visitor_id:'vis-1',created_date:'2026-11-01T10:00:00Z'},{id:'C2',workspace_id:'A',visitor_id:'vis-1',created_date:'2026-11-02T10:00:00Z'},
+   {id:'C3',workspace_id:'A',visitor_id:'vis-3',created_date:'2026-11-03T10:00:00Z'},{id:'C4',workspace_id:'A',visitor_id:'vis-1',created_date:'2026-11-04T10:00:00Z'},
+   {id:'C9',workspace_id:'A',visitor_id:'vis-9',created_date:'2026-11-05T10:00:00Z'},{id:'CB',workspace_id:'B',visitor_id:'vis-1',created_date:'2026-11-01T10:00:00Z'}],
+  Message:[{id:'M1',workspace_id:'A',conversation_id:'C1',role:'visitor',content:'Hello'},{id:'M2',workspace_id:'A',conversation_id:'C1',role:'agent',content:'Hi'},{id:'M3',workspace_id:'A',conversation_id:'C4',role:'visitor',content:'Me again'},
+   {id:'M9',workspace_id:'A',conversation_id:'C9',role:'visitor',content:'Ask jo.visitor@example.com'},{id:'MB',workspace_id:'B',conversation_id:'CB',role:'visitor',content:'Other shop'}],
+  ConversationArchive:[{id:'X1',workspace_id:'A',conversation_id:'C1',ciphertext:'CIPHER'}],
+  LeadAnswer:[{id:'LA1',workspace_id:'A',lead_id:'L1',value:'Ivory'}],LeadActivity:[{id:'LC1',workspace_id:'A',lead_id:'L1'}],
+  ContentSend:[{id:'S1',workspace_id:'A',recipient:'jo.visitor@example.com',visitor_key:'other'},{id:'S2',workspace_id:'A',visitor_key:'vis-1',recipient:''}],
+  PipelineEvent:[{id:'P1',workspace_id:'A',visitor_key:'vis-1'},{id:'P9',workspace_id:'A',visitor_key:'vis-9'},{id:'PB',workspace_id:'B',visitor_key:'vis-1'}],
+  DetentActionRun:[{id:'D1',workspace_id:'A',conversation_id:'',visitor_key:createHashOf('vis-3').slice(0,32)}],
+  CommunicationLog:[{id:'E1',workspace_id:'A',recipient:'jo.visitor@example.com'},{id:'EB',workspace_id:'B',recipient:'jo.visitor@example.com'}],
+  CommerceOrder:[order('O1','A','','Jo.Visitor@example.com'),order('OB','B','','jo.visitor@example.com')],CommerceOrderEvent:[{id:'OE1',workspace_id:'A',order_id:'O1',detail:'Paid by Jo'}],
+  AgentUsage:[{id:'U1',workspace_id:'A',conversation_id:'C1',duration_seconds:60}],
+ });
+}
+import {createHash as createHashNode} from 'node:crypto';
+function createHashOf(text:string){return createHashNode('sha256').update(text).digest('hex');}
+// The memory service has no $regex; the store's is a case-insensitive "contains" on one field (runtime/sql-filter.ts).
+const withSearch=(f:any)=>{const base=withList(f);return {entities:new Proxy({},{get:(_t,name:string)=>{const entity=base.entities[name];return {...entity,filter:async(q:any,...rest:any[])=>{
+ const search=Object.entries<any>(q||{}).find(([,v])=>v&&typeof v==='object'&&'$regex' in v);if(!search)return entity.filter(q,...rest);
+ const [field,{$regex}]=search,needle=String($regex).replace(/\\(.)/g,'$1').toLowerCase(),rest2={...q};delete rest2[field];
+ return (await entity.filter(rest2,...rest)).filter((row:any)=>String(row[field]??'').toLowerCase().includes(needle));}};}})};};
+async function subjectHandler(f:any,state:{user:any},ledger:string[]){
+ const service=withSearch(f);
+ const {default:handler}=await loadSource('server/functions/manageSubjectRequest/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},'../../shared/pilot.ts':{requestUser:async()=>state.user},'../../runtime/store.ts':{atomic:f.lock}});
+ return async(body:any)=>{const res=await handler(new Request('https://engage.example/api/functions/manageSubjectRequest',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}),{writeLedger:async(line:string)=>{ledger.push(line);},now:()=>new Date('2026-12-08T10:00:00Z')});
+  const text=await res.text();let data:any;try{data=JSON.parse(text);}catch{data=text;}return {status:res.status,data,headers:res.headers,text};};
+}
+
+test('#44 one person: owner only, finds by email in any case and phone in any format within one customer, and previews counts',async()=>{
+ const f=subjectFixture(),state={user:ADMIN},ledger:string[]=[];const call=await subjectHandler(f,state,ledger);
+ assert.equal((await call({action:'preview',email:PERSON})).status,403,'an administrator is refused');
+ state.user={email:'ops@detent.example',role:'admin'};assert.equal((await call({action:'preview',email:PERSON})).status,403,'no staff role reads as administrator');
+ const prev=process.env.ENGAGE_PLATFORM_OWNERS;process.env.ENGAGE_PLATFORM_OWNERS='ops@detent.example';
+ try{assert.equal((await call({action:'preview',email:PERSON})).status,200,'an ENGAGE_PLATFORM_OWNERS email is an owner');}finally{if(prev===undefined)delete process.env.ENGAGE_PLATFORM_OWNERS;else process.env.ENGAGE_PLATFORM_OWNERS=prev;}
+ state.user=OWNER;
+ assert.equal((await call({action:'preview'})).status,400,'an email or phone is needed');
+ assert.equal((await call({action:'preview',email:'not-an-email'})).status,400);
+ assert.equal((await call({action:'preview',email:PERSON,workspaceId:'nope'})).status,404);
+ const {data}=await call({action:'preview',email:PERSON,phone:PHONE});
+ const count=(entity:string)=>data.tables.find((t:any)=>t.entity===entity).count;
+ // Lead L1 (email, lower case), booking B1 (email, upper case), contact K1 (phone stored as +44 7700 900123).
+ assert.deepEqual([count('LeadRequest'),count('Booking'),count('Contact'),count('CallbackRequest'),count('CallbackActivity')],[1,1,1,1,1]);
+ // C1 and C2 from the lead, C3 from the booking and callback, C4 from the same browser as C1; C9 only mentions the email.
+ assert.deepEqual(data.conversations.map((c:any)=>[c.id,c.found_by.join('+'),c.selected]),[['C1','lead',true],['C2','lead',true],['C3','booking+callback',true],['C4','browser',true],['C9','mention',false]]);
+ assert.deepEqual([count('Conversation'),count('Message'),count('ConversationArchive'),count('PipelineEvent'),count('ContentSend'),count('DetentActionRun'),count('CommunicationLog'),count('CommerceOrder'),count('CommerceOrderEvent'),count('AgentUsage')],[4,3,1,1,2,1,1,1,1,1]);
+ assert.equal(data.total,data.tables.reduce((n:number,t:any)=>n+t.count,0));
+ assert.doesNotMatch(JSON.stringify(data),/jo\.visitor|7700|Hello|Ivory/i,'the preview shows ids, dates and counts, not the person’s details or messages');
+ // The owner can leave out a shared-device conversation and add one that only mentions the person.
+ const adjusted=(await call({action:'preview',email:PERSON,phone:PHONE,exclude:['C4'],include:['C9']})).data;
+ assert.deepEqual(adjusted.conversations.filter((c:any)=>c.selected).map((c:any)=>c.id),['C1','C2','C3','C9']);
+ // Phone only, typed differently again, still finds the contact; nothing from customer B ever appears.
+ const byPhone=(await call({action:'preview',phone:'+447700900123'})).data;assert.equal(byPhone.tables.find((t:any)=>t.entity==='Contact').count,1);
+ assert.equal(f.tables.StaffAuditEvent.length,0,'a preview changes and records nothing');
+});
+
+test('#44 one person: the export is JSON, audited with ids and counts only, and a reason naming the person is refused',async()=>{
+ const f=subjectFixture(),ledger:string[]=[];const call=await subjectHandler(f,{user:OWNER},ledger);
+ assert.equal((await call({action:'export',email:PERSON,reason:'x'})).status,400,'a reason is needed');
+ const named=await call({action:'export',email:PERSON,reason:'Request from Jo.Visitor@example.com'});assert.equal(named.status,400);assert.match(named.data.error,/out of the reason/);
+ assert.equal((await call({action:'export',phone:PHONE,reason:'Request from 07700-900-123'})).status,400,'the phone in any format is refused too');
+ const res=await call({action:'export',email:PERSON,phone:PHONE,reason:'Subject access request SAR-0042'});
+ assert.equal(res.status,200);assert.match(res.headers.get('content-type')||'',/application\/json/);assert.match(res.headers.get('content-disposition')||'',/attachment; filename="engage-subject-access-bridal-synthetic-20261208\.json"/);
+ const exported=res.data;
+ assert.equal(exported.kind,'engage-subject-access-export');assert.equal(exported.workspace_id,'A');
+ assert.deepEqual(exported.records.Message.map((m:any)=>m.id).sort(),['M1','M2','M3']);assert.equal(exported.records.LeadAnswer[0].value,'Ivory');
+ assert.doesNotMatch(res.text,/CIPHER/,'the encrypted archive is counted, not exported');assert.match(exported.left_out.ConversationArchive,/^1 encrypted/);
+ assert.doesNotMatch(res.text,/Other shop|"LB"|"KB"|"OB"/,'nothing from another customer');
+ const event=f.tables.StaffAuditEvent.at(-1);assert.equal(event.action,'customer.subject_exported');assert.equal(event.workspace_id,'A');assert.equal(event.reason,'Subject access request SAR-0042');
+ assert.doesNotMatch(event.detail+event.reason,/jo\.visitor|7700/i,'the audit event holds ids and counts, never the email or phone');
+ assert.match(event.detail,/"conversation_ids":\["C1","C2","C3","C4"\]/);
+ assert.equal(ledger.length,0,'an export writes no ledger line');
+});
+
+test('#44 one person: erasure needs confirm, the request date and a second person, then erases children first in one transaction',async()=>{
+ const f=subjectFixture(),ledger:string[]=[];const call=await subjectHandler(f,{user:OWNER},ledger);
+ const preview=(await call({action:'preview',email:PERSON,phone:PHONE})).data;
+ const base={action:'erase',email:PERSON,phone:PHONE,reason:'Erasure request SAR-0043',requestReceived:'01/12/2026',checkedBy:'second@detent.example',confirm:true,expectedTotal:preview.total};
+ assert.equal((await call({...base,confirm:false})).status,400);
+ assert.equal((await call({...base,requestReceived:'2026-12-01'})).status,400,'the date is DD/MM/YYYY');
+ assert.equal((await call({...base,requestReceived:'31/12/2026'})).status,400,'not in the future');
+ assert.equal((await call({...base,checkedBy:OWNER.email})).status,400,'the second check is someone else');
+ const stale=await call({...base,expectedTotal:preview.total-1});assert.equal(stale.status,409,'refused when the records changed since the preview');assert.equal(stale.data.preview.total,preview.total);
+ // A failure part way through rolls everything back (the API runs it in one SQL Server transaction).
+ const deleteBooking=f.service.entities.Booking.delete;let failed=false;
+ const failing=await subjectHandler({...f,service:{entities:new Proxy({},{get:(_t,name:string)=>name==='Booking'?{...f.service.entities.Booking,delete:async()=>{failed=true;throw new Error('disk full');}}:f.service.entities[name]})}},{user:OWNER},[]);
+ assert.equal((await failing(base)).status,500);assert.ok(failed);
+ assert.equal(f.tables.Message.length,5,'messages deleted before the failure are restored');assert.equal(f.tables.Conversation.length,6);assert.equal(typeof deleteBooking,'function');
+ assert.equal(f.tables.StaffAuditEvent.length,0,'no audit event for a rolled-back erasure');
+ const ok=await call(base);
+ assert.equal(ok.status,200,JSON.stringify(ok.data));assert.equal(ok.data.total,preview.total);assert.match(ok.data.notice,/Erased \d+ records/);
+ const left=(table:string)=>f.tables[table].map((r:any)=>r.id).sort();
+ assert.deepEqual(left('Conversation'),['C9','CB'],'the person’s conversations are gone; the mention-only one and customer B’s stay');
+ assert.deepEqual(left('Message'),['M9','MB']);assert.deepEqual(left('LeadRequest'),['L2','LB']);assert.deepEqual(left('Contact'),['KB']);assert.deepEqual(left('Booking'),['BB']);
+ assert.deepEqual(left('PipelineEvent'),['P9','PB']);assert.deepEqual(left('CommunicationLog'),['EB']);
+ for(const table of ['ConversationArchive','LeadAnswer','LeadActivity','CallbackRequest','CallbackActivity','ContentSend','DetentActionRun'])assert.deepEqual(left(table),[],table);
+ // Kept for accounts and billing, with the person removed.
+ const o1=f.tables.CommerceOrder.find((o:any)=>o.id==='O1');assert.deepEqual([o1.customer,o1.customer_email_digest,o1.conversation_id],[{},'',null]);
+ assert.equal(f.tables.CommerceOrderEvent[0].detail,null);assert.equal(f.tables.AgentUsage[0].conversation_id,null);assert.equal(f.tables.AgentUsage[0].duration_seconds,60);
+ assert.equal(f.tables.CommerceOrder.find((o:any)=>o.id==='OB').customer.email,'jo.visitor@example.com','customer B untouched');
+ // The subject ledger line, exactly as PRIVACY-REQUESTS.md step 7 describes, with a digest and no readable identifier.
+ assert.equal(ledger.length,1);const line=JSON.parse(ledger[0]);
+ assert.deepEqual(line,{kind:'subject',workspace_id:'A',subject_key:createHashOf('jo.visitor@example.com'),erased_at:'2026-12-08T10:00:00.000Z',request_received:'01/12/2026',by:OWNER.email,checked_by:'second@detent.example'});
+ assert.doesNotMatch(ledger[0],/jo\.visitor|7700/i);
+ const event=f.tables.StaffAuditEvent.at(-1);assert.equal(event.action,'customer.subject_erased');assert.doesNotMatch(event.detail+event.reason,/jo\.visitor|7700/i);
+ assert.match(event.detail,/"checked_by":"second@detent\.example"/);assert.match(event.detail,/"Message":3/);
+ assert.deepEqual(verifyStaffAudit(chainOrder(f.tables.StaffAuditEvent)),{ok:true,checked:1});
+ assert.equal((await call({...base,expectedTotal:0})).status,404,'a second erasure finds nothing');
+});
+
+test('#44 one person: helpers match the stored digests, the ledger sits beside PRIVACY_ERASURE_LEDGER, and the console and help describe it',async()=>{
+ const subject=await import('../../server/shared/subject-request.ts');
+ const {emailDigest}=await import('../../server/shared/commerce/orders.ts');
+ assert.equal(subject.orderEmailDigest(' Jo@Example.com '),emailDigest('jo@example.com'),'the same order email digest as the shop');
+ assert.match(await readFile('server/shared/detent-actions.ts','utf8'),/visitor_key:ctx\.visitorKey\?sha\(ctx\.visitorKey\)\.slice\(0,32\)/,'Detent Action runs key visitors as subject.actionVisitorKey does');
+ assert.deepEqual(['07700 900123','+44 (0)7700 900123'.replace('(0)',''),'0044 7700 900123','447700900123'].map(subject.phoneDigits),['07700900123','07700900123','07700900123','07700900123']);
+ assert.equal(subject.validUkDate('29/02/2026',new Date('2026-12-08')),false);assert.equal(subject.validUkDate('28/02/2026',new Date('2026-12-08')),true);
+ const {subjectLedgerFile}=await import('../../server/functions/manageSubjectRequest/entry.ts');
+ assert.equal(subjectLedgerFile({PRIVACY_ERASURE_LEDGER:'/data/engage/privacy-erasure-ledger.jsonl'}),'/data/engage/privacy-subject-erasures.jsonl','beside the whole-customer ledger, never in it');
+ assert.equal(subjectLedgerFile({NODE_ENV:'production'}),'','production refuses to erase without the ledger setting');
+ // The staff console shows it where the whole-customer export lives, and the audit log has readable names.
+ assert.match(await readFile('src/components/WorkspaceConsole.jsx','utf8'),/section==='data'&&adminMode&&<CustomerExportPanel workspace=\{ws\}\/>\}\r\n\s+\{section==='data'&&adminMode&&<SubjectRequestPanel/);
+ const {AUDIT_ACTION_LABELS}=await import('../../server/shared/staff-governance.ts');
+ assert.ok(AUDIT_ACTION_LABELS['customer.subject_exported']&&AUDIT_ACTION_LABELS['customer.subject_erased']);
+ const help=JSON.parse(await readFile('server/content/engage-help.json','utf8')),article=help.find((a:any)=>a.key==='staff-subject-request');
+ assert.ok(article,'a help article for the new action');assert.match(article.body,/Platform owners only[\s\S]*one calendar month[\s\S]*email address, phone number or both[\s\S]*DD\/MM\/YYYY[\s\S]*Confirm erasure/);
+ const panel=await readFile('src/components/admin/SubjectRequestPanel.jsx','utf8');
+ for(const text of [article.title,panel])assert.doesNotMatch(text,/—/);assert.doesNotMatch(article.body,/—/);
 });

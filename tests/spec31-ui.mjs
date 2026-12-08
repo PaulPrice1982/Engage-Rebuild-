@@ -717,6 +717,25 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  tree=exportFor('administrator').render({workspace:{id:'w1'}});check(words(tree).includes('Only a platform owner can export customer data.')&&!byText(tree,'Start export'),'an administrator cannot export customer data');
  const exporter=exportFor('owner');tree=exporter.render({workspace:{id:'w1'}});await flush();tree=exporter.render({workspace:{id:'w1'}});
  check(byText(tree,'Start export').props.disabled===true&&byText(tree,'Download')&&words(tree).includes('2.00 KB')&&words(tree).includes('link expires DT(2026-12-08T09:00:00Z)'),'an owner needs a reason to start an export and can download a ready one before it expires');
+ // RC2.1 (#44): one person's data, platform owners only. Find, check the counts and conversations, export, then erase after a confirm.
+ const subjectFor=(role,answers)=>mount('src/components/admin/SubjectRequestPanel.jsx','SubjectRequestPanel',{...staffUi,useAuth:()=>({user:{role:'admin',staff_role:role}}),base44:{functions:{invoke:invoke(answers)}}});
+ tree=subjectFor('administrator',{}).render({workspace:{id:'w1'}});check(words(tree).includes('Only a platform owner can export or erase one person’s data.')&&!byText(tree,'Find records'),'an administrator cannot search for, export or erase one person’s data');
+ const subjectPreview={total:3,tables:[{entity:'LeadRequest',label:'Leads',action:'delete',count:1},{entity:'Message',label:'Conversation messages',action:'delete',count:2},{entity:'Contact',label:'Contacts',action:'delete',count:0}],
+  conversations:[{id:'c1',created_date:'2026-11-01T10:00:00Z',found_by:['lead'],selected:true},{id:'c9',created_date:'2026-11-02T10:00:00Z',found_by:['mention'],selected:false}],kept:['Detent’s staff audit log.'],manual:['Cancel any future diary appointment first.']};
+ const downloads=[],subjectUi=subjectFor('owner',{'manageSubjectRequest:preview':subjectPreview,'manageSubjectRequest:erase':{notice:'Erased 3 records and recorded the erasure in the subject ledger and the audit log.'}}),subjectProps={workspace:{id:'w1'},download:async body=>{downloads.push(body);}};
+ tree=subjectUi.render(subjectProps);check(byText(tree,'Find records').props.disabled===true,'Find records needs an email or phone');
+ nodes(tree).find(n=>n.type==='input'&&n.props.type==='email').props.onChange({target:{value:'jo@example.invalid'}});tree=subjectUi.render(subjectProps);
+ await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();tree=subjectUi.render(subjectProps);
+ check(calls.at(-1).body.action==='preview'&&calls.at(-1).body.email==='jo@example.invalid'&&words(tree).includes('Found 3 records')&&words(tree).includes('Leads')&&!words(tree).includes('Contacts'),'the owner sees the records found by table, without empty tables');
+ check(words(tree).includes('Conversation c1 started DT(2026-11-01T10:00:00Z)')&&words(tree).includes('Found by mentions their details')&&nodes(tree).find(n=>n.props?.['aria-label']==='Include conversation c9').props.checked===false,'conversations show how they were found, and a mention-only one starts unticked');
+ check(byText(tree,'Download export (JSON)').props.disabled===true&&byText(tree,'Erase 3 records').props.disabled===true,'export and erase need a reason; erase also needs the date and the second person');
+ nodes(tree).find(n=>n.type==='input'&&n.props.placeholder==='Subject access request, reference 1234').props.onChange({target:{value:'Erasure request SAR-0043'}});
+ nodes(tree).find(n=>n.type==='input'&&n.props.placeholder==='DD/MM/YYYY').props.onChange({target:{value:'01/12/2026'}});tree=subjectUi.render(subjectProps);
+ nodes(tree).find(n=>n.type==='label'&&words(n).startsWith('Checked by')).children.find(c=>c?.type==='input').props.onChange({target:{value:'second@detent.invalid'}});tree=subjectUi.render(subjectProps);
+ await byText(tree,'Download export (JSON)').props.onClick();await flush();tree=subjectUi.render(subjectProps);check(downloads.length===1&&downloads[0].reason==='Erasure request SAR-0043'&&words(tree).includes('Export downloaded'),'the export downloads with the reason');
+ byText(tree,'Erase 3 records').props.onClick();tree=subjectUi.render(subjectProps);check(words(tree).includes('Erase this person’s records? This cannot be undone.')&&!calls.some(c=>c.body.action==='erase'),'erasure is confirmed before anything is sent');
+ await byText(tree,'Confirm erasure').props.onClick();await flush();tree=subjectUi.render(subjectProps);
+ const erase=calls.find(c=>c.body.action==='erase');check(erase&&erase.body.confirm===true&&erase.body.expectedTotal===3&&erase.body.requestReceived==='01/12/2026'&&erase.body.checkedBy==='second@detent.invalid'&&words(tree).includes('Erased 3 records'),'confirming erases with the previewed total, the request date and the second person');
 }
 // Master Requirements v1.0 (v0.7 masterreq): LEAD-01/02 qualification criteria, REG-01/REG-06 sector policy and audit
 // export, TECH-03 latency budgets.

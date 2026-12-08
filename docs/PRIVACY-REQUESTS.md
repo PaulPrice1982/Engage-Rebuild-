@@ -1,8 +1,10 @@
-# One person's subject access or erasure request (manual procedure until RC2.1)
+# One person's subject access or erasure request
 
-Engage v0.7 can export or erase a whole customer (Usage & data, Data export; archive and the 30-day purge). It cannot
-yet do the same for one person inside a customer: that action ships in RC2.1. Until then a **platform owner** follows
-this procedure directly against the production SQL Server database.
+Engage can export or erase a whole customer (Usage & data, Data export; archive and the 30-day purge). From RC2.1 it
+can also find, export and erase **one person inside a customer** from the staff console: see "The in-product action"
+below. The manual procedure (steps 1 to 7) stays as the fallback, for when the console cannot be used (for example
+while the API is down, or for a person the action cannot find by email or phone alone) and for the steps the action
+leaves to a person (step 4 and the customer-user records in section 3).
 
 - **Who:** a Detent platform owner only (the same people who can export customer data and archive customers). A second
   platform owner or the engineering contact checks the identifiers before anything is erased.
@@ -14,6 +16,47 @@ this procedure directly against the production SQL Server database.
   customer users).
 - **Never** paste the person's details, the export or SQL output into a chat, ticket or email body. Keep the export
   in the private data folder, send it to the customer by an encrypted route, and delete our copy after 30 days.
+
+## The in-product action (RC2.1)
+
+Command Centre, open the customer, Usage & data, **One person's data** (below Data export). Platform owners only: the
+server uses the same owner check as the whole-customer export and archive (`requireStaffRole(user,'owner')` in
+`server/shared/staff-governance.ts`), so a staff account with no role is refused and every email in
+`ENGAGE_PLATFORM_OWNERS` is an owner. The handler is `server/functions/manageSubjectRequest/entry.ts`; what it finds,
+exports and erases is `server/shared/subject-request.ts`.
+
+1. **Find.** Enter the person's email address, phone number or both. Only that customer's records are searched (every
+   lookup filters on its workspace id and every row read is checked against it again). Emails match in any case and
+   phone numbers in any format (digits only, with +44 and 0044 read as 0). The action finds what step 2 finds: leads,
+   contacts and bookings by email or phone, callback requests by contact, and their conversations. It also lists
+   conversations from the same browser (visitor id) as a linked conversation, and conversations whose messages mention
+   the email or phone; a mention-only conversation is left out unless the owner ticks it, and any conversation can be
+   unticked (a shared device). Browser-keyed rows (pipeline events, content sends, Detent Action runs) are found from
+   the chosen conversations' visitor ids.
+2. **Preview.** The counts for every row of the section 3 table, and the conversations with the date each started and
+   how it was found. The preview shows no email, phone or message text, and nothing is changed or audited.
+3. **Export** (Download export (JSON)). Every record found, as one JSON file, with credentials removed by the same
+   redaction as the whole-customer export. The encrypted archive is counted, not exported: read it through the archive
+   review. Audited as `customer.subject_exported`.
+4. **Erase.** Needs a reason, the date the request arrived (DD/MM/YYYY, not in the future), the second Detent person
+   who checked the identifiers and counts (not the person erasing), and a confirmation. The request is refused if the
+   counts changed since the preview. The subject line (step 7.1) is written to `privacy-subject-erasures.jsonl`, then
+   every row is erased or anonymised in the section 3 order (children first, rows 1 to 20) inside **one transaction**,
+   with the audit event `customer.subject_erased` in the same transaction: if any statement fails, nothing is erased and
+   no audit event is written (the ledger line then only repeats a request). Production refuses to erase when
+   `PRIVACY_ERASURE_LEDGER` is not set; the subject ledger always sits beside that file, never in it.
+
+The reason, the audit event and the ledger never hold the person's email or phone: a reason that contains either is
+refused, the audit event records counts and record ids (conversation, lead and contact ids) only, the ledger holds a
+SHA-256 digest, and a failed request logs only that it failed. Steps 4 (free-text search, Detent Memory) and the
+customer-user records in section 3 are still done by hand; the screen lists them before the erase button. After an
+erasure, still do step 6 and steps 7.2 and 7.3.
+
+The drift test `docs/PRIVACY-REQUESTS.md names every table with an email, phone or visitor column` in
+`tests/server/staff-billing-audit.test.ts` checks that every such table is either handled by the action or listed with a
+reason in `SUBJECT_NOT_ERASED`, and that the action's order and delete or anonymise choice match rows 1 to 20 below.
+
+## The manual procedure (fallback)
 
 ## 1. Collect the identifiers
 
@@ -249,5 +292,5 @@ from an older backup re-applies it.
    for an access request, confirmation of erasure, and what is kept and why (Detent's staff audit log; anonymised
    order records for accounts; backups until they expire).
 
-When RC2.1 ships the in-product action, it will write the same subject line and an audited staff event, and this
-procedure will be retired.
+The in-product action writes this same subject line and an audited staff event (`customer.subject_erased`). The
+manual procedure stays as the fallback; when it is used, record the erasure here by hand as above.
