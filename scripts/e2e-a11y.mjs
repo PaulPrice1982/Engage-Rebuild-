@@ -90,6 +90,7 @@ try{
   check(/TEXTAREA:Your question/.test(await frameFocus(frame)),'H2: focus stays in the question box while the reply is on its way',await frameFocus(frame));
   await until(async()=>(await log.locator(':scope > div').count())>=before+2&&!(await box.getAttribute('aria-disabled')),60000,'the reply');
   check(/TEXTAREA:Your question/.test(await frameFocus(frame)),'H2: focus is still in the question box after the reply',await frameFocus(frame));
+  check(await log.evaluate(e=>e.querySelectorAll('[role="status"],[role="alert"],[aria-live]').length===0&&e.getAttribute('aria-live')==='polite'),'L8: the conversation log is the only live region for the replies in it');
   // H3: the outline of a focused button.
   const talk=frame.getByRole('button',{name:'Talk to a person'});
   await box.focus();for(let i=0;i<12&&!/Talk to a person/.test(await frameFocus(frame));i++)await p.keyboard.press('Shift+Tab');

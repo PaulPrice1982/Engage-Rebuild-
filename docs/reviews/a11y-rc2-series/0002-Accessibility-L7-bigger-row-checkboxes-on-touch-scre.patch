@@ -1,0 +1,60 @@
+From 1f60804b796c84d449e4ff948d80c426a3471293 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 00:00:14 +0000
+Subject: [PATCH 2/3] Accessibility L7: bigger row checkboxes on touch screens
+ and a bigger dismiss button
+
+Summary:
+On an iPad the Instant replies row checkboxes were 17 by 17 and "Hide how instant replies work" 22 by
+25; they passed only on spacing. Shop staff use these lists on iPads, so the checkboxes are 20 by 20
+on touch screens and the info panel's dismiss button is at least 24 by 24 (32 by 32 on touch). The
+same classes are used by Knowledge, Conversation Web, Suggested replies and Learning lists, which get
+the same sizes. Desktop checkboxes are unchanged.
+
+Changes:
+- src/styles/engage-portal.css: .ep-check 20px under pointer:coarse; .ep-info .ep-dismiss min 24px,
+  32px under pointer:coarse, centred.
+- tests/customer-ui.mjs: 1 check on the CSS.
+- Help: no change; the controls and what they do are unchanged, only their size.
+
+Validation:
+node tests/customer-ui.mjs passes (22 accessibility checks).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DiPoYoxcLBySxLNp45sBVT
+---
+ src/styles/engage-portal.css | 5 +++++
+ tests/customer-ui.mjs        | 2 ++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/src/styles/engage-portal.css b/src/styles/engage-portal.css
+index 0f925a3..5e3a526 100644
+--- a/src/styles/engage-portal.css
++++ b/src/styles/engage-portal.css
+@@ -88,6 +88,11 @@ select.ep-field{max-width:190px;background:linear-gradient(#fff,#f3f6fb);box-sha
+ .ep-bulk label{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+ .ep-bulk .ep-count{font-size:13px;color:#3b5169;font-weight:600}
+ .ep-check{width:17px;height:17px;margin:0;accent-color:#a75c00;cursor:pointer;flex:none}
++/* v0.7 accessibility (L7): row checkboxes are 20px on touch screens (iPad), and the dismiss button on an info panel is
++   at least 24 by 24 (32 by 32 on touch). */
++@media (pointer:coarse){.ep-check{width:20px;height:20px}}
++.ep-info .ep-dismiss{min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center}
++@media (pointer:coarse){.ep-info .ep-dismiss{min-width:32px;min-height:32px}}
+ .ep-rows{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+ .ep-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:12px;min-height:76px;padding:10px 11px;border:1px solid #dce6f1;border-radius:8px;background:linear-gradient(155deg,#fff,#f2f6fb);box-shadow:var(--ep-shadow)}
+ .ep-row:hover{box-shadow:0 6px 13px #10274420}
+diff --git a/tests/customer-ui.mjs b/tests/customer-ui.mjs
+index 2311a02..e552087 100644
+--- a/tests/customer-ui.mjs
++++ b/tests/customer-ui.mjs
+@@ -1162,5 +1162,7 @@ console.log('9 small talk staff rule checks passed.');
+  check(strip.scrollLeft===884,'L2: a current section past the edge is scrolled into view');
+  const portalCss=fs.readFileSync('src/styles/engage-portal.css','utf8');
+  check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
++ // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
++ check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
+  console.log(a11yChecks+' accessibility checks passed.');
+ }
+-- 
+2.43.0
+

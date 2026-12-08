@@ -33,7 +33,7 @@ export default function CommerceOrdersPanel({workspace}){
    </li>)}</ul>}
   </div>
   <div className="rounded-lg border p-4" aria-label="Orders">
-   <h2 className="font-medium">Orders</h2>
+   <h2 className="font-medium">Recent orders</h2>
    {!orders.length?<p className="mt-2 text-sm text-muted-foreground">No orders yet.</p>:<table className="mt-2 w-full text-left text-sm"><thead><tr><th>Date</th><th>Order</th><th>Status</th><th>Total</th><th>Paid by</th><th/></tr></thead><tbody>
     {orders.map(o=><tr key={o.id}><td>{when(o.created_date)}</td><td>{o.order_number||o.pending_number||'Not created'}</td><td>{o.state_label}{o.cancel_reason?' ('+o.cancel_reason.replace(/_/g,' ')+')':''}{o.store_status==='pending_confirmation'?' (store not confirmed)':''}</td><td>{o.total}</td><td>{o.payment_mode.replace(/_/g,' ')}</td>
      <td><Button size="sm" variant="outline" disabled={busy} onClick={async()=>{const r=await call({action:'order',orderId:o.id});if(r)setOpen(r);}}>Trail</Button></td></tr>)}

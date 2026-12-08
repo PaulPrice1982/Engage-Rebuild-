@@ -73,7 +73,7 @@ export default function ConversationsPanel({ workspace }) {
   return (
     <><LeadRequests workspace={workspace}/><div className="grid gap-6 lg:grid-cols-[300px_1fr]">
       <div>
-        <h2 className="font-heading text-lg font-semibold tracking-tight">Conversations</h2>
+        <h2 className="font-heading text-lg font-semibold tracking-tight">Visitor conversations</h2>
         <ul className="kb-scroll mt-4 max-h-[540px] divide-y divide-border overflow-y-auto border-y border-border">
           {conversations.map((conversation) => (
             <li key={conversation.id}>

@@ -25,7 +25,7 @@ export default function AgentPlayground({workspace}) {
  const reviewTrace=useCallback((entry)=>{if(!entry?.trace)return;setReviews(current=>[{...entry,id:crypto.randomUUID(),time:entry.createdAt?new Date(entry.createdAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})},...current].slice(0,12));},[]);
  return <div className="space-y-4">
   <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
-   <div><h2 className="font-display text-2xl font-semibold">Try assistant</h2><p className="mt-1 text-sm text-muted-foreground">See which approved knowledge supports each reply and how the assistant qualifies the enquiry.</p></div>
+   <div><p className="mt-1 text-sm text-muted-foreground">See which approved knowledge supports each reply and how the assistant qualifies the enquiry.</p></div>
    <a target="_blank" rel="noreferrer" href={'/widget?key='+encodeURIComponent(workspace.embed_key)} className="inline-flex h-9 items-center gap-2 rounded-md border bg-background px-3 text-sm font-medium hover:bg-muted"><ExternalLink className="h-4 w-4"/>Open separately</a>
   </header>
   <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,420px)]">

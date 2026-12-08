@@ -19,7 +19,7 @@ export default function TeamCalendars({workspace}){
  const setRule=(index,changes)=>setRouting({...routing,rules:routing.rules.map((rule,i)=>i===index?{...rule,...changes}:rule)});
  const people=data?.people||[];
  return <div className="space-y-6">
-  <div><h2 className="font-display text-3xl">Team calendars</h2><p className="mt-1 text-sm text-muted-foreground">Route meetings to named people. Each person has their own working hours, the services they take and their own calendar. With routing off, bookings use your Calendar page as before.</p></div>
+  <div><p className="mt-1 text-sm text-muted-foreground">Route meetings to named people. Each person has their own working hours, the services they take and their own calendar. With routing off, bookings use your Calendar page as before.</p></div>
   {message&&<p role="status" className="text-sm">{message}</p>}{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {!data?<p role="status" className="text-sm text-muted-foreground">Loading team calendars…</p>:<>
   <section aria-label="People" className="space-y-3">
