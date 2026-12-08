@@ -279,7 +279,9 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  const security=read('docs/SECURITY-REVIEW-v07.md');
  assert.match(security,/^8\. The Node API binds `0\.0\.0\.0`/m);assert.doesNotMatch(security,/must listen on `127\.0\.0\.1`/);
  const tony=read('docs/bridal/TONY-SETUP.md');
- assert.doesNotMatch(tony,/Bridal and wedding wear/,'no bridal sector preset on day one');
+ assert.match(tony,/Business sector: Bridal and wedding wear\*\* \(this applies the\s+bridal preset\)/,'the bridal sector applies the preset (as GO-LIVE-BRIDAL-SETUP.md)');
+ assert.match(tony,/\*\*Sector policy\*\*, choose \*\*Retail \(UK\)\*\*/);
+ assert.match(read('docs/GO-LIVE-BRIDAL-SETUP.md'),/Business sector: Bridal and wedding wear/);
  assert.match(tony,/Leave \*\*Live conversations\*\* and \*\*Live handover settings\*\* off/);
  assert.match(tony,/This emailed handover stays on/);
  for(const doc of ['docs/GO-LIVE.md','docs/bridal/TONY-SETUP.md','docs/SECURITY-REVIEW-v07.md'])assert.doesNotMatch(read(doc),/\u2014/,doc+' has no em dash');
@@ -314,4 +316,24 @@ test('RC2 packaging: no .env, keys, local data, tests or credential-shaped value
   await assert.rejects(()=>assertCleanRelease(pkg),/\.env/,'a .env file stops the package');
  }finally{rmSync(pkg,{recursive:true,force:true});}
  for(const file of ['scripts/package.mjs','scripts/package-static.mjs']){const text=read(file);assert.match(text,/releaseFilter\(/,file);assert.match(text,/await assertCleanRelease\(/,file);}
+});
+
+test('RC2 #46: both web.config files protect every page from framing except /widget, which customer sites frame',()=>{
+ for(const file of ['deploy/static.web.config','public/web.config']){
+  const xml=read(file);
+  assert.doesNotMatch(xml,/<add name="X-Frame-Options"|<add name="Content-Security-Policy"/,file+': no blanket header (it would break the widget)');
+  assert.match(xml,/<match serverVariable="RESPONSE_X_Frame_Options" pattern="\.\*" \/>\s*<action type="Rewrite" value="SAMEORIGIN" \/>/,file);
+  assert.match(xml,/<match serverVariable="RESPONSE_Content_Security_Policy" pattern="\^\$" \/>\s*<action type="Rewrite" value="frame-ancestors 'self'" \/>/,file);
+  assert.match(xml,/pattern="\^\(\?!\.\*frame-ancestors\)\(\.\+\)\$" \/>\s*<action type="Rewrite" value="\{R:1\}; frame-ancestors 'self'" \/>/,file+': an existing CSP keeps its rules');
+  assert.equal((xml.match(/preCondition="Not the widget"/g)||[]).length,3,file+': every framing rule skips the widget');
+  assert.match(xml,/<add input="\{UNENCODED_URL\}" pattern="\^\/widget\(\?:\[\/\?#\]\|\$\)" negate="true" \/>/,file+': keyed on the URL the browser asked for');
+  assert.doesNotMatch(xml,/[^\r]\n/,file+' keeps CRLF');
+ }
+ // The exception matches exactly the widget page and nothing else.
+ const widget=/^\/widget(?:[/?#]|$)/;
+ for(const url of ['/widget','/widget?key=abc','/widget/'])assert.ok(widget.test(url),url);
+ for(const url of ['/admin','/login','/widgets','/widget-preview','/api/widget-config?key=a','/'])assert.ok(!widget.test(url),url);
+ // The framed address the installation code uses is exactly /widget.
+ assert.match(read('src/components/embed/buildSnippet.js'),/frame\.src = ORIGIN \+ '\/widget\?key=' \+ encodeURIComponent\(KEY\)/);
+ assert.match(read('docs/GO-LIVE.md'),/curl\.exe -sI https:\/\/YOUR-ADDRESS\/admin/);
 });

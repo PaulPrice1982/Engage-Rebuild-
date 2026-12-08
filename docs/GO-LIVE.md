@@ -249,6 +249,12 @@ PowerShell: `Invoke-RestMethod https://YOUR-ADDRESS/api/health/ready`
 
 - [ ] All three as expected. `database-unavailable` means the SQL settings or SQL login rights are wrong. A 502 or 503 page from IIS means the API service is not running or IIS cannot reach port 3001.
 - [ ] `http://YOUR-ADDRESS` redirects to `https://`.
+- [ ] Framing protection (security review item 4). The portal and admin pages refuse to be framed by another site, and the widget can still be framed by customers' websites. From PowerShell (`curl.exe`, not the `curl` alias):
+  ```
+  curl.exe -sI https://YOUR-ADDRESS/admin
+  curl.exe -sI "https://YOUR-ADDRESS/widget?key=THE-TEST-EMBED-KEY"
+  ```
+  The `/admin` response shows both `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'`. The `/widget` response shows neither. If `/widget` shows either header, customers' websites cannot show the chat: STOP and tell engineering. If `/admin` shows neither, IIS URL Rewrite 2.1 is missing or the website's `web.config` is not the one from this release.
 - [ ] `https://YOUR-ADDRESS:3001` cannot be reached from outside (the firewall in section 1). On the server, `Get-NetFirewallRule -Name 'Detent-engage-API-block-remote' | Get-NetFirewallPortFilter` shows `LocalPort 3001`, and `Invoke-RestMethod http://127.0.0.1:3001/api/health/live` still answers.
 
 Repeat these health checks after any restart, and at the start of Wednesday and Thursday.
