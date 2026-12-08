@@ -157,14 +157,17 @@ test('a lane lets go of a job whose handler stopped heartbeating, and the job is
  const runner=await import('../../server/runtime/job-runner.ts');
  const shop=await service.entities.Workspace.create({name:'Shop Q1',owner_email:user.email,status:'active',embed_key:'kq1'});
  const logged:string[]=[];const error=console.error;console.error=(line:any)=>{logged.push(String(line));};
+ // The lane's watch timer is unref'd (it must never hold a process open), and the hung handler waits on a bare promise,
+ // so the test holds the event loop open itself. Without this, the test only passed when an earlier test left a handle open.
+ const alive=setInterval(()=>{},1000);
  try{
   // A handler that hangs for ever, the way a provider or mail call with no answer would. It stops heartbeating, so its
   // lease lapses (set in the past here rather than waiting the 5 s lease out).
   let woke:(()=>void)|null=null;
-  runner.registerJobHandler('customer_export',async job=>{
+  runner.registerJobHandler('customer_export',async(job,{owner})=>{
    await jobsModule.mutateJob(job.id,()=>({lease_expires_at:new Date(Date.now()-1000).toISOString()}));
    await new Promise<void>(resolve=>{woke=resolve;});
-   return jobsModule.heartbeat(job.id,'lane-1');// what the abandoned handler does if it ever wakes up
+   return jobsModule.heartbeat(job.id,owner);// what the abandoned handler does if it ever wakes up
   });
   const {job}=await jobsModule.enqueueJob({workspace:shop,user,type:'customer_export'});
   const started=Date.now();
@@ -182,13 +185,53 @@ test('a lane lets go of a job whose handler stopped heartbeating, and the job is
   await jobsModule.mutateJob(job.id,()=>({status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:'',finished_at:new Date().toISOString()}));
 
   // A long job that keeps heartbeating runs to the end, however many watch intervals pass.
-  runner.registerJobHandler('customer_export',async job=>{
-   for(let i=0;i<8;i++){await new Promise(resolve=>setTimeout(resolve,40));await jobsModule.heartbeat(job.id,'lane-3');}
+  runner.registerJobHandler('customer_export',async(job,{owner})=>{
+   for(let i=0;i<8;i++){await new Promise(resolve=>setTimeout(resolve,40));await jobsModule.heartbeat(job.id,owner);}
    return jobsModule.mutateJob(job.id,()=>({status:'completed',stage:'completed',lease_owner:'',lease_expires_at:'',finished_at:new Date().toISOString()}));
   });
   const long=(await jobsModule.enqueueJob({workspace:shop,user,type:'customer_export',requestId:'q1-long'})).job;
   const finished=await runner.runJobById(long.id,{owner:'lane-3',service});
   assert.equal(finished?.status,'completed','the heartbeating job finished in the lane');
   assert.ok(!logged.some(line=>line.includes(long.id)),'and was never released');
- }finally{console.error=error;delete process.env.ENGAGE_JOB_WATCH_MS;delete process.env.ENGAGE_JOB_LAPSE_GRACE_MS;}
+ }finally{clearInterval(alive);console.error=error;delete process.env.ENGAGE_JOB_WATCH_MS;delete process.env.ENGAGE_JOB_LAPSE_GRACE_MS;}
+});
+
+// RC2.1 audit H-RC21-1: lanes in one process share a base owner. Each claim must still hold its own lease, so a handler
+// the lane let go of cannot heartbeat the job after the same process claims it again.
+test('when the same process claims a released job again, the abandoned handler loses its lease and only one copy runs',async()=>{
+ Object.assign(process.env,{ENGAGE_JOB_WATCH_MS:'50',ENGAGE_JOB_LAPSE_GRACE_MS:'0'});
+ const runner=await import('../../server/runtime/job-runner.ts');
+ const shop=await service.entities.Workspace.create({name:'Shop H1',owner_email:user.email,status:'active',embed_key:'kh1'});
+ const error=console.error;console.error=()=>{};
+ const alive=setInterval(()=>{},1000);// see the Q-1 test above
+ try{
+  let woke:(()=>void)|null=null;let abandoned:Promise<any>|null=null;const owners:string[]=[];
+  runner.registerJobHandler('customer_export',async(job,{owner})=>{
+   owners.push(owner);
+   await jobsModule.mutateJob(job.id,()=>({lease_expires_at:new Date(Date.now()-1000).toISOString()}));
+   await new Promise<void>(resolve=>{woke=resolve;});
+   abandoned=jobsModule.heartbeat(job.id,owner);
+   return abandoned;
+  });
+  const {job}=await jobsModule.enqueueJob({workspace:shop,user,type:'customer_export',requestId:'h1-same'});
+  assert.equal(await runner.runJobById(job.id,{owner:'same-process',service}),null,'the lane lets go of the hung handler');
+  // The same process (same base owner) claims the job again. While the new claim runs, the abandoned handler wakes up
+  // and tries to heartbeat: it must be refused, so its work can never land on the job twice.
+  let copies=0;
+  runner.registerJobHandler('customer_export',async(job,{owner})=>{
+   copies++;owners.push(owner);
+   woke!();
+   while(!abandoned)await new Promise(resolve=>setTimeout(resolve,5));
+   await assert.rejects(abandoned,LeaseLost,'the abandoned handler cannot heartbeat the job the same process now holds');
+   await jobsModule.heartbeat(job.id,owner);
+   return jobsModule.mutateJob(job.id,()=>({status:'completed',stage:'completed',lease_owner:'',lease_expires_at:'',finished_at:new Date().toISOString()}));
+  });
+  // A lane in the same process picks the lapsed job up again (the recovery path, as in production).
+  const finished=await runner.runOneJob({owner:'same-process',service});
+  assert.equal(finished?.id,job.id,'the lane recovered this job');
+  assert.equal(finished?.status,'completed','the second claim runs the job to the end');
+  assert.equal(copies,1);
+  assert.notEqual(owners[0],owners[1],'each claim carries its own lease token');
+  assert.ok(owners.every(o=>o.startsWith('same-process:')),'the token keeps the process name for the logs');
+ }finally{clearInterval(alive);console.error=error;delete process.env.ENGAGE_JOB_WATCH_MS;delete process.env.ENGAGE_JOB_LAPSE_GRACE_MS;}
 });
