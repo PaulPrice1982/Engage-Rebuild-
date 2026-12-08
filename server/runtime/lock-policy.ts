@@ -41,6 +41,8 @@ export const UNLOCKED=new Set([
  'recordProactiveEvent',
  // v0.7 billing: reads, and short 'billing:', 'plan-catalogue' and 'usage-summary:' locks of its own.
  'manageBilling',
+ // v0.7 handover: settings take a short 'handover-recipients:' lock and send confirmation emails outside any transaction.
+ 'manageHandover',
  // v0.7 limits: today's message usage for the Command Centre; reads only.
  'manageUsageLimits',
 ]);

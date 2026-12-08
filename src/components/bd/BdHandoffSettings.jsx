@@ -1,19 +1,29 @@
 import TeamHandoverEditor from './TeamHandoverEditor';
+import AppointmentHandling from '@/components/calendar/AppointmentHandling';
+import { useEffect, useState } from 'react';
+import { base44 } from '@/api/base44Client';
 import { Link } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 // Engage v1.3 layout: "How visitors book" comes first, then contact details and team routing. Values and saving are
 // unchanged: the parent form's Save enquiry settings stores them through manageBdSetup.
+// Whether visitors pick a time is decided in one place: Calendar, How appointment requests are handled ("Book into our
+// Outlook diary" or "Enquiry form only"). This control no longer contradicts it (QA D2): the first option follows that
+// setting, and an older saved "calendar" or "callback_request" value both read as it. The booking link stays a choice.
+// The same switch (How appointment requests are handled) is shown and changed right here too, so there is one setting.
 const METHODS = [
-  ['calendar', 'Offer times from my calendar', 'Show real free times from your connected calendar and book one. Until a live calendar is available, visitors get the request form.'],
-  ['callback_request', 'Collect details for my team', 'The visitor leaves their details in the chat and your team confirms a time.'],
+  ['callback_request', 'Use How appointment requests are handled', 'One setting, shown below and on the Calendar page: Book into our diary offers real free times, Enquiry form only never offers a time and your team arranges it.'],
   ['booking_link', 'Send my booking link', 'Open your booking page in a new tab. The click is counted as an outcome.'],
 ];
 
-export default function BdHandoffSettings({ meta, onChange, onSaveTeam }) {
+export default function BdHandoffSettings({ workspace = null, meta, onChange, onSaveTeam }) {
   const set = (patch) => onChange({ ...meta, ...patch });
-  const method = meta.booking_mode_requested || meta.booking_mode || 'callback_request';
+  // Under "Enquiry form only" no booking link is offered (no self-booking anywhere), so the link option says so.
+  const [handling, setHandling] = useState(null);
+  useEffect(() => { if (!workspace?.id) return; let active = true; base44.functions.invoke('manageCallbacks', { workspaceId: workspace.id, action: 'handling' }).then((r) => { if (active) setHandling(r?.data?.handling || null); }).catch(() => {}); return () => { active = false; }; }, [workspace?.id]);
+  const saved = meta.booking_mode_requested || meta.booking_mode || 'callback_request';
+  const method = saved === 'booking_link' ? 'booking_link' : 'callback_request';
   return (
     <div className="space-y-3">
       <div className="grid gap-3 lg:grid-cols-2">
@@ -25,10 +35,11 @@ export default function BdHandoffSettings({ meta, onChange, onSaveTeam }) {
             {METHODS.map(([value, label, help]) => (
               <label key={value} className="ep-method">
                 <input type="radio" name="booking-method" value={value} checked={method === value} onChange={() => set({ booking_mode: value, booking_mode_requested: value })} />
-                <span><strong>{label}</strong><small>{help}</small></span>
+                <span><strong>{label}</strong><small>{help}</small>{value === 'booking_link' && handling?.bookingLink === false && <small role="note">Your appointment setting is Enquiry form only, so no booking link is offered.</small>}</span>
               </label>
             ))}
           </fieldset>
+          {method !== 'booking_link' && workspace?.id && <AppointmentHandling workspace={workspace} />}
           {method === 'booking_link' && (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">

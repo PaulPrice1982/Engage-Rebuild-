@@ -2,6 +2,11 @@
 // event-driven status. These are deterministic checks of the shipped modules; real microphone, speaker
 // echo and latency on devices still require browser and provider testing.
 import test from 'node:test';
+// The product's deadline timers (AbortSignal.timeout, settle and wait timers) are deliberately unref'd so they never hold a
+// server or worker open. With nothing else running, Node 22's test runner then sees an empty event loop while a test
+// still awaits such a deadline and cancels it and every later test in this file (Node 24 does not). One ref'd timer keeps
+// the loop alive for this file's tests only; every deadline is still measured as before.
+const keepAlive=setInterval(()=>{},1000);test.after(()=>clearInterval(keepAlive));
 import assert from 'node:assert/strict';
 import {speechSegments,sameWords} from '../../server/shared/speech-segments.ts';
 import {createApplicationVoiceOutput} from '../../server/shared/eleven-voice-output.ts';
@@ -10,6 +15,7 @@ import {recordQuestion,readState} from '../../server/shared/conversation-state.t
 import {createVoiceClipPlayer} from '../../src/lib/voiceClipPlayer.js';
 import {onsetTracker,isLikelyEcho} from '../../src/lib/speechOnset.js';
 import {connectLiveVoice} from '../../src/lib/liveVoice.js';
+import {whileOpen} from './helpers/open-handle.ts';
 
 const LONG='Synthetic Garden Rooms designs and installs insulated garden offices across Surrey and Sussex. Garden offices start from £18,000. Prices exclude VAT and groundworks. Installation usually takes two weeks once the base is ready. We also offer a ten-year structural guarantee on every building we install. Would you like to know about sizes?';
 
@@ -73,7 +79,7 @@ test('status waits are woken by new audio and are bounded',async()=>{
  const woken=waiter.wait(5000);
  waiter.notify();
  assert.equal(await woken,true);
- const started=Date.now();assert.equal(await waiter.wait(30),false);assert.ok(Date.now()-started>=25);
+ const started=Date.now();assert.equal(await whileOpen(waiter.wait(30)),false);assert.ok(Date.now()-started>=25);
  const extra=Array.from({length:6},()=>waiter.wait(5000));
  assert.equal(waiter.size,4,'At most four requests wait at once');
  waiter.close();

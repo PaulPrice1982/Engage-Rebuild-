@@ -27,6 +27,7 @@ function sayLine(text){try{const speech=globalThis.speechSynthesis,Utterance=glo
 import { listenProactive, recordProactive, leadSaved } from './proactiveBridge';
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
+const DEFAULT_AVATAR = '/brand/assistant-avatar-default.svg';
 const isConfirmedAppointment = data => {
   const form = data?.bd?.voiceForm;
   return form?.kind === 'appointment' && form.phase === 'complete' &&
@@ -44,12 +45,16 @@ function createVisitorId() {
 // Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
 // replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly
 // after 30 seconds or if a newer message replaced the turn; the answer already shown stays.
-async function collectTurn(fn,body,{wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),limitMs=30000}={}){
+// v0.7 live (review F18): long enough for the server's worst case (an 8 s connection, a 20 s turn, then one reopen and
+// retry after a dropped connection) plus a margin, so the server's own reply or fallback is always collected.
+export const COLLECT_LIMIT_MS=65000;
+export const SLOW_REPLY='That’s taking longer than usual. Please ask again in a moment.';
+async function collectTurn(fn,body,{wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),limitMs=COLLECT_LIMIT_MS}={}){
  const started=now();
  for(let attempt=0;now()-started<limitMs;attempt++){
   try{const response=await base44.functions.invoke(fn,body);const data=response?.data??response;if(data&&!data.error&&!data.partial)return data;if(data?.error&&!data.pending)return null;}
   catch(err){const data=err?.response?.data;if(!(err?.response?.status===409&&data?.pending))return null;}
-  await wait(attempt<5?250:600);
+  await wait(attempt<5?250:attempt<20?600:1500);
  }
  return null;
 }
@@ -61,11 +66,27 @@ function framedPage(){const raw=typeof window!=='undefined'&&window.self!==windo
 // Responsiveness dashboard: report when a reply is actually drawn. Never allowed to affect the chat: any missing
 // browser feature or failed request is ignored.
 const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{return Date.now();}};
+// A source uploaded as a file is titled with its file name (ivory-lane-faq.txt). Visitors see a plain title instead:
+// no extension, spaces for dashes and underscores, first letter capitalised (Ivory lane faq). Other titles are unchanged.
+export const sourceLabel=value=>{const text=String(value||'');const m=/^([^\s/\\]+)\.(?:txt|md|csv|tsv|pdf|docx?|xlsx?|json|html?|rtf|zip)$/i.exec(text.trim());if(!m)return text;const plain=m[1].replace(/[-_.]+/g,' ').replace(/\s+/g,' ').trim();return plain?plain.charAt(0).toUpperCase()+plain.slice(1):text;};
+// Visitors who ask their device for reduced motion get the newest message without the smooth scrolling animation.
+const scrollMotion=()=>{try{return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth';}catch{return 'smooth';}};
 function reportDisplayed(sentAt,body,shownMs=null){
  try{
   const frame=typeof globalThis.requestAnimationFrame==='function'?globalThis.requestAnimationFrame.bind(globalThis):callback=>setTimeout(callback,16);
   frame(()=>frame(()=>{try{const displayedMs=Number.isFinite(shownMs)?shownMs:Math.round(now()-sentAt);Promise.resolve(base44.functions.invoke('recordDisplayTiming',{...body,displayedMs})).catch(()=>{});}catch{/* timing is optional */}}));
  }catch{/* timing is optional */}
+}
+
+
+// v0.7 live: a booking button, list of times or open form stays on screen when the next reply is an instant reply or a
+// Live answer that carries no booking step of its own; a guarded reply (stop, safeguarding) or a new step replaces it.
+const KEPT_STEPS=['link_offered','finding_time','details_required'];
+export function nextBd(previous,reply){
+  if(previous?.state==='requested')return previous;
+  if(reply?.bd)return reply.bd;
+  if(KEPT_STEPS.includes(previous?.state)&&['instant','verified'].includes(reply?.responseClass)&&['answered','repeat_question',undefined].includes(reply?.answerStatus))return previous;
+  return null;
 }
 
 export default function WidgetChat({ config, workspaceKey,testHarness=false,onTestTrace=undefined,onNewConversation=undefined,onKnowledgeReview=undefined }) {
@@ -107,6 +128,15 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const hostOrigin = widgetHostOrigin();
   const pageUrl = (()=>{try{return framedPage();}catch{return '';}})();
   const visitorRef = useRef('');
+  // The visitor id is created and saved on first use: when the visitor opens the chat, asks something or starts voice.
+  const visitorId = () => {
+    if (visitorRef.current) return visitorRef.current;
+    let id = '';
+    try { id = localStorage.getItem('kb_visitor_id') || ''; } catch { /* storage blocked */ }
+    if (!id) { id = createVisitorId(); try { localStorage.setItem('kb_visitor_id', id); } catch { /* kept for this page only */ } }
+    visitorRef.current = id;
+    return id;
+  };
   // Recommendation 8: memory is off unless the visitor ticks the option; the token never leaves this device except to this assistant.
   const memoryRef = useRef('');
   const [remember, setRemember] = useState(false);
@@ -144,12 +174,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // iPad and iPhone: the first tap anywhere in the chat unlocks sound for spoken replies (see src/lib/audioUnlock.js).
   useEffect(()=>{if(typeof document==='undefined')return undefined;const unlock=()=>unlockAudio();document.addEventListener('pointerdown',unlock,{capture:true,once:true});return ()=>document.removeEventListener('pointerdown',unlock,true);},[]);
   useEffect(() => {
-    try {
-      visitorRef.current = localStorage.getItem('kb_visitor_id') || createVisitorId();
-      localStorage.setItem('kb_visitor_id', visitorRef.current);
-    } catch {
-      visitorRef.current = createVisitorId();
-    }
+    // The chat frame loads hidden with every page of the business's website. Nothing is written to the visitor's device
+    // until they open the chat (see visitorId below); an id saved on an earlier visit is read so it can be reused.
+    try { visitorRef.current = localStorage.getItem('kb_visitor_id') || ''; } catch { visitorRef.current = ''; }
     memoryRef.current = readMemoryToken(workspaceKey);
     setRemember(!!memoryRef.current);
     try {
@@ -182,7 +209,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   useEffect(()=>{
     if(testHarness||typeof window==='undefined'||typeof window.addEventListener!=='function')return undefined;
     let sent=false;
-    const report=()=>{if(sent||!(window.innerWidth>0&&window.innerHeight>0))return;sent=true;try{Promise.resolve(base44.functions.invoke('visitorLive',{action:'open',key:workspaceKey,hostOrigin,visitorId:visitorRef.current,pageUrl})).catch(()=>{});}catch{/* reporting is optional */}};
+    const report=()=>{if(sent||!(window.innerWidth>0&&window.innerHeight>0))return;sent=true;try{Promise.resolve(base44.functions.invoke('visitorLive',{action:'open',key:workspaceKey,hostOrigin,visitorId:visitorId(),pageUrl})).catch(()=>{});}catch{/* reporting is optional */}};
     report();window.addEventListener('resize',report);
     return ()=>window.removeEventListener('resize',report);
   },[workspaceKey,testHarness]);
@@ -201,7 +228,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     return ()=>{stopped=true;clearInterval(timer);};
   },[live,workspaceKey,hostOrigin]);
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+    endRef.current?.scrollIntoView?.({ behavior: scrollMotion(), block: 'end' });
   }, [messages, busy, slowReply]);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
@@ -233,7 +260,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       const fn=config.voiceFormsEnabled?'converseWithAgent':'chatWithAgent';
       const request={
         key: workspaceKey, message: text, turnId:createVisitorId(), formVersion:editedVersion??bd?.voiceForm?.version, conversationId: conversationRef.current,testHarness,
-        sessionToken: tokenRef.current, hostOrigin, visitorId: visitorRef.current, inputMode,fieldEdits,pageUrl,
+        sessionToken: tokenRef.current, hostOrigin, visitorId: visitorId(), inputMode,fieldEdits,pageUrl,
         ...(memoryRef.current ? { memoryToken: memoryRef.current } : {}),
         ...(engaged ? { proactive: { id: engaged.id, route: engaged.route || '' } } : {}),
       };
@@ -250,7 +277,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         const early=data;
         const full=await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
         // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
-        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false}:m));return {...early,partial:false};}
+        // A holding line ("Let me just check that for you") is never left as the answer: the visitor is told to ask again.
+        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY,sources:[]}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
         data=full;
         setMessages(prev=>{const next=[...prev];const index=next.findIndex(m=>m.early);if(index>=0)next.splice(index,1);return next;});
       }
@@ -273,7 +301,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       // only; milliseconds only; a failure is ignored.
       if(inputMode==='text'&&data.messageId&&data.conversationId)reportDisplayed(sentAt,{key:workspaceKey,conversationId:data.conversationId,sessionToken:tokenRef.current,messageId:data.messageId},earlyMs);
       if(data.memoryForgotten){clearMemoryToken(workspaceKey);memoryRef.current='';setRemember(false);}
-      setBd(previous=>previous?.state==='requested'?previous:data.bd || null);
+      setBd(previous=>nextBd(previous,data));
       if(data.commerce)setCommerce(previous=>({...(previous||{}),...data.commerce}));
       setChanging(false);
       if(isConfirmedAppointment(data))setAppointmentClosePending(true);
@@ -308,7 +336,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
   };
   const liveVoice=useLiveVoiceConversation({workspaceKey,voiceProvider,onError:showError,onHandover:applyHandover,onNotice:voiceNotice,onVoiceBusy:voiceBusy,
-    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorRef.current,testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
+    session:()=>({key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current,visitorId:visitorId(),testHarness,...(memoryRef.current?{memoryToken:memoryRef.current}:{})}),
     onSession:data=>{conversationRef.current=data.conversationId;tokenRef.current=data.sessionToken;try{sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:data.sessionToken}));}catch{}},
     onVisitorSpeech:cancelAppointmentClose,
     onTurn:({question,reply,interrupted})=>{
@@ -323,7 +351,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
       if(reply.commerce)setCommerce(previous=>({...(previous||{}),...reply.commerce}));
       if((!interrupted||isConfirmedAppointment(reply))&&!reply.retryable&&!reply.knowledgeReview){
-        setBd(previous=>previous?.state==='requested'?previous:reply.bd||null);
+        setBd(previous=>nextBd(previous,reply));
         if(!interrupted&&isConfirmedAppointment(reply))setAppointmentClosePending(true);
       }
     },
@@ -356,6 +384,18 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   useEffect(()=>{
     if(!framed||testHarness)return;
     const pause=event=>{
+      // Spec v3.2 C1: the embed script saw the switch go off while this chat is open. The chat confirms it with a fresh
+      // check (a page cannot switch a working chat off) and then shows the switched-off line without waiting for a message.
+      if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:off'&&typeof fetch==='function'){
+        fetch('/api/widget-config?fresh=1&key='+encodeURIComponent(workspaceKey),{cache:'no-store',credentials:'omit'}).then(response=>response.ok?response.json():null).then(data=>{if(data?.status==='off')switchOff();}).catch(()=>{});
+        return;
+      }
+      // v0.7 accessibility (H1): the embed script opened the chat; focus goes to the open form's heading, or else the question box.
+      if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:focus'){
+        const target=document.querySelector('[data-step-heading]')||questionRef.current;
+        target?.focus?.({preventScroll:true});
+        return;
+      }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
         window.clearTimeout(appointmentCloseTimer.current);
         appointmentCloseTimer.current=0;
@@ -365,7 +405,33 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     window.addEventListener('message',pause);
     return ()=>window.removeEventListener('message',pause);
   },[framed,hostOrigin,testHarness,workspaceKey]);
+  // H1: if the page opened the chat while it was still loading, the focus request came too early; the frame has focus,
+  // so the open form's heading or the question box takes it once the chat is ready (and whenever focus lands on nothing).
+  useEffect(()=>{
+    if(!framed||testHarness||typeof document==='undefined')return undefined;
+    const take=()=>{const active=document.activeElement;if(!active||active===document.body)(document.querySelector('[data-step-heading]')||questionRef.current)?.focus?.({preventScroll:true});};
+    if(document.hasFocus?.())take();
+    window.addEventListener('focus',take);
+    return ()=>window.removeEventListener('focus',take);
+  },[framed,testHarness]);
+  // Keyboard: Escape anywhere in the chat closes it, as it does on the page; the embed script returns focus to the button.
+  useEffect(()=>{
+    if(!framed||testHarness||typeof document==='undefined')return undefined;
+    const escape=event=>{if(event.key==='Escape'&&!event.defaultPrevented)closeChat();};
+    document.addEventListener('keydown',escape);
+    return ()=>document.removeEventListener('keydown',escape);
+  },[framed,hostOrigin,testHarness]);
   askRef.current=ask;
+  // v0.7 accessibility (H2): when a reply finishes, focus that was dropped (a button that was disabled or replaced while the
+  // chat worked) goes back to the question box. A form step that has taken focus for its heading keeps it.
+  const wasBusy=useRef(false);
+  useEffect(()=>{
+    if(busy){wasBusy.current=true;return;}
+    if(!wasBusy.current||testHarness||typeof document==='undefined')return;
+    wasBusy.current=false;
+    const active=document.activeElement;
+    if(document.hasFocus?.()&&(!active||active===document.body||active===questionRef.current))questionRef.current?.focus?.({preventScroll:true});
+  },[busy,testHarness]);
   useEffect(()=>{
     if(testHarness)return undefined;
     return listenProactive({hostOrigin,
@@ -383,7 +449,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if(engaged&&!engaged.lead&&leadSaved(bd)){engaged.lead=true;recordProactive(workspaceKey,hostOrigin,'lead',engaged);}
   },[bd,hostOrigin,workspaceKey]);
   const handoffReady=bd?.detailsRequired&&(!config.guidedHandoffEnabled||bd.qualifiedForHandoff===true);
-  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening — speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking — AI-generated voice'};
+  const voiceLabels={switching:'Switching to text…',starting:'Starting microphone…',listening:'Listening: speak, then pause',transcribing:'Transcribing your question…',thinking:'Working on your answer…',preparing:'Preparing the spoken reply…',speaking:'Speaking: AI-generated voice'};
   const send = async event => {
     event.preventDefault();const text=input.trim();if(text.length<(bd?.voiceForm?.active?1:2)||busy||voiceActive||switchedOff)return;
     setInput('');fitQuestion(questionRef.current,true);try {await ask(text);} catch {setInput(text);}
@@ -445,24 +511,42 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     }
   };
 
+  // Start a new conversation and Privacy and memory: shown under the chat, or in "More" on short screens (H4).
+  const newConversation=extra=><button type="button" disabled={busy || voiceActive} className={cn('min-h-[24px] text-left text-xs text-muted-foreground underline disabled:opacity-50',extra)} onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setCommerce(null);setLive(null);setOfferActions(null);liveAfterRef.current='';setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>;
+  const privacyMemory=extra=>!testHarness && <details className={cn('text-xs text-muted-foreground',extra)}><summary className="cursor-pointer py-1">Privacy and memory</summary>
+          <label className="mt-1 flex min-h-[24px] items-start gap-2"><input type="checkbox" checked={remember} onChange={toggleRemember} className="mt-0.5 h-4 w-4 shrink-0"/><span>Remember this conversation on this device</span></label>
+          <p className="mt-1 text-sm">Off unless you tick it. When on, a random key is saved in this browser so a later conversation can recall what you asked about and your preferred time and meeting format. Contact details and budgets are never recalled, except your first name, which this business’s welcome messages may use. Memory ends when this business’s retention period for the earlier conversation ends, or when you choose Forget me or type “forget me”.</p>
+          {remember && <button type="button" className="mt-1 min-h-[24px] underline" onClick={()=>{void forgetMe();}}>Forget me</button>}
+          {memoryNote && <p role="status" className="mt-1">{memoryNote}</p>}
+        </details>;
+
   return (
     <div className="flex h-full flex-col bg-background">
       <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="flex items-center gap-3 border-b border-border px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
-          {<img src={config.logoUrl || '/brand/assistant-avatar-default.svg'} alt="" className="h-9 w-9 rounded-full bg-white object-contain"/>}
+          {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
+          {<img src={config.logoUrl || DEFAULT_AVATAR} alt="" onError={event=>{const image=event.currentTarget;if(image&&!String(image.src||'').endsWith(DEFAULT_AVATAR))image.src=DEFAULT_AVATAR;}} className="h-9 w-9 rounded-full bg-white object-contain"/>}
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-heading text-sm font-semibold leading-tight text-foreground">{config.agentName}</p>
-          <p className="truncate text-[11px] text-muted-foreground">
+          <p className="truncate text-xs text-muted-foreground">
             {config.businessName} · AI assistant
           </p>
         </div>
+        {/* Short screens only (H4): Start a new conversation and Privacy and memory move here, so the question box stays in view. */}
+        <details className="kb-short-only relative text-xs text-muted-foreground">
+          <summary className="cursor-pointer rounded-sm px-2 py-1">More</summary>
+          <div className="absolute right-0 top-full z-20 mt-1 w-64 space-y-2 rounded-md border border-border bg-background p-3 shadow-md">
+            {newConversation('')}
+            {privacyMemory('')}
+          </div>
+        </details>
         {framed && (
           <button
             type="button"
             aria-label="Close chat"
             onClick={closeChat}
-            className="text-muted-foreground transition-colors hover:text-foreground"
+            className="kb-close -mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
@@ -472,8 +556,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       {/* Chat history: always shows a scrollbar on the right (desktop browsers) so the visitor can scroll back; min-h-0
           lets it scroll inside the chat window instead of stretching it. On iPad and iPhone the bar shows while
           swiping, and "Back to latest" appears whenever the visitor has scrolled up. */}
-      <div className="relative min-h-0 flex-1">
-      <div ref={historyRef} onScroll={event=>{const box=event.currentTarget;setScrolledUp(box.scrollHeight-box.scrollTop-box.clientHeight>80);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
+      {/* v0.7 polish D9: a minimum height keeps the history (and "Back to latest") visible on a phone when a form is open; never below 96px (accessibility H4). */}
+      <div className="relative min-h-[max(96px,min(160px,22vh))] flex-1">
+      <div ref={historyRef} role="log" aria-live="polite" aria-label="Conversation" onScroll={event=>{const box=event.currentTarget;setScrolledUp(box.scrollHeight-box.scrollTop-box.clientHeight>80);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
         {messages.map((message, index) => (
           <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex justify-start'}>
             <div className="max-w-[86%]">
@@ -485,7 +570,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                     : 'rounded-bl-sm bg-muted text-foreground'
                 )}
               >
-                {message.author&&<span className="mb-0.5 block text-[11px] font-medium text-muted-foreground">{message.author}</span>}
+                {message.author&&<span className="mb-0.5 block text-xs font-medium text-muted-foreground">{message.author}</span>}
                 {emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
               </div>
               {message.sources?.length > 0 && (
@@ -493,9 +578,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                   {message.sources.map((source) => (
                     <span
                       key={source}
-                      className="rounded-full border border-border px-2 py-0.5 text-[10px] text-muted-foreground"
+                      className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground"
                     >
-                      {source}
+                      {sourceLabel(source)}
                     </span>
                   ))}
                 </div>
@@ -506,21 +591,24 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
         {busy && (restoring || slowReply) && (
           <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
+            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
           </div>
         )}
         <div ref={endRef} />
       </div>
-      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:'smooth',block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
+      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:scrollMotion(),block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
       </div>
 
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
       {offerActions?.length>0&&!busy&&<div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2 px-4 pb-2">{offerActions.map(action=><button key={action} type="button" disabled={voiceActive} className="rounded-full border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={()=>{setOfferActions(null);ask(action).catch(()=>{});}}>{action}</button>)}</div>}
-      <button type="button" disabled={busy || voiceActive} className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline disabled:opacity-50" onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setCommerce(null);setLive(null);setOfferActions(null);liveAfterRef.current='';setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>
+      {newConversation('kb-short-hide mx-4 mb-1 self-start')}
       {commerce?.enabled && <ShopPanel commerce={commerce} workspaceKey={workspaceKey} hostOrigin={hostOrigin} inputMode={voiceActive?'voice':'text'} disabled={busy} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onChange={setCommerce} onMessage={content=>setMessages(prev=>prev[prev.length-1]?.content===content?prev:[...prev,{role:'agent',content}])}/>}
       <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
+      {/* v0.7 polish D9: request and booking forms scroll inside at most 45% of the screen, so on a 390x844 phone the
+          chat history above them keeps its height instead of collapsing under the header. */}
+      <div className="max-h-[45vh] min-h-0 shrink overflow-y-auto overscroll-contain" data-testid="chat-forms">
       {personOpen
-        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
+        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="min-h-[24px] px-4 pb-2 text-left text-xs text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
         : <>
       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
         <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
@@ -533,13 +621,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         ? <BdBookingReview bd={bd} slot={slot} collectedFields={bd?.collectedFields||config.collectedFields||[]} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onBack={()=>setSlot(null)} onDone={confirmation=>{setSlot(null);setBd(null);setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/>
         : (changing || (bd?.calendar?.live && bd?.state==='finding_time'))
           ? <BdAvailability bd={bd} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} busy={busy||voiceActive} onPick={picked=>{setChanging(false);setSlot({...picked,timezone:bd?.booking?.timezone||picked.timezone||''});}} onCancelBooking={cancelAppointment}/>
-          : handoffReady&&bd.requestType==='appointment'
+          : handoffReady&&(bd.enquiryOnly||bd.requestType==='appointment'&&!bd.bookable)
             ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><EnquiryForm autoOpen requestType="booking" prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={message=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(previous=>[...previous,{role:'agent',content:message}]);}}/></div>
           : handoffReady
-            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
+            ? <div onFocusCapture={()=>{if(voiceActive)voice.stop();}}><BdCallbackForm appointment={bd.requestType==='appointment'} appointmentType={bd.appointmentType||''} prefill={bd?.prefill||null} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setBd(previous=>({...previous,state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/></div>
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
         </>}
-      {config.voiceEnabled && !switchedOff && <section className="border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
+      </div>
+      {config.voiceEnabled && !switchedOff && <section className="kb-voice border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
         {voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
         {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
@@ -547,43 +636,41 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
           <button type="button" className="flex items-center gap-1 text-xs underline" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-3 w-3"/>End voice</button>
         </div></div>}
-        <details className="mt-2 text-[10px] text-muted-foreground"><summary className="cursor-pointer">Voice privacy</summary><p className="mt-1">{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</p></details>
+        <details className="mt-2 text-xs text-muted-foreground"><summary className="cursor-pointer py-1">Voice privacy</summary><p className="mt-1">{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</p></details>
         {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
       </section>}
-      <form onSubmit={send} className="border-t border-border px-4 py-3">
-        {error && <p role="alert" className="mb-2 text-[11px] text-rose-600">{error}</p>}
-        {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-[11px]"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
-        <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground">
+      <form onSubmit={send} className="kb-chat-form border-t border-border px-4 py-3">
+        {error && <p role="alert" className="mb-2 text-xs text-rose-600">{error}</p>}
+        {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
+        <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[#0E1B2A]">
           {/* The message wraps onto new lines and the box grows upwards as you type (up to about six lines, then it
               scrolls), so the whole message stays visible. Enter sends; Shift+Enter starts a new line. */}
           <textarea
             ref={questionRef}
             rows={1}
             aria-label="Your question"
-            disabled={busy || voiceActive || switchedOff}
+            // H2: read-only (not disabled) while a reply is on its way, so focus stays in the box; send() refuses to submit meanwhile.
+            readOnly={busy || voiceActive}
+            aria-disabled={busy || voiceActive || switchedOff ? 'true' : undefined}
+            disabled={switchedOff}
             value={input}
             onChange={(event) => {cancelAppointmentClose();setInput(event.target.value);fitQuestion(event.target);}}
             onKeyDown={(event) => {if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent?.isComposing){event.preventDefault();event.currentTarget.form?.requestSubmit?.();}}}
             placeholder={config.placeholder || 'Ask a question…'}
             maxLength={1200}
-            className="max-h-36 min-h-[20px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-5 outline-none placeholder:text-muted-foreground"
+            className="kb-question max-h-36 min-h-[20px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-5 outline-none placeholder:text-muted-foreground"
           />
           <button
             type="submit"
             disabled={busy || voiceActive || switchedOff || input.trim().length < (bd?.voiceForm?.active?1:2)}
             aria-label="Send"
-            className="flex h-6 w-6 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-opacity disabled:opacity-30"
+            className="kb-send -my-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-opacity disabled:opacity-30"
           >
             <ArrowUp className="h-3.5 w-3.5" />
           </button>
         </div>
-        {!testHarness && <details className="mt-2 text-[10px] text-muted-foreground"><summary className="cursor-pointer">Privacy and memory</summary>
-          <label className="mt-1 flex items-start gap-2"><input type="checkbox" checked={remember} onChange={toggleRemember} className="mt-0.5"/><span>Remember this conversation on this device</span></label>
-          <p className="mt-1">Off unless you tick it. When on, a random key is saved in this browser so a later conversation can recall what you asked about and your preferred time and meeting format. Contact details and budgets are never recalled, except your first name, which this business’s welcome messages may use. Memory ends when this business’s retention period for the earlier conversation ends, or when you choose Forget me or type “forget me”.</p>
-          {remember && <button type="button" className="mt-1 underline" onClick={()=>{void forgetMe();}}>Forget me</button>}
-          {memoryNote && <p role="status" className="mt-1">{memoryNote}</p>}
-        </details>}
-        <p className="mt-2 text-center text-[10px] text-muted-foreground">AI assistant · Answers from approved knowledge</p><img src="/brand/powered-by-detent-light.svg" alt="Powered by Detent" className="mx-auto mt-2 h-3"/>
+        {privacyMemory('kb-short-hide mt-2')}
+        <p className="kb-short-hide mt-2 text-center text-xs text-muted-foreground">AI assistant · Answers from approved knowledge</p><img src="/brand/powered-by-detent-light.svg" alt="Powered by Detent" className="kb-short-hide mx-auto mt-2 h-3"/>
       </form>
     </div>
   );

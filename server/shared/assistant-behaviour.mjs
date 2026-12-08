@@ -24,6 +24,8 @@ export function normaliseAssistantBehaviour(raw = {}) {
     requestType: raw.requestType === 'appointment' ? 'appointment' : 'callback',
     offer: clean(raw.offer, 300),
     confirmation: clean(raw.confirmation, 400),
+    // v0.7 threads: offer once to go back to an earlier, unfinished topic (default on).
+    returnToTopics: raw.returnToTopics !== false,
   };
 }
 
@@ -34,7 +36,9 @@ export function assistantBehaviour(workspace = {}, legacy = {}) {
     disclosure: legacy.disclosure,
     unsupported: workspace.fallback_message || legacy.unsupported_text,
     goal: legacy.goal,
-    tone: workspace.tone || legacy.tone,
+    // v0.7 (auditor): the published configuration's tone wins; the workspace record's tone is used only when nothing
+    // published sets one.
+    tone: legacy.tone || workspace.tone,
     requestType: configuredRequestType(legacy),
     offer: legacy.handoff_offer === 'Would you like a specialist to talk this through with you?' ? '' : legacy.handoff_offer,
     confirmation: legacy.confirmation_text === 'Your callback request has been saved. The team will confirm a time.' ? '' : legacy.confirmation_text,

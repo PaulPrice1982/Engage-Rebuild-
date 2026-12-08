@@ -40,7 +40,7 @@ export default function BdSetupPanel({workspace}){
  return <div className="space-y-6">
   <form onSubmit={event=>{event.preventDefault();persist(meta);}} aria-label="Enquiry setup" className="space-y-3">
    {error&&<p role="alert" className="ep-error">{error}</p>}
-   {meta?<fieldset disabled={busy}><BdHandoffSettings meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
+   {meta?<fieldset disabled={busy}><BdHandoffSettings workspace={workspace} meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
    <Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save enquiry settings'}</Button>
   </form>
   <CallbackSettings workspace={workspace}/>

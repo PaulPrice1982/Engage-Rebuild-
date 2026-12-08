@@ -23,7 +23,7 @@ export const STAGES=['off','archived','retired'] as const;
 export type GuidanceStage=typeof STAGES[number];
 export const SETTING='guidance_retirement';
 export const DEFAULT_STAGE:GuidanceStage='archived';
-export const RETIRED_MESSAGE='Suggested behaviour updates have been replaced by Suggested quick replies (on Instant replies) and Suggested flows (on Conversation flows).';
+export const RETIRED_MESSAGE='Suggested behaviour updates have been replaced by Suggested quick replies (on Instant replies) and Suggested flows (on Conversation Web).';
 const rank=(stage:string)=>Math.max(0,STAGES.indexOf(stage as GuidanceStage));
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
 const nowIso=()=>new Date().toISOString();

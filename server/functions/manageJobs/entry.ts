@@ -18,7 +18,7 @@ import {workspaceJobsView} from '../../shared/upload-status.ts';
 export default async function(req:Request,{store=()=>entity('BackgroundJob'),cancel=cancelJob,retry=retryJob,remove=dismissJob,view=workspaceJobsView}:any={}){
  try{
   const base44=createClientFromRequest(req),user=await requestUser(base44,req);
-  if(!user)return Response.json({error:'Unauthorized'},{status:401});
+  if(!user)return Response.json({error:'Please sign in again.'},{status:401});
   const body:any=await req.json().catch(()=>({}));
   const auth=await authorizeWorkspace(base44,user,body.workspaceId);
   if(auth.error)return Response.json({error:auth.error},{status:auth.status});
@@ -29,7 +29,7 @@ export default async function(req:Request,{store=()=>entity('BackgroundJob'),can
    return Response.json(await view(workspaceId,{types}));
   }
   if(body.action==='list'){
-   const rows=await jobs.filter(body.active===true?{workspace_id:workspaceId,status:{$in:ACTIVE}}:{workspace_id:workspaceId},'-created_date',Math.min(50,Math.max(1,Number(body.limit)||20)));
+   const rows=await jobs.filter(body.active===true?{workspace_id:workspaceId,status:{$in:ACTIVE}}:{workspace_id:workspaceId,...(body.type?{}:{type:{$ne:'handover'}})},'-created_date',Math.min(50,Math.max(1,Number(body.limit)||20)));
    return Response.json({jobs:rows.filter((row:any)=>!body.type||row.type===body.type).map((row:any)=>publicJob(row))});
   }
   if(!['get','cancel','retry','remove'].includes(body.action))return Response.json({error:'Unknown action.'},{status:400});

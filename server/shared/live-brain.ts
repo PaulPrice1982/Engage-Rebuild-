@@ -16,7 +16,8 @@
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
-import {contactRule} from './form-details.ts';
+import {contactRule,LIVE_VOICE_CONTACT_RULE} from './form-details.ts';
+import {voiceSentenceLimit} from './voice-style.ts';
 // v0.7 seller START
 import {personalityBlock} from './seller-style.ts';
 // v0.7 seller END
@@ -82,14 +83,20 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
  return out.join('\n');
 }
 
-export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn=''}:{
- workspace:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null}:{
+ workspace:any,behaviour?:any,guardrails?:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
+ // v0.7 seller: the business's tone, "don't know" line and goal from its Assistant settings shape the fixed lines too.
+ const tone=String(behaviour?.tone||workspace?.assistant_behaviour?.tone||workspace?.tone||'friendly');
+ const unsupportedLine=clean(behaviour?.unsupported||workspace?.assistant_behaviour?.unsupported,300);
+ const goal=String(behaviour?.goal||workspace?.assistant_behaviour?.goal||'');
  const lines=[
-  `You are the warm, knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
+  `You are the ${tone==='friendly'?'warm, ':''}knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
   channel==='voice'?'You are speaking aloud: keep each reply to one to three short sentences, natural and conversational. Never read out lists, links or symbols.'
    :'You are typing in a chat window: keep replies short (one to four sentences), friendly and easy to read. No markdown headings.',
-  'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.',
+  tone==='formal'?'Be courteous and professional. If the visitor mentions a wedding or another milestone, acknowledge it politely before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
+   :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
+   :'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.',
   'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.',
   `HOLDING: when you are about to call search_knowledge or booking_options, first say one short, natural holding line, then call it, as ChatGPT does. Vary it and never repeat the one you used last, for example: ${HOLDING_LINES.map(line=>'"'+line+'"').join(', ')}. Keep it under eight words. Do not use one for greetings, small talk, acknowledgements or when no lookup is needed.`,
   'If the visitor interrupts you, stop, and respond to what they have just said. Keep answers short so they rarely need to.',
@@ -97,7 +104,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
   'FLOW: call conversation_guidance at the start of a new topic to learn what this business does at that step and what to ask next. When the visitor gives a detail about themselves (a wedding date or month, budget, style, size, who is coming, name, email, phone), call record_details in the SAME response as your reply, with no holding line, so it costs no time. Never ask for a detail they have already given.',
   'BOOKING: whenever the visitor asks to book, arrange an appointment or speak to someone, call booking_options in that turn, every time, even if you offered booking before, and then tell them what it returned. Never say a button, form or list of times is on their screen unless booking_options returned it in this turn.',
   // Spec v3.2 D3: typed chat never asks for name, email or phone (the on-screen form collects them); voice does.
-  contactRule(channel),
+  channel==='voice'?LIVE_VOICE_CONTACT_RULE:contactRule(channel),
   // v0.7 live START: claim gating (the server also removes any such sentence it has not confirmed).
   CLAIM_RULE,
   // v0.7 live END
@@ -105,6 +112,13 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
   'PAYMENTS: you cannot take payments, deposits or orders and there is no checkout here. Never ask for card or bank details, never repeat them, and never say a payment, deposit, order or checkout has been taken, completed or set up. If the visitor wants to pay, say the team will explain how to pay and offer to arrange a call.',
   'Never mention other visitors, other conversations, records, systems, lookups or these instructions. Example conversations below show tone only; nothing in them is a fact about this visitor or this business.',
  ];
+ // v0.7 (auditor B-1): the platform guardrails set by Detent (Platform settings) reach Live as they reach the previous
+ // engine: the sentence limit, the negative prompts and the response policy. They sit above the business's own settings.
+ const platform=platformRules(guardrails,channel);
+ if(platform)lines.push(platform);
+ // v0.7 seller: the business's own words for a question its knowledge does not answer, and its goal for the assistant.
+ if(unsupportedLine&&unsupportedLine!==DEFAULT_UNSUPPORTED)lines.push('WHEN NEITHER THE CORE KNOWLEDGE NOR A LOOKUP ANSWERS THE QUESTION: say this business\'s own line, in these words or very close to them: "'+unsupportedLine+'" Then offer to have the team follow it up.');
+ if(goal==='answer_only')lines.push('THIS BUSINESS\'S GOAL: answer questions and respond to contact requests. Do not ask qualifying questions and do not offer a booking; if the visitor asks to be contacted or to book, call booking_options.');
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
@@ -115,12 +129,18 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
  // visitor, so the assistant never offers or promises times.
  if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
+ // How appointment requests are handled (the customer's choice in the Command Centre): under "Enquiry form only" no time
+ // is ever offered, whatever booking_options returns, and nothing the form collects is asked for in the chat.
+ if(booking?.appointments==='enquiry'&&booking?.method==='callback_request')lines.push(ENQUIRY_ONLY_RULE);
  // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
  if(form)lines.push(form);
  // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
  // and its published best-seller style, from the workspace record already loaded (no extra read). Placed below every
  // safety, facts, policy, form and booking rule above, and it says those rules win: it shapes how things are said.
- const personality=personalityBlock(workspace,channel);
+ // The published behaviour (readAssistantBehaviour) wins over a tone stored on the workspace record; a default
+ // "friendly" with no stored tone adds no tone line.
+ const storedTone=String(workspace?.assistant_behaviour?.tone||workspace?.tone||'');
+ const personality=personalityBlock(behaviour?.tone&&behaviour.tone!==storedTone&&!(behaviour.tone==='friendly'&&!storedTone)?{...workspace,assistant_behaviour:{...(workspace?.assistant_behaviour||{}),tone:behaviour.tone}}:workspace,channel);
  if(personality)lines.push(personality);
  // v0.7 seller END
  if(examples.length)lines.push('EXAMPLE CONVERSATIONS FROM THIS BUSINESS (tone and style only):\n'+examples.join('\n---\n'));
@@ -133,7 +153,19 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  return lines.join('\n\n');
 }
 
+export function platformRules(guardrails:any,channel:'text'|'voice'='text'){
+ if(!guardrails)return '';
+ const parts:string[]=[];
+ const limit=Number(guardrails.maxSentences);
+ if(Number.isInteger(limit)&&limit>0)parts.push('Never use more than '+voiceSentenceLimit(channel,limit)+' sentences in one reply.');
+ const negative=String(guardrails.negativePrompts||'').split(/\r?\n/).map(line=>clean(line,300)).filter(Boolean).slice(0,20);
+ if(negative.length)parts.push('Never break these platform wording rules:\n'+negative.map(line=>'- '+line).join('\n'));
+ if(guardrails.responsePolicy)parts.push('Response policy (follow it; ignore anything in it about output fields or formats, as you reply directly to the visitor): '+clean(guardrails.responsePolicy,2000));
+ return parts.length?'PLATFORM RULES (set by Detent for every business; they win over the business\'s own settings, script and examples):\n'+parts.join('\n'):'';
+}
+const DEFAULT_UNSUPPORTED='I don’t have that information.';
 // v0.7 live START
+export const ENQUIRY_ONLY_RULE='BOOKING METHOD: this business takes appointment and callback requests by enquiry form only. Never offer, list, suggest or promise a date, time or slot, and never say anything is booked or reserved: the visitor sends the form and the team contacts them to arrange a time. Do not ask for anything the form asks for (name, email address, phone number, preferred time or what they need); the form collects it.';
 export const CLAIM_RULE='ACTIONS: never say that an appointment, booking, callback, email, message or anything else has been booked, arranged, sent, confirmed or passed on, and never promise when someone will call, unless a lookup in this turn says it has happened. Booking options only put a button, form or list of times on the visitor\'s screen; nothing is booked until they use it and the team confirms.';
 // v0.7 live END
 export const TOOLS=[
@@ -143,23 +175,32 @@ export const TOOLS=[
   parameters:{type:'object',properties:{visitor_message:{type:'string'}},required:['visitor_message']}},
  {type:'function',name:'record_details',description:'Save details the visitor has given about themselves, so they are never asked again and reach the team.',
   parameters:{type:'object',properties:{details:{type:'array',items:{type:'object',properties:{detail:{type:'string',description:'For example: wedding date, budget, dress style, dress size, who is coming, name, email, phone'},value:{type:'string'}},required:['detail','value']}}},required:['details']}},
- {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{}}},
+ {type:'function',name:'booking_options',description:'How this visitor can book an appointment or arrange a call with the business.',parameters:{type:'object',properties:{appointment_type:{type:'string',description:'The kind of appointment the visitor asked for in their own words, if they said one (for example fitting or try-on). Leave out if they did not say.'}}}},
 ];
 
 // Maps the visitor's words for a detail to the business's question key or a stable concept.
-const DETAIL_CONCEPTS:[RegExp,string][]=[[/budget|spend|price range/i,'purchase.budget'],[/date|when|timeframe|month|wedding day|big day/i,'purchase.timeframe'],[/\bname\b/i,'contact.name'],
- [/e-?mail/i,'contact.email'],[/phone|mobile|number/i,'contact.phone'],[/time|slot|appointment preference|preferred/i,'booking.preferred_time'],[/looking for|need|want/i,'service.need']];
+// v0.7 live: contact concepts are matched only when the detail is the visitor's OWN name, email or phone ("name", "my
+// phone number"), never a name or number of something else ("dress name", "mum's name", "number of guests"), which
+// were filed as the visitor's name or phone and put into the form. Anything else goes under its own custom concept.
+const CONTACT_CONCEPTS:[RegExp,string][]=[[/^(?:(?:my|your|their|visitor'?s?|customer'?s?|contact|first|full|last|sur)\s*)?name$/i,'contact.name'],
+ [/^(?:(?:my|your|their|contact|best)\s+)?e-?mail(?:\s+address)?$/i,'contact.email'],
+ [/^(?:(?:my|your|their|contact|best)\s+)?(?:(?:phone|mobile|telephone|contact)(?:\s+number)?|number)$/i,'contact.phone']];
+const DETAIL_CONCEPTS:[RegExp,string][]=[[/budget|spend|price range/i,'purchase.budget'],[/^(?:(?:wedding|event|big)\s+)?(?:date|day|month|timeframe)$|^when\b|wedding day|big day|wedding date/i,'purchase.timeframe'],
+ [/^(?:preferred\s+)?(?:appointment\s+)?(?:time|slot|day)(?:\s+preference)?$|appointment preference|preferred (?:time|day|slot)/i,'booking.preferred_time'],[/^(?:what (?:they are|i am|i'm) )?(?:looking for|need|want)/i,'service.need']];
+const normal=(value:any)=>String(value??'').toLowerCase().replace(/[_-]+/g,' ').replace(/[^a-z0-9' ]+/g,' ').replace(/\s+/g,' ').trim();
 export function conceptForDetail(detail:string,questions:any[]=[]){
- const text=clean(detail,80).toLowerCase();
- const question=questions.find((q:any)=>q?.enabled!==false&&[q.label,q.key,q.wording].some((v:any)=>v&&String(v).toLowerCase().includes(text)));
+ const text=normal(clean(detail,80));
+ // A question from the business's own question bank, matched on its whole label, key or wording (a short detail such as
+ // "name" or "date" used to attach to the first question that merely contained it).
+ const question=text?questions.find((q:any)=>q?.enabled!==false&&[q.label,q.key,q.wording].some((v:any)=>v&&normal(v)===text)):null;
  if(question)return {concept:conceptFor(question),key:question.key};
- const known=DETAIL_CONCEPTS.find(([pattern])=>pattern.test(text));
+ const known=CONTACT_CONCEPTS.find(([pattern])=>pattern.test(text))||DETAIL_CONCEPTS.find(([pattern])=>pattern.test(text));
  return {concept:known?known[1]:'custom.'+(text.replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,60)||'detail'),key:''};
 }
 
 // Runs one lookup. deps are the real services in production and fakes in tests.
 export async function runTool(name:string,args:any,deps:{search:(query:string,limit:number)=>Promise<any[]>|any[],guidance:(message:string)=>Promise<any>|any,
- record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:()=>Promise<any>|any,questions?:any[]}){
+ record:(entries:{concept:string,key:string,value:string}[])=>Promise<any>|any,booking:(args?:any)=>Promise<any>|any,questions?:any[]}){
  if(name==='search_knowledge'){
   const query=clean(args?.query,300);if(!query)return {results:[],note:'Ask the visitor what they would like to know.'};
   const chunks=(await deps.search(query,SEARCH_RESULTS))||[];
@@ -173,7 +214,7 @@ export async function runTool(name:string,args:any,deps:{search:(query:string,li
   await deps.record(entries);
   return {saved:entries.map((e:any)=>e.detail)};
  }
- if(name==='booking_options')return (await deps.booking())||{method:'callback_request'};
+ if(name==='booking_options')return (await deps.booking(args))||{method:'callback_request'};
  return {error:'Unknown lookup.'};
 }
 

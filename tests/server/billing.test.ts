@@ -262,7 +262,7 @@ async function billingFunction(seed:any,user:any,now=new Date('2026-12-07T10:00:
 }
 
 test('manageBilling: staff assign plans with an audit trail; customers see their charges and set alerts, never staff notes',async()=>{
- let user:any={email:'staff@detent.example',role:'admin'};const seed=acceptanceSeed();
+ let user:any={email:'staff@detent.example',role:'admin',staff_role:'owner'};const seed=acceptanceSeed();
  const {f,call}=await billingFunction({Workspace:[WORKSPACE],Conversation:seed.conversations,Message:seed.messages,AgentUsage:seed.usage},()=>user);
  assert.equal((await call({action:'catalogue'})).data.tiers.length,16);
  const saved=await call({action:'saveSubscription',workspaceId:'A',subscription:{tier_key:'tier-1',billing_cycle:'monthly',currency:'GBP',start_date:'2026-10-01',notes:'Internal: agreed on a call'},reason:'New contract'});

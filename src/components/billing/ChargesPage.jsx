@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
-import {money,count,ukDay,monthName,cycleLabel,errorText} from '@/lib/billingFormat';
+import {money,count,ukDay,monthName,cycleLabel,errorText,capProtected} from '@/lib/billingFormat';
 
 // v0.7 billing (spec v3.2 A3): the customer's Charges page under Settings. This month so far and the last 12 months,
 // in the plan currency. A statement of what Engage has counted, not an invoice. Also the allowance alerts.
@@ -16,7 +16,7 @@ export function StatementTable({months}){
    <div><dt className="text-muted-foreground">Overage</dt><dd className="tabular-nums">{item.overage_charge>0?money(item.overage_charge,currency):'No overage'}</dd></div>
   </dl>
   {item.overage_charge>0&&<p className="mt-2 text-xs text-muted-foreground">{count(item.overage_minutes,1)} voice minutes over: {money(item.overage_minutes_charge,currency)}. {count(item.overage_replies,2)} replies over: {money(item.overage_replies_charge,currency)}.</p>}
-  <p className="mt-2 text-sm">Conversations capped at {money(item.cap_amount,currency)}: {count(item.capped_conversations)} · Value covered by Detent: {money(item.absorbed_value,currency)}</p>
+  <p className="mt-2 text-sm">Conversations capped at {money(item.cap_amount,currency)}: {count(item.capped_conversations)} · Allowance protected by the conversation cap: {capProtected(item,currency)}</p>
   {(item.notes||[]).map(note=><p key={note} role="note" className="mt-2 text-sm">{note}</p>)}
  </article>;})}</div>;
 }
@@ -48,13 +48,13 @@ export default function ChargesPage({workspace}){
     <div><dt className="text-muted-foreground">Plan</dt><dd>{plan.tier_name}</dd></div>
     <div><dt className="text-muted-foreground">Billing</dt><dd>{cycleLabel(plan.billing_cycle)}</dd></div>
     <div><dt className="text-muted-foreground">Monthly fee</dt><dd>{money(plan.monthly_fee,currency)}{plan.billing_cycle==='annual_upfront'?' a month ('+money(plan.annual_upfront_fee,currency)+' a year)':''}{plan.discount_pct>0?' less '+plan.discount_pct+'%'+(plan.discount_end_date?' until '+ukDay(plan.discount_end_date):''):''}</dd></div>
-    <div><dt className="text-muted-foreground">Included each month</dt><dd>{count(plan.included_voice_minutes)} voice minutes and {count(plan.included_replies)} replies</dd></div>
+    <div><dt className="text-muted-foreground">Included in a full month</dt><dd>{count(plan.included_voice_minutes)} voice minutes and {count(plan.included_replies)} replies</dd></div>
     <div><dt className="text-muted-foreground">Over your allowance</dt><dd>{money(plan.overage_per_voice_minute,currency)} a voice minute, {money(plan.overage_per_reply,currency)} a reply</dd></div>
-    <div><dt className="text-muted-foreground">Renews</dt><dd>{ukDay(plan.renewal_date)||'—'}</dd></div>
+    <div><dt className="text-muted-foreground">Renews</dt><dd>{ukDay(plan.renewal_date)||'Not set'}</dd></div>
    </dl>:<p className="mt-2 text-sm">Detent has not set up your plan yet.</p>}
    {plan?.pending_change&&<p role="note" className="mt-2 text-sm">Your plan changes to {plan.pending_change.tier_name} from {ukDay(plan.pending_change.effective_date)}.</p>}
   </article>
-  <p className="text-sm">A reply is one message from your assistant to a visitor in a text conversation. A voice minute is connected call time, rounded up to the next whole minute for each call. Months are calendar months in your time zone ({data.timeZone}). You never pay more than {money(data.months?.[0]?.cap_amount||3,currency)} for a single conversation; Detent covers the rest.</p>
+  <p className="text-sm">A reply is one message from your assistant to a visitor in a text conversation. A voice minute is connected call time, rounded up to the next whole minute for each call. Months are calendar months in your time zone ({data.timeZone}). The conversation cap protects your allowance: no single conversation uses more than {money(data.months?.[0]?.cap_amount||3,currency)} of it, worked out at your overage prices. The assistant keeps going after that, and the rest of that conversation is not counted.</p>
   <StatementTable months={data.months}/>
   <p className="text-xs text-muted-foreground">This is a statement of what Engage has counted, not an invoice. Prices exclude VAT. Your invoice comes from Detent.</p>
   <AlertSettings workspace={workspace} alerts={data.alerts} currency={currency}/>

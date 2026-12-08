@@ -25,7 +25,10 @@ export default async function(req) {
     const before=typeof body.before==='string'&&Number.isFinite(Date.parse(body.before))?body.before:'';
     const page=list(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id,...(before?{created_date:{$lt:before}}:{})},'-created_date',MESSAGE_PAGE+1));
     const hasOlder=page.length>MESSAGE_PAGE;
-    const messages=page.slice(0,MESSAGE_PAGE).reverse().map(row=>({id:row.id,role:row.role,content:row.content,sources:row.sources||[],created_date:row.created_date}));
+    // Messages saved in the same millisecond (a spoken turn and its reply) keep visitor-then-reply order; ties were broken
+    // by random id, so a reply could show above the question it answers.
+    const turnOrder=(row:any)=>row.role==='visitor'?0:1;
+    const messages=page.slice(0,MESSAGE_PAGE).reverse().sort((a:any,b:any)=>String(a.created_date||'').localeCompare(String(b.created_date||''))||turnOrder(a)-turnOrder(b)).map(row=>({id:row.id,role:row.role,content:row.content,sources:row.sources||[],created_date:row.created_date}));
     const history={hasOlder,before:hasOlder?messages[0]?.created_date||'':'',stateVersion:Number(conversation.conversation_state?.state_version)||0,inputRevision:Number(conversation.input_revision)||0};
     if(before)return Response.json({messages,history});
     const guided=guidedHandoffEnabled(),config=guided?await handoffConfig(service,workspace,conversation):await activeConfig(service,workspace.id,conversation.bd_version||0);

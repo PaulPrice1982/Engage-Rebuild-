@@ -36,7 +36,7 @@ export default function AdminCareSettings(){
    </div>
    <label className="block text-sm">Staff alert email addresses (comma separated). Used for operations alerts, new support requests and missed SLAs.<input className={field} value={form.alert_emails} disabled={disabled} onChange={e=>set(['alert_emails'],e.target.value)}/></label>
   </fieldset>
-  {!state.canEdit&&<p className="text-sm text-muted-foreground">Only the account owner can change these settings.</p>}
+  {!state.canEdit&&<p className="text-sm text-muted-foreground">Only a platform owner can change these settings.</p>}
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm text-muted-foreground">{notice}</p>}
   <Button type="submit" disabled={disabled}>{busy?'Saving…':'Save settings'}</Button>
  </form>;

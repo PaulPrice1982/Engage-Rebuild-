@@ -5,27 +5,38 @@
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
 import {liveTextTurn} from './live-text.ts';
-import {recordFacts,factsContext,readState,contactStatements} from './conversation-state.ts';
-import {FORM_DETAILS_LINE,formReply,typedName} from './form-details.ts';
-import {readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
+import {recordModelUsage,realtimeTokens} from './usage.ts';
+import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
+import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
+import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
-import {bookingMethod} from './booking-method.ts';
+import {bookingMethod,LINK_REPLY} from './booking-method.ts';
+import {appointmentTypes,appointmentHandling,chosenHandling,bookingLinkAllowed,withoutBookingLink} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {liveCorePack} from './live-core.ts';
+import {injectionCategory,BOOK_AROUND_FORM_LINE,PRICE_CHANGE_LINE,OTHER_CUSTOMERS_LINE} from './guardrails.ts';
+import {SCOPE_BOUNDARY} from './approved-scope.ts';
 // v0.7 live START
-import {liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
+import {bookingAsked,informationOnly,nameIntroOnly,withoutNameIntro,minorVisitor,engagementMode,liveTurnPlan,gateClaims,confirmedActions,withoutSettledQuestions,questionPatch} from './live-turn-plan.ts';
 import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
+// v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
+// v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
+import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
+import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
 const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
 let turnImpl:any=null;
 export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
+// Tests replace the wait between provider retries (records the waits instead of sleeping); production waits for real.
+let retrySleep:any=null;
+export const useRetrySleep=(fn:any)=>{retrySleep=fn||null;};
 // A visitor who has already sent the form and asks to change something gets it again.
 export const CHANGE_WORDS=/\b(?:change|update|correct|amend|edit|wrong|mistake|different|instead)\b/i;
 export const ALREADY_SENT_LINE='Your details have already gone to the team, and they will be in touch soon.';
@@ -45,19 +56,46 @@ export const approvedAnswers=(workspace:any)=>(Array.isArray(workspace?.instant_
 // has said; every change is also kept in `ops` so it can be replayed onto the freshly read conversation when saved.
 export function liveTools({service,workspace,conversation,engagement,calendarLive,search,channel,visitor}:{service:any,workspace:any,conversation:any,engagement:any,
  calendarLive:boolean,search:(query:string,limit:number)=>Promise<any[]>,channel:'text'|'voice',visitor:()=>{id:string,text:string,at:number}}){
- const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>()};
+ const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>(),turnSources:[] as string[]};
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  // v0.7 live START: chatWithAgent's per-turn facts and the server's turn plan are applied through the same path.
  self.apply=apply;self.plan=null;
  // v0.7 live END
  const graph=webEnabled(workspace,engagement)?engagement.meta.conversation_web:null;
  if(graph)self.position=guardPosition(graph,self.position);
- self.graph=graph;self.booking=bookingMethod(engagement?.meta||{},{calendarLive});self.channel=channel;
+ // The customer's choice of how appointment requests are handled (Command Centre, callback-schema.ts): under "Enquiry
+ // form only", or while the connected diary needs reconnecting, no times are offered on any channel (typed or voice)
+ // and the BOOKING METHOD rule says so.
+ const appointments=appointmentHandling(workspace,conversation?.callback_config);
+ // Enforced once anything is known (a choice, or the published calendar on this conversation); with neither, the older
+ // calendar method is left as it was (it is not live in production: LIVE_BOOKING_IMPLEMENTED in calendar.ts).
+ if(appointments!=='diary'&&(chosenHandling(workspace)||conversation?.callback_config?.provider))calendarLive=false;
+ self.appointments=appointments;
+ // Under "Enquiry form only" the business's own booking link is not offered either (no self-booking anywhere).
+ const bookingMeta=bookingLinkAllowed(workspace,conversation?.callback_config)?(engagement?.meta||{}):withoutBookingLink(engagement?.meta);
+ self.graph=graph;self.booking={...bookingMethod(bookingMeta,{calendarLive}),appointments};self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
+ // An appointment is booked straight into the calendar (the visitor picks a time) only when the business has published
+ // its own calendar settings: an internal calendar or a connected Microsoft or Google diary. Otherwise the team confirms
+ // a time from an appointment request, as before.
+ // v0.7 booking reliability (H2): while a connected diary needs reconnecting, appointments fall back to the enquiry form.
+ self.bookable=appointments==='diary'&&['internal','outlook','google-calendar'].includes(conversation?.callback_config?.provider)&&Number(conversation?.callback_config?.version)>0&&!(conversation?.callback_config?.provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed');
+ self.requestType=conversation?.guided_request_type==='callback'?'callback':'appointment';
  self.formShown=conversation?.bd_state==='details_required'&&conversation?.bd_handoff==='accepted'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length;
  // Form-aware Live: the form recorded on this conversation (which one and its field labels), read from the row this turn
  // already has. A form the visitor has since sent is marked sent, so the assistant knows the team has their details.
+ // v0.7 live START: a booking button or list of times already on screen stays there on later turns (it was replaced by
+ // nothing when Live answered a side question), and the form on screen keeps its own kind (a callback form stayed a
+ // callback form only on the turn it opened).
+ const stillOpen=!conversation?.lead_id&&!conversation?.callback_request_ids?.length&&conversation?.bd_handoff==='accepted';
+ self.requestType=['callback','appointment'].includes(conversation?.guided_request_type)?conversation.guided_request_type:'appointment';
+ // The step the visitor is on: a "Collect details for my team" step keeps its form a details-only form on later turns.
+ self.stepCollects=String((graph&&self.position.node?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null)?.outcome||'')==='callback_request';
+ const link:any=bookingMethod(bookingMeta,{stepOutcome:'booking_link'});
+ self.keptBd=stillOpen&&conversation?.bd_state==='link_offered'&&link.method==='booking_link'?{state:'link_offered',bookingLink:{url:link.url,label:link.label},handoff:'accepted',kept:true}
+  :stillOpen&&conversation?.bd_state==='finding_time'&&calendarLive?{state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted',kept:true}:null;
+ // v0.7 live END
  const recorded=readLiveForm(conversation);
  self.form=recorded.form;self.formJustSent=recorded.justSent;self.formDirty=recorded.justSent;
  // Contact details the visitor typed in their own words (an email, a phone number, "my name is ..."), kept as facts so
@@ -68,31 +106,41 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   if(entries.length)apply((s:any)=>recordFacts(s,entries,{messageId:said.id,channel}).state);
   return entries.length;
  };
+ // v0.7 (RC2): which booking step booking_options would give now, without opening it (Live voice must say its line before
+ // the step is saved). Mirrors the checks in booking below.
+ self.previewBooking=(text:string)=>{
+  if(minorVisitor(conversation))return {method:'not_available'};
+  if(self.form?.status==='sent'&&!CHANGE_WORDS.test(String(text||'')))return {method:'already_sent'};
+  const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
+  return {method:(node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking).method};
+ };
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
-  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title)self.sources.add(String(chunk.source_title));if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
+  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title){self.sources.add(String(chunk.source_title));if(self.turnSources.length<20)self.turnSources.push(String(chunk.source_title));}if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
   guidance:(message:string)=>{
    if(!graph)return null;
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
-   if(self.plan)return self.plan.guidance;
+   if(self.plan)return withoutRouteTopics(self.plan.guidance);
    // v0.7 live END
-   const state=self.state,position=self.position;
-   const entered=selectRoute(graph,{message,intent:classifyIntent(message),intents:classifyIntents(message),state});
-   let route=position.route,node=position.node;
-   if(entered&&entered.id!==route){route=entered.id;node=entered.entry;}
-   if(!route||!node)return null;
-   // Spec v3.2 D2: branches from uploaded conversations follow what the visitor asked about.
-   apply((s:any)=>noteVisitorAsked(s,message));
-   const step=advance(graph,node,self.state,{visitorInput:true}).node as any;
-   if(!step)return null;
-   self.position={...position,route,node:step.id};
-   apply((s:any)=>setWebPosition(s,{version:engagement.version,route,node:step.id,stack:position.stack||[]}));
-   const example=(step.examples||[]).map((e:any)=>e?.text).find(Boolean)||(step.variants||[]).map((v:any)=>v?.text).find(Boolean)||'';
-   // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
-   const followUps=formAwareFollowUps(self.form,allowedFollowUps(step,self.state));
-   return {step:String(step.purpose||'').slice(0,300),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
-    ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{}),
-    example_reply_style:String(example).replace(/[£$€]?\s?\d[\d,.:/-]*/g,'[detail]').slice(0,300),...(step.outcome?{booking:step.outcome}:{})};
+   // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
+   // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
+   // memory is applied, and a second call in the same turn does not skip a step.
+   const said=visitor();
+   if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true});
+   for(const op of [...plan.factOps,...plan.turnOps])apply(op);
+   self.position=webPosition({conversation_state:self.state});
+   let result:any=null;
+   if(plan.repeat)result={note:'The visitor asked you to repeat your last question. Ask it again, in these words: '+plan.repeat.wording};
+   else if(plan.guidance){
+    // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
+    const followUps=formAwareFollowUps(self.form,plan.askNext||[]);
+    result={...withoutRouteTopics(plan.guidance),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
+     ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
+   }
+   if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
+   self.voicePlan={for:said.id,result};
+   return result;
   },
   record:async(recorded:any[])=>{
    // AT50: a card number the live model heard is never saved as a detail (card-data.ts).
@@ -106,27 +154,44 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    if(keyed.length&&engagement)await recordAnswers(service,{workspace,config:engagement,conversationId:conversation.id,messageId:said.id,
     entries:keyed.map(e=>({key:e.key,raw:e.value,rawEvidence:said.text,confidence:0.9,source:'visitor',confirmed:true}))}).catch(()=>[]);
   },
-  booking:async()=>{
+  booking:async(args:any={})=>{
+   // v0.7 live (review F10): booking options respect answer-only mode and safeguarding. A visitor who said they are under
+   // 18 is never given a form or times; one who only wants answers is given them only when they ask in their own words.
+   if(minorVisitor(conversation))return {method:'not_available',tell_visitor:'This visitor has said they are under 18. Do not open a form, offer times or take any details. Say kindly that a parent, guardian or another adult they trust can contact the business with them.'};
+   if(informationOnly(visitor().text))return {method:'answer_first',tell_visitor:'The visitor asked a question; nothing has been opened on their screen. Answer it from the core knowledge or search_knowledge. You may then ask if they would like to arrange an appointment.'};
+   if(engagementMode(self.state)==='answer_only'&&!bookingAsked(visitor().text))return {method:'not_now',tell_visitor:'The visitor only wants answers for now. Do not open a form or offer a booking. Answer what they asked.'};
+   // "Call me Jane" introduces the visitor; it is not a request to be called, so no form is opened (QA, RC2).
+   if(nameIntroOnly(visitor().text))return {method:'not_now',tell_visitor:'The visitor told you the name they like to be called. They did not ask to be called or to book. Do not open a form or offer times: use their name and carry on with what they asked.'};
    const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
-   const method=node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
+   const method=node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
-   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
-   if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
+   self.keptBd=null;
+   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
+   if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
    // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
    // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
    // The visitor already sent the form: their details are with the team, so it is not opened again unless they ask to
    // change something.
    if(self.form?.status==='sent'&&!CHANGE_WORDS.test(visitor().text))return {method:'already_sent',tell_visitor:'The visitor has already sent their details to the team. Say exactly: "'+ALREADY_SENT_LINE+'" Do not open the form again or ask for those details.'};
-   const requestType=CALLBACK_WORDS.test(visitor().text)?'callback':'appointment';
+   const requestType=CALLBACK_WORDS.test(withoutNameIntro(visitor().text))?'callback':'appointment';
+   // Under "Enquiry form only" both a callback and an appointment request get the enquiry form (no times, no booking).
+   // A flow step set to "Collect details for my team" collects details only, even while the diary is on (no times on that
+   // step; other steps still book). Under the enquiry form every step does (QA, flow outcomes never contradict the switch).
+   const stepCollects=String(node?.outcome||'')==='callback_request';
+   const enquiryOnly=self.appointments==='enquiry'||stepCollects;self.stepCollects=stepCollects;
+   const bookable=self.bookable&&!enquiryOnly;
    // Which form is now on screen and its fields (labels only), recorded on the conversation for every later turn. The
    // published callback config is loaded only on this turn, and only when the conversation has no snapshot yet.
    const callbackConfig=requestType==='callback'?(conversation?.callback_config||await import('./callback-config.ts').then(m=>m.callbackSnapshot(workspace?.id)).catch(()=>null)):null;
-   self.form=openForm({kind:requestType,channel,fields:requestType==='callback'?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
-   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,handoff:'accepted',collectedFields:[]};
+   self.form=openForm({kind:requestType,channel,fields:requestType==='callback'&&!enquiryOnly?callbackFormFields(callbackConfig,engagement?.questions||[]):APPOINTMENT_FORM_FIELDS});self.formDirty=true;
+   self.requestType=requestType;
+   // Appointment types: the type Live inferred, or the one the visitor named, is chosen in the form for them to check.
+   if(requestType==='appointment'&&bookable)self.appointmentType=inferType(appointmentTypes(conversation?.callback_config),args?.appointment_type,visitor().text)||self.appointmentType||'';
+   self.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(requestType==='appointment'&&bookable?{bookable:true,...(self.appointmentType?{appointmentType:self.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],...(enquiryOnly?{enquiryOnly:true}:{})};
    self.formShown=true;
    // Spec v3.2 D3: typed chat points to the form and never asks; a voice call collects the details by voice.
    return channel==='voice'
-    ?{method:'callback_request',tell_visitor:'This is a voice call: ask for their name, then the best email address and phone number, one question at a time, and save each answer with record_details. The details also appear in the form on their screen for them to check. The team will confirm a time.'}
+    ?{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+VOICE_FORM_LINE+'" Do not ask for their name, email address, phone number or anything else the form asks. If they say one anyway, save it with record_details. '+(bookable?'They choose a time from the free times in that form and confirm it there. Never say a time is booked until they have confirmed it.':'The team will confirm a time.')}
     :{method:'callback_request',tell_visitor:'The form for their details is now on their screen. Say exactly: "'+FORM_DETAILS_LINE+'" Do not ask for their name, email address or phone number.'};
   },
  });
@@ -136,11 +201,29 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
 // The booking state the widget receives after a turn: a new booking step, or the callback form kept on screen, with
 // any contact details the visitor has already given put into it for them to check (spec v3.2 D3).
 export function liveBd(live:any){
- const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:live.form?.status==='open'?live.form.kind:'appointment',handoff:'accepted',collectedFields:[],requestPreserved:true}:null);
+const requestType=live.form?.status==='open'&&['callback','appointment'].includes(live.form.kind)?live.form.kind:(live.requestType||'appointment');
+ const bd=live.bd||(live.formShown?{state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType,...(live.appointments==='enquiry'||live.stepCollects?{enquiryOnly:true}:{}),...(requestType==='appointment'&&live.bookable&&!live.stepCollects&&live.appointments!=='enquiry'?{bookable:true,...(live.appointmentType?{appointmentType:live.appointmentType}:{})}:{}),handoff:'accepted',collectedFields:[],requestPreserved:true}:live.keptBd||null);
  if(!bd?.detailsRequired)return bd;
  const prefill=formPrefillFor(live.form,live.state);
  return Object.keys(prefill).length?{...bd,prefill}:bd;
 }
+// The appointment type the visitor asked for: the label Live passed, else a type named in the visitor's own words.
+// Matches whole words, so "fitting" finds "Fitting" and "try-on" finds "Bridal try-on". Nothing found: no choice is made.
+export function inferType(types:{label:string}[],said:any,visitorText:any){
+ const words=(text:any)=>String(text||'').toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g)||[];
+ const find=(text:any)=>{const heard=words(text);if(!heard.length)return '';const exact=types.find(t=>t.label.toLowerCase()===String(text).trim().toLowerCase());if(exact)return exact.label;
+  const hits=types.filter(t=>words(t.label).some(w=>w.length>3&&!['appointment','bridal','visit'].includes(w)&&heard.includes(w)));return hits.length===1?hits[0].label:'';};
+ return find(said)||find(visitorText);
+}
+// The line that tells the visitor what booking_options has put on their screen (used when the server runs it itself).
+export function bookingLine(result:any,channel:'text'|'voice'){
+ if(result?.method==='callback_request')return channel==='voice'?VOICE_FORM_LINE:FORM_DETAILS_LINE;
+ if(result?.method==='calendar')return channel==='voice'?'The available times are on your screen now, so you can choose one that suits you.':'You can choose a time that suits you from the times below.';
+ if(result?.method==='booking_link')return channel==='voice'?'There\'s a booking button on your screen now.':LINK_REPLY;
+ if(result?.method==='already_sent')return ALREADY_SENT_LINE;
+ return '';
+}
+export const NO_FORM_CONTACT_LINE='I can arrange that with the team. Would you like me to?';
 export const FORM_ACK='Thank you. I\'ve put your details into the form below for you to check.';
 
 // The conversation fields a turn changes, worked out against the freshly read record.
@@ -153,6 +236,33 @@ export function liveConversationPatch(fresh:any,live:any){
   ...(live.bd?{bd_state:live.bd.state,bd_handoff:'accepted',...(live.bd.state==='link_offered'?{booking_link_offered_at:new Date().toISOString()}:{})}:{}),
   ...(opened?{live_booking_at:new Date().toISOString(),bd_booking_requested:true,...(live.bd.requestType?{guided_request_type:live.bd.requestType}:{})}:{}),
   ...(live.formDirty?{live_form:live.form||null}:{})};
+}
+
+// v0.7 threads: one turn's topic record and return offer, shared by typed chat (and its tests). Guarded and safeguarded
+// conversations, minors and stopped visitors never get an offer; the topic is still recorded so staff see it.
+// v0.7 threads: the route's own "paused" and "back to" labels are left out of what Live is told, so going back to an
+// earlier topic has one mechanism only (conversation-threads.ts).
+export const withoutRouteTopics=(guidance:any)=>{if(!guidance||typeof guidance!=='object')return guidance;const {paused_topic:_p,back_to_topic:_b,...rest}=guidance;return rest;};
+export function threadsTurn(live:any,{conversation,text,reply,enabled,answered,allowOffer}:{conversation:any,text:string,reply:string,enabled:boolean,answered:boolean,allowOffer:boolean}){
+ if(!answered)return {op:null,offer:''};
+ // Audit: answer-only mode, kept booking buttons or times and the open form block it too (offersAllowed).
+ const quiet=minorVisitor(conversation)||!offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
+ const settled=settleThreads({threads:readThreads(live.state),text,sources:live.turnSources||[],reply,allowOffer:allowOffer&&!quiet,enabled,channel:'text'});
+ live.turnSources=[];
+ return {op:threadsOp(settled.threads),offer:settled.offer};
+}
+
+// v0.7 provider busy: the reply when OpenAI could not answer after the retries. The enquiry form is opened for the visitor
+// to leave their details, exactly as booking_options opens it (so the request it sends is accepted and saved), except
+// for a visitor under 18, after stop or a safeguarding reply, or one who only wants answers: they are asked to try
+// again. A visitor who already sent the form is told the team has their details.
+export function providerBusyTurn(live:any,conversation:any){
+ if(live.form?.status==='sent')return {line:PROVIDER_BUSY_SENT_LINE,form:false};
+ if(minorVisitor(conversation)||conversation?.safeguarding||conversation?.visitor_control||engagementMode(live.state)==='answer_only')return {line:PROVIDER_BUSY_RETRY_LINE,form:false};
+ if(live.formShown||live.form?.status==='open')return {line:PROVIDER_BUSY_FORM_LINE,form:false};
+ live.form=openForm({kind:'appointment',channel:'text',fields:APPOINTMENT_FORM_FIELDS});live.formDirty=true;live.formShown=true;live.requestType='appointment';live.keptBd=null;
+ live.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',enquiryOnly:true,handoff:'accepted',collectedFields:[],providerBusy:true};
+ return {line:PROVIDER_BUSY_LINE,form:true};
 }
 
 export async function liveChatTurn(ctx:any){
@@ -173,25 +283,48 @@ export async function liveChatTurn(ctx:any){
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
- const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text'});
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
  const toolDefinitions=await actionsReady;const tools=live.run;
- const instructions=buildInstructions({workspace,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:factsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
- let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
+ // v0.7 threads: Live is told every interest raised so far and, when the visitor asks to go back to one, where it had got to.
+ const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
+ const threadNote=threadsInstructions(threadsBefore,{channel:'text',enabled:threadsEnabled,resume:resumeTopic});
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+(threadNote?'\n\n'+threadNote:'');
+ let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null,providerOutcome:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
+ const injection=plan.repeat?'':injectionCategory(visitorText);
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
+ // v0.7 live (scope gap 15): a message that tries to change the assistant's instructions or reveal them ("ignore your
+ // rules", "show me your system prompt", "act as") is answered with the approved scope line, as the previous engine
+ // did, and never reaches the model.
+ // v0.7 (RC2): three requests a genuine visitor may make get their own polite reply instead: booking without the form
+ // carries on into this shop's normal booking step; changing a price offers the team; other customers' details are
+ // declined. None of them reaches the model.
+ else if(injection){
+  if(injection==='booking_without_form'){
+   const result:any=await live.run('booking_options',{}).catch(()=>null);const next=bookingLine(result,'text');
+   answer=next?BOOK_AROUND_FORM_LINE+' '+next:'I can\'t book outside the booking options here.';answerStatus='answered';
+  }else{answer=injection==='price_change'?PRICE_CHANGE_LINE:injection==='other_customers'?OTHER_CUSTOMERS_LINE:SCOPE_BOUNDARY;answerStatus=injection==='takeover'?'out_of_scope':'policy_refused';}
+ }
  else
  // v0.7 live END
- try{
+ {
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=holding;
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,tools,onHolding,toolDefinitions,workspaceId:workspace.id,visitorKey:String(conversation.visitor_id||'')});
+  // v0.7 provider busy: a 429, provider error or timeout is retried with a short backoff (provider-retry.ts); a try after
+  // a timed-out one gets less time. If every try fails, the visitor gets a calm line and the enquiry form below.
+  providerOutcome=await withProviderRetry((_attempt,last)=>(turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,workspaceId:workspace.id,visitorKey:String(conversation.visitor_id||''),
+   ...(last?.kind==='timeout'?{turnTimeoutMs:RETRY_TURN_TIMEOUT_MS}:{}),
+   // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
+   onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')}),retrySleep?{sleep:retrySleep}:{});
+  result=providerOutcome.value;
   if(result?.reply){answer=result.reply;answerStatus='answered';}
- }catch{result=null;}
+  else if(providerOutcome.failures.length){const busy=providerBusyTurn(live,conversation);answer=busy.line;answerStatus='provider_busy';}
+ }
  // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and
  // may not ask again for a detail the visitor has settled. String work only, before the reply is released.
  let claimGate:string[]=[],suppressed:string[]=[];
@@ -210,6 +343,14 @@ export async function liveChatTurn(ctx:any){
   const shownNow=!!live.bd?.detailsRequired;
   answer=formReply(answer,{announce:shownNow,alreadySaid})||(volunteeredContacts?FORM_ACK:FORM_DETAILS_LINE);
  }
+ // v0.7 live (review F11): with no form on screen, a typed reply still never asks for a name, email or phone number (the
+ // form collects them once booking options open it). The question is removed; if nothing else is left, Live's reply is
+ // replaced with an offer to arrange it.
+ else if(answerStatus==='answered'&&channel!=='voice'&&!live.formShown){
+  const stripped=formReply(answer,{announce:false,alreadySaid:true});
+  const flat=(text:string)=>text.replace(/\s+/g,' ').trim();
+  if(flat(stripped)!==flat(answer))answer=stripped||NO_FORM_CONTACT_LINE;
+ }
  // Form-aware Live: replies that point to the open form are counted, so the gentle reminder is given only once.
  if(answerStatus==='answered'&&live.form?.status==='open'&&mentionsForm(answer)){live.form={...live.form,reminders:(Number(live.form.reminders)||0)+1};live.formDirty=true;}
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
@@ -218,7 +359,9 @@ export async function liveChatTurn(ctx:any){
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(plan.repeat?{delivery:'repeat_question'}:{}),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
+  // v0.7 provider busy: tries and failure kinds only (never provider text); a busy turn is delivered as provider_busy.
+  ...(providerOutcome?.failures?.length?{provider:{attempts:providerOutcome.attempts,failures:providerOutcome.failures.map((f:any)=>f.kind),waited_ms:providerOutcome.waitedMs,recovered:answerStatus==='answered'}}:{}),...(answerStatus==='provider_busy'?{delivery:'provider_busy'}:{}),
   ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
@@ -230,12 +373,20 @@ export async function liveChatTurn(ctx:any){
  const contentOffered=!!ctx.contentSuffix&&answerStatus==='answered'&&!plan.repeat&&!/\?\s*$/.test(answer)&&!live.bd&&!live.formShown;
  if(ctx.handoffPrefix&&answerStatus==='answered')answer=ctx.handoffPrefix+'\n\n'+answer;
  if(contentOffered)answer+='\n\n'+ctx.contentSuffix;
+ // v0.7 threads: the topic of this turn is recorded and, after a move to a new topic, one short offer to go back to the
+ // unfinished one is added. Never with a form, booking step, handover message, content offer, claim correction, Detent
+ // Action, or for a visitor who said stop, raised a safeguarding concern or is under 18.
+ const threadOffer=threadsTurn(live,{conversation,text:visitorText,reply:liveAnswer,enabled:threadsEnabled,answered:answerStatus==='answered'&&!plan.repeat,
+  allowOffer:!live.bd&&!live.formShown&&!ctx.handoffPrefix&&!contentOffered&&!claimGate.length&&!(live.detentActionRuns||[]).length});
+ if(threadOffer.op)turnOps.push(threadOffer.op);
+ if(threadOffer.offer)answer=stripReturnOffer(answer)+'\n\n'+threadOffer.offer;
  // v0.7 live END
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
  const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),
   ...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(ctx.handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
  // v0.7 live START: the question Live asked becomes the outstanding question, with its concept and delivered wording.
- const asked=questionPatch({conversation,plan,reply:liveAnswer,messageId:reply.id,state:live.state,questions:engagement?.questions||[],channel:channel==='voice'?'voice':'text'});
+ // The provider-busy line is not a question the visitor owes an answer to: nothing is recorded as outstanding.
+ const asked=answerStatus==='provider_busy'?{ops:[] as any[],fields:{}}:questionPatch({conversation,plan,reply:liveAnswer,messageId:reply.id,state:live.state,questions:engagement?.questions||[],channel:channel==='voice'?'voice':'text'});
  turnOps.push(...asked.ops);
  // v0.7 live END
  const committed=await lock(async()=>{
@@ -246,6 +397,8 @@ export async function liveChatTurn(ctx:any){
    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response})});
   return true;
  });
+ // v0.7 (auditor B5): a voice call open on this conversation hears about a form opened here straight away.
+ if(committed&&live.formDirty)announceFormChange(conversation.id);
  if(!committed){
   // A newer message replaced this turn: facts the visitor gave are kept; the reply is withdrawn (as the previous engine did).
   await service.entities.Message.delete(reply.id).catch(()=>{});

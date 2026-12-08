@@ -44,7 +44,13 @@ export function normaliseCriteria(raw:any){
 }
 export const workspaceCriteria=(workspace:any)=>normaliseCriteria(workspace?.qualification_criteria||DEFAULT_CRITERIA).criteria;
 
-const mentions=(value:string,words:string[])=>{const text=' '+value.toLowerCase().replace(/[^a-z0-9–\- ]+/g,' ')+' ';return words.some(word=>text.includes(' '+word+' ')||text.includes(' '+word));};
+// v0.7 booking reliability (L5): whole words only (a plural "s" is allowed), and a word straight after a negation does
+// not count: "not now", "nowhere near" and "not today" are not ready or urgent.
+const NEGATED=/(?:^| )(?:not|no|never|dont|don t|isnt|isn t|wont|won t|cant|can t)(?: [a-z0-9]+)? $/;
+export const mentions=(value:string,words:string[])=>{const text=' '+String(value??'').toLowerCase().replace(/[’']/g,'').replace(/[^a-z0-9–\- ]+/g,' ').replace(/\s+/g,' ')+' ';
+ return words.some(word=>{const w=String(word||'').toLowerCase().replace(/[’']/g,'').trim();if(!w)return false;
+  for(const form of [' '+w+' ',' '+w+'s ']){let i=text.indexOf(form);while(i>=0){if(!NEGATED.test(text.slice(Math.max(0,i-24),i+1)))return true;i=text.indexOf(form,i+1);}}
+  return false;});};
 const readable=(value:any)=>Array.isArray(value)?value.join(', '):String(value??'').trim();
 
 // answers: confirmed answers by question key (knownAnswers().map); state: the conversation's visitor state;
@@ -79,5 +85,7 @@ export const ROUTES:Record<string,{label:string,priority:'high'|'normal'|'low',t
  safe_escalation:{label:'Handle with care',priority:'high',teamAction:'Contact the visitor carefully. No sales follow-up.',visitorStep:'A member of the team will contact you. Nothing else is needed from you.'},
  urgent:{label:'Urgent',priority:'high',teamAction:'Contact the visitor first, today if possible.',visitorStep:'Your request is marked as urgent, so the team will see it first.'},
  ready_buyer:{label:'Ready to go ahead',priority:'normal',teamAction:'Confirm the booking or callback and next step with the visitor.',visitorStep:'The team will contact you to confirm the next step.'},
+ // v0.7 QA D5: a time the calendar confirmed is a booking, high intent, not research.
+ booked:{label:'Booked',priority:'normal',teamAction:'Get ready for the booked time and confirm anything they asked about.',visitorStep:'Your time is booked and confirmed. The team looks forward to speaking with you.'},
  research:{label:'Researching',priority:'low',teamAction:'Answer what the visitor asked. No pressure to commit.',visitorStep:'There is no obligation. The team will only follow up about what you asked.'},
 };

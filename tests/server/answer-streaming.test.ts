@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+// The product's deadline timers (AbortSignal.timeout, settle and wait timers) are deliberately unref'd so they never hold a
+// server or worker open. With nothing else running, Node 22's test runner then sees an empty event loop while a test
+// still awaits such a deadline and cancels it and every later test in this file (Node 24 does not). One ref'd timer keeps
+// the loop alive for this file's tests only; every deadline is still measured as before.
+const keepAlive=setInterval(()=>{},1000);test.after(()=>clearInterval(keepAlive));
 import {createFieldExtractor,readServerEvents,streamEvidence} from '../../server/shared/ai-stream.ts';
 import {completeSentences,createSentenceRelease,nextBoundary,remainderAfter} from '../../server/shared/sentence-release.ts';
 import {speechSegments} from '../../server/shared/speech-segments.ts';
+import {whileOpen} from './helpers/open-handle.ts';
 
 // Synthetic data only. No network: fetch is replaced by a fake that serves a scripted event stream.
 
@@ -52,7 +58,8 @@ function installFetch(sse:string,{byteSize=11,stallAfter=Infinity,reject=false,s
    async pull(controller){
     await new Promise(resolve=>setTimeout(resolve,0));
     if(signal?.aborted)return;
-    if(sent>=stallAfter){await new Promise(()=>{});return;}
+    // A stalled connection stays open (a ref'd handle, as a real socket is) until the request is aborted.
+    if(sent>=stallAfter){await (signal?whileOpen(new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))):new Promise(()=>{}));return;}
     if(offset>=bytes.length){controller.close();return;}
     controller.enqueue(bytes.slice(offset,offset+byteSize));offset+=byteSize;sent++;
    },

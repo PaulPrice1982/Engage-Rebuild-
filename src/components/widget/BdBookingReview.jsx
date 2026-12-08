@@ -70,7 +70,7 @@ export default function BdBookingReview({ bd, slot, collectedFields = [], worksp
             <input key={field.key} aria-label={field.label} maxLength={300} required={field.required} className={baseField} placeholder={field.label}
               value={extra[field.key] || ''} onChange={(event) => setExtra((prev) => ({ ...prev, [field.key]: event.target.value }))} />
           ))}
-          <label className="flex gap-2 text-[11px]"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} required />I agree to share these details and this conversation with this business for this appointment.</label>
+          <label className="flex gap-2 text-[11px]"><input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} required />I agree to share these details and this conversation with this business’s team for this appointment.</label>
           <label className="flex gap-2 text-[11px]"><input type="checkbox" checked={marketing} onChange={(event) => setMarketing(event.target.checked)} />Send me occasional updates (optional)</label>
           {error && <p role="alert" className="text-[11px] text-rose-600">{error}</p>}
           <div className="flex gap-2">

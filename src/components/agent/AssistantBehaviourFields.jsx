@@ -19,5 +19,12 @@ export default function AssistantBehaviourFields({value, onChange, workspaceId, 
     <h3 className="font-medium">Conversation behaviour</h3>
     {text('opening','Opening question',800,'Used when a new chat or voice conversation starts.')}
     {text('disclosure','AI disclosure',400,'Tell visitors they’re speaking with an AI assistant.')}
+    <div className="flex items-start gap-2">
+      <input id={prefix+'-returnToTopics'} type="checkbox" className="mt-1 h-4 w-4" checked={value.returnToTopics!==false} disabled={busy} onChange={event=>set('returnToTopics',event.target.checked)}/>
+      <div className="space-y-1">
+        <Label htmlFor={prefix+'-returnToTopics'}>Offer to return to earlier topics</Label>
+        <p className="text-xs text-muted-foreground">When a visitor moves on to something new before an earlier enquiry is finished, the assistant answers, then offers once to go back to it. Applies to chat and voice.</p>
+      </div>
+    </div>
   </section>;
 }

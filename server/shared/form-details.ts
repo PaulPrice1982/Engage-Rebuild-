@@ -10,6 +10,12 @@
 
 export const FORM_DETAILS_LINE='Please add your details in the form below and I\'ll pass them to the team.';
 
+// v0.7 (product owner, auditor B5): in a ChatGPT Live voice call the assistant never asks for what the on-screen form
+// collects either. It points to the form, as typed chat does. (The older spoken request forms are unchanged.)
+export const VOICE_FORM_LINE='I\'ve put a short form on your screen. Please add your details there and I\'ll pass them to the team.';
+export const VOICE_FORM_CORRECTION='You can add those details in the form on your screen.';
+export const LIVE_VOICE_CONTACT_RULE='CONTACT DETAILS (voice call): the visitor\'s name, email address, phone number and anything else the form asks go in the form on their screen. Never ask for any of them aloud, even if a flow step, script, guidance or example says to. When booking_options opens a form, say exactly once: "'+VOICE_FORM_LINE+'" If the visitor says one of these details anyway, save it with record_details so it is put into the form, thank them briefly and do not ask for it or anything else the form collects.';
+
 export type Channel='text'|'voice';
 export const channelOf=(value:any):Channel=>value==='voice'?'voice':'text';
 
@@ -29,6 +35,8 @@ const ASKS=[
 ];
 // "Please add your details in the form below" points to the form; it is not a question to answer in chat.
 const POINTS_TO_FORM=/\b(?:in|on|into|using|via)\s+the\s+(?:form|boxes|fields)\b|\bform\s+below\b/i;
+// True when one sentence asks for a contact detail, even if it also mentions the form ("What's your email, or pop it in the form?").
+export const sentenceAsksForContact=(sentence:any)=>ASKS.some(pattern=>pattern.test(String(sentence??'')));
 export function asksForContactDetails(text:any){
  const value=String(text??'');
  return value.split(/(?<=[.?!])\s+|\n+/).some(sentence=>!POINTS_TO_FORM.test(sentence)&&ASKS.some(pattern=>pattern.test(sentence)));

@@ -29,7 +29,7 @@ const configure=(await load('server/functions/configureTenantAI/entry.ts')).defa
 const request=body=>new Request('https://app.example',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 let response=await configure(request({workspaceId:'tenantA',settings:{voice_enabled:true}}));check(response.status===403&&!updated,'Customer cannot change models');
 user=null;response=await status(request({}));check(response.status===401,'Anonymous cannot inspect integration');
-user={role:'admin'};response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'openai'}}));check(response.status===400,'Missing key prevents activating OpenAI answers');
+user={role:'admin',staff_role:'owner'};response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'openai'}}));check(response.status===400,'Missing key prevents activating OpenAI answers');
 env.OPENAI_API_KEY='synthetic-test-key';
 response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'openai',answer_model:'gpt-4.1',speech_model:'tts-1',voice_name:'nova',owner_email:'injected'}}));check(response.status===200&&updated.id==='tenantA'&&updated.values.voice_name==='nova'&&!('owner_email' in updated.values),'Admin assignment is tenant-bound and field-allowlisted');
 let payload;globalThis.fetch=async(url,options)=>{payload=options?.body?JSON.parse(options.body):null;return url.endsWith('/models')?Response.json({data:[{id:'gpt-4.1-mini'}]}):Response.json({status:'completed',output:[{content:[{type:'output_text',text:'{"supported":false,"evidence":[]}'}]}]});};
@@ -57,5 +57,5 @@ for(const statusCode of [401,403,429,500]){
  await assert.rejects(()=>ai.anthropic('models'),error=>!error.message.includes(env.ANTHROPIC_API_KEY));checks++;
 }
 user={role:'user'};response=await status(request({provider:'anthropic',test:true}));check(response.status===403,'Customers cannot inspect or test the shared Claude connection');
-user={role:'admin'};response=await status(request({provider:'unknown'}));check(response.status===400,'Unknown providers are rejected');
+user={role:'admin',staff_role:'owner'};response=await status(request({provider:'unknown'}));check(response.status===400,'Unknown providers are rejected');
 console.log(checks+' central integration and tenant configuration checks passed.');

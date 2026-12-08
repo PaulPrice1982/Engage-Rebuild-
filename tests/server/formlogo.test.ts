@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {mkdtemp,rm,readdir} from 'node:fs/promises';
 import {SECTORS,PREVIOUS_SECTOR_SCRIPTS,profileGuidance} from '../../server/shared/persona.ts';
-import {FORM_DETAILS_LINE,asksForContactDetails,formReply,typedName,scriptForChannel,scriptAsksForContact,contactRule,formOnScreen,TYPED_CHAT_NOTE} from '../../server/shared/form-details.ts';
+import {FORM_DETAILS_LINE,asksForContactDetails,formReply,typedName,scriptForChannel,scriptAsksForContact,contactRule,formOnScreen,TYPED_CHAT_NOTE,LIVE_VOICE_CONTACT_RULE} from '../../server/shared/form-details.ts';
 import {buildInstructions} from '../../server/shared/live-brain.ts';
 import {liveTools,liveBd,useLiveTurn} from '../../server/shared/live-chat.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
@@ -57,16 +57,16 @@ test('D3 contact questions are recognised in the assistant wording and removed, 
  assert.equal(formOnScreen({channel:'voice',method:'callback_request'}),false);
 });
 
-test('D3 Live instructions: typed chat never asks for contact details; voice collects them by voice',()=>{
+test('D3 Live instructions: neither typed chat nor a voice call asks for contact details (auditor B5: voice points to the form)',()=>{
  const text=buildInstructions({workspace:{business_name:'Synthetic'},channel:'text'}),voice=buildInstructions({workspace:{business_name:'Synthetic'},channel:'voice'});
  assert.ok(text.includes(contactRule('text'))&&text.includes(FORM_DETAILS_LINE));
- assert.ok(voice.includes(contactRule('voice'))&&!voice.includes(FORM_DETAILS_LINE));
+ assert.ok(voice.includes(LIVE_VOICE_CONTACT_RULE)&&!voice.includes(contactRule('voice')));
  const make=(channel:'text'|'voice')=>liveTools({service:{},workspace:{id:'w'},conversation:{id:'c'},engagement:{meta:{booking_mode:'callback_request'},questions:[]},calendarLive:false,search:async()=>[],channel,visitor:()=>({id:'m',text:'',at:1})});
  return (async()=>{
   const typed=make('text'),spoken=make('voice');
   const a:any=await typed.run('booking_options',{}),b:any=await spoken.run('booking_options',{});
   assert.ok(a.tell_visitor.includes(FORM_DETAILS_LINE)&&/Do not ask/.test(a.tell_visitor));
-  assert.match(b.tell_visitor,/voice call: ask for their name, then the best email address and phone number, one question at a time/);
+  assert.match(b.tell_visitor,/Do not ask for their name, email address, phone number or anything else the form asks/);
   // The form stays on screen in later turns and carries what has been said.
   spoken.bd=null;spoken.volunteer({id:'m2',text:'It is jane@example.invalid',at:2});
   assert.deepEqual(liveBd(spoken).prefill,{email:'jane@example.invalid'});

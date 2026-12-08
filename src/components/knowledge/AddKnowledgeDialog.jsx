@@ -247,7 +247,7 @@ export default function AddKnowledgeDialog({ workspace, sources=[], open, onOpen
                   spreadsheets and CSV up to 20 MB, zip files up to 60 MB with at most 50 files. Files are kept private to your workspace.
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Example conversations or scripts belong in Conversation flows, step 2, not here.
+                  Example conversations or scripts belong in Conversation Web, on the Transcripts tab, not here.
                 </p>
               </div>
               <div className="space-y-2">

@@ -1,8 +1,14 @@
 // CH06 coverage: one conversation across text and voice, settled handover, recoverable timeout and no
 // restart greeting. Synthetic data only.
 import test from 'node:test';
+// The product's deadline timers (AbortSignal.timeout, settle and wait timers) are deliberately unref'd so they never hold a
+// server or worker open. With nothing else running, Node 22's test runner then sees an empty event loop while a test
+// still awaits such a deadline and cancels it and every later test in this file (Node 24 does not). One ref'd timer keeps
+// the loop alive for this file's tests only; every deadline is still measured as before.
+const keepAlive=setInterval(()=>{},1000);test.after(()=>clearInterval(keepAlive));
 import assert from 'node:assert/strict';
 import {memoryService} from './helpers/memory-service.ts';
+import {openStall} from './helpers/open-handle.ts';
 import {loadSource} from './helpers/load-source.ts';
 import * as guardrails from '../../server/shared/guardrails.ts';
 import * as voice from '../../server/shared/voice.ts';
@@ -44,9 +50,10 @@ async function fixture({entry=null,conversation={}}={}){
 
 function liveEntry(tables,{settle=true}={}){
  const order:string[]=[];
- const entry:any={closed:false,audio:[{seq:1}],notify(){},close(){order.push('close');entry.closed=true;},
+ let stall:any=null;
+ const entry:any={closed:false,audio:[{seq:1}],notify(){},close(){order.push('close');entry.closed=true;stall?.release();},
   speech:{generation:5,interrupt(){order.push('stop-audio');}},
-  controller:{flush(){order.push('flush');},drain:()=>settle?new Promise(resolve=>setTimeout(()=>{order.push('settled');tables.Message.push({id:'m-late',workspace_id:'ws-synthetic',conversation_id:'conv-1',role:'agent',content:'Yes, we install garden offices across Surrey.'});resolve(undefined);},20)):new Promise(()=>{})}};
+  controller:{flush(){order.push('flush');},drain:()=>settle?new Promise(resolve=>setTimeout(()=>{order.push('settled');tables.Message.push({id:'m-late',workspace_id:'ws-synthetic',conversation_id:'conv-1',role:'agent',content:'Yes, we install garden offices across Surrey.'});resolve(undefined);},20)):(stall=openStall()).stalled}};
  return {entry,order};
 }
 

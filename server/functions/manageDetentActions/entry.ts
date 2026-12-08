@@ -8,6 +8,7 @@ import {randomBytes} from 'node:crypto';
 import {requestUser} from '../../shared/pilot.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
+import {featureEntitled,notEntitledResponse} from '../../shared/entitlements.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
 import {atomic} from '../../runtime/store.ts';
 import {ActionNetworkError,checkedUrl,mcpCall} from '../../shared/detent-actions-net.ts';
@@ -35,6 +36,9 @@ export default async function(req:Request){
   const body:any=await req.json().catch(()=>({}));
   const auth:any=await authorizeWorkspace(base44,user,body.workspaceId);
   if(auth.error)return json({error:auth.error},auth.status);
+  // v0.7 day-one gating: only for customers Detent staff have given Detent Actions (shared/entitlements.ts). Staff can
+  // still read the overview and set the limits, so a customer can be prepared before the feature is switched on.
+  if(!featureEntitled(auth.workspace,'detent_actions_v1')&&!(user.role==='admin'&&['staff_overview','set_policy'].includes(String(body.action))))return notEntitledResponse('detent_actions_v1');
   const service=base44.asServiceRole,workspace=auth.workspace,staff=user.role==='admin',actor=String(user.email||'');
   const Actions=service.entities.DetentAction,Servers=service.entities.DetentActionServer,Runs=service.entities.DetentActionRun;
   const audit=(action:string,before:any,after:any)=>staff?recordStaffAudit(service,{workspaceId:workspace.id,actor,action:'detent_actions.'+action,before,after,reason:clean(body.reason,500)}):Promise.resolve();

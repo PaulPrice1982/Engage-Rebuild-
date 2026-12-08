@@ -10,6 +10,7 @@ import { authorizeWorkspace, findWorkspaceByKey } from '../../shared/access.ts';
 import { widgetAccess, digestToken } from '../../shared/guardrails.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
 import { activeConfig, knownAnswers, list, normaliseAnswer, recordAnswers, scoreLead, DEFAULT_CONFIRMATION } from '../../shared/bd.ts';
+import { formSentLine } from '../../shared/form-evidence.ts';
 
 const STAGES = ['new', 'qualifying', 'qualified', 'follow_up', 'converted', 'closed'];
 const CALLBACK_STATES = ['none', 'requested', 'pending', 'confirmed', 'cancelled', 'completed', 'no_show'];
@@ -41,7 +42,27 @@ export default async function (req) {
       if (body.source === 'bd' && body.confirmed !== true) return Response.json({ error: 'Review and confirm the callback details before sending.' }, { status: 400 });
       if (body.consent !== true) return Response.json({ error: 'Agree to share your details with this business.' }, { status: 400 });
       const config = guidedHandoffEnabled()?await handoffConfig(service,ws,conversation):await activeConfig(service, ws.id, conversation.bd_version || 0);
-      const name = clean(body.name, 100), email = emailKey(body.email), phone = clean(body.phone, 60), timezone = clean(body.timezone, 60);
+      // QA D14: the request is recorded in the shop's own time zone (its published calendar settings, else UK time), not
+      // the visitor's browser, so the team email shows the shop's times.
+      // Loaded on use, so this handler's import list is unchanged.
+      const modules = await Promise.all([import('../../shared/callback-config.ts'), import('../../shared/callback-schema.ts')]).catch(() => null);
+      const published = modules ? await modules[0].callbackSnapshot(ws.id).catch(() => null) : null;
+      const { typedAnswers, appointmentTypes, TYPE_KEY } = modules ? modules[1] : ({} as any);
+      const name = clean(body.name, 100), email = emailKey(body.email), phone = clean(body.phone, 60), timezone = clean(published?.timezone || ws.display_timezone || 'Europe/London', 60);
+      // The enquiry form also carries the business's own callback questions (for example a wedding date) and the
+      // appointment type, checked against the published calendar settings. Only sent by the enquiry-only form.
+      let formAnswers = null, formLabels = {};
+      if (published && ((body.answers && typeof body.answers === 'object') || body.appointmentType)) {
+        // The wedding date the enquiry form asks a bridal business when its own questions ask no date: optional, a real date.
+        const ownDate = (published.fields || []).some((f) => f.key === 'wedding_date' || f.type === 'date');
+        const extraFields = ownDate ? [] : [{ key: 'wedding_date', label: 'Wedding date', type: 'date', required: false, max_length: 10 }];
+        const typed = typedAnswers({ ...published, fields: [...(published.fields || []), ...extraFields] }, body.answers || {});
+        if (Object.keys(typed.errors).length) return Response.json({ error: 'Check the highlighted details.', fields: typed.errors }, { status: 400 });
+        const types = appointmentTypes(published), chosenType = types.find((t) => t.label.toLowerCase() === String(body.appointmentType || '').trim().toLowerCase());
+        if (body.appointmentType && !chosenType) return Response.json({ error: 'Choose an appointment type from the list.', fields: { [TYPE_KEY]: 'Choose an appointment type from the list.' } }, { status: 400 });
+        formAnswers = { ...typed.values, ...(chosenType ? { [TYPE_KEY]: chosenType.label } : {}) };
+        formLabels = { ...Object.fromEntries([...(published.fields || []), ...extraFields].map((f) => [f.key, clean(f.label, 120)])), ...(chosenType ? { [TYPE_KEY]: 'Appointment type' } : {}) };
+      }
 
       const details = clean(body.details, 2000), company = clean(body.company, 120);
       // Answers the callback form collected on the visitor's behalf, limited to form-collected questions.
@@ -53,8 +74,9 @@ export default async function (req) {
           if (value) extraEntries.push({ key: question.key, raw: clean(raw, 2000), value });
         }
       }
-      if(guidedHandoffEnabled()&&(!name||!email||!phone))return Response.json({error:'Name, email and phone are required.'},{status:400});
-      const fieldErrors=callbackFieldErrors(config,{name,email,phone,timezone,company},body.extra,normaliseAnswer);
+      // v0.7 handover review H4: a phone number is optional when an email address is given (some visitors will not share one).
+      if(guidedHandoffEnabled()&&(!name||!email))return Response.json({error:'Name and email are required. A phone number is optional.'},{status:400});
+      const fieldErrors=callbackFieldErrors(config,{name,email,phone,timezone,company},body.extra,normaliseAnswer,{phoneOptionalWithEmail:true});
       if(Object.keys(fieldErrors).length)return Response.json({error:'Check the highlighted details.',fields:fieldErrors},{status:400});
       const known = (await knownAnswers(service, ws.id, conversation.id)).map;
       const answers = { ...known, name, email, timezone, ...(phone ? { phone } : {}), ...Object.fromEntries(extraEntries.map((entry) => [entry.key, entry.value])) };
@@ -65,8 +87,13 @@ export default async function (req) {
       const requestType = body.requestType === 'enquiry' ? 'enquiry' : 'booking';
       // An unverified address must never attach somebody else's lead or transcript.
       // Repeat submits may only update this authenticated visitor conversation.
-      const existing = conversation.lead_id ? await service.entities.LeadRequest.get(conversation.lead_id).catch(() => null) : null;
-      if (existing && (existing.workspace_id !== ws.id || existing.conversation_id !== conversation.id)) return Response.json({ error: 'Request unavailable.' }, { status: 403 });
+      // v0.7 booking reliability (M5): one lead per conversation. Two submits at once (a double tap, or a voice submit
+      // racing the typed form) are serialised here and the second updates the first one's lead, so the team gets one
+      // lead and one handover email (the handover job is keyed by the lead).
+      const saved = await atomic('lead-submit:' + conversation.id, async () => {
+      const current = await service.entities.Conversation.get(conversation.id).catch(() => conversation);
+      const existing = current.lead_id ? await service.entities.LeadRequest.get(current.lead_id).catch(() => null) : null;
+      if (existing && (existing.workspace_id !== ws.id || existing.conversation_id !== conversation.id)) return { denied: true };
       const fields = {
         conversation_id: conversation.id,
         conversation_ids: [...new Set([...(existing?.conversation_ids || []), existing?.conversation_id, conversation.id].filter(Boolean))],
@@ -84,6 +111,7 @@ export default async function (req) {
         confirmed_at: body.confirmed === true ? new Date().toISOString() : '', marketing_opt_in: body.marketingOptIn === true,
         delivery_status: appointmentRequest?'Appointment request saved. The team must confirm a time.':'Callback request saved in the customer workspace. No calendar appointment was created.',
         status: 'new', last_activity_at: new Date().toISOString(),
+        ...(formAnswers ? { answers: formAnswers, answer_labels: formLabels } : {}),
       };
       let lead = existing
         ? await service.entities.LeadRequest.update(existing.id, fields)
@@ -94,7 +122,7 @@ export default async function (req) {
       if (body.marketingOptIn === true) await log(service, { workspace: ws, leadId: lead.id, actor: email, action: 'Marketing opt-in recorded', detail: 'Separate choice, unticked by default' });
       const formEvidence = await service.entities.Message.create({
         workspace_id: ws.id, owner_email: ws.owner_email, conversation_id: conversation.id, role: 'visitor',
-        content: 'Reviewed callback request: ' + JSON.stringify({name,email,phone,timezone,preferred:fields.preferred_time,marketing_opt_in:body.marketingOptIn===true}),
+        content: formSentLine(appointmentRequest ? 'appointment request' : 'callback request', { preferredTime: fields.preferred_time }),
         sources: [], grounded: false,
       });
       if (config) {
@@ -110,6 +138,10 @@ export default async function (req) {
       if (extraEntries.length) await log(service, { workspace: ws, leadId: lead.id, actor: email || phone, action: 'Callback form answers recorded', detail: extraEntries.map((entry) => entry.key).join(', ') });
       await service.entities.LeadAnswer.updateMany({ workspace_id: ws.id, conversation_id: conversation.id }, { $set: { lead_id: lead.id } });
       await service.entities.Conversation.update(conversation.id, { bd_state: 'requested', lead_id: lead.id });
+      return { lead, fields };
+      });
+      if (saved.denied) return Response.json({ error: 'Request unavailable.' }, { status: 403 });
+      const { lead, fields } = saved;
       // LEAD-01/02/05: route stored on the lead, confirmed next step for the visitor, expert summary in the background.
       const handoff = await routeLeadHandoff(service, ws, conversation, lead, answers);
       return Response.json({

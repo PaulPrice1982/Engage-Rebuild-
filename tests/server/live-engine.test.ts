@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {buildInstructions,exampleExchanges,looksLikeScript,runTool,runTurn,auditReply,conceptForDetail,HOLDING_LINES,TOOLS} from '../../server/shared/live-brain.ts';
 import {liveTextTurn,closeLiveTextSessions,openLiveSessions} from '../../server/shared/live-text.ts';
 import {useLiveTurn,LIVE_UNAVAILABLE,liveEngineEnabled} from '../../server/shared/live-chat.ts';
+import {PROVIDER_BUSY_LINE} from '../../server/shared/provider-retry.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
 const GRAPH={routes:[{id:'bridal',label:'Wedding dresses',entry:'welcome'}],nodes:[{id:'welcome',purpose:'Congratulate and ask the date',phrases:['I am getting married in November and need a dress'],
@@ -79,7 +80,8 @@ test('Live answers typed chat end to end and the turn is stored; unreachable Liv
   const agent=ctx.tables.Message.find((m:any)=>m.role==='agent');assert.equal(agent.turn_trace.engine,'live');
   useLiveTurn(async()=>{throw Error('unreachable');});
   const down=await (await ctx.post(ctx.chat,{message:'What sizes do you build?',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
-  assert.equal(down.answer,LIVE_UNAVAILABLE);assert.equal(ctx.answerPrompts.length,0,'No fallback to another engine');
+  // v0.7 provider busy: after the retries the visitor gets the calm line and the enquiry form, not a dead end (provider-retry.ts).
+  assert.equal(down.answer,PROVIDER_BUSY_LINE);assert.equal(down.answerStatus,'provider_busy');assert.equal(down.bd?.detailsRequired,true);assert.equal(ctx.answerPrompts.length,0,'No fallback to another engine');
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 }));
 

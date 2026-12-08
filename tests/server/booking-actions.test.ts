@@ -36,7 +36,7 @@ test('AT47 booking success and email failure are reported separately, and resend
  const booked=ctx.tables.CallbackRequest[0];
  assert.equal(booked.confirmation_email_state,'failed','The email failure is recorded on its own');
  const message=ctx.callbacks.publicResult(booked).message;
- assert.match(message,/Your appointment is booked for /,'The booking is reported as booked');
+ assert.match(message,/You're booked in for /,'The booking is reported as booked');
  assert.match(message,/I couldn’t send a confirmation email/,'and the email failure separately');
  const conversation=await ctx.fresh();
  assert.ok(conversation.callback_request_ids?.includes(booked.id));

@@ -1,6 +1,7 @@
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser,randomSecret} from '../../shared/pilot.ts';
 import {setDetentSwitch,SwitchError} from '../../shared/kill-switch-admin.ts';
+import {auditStaff} from '../../shared/staff-governance.ts';
 export default async function(req){
  try{
   const base44=createClientFromRequest(req),user=await requestUser(base44,req);
@@ -33,7 +34,10 @@ export default async function(req){
    const values={business_name:name,owner_email:email,contact_email:email,embed_key:'kb_'+randomSecret().slice(0,32),status:'active',customer_state:'active',tone:'friendly',accent_colour:'#0E1B2A',allowed_origins:[]};
    for(const key of ['website_url','agent_name','greeting','placeholder','fallback_message'])if(typeof raw[key]==='string')values[key]=raw[key].trim().slice(0,500);
    if(values.website_url){try{const url=new URL(/^https?:\/\//i.test(values.website_url)?values.website_url:'https://'+values.website_url);if(['https:','http:'].includes(url.protocol))values.allowed_origins=[url.origin];}catch{}}
-   return Response.json({result:await entity.create(values)});
+   // REVIEW-STAFF 10: a customer created here starts with the Detent switch on, so the creation is in the staff audit log.
+   const created=await entity.create(values);
+   await auditStaff(service,user,{workspaceId:created.id,action:'customer.created',after:{business_name:name,owner_email:email,assistant:'active',route:'console'}});
+   return Response.json({result:created});
   }
   return Response.json({error:'Unsupported operation.'},{status:400});
  }catch{return Response.json({error:'Admin operation could not be completed.'},{status:500});}

@@ -202,7 +202,8 @@ BEGIN
  [payload] AS JSON_QUERY([data], '$.payload'),
  [checkpoint] AS JSON_QUERY([data], '$.checkpoint'),
  [priority] AS TRY_CONVERT(float,JSON_VALUE([data], '$.priority')),
- [events] AS JSON_QUERY([data], '$.events')
+ [events] AS JSON_QUERY([data], '$.events'),
+ [available_at] AS JSON_VALUE([data], '$.available_at')
  );
  CREATE INDEX [IX_BackgroundJob_created] ON [engage].[BackgroundJob] ([created_date]);
  ALTER TABLE [engage].[BackgroundJob] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -360,7 +361,8 @@ BEGIN
  [consent_at] AS JSON_VALUE([data], '$.consent_at'),
  [team_handover] AS JSON_QUERY([data], '$.team_handover'),
  [owner_host] AS JSON_VALUE([data], '$.owner_host'),
- [owner_host_name] AS JSON_VALUE([data], '$.owner_host_name')
+ [owner_host_name] AS JSON_VALUE([data], '$.owner_host_name'),
+ [handover] AS JSON_QUERY([data], '$.handover')
  );
  CREATE INDEX [IX_CallbackRequest_created] ON [engage].[CallbackRequest] ([created_date]);
  ALTER TABLE [engage].[CallbackRequest] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -1157,7 +1159,8 @@ BEGIN
  [delivery_status] AS JSON_VALUE([data], '$.delivery_status'),
  [last_activity_at] AS JSON_VALUE([data], '$.last_activity_at'),
  [updated_by] AS JSON_VALUE([data], '$.updated_by'),
- [team_handover] AS JSON_QUERY([data], '$.team_handover')
+ [team_handover] AS JSON_QUERY([data], '$.team_handover'),
+ [handover] AS JSON_QUERY([data], '$.handover')
  );
  CREATE INDEX [IX_LeadRequest_created] ON [engage].[LeadRequest] ([created_date]);
  ALTER TABLE [engage].[LeadRequest] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -1216,7 +1219,9 @@ BEGIN
  [alerts] AS JSON_QUERY([data], '$.alerts'),
  [last_visitor_at] AS JSON_VALUE([data], '$.last_visitor_at'),
  [last_person_at] AS JSON_VALUE([data], '$.last_person_at'),
- [person_message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.person_message_count'))
+ [person_message_count] AS TRY_CONVERT(float,JSON_VALUE([data], '$.person_message_count')),
+ [handover] AS JSON_QUERY([data], '$.handover'),
+ [handover_kind] AS JSON_VALUE([data], '$.handover_kind')
  );
  CREATE INDEX [IX_LiveHandover_created] ON [engage].[LiveHandover] ([created_date]);
  ALTER TABLE [engage].[LiveHandover] ADD [idx_workspace_id] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.workspace_id')) PERSISTED;
@@ -1865,7 +1870,9 @@ BEGIN
  [credits_url] AS JSON_VALUE([data], '$.credits_url'),
  [legal_hold] AS CASE JSON_VALUE([data], '$.legal_hold') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,
  [legal_hold_reason] AS JSON_VALUE([data], '$.legal_hold_reason'),
- [openai_project_id] AS JSON_VALUE([data], '$.openai_project_id')
+ [openai_project_id] AS JSON_VALUE([data], '$.openai_project_id'),
+ [handover_recipients] AS JSON_QUERY([data], '$.handover_recipients'),
+ [calendar_health] AS JSON_QUERY([data], '$.calendar_health')
  );
  CREATE INDEX [IX_Workspace_created] ON [engage].[Workspace] ([created_date]);
  ALTER TABLE [engage].[Workspace] ADD [idx_embed_key] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.embed_key')) PERSISTED;

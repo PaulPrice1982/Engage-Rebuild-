@@ -39,6 +39,16 @@ export const WORKSPACE_SECTIONS=[
  {id:'seller',label:'Your best seller',icon:'Award'},
 ];
 export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
+// v0.7 day-one gating: sections that exist only for customers Detent staff have given the feature (server/shared/
+// entitlements.ts). The server sends the customer's list as workspace.entitlements; a workspace record without it (the
+// staff view, or a record returned by a save) falls back to the staff switches saved on the workspace. Off by default.
+export const ENTITLED_SECTIONS={shop:'commerce_v1',proactive:'proactive_v1',live:'live_handover_v1',actions:'detent_actions_v1'};
+export function workspaceEntitlements(workspace){
+ if(Array.isArray(workspace?.entitlements))return workspace.entitlements;
+ const on=Array.isArray(workspace?.capabilities)?workspace.capabilities:[],off=Array.isArray(workspace?.capabilities_off)?workspace.capabilities_off:[];
+ return Object.values(ENTITLED_SECTIONS).filter(key=>on.includes(key)&&!off.includes(key));
+}
+export const sectionEntitled=(entitlements,id)=>!ENTITLED_SECTIONS[id]||(Array.isArray(entitlements)?entitlements:workspaceEntitlements(entitlements)).includes(ENTITLED_SECTIONS[id]);
 export const ADMIN_WORKSPACE_GROUPS=[
  {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','seller','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['live','leads','bd','flows','proactive','calendar','team','content']},
@@ -70,7 +80,7 @@ export const SECTION_COPY={
  content:['Content','Choose the brochures and guides the assistant may email to visitors.'],
  preferences:['Voice & region','Set the assistant’s voice and regional preferences.'],
  agent:['Assistant','Configure the assistant’s identity and conversation behaviour.'],
- connections:['Connections','Review connections and suggest integrations for your workspace.'],
+ connections:['Connections','Choose where conversation handovers are emailed, review connections and suggest integrations.'],
  actions:['Detent Actions','Let your assistant carry out tasks for visitors, such as checking an order or booking a callback.'],
  conversations:['Conversations','Review conversations and spot where the assistant can improve.'],
  preview:['Try assistant','Try the assistant and check how it answers before visitors do.'],

@@ -63,7 +63,7 @@ test('Live voice and typed chat both build their instructions from the workspace
 
 // The whole typed turn, run twice: with and without Assistant settings and a published seller block. The settings
 // reach Live's instructions; the number of database reads and model calls is the same.
-test('no extra database read or model call on the reply path',()=>withNonGuidedOrigin(async()=>{
+test('no extra database read or model call on the reply path',(t)=>withNonGuidedOrigin(async()=>{
  const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
  try{
   const run=async(extra:any)=>{
@@ -76,13 +76,15 @@ test('no extra database read or model call on the reply path',()=>withNonGuidedO
    return {reads,calls:seen.length,instructions:seen[0]};
   };
   // Both have materialised assistant settings, so the only difference is what this change adds.
-  // The first turn fills the short-lived caches (platform switch, core pack, actions); it is not compared.
-  // Short-lived caches can expire between runs on a loaded machine, so each side is the fewer reads of two runs.
+  // The first turn fills the short-lived caches (platform switch 2 s, actions 15 s, core pack); it is not compared.
+  // The clock (Date only; timers run normally) is then held still for the compared turns, so no cache can expire
+  // between them however loaded the machine is. Previously the 2-second platform-switch cache could lapse between
+  // runs, adding a PilotSettings read to one side only, and each side took the fewer reads of two runs to hide it.
   await run({assistant_behaviour:{}});
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const styledExtra={sector:'retail',assistant_behaviour:{tone:'warm'},agent_instructions:'You are Rosie. Celebrate every bride.',seller_style:{block:'- Greeting: Opens with "Oh, how exciting".',revision:1}};
-  const fewer=(a:any,b:any)=>a.reads<=b.reads?a:b;
-  const plain=fewer(await run({assistant_behaviour:{}}),await run({assistant_behaviour:{}}));
-  const styled=fewer(await run(styledExtra),await run(styledExtra));
+  const plain=await run({assistant_behaviour:{}});
+  const styled=await run(styledExtra);
   assert.ok(!plain.instructions.includes(SETTINGS_BLOCK_START));
   assert.ok(styled.instructions.includes('You are Rosie')&&styled.instructions.includes('Oh, how exciting'),'settings and seller style reach Live');
   assert.equal(styled.calls,1,'one model turn, as before');assert.equal(plain.calls,1);

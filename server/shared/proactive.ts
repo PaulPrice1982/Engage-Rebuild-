@@ -7,6 +7,8 @@
 //    visitor's browser evaluates it in the embed script (src/lib/proactiveRuntime.js); the server never sees page events;
 //  - impression, open, reply and lead counts per message and A/B variant.
 // Nothing here logs message text, visitor data or credentials.
+import {readPlatformSwitch,offReason} from './kill-switch.ts';
+import {featureEntitled} from './entitlements.ts';
 import {normaliseHours,settingsOf,DEFAULT_HOURS,validTimezone} from './calendar.ts';
 import {memoryDigest,findMemorySource} from './visitor-memory.ts';
 import {readState,currentFact} from './conversation-state.ts';
@@ -138,6 +140,8 @@ export function fromTemplate(key:string){
 export function assistantSwitchedOff(workspace:any){
  if(!workspace||workspace.status!=='active')return true;
  if(workspace.customer_state&&workspace.customer_state!=='active')return true;
+ // REVIEW-STAFF 14: the customer's own switch (Assistant on website) and an unfinished onboarding count too.
+ if(offReason(workspace))return true;
  return workspace.assistant_enabled===false||workspace.enabled===false||workspace.kill_switch===true||workspace.assistant_off===true||workspace.killed===true;
 }
 
@@ -257,7 +261,10 @@ export async function recordProactiveEvent(service:any,{workspaceId,messageId,va
 // off, or anything fails: proactive messages must never stop the chat from loading.
 export async function proactiveForWidget(service:any,workspace:any,{memoryToken=undefined}:any={}){
  try{
-  if(assistantSwitchedOff(workspace))return null;
+  // v0.7 day-one gating: only for customers Detent staff have given Proactive messages, and never while the platform
+  // switch is off (REVIEW-STAFF 14).
+  if(assistantSwitchedOff(workspace)||!featureEntitled(workspace,'proactive_v1'))return null;
+  if(!(await readPlatformSwitch(service)).on)return null;
   const {rows,connections}=await readProactiveRows(service,workspace);
   if(!rows.some((row:any)=>row.enabled===true))return null;
   const usesName=rows.some((row:any)=>row.enabled===true&&/\{\{\s*first_name/.test(String(row.text_a||'')+String(row.text_b||'')));
