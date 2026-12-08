@@ -137,11 +137,15 @@ export default async function(req:Request){try{
    try{await (await calendarClient(claimed.config,{staff:true})).cancel(claimed);}catch(error:any){
     if(error?.hostRevoked){
      await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:'Cancelled',reservation_state:'none',processing_until:'',failure_reason:'Cancelled in Engage. The diary event could not be removed because the diary owner no longer has access: remove it in the diary by hand.'});await audit(row,'Cancelled; remove the diary event by hand (diary owner no longer has access)',user.id);});
+     void import('../../shared/handover.ts').then(m=>m.queueCancellationNotice({workspaceId:ws.id,id:row.id,by:'shop'})).catch(()=>null);// v0.7 handover L5
      return Response.json({saved:true,notice:'Cancelled in Engage. The diary event could not be removed because the diary owner no longer has access. Remove it from the diary by hand.'});
     }
     await entity('CallbackRequest').update(row.id,{processing_until:''});await audit(row,'Cancellation requires host review',user.id);fail(409,'Cancellation could not be verified. Reconnect the host calendar if needed, then retry cancellation.');}
   }
-  await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:body.status,...(body.status==='Cancelled'?{reservation_state:'none'}:{})});await audit(row,'Status changed to '+body.status,user.id);});return Response.json({saved:true});
+  await atomic('callback-create',async()=>{await entity('CallbackRequest').update(row.id,{status:body.status,...(body.status==='Cancelled'?{reservation_state:'none'}:{})});await audit(row,'Status changed to '+body.status,user.id);});
+  // v0.7 handover L5: a cancelled booking gets a short update to the confirmed handover addresses (background, once).
+  if(body.status==='Cancelled')void import('../../shared/handover.ts').then(m=>m.queueCancellationNotice({workspaceId:ws.id,id:row.id,by:'shop'})).catch(()=>null);
+  return Response.json({saved:true});
  }
  fail(400,'Unknown callback action.');
 }catch(error){const status=error instanceof HttpError?error.status:500;if(status>=500)console.error(JSON.stringify({event:'callback_request_failed',status}));return Response.json({error:status<500?(error as Error).message:'The callback request could not be completed. Please retry.'},{status});}}

@@ -315,3 +315,84 @@ test('D5: the fallback brief gives a booked bride the Booked next step, never "N
  const request=ctxFor('LeadRequest',{name:'Sophie',request_type:'enquiry',qualification_outcome:{route:'research'}});
  assert.equal(handover.effectiveRoute('LeadRequest',request.record).label,'Researching','an enquiry keeps its own route');
 });
+
+// ---------------------------------------------------------------- L5: cancellation update
+
+async function bookedSlot(ws:any,name:string,email:string){
+ const v=visitor(ws.embed_key);
+ await v.say('Could I book a bridal appointment please?');
+ const times=await v.call('manageCallbacks',{action:'availability',answers:{appointment_type:'Bridal appointment'}});
+ assert.equal(times.status,200,JSON.stringify(times.data));assert.ok(times.data.slots?.length,'times offered');
+ const saved=await v.call('manageCallbacks',{action:'submit',name,email,phone:'07700 900321',answers:{appointment_type:'Bridal appointment'},start:times.data.slots[0].start,idempotencyKey:randomUUID(),consent:true,confirmed:true});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const id=saved.data.requestId||saved.data.id;assert.ok(id,'request id');
+ return {v,id,start:times.data.slots[0].start};
+}
+
+test('L5: a booking the shop cancels in Leads sends one short update to the confirmed address, recorded on the request',async()=>{
+ const ws=await workspace();
+ const {id,start}=await bookedSlot(ws,'Ruby Shaw','ruby@example.invalid');
+ const row:any=await waitFor(async()=>{const r=await store.entity('CallbackRequest').get(id);return r.handover?.email?.state==='sent'?r:null;});
+ assert.ok(row,'the booking handover was emailed first');
+ const before=outbox().length;
+ const owner=await signIn(BRIDAL_OWNER,BRIDAL_PASSWORD);
+ const cancelled=await owner('manageCallbacks',{workspaceId:ws.id,action:'status',requestId:id,status:'Cancelled'});
+ assert.equal(cancelled.status,200,JSON.stringify(cancelled.data));
+ const update:any=await waitFor(()=>outbox().slice(before).find((m:any)=>/^Cancelled: /.test(m.subject)));
+ assert.ok(update,'the cancellation update is emailed');
+ assert.equal(update.to,TEAM,'to the confirmed address');
+ assert.equal(update.subject,'Cancelled: Ruby Shaw, bridal appointment, '+handover.formatSlot(start,'Europe/London')+' (Ivory Lane Bridal, ref '+String(id).slice(-8).toUpperCase()+')');
+ assert.match(update.body,/Cancelled by your team in the Command Centre\./);assert.doesNotMatch(update.subject+update.body,/[—–]/);
+ const after:any=await store.entity('CallbackRequest').get(id);
+ assert.equal(after.handover.cancellation.state,'sent');assert.deepEqual(after.handover.cancellation.sent_to,[TEAM]);assert.equal(after.handover.cancellation.by,'shop');
+ assert.equal(after.handover.email.state,'sent','the original handover record is untouched');
+ // Once: a second trigger, the sweep and a resend of the status change send nothing more.
+ await handover.notifyCancellation(svc,{workspaceId:ws.id,id});
+ const reconcile=await import('../../server/shared/calendar-reconcile.ts');
+ await reconcile.sweepHandovers(await store.entity('Workspace').get(ws.id),{now:Date.now()+20*60_000});
+ await owner('manageCallbacks',{workspaceId:ws.id,action:'status',requestId:id,status:'Cancelled'});
+ await handover.settleHandovers();await new Promise(r=>setTimeout(r,200));
+ assert.equal(outbox().slice(before).filter((m:any)=>/^Cancelled: /.test(m.subject)).length,1,'sent once');
+ // The Command Centre shows it.
+ const view=await owner('manageHandover',{workspaceId:ws.id,action:'record',source:'callback',id});
+ assert.equal(view.data.handover.cancellation.state,'sent');
+});
+
+test('L5: a failed update is retried by the sweep, a trigger at the same time sends no second copy, never to an unconfirmed address',async()=>{
+ const ws=await workspace();
+ const {id}=await bookedSlot(ws,'Iris Moon','iris@example.invalid');
+ await waitFor(async()=>(await store.entity('CallbackRequest').get(id)).handover?.email?.state==='sent');
+ // An unconfirmed address added later never receives it.
+ await store.entity('Workspace').update(ws.id,{handover_recipients:[...(await store.entity('Workspace').get(ws.id)).handover_recipients,{email:'unconfirmed@ivorylane.invalid',state:'pending'}]});
+ await store.entity('CallbackRequest').update(id,{status:'Cancelled',reservation_state:'none'});
+ let calls=0;const failing=async()=>{calls++;throw new Error('synthetic smtp failure');};
+ const first=await handover.notifyCancellation(svc,{workspaceId:ws.id,id,send:failing});
+ assert.equal(first.state,'failed');assert.equal(calls,1);
+ // The sweep retries the failed update (as the safety net does every few minutes), and a trigger at the same moment
+ // does not send a second copy.
+ const sent:any[]=[];const ok=async(m:any)=>{sent.push(m);};
+ const reconcile=await import('../../server/shared/calendar-reconcile.ts');
+ const fresh=await store.entity('Workspace').get(ws.id);
+ const [swept,direct]=await Promise.all([reconcile.sweepHandovers(fresh,{now:Date.now()+20*60_000,queue:async()=>null,send:ok}),handover.notifyCancellation(svc,{workspaceId:ws.id,id,send:ok})]);
+ assert.ok(swept.cancellations+(direct.state==='sent'?1:0)===1,'exactly one of them sent it');
+ const updates=sent.filter(m=>/^Cancelled: /.test(m.subject));
+ assert.deepEqual(updates.map(m=>m.to),[TEAM],'only the confirmed address, once');
+ const row:any=await store.entity('CallbackRequest').get(id);
+ assert.equal(row.handover.cancellation.state,'sent');assert.equal(row.handover.cancellation.attempts,2,'one failed attempt, one that sent');
+ assert.ok(!JSON.stringify(row.handover.cancellation).includes('unconfirmed@'),'never the unconfirmed address');
+ // Restore the address list for later tests.
+ await store.entity('Workspace').update(ws.id,{handover_recipients:(await store.entity('Workspace').get(ws.id)).handover_recipients.filter((r:any)=>r.state==='confirmed')});
+});
+
+test('L5: no update when the team was never emailed the booking or no address is confirmed',async()=>{
+ const {workspace:ws}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_handover_brief_cancel01',owner:'cancel.owner@example.invalid'});
+ const {id}=await bookedSlot(ws,'Nell Price','nell@example.invalid');
+ await waitFor(async()=>(await store.entity('CallbackRequest').get(id)).handover?.email?.state==='notice_sent');
+ const before=outbox().length;
+ await store.entity('CallbackRequest').update(id,{status:'Cancelled',reservation_state:'none'});
+ const result=await handover.notifyCancellation(svc,{workspaceId:ws.id,id});
+ assert.equal(result.skipped,'covered','the team only had the notice, which names nobody');
+ assert.equal(outbox().slice(before).filter((m:any)=>/^Cancelled: /.test(m.subject)).length,0);
+ // Not cancelled: nothing.
+ assert.equal((await handover.notifyCancellation(svc,{workspaceId:ws.id,id:'missing-id'})).skipped,'missing');
+});

@@ -16,7 +16,7 @@ import {sendEmail} from '../runtime/integrations.ts';
 import {recoverCallback} from './callback-service.ts';
 import {slotLabel} from './calendar.ts';
 import {checkCalendarHealth} from './calendar-health.ts';
-import {queueHandover,BACKOFF_MS} from './handover.ts';
+import {queueHandover,BACKOFF_MS,notifyCancellation,CANCEL_MAX_ATTEMPTS} from './handover.ts';
 
 export const RECONCILE_LIMIT=5;
 export const HANDOVER_GRACE_MS=10*60_000;// a handover younger than this is left to its own job
@@ -84,7 +84,7 @@ export async function reconcileWorkspace(workspace:any,{now=Date.now(),recover=r
 
 const HANDOVER_KINDS=[['CallbackRequest','callback'],['LeadRequest','enquiry']] as const;
 export async function sweepHandovers(workspace:any,{now=Date.now(),queue=queueHandover,send=sendEmail}:{now?:number,queue?:typeof queueHandover,send?:(m:any)=>Promise<any>}={}){
- const out={requeued:0,stalled:0,extra_rounds:0,alerted:0};
+ const out={requeued:0,stalled:0,extra_rounds:0,alerted:0,cancellations:0};
  const since=new Date(now-HANDOVER_WINDOW_MS).toISOString();
  for(const [kind,source] of HANDOVER_KINDS){
   const rows=await entity(kind).filter({workspace_id:workspace.id,created_date:{$gte:since}},'-created_date',500).catch(()=>[]);
@@ -123,6 +123,18 @@ export async function sweepHandovers(workspace:any,{now=Date.now(),queue=queueHa
    await queue({workspaceId:workspace.id,kind,id:row.id,requestId:'handover:'+kind+':'+row.id+':sweep:'+reason+':'+Math.floor(now/60_000)});
    if(reason==='stalled')out.stalled++;else if(reason==='extra_round')out.extra_rounds++;else out.requeued++;
   }
+ }
+ // v0.7 handover L5 safety net: a booking cancelled by any route (including one that did not queue the update) whose
+ // team was emailed gets its cancellation update; a failed one is tried again up to CANCEL_MAX_ATTEMPTS times. A
+ // 'sending' state is never retried here (it may have arrived), so the update is never sent twice.
+ const cancelled=await entity('CallbackRequest').filter({workspace_id:workspace.id,status:'Cancelled',updated_date:{$gte:since}},'-updated_date',200).catch(()=>[]);
+ const service={entities:new Proxy({},{get:(_t,name:string)=>entity(name)})};
+ for(const row of cancelled){
+  const c=row.handover?.cancellation||{};
+  if(row.handover?.email?.state!=='sent')continue;
+  if(c.state&&!(c.state==='failed'&&(Number(c.attempts)||0)<CANCEL_MAX_ATTEMPTS))continue;
+  const result:any=await notifyCancellation(service,{workspaceId:workspace.id,id:row.id,by:c.by||'calendar',send}).catch(()=>null);
+  if(result?.state)out.cancellations++;
  }
  return out;
 }

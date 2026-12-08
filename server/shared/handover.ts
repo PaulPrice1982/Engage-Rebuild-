@@ -611,6 +611,74 @@ async function activity(service:any,ctx:any,state:string,recipients:string[]){
  if(ctx.record.conversation_id)await recordConversationAudit(service,{workspaceId:ctx.workspace.id,conversationId:ctx.record.conversation_id,kind:'handoff',action:state==='sent'?'summary_sent':'summary_failed',reason:ctx.record.qualification_outcome?.route||ctx.type,outcome:state==='sent'?'Handover emailed to the team.':'Team must follow up from Leads.'}).catch(()=>null);
 }
 
+// ---------------------------------------------------------------- cancellation update (review L5)
+
+// When a booked appointment or callback is cancelled (by the shop in Leads or the calendar page, by the visitor, or by
+// a calendar check), the confirmed handover addresses get one short update, so the email they acted on is not left
+// stale. Only confirmed addresses, never the owner notice or an unconfirmed address. Sent once: the state is kept on
+// the request (handover.cancellation) under the same lock as the handover, so two triggers or several instances never
+// send it twice. Not sent when the team was never emailed the booking (the handover itself then shows the
+// cancellation) or when no address is confirmed. Nothing here writes personal data to a log.
+export const CANCEL_STATES=['sending','sent','failed','covered','no_recipient'];
+export const CANCEL_MAX_ATTEMPTS=3;
+const CANCELLED_BY:Record<string,string>={shop:'Cancelled by your team in the Command Centre.',visitor:'The visitor cancelled it through the website assistant.',calendar:'Cancelled after a calendar check.'};
+export function cancellationEmail(ctx:any,by='shop'){
+ const r=ctx.record,business=clean(ctx.workspace.business_name||'your website',80),ref=String(r.id).slice(-8).toUpperCase();
+ const type=shortFact(ctx.answers?.appointment_type||'')||(r.appointment_kind==='appointment'?'appointment':'callback');
+ const when=r.start?formatSlot(r.start,ctx.timezone):'';
+ const name=clean(r.name,120)||'Visitor';
+ const line='Cancelled: '+[name,type.charAt(0).toLowerCase()+type.slice(1),when].filter(Boolean).join(', ');
+ const link=recordLink(ctx.workspace.id,ctx.kind,r.id);
+ const body=[line+'.','',CANCELLED_BY[by]||CANCELLED_BY.shop,'The time is free again in the diary.','',
+  'Open it in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+business+'.'].join('\n');
+ const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px;word-break:break-word;overflow-wrap:anywhere">'+
+  '<p><strong>'+escapeHtml(line)+'.</strong></p><p>'+escapeHtml(CANCELLED_BY[by]||CANCELLED_BY.shop)+' The time is free again in the diary.</p>'+
+  '<p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
+  '<p style="color:#52606d;font-size:12px">Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+escapeHtml(business)+'.</p></div>';
+ return {subject:noDashes(line+' ('+business+', ref '+ref+')'),body:noDashes(body),html};
+}
+export async function notifyCancellation(service:any,{workspaceId,id,by='shop',send=sendEmail,lock=atomic}:{workspaceId:string,id:string,by?:string,send?:(m:any)=>Promise<any>,lock?:(k:string,w:()=>Promise<any>)=>Promise<any>}){
+ const workspace=await service.entities.Workspace.get(String(workspaceId)).catch(()=>null);
+ if(!workspace)return {skipped:'missing'};
+ const ctx=await gatherHandover(service,{workspace,kind:'CallbackRequest',id});
+ if(!ctx)return {skipped:'missing'};
+ if(ctx.record.status!=='Cancelled')return {skipped:'not_cancelled'};
+ const key='handover:CallbackRequest:'+id;
+ const claim=await lock(key,async()=>{
+  const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{},c=h.cancellation||{};
+  if(fresh.status!=='Cancelled')return {skip:'not_cancelled'};
+  if(['sent','sending','covered','no_recipient'].includes(c.state))return {skip:c.state};
+  if(c.state==='failed'&&(Number(c.attempts)||0)>=CANCEL_MAX_ATTEMPTS)return {skip:'failed'};
+  const write=async(cancellation:any)=>{await service.entities.CallbackRequest.update(id,{handover:{...h,cancellation:{...c,...cancellation}}});};
+  // The team was never emailed this booking: the handover (sent later, or kept in Leads) already shows it cancelled.
+  if(h.email?.state!=='sent'){await write({state:'covered',by,at:nowIso()});return {skip:'covered'};}
+  const recipients=confirmedRecipients(workspace);
+  if(!recipients.length){await write({state:'no_recipient',by,at:nowIso()});return {skip:'no_recipient'};}
+  await write({state:'sending',by,at:c.at||nowIso(),recipients,attempts:(Number(c.attempts)||0)+1});
+  return {recipients};
+ });
+ if(claim.skip)return {skipped:claim.skip};
+ const message=cancellationEmail(ctx,by);
+ const sent:string[]=[],failed:string[]=[];
+ for(const to of claim.recipients){try{await send({to,...message});sent.push(to);}catch{failed.push(to);}}
+ const state=failed.length?'failed':'sent';
+ await lock(key,async()=>{
+  const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{},c=h.cancellation||{};
+  await service.entities.CallbackRequest.update(id,{handover:{...h,cancellation:{...c,state,sent_to:[...new Set([...(c.sent_to||[]),...sent])],...(state==='sent'?{sent_at:nowIso()}:{failed_to:failed})}}});
+ });
+ await service.entities.CallbackActivity.create({workspace_id:workspace.id,request_id:id,action:state==='sent'?'Cancellation emailed to '+sent.join(', '):'Cancellation email failed',actor_id:'system',detail:''}).catch(()=>null);
+ return {state,sent:sent.length};
+}
+// Called (never awaited) right after a cancellation is saved. Runs outside the caller's transaction.
+export function queueCancellationNotice({workspaceId,id,by='shop'}:{workspaceId:string,id:string,by?:string}){
+ const task=new Promise<any>(resolve=>dbContext.exit(()=>setImmediate(async()=>{
+  try{const {entity}=await import('../runtime/store.ts');const service={entities:new Proxy({},{get:(_t,name:string)=>entity(name)})};
+   resolve(await notifyCancellation(service,{workspaceId,id,by}));}catch{resolve(null);}
+ })));
+ running.add(task);task.finally(()=>running.delete(task));
+ return task;
+}
+
 // ---------------------------------------------------------------- Command Centre view
 
 export function handoverSummary(row:any){
@@ -629,6 +697,7 @@ export async function handoverView(service:any,workspace:any,{source,id}:{source
   details:prospectDetails(ctx).map(([label,value])=>({label,value})),transcript:transcriptLines(ctx),conversation_id:ctx.record.conversation_id||'',
   email:{state:STATES.includes(email.state)?email.state:'queued',recipients:(email.recipients||[]).map((r:any)=>({email:r.email,state:r.state,at:r.at||''})),attempts:(email.attempts||[]).slice(-10),
    sent_at:email.sent_at||'',next_attempt_at:email.next_attempt_at||'',covered_by:email.covered_by||'',fallback:email.fallback===true},
+  cancellation:h.cancellation?{state:h.cancellation.state,by:h.cancellation.by||'',sent_at:h.cancellation.sent_at||'',sent_to:h.cancellation.sent_to||[]}:null,
   would_send_to:recipients,would_use_fallback:fallback,notice_to:noticeTo,notice:email.notice||null,can_resend:!['sending','queued'].includes(email.state||'queued')||!h.brief};
 }
 // Finds the handover for a conversation (the request saved from it, or a person request), for the Conversations view.
