@@ -6,16 +6,20 @@ import {HttpError,fail} from '../../runtime/errors.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace,findWorkspaceByKey} from '../../shared/access.ts';
 import {widgetAccess,digestToken,newToken,normaliseOrigin} from '../../shared/guardrails.ts';
-import {callbackDraft,callbackSnapshot,platformDefault,saveCallbackDraft} from '../../shared/callback-config.ts';
-import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES,TYPE_KEY,appointmentConversation,appointmentTypes,withAppointmentTypes,forAppointmentType} from '../../shared/callback-schema.ts';
+import {callbackDraft,callbackSnapshot,platformDefault,saveCallbackDraft,publishedCallback} from '../../shared/callback-config.ts';
+import {validateConfig,DEFAULT_CALLBACK,CALLBACK_STATUSES,clean,FIELD_TYPES,TYPE_KEY,appointmentConversation,appointmentTypes,withAppointmentTypes,forAppointmentType,appointmentHandling,enquiryOnly} from '../../shared/callback-schema.ts';
 import {createCallback,offerSlots,publicResult,recoverCallback,reserveCallback,audit} from '../../shared/callback-service.ts';
 import {calendarClient} from '../../shared/callback-calendar.ts';
 import {HANDOFF_SCOPE_REQUIRED,hasApprovedHandoff} from '../../shared/approved-scope.ts';
 import {recordAssignment,routedCallbackConfig} from '../../shared/team-calendars.ts';
 // v0.7 booking reliability: shared/calendar-health.ts is loaded on use, so the callback path keeps its existing imports.
 const calendarHealth=()=>import('../../shared/calendar-health.ts');
+// How appointment requests are handled (shared/appointment-handling.ts) is loaded on use too, for the Command Centre actions.
+const handlingModule=()=>import('../../shared/appointment-handling.ts');
 const calendarNeedsReconnect=(ws:any)=>ws?.calendar_health?.state==='reconnect_needed';
 
+// A bridal or wedding business: its enquiry form asks the wedding date (optional) unless its own questions ask a date.
+const WEDDING_BUSINESS=/bridal|wedding|bride/i;
 const RECONNECT_REASON='Our diary cannot be checked just now, so no times can be shown. Send your details and the team will arrange a time with you.';
 export default async function(req:Request){try{
  const body=await req.json(),client=createClientFromRequest(req);
@@ -30,14 +34,16 @@ export default async function(req:Request){try{
   const baseConfig=await atomic('callback-session:'+conversation.id,async()=>{const row=await entity('Conversation').get(conversation.id);if(row.callback_config)return row.callback_config;const snapshot=await callbackSnapshot(ws.id);await entity('Conversation').update(row.id,{callback_config:snapshot});return snapshot;});
   const bank=await handoffConfig(client.asServiceRole,ws,conversation),team=teamHandover(conversation.voice_form?.config?.team_handover||bank?.meta?.team_handover);
   // v0.7 handoff stream: team calendars route the meeting to a named person (server/shared/team-calendars.ts); unchanged when none are set.
-  const routed=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
+  const teamRouted=await routedCallbackConfig(ws,conversation,{...baseConfig,time_format:conversation.voice_form?.config?.time_format||ws.time_format,team_handover:team,fields:[...baseConfig.fields,...handoverFields(team).filter(field=>!baseConfig.fields.some(existing=>existing.key===field.key))]},body.answers||{});
   // Appointment types (release candidate 2): an appointment asks for its type when there is a choice, and its length
   // comes from that type. Callbacks and businesses without types are unchanged. The older one-question-at-a-time voice
   // form (no Live engine) keeps the single length: it checks times before it could ask the type.
+  // The customer's choice: under "Enquiry form only" (or while the diary is unavailable) no times are offered or booked.
+  const routed=appointmentHandling(ws,teamRouted)==='diary'?teamRouted:enquiryOnly(teamRouted);
   const appointment=appointmentConversation(conversation,routed)&&!conversation.voice_form;
   const config=appointment?forAppointmentType(withAppointmentTypes(routed),body.answers?.[TYPE_KEY]):routed;
   const types=appointment?appointmentTypes(routed):[];
-  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types,manual:config.provider==='manual'}});
+  if(body.action==='context')return Response.json({config:{version:config.version,schema_version:config.schema_version,name_enabled:config.name_enabled,privacy_text:config.privacy_text,timezone:config.timezone,duration:config.duration,fields:config.fields,appointment_types:types,manual:config.provider==='manual',wedding_date:WEDDING_BUSINESS.test(String(ws.sector||ws.business_sector||'')+' '+String(ws.business_name||'')),enquiry_types:appointmentTypes(teamRouted).map((t:any)=>({label:t.label}))}});
   if(body.action==='availability'){
    if(types.length>1&&!config.appointment_type)return Response.json({error:'Choose the appointment type first.',fields:{[TYPE_KEY]:'Choose the appointment type first.'}},{status:400});
    if(Date.parse(conversation.callback_last_availability||'')>Date.now()-10000)fail(429,'Please wait a few seconds before refreshing availability.');
@@ -75,6 +81,12 @@ export default async function(req:Request){try{
   return Response.json({calendar:{...calendarHealthView(ws),...calendar},unconfirmed,handover_failed:failed});
  }
  if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
+ // How appointment requests are handled (Command Centre): read, or change with a test read of the diary. Audited.
+ // A diary marked as needing reconnection is checked again here (as bookingHealth does), so a reconnection shows at once.
+ if(body.action==='handling'){let current=ws;if(calendarNeedsReconnect(ws)){await (await calendarHealth()).checkCalendarHealth(ws,{probe:true}).catch(()=>null);current=await entity('Workspace').get(ws.id).catch(()=>ws);}const {handlingStatus}=await handlingModule();return Response.json({handling:handlingStatus(current,await publishedCallback(ws.id))});}
+ if(body.action==='setHandling'&&user.role==='admin')fail(403,'This is the customer\'s choice. Detent staff can see it but not change it.');
+ if(body.action==='setHandling'){const {setAppointmentHandling}=await handlingModule();return Response.json({handling:await atomic('callback-config:'+ws.id,async()=>setAppointmentHandling(client.asServiceRole,{workspace:await entity('Workspace').get(ws.id),published:await publishedCallback(ws.id),value:body.value,actor:String(user.email||user.id),
+  testRead:async(config:any)=>{const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}}))});}
  if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
   const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;
   const availabilityKeys=['provider','timezone','duration','appointment_types','buffer','notice_hours','horizon_days','hours'];

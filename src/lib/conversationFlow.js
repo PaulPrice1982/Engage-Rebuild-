@@ -34,7 +34,9 @@ export function conceptOptions(graph){
  return [...used].map(value=>({value,label:conceptLabel(value)})).sort((a,b)=>a.label.localeCompare(b.label));
 }
 
-export const OUTCOME_LABELS={'':'Use my business-wide booking setting',calendar:'Offer times from my calendar',callback_request:'Collect details for my team',booking_link:'Send my booking link'};
+// A step's outcome works within How appointment requests are handled: under Enquiry form only no step offers times or a
+// booking link; under Book into our diary a Collect details step collects details only, with no times on that step.
+export const OUTCOME_LABELS={'':'Use my business-wide booking setting',calendar:'Offer times (only while booking into the diary is on)',callback_request:'Collect details for my team (no times on this step)',booking_link:'Send my booking link (only while booking into the diary is on)'};
 
 // Plain English for a connection's conditions.
 export function describeConditions(when){

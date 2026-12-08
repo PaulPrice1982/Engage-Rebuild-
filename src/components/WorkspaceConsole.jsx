@@ -8,6 +8,7 @@ import CustomerLearningSettings from '@/components/admin/CustomerLearningSetting
 import SmallTalkStaffSettings from '@/components/admin/SmallTalkStaffSettings';
 import StaffControlsPanel from '@/components/admin/StaffControlsPanel';
 import LeadsInbox from '@/components/leads/LeadsInbox';
+import AppointmentHandling from '@/components/calendar/AppointmentHandling';
 import { useEffect, useState } from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {useWorkspaceSidebar} from '@/lib/ConsoleNavigationContext';
@@ -96,6 +97,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
             </div>
             <CustomerLearningSettings workspace={ws} onChange={update}/>
             <SmallTalkStaffSettings workspace={ws} onChange={update}/>
+            {/* The customer's own choice of how appointment requests are handled: shown to Detent staff, read-only. */}
+            <AppointmentHandling workspace={ws} readOnly/>
           </div>
         </details>
         {ws.onboarding?.status==='draft'&&<p className="ep-staff-notice">Onboarding is in progress. <a className="underline" href={'/admin/customers?onboarding='+ws.id}>Resume onboarding</a> to complete setup and review activation.</p>}

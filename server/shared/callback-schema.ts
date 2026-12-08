@@ -40,6 +40,34 @@ export function validateConfig(raw:any){
 export const TYPE_KEY='appointment_type';
 // An appointment (not a callback): a voice form booking into the internal calendar, or a Live-opened appointment form.
 export function appointmentConversation(conversation:any,config:any){return (conversation?.voice_form?.kind==='appointment'&&conversation.voice_form?.bookInCalendar===true&&config.provider==='internal')||(!!conversation?.live_booking_at&&conversation.guided_request_type==='appointment'&&config.provider!=='manual');}
+// How appointment requests are handled: the customer's choice in the Command Centre (Calendar), one per workspace, kept
+// in the Workspace record's JSON data as appointment_handling {mode, changed_at, changed_by} (no schema change):
+//  - 'diary': "Book into our Outlook diary". Visitors pick a real free time and it is written into the connected diary
+//    (callbacks too). Chosen only after the diary is connected and a test read succeeds (server/shared/appointment-handling.ts).
+//  - 'enquiry': "Enquiry form only". No times are ever offered; the visitor fills in the enquiry form and the team follows up.
+// While a connected diary needs reconnecting (calendar_health, server/shared/calendar-health.ts) visitors get the enquiry
+// form automatically, whatever was chosen. Not chosen yet: an Outlook or Google diary gets the enquiry form (the default);
+// Engage's own internal calendar keeps offering times as before, as it has no outside sign-in to fail.
+export const APPOINTMENT_HANDLING=['diary','enquiry'] as const;
+export const chosenHandling=(workspace:any):''|'diary'|'enquiry'=>{const mode=workspace?.appointment_handling?.mode;return mode==='diary'||mode==='enquiry'?mode:'';};
+export function appointmentHandling(workspace:any,config:any):'diary'|'enquiry'{
+ const chosen=chosenHandling(workspace),provider=config?.provider;
+ if(chosen==='enquiry')return 'enquiry';
+ if(provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed')return 'enquiry';
+ if(chosen==='diary')return 'diary';
+ return provider==='internal'?'diary':'enquiry';
+}
+// "Enquiry form only" means no self-booking anywhere, so the business's own booking link is not offered either while it
+// applies: when the customer chose it, or when it applies to a connected Outlook or Google diary (the default, or while
+// that diary needs reconnecting). A business with no diary keeps its link only until it chooses Enquiry form only.
+export function bookingLinkAllowed(workspace:any,config:any){
+ if(appointmentHandling(workspace,config)!=='enquiry')return true;
+ return !(chosenHandling(workspace)==='enquiry'||['outlook','google-calendar'].includes(config?.provider));
+}
+// The booking settings with the link taken out: bookingMethod then gives the enquiry form instead (booking-method.ts).
+export const withoutBookingLink=(meta:any)=>({...(meta||{}),booking_link_url:''});
+// The visitor side of the choice: under the enquiry form the calendar settings are treated as manual (no times).
+export const enquiryOnly=(config:any)=>({...config,provider:'manual',host_account_id:''});
 export function validTypes(raw:any){
  if(raw==null||raw==='')return [];
  if(!Array.isArray(raw)||raw.length>10)throw Error('Use at most 10 appointment types.');

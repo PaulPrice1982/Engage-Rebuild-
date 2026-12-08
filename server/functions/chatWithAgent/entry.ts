@@ -719,7 +719,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      // calendar, and availability refreshed from it recently enough to still be true.
      const calendar=await calendarReadiness(service,workspace.id);
      // v0.10: how this visitor books: the business's chosen method, or the current step's own outcome in its flow.
-     const booking=bookingMethod(config.meta,{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'});
+     // Under "Enquiry form only" the business's own booking link is not offered (shared/callback-schema.ts).
+     const linkRule=await import('../../shared/callback-schema.ts').catch(()=>null);
+     const booking=bookingMethod(!linkRule||linkRule.bookingLinkAllowed(workspace,conversation?.callback_config)?config.meta:linkRule.withoutBookingLink(config.meta),{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'});
      const calendarLive=booking.method==='calendar';
      let question=null,state='answering',detailsRequired=false;
      const webAllowed=webNode&&Array.isArray(webNode.follow_up_concepts)?new Set(allowedFollowUps(webNode,answeredState(visitorState))):null;

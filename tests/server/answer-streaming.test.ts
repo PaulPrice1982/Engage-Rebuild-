@@ -319,16 +319,17 @@ test('an expired deadline ends the stream without a second attempt', async () =>
  }finally{fake.restore();}
 });
 
-// v0.7: answers are pinned to ChatGPT (OpenAI), so there is no longer a provider without streaming. A workspace saved
-// with any other provider streams from OpenAI; the non-streamed call is only the fallback when the stream fails.
-// (Was "providers without streaming use the non-streamed path directly"; that behaviour was removed by the OpenAI pin
-// and the test was never reached on Node 22 because the test before it ended the file early.)
-test('a workspace saved with another answer provider streams from OpenAI, not the non-streamed path', async () => {
- const fake=installFetch(openAIEvents(ANSWER));
+// v0.7 (85d5309, pin answers to ChatGPT): there is no longer a provider without streaming. tenantAI reads every saved
+// provider as OpenAI, so a workspace saved with another provider streams from OpenAI and never takes the non-streamed
+// path. This test pinned the removed behaviour (it failed on every v0.7 branch under Node 24) and now checks the new one.
+test('a workspace saved with any other provider streams from OpenAI, not the non-streamed path', async () => {
+ const fake=installFetch(openAIEvents(ANSWER),{byteSize:7});
  const {rows,service}=fakeService();
+ let used=0;
  try{
-  const result=await streamEvidence(service,{id:'w1',answer_provider:'custom'},REQUEST,{channel:'text',fallback:async()=>assert.fail('no fallback')});
+  const result=await streamEvidence(service,{id:'w1',answer_provider:'custom'},REQUEST,{channel:'text',fallback:async()=>{used++;return {direct:true};}});
   assert.deepEqual(result,ANSWER);
+  assert.equal(used,0,'the non-streamed path is not used');
   assert.equal(fake.calls.length,1);
   assert.equal(fake.calls[0].url,'https://api.openai.com/v1/responses');
   assert.equal(rows.length,1);

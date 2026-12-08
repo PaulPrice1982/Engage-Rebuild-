@@ -129,6 +129,9 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
  // visitor, so the assistant never offers or promises times.
  if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');
+ // How appointment requests are handled (the customer's choice in the Command Centre): under "Enquiry form only" no time
+ // is ever offered, whatever booking_options returns, and nothing the form collects is asked for in the chat.
+ if(booking?.appointments==='enquiry'&&booking?.method==='callback_request')lines.push(ENQUIRY_ONLY_RULE);
  // Form-aware Live: the form on the visitor's screen, its fields (labels only) and whether it has been sent.
  if(form)lines.push(form);
  // v0.7 seller START: the business's Assistant settings (instructions box, tone, sector persona, channel-aware script)
@@ -162,6 +165,7 @@ export function platformRules(guardrails:any,channel:'text'|'voice'='text'){
 }
 const DEFAULT_UNSUPPORTED='I don’t have that information.';
 // v0.7 live START
+export const ENQUIRY_ONLY_RULE='BOOKING METHOD: this business takes appointment and callback requests by enquiry form only. Never offer, list, suggest or promise a date, time or slot, and never say anything is booked or reserved: the visitor sends the form and the team contacts them to arrange a time. Do not ask for anything the form asks for (name, email address, phone number, preferred time or what they need); the form collects it.';
 export const CLAIM_RULE='ACTIONS: never say that an appointment, booking, callback, email, message or anything else has been booked, arranged, sent, confirmed or passed on, and never promise when someone will call, unless a lookup in this turn says it has happened. Booking options only put a button, form or list of times on the visitor\'s screen; nothing is booked until they use it and the team confirms.';
 // v0.7 live END
 export const TOOLS=[

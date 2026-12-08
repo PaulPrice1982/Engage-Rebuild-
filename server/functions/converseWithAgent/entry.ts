@@ -1,3 +1,4 @@
+import {appointmentHandling} from '../../shared/callback-schema.ts';
 import {slotLabel} from '../../shared/calendar.ts';
 import {handoverFields,teamHandover} from '../../shared/team-handover.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
@@ -41,7 +42,8 @@ export async function eligibleForm(service:any,workspace:any,conversation:any,re
  const config=await handoffConfig(service,workspace,conversation);if(!config)return null;
  const known=(await knownAnswers(service,workspace.id,conversation.id)).map;
  const savedCallback=conversation.callback_config||await callbackSnapshot(workspace.id);
- const callback={...savedCallback,time_format:workspace.time_format,...(config.behaviour?.goal==='qualify_only'?{provider:'manual',host_account_id:''}:{})};
+ // Under the customer's "Enquiry form only" choice (or while its diary is unavailable) the voice form offers no times.
+ const callback={...savedCallback,time_format:workspace.time_format,...(config.behaviour?.goal==='qualify_only'||appointmentHandling(workspace,savedCallback)!=='diary'?{provider:'manual',host_account_id:''}:{})};
  callback.team_handover=teamHandover(config.meta.team_handover);callback.fields=[...callback.fields,...handoverFields(callback.team_handover).filter(field=>!callback.fields.some(existing=>existing.key===field.key))];
  // v0.7 booking reliability (M3): with team calendars, times are offered from the routed person's own diary and hours
  // (the route is pinned to the conversation, so the submit books the same person); unchanged when none are set.
