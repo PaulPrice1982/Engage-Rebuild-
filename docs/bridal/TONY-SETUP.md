@@ -163,6 +163,9 @@ name, email or phone in typed chat. The form collects those.
    the Calendar setting). Leave it on **Enquiry form only** for now: no times are offered, visitors fill in the
    enquiry form and the team arranges the time. Step 7.6 switches it to **Book into our Outlook diary** once Outlook
    is connected.
+   The enquiry form asks **What would you like?**: **An appointment** or **A callback**, starting on what the visitor
+   asked for in the chat. A callback needs a phone number and its appointment type is optional, so a call about
+   alterations reads **New callback request** in the handover email and **Callback** in Leads.
 
 ## Step 6. Handover email addresses (about 10 minutes, needs someone at the shop)
 
@@ -170,6 +173,11 @@ Without this step the shop gets no handover emails. Engage emails a handover (th
 whole conversation) for every callback, appointment request, enquiry and request to talk to a person, but only to a
 **confirmed** handover address. With none confirmed, each handover is kept in **Leads** and the customer owner gets only
 a short notice, not the details.
+
+When a visitor sends a request with an email address already used for an earlier request in the last 30 days, the
+handover lists those requests as **Earlier requests with this email (unverified match)**: the date, type and
+reference, each linking to Leads. It never includes the earlier conversation, because the email address is not
+checked.
 
 1. In the customer's **Settings**, **Connections**, **Handover email addresses**, enter the shop's enquiry address(es)
    from the checklist (up to 5, separated by commas) and choose **Add and send confirmation**.
@@ -225,7 +233,8 @@ a short notice, not the details.
      **Appointment type** once;
    - book a fitting and check its event is the fitting's length, not 90 minutes;
    - set **How appointment requests are handled** to **Enquiry form only** and check the enquiry form appears with no
-     times offered; then set it back;
+     times offered; choose **A callback**, send it, and check the handover email says **New callback request**; then
+     set it back;
    - check the shop's confirmed handover address received the handover email for each test (Step 6);
    - in typed chat, check the assistant never asks for a name, email or phone;
    - by voice, check it asks for name, email and phone one at a time;
