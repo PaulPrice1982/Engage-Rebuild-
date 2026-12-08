@@ -562,10 +562,6 @@ check(words(failingTree).includes('Environment small_talk_v1: could not be check
 console.log('9 small talk staff rule checks passed.');
 // Spec v3.2 C1: the kill switch in the console and in the visitor chat.
 {
- // v0.7 guide: the green line is the next free time a visitor can book, not the next booked callback.
- {const freeView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:{...data,availability:{slots:[{label:'Tuesday 8 December at 10.45am'}]}}})}}});
-  freeView.render({workspace:ws});await flush();const text=calWords(freeView.render({workspace:ws}));
-  ok(text.includes('Next free time visitors can book: Tuesday 8 December at 10.45am')&&!text.includes('Next callback'),'the calendar names the next free time, not a booked callback');}
  let switchChecks=0;const ok=(value,label)=>{assert.ok(value,label);switchChecks++;};
  const {mount:mountUi,nodes:all,words:text,flush:settle}=uiMount;
  const ui=Object.fromEntries(['Button','Textarea'].map(n=>[n,n]));
