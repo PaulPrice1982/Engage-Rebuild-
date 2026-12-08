@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildInstructions,exampleExchanges,looksLikeScript,runTool,runTurn,auditReply,conceptForDetail,HOLDING_LINES,TOOLS} from '../../server/shared/live-brain.ts';
 import {liveTextTurn,closeLiveTextSessions,openLiveSessions} from '../../server/shared/live-text.ts';
-import {useLiveTurn,LIVE_UNAVAILABLE,liveEngineEnabled} from '../../server/shared/live-chat.ts';
+import {useLiveTurn,useRetrySleep,LIVE_UNAVAILABLE,liveEngineEnabled} from '../../server/shared/live-chat.ts';
 import {PROVIDER_BUSY_LINE} from '../../server/shared/provider-retry.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
@@ -78,11 +78,14 @@ test('Live answers typed chat end to end and the turn is stored; unreachable Liv
   assert.equal(released[0]?.holding,true,'The holding line is released first');
   assert.ok(seen.instructions.includes('Synthetic Garden Rooms'));
   const agent=ctx.tables.Message.find((m:any)=>m.role==='agent');assert.equal(agent.turn_trace.engine,'live');
-  useLiveTurn(async()=>{throw Error('unreachable');});
+  // Unreachable Live is a retryable provider failure by design: the tries are counted and the waits recorded, not slept.
+  let tries=0;const waits:number[]=[];useRetrySleep(async(ms:number)=>{waits.push(ms);});
+  useLiveTurn(async()=>{tries++;throw Error('unreachable');});
   const down=await (await ctx.post(ctx.chat,{message:'What sizes do you build?',conversationId:body.conversationId,sessionToken:body.sessionToken})).json();
   // v0.7 provider busy: after the retries the visitor gets the calm line and the enquiry form, not a dead end (provider-retry.ts).
   assert.equal(down.answer,PROVIDER_BUSY_LINE);assert.equal(down.answerStatus,'provider_busy');assert.equal(down.bd?.detailsRequired,true);assert.equal(ctx.answerPrompts.length,0,'No fallback to another engine');
- }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+  assert.equal(tries,3);assert.deepEqual(waits,[500,1500],'two retries with the short backoff');
+ }finally{useLiveTurn(null);useRetrySleep(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 }));
 
 test('the core knowledge pack is preloaded: key sources first, never example conversations, within budget, and it counts as approved',async()=>{

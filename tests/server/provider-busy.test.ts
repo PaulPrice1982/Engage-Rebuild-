@@ -7,7 +7,7 @@ import {EventEmitter} from 'node:events';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 import {useLiveTurn,useRetrySleep} from '../../server/shared/live-chat.ts';
 import {withProviderRetry,classifyFailure,parseRetryAfter,realtimeError,providerError,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,
- RETRY_TURN_TIMEOUT_MS,MAX_RETRY_AFTER_MS} from '../../server/shared/provider-retry.ts';
+ RETRY_TURN_TIMEOUT_MS,MAX_RETRY_AFTER_MS,pause} from '../../server/shared/provider-retry.ts';
 import {openTextSession,liveTextTurn,closeLiveTextSessions} from '../../server/shared/live-text.ts';
 import {billableReply} from '../../server/shared/billing.ts';
 
@@ -45,6 +45,18 @@ test('retry policy: two more tries at most, about 4 s of waiting, a short Retry-
  // A refused key is not retried; a timeout is retried once only.
  calls=0;out=await withProviderRetry(async()=>{calls++;throw Error('Unexpected server response: 401');},{sleep});assert.equal(calls,1);
  calls=0;out=await withProviderRetry(async()=>{calls++;throw timedOut();},{sleep});assert.equal(calls,2);assert.equal(out.value,null);
+});
+
+test('the wait between tries holds the turn open, and an aborted turn clears it at once and is not retried',async()=>{
+ // A real wait completes (its timer is referenced, so a runner cannot end the turn while it waits).
+ const started=Date.now();await pause(30);assert.ok(Date.now()-started>=25);
+ // Aborting clears the wait straight away.
+ const control=new AbortController();const waiting=pause(5000,control.signal);const at=Date.now();
+ setTimeout(()=>control.abort(),10);await assert.rejects(waiting);assert.ok(Date.now()-at<1000,'cleared on abort, not left running');
+ // An aborted turn stops retrying.
+ const stop=new AbortController();let calls=0;
+ const out=await withProviderRetry(async()=>{calls++;stop.abort();throw rateLimited();},{signal:stop.signal});
+ assert.equal(out.value,null);assert.equal(calls,1);
 });
 
 // The Realtime connection itself: a refused handshake and mid-session failures carry their status.

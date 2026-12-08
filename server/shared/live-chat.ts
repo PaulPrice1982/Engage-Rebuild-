@@ -320,7 +320,7 @@ export async function liveChatTurn(ctx:any){
   providerOutcome=await withProviderRetry((_attempt,last)=>(turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,workspaceId:workspace.id,visitorKey:String(conversation.visitor_id||''),
    ...(last?.kind==='timeout'?{turnTimeoutMs:RETRY_TURN_TIMEOUT_MS}:{}),
    // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
-   onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')}),retrySleep?{sleep:retrySleep}:{});
+   onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')}),{...(retrySleep?{sleep:retrySleep}:{}),signal:ctx.signal||null});
   result=providerOutcome.value;
   if(result?.reply){answer=result.reply;answerStatus='answered';}
   else if(providerOutcome.failures.length){const busy=providerBusyTurn(live,conversation);answer=busy.line;answerStatus='provider_busy';}
