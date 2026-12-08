@@ -60,3 +60,24 @@ test('hand-written health checks run on SQLite',async()=>{
 test('SQL Server filters are unchanged',()=>{
  assert.equal(compileFilter({workspace_id:'w1'}).text,"(JSON_VALUE([data], '$.workspace_id') = @p0)");
 });
+
+// Speed (lat-db): create and update return the row as written instead of reading it straight back; what they return
+// must be exactly what a read returns, and a write is one statement fewer.
+test('create and update return exactly what a read returns, without reading the row back',async()=>{
+ const items=store.entity('KnowledgeSource');
+ const before=store.queryStats.total;
+ const made=await items.create({workspace_id:'w9',title:'Price list',status:'ready',approved:true,chunk_count:2,page_urls:['https://a.example/p'],archived:false});
+ assert.equal(store.queryStats.total-before,1,'a create is one statement (the insert)');
+ assert.deepEqual(made,await items.get(made.id),'a create returns what a read returns');
+ assert.deepEqual(Object.keys(made),Object.keys(await items.get(made.id)),'in the same order');
+ await new Promise(r=>setTimeout(r,5));
+ const mid=store.queryStats.total;
+ const changed=await items.update(made.id,{title:'Price list 2026',chunk_count:3});
+ assert.equal(store.queryStats.total-mid,2,'an update is two statements (the read it merges into, and the write)');
+ assert.deepEqual(changed,await items.get(made.id),'an update returns what a read returns');
+ assert.equal(changed.created_date,made.created_date,'the creation time is kept');
+ assert.ok(changed.updated_date>made.updated_date,'the update time moves on');
+ assert.equal(changed.page_urls[0],'https://a.example/p','fields not in the update are kept');
+ await items.delete(made.id);
+ await assert.rejects(()=>items.update(made.id,{title:'gone'}),/Record not found/,'a missing row is still a 404');
+});

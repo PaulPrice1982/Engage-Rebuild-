@@ -131,3 +131,30 @@ test('staff can set a customer’s message alert thresholds within the bounds th
  assert.deepEqual(staffChanges({},{daily_message_limit:1_500_000,minute_message_limit:12000},env).changes,{daily_message_limit:1_500_000,minute_message_limit:12000});
  assert.match(staffChanges({},{minute_message_limit:'lots'},env).error,/number/);
 });
+
+// Speed (lat-db): the usage count (alerts only, never a refusal) no longer delays the reply. It still always happens,
+// a failure is logged, the abuse limits still refuse before anything is counted, and release() gives every hit back.
+test('chat admission with deferred usage: counted beside the reply, still refused by the abuse limit, released in full',async()=>{
+ const counter={hit:coord.counterHit,release:coord.counterRelease,value:coord.counterValue};
+ const admit=counterAdmission(counter,{ENGAGE_VISITOR_MINUTE_LIMIT:'2'},{deferUsage:true});
+ const first:any=await admit({id:'ws-defer'},'v1','198.51.100.7');
+ assert.equal(first.refused,null);assert.equal(first.usage,null,'no usage is waited for');
+ const usage=await first.pendingUsage;assert.equal(usage.day,8,'the message is counted (one shard times the shard count)');
+ assert.equal(await dailyUsage(coord.counterValue,'ws-defer'),1,'the day counter holds the message');
+ await admit({id:'ws-defer'},'v1','198.51.100.7');
+ const third:any=await admit({id:'ws-defer'},'v1','198.51.100.7');
+ assert.equal(third.refused,'visitor','the per-visitor abuse limit still refuses on the reply path');
+ assert.equal(await dailyUsage(coord.counterValue,'ws-defer'),2,'a refused message is not counted');
+ const fourth:any=await admit({id:'ws-defer'},'v2','198.51.100.7');
+ await fourth.release();
+ assert.equal(await dailyUsage(coord.counterValue,'ws-defer'),2,'a turn that is not recorded gives its usage hits back too');
+ assert.equal(await coord.counterValue('chat-visitor','ws-defer\nv2',{windowMs:60_000}),0,'and its abuse hit');
+ const logged:string[]=[];const error=console.error;console.error=(line:any)=>{logged.push(String(line));};
+ try{
+  const failing=counterAdmission({hit:async(scope:string,key:string,o:any)=>{if(scope.startsWith('chat-minute'))throw new Error('counter down');return coord.counterHit(scope,key,o);},release:coord.counterRelease,value:coord.counterValue},{},{deferUsage:true});
+  const result:any=await failing({id:'ws-defer-fail'},'v1');
+  assert.equal(result.refused,null,'a usage count failure never refuses a visitor');
+  assert.equal(await result.pendingUsage,null);
+ }finally{console.error=error;}
+ assert.ok(logged.some(line=>/usage_count_failed/.test(line)&&/ws-defer-fail/.test(line)),'and it is logged');
+});

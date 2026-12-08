@@ -5,6 +5,7 @@ import {amountsIn,commercialFallback} from '../../shared/commercial-facts.ts';
 import {waitRequest} from '../../shared/turn-taking.ts';
 import {bookingRedirect,declinesPhoneContact,handoffRequestType,handoffOffer,schedulingIntent} from '../../shared/request-type.mjs';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
+import {prefetch} from '../../shared/turn-prefetch.ts';
 // Voice/text evidence parity and readable approved HTML, revision 2026-10-22-passages-2.
 import { createClientFromRequest } from '../../runtime/client.ts';
 import {assistantOffReason,SWITCHED_OFF_ERROR} from '../../shared/kill-switch.ts';
@@ -113,6 +114,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // Identical model calls within a conversation reuse a rehearsal's result for a few seconds (recommendation 7).
   const generateTurn=(service,workspace,request)=>memoGenerate(memoScope(body.conversationId,body.sessionToken),{...request,model:workspace?.answer_model||''},()=>generateEvidence(service,workspace,{timeoutMs:10_000,...request},channel,rehearsal?undefined:signal));
   const turnId=validTurnId(body.turnId);
+  // Speed (lat-db): a new conversation's enquiry and callback configuration are read beside admission, not after it.
+  const firstTurnConfig=body.conversationId?null:prefetch(()=>Promise.all([activeConfig(service,workspace.id),callbackSnapshot(workspace.id)]));
   const admitted=await admit(async()=>{
     signal?.throwIfAborted();
     const now=Date.now();
@@ -144,12 +147,12 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
       limits=await applyLimits();if(limits instanceof Response)return limits;
     } else {
       limits=await applyLimits();if(limits instanceof Response)return limits;
-      const initialBd=await activeConfig(service,workspace.id);
+      const [initialBd,callbackConfig]=await firstTurnConfig;
       token=newToken();
       // Recommendation 8: only a visitor who opted in sends a memory token; only its digest is stored.
       const memory=forgetRequested(visitorText)?{fields:{}}:await memoryStart(service,workspace,body.memoryToken,{now});
       conversation=await service.entities.Conversation.create({workspace_id:workspace.id,owner_email:workspace.owner_email,
-        callback_config:await callbackSnapshot(workspace.id),bd_version:initialBd?.version||-1,access_version:workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,
+        callback_config:callbackConfig,bd_version:initialBd?.version||-1,access_version:workspace.access_version||'',visitor_id:String(body.visitorId||'').slice(0,64),host_origin:normaliseOrigin(body.hostOrigin),test_harness:testHarness,
         session_digest:await digestToken(token),expires_at:new Date(now+86400000).toISOString(),preview:visitorText.slice(0,160),message_count:0,...memory.fields});
     }
     let visitorMessage;
@@ -159,7 +162,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const inputRevision=(Number(conversation.input_revision)||0)+1;
     const turnKey=turnId||visitorMessage.id;
     conversation=await service.entities.Conversation.update(conversation.id,{input_revision:inputRevision,chat_turns:startTurn(conversation.chat_turns,{id:turnKey,revision:inputRevision,channel:body.inputMode==='voice'?'voice':'text'})});
-    return {conversation,token,visitorMessage,inputRevision,turnKey,usage:limits?.usage||null};
+    return {conversation,token,visitorMessage,inputRevision,turnKey,usage:limits?.usage||limits?.pendingUsage||null};
   // Spec v3.1 CAP-01: admission is serialised per conversation (input revisions stay ordered), not per workspace, so one
   // customer's visitors no longer queue behind each other. Limits are counted in shared counters, not under this lock.
   },body.conversationId?'conversation:'+String(body.conversationId).slice(0,64):'admit:'+workspace.id+':'+(turnId||String(body.visitorId||'').slice(0,64)||String(Math.random())));
@@ -167,7 +170,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   const {conversation,token,visitorMessage,inputRevision,turnKey,usage}=admitted;setUsageConversation(conversation.id);
   // v0.7 limits: usage alerts (Command Centre notice, staff console flag, email at 80% and 100% of the daily allowance).
   // Never awaited: an alert never delays or stops a reply.
-  if(!rehearsal&&!warm&&usage)void recordUsageAlerts({service,workspace,usage,conversation,conversationLength:(Number(conversation.message_count)||0)+1,lock}).catch(()=>{});
+  if(!rehearsal&&!warm&&usage)void Promise.resolve(usage).then(usage=>usage&&recordUsageAlerts({service,workspace,usage,conversation,conversationLength:(Number(conversation.message_count)||0)+1,lock})).catch(()=>{});
   const conversationLock=work=>lock('conversation:'+conversation.id,work);
   if(forgetRequested(visitorText))return Response.json(await forgetTurn({service,workspace,conversation,token,visitorMessage,turnKey,inputRevision,memoryToken:body.memoryToken,lock:conversationLock}));
   // Master requirements UX-06, REG-01 and REG-05 (server/shared/visitor-guard.ts): stop requests, sector policy refusals and
