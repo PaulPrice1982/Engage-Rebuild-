@@ -17,7 +17,8 @@ export const ROW_LABEL = { new: 'New', update: 'Updates your reply', unchanged: 
 const SAVABLE = ['new', 'update'];
 // First look (08/12): a template in exactly the format the importer reads (server/shared/instant-reply-import.ts),
 // checked against the real importer in tests/server/v07-knowledge.test.ts.
-export const CSV_TEMPLATE = (import.meta.env?.BASE_URL || '/') + 'templates/instant-replies-template.csv';
+// Served from public/ at the site root, like /brand/ (import.meta is not available to the UI test harness).
+export const CSV_TEMPLATE = '/templates/instant-replies-template.csv';
 
 export function InstantReplyForm({ call, onSaved, onCancel }) {
   const [question, setQuestion] = useState('');

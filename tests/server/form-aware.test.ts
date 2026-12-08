@@ -161,7 +161,8 @@ test('help explains that the assistant does not ask for what the form collects',
  const book=articles.find((a:any)=>a.key==='how-visitors-book');
  assert.match(book.body,/does not ask for anything the form collects/);
  assert.match(book.body,/never offers or talks about appointment times/);
- assert.equal(book.reviewed_at,'2026-12-07');
+ // First-look 08/12: the article was revised again (four Enquiry setup cards), so its review date moved on.
+ assert.equal(book.reviewed_at,'2026-12-08');
 });
 
 test('the form and booking-off rules sit above the business\'s Assistant settings block',async()=>{
