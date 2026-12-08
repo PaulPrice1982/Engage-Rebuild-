@@ -57,6 +57,7 @@ import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normal
 // v0.7 threads: the separate interests a visitor raises, and the one-sentence offer to go back to an unfinished one.
 import {readThreads,settleThreads,threadsOp,returnOffersEnabled} from '../../shared/conversation-threads.ts';
 import {proactiveRouteEntry} from '../../shared/proactive.ts';
+import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
  return previous?.role==='agent'&&previous.content===unclearAppointmentOffer&&/^(?:yes(?:[, ]+please)?|please do|sure|okay|ok|go ahead)[.! ]*$/i.test(message);
@@ -292,9 +293,12 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // No other engine replies. LIVE_ENGINE=off (environment) returns to the previous engine; without an OpenAI key Live
   // cannot run. Voice turns use Live voice directly and do not come through here.
   if(liveEngineEnabled()&&!rehearsal&&!warm&&body.inputMode!=='voice'){
+   // v0.7 RC2.1 speed (Live review F17): the enquiry questions, adopted guidance and calendar connections are read through
+   // this process's short configuration cache (shared/turn-config-cache.ts), not from the database on every turn.
+   const configService=cachedConfigReads(service);
    const [engagement,guidanceRows,calendar]=await Promise.all([
-    handoffConfig(service,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
-    adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
+    handoffConfig(configService,workspace,conversation,behaviour).then(config=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
+    adoptedGuidance(configService,workspace.id).catch(()=>[]),calendarReadiness(configService,workspace.id).catch(()=>({live:false}))]);
    return liveChatTurn({service,workspace,behaviour,guardrails,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,signal,
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',

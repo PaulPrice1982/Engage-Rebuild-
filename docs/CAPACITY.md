@@ -37,6 +37,52 @@ Set `ENGAGE_SERVING_PROCESSES` to the number of processes and keep `ENGAGE_VOICE
 figure) so the platform voice cap is right; staff are alerted at 70% of it. On SQL Server set `SQL_POOL_MAX=50` per
 process at these loads; usage counters use their own pool of `SQL_COUNTER_POOL_MAX` connections (default 10).
 
+## RC2.1 typed-chat speed-up (Live review F14 and F17), measured 08/12/2026 on SQLite, Node 24
+
+What changed: a typed Live turn now reads the enquiry questions, the adopted guidance (with the workspace record and
+guidance stage it needs) and the calendar connections through a 15-second cache in each serving process
+(server/shared/turn-config-cache.ts), instead of from the database on every turn. A write to any of those tables
+through the store clears it in that process at once; another process sees the change within 15 seconds.
+ENGAGE_CONFIG_CACHE=off turns it off with the rest of the configuration cache. Nothing the visitor is told changed.
+
+Not changed, because each would change what Live is told and so could change answers (left for a product decision):
+capping knowledge lookups at 5 results of 600 characters, deleting earlier lookup results from the Live session after
+each turn, and reading history only when a new Live session opens (since F6, history is also used to pass replies Live
+did not give, such as instant replies, into an open session). Resending instructions only when they change was
+already shipped in RC2.
+
+Same harnesses and settings before and after, provider stubbed (300 ms to first text, 900 ms to the answer), one
+container with 4 vCPU shared by the servers and the load clients. SQL Server was not re-measured, so the SQL Server
+figures elsewhere in this document are unchanged.
+
+Statements per typed turn (scripts/load/capacity-mixed.ts, one process, 1,000 visitors, 2 messages each, sent within
+3 seconds, one customer). Five runs each, before and after run alternately:
+
+| | Statements per served turn | First reply p95 (ms) | Served, errors |
+|---|---|---|---|
+| Before | 32.0, 32.8, 32.5, 32.0, 32.1 (median 32.1) | 6,361, 6,269, 9,456, 8,108, 7,343 (median 7,343) | 2,000 of 2,000, 0 |
+| After | 30.7, 30.8, 30.7, 30.5, 30.4 (median 30.7) | 8,018, 7,509, 6,142, 6,601, 8,639 (median 7,509) | 2,000 of 2,000, 0 |
+
+Statement trace (ENGAGE_QUERY_TRACE=on, one process, 300 visitors, 3 messages each, 900 turns, about half of them
+Live): adopted guidance reads 452 before, 2 after; calendar connection reads 452 before, 2 after; 31.8 statements per
+served turn before, 30.9 after.
+
+Four processes on 4 vCPU (scripts/load/capacity-multi.ts --procs 4 --voice 0, each visitor sends one message within 3
+seconds), two runs each:
+
+| Typed visitors at once | First reply p95 before (ms) | After (ms) | Mean CPU per process before / after | Served, errors |
+|---|---|---|---|---|
+| 100 | 1,497 and 1,452 | 1,509 and 1,476 | 13% / 12% | all, 0 |
+| 250 | 1,453 and 1,440 | 1,525 and 1,472 | 24% / 19% | all, 0 |
+| 1,000 | 2,661 and 1,798 | 1,701 and 2,801 | 52% / 54% | all, 0 |
+
+Plainly: about 1.4 fewer database statements per typed turn (about 3 fewer per Live turn), and no first-reply change
+that these runs can tell apart from run-to-run variation. On SQLite at these loads the first reply is mostly the
+simulated model time and the widget's polling. The largest single remaining cost per turn is that polling: each request,
+including each poll, re-reads the conversation and counts against the per-address limit, about 8 of the 31 statements
+in the trace. That is Live review F15, not changed here. On SQL Server each statement costs the server more, so the saving may be larger there; it has not
+been measured.
+
 ## SQL Server (measured 08/12/2026, SQL Server 2022 in a local container, Node 24)
 
 SQL Server ran in the same 4 vCPU container as the servers and the load clients. Provider stubbed as below.
@@ -159,9 +205,9 @@ the owning process correctly (200 of 200).
 1. **Typed chat throughput per process is CPU-bound** (Node runs request work on one thread). Carry more by adding
    processes. Remaining per-turn cost after tonight's fixes (profiled): about 31 database statements a turn, most of
    them the widget's polling while an answer is prepared (each poll is counted by the per-address limiter and re-reads
-   the conversation) and per-turn configuration reads (callback settings twice, enquiry setup, guidance, calendar
-   connections) that the configuration cache does not yet cover. Caching those and replacing polling with a pushed
-   result are the next steps; both touch other streams' files and were not changed tonight.
+   the conversation). RC2.1 (above) caches the per-turn enquiry setup, guidance and calendar connection reads; the
+   callback settings are still read twice when a conversation starts. Replacing polling with a pushed result is the
+   next step (Live review F15).
 2. **"5,000 simultaneous typed conversations" depends on how often visitors send.** On SQL Server one process holds
    1,000 conversations with visitors replying every 15 to 35 seconds at p95 2.66 s, so 5,000 need about 5 processes
    (2 servers). If all 5,000 send in the same few seconds, about 50 servers of 4 vCPU (extrapolated from 100 per

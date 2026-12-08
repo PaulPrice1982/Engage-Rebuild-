@@ -22,6 +22,7 @@ import {createHash} from 'node:crypto';
 import {query,entity,onEntityWrite} from './store.ts';
 import {sqliteEnabled} from './store-sqlite.ts';
 import {resetPlatformSwitchCache} from '../shared/kill-switch.ts';
+import {noteTurnConfigWrite} from '../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 
 export const EPOCH_CHECK_MS=1000;
 export const ENTRY_TTL_MS=30_000;
@@ -104,6 +105,6 @@ export async function workspaceById(id:any){
 let installed=false;
 export function installConfigInvalidation(){
  if(installed)return;installed=true;
- onEntityWrite(name=>{if(!WATCHED.has(name))return;clearConfigCache();void bumpConfigEpoch().then(()=>{checkedAt=0;},()=>{});});
+ onEntityWrite(name=>{noteTurnConfigWrite(name);if(!WATCHED.has(name))return;clearConfigCache();void bumpConfigEpoch().then(()=>{checkedAt=0;},()=>{});});
 }
 installConfigInvalidation();

@@ -82,6 +82,66 @@ test('statements per visitor text turn and per widget check, configuration cache
  assert.ok(widgetOn<=0.2&&widgetOff>=1,'a widget check is answered from the cache: '+widgetOn+' (cache on) vs '+widgetOff+' (off)');
 });
 
+// v0.7 RC2.1 speed (Live review F17): the configuration a typed Live turn reads is cached for a few seconds per process.
+const turnCache=await import('../../server/shared/turn-config-cache.ts');
+const shapeReads=(table:string)=>Object.entries<number>(store.queryStats.shapes||{}).filter(([shape])=>shape.startsWith('SELECT')&&shape.includes('"'+table+'"')).reduce((n,[,c])=>n+c,0);
+async function liveTurns(origin:string,ws:any,turns:number){
+ const state:any={visitorId:'v'+randomUUID().slice(0,10),ip:'10.8.'+(serial%250)+'.'+(1+turns)};
+ await textTurn(origin,ws,state,'Hello, are you open on Saturday?');await settle();
+ const guidance=shapeReads('AgentGuidance'),calendar=shapeReads('CalendarConnection');
+ for(let t=0;t<turns;t++)await textTurn(origin,ws,state,'What time do you close on Saturday?');
+ await settle();
+ return {guidance:shapeReads('AgentGuidance')-guidance,calendar:shapeReads('CalendarConnection')-calendar,state};
+}
+
+test('F17 a typed Live turn reads adopted guidance and calendar connections from the turn cache; a change is read on the next turn',async()=>{
+ const origin=await start();const ws=await business();
+ process.env.ENGAGE_CONFIG_CACHE='off';
+ const off=await liveTurns(origin,ws,3);
+ process.env.ENGAGE_CONFIG_CACHE='on';turnCache.clearTurnConfigCache();
+ const on=await liveTurns(origin,ws,3);
+ console.log(JSON.stringify({event:'turn_config_reads',cache_off:{guidance:off.guidance,calendar:off.calendar},cache_on:{guidance:on.guidance,calendar:on.calendar}}));
+ assert.ok(off.guidance>=3&&off.calendar>=3,'without the cache every Live turn reads them: '+JSON.stringify(off));
+ assert.equal(on.guidance,0,'with a warm cache no Live turn reads the adopted guidance');
+ assert.equal(on.calendar,0,'with a warm cache no Live turn reads the calendar connections');
+ // Guidance adopted by staff (a write through the store) is read again on the very next turn in this process.
+ await store.entity('AgentGuidance').create({workspace_id:ws.id,owner_email:ws.owner_email,status:'adopted',origin:'client_learning',title:'Weekend hours',guidance:'Mention late opening on Fridays.'});
+ const guidance=shapeReads('AgentGuidance');
+ await textTurn(origin,ws,on.state,'Do you open late on Fridays?');await settle();
+ assert.ok(shapeReads('AgentGuidance')>guidance,'the new guidance is read on the next turn, not after the cache expires');
+});
+
+test('F17 the turn cache: store service only, one read per burst, copies, write invalidation, rollback switch',async()=>{
+ const id='ws-f17-'+randomUUID().slice(0,8);let loads=0,release:any=null;
+ const table={filter:async(..._args:any[])=>{loads++;if(release)await new Promise(r=>{release=r;});return [{id:'g1',workspace_id:id,guidance:'Be kind.'}];},get:async(rowId:string)=>{loads++;return {id:rowId};}};
+ const messages={filter:async()=>{loads++;return [];}};
+ const plain={entities:{AgentGuidance:table,Message:messages}};
+ assert.equal(turnCache.cachedConfigReads(plain),plain,'a service that is not the store (a test or rehearsal service) is not wrapped');
+ const service=turnCache.cachedConfigReads({...plain,[turnCache.STORE_BACKED]:true});
+ const [a,b]=await Promise.all([service.entities.AgentGuidance.filter({workspace_id:id}),service.entities.AgentGuidance.filter({workspace_id:id})]);
+ assert.equal(loads,1,'two reads at once share one database round trip');
+ a[0].guidance='changed by a caller';
+ assert.equal((await service.entities.AgentGuidance.filter({workspace_id:id}))[0].guidance,'Be kind.','each caller gets its own copy');
+ assert.equal(b[0].guidance,'Be kind.');assert.equal(loads,1);
+ await service.entities.Message.filter({workspace_id:id});await service.entities.Message.filter({workspace_id:id});
+ assert.equal(loads,3,'tables outside the configuration list are read every time');
+ // A write to the table through the store drops what this process holds.
+ const row=await store.entity('AgentGuidance').create({workspace_id:id,owner_email:'f17@scale.invalid',status:'adopted',origin:'client_learning',title:'F17',guidance:'Draft.'});
+ await service.entities.AgentGuidance.filter({workspace_id:id});
+ assert.equal(loads,4,'a write through the store is seen on the next read');
+ // A read already in flight when a write lands is not kept.
+ release=true;loads=0;turnCache.clearTurnConfigCache();
+ const inFlight=service.entities.AgentGuidance.filter({workspace_id:id,status:'adopted'});
+ await new Promise(r=>setTimeout(r,10));
+ await store.entity('AgentGuidance').update(row.id,{status:'retired'});
+ const resume=release;release=null;resume();await inFlight;
+ await service.entities.AgentGuidance.filter({workspace_id:id,status:'adopted'});
+ assert.equal(loads,2,'a read started before the write is read again afterwards');
+ process.env.ENGAGE_CONFIG_CACHE='off';
+ try{loads=0;const direct=turnCache.cachedConfigReads({...plain,[turnCache.STORE_BACKED]:true});await direct.entities.AgentGuidance.get('x');await direct.entities.AgentGuidance.get('x');assert.equal(loads,2,'ENGAGE_CONFIG_CACHE=off reads every time');}
+ finally{process.env.ENGAGE_CONFIG_CACHE='on';}
+});
+
 test('a change made by another serving process reaches this one through the shared configuration epoch',async()=>{
  const origin=await start();const ws=await business();
  cache.clearConfigCache();
