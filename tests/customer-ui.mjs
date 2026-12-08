@@ -21,7 +21,8 @@ function mount(file,name,globals){
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
  const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
- const context=vm.createContext({...hooks,useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
+ const context=vm.createContext({...hooks,Fragment:'Fragment',useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
@@ -1044,13 +1045,13 @@ console.log('9 small talk staff rule checks passed.');
  const {mount:hMount,nodes:hNodes,words:hWords,flush:hFlush}=uiMount;
  const hButton=(tree,text)=>hNodes(tree).find(n=>n.type==='Button'&&hWords(n.children).includes(text));
  const hCalls=[];
- const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:['owner@ivorylane.invalid'],fallback:true,staff:false};
+ const pending={recipients:[{email:'bookings@ivorylane.invalid',state:'pending',requested_at:'2026-12-07T10:00:00Z',confirmed_at:'',expired:false}],receivingNow:[],noticeTo:'owner@ivorylane.invalid',fallback:true,staff:false};// RC2: nothing is emailed in full until confirmed; the owner only gets a notice (was receivingNow owner)
  const settingsUi=hMount('src/components/handover/HandoverEmailSettings.jsx','HandoverEmailSettings',{Button:'Button',Badge:'Badge',Input:'Input',
   base44:{functions:{invoke:async(name,body)=>{hCalls.push({name,body});return {data:body.action==='add'?{...pending,recipients:[...pending.recipients,{email:'team@ivorylane.invalid',state:'pending'}],notice:'Saved. We have emailed a confirmation link.'}:pending};}}}});
  const props={workspace:{id:'tenant-h'}};
  settingsUi.render(props);await hFlush();let tree=settingsUi.render(props);
  hCheck(hCalls[0].name==='manageHandover'&&hCalls[0].body.action==='settings'&&hCalls[0].body.workspaceId==='tenant-h','the card loads the handover addresses for this workspace');
- hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the fallback recipient are shown');
+ hCheck(hWords(tree).includes('Pending confirmation')&&hWords(tree).includes('No confirmed handover address')&&hWords(tree).includes('owner@ivorylane.invalid'),'pending state and the owner notice address are shown');
  hCheck(!/[—–]/.test(hWords(tree)),'no em dashes in the card');
  await hButton(tree,'Resend confirmation').props.onClick();
  hCheck(hCalls.at(-1).body.action==='resendConfirmation'&&hCalls.at(-1).body.email==='bookings@ivorylane.invalid','Resend confirmation sends a new link to that address');

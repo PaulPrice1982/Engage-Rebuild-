@@ -54,8 +54,9 @@ export default async function (req) {
           if (value) extraEntries.push({ key: question.key, raw: clean(raw, 2000), value });
         }
       }
-      if(guidedHandoffEnabled()&&(!name||!email||!phone))return Response.json({error:'Name, email and phone are required.'},{status:400});
-      const fieldErrors=callbackFieldErrors(config,{name,email,phone,timezone,company},body.extra,normaliseAnswer);
+      // v0.7 handover review H4: a phone number is optional when an email address is given (some visitors will not share one).
+      if(guidedHandoffEnabled()&&(!name||!email))return Response.json({error:'Name and email are required. A phone number is optional.'},{status:400});
+      const fieldErrors=callbackFieldErrors(config,{name,email,phone,timezone,company},body.extra,normaliseAnswer,{phoneOptionalWithEmail:true});
       if(Object.keys(fieldErrors).length)return Response.json({error:'Check the highlighted details.',fields:fieldErrors},{status:400});
       const known = (await knownAnswers(service, ws.id, conversation.id)).map;
       const answers = { ...known, name, email, timezone, ...(phone ? { phone } : {}), ...Object.fromEntries(extraEntries.map((entry) => [entry.key, entry.value])) };

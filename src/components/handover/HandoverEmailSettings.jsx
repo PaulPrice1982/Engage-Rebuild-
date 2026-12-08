@@ -24,7 +24,7 @@ export default function HandoverEmailSettings({workspace}){
      {r.state!=='confirmed'&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>run('resendConfirmation',{email:r.email})}>Resend confirmation</Button>}
      <Button size="sm" variant="ghost" disabled={busy} onClick={()=>run('remove',{email:r.email})}>Remove</Button></span></li>)}</ul>
     :<p className="text-sm text-muted-foreground">No handover addresses yet.</p>}
-   {confirmed===0&&<p role="status" className="rounded-sm border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">No confirmed handover address. Until one is confirmed, handovers go to {data.receivingNow.length?data.receivingNow.join(', '):'nobody'}.</p>}
+   {confirmed===0&&<p role="status" className="rounded-sm border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> Handovers are not emailed until an address is confirmed. Each one is kept in Leads, and the account owner's sign-in address{data.noticeTo?' ('+data.noticeTo+')':''} gets a short notice (no visitor details) that a new enquiry is waiting.</p>}
    <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();run('add',{emails:value});}}>
     <label className="min-w-[240px] flex-1 text-sm">Add an address<Input aria-label="Handover email address" className="mt-1" type="text" inputMode="email" maxLength={600} value={value} placeholder="bookings@yourbusiness.co.uk" onChange={e=>setValue(e.target.value)}/></label>
     <Button type="submit" disabled={busy||!value.trim()}>Add and send confirmation</Button></form>

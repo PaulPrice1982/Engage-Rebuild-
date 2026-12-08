@@ -24,7 +24,7 @@ export default async function(req:Request){try{
  const email=String(user.email||'').toLowerCase();
  const staff=user.role==='admin'&&email!==String(workspace.owner_email||'').toLowerCase()&&!(workspace.admin_emails||[]).some((v:any)=>String(v).toLowerCase()===email);
  const audit=(name:string,before:any,after:any)=>staff?recordStaffAudit(service,{workspaceId:workspace.id,actor:email,action:name,before,after,reason:String(body.reason||'').slice(0,300)}):Promise.resolve(null);
- const settings=(ws:any)=>{const now=handoverRecipients(ws,{});return {recipients:publicRecipients(ws),receivingNow:now.recipients,fallback:now.fallback,staff};};
+ const settings=(ws:any)=>{const now=handoverRecipients(ws,{});return {recipients:publicRecipients(ws),receivingNow:now.recipients,fallback:now.fallback,noticeTo:now.noticeTo,staff};};
  if(action==='settings')return Response.json(settings(workspace));
  if(action==='add'){
   const result:any=await addRecipients(service,workspace,body.emails??body.email,{actor:email});if(result.error)return fail(result.error);

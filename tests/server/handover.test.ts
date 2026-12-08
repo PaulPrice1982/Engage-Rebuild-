@@ -78,8 +78,10 @@ test('a handover address receives handovers only once confirmed through the link
  const added=await owner('manageHandover',{workspaceId:workspace.id,action:'add',emails:'Pending.Person@IvoryLane.invalid'});
  assert.equal(added.status,200,JSON.stringify(added.data));
  assert.deepEqual(added.data.recipients.map((r:any)=>[r.email,r.state]),[['pending.person@ivorylane.invalid','pending']]);
- assert.equal(added.data.fallback,true,'with nothing confirmed, handovers still go to the existing chain');
- assert.deepEqual(added.data.receivingNow,[BRIDAL_OWNER]);
+ // RC2 blocker (product owner): with nothing confirmed, no handover is emailed in full; the owner's sign-in address
+ // only gets a notice. This asserted the old unverified chain (handovers went to the owner).
+ assert.equal(added.data.fallback,true,'with nothing confirmed, only the owner notice is sent');
+ assert.deepEqual(added.data.receivingNow,[]);assert.equal(added.data.noticeTo,BRIDAL_OWNER);
  const mail=mailsTo('pending.person@ivorylane.invalid',before)[0];
  assert.ok(mail,'a confirmation email is sent');assert.match(mail.subject,/Confirm your handover email address for Ivory Lane Bridal/);
  const token=/handover-confirm\?token=(\S+)/.exec(mail.body)![1];
@@ -214,7 +216,9 @@ test('a safeguarding conversation is sent with a handle with care note',async()=
  const mail:any=await waitFor(()=>mailsTo(TEAM,before).find((m:any)=>/Handle with care/.test(m.subject)));
  assert.ok(mail,'resent with the note');
  assert.match(mail.body,/^Handle with care: this conversation included a safeguarding signal \(the visitor may be in distress\)\. Contact the visitor carefully, with no sales follow-up\./);
- assert.match(mail.body,/HANDOVER BRIEF/);
+ // Review H3: the email no longer carries the brief or the transcript for a safeguarding handover (this asserted the
+ // brief was emailed); both stay in the Command Centre.
+ assert.doesNotMatch(mail.body,/HANDOVER BRIEF|CONVERSATION HISTORY/);assert.match(mail.body,/not included in this email/);
 });
 
 test('everything from the visitor is escaped in the HTML email, and card numbers stay redacted',async()=>{

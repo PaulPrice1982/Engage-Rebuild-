@@ -221,16 +221,19 @@ test('2b. a booking made by voice: the visitor is pointed to the form, details s
  const prefill=status.data.turns.at(-1).reply.bd?.prefill;
  assert.deepEqual({name:prefill?.name,email:prefill?.email,phone:prefill?.phone},{name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123'},'spoken details are put into the form');
  await c.stop();
+ // RC2 blocker: handovers go only to a confirmed address (this relied on the removed fallback to the owner).
+ await store.entity('Workspace').update(workspace.id,{handover_recipients:[{email:BRIDAL_OWNER,state:'confirmed',requested_at:new Date().toISOString(),confirmed_at:new Date().toISOString()}]});
  const before=outbox().length;
  const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
  assert.equal(sent.status,200,JSON.stringify(sent.data));assert.match(sent.data.message,/appointment request has been saved/);
  const lead=await store.entity('LeadRequest').get(sent.data.id);
  assert.equal(lead.appointment_request,true);assert.equal(lead.conversation_id,v.session.conversationId);
  const team=await mailTo(BRIDAL_OWNER,before);assert.match(team.subject,/Ivory Lane Bridal/);
- // v0.7 handover (RC1) replaced the handoff summary email: the request records handover.email.state (server/shared/handover.ts).
- const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handover?.email?.state==='sent'&&row;},5000,'the handover email');
- assert.ok(handed.qualification_outcome?.route,'the same team handover as typed chat (handoff-summary.ts)');
- assert.ok(outbox().slice(before).some((m:any)=>/^New appointment request: .*\(Ivory Lane Bridal, ref [A-Z0-9]+\)$/.test(m.subject)),'handover email');
+ // The v0.7 handover stream (handover.ts) replaced handoff-summary.ts and its handoff_summary_state field, so the
+ // team handover is checked on the record's handover state and the handover email (this test predates that merge).
+ const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handover?.email?.state==='sent'&&row;},5000,'the handover summary');
+ assert.ok(handed.handover.brief,'the same team handover as typed chat (handover.ts)');
+ assert.ok(outbox().slice(before).some((m:any)=>/^New appointment request: Amelia, .*\(Ivory Lane Bridal, ref /.test(m.subject)),'handover email');
 });
 
 test('2c. a callback asked for by voice opens the callback form; the visitor reserves a time; both sides are emailed',async()=>{

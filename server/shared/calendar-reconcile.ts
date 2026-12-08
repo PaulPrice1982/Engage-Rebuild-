@@ -93,7 +93,7 @@ export async function sweepHandovers(workspace:any,{now=Date.now(),queue=queueHa
    // A plain browsing enquiry with no contact details is never handed over (shared/handover.ts).
    if(kind==='LeadRequest'&&!row.email&&!row.phone)continue;
    const email=row.handover?.email||{},state=String(email.state||'');
-   if(['sent','covered','no_recipient'].includes(state))continue;
+   if(['sent','covered','no_recipient','notice_sent'].includes(state))continue;
    const lastAt=Math.max(Date.parse(row.updated_date||'')||0,...(email.attempts||[]).map((a:any)=>Date.parse(a.at||'')||0));
    let reason='',patch:((h:any)=>any)|null=null;
    // Only requests a visitor sent are handed over (a booking staff add on the Calendar page is not).

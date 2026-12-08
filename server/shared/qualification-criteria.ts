@@ -85,5 +85,7 @@ export const ROUTES:Record<string,{label:string,priority:'high'|'normal'|'low',t
  safe_escalation:{label:'Handle with care',priority:'high',teamAction:'Contact the visitor carefully. No sales follow-up.',visitorStep:'A member of the team will contact you. Nothing else is needed from you.'},
  urgent:{label:'Urgent',priority:'high',teamAction:'Contact the visitor first, today if possible.',visitorStep:'Your request is marked as urgent, so the team will see it first.'},
  ready_buyer:{label:'Ready to go ahead',priority:'normal',teamAction:'Confirm the booking or callback and next step with the visitor.',visitorStep:'The team will contact you to confirm the next step.'},
+ // v0.7 QA D5: a time the calendar confirmed is a booking, high intent, not research.
+ booked:{label:'Booked',priority:'normal',teamAction:'Get ready for the booked time and confirm anything they asked about.',visitorStep:'Your time is booked and confirmed. The team looks forward to speaking with you.'},
  research:{label:'Researching',priority:'low',teamAction:'Answer what the visitor asked. No pressure to commit.',visitorStep:'There is no obligation. The team will only follow up about what you asked.'},
 };

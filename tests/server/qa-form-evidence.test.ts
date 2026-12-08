@@ -25,7 +25,8 @@ test('new and older form lines are recognised; ordinary visitor words are not',(
 });
 
 const ctx=(over:any={})=>({workspace:{business_name:'Ivory Lane Bridal'},kind:'CallbackRequest',type:'appointment',firstName:'Amelia',labels:{},answers:{appointment_type:'Bridal appointment'},timezone:'Europe/London',
- record:{id:'bf9b1b0a45fcf93209ed8000',start:'2026-12-08T09:00:00.000Z',status:'Scheduled',service_label:'specialist callback'},
+ // reservation_state added (fix-handover H1): a time is booked only when the calendar confirmed the reservation.
+ record:{id:'bf9b1b0a45fcf93209ed8000',start:'2026-12-08T09:00:00.000Z',status:'Scheduled',reservation_state:'reserved',service_label:'specialist callback'},
  messages:[{role:'visitor',content:'Can I book a bridal appointment please?',created_date:'2026-12-07T23:03:00.000Z'},
   {role:'agent',content:'Please add your details in the form below.',created_date:'2026-12-07T23:03:01.000Z'},
   {role:'visitor',content:'Reviewed callback details and gave consent for callback follow-up. Request reference bf9b1b0a45fcf93209ed8000.',callback_request_id:'bf9b1b0a45fcf93209ed8000',created_date:'2026-12-07T23:03:30.000Z'}],...over});
@@ -37,8 +38,9 @@ test('the handover transcript shows the form line as the form, not as the visito
 });
 
 test('a reserved time is announced as booked; a request stays a request; the default callback label never names an appointment',()=>{
- assert.equal(handoverSubject(ctx()),'New appointment booked: Amelia, bridal appointment (Ivory Lane Bridal, ref 09ED8000)');
+ // The subject now also carries the booked time in UK time (fix-handover At a glance, review change 2).
+ assert.equal(handoverSubject(ctx()),'New appointment booked: Amelia, Tue 08/12/2026 09:00 GMT, bridal appointment (Ivory Lane Bridal, ref 09ED8000)');
  assert.match(handoverSubject(ctx({record:{...ctx().record,status:'New',start:''}})),/^New appointment request: Amelia, bridal appointment /);
  assert.match(handoverSubject(ctx({kind:'LeadRequest',answers:{},record:{id:'x1',service_label:'specialist callback'}})),/^New appointment request: Amelia \(/);
- assert.match(handoverSubject(ctx({type:'callback',answers:{},record:{...ctx().record,service_label:'Alterations'}})),/^New callback booked: Amelia, alterations /);
+ assert.match(handoverSubject(ctx({type:'callback',answers:{},record:{...ctx().record,service_label:'Alterations'}})),/^New callback booked: Amelia, Tue 08\/12\/2026 09:00 GMT, alterations /);
 });

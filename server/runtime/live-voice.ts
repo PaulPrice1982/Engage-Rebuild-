@@ -374,7 +374,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    live.form=recorded;live.formShown=recorded?.status==='open';if(recorded)live.keptBd=null;refreshInstructions();};
   const stopFormWatch=onFormChange(conversation.id,()=>{void formFromChat();});
   const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
-   saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,sources:[],grounded:false});
+   saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,channel:'voice',input_mode:'voice',sources:[],grounded:false});
     lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};void formFromChat();return message;},
    // The typed-chat guards (visitor-guard.ts) on every spoken turn. A bare "no thanks" after a question answers it.
    // v0.7 live (merged with e2e-voice): the brain cancels Live's reply and says the fixed wording; the rest of the call
