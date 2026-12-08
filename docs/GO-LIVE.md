@@ -72,6 +72,9 @@ The settings live in the `.env` file in the application folder. Start from `.env
 | `SQL_USER`, `SQL_PASSWORD` | Required | The application SQL login (normal read and write rights only). |
 | `SQL_ENCRYPT` | Required: `true` | Encrypted SQL connection. |
 | `SQL_TRUST_CERTIFICATE` | Required: `false` | Use a trusted SQL certificate in production. |
+| `SQL_POOL_MAX` | Optional (default 20; 50 under heavy load) | Main database connections each Engage process may open. See "SQL connection sizing" below. |
+| `SQL_COUNTER_POOL_MAX` | Optional (default 10) | A second, small pool each process uses only for the shared usage counters, outside reply transactions. Keep it small (10). |
+| `ENGAGE_SERVING_PROCESSES` | Required with more than one web process | How many web processes serve visitors. With `ENGAGE_VOICE_PER_PROCESS` (default 1,000, measured) it sets the platform voice cap; staff are alerted at 70%. |
 | `STORAGE_PATH` | Required | Private uploads, for example `C:\DetentData\engage\uploads`. Outside the web folder. The OpenAI key saved in the console is stored, encrypted, in the folder above it. |
 | `TOKEN_ENCRYPTION_KEY` | Required | 32 random bytes in base64. Encrypts saved provider keys, calendar connections and conversation archives. Generate once with `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` and keep a copy in the password manager. Losing it makes saved keys and archives unreadable. |
 | `OPENAI_API_KEY` | Required (or saved in the console) | ChatGPT Live for typed and spoken replies. You can instead save it in Command Centre, OpenAI integration (`/admin/integrations`) after section 9; a saved key takes priority. Without either, the assistant cannot answer. |
@@ -87,7 +90,7 @@ The settings live in the `.env` file in the application folder. Start from `.env
 | `ALLOW_REGISTRATION` | Required: `false` | Nobody can sign themselves up. |
 | `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | Temporary only | Used once in section 9, then deleted from `.env`. |
 | `LIVE_MODEL` | Optional | The Realtime model. Leave unset for the default `gpt-realtime-2`. |
-| `LIVE_VOICE_MAX_SESSIONS` | Optional | Voice calls at once across the server (default 30). Each customer also has its own limit (default 2). |
+| `LIVE_VOICE_MAX_SESSIONS` | Optional | Overrides the platform voice cap. Leave unset: the cap is `ENGAGE_VOICE_PER_PROCESS` times `ENGAGE_SERVING_PROCESSES`. Customers have no voice cap by default, only an alert at 800 calls at once (docs/CAPACITY.md). |
 | `ENGAGE_INTERNAL_SECRET` | Only with more than one web process | Lets several web processes pass a voice call to the process that owns it. Not needed with one API service. |
 | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | Required for this customer | The Microsoft app that lets a business connect its Microsoft 365 Outlook diary (section 16). The bridal customer uses Outlook. |
 | `MICROSOFT_TENANT_ID` | Required: `common` | Lets any business's Microsoft 365 account connect (a multitenant app). |
@@ -104,6 +107,29 @@ Checks:
 - [ ] `TOKEN_ENCRYPTION_KEY` is also in the password manager.
 - [ ] `STAFF_AUDIT_KEY` is also in the password manager, and `ENGAGE_PLATFORM_OWNERS` lists your own email.
 - [ ] `.env` is readable only by the API service account and administrators.
+
+### SQL connection sizing
+
+Each Engage process (every web process and the worker) can open up to `SQL_POOL_MAX` main connections plus `SQL_COUNTER_POOL_MAX` counter connections. The SQL Server must accept:
+
+**(web processes + 1 worker) x (`SQL_POOL_MAX` + `SQL_COUNTER_POOL_MAX`)**
+
+| Setup | Per process | Total |
+|---|---|---|
+| Day one, one API service and the worker, defaults (20 + 10) | 30 | 60 |
+| Shipped scale-out shape: 4 web processes and the worker, `SQL_POOL_MAX=50` (50 + 10) | 60 | 300 (240 for the 4 web processes, 60 for the worker) |
+
+- [ ] The application SQL login is not limited below the total plus headroom for administrators: allow at least 350 connections for the 4-process setup. SQL Server has no per-login connection limit of its own; check that no logon trigger or Resource Governor rule caps this login.
+- [ ] The server allows it: `EXEC sp_configure 'user connections'` shows `0` (no limit, the default) or at least 350.
+- [ ] `SQL_COUNTER_POOL_MAX` stays at 10. The counters are single short statements; a bigger pool only adds idle connections. Raise `SQL_POOL_MAX` for load, not this.
+
+### Before any "5,000 at once" marketing claim
+
+The 5,000-concurrent typed figures in docs/CAPACITY.md were measured with SQL Server on the same machine as the servers. Before anyone (sales, marketing, the website or a proposal) claims 5,000 typed visitors at once:
+
+- [ ] Repeat one 4-process typed burst of 250 visitors sending at once against the production SQL Server: `node --import tsx scripts/load/capacity-multi.ts --db mssql --procs 4 --voice 0 --users 250` (against a disposable database on that server, never the live one; see scripts/load/seed-local.ts).
+- [ ] Confirm the first-reply p95 is within 20% of docs/CAPACITY.md (4 processes, 250 at once: p95 4.47 s, so at most 5.4 s). If it is slower, do not make the claim until the cause is found.
+- [ ] Owner: Tony. Record the date and the p95 here: ________
 
 ## 3. Backup before go-live (Tuesday morning)
 

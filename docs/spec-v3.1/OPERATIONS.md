@@ -17,7 +17,7 @@ need the people named below.
    - Run at least two web processes and one worker. Either use `node scripts/serve-cluster.mjs --web 2 --workers 1 --port 3101`, or define separate WinSW services with `ENGAGE_ROLE=web` or `ENGAGE_ROLE=worker`.
    - Put every web process in the IIS ARR farm with the health test `/api/health/ready`.
    - `ENGAGE_ROLE=all` (the default) keeps the old single-process layout, with jobs running in the API process.
-6. **Size the SQL pool.** Each process opens up to `SQL_POOL_MAX` connections (default 20). The SQL Server must accept (web + workers) x SQL_POOL_MAX connections.
+6. **Size the SQL pool.** Each process opens up to `SQL_POOL_MAX` connections (default 20) plus `SQL_COUNTER_POOL_MAX` for the usage counters (default 10; keep it small). The SQL Server must accept (web + workers) x (SQL_POOL_MAX + SQL_COUNTER_POOL_MAX) connections (docs/GO-LIVE.md, SQL connection sizing).
 7. **Smoke test.**
    - `/api/health/ready` returns 200 on every web process.
    - Upload a file and watch it move from queued to completed.

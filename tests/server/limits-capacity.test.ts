@@ -250,3 +250,76 @@ test('per-customer voice is alert-only by default; the platform cap is measured 
  // Two voice callers behind one address (about 240 status polls a minute each) are not cut off by the general API limit.
  assert.match(read('server/app.ts'),/req\.path==='\/functions\/manageLiveVoice'\?next\(\)/);assert.match(read('server/app.ts'),/ENGAGE_API_ADDRESS_LIMIT\)\)\|\|3000/);
 });
+
+test('a dead process stops holding voice capacity within 15 seconds; an older process without a liveness lease still counts while fresh',async()=>{
+ const coord=await import('../../server/runtime/coordination.ts');
+ const {voiceLeaseCounts,VOICE_LEASE,PROCESS_LEASE}=await import('../../server/runtime/live-voice.ts');
+ const ws='ws-liveness-'+randomUUID().slice(0,6),now=Date.now();
+ const call=(owner:string,id:string)=>coord.leaseAcquire(VOICE_LEASE+id,{owner,ttlMs:45_000,meta:{workspace_id:ws},now});
+ await coord.leaseAcquire(PROCESS_LEASE+'alive-proc',{owner:'alive-proc',ttlMs:15_000,now});
+ await coord.leaseAcquire(PROCESS_LEASE+'dead-proc',{owner:'dead-proc',ttlMs:15_000,now:now-20_000});// last renewed 20 s ago: expired
+ await call('alive-proc','a1');await call('alive-proc','a2');await call('dead-proc','d1');await call('legacy-proc','l1');
+ const counts=await voiceLeaseCounts(ws,now);
+ assert.equal(counts.tenant,3,'live process calls (2) and the freshly renewed legacy call (1) count; the dead process call does not');
+ assert.equal((await voiceLeaseCounts(ws,now+25_000)).tenant,0,'25 s later with no renewals: the process liveness lease has expired and the legacy call is stale, so nothing counts');
+});
+
+test('the API exits with code 1 and says why when its port is already in use (it used to exit 0 silently)',async()=>{
+ const {spawn}=await import('node:child_process');
+ const port=(server.address() as any).port;// this test's own server holds the port
+ const child=spawn(process.execPath,['--import','tsx','server/index.ts'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',ENGAGE_ROLE:'web'},stdio:['ignore','pipe','pipe']});
+ let output='';child.stdout.on('data',(d:any)=>{output+=d;});child.stderr.on('data',(d:any)=>{output+=d;});
+ const code=await new Promise<number|null>(resolve=>{const timer=setTimeout(()=>{child.kill('SIGKILL');resolve(null);},60_000);child.on('exit',(c:any)=>{clearTimeout(timer);resolve(c);});});
+ assert.equal(code,1,'a listen failure is a failed start');
+ assert.match(output,/"event":"api_listen_failed"[\s\S]*EADDRINUSE/);
+ assert.doesNotMatch(output,/listening on/,'it never claims to be listening');
+});
+
+test('typed turns through converseWithAgent (spoken forms on) get the shared abuse limit and usage counting too',async()=>{
+ forgetSeenAlerts();
+ const ws=await workspace({visitor_minute_limit:5});
+ const session:any={},visitorId='vc-'+randomUUID().slice(0,8);
+ const say=async(message:string)=>{const r=await post('converseWithAgent',{key:ws.embed_key,hostOrigin:ORIGIN,visitorId,message,turnId:randomUUID(),inputMode:'text',...session});if(r.data?.conversationId){session.conversationId=r.data.conversationId;session.sessionToken=r.data.sessionToken||session.sessionToken;}return r;};
+ const statuses=[];for(let i=0;i<6;i++)statuses.push((await say('Question number '+i+' about veils')).status);
+ assert.deepEqual(statuses,[200,200,200,200,200,429],'the per-visitor limit applies on this path (it fell back to a scan that never refused)');
+ const usage=await messageUsage({entities:{UsageAlert:store.entity('UsageAlert')}},ws,{value:(await import('../../server/runtime/coordination.ts')).counterValue});
+ assert.equal(usage.used,5,'admitted messages are counted in the shared daily usage');
+});
+
+test('SQL Server: usage counters run outside the turn transaction on their own pool, and voice capacity is counted linearly',async()=>{
+ // Measured on SQL Server 2022: counters held inside the turn transaction gave 2,144 s of update-lock waits and 197
+ // deadlocks in a 250-visitor burst; on the main pool they deadlocked the pool itself (a turn holding a connection
+ // waiting for a second one). The correlated liveness lookup took 10 s per voice count at 1,000 calls.
+ const storeSource=readFileSync(new URL('../../server/runtime/store.ts',import.meta.url),'utf8');
+ assert.match(storeSource,/context\?\.transaction\|\|\(context\?\.side\?await sideDatabase\(\):await database\(\)\)/,'a side statement never takes a main-pool connection');
+ assert.match(storeSource,/SQL_COUNTER_POOL_MAX/);
+ const appSource=readFileSync(new URL('../../server/app.ts',import.meta.url),'utf8');
+ for(const name of ['counterHit','counterRelease','counterValue'])assert.match(appSource,new RegExp('outsideTransaction\\(\\(\\)=>'+name+'\\('),name+' runs outside the turn transaction');
+ // On SQLite (one connection) the work runs unchanged, inside a transaction too.
+ assert.equal(await store.atomic('limits-side',()=>store.outsideTransaction(async()=>'ran')),'ran');
+ const voiceSource=readFileSync(new URL('../../server/runtime/live-voice.ts',import.meta.url),'utf8');
+ const counts=voiceSource.slice(voiceSource.indexOf('export async function voiceLeaseCounts'),voiceSource.indexOf('export async function activeVoiceLeases'));
+ assert.doesNotMatch(counts,/EXISTS \(SELECT/,'no correlated lookup per call lease');
+});
+
+test('a threshold crossed by many turns at once takes the alert lock once per process, not once per turn',async()=>{
+ // Measured on SQL Server (4 processes, 400 visitors at once): every turn in flight queued on the alert lock holding a
+ // database connection, and replies stalled at p95 9 to 12 s.
+ const {raiseAlert}=await import('../../server/shared/usage-limits.ts');
+ forgetSeenAlerts();
+ let locks=0;const rows:any[]=[];
+ const lock=async(_key:string,work:any)=>{locks++;await new Promise(r=>setTimeout(r,30));return work();};
+ const service={entities:{UsageAlert:{filter:async(q:any)=>rows.filter(r=>r.workspace_id===q.workspace_id&&r.threshold===q.threshold),create:async(row:any)=>{rows.push(row);return row;}}}};
+ const workspace={id:'ws-single-flight'};
+ const results=await Promise.all(Array.from({length:50},()=>raiseAlert(service,workspace,{kind:'daily_messages',threshold:80,lock})));
+ assert.equal(locks,1,'one attempt, not fifty');
+ assert.equal(results.filter(Boolean).length,1,'one turn records the alert (and sends its email); the rest see it handled');
+ assert.equal(rows.length,1);
+ assert.equal(await raiseAlert(service,workspace,{kind:'daily_messages',threshold:80,lock}),null,'later turns do not take the lock');
+ assert.equal(locks,1);
+ // A failed attempt is retried by a later turn.
+ forgetSeenAlerts();
+ const failing=async()=>{throw new Error('database unavailable');};
+ await assert.rejects(raiseAlert(service,{id:'ws-retry'},{kind:'daily_messages',threshold:100,lock:failing}));
+ assert.ok(await raiseAlert(service,{id:'ws-retry'},{kind:'daily_messages',threshold:100,lock}),'retried after a failure');
+});

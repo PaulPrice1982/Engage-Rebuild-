@@ -37,6 +37,8 @@ const [thinkMin,thinkMax]=String(arg('think','2000-6000')).split('-').map(Number
 const burst=arg('burst',false)===true,spread=arg('spread',false)===true;
 const label=String(arg('label','run')),out=String(arg('out',''));
 const pollMs=Number(arg('poll',150)),turnTimeout=Number(arg('timeout',30000));
+// v0.7 limits: --fn converseWithAgent drives the function the widget uses when spoken forms are on.
+const FN=String(arg('fn','chatWithAgent'))==='converseWithAgent'?'converseWithAgent':'chatWithAgent';
 const DEADLINE={instant:1000,verified:2000};
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -46,7 +48,7 @@ const results=[];
 
 async function post(ip,body,target=base){
  const started=performance.now();
- const response=await fetch(target+'/api/functions/chatWithAgent',{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(turnTimeout)});
+ const response=await fetch(target+'/api/functions/'+FN,{method:'POST',headers:{'content-type':'application/json','x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(turnTimeout)});
  let data={};try{data=await response.json();}catch{}
  return {status:response.status,data,ms:performance.now()-started};
 }

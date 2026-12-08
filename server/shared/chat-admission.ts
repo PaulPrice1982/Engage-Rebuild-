@@ -52,6 +52,9 @@ const UNCAPPED=1e12;
 // (thousands of conversations at once) does not queue every message on a single counter row. They only feed alerts,
 // so the per-minute alert is checked per shard against an even share of the threshold.
 export const USAGE_SHARDS=8;
+const EXACT_REFRESH_MS=5_000;
+const exactDay=new Map<string,{window:number,at:number,total:number}>();
+export const forgetExactUsage=()=>exactDay.clear();
 const shardKey=(id:string,shard:number)=>id+'#'+shard;
 export async function dailyUsage(value:(scope:string,key:string,o:{windowMs:number})=>Promise<number>,workspaceId:string){
  const counts=await Promise.all(Array.from({length:USAGE_SHARDS},(_,i)=>value('chat-day',shardKey(workspaceId,i),{windowMs:DAY}).catch(()=>0)));
@@ -81,8 +84,13 @@ export function counterAdmission(counter:Counter,env:any=process.env){
   await counter.hit('chat-day',dayKey,{windowMs:DAY,limit:UNCAPPED});taken.push(['chat-day',dayKey,DAY]);
   // One read per message: this shard's count times the shard count estimates the day; all shards are summed only when
   // the estimate nears the 80% alert, so the alert figures (and emails) use the exact total.
+  // Near the alert, the exact total is read at most every EXACT_REFRESH_MS per customer per process (it was read on every
+  // message: 8 extra reads a message for a busy customer past 70% of the allowance), and added to since locally.
   let day=0;
-  if(counter.value){const own=await counter.value('chat-day',dayKey,{windowMs:DAY}).catch(()=>0);day=own*USAGE_SHARDS;if(day>=limits.day*0.7)day=await dailyUsage(counter.value,workspace.id);}
+  if(counter.value){const own=await counter.value('chat-day',dayKey,{windowMs:DAY}).catch(()=>0);day=own*USAGE_SHARDS;
+   if(day>=limits.day*0.7){const window=Math.floor(Date.now()/DAY),memo=exactDay.get(workspace.id);
+    if(memo&&memo.window===window&&Date.now()-memo.at<EXACT_REFRESH_MS){memo.total++;day=memo.total;}
+    else{day=await dailyUsage(counter.value,workspace.id);exactDay.set(workspace.id,{window,at:Date.now(),total:day});if(exactDay.size>10_000)exactDay.delete(exactDay.keys().next().value as string);}}}
   return {refused:null,release:giveBack,usage:{day,allowance:limits.day,minuteOver:!minute.allowed,minuteLimit:limits.minute}};
  };
 }

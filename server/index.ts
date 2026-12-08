@@ -25,7 +25,14 @@ configureAnswerCache({store:defaultAnswerStore(),onCached:(workspace,service)=>s
 // healthy but unreachable from a preview proxy or a container port mapping. On the IIS server only IIS ports 80/443
 // are open to the network (Windows Firewall); set HOST=127.0.0.1 in .env to keep the API on loopback as well.
 const app=await createApp(),port=Number(process.env.PORT||3001),host=process.env.HOST||'0.0.0.0';
-const server=app.listen(port,host,()=>console.log('Engage API ('+role+') listening on '+host+':'+port));
+// v0.7 limits: Express 5 passes a listen failure (for example the port already in use) to this callback instead of
+// throwing. It was ignored, so the process logged "listening", then either exited with code 0 (nothing left to run;
+// a service manager can read that as a clean stop) or stayed up without serving. A failure now stops the process with
+// code 1 and says why, so it is restarted and the cause is visible.
+const server=app.listen(port,host,(error?:any)=>{
+ if(error){console.error(JSON.stringify({event:'api_listen_failed',host,port,code:error?.code||'',message:String(error?.message||error)}));process.exit(1);}
+ console.log('Engage API ('+role+') listening on '+host+':'+port);
+});
 const stopSpeechEngine=attachSpeechEngine(server);
 const background=role==='web'?[]:[startDailyMaintenance(),startMemoryAndWarm(),startHousekeeping(),startProviderCostImport(),startCustomerCare(),startCommerceSchedule(),startBookingMaintenance()];
 const stopJobs=role==='web'?async()=>{}:startJobRunner();

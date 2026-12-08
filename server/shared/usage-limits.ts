@@ -17,8 +17,8 @@ export const STAFF_FLAG_KINDS=[...MESSAGE_ALERT_KINDS,'voice_calls','voice_platf
 export const utcDay=(now:Date=new Date())=>now.toISOString().slice(0,10);
 const listOf=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 // Alerts already recorded by this process, so a busy day costs one database read per alert, not one per message.
-const seen=new Set<string>();
-export const forgetSeenAlerts=()=>seen.clear();
+const seen=new Set<string>(),pending=new Set<string>();
+export const forgetSeenAlerts=()=>{seen.clear();pending.clear();};
 
 export function dailyThreshold(used:number,allowance:number){
  if(!(allowance>0))return 0;
@@ -29,14 +29,20 @@ export function dailyThreshold(used:number,allowance:number){
 // Records one alert once per customer, day, kind and threshold. Returns the new row, or null when it already existed.
 export async function raiseAlert(service:any,workspace:any,{kind,threshold,now=new Date(),lock=(_key:string,work:any)=>work(),detail={}}:{kind:string,threshold:number,now?:Date,lock?:any,detail?:any}){
  const cycle=utcDay(now),key=workspace.id+'\n'+cycle+'\n'+kind+'\n'+threshold;
- if(seen.has(key))return null;
- const row=await lock('usage-alert:'+workspace.id+':'+cycle,async()=>{
-  const previous=listOf(await service.entities.UsageAlert.filter({workspace_id:workspace.id,cycle,kind,threshold},'id',1));
-  if(previous.length)return null;
-  return service.entities.UsageAlert.create({workspace_id:workspace.id,cycle,kind,threshold,status:kind==='daily_messages'?'sending':'recorded',...detail});
- });
- seen.add(key);
- return row;
+ // One attempt at a time per process: when a busy customer crosses a threshold, every turn in flight reaches here at
+ // once. Without this they all queued on the alert lock, each holding a database connection, and replies stalled
+ // (measured on SQL Server, 4 processes, 400 visitors at once: p95 9 to 12 s). Others return null (already handled).
+ if(seen.has(key)||pending.has(key))return null;
+ pending.add(key);
+ try{
+  const row=await lock('usage-alert:'+workspace.id+':'+cycle,async()=>{
+   const previous=listOf(await service.entities.UsageAlert.filter({workspace_id:workspace.id,cycle,kind,threshold},'id',1));
+   if(previous.length)return null;
+   return service.entities.UsageAlert.create({workspace_id:workspace.id,cycle,kind,threshold,status:kind==='daily_messages'?'sending':'recorded',...detail});
+  });
+  seen.add(key);
+  return row;
+ }finally{pending.delete(key);}
 }
 
 const isDev=()=>String(process.env.PUBLIC_ORIGIN||'').includes('engage-dev');

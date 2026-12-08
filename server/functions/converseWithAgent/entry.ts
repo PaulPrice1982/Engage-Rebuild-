@@ -57,7 +57,11 @@ export async function eligibleForm(service:any,workspace:any,conversation:any,re
  return recovering?form:beginRequestedForm(await prepareVoiceForm(form,history,request=>generateEvidence(service,workspace,request,channel),need,{...currentContacts(readState(conversation)),...currentBookingPreferences(readState(conversation))}));
 }
 export async function conversationTurn(req:Request,control:any={}){
- if(!voiceFormsEnabled())return chatWithAgent(req,{...answerCacheOptions(),...(control.onAnswerReady?{onAnswerReady:control.onAnswerReady}:{})});
+ // v0.7 limits: typed turns that arrive here get the same admission as /chatWithAgent: the shared abuse limits and usage
+ // counters (control.admission from server/app.ts; without it chatWithAgent fell back to reading up to 1,000 message rows
+ // a turn and never applied the per-visitor limit), per-conversation admission locks, and conversation commit locks.
+ const chatControl={admit:(work:any,key?:string)=>key?atomic(key,work):work(),lock:(key:string,work:any)=>atomic(key,work),...(control.admission?{admission:control.admission}:{})};
+ if(!voiceFormsEnabled())return chatWithAgent(req,{...chatControl,...answerCacheOptions(),...(control.onAnswerReady?{onAnswerReady:control.onAnswerReady}:{})});
  try{
   const body=await req.json(),client=createClientFromRequest(req),service=client.asServiceRole,workspace=await findWorkspaceByKey(client,body.key);
   if(!workspace||workspace.status!=='active'||!await widgetAccess(client,workspace,req,body.hostOrigin,body._pilotSession))fail(403,'Assistant unavailable.');
@@ -72,7 +76,7 @@ export async function conversationTurn(req:Request,control:any={}){
   if(review)return review;
   const isCurrent=()=>!control.isCurrent||control.isCurrent();
   const assertAccess=async()=>{if(!isCurrent())fail(409,'Please repeat your latest answer.');const current=await findWorkspaceByKey(client,body.key);if(!current||current.status!=='active'||!await widgetAccess(client,current,req,body.hostOrigin,body._pilotSession)||!await validVoiceSession(client,current,conversation.id,body.sessionToken))fail(403,'This chat session has expired.');};
-  const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{admit:work=>atomic(workspace.id,work),lock:(key,work)=>atomic(key,work),signal:control.signal,onAnswerReady:control.onAnswerReady,...answerCacheOptions()}));
+  const answerConversation=()=>runChatTurn(conversation?.id,()=>chatWithAgent(requestFor(req,body),{...chatControl,signal:control.signal,onAnswerReady:control.onAnswerReady,...answerCacheOptions()}));
   // AT49 and AT47: the visitor's own booking can be cancelled, after an explicit yes, or its confirmation email resent.
   // Only the verified session's own request is touched, and only the actual outcome is reported.
   const bookingTurn=await (async()=>{

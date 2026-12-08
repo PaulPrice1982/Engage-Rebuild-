@@ -35,6 +35,9 @@ export function openSqlite(){
   for(const key of INDEXED)if(properties[key]&&properties[key].type!=='number'&&properties[key].type!=='array'&&properties[key].type!=='object')
    opened.exec('CREATE INDEX IF NOT EXISTS "IX_'+name+'_'+key+'" ON "'+name+'" ('+fieldExpression(key)+')');
   if(BY_WORKSPACE_CREATED.includes(name))opened.exec('CREATE INDEX IF NOT EXISTS "IX_'+name+'_workspace_created" ON "'+name+'" ('+fieldExpression('workspace_id')+',[created_date])');
+  // v0.7 limits: a conversation's latest messages (the history every typed turn reads). Without it SQLite searched the
+  // customer's index and sorted every message the customer had, so one busy customer's turns slowed as the day went on.
+  if(name==='Message')opened.exec('CREATE INDEX IF NOT EXISTS "IX_Message_conversation_created" ON "Message" ('+fieldExpression('conversation_id')+',[created_date])');
  }
  db=opened;
  return db;
