@@ -21,13 +21,8 @@
 
 const FILLER=new Set(('a an and are as at be been but by can could do does did doing for from had has have having how i if in into is it its '+
  'me my of on or our so than that the their them then there these they this to us was we were what when where which who whom why will with would you '+
- 'your yours about also any very just some please tell know like want get offer offers offered offering provide provides provided providing '+
- 'available availability there hi hello hey thanks thank much many which whats whose kind kinds sort sorts type types make arrange '+
- // RC2.1: text-speak pronouns, the business's own premises (like "you") and the verbs of having something on offer
- // (like "offer" and "provide" above), and the modal verbs not already listed ("May I bring a guest?" is "Can I bring a
-// guest?"; the month May is still compared by factWords). "need" is no longer filler: "Do I need an appointment?" is not
-// "Can I book one?".
- 'u ur yr hiya shop store boutique showroom sell sells selling sold stock stocks stocked stocking carry carries may might shall should must').split(' '));
+ 'your yours about also any very just some please tell know like want need get offer offers offered offering provide provides provided providing '+
+ 'available availability there hi hello hey thanks thank much many which whats whose kind kinds sort sorts type types make arrange').split(' '));
 const SYNONYMS:Record<string,string>={cost:'price',costs:'price',pricing:'price',prices:'price',charge:'price',charges:'price',fee:'price',fees:'price',expensive:'price',
  booking:'appointment',bookings:'appointment',book:'appointment',consultation:'appointment',consultations:'appointment',appointments:'appointment',
  located:'location',based:'location',address:'location',where:'location',find:'location',
@@ -35,8 +30,16 @@ const SYNONYMS:Record<string,string>={cost:'price',costs:'price',pricing:'price'
  gown:'dress',gowns:'dress',dresses:'dress',
  alter:'alteration',altered:'alteration',alterations:'alteration',
  deliver:'delivery',delivered:'delivery',deliveries:'delivery',ship:'delivery',shipping:'delivery',
- park:'parking',parked:'parking',
- // RC2.1: same-meaning words seen in visitor rewordings of the bridal demo questions (scripts/measure-instant-hits.ts).
+ park:'parking',parked:'parking'};
+// RC2.1: the instant matcher's own vocabulary (matchWords below). meaningWords is shared with the Live turn plan, the
+// Conversation Web, conversation threads, analysis and Detent Memory, so it is left exactly as it was; only instant
+// matching uses these. Text-speak pronouns, the business's own premises (like "you"), the verbs of having something on
+// offer (like "offer" and "provide"), the modal verbs not already filler ("May I bring a guest?" is "Can I bring a
+// guest?"; the month May is still compared by factWords). "need" is NOT filler here: "Do I need an appointment?" is not
+// "Can I book one?". Same-meaning words were checked on the bridal question sets (scripts/measure-instant-hits.ts).
+const MATCH_FILLER=new Set([...FILLER].filter(word=>word!=='need').concat(
+ 'u ur yr hiya shop store boutique showroom sell sells selling sold stock stocks stocked stocking carry carries may might shall should must'.split(' ')));
+const MATCH_SYNONYMS:Record<string,string>={...SYNONYMS,
  brand:'designer',brands:'designer',label:'designer',labels:'designer',
  guest:'people',guests:'people',person:'people',
  move:'change',moving:'change',reschedule:'change',rearrange:'change'};
@@ -51,30 +54,34 @@ const stem=(word:string)=>{
  if(word.length>5&&/ing$/.test(word))return word.slice(0,-3);
  return word;
 };
-export function meaningWords(text:string){
+function wordsOf(text:string,filler:Set<string>,synonyms:Record<string,string>,needPhrases:boolean){
  const out=new Set<string>();
  // "how much" is a price question; the words themselves are filler.
  if(/\bhow much\b/i.test(text))out.add('price');
- // "Do I have to book?" and "must I pay a deposit?" ask whether something is needed.
- if(/\b(?:have|has|got) to\b|\bmust\b/i.test(text))out.add('need');
+ // Instant matching only: "Do I have to book?" and "must I pay a deposit?" ask whether something is needed.
+ if(needPhrases&&/\b(?:have|has|got) to\b|\bmust\b/i.test(text))out.add('need');
  for(const raw of String(text||'').toLowerCase().replace(/['’`]/g,'').match(/[\p{L}]+/gu)||[]){
-  if(FILLER.has(raw))continue;
-  const mapped=SYNONYMS[raw]||stem(raw);
-  if(mapped.length>=3&&!FILLER.has(mapped))out.add(SYNONYMS[mapped]||mapped);
+  if(filler.has(raw))continue;
+  const mapped=synonyms[raw]||stem(raw);
+  if(mapped.length>=3&&!filler.has(mapped))out.add(synonyms[mapped]||mapped);
  }
  return out;
 }
+export const meaningWords=(text:string)=>wordsOf(text,FILLER,SYNONYMS,false);
+export const matchWords=(text:string)=>wordsOf(text,MATCH_FILLER,MATCH_SYNONYMS,true);
 
 // A question: it ends with a question mark or opens with a question word. Shared with answer-warm.ts, so only
 // questions are ever pre-answered.
 const QUESTION_OPENING=/^(?:what|whats|how|why|where|wheres|when|which|who|whos|whom|whose|do|does|did|is|isnt|are|arent|can|cant|could|would|will|should|shall|may|might|have|has|was|were|am)\b/;
-// RC2.1: a greeting in front of the question ("hi what are your opening hours") does not stop it being a question.
+// RC2.1, instant matching only (greeting:true): a greeting in front of the question ("hi what are your opening hours")
+// does not stop it being a question. Other callers (the warm-up list, analysis) are unchanged.
 const GREETING=/^(?:hi|hiya|hello|hey|good (?:morning|afternoon|evening))\b[\s,!.]*(?:there\b[\s,!.]*)?/;
-export function questionLike(text:any){
+export function questionLike(text:any,{greeting=false}:{greeting?:boolean}={}){
  const clean=String(text||'').trim();
  if(!clean)return false;
  if(/\?\s*$/.test(clean))return true;
- return QUESTION_OPENING.test(clean.toLowerCase().replace(/['’`]/g,'').replace(/^[^\p{L}]+/u,'').replace(GREETING,''));
+ const opening=clean.toLowerCase().replace(/['’`]/g,'').replace(/^[^\p{L}]+/u,'');
+ return QUESTION_OPENING.test(greeting?opening.replace(GREETING,''):opening);
 }
 
 const MONTHS='january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec';
@@ -123,7 +130,7 @@ function prepare(candidates:string[]){
  const all:Prepared[]=[],bySet=new Map<string,Prepared[]>();
  for(const candidate of candidates){
   if(/[\d@]/.test(String(candidate||''))||!questionLike(candidate))continue;
-  const words=meaningWords(candidate);if(!words.size)continue;
+  const words=matchWords(candidate);if(!words.size)continue;
   const item={question:candidate,words,negated:NEGATION.test(candidate)};
   all.push(item);const key=setKey(words);bySet.set(key,[...(bySet.get(key)||[]),item]);
  }
@@ -133,8 +140,8 @@ function prepare(candidates:string[]){
 // Every pre-answered question that means the same as the message, best first (all score 1 at the default threshold).
 export function similarQuestions(message:string,candidates:string[],{threshold=MATCH_THRESHOLD}:{threshold?:number}={}){
  const text=String(message||'');
- if(/[\d@]/.test(text)||!questionLike(text))return [];
- const asked=meaningWords(text);if(!asked.size)return [];
+ if(/[\d@]/.test(text)||!questionLike(text,{greeting:true}))return [];
+ const asked=matchWords(text);if(!asked.size)return [];
  const negated=NEGATION.test(text);
  const {all,bySet}=prepare(Array.isArray(candidates)?candidates:[]);
  const pool=threshold>=1?bySet.get(setKey(asked))||[]:all;

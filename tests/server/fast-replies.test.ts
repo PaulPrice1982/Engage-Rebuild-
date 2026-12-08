@@ -13,8 +13,7 @@ test('differently worded common questions match the pre-answered question that m
  const cases:[string,string][]=[['Do you do alterations?','Do you offer alterations?'],['alterations?','Do you offer alterations?'],['Which services do you provide?','What services do you offer?'],
   ['What do wedding dresses cost?','How much does a wedding dress cost?'],['How can I make a booking?','How do I book an appointment?'],['Where are you located?','Where are you based?'],['Is there parking?','Do you have parking?']];
  for(const [asked,expected] of cases)assert.equal(similarQuestion(asked,WARM)?.question,expected,asked);
- // RC2.1: "sell" is now filler like "offer" and "provide" ("Do you sell veils?" is "Do you have veils?"), so it is not a meaning word.
- assert.deepEqual([...meaningWords('Do you sell offices?')],['office']);
+ assert.deepEqual([...meaningWords('Do you sell offices?')],['sell','office']);
 });
 
 test('a question that differs in substance, has a figure or a negation never matches',()=>{
@@ -59,8 +58,8 @@ test('renderApprovedReply skips the AI check only when the local check accepts t
 
 // RC2.1 speed: more replies instant without changing what they say. The matcher is stricter (identical meaning words,
 // so an extra topic on either side is no match) and knows a few more same-meaning words. Synthetic data only.
-import {similarQuestions,primeWarmCandidates} from '../../server/shared/instant-match.ts';
-import {measure,PROBES,HELD_OUT,BRIDAL_CANDIDATES} from '../../scripts/measure-instant-hits.ts';
+import {similarQuestions,primeWarmCandidates,matchWords,questionLike} from '../../server/shared/instant-match.ts';
+import {measure,measureConfirmed,PROBES,HELD_OUT,BRIDAL_CANDIDATES} from '../../scripts/measure-instant-hits.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 import {memoryAnswerStore,answerCacheIdle,readEvidence} from '../../server/shared/answer-cache.ts';
 
@@ -81,6 +80,14 @@ test('RC2.1: same-meaning rewordings now match',()=>{
  assert.equal(similarQuestion('Are you open in May?',['Are you open in June?']),null);
 });
 
+test('RC2.1: the new vocabulary is the instant matcher\'s own; the shared meaning words and question test are unchanged',()=>{
+ // meaningWords feeds the Live turn plan, Conversation Web, threads, analysis and Detent Memory, so it must not move.
+ assert.deepEqual([...meaningWords('Do I need to sell my shop stock?')],['sell','shop','stock']);
+ assert.deepEqual([...matchWords('Do I need to sell my shop stock?')],['need']);
+ assert.equal(questionLike('hi what are your opening hours'),false);
+ assert.equal(questionLike('hi what are your opening hours',{greeting:true}),true);
+});
+
 test('RC2.1: the indexed lookup returns every equivalent wording and agrees with scoring every candidate',()=>{
  assert.deepEqual(similarQuestions('how do i book in',BRIDAL_CANDIDATES).map(item=>item.question),['Can I book an appointment?','How do I book an appointment?']);
  for(const [asked] of [...PROBES,...HELD_OUT]){
@@ -92,9 +99,11 @@ test('RC2.1: the indexed lookup returns every equivalent wording and agrees with
 
 test('RC2.1: on the bridal question sets no instant match is wrong, and at least nine in ten answerable rewordings are instant',()=>{
  for(const set of [PROBES,HELD_OUT]){
-  const result=measure(set);
-  assert.deepEqual(result.wrong.map(row=>row.asked+' -> '+row.question),[]);
-  assert.ok(result.hitRate>=90,'hit rate '+result.hitRate);
+  // measureConfirmed: the business's confirmed replies, served before Live on production typed chat (answer-first.ts).
+  for(const result of [measure(set),measureConfirmed(set)]){
+   assert.deepEqual(result.wrong.map(row=>row.asked+' -> '+row.question),[]);
+   assert.ok(result.hitRate>=90,'hit rate '+result.hitRate);
+  }
  }
 });
 
