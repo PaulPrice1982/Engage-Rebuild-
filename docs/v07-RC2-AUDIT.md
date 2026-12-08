@@ -711,6 +711,11 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **F-3 CLOSED at 7014ac8 (parent 85cf8bb), 06:35 UTC. GO for cutting 2026.12.08v0.2 on 7014ac8**, subject to the auditor's package-static check on the version SHA. 7014ac8 changes only `TONY-SETUP.md` and `ops.test.ts`. Step 8 now checks only that the address starts https; the new Step 9.3 checks that Start voice starts, after switch-on (9.1) and the embed code (9.2) and before Thursday. c2b5e3b to 7014ac8 is docs and tests only: no em dashes, LF unchanged. Auditor run on Node 22: ops.test 18/18, and it fails when the Step 9.3 wording is removed (negative control). Full pnpm test 1286/0/0.
 
+**QA items reported by the orchestrator on 85cf8bb (06:45 UTC):**
+- **Clock shift 1285/1 (uploads.test):** QA harness artefact. The shift was loaded only in the parent process, so the spawned second instance ran on the real clock. The auditor's harness passes it through NODE_OPTIONS: 1286/0/0 at 3924a98, the same code. Not a finding.
+- **Q-1 e2e-portal stall (open, Medium until classified; owner: orchestrator QA, then fix-limits if it is product):** one QA run failed "Conversation Web ... go live" after the gowns.csv upload sat queued at 0%. Auditor repeats on 7014ac8 in a clean worktree: 3 of 3 pass at 391/0 (137 to 141 s), with the gowns upload claimed within about 1 s each time. With the earlier candidates that makes 6 of 6 auditor runs. Not reproduced. Code risk found while reading: in `server/runtime/job-runner.ts:85-97` each lane awaits the job handler with no time limit, and `failStuckJobs` runs inside the same lane. One hung handler therefore stops every later job in that process, and the stuck-job sweep with it, until the process restarts. This applies to the production worker too (`server/worker.ts:19`, concurrency 1 by default). It is the same code as v0.1. The QA API log and the stuck job's row (type, status, attempts, lease) are needed to classify it.
+- **v0.2:** the cut stays independent of Q-1, because c2b5e3b to 7014ac8 changes no code: holding v0.2 back removes no risk that v0.1 does not already carry.
+
 ## Findings
 
 F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
