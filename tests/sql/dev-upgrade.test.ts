@@ -95,7 +95,9 @@ test('guard: every reviewed index is in the generated 001, one guarded batch per
   assert.equal(statement(batch).split(/;\s*/).filter(Boolean).length,1,'022 holds one statement per batch');
  // The installers run the index section after the table transaction, each batch on its own.
  const updater=text('deploy/Update-Application-Backends.ps1');
- assert.ok(updater.includes("indexOf('\\n-- engage:index-batches')")&&updater.includes('for(const batch of indexes)await new sql.Request(pool).batch(batch)'),'production update runs index batches outside the table transaction');
+ // RC2: the update script now runs the reviewed schema tool (scripts/prod-schema.ts), which does the same split.
+ assert.ok(updater.includes("scripts\\prod-schema.ts")&&updater.includes('--apply --database $database'),'production update installs through the reviewed schema tool');
+ assert.ok(text('scripts/prod-schema.ts').includes('splitSchemaScript')&&text('scripts/prod-schema.ts').includes('for(const batch of indexes)await new sql.Request(pool).batch(batch)'),'the schema tool runs index batches outside the table transaction');
  assert.ok(text('scripts/migrate.ts').includes('splitSchemaScript'),'db:migrate does the same');
 });
 

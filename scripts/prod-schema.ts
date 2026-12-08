@@ -75,8 +75,13 @@ async function main(){
   };
   const before=await report('Before');
   if(plan.mode==='check'){
-   if(!before.length){const {featureSchemaState}=await import('../server/runtime/apply-dev-schema.ts');await featureSchemaState(ALL_FEATURE_TABLES);console.log('Schema check passed. Nothing to install.');}
-   else{console.log('Run this tool with --apply to install the missing tables.');process.exitCode=3;}
+   // RC2 fix-sql: the reviewed lookup indexes (022, 024) count too, so a database with every table but no indexes is
+   // reported as needing --apply instead of passing and leaving worker polls to scan whole tables.
+   const {featureSchemaState,missingReviewedIndexes}=await import('../server/runtime/apply-dev-schema.ts');
+   const indexes=before.length?[]:await missingReviewedIndexes();
+   if(indexes.length)console.log('Missing lookup indexes: '+indexes.join(', ')+'.');
+   if(!before.length&&!indexes.length){await featureSchemaState(ALL_FEATURE_TABLES);console.log('Schema check passed. Nothing to install.');}
+   else{console.log('Run this tool with --apply to install the missing tables and indexes.');process.exitCode=3;}
    return;
   }
   const sql=(await import('mssql')).default,pool=await store.database(),transaction=new sql.Transaction(pool);let begun=false;

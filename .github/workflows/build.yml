@@ -143,13 +143,16 @@ jobs:
             throw 'The Live website folder is missing.'
           }
           $apiPort = if ($env:DEPLOY_ENVIRONMENT -eq 'Dev') { 3003 } else { 3001 }
-          $callbacksReady = $false
+          # The website is published only when the API already runs THIS release: /api/health/ready reports the commit
+          # from server/release.json (scripts/package.mjs). An older API (even one reporting callbacks-v1) never gets a
+          # newer website. Otherwise Update-Application-Backends.ps1 publishes these staged files once the new API is ready.
+          $releaseReady = $false
           try {
             $readiness = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/api/health/ready" -TimeoutSec 10
-            $callbacksReady = @($readiness.capabilities) -contains 'callbacks-v1'
+            $releaseReady = ([string]$readiness.release -eq $env:GITHUB_SHA) -and (@($readiness.capabilities) -contains 'callbacks-v1')
           } catch {}
-          if (!$callbacksReady) {
-            Write-Host 'Release staged. Apply the SQL schema and backend update before publishing this frontend.'
+          if (!$releaseReady) {
+            Write-Host "Release $env:GITHUB_SHA staged. The running API is an earlier release, so the website was not published. Run Update-Application-Backends.ps1 -Application engage -Environment $env:DEPLOY_ENVIRONMENT: it installs the schema, updates the API and worker, then publishes this website."
             exit 0
           }
           & "$env:STAGE_ROOT/$env:GITHUB_SHA/static/Deploy-Static.ps1" -Application engage -Environment $env:DEPLOY_ENVIRONMENT
