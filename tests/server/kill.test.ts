@@ -88,6 +88,7 @@ test('C1 Detent per-customer switch replaces Pause assistant; the customer canno
  assert.equal(r.data.switches.on,false);assert.equal(r.data.switches.switchedOffByDetent,true);assert.match(r.data.switches.contact,/Detent/);
  assert.equal(r.data.switches.detent.changed_by,undefined,'customers do not see the staff member or reason');assert.equal(r.data.switches.detent.reason,undefined);
  // The customer turns their own switch off, then cannot turn it back on while Detent has it off.
+ await new Promise(resolve=>setTimeout(resolve,5));// see the note on audit order below
  assert.equal((await call({action:'setCustomer',workspaceId:ws.id,on:false,confirm:true})).status,200);
  r=await call({action:'setCustomer',workspaceId:ws.id,on:true});
  assert.equal(r.status,409);assert.match(r.data.error,/^Switched off by Detent\. /);
@@ -95,8 +96,11 @@ test('C1 Detent per-customer switch replaces Pause assistant; the customer canno
  // Detent sees both switches and can override both.
  user={role:'admin',email:'staff@detent.invalid'};
  r=await call({action:'get',workspaceId:ws.id});assert.equal(r.data.switches.customer.on,false);assert.equal(r.data.switches.detent.on,false);
- assert.equal((await call({action:'setDetent',workspaceId:ws.id,on:true})).status,200);
- r=await call({action:'setCustomer',workspaceId:ws.id,on:true});assert.equal(r.status,200);assert.equal(r.data.switches.on,true);
+ // Audit events are listed by created_date; two changes saved in the same millisecond had no defined order (ties go
+ // by random id), so this check failed now and then in a full run. A short gap keeps the four changes in time order.
+ const gap=()=>new Promise(resolve=>setTimeout(resolve,5));
+ await gap();assert.equal((await call({action:'setDetent',workspaceId:ws.id,on:true})).status,200);
+ await gap();r=await call({action:'setCustomer',workspaceId:ws.id,on:true});assert.equal(r.status,200);assert.equal(r.data.switches.on,true);
  const events=(await audits()).filter((e:any)=>e.workspace_id===ws.id).map((e:any)=>e.action);
  assert.deepEqual(events,['kill_switch.detent.off','kill_switch.customer.off','kill_switch.detent.on','kill_switch.customer.on']);
 });
