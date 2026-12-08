@@ -721,6 +721,8 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **Q-1 reclassified (07:00 UTC): CLOSED as a harness and environment artefact, not a product fault.** On a kept QA rerun the stalled jobs were queued, with 0 attempts and no lease: nothing was ever claimed and no handler hung. The QA worktree held a gitignored `.env` written by `scripts/initialize-backend.mjs`, whose production layout sets `ENGAGE_ROLE: 'web'` (`:43`). `server/index.ts:1` loads it through `dotenv/config`, and `scripts/e2e-portal.mjs:48` sets no role, so the API ran no jobs, as designed for role web. Auditor check: all three lines confirmed in 3f99451. The production equivalent is DetentEngageWorker not running, which Tony's install check (both services Running) covers; the earlier "Waiting to start" workaround still applies. **RC2.1, harness (Low, owner orchestrator QA):** e2e-portal should set `ENGAGE_ROLE=all` in the spawned env. **RC2.1, L-1 (Low, owner fix-limits):** the job-lane risk at `job-runner.ts:85-97` stands on reading. The hardening is drafted on `claude/v07-q1-job-lane` (not on origin at 07:00 UTC) and is not part of v0.2; it gets its own review.
 
+**Release state (07:02 UTC):** RC2 stays at 2026.12.08v0.2 (3f99451). Paul's decision, relayed by the orchestrator: L-1 goes into RC2.1, not into a v0.3 before Thursday. The draft hardening is on `claude/v07-q1-job-lane` at 3f39a7b (parent 3f99451). It is not yet reviewed and has not had the full suite; it will be audited as its own change when RC2.1 opens.
+
 ## Findings
 
 F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
