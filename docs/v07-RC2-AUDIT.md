@@ -641,6 +641,19 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 - fix-staff 4ea4293: `docs/PRIVACY-REQUESTS.md` gives workspace-scoped (`@ws`) find, export (`FOR JSON`), child-first erase in one transaction, confirm and record, plus a drift test.
 - To confirm on the merged candidate. **Human gate (Tony):** the IIS rules have never been executed; the GO-LIVE section 8 curl check must pass on the server.
 
+## Interim candidate 1908aae (code 3229cec): delta audit (08/12/2026, 03:00 UTC)
+
+| Check | Result |
+|---|---|
+| G7 | **CLOSED.** TONY-SETUP lines 60, 68 and 75 say "Bridal and wedding wear (this applies the bridal preset)" and keep Retail (UK) policy. `ops.test.ts` now asserts it against GO-LIVE-BRIDAL-SETUP.md |
+| #46 | **CLOSED (code and docs).** Both `web.config` files carry 3 outbound rules (X-Frame-Options SAMEORIGIN; `frame-ancestors 'self'`, appended to an existing CSP), each with precondition `{UNENCODED_URL}` not `^/widget(?:[/?#]\|$)`. `ops.test.ts` asserts the rules, no blanket header, and CRLF. GO-LIVE line 252 has the `curl.exe -sI` check. **Human gate (Tony):** run it on IIS |
+| #44 | **CLOSED (manual procedure).** `docs/PRIVACY-REQUESTS.md` is workspace-scoped (`@ws`) with find, export (`FOR JSON`), child-first erase in one transaction, confirm and record. The drift test in `staff-billing-audit.test.ts` requires every email, phone or visitor table to be named. The per-person erase action stays RC2.1 |
+| 3229cec (e2e-staff wait) | **Does not weaken any check.** Visits count problems from `before=problems.length` (`e2e-staff.mjs:110,119`). The wait only moves the two deliberate 403s, which are asserted separately, ahead of the next visit's baseline; that page's own errors are still counted |
+| Local gate (Node 22) | 1283 pass, 0 fail, 0 cancelled. Lint, typecheck, workflows and build exit 0. e2e-staff 579/579 |
+| CI run 47970585143 (head 409de0c) | 1283/1283, 0 cancelled; test:sql 14/14; only `package-static` (tag) fails. 409de0c differs from 1908aae only in `scripts/e2e-staff.mjs` (not run in CI) and the assembly doc |
+
+**Still open before GO:** R1 (widget `randomUUID` on http pages), R2 (TONY-SETUP Team routing, appointment length and booking wording), and the three rehearsal Mediums.
+
 ## Findings
 
 _Final audit._
