@@ -1,0 +1,363 @@
+// RC2.1 speed: latency benchmark and release gate input. Times the REAL reply paths against the product owner's
+// targets (08/12/2026): instant replies under 1 s, replies that need checking under 2 s, judged on p95, measured from
+// the visitor sending (typed: send to the reply on screen; voice: end of speech to the first audio of the answer).
+//
+// What is real: the API (server/app.ts) on a temporary SQLite copy seeded with invented businesses
+// (scripts/load/seed-local.ts), every handler, lookup, check, lock and write; the widget's early-answer and collect
+// loop (the same waits as src/components/widget/WidgetChat.jsx collectTurn); the Live voice event handler
+// (createLiveVoiceBrain) and its real tools. What is replayed: every OpenAI call. A stub answers it after a delay
+// drawn from a timing profile (time to first token, tokens per second, a p95 spread), so the figures are Engage's own
+// time plus an assumed provider time. They are estimates until the same table is read from Dev (docs/RESPONSIVENESS.md,
+// "RC2.1 speed: measuring against 1 s and 2 s"). No OpenAI key is used or needed; no network call leaves the process.
+//
+//   node --import tsx scripts/latency-bench.ts [--samples 20] [--concurrency 4] [--profile timings.json]
+//     [--paths typed,converse,live_voice] [--seed 1] [--json] [--out report.json]
+//
+// --profile takes a JSON file with any subset of DEFAULT_PROFILE (deep merged), for example real Dev timings.
+// Synthetic data only. Never run against a real database: it creates its own temporary SQLite file.
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {EventEmitter} from 'node:events';
+import {execFileSync} from 'node:child_process';
+
+// ---------------------------------------------------------------------------------------------------------------
+// Timing profile. Each provider step is "time to first token + output tokens / tokens per second", multiplied by a
+// log-normal factor whose median is 1 and whose 95th percentile is `spread`. Defaults and where they come from:
+//  - responses.check: the full AI check is about 1.8 s (docs/RESPONSIVENESS.md, v0.9); 1,100 ms to first token plus
+//    60 tokens at 85 tokens a second = 1.81 s.
+//  - responses.answer: the answer call (gpt-4.1-mini, JSON answer of about 110 tokens): 600 ms + 110 / 90 = 1.82 s,
+//    in line with "plain new questions, first sentence 1 to 1.5 s" with streaming, which is off by default.
+//  - responses.extraction / follow_up: shorter JSON calls on the same model.
+//  - live_text: ChatGPT Live (Realtime, text) for typed chat: about 450 ms to the first event, 70 tokens a second; a
+//    lookup costs one extra round (the tool call); a new conversation opens its socket first (connect_ms).
+//  - live_voice: Realtime voice. The visitor's end of speech is only detected after the turn-detection silence
+//    (650 ms, server_vad for loudspeakers, server/runtime/live-brain-voice.ts); first audio follows the model's
+//    time to first audio; a lookup adds the function-call round, the side connection both ways and a second
+//    response. Playout adds the WebRTC jitter buffer.
+//  - voice_pipeline (converseWithAgent spoken turns): speech recognition after the end of speech, then the
+//    first audio of the spoken reply after the checked answer is released.
+//  - network / widget: browser to Engage round trip, and the two animation frames the widget waits before it reports
+//    the reply drawn.
+// All of these are assumptions until replaced by Dev dashboard timings (--profile).
+export const DEFAULT_PROFILE={
+ name:'default (doc estimates, 08/12/2026)',
+ spread:1.35,
+ network:{rtt_ms:80},
+ widget:{render_ms:32,collect_waits_ms:[250,250,250,250,250,600]},
+ responses:{
+  answer:{ttft_ms:600,output_tokens:110,tokens_per_s:90},
+  check:{ttft_ms:1100,output_tokens:60,tokens_per_s:85},
+  extraction:{ttft_ms:500,output_tokens:60,tokens_per_s:90},
+  follow_up:{ttft_ms:450,output_tokens:25,tokens_per_s:90},
+  other:{ttft_ms:450,output_tokens:20,tokens_per_s:90},
+ },
+ live_text:{connect_ms:350,ttft_ms:450,tokens_per_s:70,tool_call_tokens:20,reply_tokens:45},
+ live_voice:{vad_silence_ms:650,ttfa_ms:500,tool_call_ms:700,sideband_one_way_ms:40,playout_ms:60},
+ voice_pipeline:{stt_ms:350,tts_first_audio_ms:450},
+};
+export const TARGETS={instant:1000,checked:2000};
+export const CLASSES=['instant','own_question','plain','checked'] as const;
+export const CLASS_LABEL:Record<string,string>={instant:'Instant (pre-answered)',own_question:'Reply to the assistant\'s question',plain:'Plain new question',checked:'Checked question (price, date, condition)'};
+// Instant replies and replies to the assistant's own questions are "instant" (under 1 s); new questions are "checked".
+export const TARGET_FOR:Record<string,number>={instant:TARGETS.instant,own_question:TARGETS.instant,plain:TARGETS.checked,checked:TARGETS.checked};
+
+const merge=(base:any,over:any):any=>{if(!over||typeof over!=='object'||Array.isArray(over))return over===undefined?base:over;const out:any={...base};for(const [k,v] of Object.entries(over))out[k]=base&&typeof base[k]==='object'&&!Array.isArray(base[k])?merge(base[k],v):v;return out;};
+export const loadProfile=(path='')=>path?merge(DEFAULT_PROFILE,JSON.parse(readFileSync(path,'utf8'))):DEFAULT_PROFILE;
+
+// Seeded random numbers, so two runs with the same seed draw the same provider times.
+function rng(seed:number){let a=seed>>>0||1;return ()=>{a=(a+0x6D2B79F5)>>>0;let t=a;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296;};}
+let random=rng(1);
+const gauss=()=>{let u=0,v=0;while(!u)u=random();while(!v)v=random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);};
+let SPREAD=DEFAULT_PROFILE.spread;
+const jitter=(ms:number)=>Math.max(0,ms*Math.exp(gauss()*Math.log(Math.max(1,SPREAD))/1.645));
+const step=(s:{ttft_ms:number,output_tokens?:number,tokens_per_s:number},tokens=s.output_tokens||0)=>jitter(s.ttft_ms+tokens/Math.max(1,s.tokens_per_s)*1000);
+const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,Math.max(0,ms)));
+export function percentile(values:number[],p:number){if(!values.length)return null;const s=[...values].sort((a,b)=>a-b);return Math.round(s[Math.min(s.length-1,Math.max(0,Math.ceil(p/100*s.length)-1))]);}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Questions for each reply type, written for the seeded garden-room business (seed-local.ts plus the price fact below).
+export const QUESTIONS={
+ instant:['How long does a design visit take?','What are your opening hours?','Are your buildings insulated?','Do you offer a warranty?'],
+ plain:['What happens at a design visit?','Who does the electrical work?','Can the building be used all year round?','Do you check planning permission for me?'],
+ checked:['How much is a 3 by 4 metre garden office?','How long does installation take?','Can I pay with finance?','How long is the warranty on fittings?','When are you open on Saturday?'],
+ // Sent after the assistant has asked what the garden room is for.
+ own_question:['Mostly as a home office.','It would be a gym and a studio.','For working from home, really.','A quiet room for my music.'],
+};
+const PRICE_FACT=['Prices','A 3 by 4 metre garden office costs from £18,500 including VAT, the base and installation.'];
+const FOLLOW_UP='What would you mainly use the garden room for?';
+
+// ---------------------------------------------------------------------------------------------------------------
+// The OpenAI stub: Responses API calls (the answer, the AI check, extraction, follow-up wording) are answered from
+// the request itself after a profiled delay. Anything else is refused, so nothing leaves the process.
+const words=(text:string)=>new Set(String(text||'').toLowerCase().match(/[a-z0-9£]{3,}/g)||[]);
+const overlap=(a:string,b:string)=>{const w=words(b);let n=0;for(const x of words(a))if(w.has(x))n++;return n;};
+function records(prompt:string){
+ const out:{id:string,text:string}[]=[];
+ for(const m of prompt.matchAll(/\{"excerpt_id":"([^"]+)","text":"((?:[^"\\]|\\.)*)"/g)){try{out.push({id:m[1],text:JSON.parse('"'+m[2]+'"')});}catch{/* skip */}}
+ return out;
+}
+function placeholder(schema:any):any{
+ if(!schema||typeof schema!=='object')return null;
+ if(schema.enum)return schema.enum[0];
+ if(schema.type==='object'){const o:any={};for(const [k,v] of Object.entries(schema.properties||{}))o[k]=placeholder(v);return o;}
+ return schema.type==='array'?[]:schema.type==='boolean'?false:schema.type==='integer'||schema.type==='number'?0:'';
+}
+export const providerCalls:{kind:string,ms:number}[]=[];
+function stubResponse(body:any,profile:any){
+ const schema=body?.text?.format?.schema||{},props=schema.properties||{},prompt=String(body?.input||'');
+ let kind='other',value:any;
+ if('domain' in props){
+  kind='answer';
+  const question=(()=>{const m=/QUESTION \(JSON\): ("(?:[^"\\]|\\.)*")/.exec(prompt);try{return m?JSON.parse(m[1]):'';}catch{return '';}})();
+  const best=records(prompt).sort((a,b)=>overlap(question,b.text)-overlap(question,a.text))[0];
+  // A model answers in its own words; a draft copying twelve words of a record is rejected (response-quality.ts).
+  // The stub keeps the record's first sentence and adds a stop word every eight words, so the wording is new but every
+  // content word and figure still comes from the record, as a good paraphrase would.
+  const draft=best?((best.text.match(/[^.!?]+[.!?]/)||[best.text])[0].trim().split(/\s+/).flatMap((w,i)=>i&&i%8===0?['also',w]:[w]).join(' ')):'';
+  value=best?{domain:'related',service_excerpt_id:best.id,contact_excerpt_id:'',draft_answer:draft,brief_answer:draft,next_question:FOLLOW_UP,request_understood:true,needs_clarification:false,clarification_kind:'request',supported:true,evidence:[{excerpt_id:best.id}]}
+   :{...placeholder(schema),domain:'uncertain',supported:false};
+ }else if('approved' in props){kind='check';value={approved:true,alternative_approved:true,next_question_approved:true,checked_next_question:FOLLOW_UP,supported_answer:'',supporting_records:[]};}
+ else if('supported_answer' in props){kind='check';value={supported_answer:'',supporting_records:[]};}
+ else if('intent' in props){kind='extraction';value={...placeholder(schema),intent:'need_stated',answers:[]};}
+ else if('question' in props&&Object.keys(props).length<=2){kind='follow_up';value={...placeholder(schema),question:FOLLOW_UP};}
+ else value=placeholder(schema);
+ const timing=profile.responses[kind]||profile.responses.other;
+ return {kind,value,delay:step(timing)};
+}
+function installFetchStub(profile:any){
+ const original=globalThis.fetch;
+ globalThis.fetch=(async(input:any,init:any={})=>{
+  const url=String(input?.url||input);
+  if(!url.startsWith('https://api.openai.com/'))return original(input,init);
+  if(url.endsWith('/v1/responses')){
+   const body=JSON.parse(String(init?.body||'{}'));const {kind,value,delay}=stubResponse(body,profile);
+   await sleep(delay);providerCalls.push({kind,ms:Math.round(delay)});if(process.env.LATENCY_BENCH_DEBUG)process.stdout.write(kind+' '+String(body?.input||'').slice(0,160).replace(/\s+/g,' ')+'\n');
+   const text=JSON.stringify(value);
+   return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}],usage:{input_tokens:1500,output_tokens:Math.ceil(text.length/4),total_tokens:1500+Math.ceil(text.length/4)}});
+  }
+  return Response.json({error:{message:'Not available in the latency bench.'}},{status:400});
+ }) as any;
+}
+
+// Live text (typed chat): replays a Live turn with profiled rounds, through the real tools. A question gets a
+// knowledge lookup and an answer from what the lookup returned; an answer to the assistant's question is saved with
+// record_details and followed by the next question. Each round: time to first token + tokens / speed.
+function liveTextStub(profile:any){
+ const opened=new Set<string>();const lt=profile.live_text;
+ return async({userText,tools,onHolding,conversationId=''}:any)=>{
+  const started=performance.now();
+  if(!opened.has(conversationId)){opened.add(conversationId);await sleep(jitter(lt.connect_ms));}
+  const asking=/\?\s*$|^(?:how|what|when|where|who|why|which|can|do|does|is|are)\b/i.test(String(userText||'').trim());
+  if(!asking){
+   // One response says the reply and saves the detail; with only record_details called there is no second round
+   // (runTurn in server/shared/live-brain.ts).
+   await sleep(step({ttft_ms:lt.ttft_ms,tokens_per_s:lt.tokens_per_s},lt.tool_call_tokens+Math.round(lt.reply_tokens*0.6)));
+   await tools('record_details',{details:String(userText||'').slice(0,200)}).catch(()=>null);
+   const reply='Thank you, that helps. How soon would you like it installed?';
+   return {reply,calls:[{name:'record_details'}],lookups:[],timings:{first_text_ms:Math.round(performance.now()-started),total_ms:Math.round(performance.now()-started)}};
+  }
+  await sleep(step({ttft_ms:lt.ttft_ms,tokens_per_s:lt.tokens_per_s},lt.tool_call_tokens));
+  onHolding?.('Let me find that for you.');
+  const found:any=await tools('search_knowledge',{query:String(userText||'').slice(0,300)}).catch(()=>null);
+  await sleep(step({ttft_ms:lt.ttft_ms,tokens_per_s:lt.tokens_per_s},lt.reply_tokens));
+  const results=Array.isArray(found?.results)?found.results:[];
+  const best=results.map((r:any)=>String(r?.text||'')).sort((a:string,b:string)=>overlap(userText,b)-overlap(userText,a))[0]||'';
+  const sentence=(best.match(/[^.!?]+[.!?]/)||[best])[0].trim();
+  const reply=sentence?sentence+' '+FOLLOW_UP:'I will check that with the team for you.';
+  return {reply,calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(found)],timings:{first_text_ms:Math.round(performance.now()-started),total_ms:Math.round(performance.now()-started)}};
+ };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+type Sample={path:string,cls:string,ms:number,server_ms:number|null,delivery:string,engine:string,ok:boolean,error?:string,stages?:any};
+const STAGES=['knowledge_fetch_ms','answer_generation_ms','answer_verification_ms','qualification_ms','live_first_text_ms','total_ms'];
+const stagesOf=(trace:any)=>Object.fromEntries(STAGES.filter(k=>Number.isFinite(Number(trace?.timings?.[k]))).map(k=>[k,Math.round(Number(trace.timings[k]))]));
+
+export async function runBench({samples=20,concurrency=4,profilePath='',paths=['typed','converse','live_voice'],seed=1}:{samples?:number,concurrency?:number,profilePath?:string,paths?:string[],seed?:number}={}){
+ const profile=loadProfile(profilePath);random=rng(seed);SPREAD=Number(profile.spread)||1;
+ const dir=mkdtempSync(join(tmpdir(),'engage-latency-'));
+ const ORIGIN='https://latency.invalid';
+ Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
+  PUBLIC_ORIGIN:ORIGIN,OPENAI_API_KEY:'sk-latency-bench-stub-not-a-key',ANSWER_WARM:'off',MEMORY_AND_WARM:'off',ENGAGE_INTERNAL_SECRET:'b'.repeat(48),
+  ENGAGE_CAPABILITIES:'guided_handoff,live_voice,conversation_examples,platform_guardrails',LIVE_VOICE_MAX_SESSIONS:'1000',ENGAGE_VOICE_PLATFORM_CEILING:'1000000'});
+ delete process.env.ENGAGE_PROVIDER_STUB;
+ const quiet=console.error;console.error=()=>{};
+ try{
+  const keys=JSON.parse(execFileSync(process.execPath,['--import','tsx','scripts/load/seed-local.ts','1'],{env:{...process.env},encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  const tenant=keys[0];
+  const store=await import('../server/runtime/store.ts');
+  const ws=await store.entity('Workspace').get(tenant.workspaceId);
+  await store.entity('Workspace').update(tenant.workspaceId,{voice_provider:'openai',daily_message_limit:100000,assistant_behaviour:{goal:'answer_questions',opening:'Hello.'},allowed_origins:[ORIGIN]});
+  const source=await store.entity('KnowledgeSource').create({workspace_id:ws.id,owner_email:ws.owner_email,title:PRICE_FACT[0],type:'text',status:'ready',approved:true,archived:false,char_count:PRICE_FACT[1].length,chunk_count:1,approved_by:'latency-bench',approved_at:new Date().toISOString()});
+  await store.entity('KnowledgeChunk').create({workspace_id:ws.id,source_id:source.id,source_title:PRICE_FACT[0],owner_email:ws.owner_email,content:PRICE_FACT[1],search_text:PRICE_FACT[1].toLowerCase(),position:0});
+  installFetchStub(profile);
+  const {useLiveTurn}=await import('../server/shared/live-chat.ts');useLiveTurn(liveTextStub(profile));
+  const {useLiveVoiceTransport}=await import('../server/runtime/live-voice.ts');
+  const sockets:FakeSocket[]=[];
+  class FakeSocket extends EventEmitter{readyState=1;sent:any[]=[];onSend:((event:any)=>void)|null=null;constructor(){super();sockets.push(this);queueMicrotask(()=>this.emit('open'));}
+   send(raw:string){const event=JSON.parse(raw);this.sent.push(event);this.onSend?.(event);}close(){if(this.readyState===3)return;this.readyState=3;this.emit('close');}terminate(){this.close();}}
+  useLiveVoiceTransport({Socket:FakeSocket,openLiveCall:async()=>({sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',url:'wss://realtime.invalid/x',hangup:async()=>{}})});
+  const {createApp}=await import('../server/app.ts');
+  const app=await createApp();const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+  const base='http://127.0.0.1:'+(server.address() as any).port;
+  let ip=0;const nextIp=()=>{ip++;return '10.90.'+((ip>>8)&255)+'.'+(ip&255);};
+  const post=async(name:string,body:any,addr:string)=>{const r=await fetch(base+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,'x-forwarded-for':addr},body:JSON.stringify(body)});return {status:r.status,data:await r.json().catch(()=>({})) as any};};
+  const rtt=()=>jitter(profile.network.rtt_ms);
+  // The follow-up question is saved as its own agent message, so the latest message with a turn trace is the answer.
+  const lastTrace=async(conversationId:string)=>{const rows:any=await store.entity('Message').filter({conversation_id:conversationId,role:'agent'},'-created_date',5).catch(()=>[]);const row=(Array.isArray(rows)?rows:rows?.items||[]).find((m:any)=>m?.turn_trace?.timings);return row?.turn_trace||{};};
+  const visitor=()=>'bench-'+Math.random().toString(36).slice(2,10);
+
+  // Typed: one message from the widget, timed to the reply on screen (early answer, then the collect loop).
+  const typedTurn=async(fn:string,message:string,conv:{id?:string,token?:string,visitorId:string,addr:string})=>{
+   const request:any={key:tenant.key,hostOrigin:ORIGIN,message,turnId:'t'+Math.random().toString(36).slice(2),conversationId:conv.id,sessionToken:conv.token,visitorId:conv.visitorId,inputMode:'text',earlyAnswer:true};
+   const started=performance.now();
+   const call=async(body:any)=>{const half=rtt()/2;await sleep(half);const r=await post(fn,body,conv.addr);await sleep(half);return r;};
+   let r=await call(request);let data=r.data;
+   if(data?.partial&&!data.holding){conv.id=data.conversationId;conv.token=data.sessionToken;}
+   else if(data?.partial){
+    conv.id=data.conversationId;conv.token=data.sessionToken;const waits=profile.widget.collect_waits_ms;
+    const body={...request,earlyAnswer:undefined,conversationId:conv.id,sessionToken:conv.token};
+    for(let attempt=0;performance.now()-started<65000;attempt++){
+     r=await call(body);data=r.data;
+     if(data&&!data.error&&!data.partial)break;
+     if(!(r.status===409&&data?.pending)&&data?.error&&!data.pending)break;
+     await sleep(waits[Math.min(attempt,waits.length-1)]);
+    }
+   }
+   const shown=performance.now()-started+jitter(profile.widget.render_ms);
+   if(data?.conversationId){conv.id=data.conversationId;conv.token=data.sessionToken||conv.token;}
+   return {ms:shown,data,status:r.status};
+  };
+  const typedSample=async(cls:string,i:number):Promise<Sample>=>{
+   const conv:any={visitorId:visitor(),addr:nextIp()};
+   if(cls==='own_question'){const first=await typedTurn('chatWithAgent',QUESTIONS.plain[i%QUESTIONS.plain.length],conv);if(first.status!==200)return {path:'typed',cls,ms:NaN,server_ms:null,delivery:'',engine:'',ok:false,error:'setup '+first.status};}
+   const list=(QUESTIONS as any)[cls];const t=await typedTurn('chatWithAgent',list[i%list.length],conv);
+   const trace=conv.id?await lastTrace(conv.id):{};
+   const ok=t.status===200&&!!t.data?.answer&&!t.data?.error;
+   return {path:'typed',cls,ms:t.ms,stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok,...(ok?{}:{error:'status '+t.status+' '+String(t.data?.error||'').slice(0,80)})};
+  };
+
+  // Voice, converseWithAgent (spoken turns on the earlier engine): speech recognition, the real handler with
+  // inputMode voice, the checked answer released to speech, then the first audio of the spoken reply.
+  const {default:converse}=await import('../server/functions/converseWithAgent/entry.ts');
+  const converseTurn=async(message:string,conv:any)=>{
+   const vp=profile.voice_pipeline;const started=performance.now();
+   await sleep(jitter(vp.stt_ms));
+   let released:number|null=null;
+   const req=new Request(base+'/api/functions/converseWithAgent',{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,'x-forwarded-for':conv.addr},
+    body:JSON.stringify({key:tenant.key,hostOrigin:ORIGIN,message,turnId:'v'+Math.random().toString(36).slice(2),conversationId:conv.id,sessionToken:conv.token,visitorId:conv.visitorId,inputMode:'voice'})});
+   const response=await converse(req,{onAnswerReady:(early:any)=>{if(released===null&&early?.text&&!early.holding)released=performance.now();}});
+   const done=performance.now();const data:any=await response.json().catch(()=>({}));
+   if(data?.conversationId){conv.id=data.conversationId;conv.token=data.sessionToken||conv.token;}
+   const ms=((released??done)-started)+jitter(vp.tts_first_audio_ms);
+   return {ms,data,status:response.status};
+  };
+  const converseSample=async(cls:string,i:number):Promise<Sample>=>{
+   const conv:any={visitorId:visitor(),addr:nextIp()};
+   if(cls==='own_question'){const first=await converseTurn(QUESTIONS.plain[i%QUESTIONS.plain.length],conv);if(first.status!==200)return {path:'converse',cls,ms:NaN,server_ms:null,delivery:'',engine:'',ok:false,error:'setup '+first.status};}
+   const list=(QUESTIONS as any)[cls];const t=await converseTurn(list[i%list.length],conv);
+   const trace=conv.id?await lastTrace(conv.id):{};
+   const ok=t.status===200&&!!t.data?.answer;
+   return {path:'converse',cls,ms:t.ms,stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok,...(ok?{}:{error:'status '+t.status+' '+String(t.data?.error||'').slice(0,80)})};
+  };
+
+  // Voice, Live (the default): a real call is started through manageLiveVoice; the Realtime side connection is a fake
+  // socket that plays the model's events with profiled timings. The real brain runs the real tools and saves both
+  // sides. Timed from the end of the visitor's speech (the turn-detection silence is added) to the first audio of the
+  // answer reaching the visitor. Instant replies are given to Live in its instructions, so Live speaks them with no
+  // lookup; an answer to Live's own question saves the detail and speaks the next question; a question gets a lookup.
+  let starting:Promise<void>=Promise.resolve();
+  const liveVoiceSample=async(cls:string,i:number):Promise<Sample>=>{
+   const lv=profile.live_voice;const addr=nextIp();
+   // Starts are taken one at a time so each call is paired with its own side connection; the turns then overlap.
+   let release:()=>void=()=>{};const previous=starting;starting=new Promise<void>(resolve=>{release=resolve;});await previous;
+   const before=sockets.length;
+   const start=await post('manageLiveVoice',{key:tenant.key,hostOrigin:ORIGIN,action:'start',sdp:'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'},addr);
+   const socket=sockets[before];release();
+   if(start.status!==200||!socket)return {path:'live_voice',cls,ms:NaN,server_ms:null,delivery:'',engine:'',ok:false,error:'start '+start.status+' '+String(start.data?.error||'').slice(0,80)};
+   const emit=(event:any)=>socket.emit('message',Buffer.from(JSON.stringify(event)));
+   const stop=()=>post('manageLiveVoice',{key:tenant.key,hostOrigin:ORIGIN,action:'stop',id:start.data.id,secret:start.data.secret,conversationId:start.data.conversationId,sessionToken:start.data.sessionToken},addr).catch(()=>null);
+   const turn=async(text:string,kind:'speak'|'lookup'|'save',n:number)=>{
+    // The visitor stops talking; turn detection waits for the silence, then commits the speech.
+    const speechEnd=performance.now();await sleep(jitter(lv.vad_silence_ms));
+    emit({type:'input_audio_buffer.speech_stopped'});emit({type:'input_audio_buffer.committed'});
+    emit({type:'conversation.item.input_audio_transcription.completed',transcript:text});
+    const id='r'+n;
+    if(kind==='speak'){
+     await sleep(jitter(lv.ttfa_ms));const first=performance.now();emit({type:'output_audio_buffer.started'});
+     emit({type:'response.done',response:{id,status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Our showroom is open Monday to Saturday, 9am to 5pm.'}]}]}});
+     emit({type:'output_audio_buffer.stopped'});return first-speechEnd+jitter(lv.playout_ms);
+    }
+    const name=kind==='lookup'?'search_knowledge':'record_details';
+    const args=kind==='lookup'?{query:text}:{details:text};
+    await sleep(jitter(lv.tool_call_ms));
+    const replied=new Promise<number>(resolve=>{socket.onSend=(event:any)=>{if(event.type==='response.create'&&!event.response){socket.onSend=null;resolve(performance.now());}};});
+    // Saving a detail is said in the same response ("Lovely, and how soon...?"): its audio starts with the call.
+    if(kind==='save'){const first=performance.now();emit({type:'output_audio_buffer.started'});
+     emit({type:'response.done',response:{id,status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Lovely. How soon would you like it installed?'}]},{type:'function_call',name,call_id:'c'+n,arguments:JSON.stringify(args)}]}});
+     emit({type:'output_audio_buffer.stopped'});return first-speechEnd+jitter(lv.playout_ms);}
+    await sleep(jitter(lv.sideband_one_way_ms));
+    emit({type:'response.done',response:{id,status:'completed',output:[{type:'function_call',name,call_id:'c'+n,arguments:JSON.stringify(args)}]}});
+    const sent=await Promise.race([replied,sleep(15000).then(()=>NaN)]);
+    if(!Number.isFinite(sent))return NaN;
+    await sleep(jitter(lv.sideband_one_way_ms));await sleep(jitter(lv.ttfa_ms));
+    const first=performance.now();emit({type:'output_audio_buffer.started'});
+    emit({type:'response.done',response:{id:id+'b',status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Here is what I found.'}]}]}});
+    emit({type:'output_audio_buffer.stopped'});
+    return first-speechEnd+jitter(lv.playout_ms);
+   };
+   try{
+    await sleep(50);
+    if(cls==='own_question')await turn(QUESTIONS.plain[i%QUESTIONS.plain.length],'lookup',0);
+    const list=(QUESTIONS as any)[cls];
+    const ms=await turn(list[i%list.length],cls==='instant'?'speak':cls==='own_question'?'save':'lookup',1);
+    return {path:'live_voice',cls,ms,server_ms:null,delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:Number.isFinite(ms),...(Number.isFinite(ms)?{}:{error:'no response.create from the server'})};
+   }finally{await sleep(20);await stop();}
+  };
+
+  const runners:Record<string,(cls:string,i:number)=>Promise<Sample>>={typed:typedSample,converse:converseSample,live_voice:liveVoiceSample};
+  const results:Sample[]=[];
+  for(const path of paths)for(const cls of CLASSES){
+   const queue=Array.from({length:samples},(_,i)=>i);
+   await Promise.all(Array.from({length:Math.max(1,concurrency)},async()=>{for(let i=queue.shift();i!==undefined;i=queue.shift())results.push(await runners[path](cls,i).catch((e:any)=>({path,cls,ms:NaN,server_ms:null,delivery:'',engine:'',ok:false,error:String(e?.message||e).slice(0,120)})));}));
+  }
+  server.close();
+  return report(results,profile,{samples,concurrency,seed});
+ }finally{
+  console.error=quiet;
+  try{const store=await import('../server/runtime/store.ts');await store.closeDatabase?.();}catch{/* closed */}
+  rmSync(dir,{recursive:true,force:true});
+ }
+}
+
+export function report(results:Sample[],profile:any,run:any){
+ const rows:any[]=[];
+ for(const path of [...new Set(results.map(r=>r.path))])for(const cls of CLASSES){
+  const set=results.filter(r=>r.path===path&&r.cls===cls);if(!set.length)continue;
+  const good=set.filter(r=>r.ok&&Number.isFinite(r.ms)).map(r=>r.ms),target=TARGET_FOR[cls],p95=percentile(good,95);
+  const deliveries:Record<string,number>={};for(const r of set)deliveries[r.delivery||'none']=(deliveries[r.delivery||'none']||0)+1;
+  const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length)stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);}
+  const server=set.map(r=>r.server_ms).filter((v):v is number=>Number.isFinite(v as number));
+  rows.push({path,cls,label:CLASS_LABEL[cls],samples:set.length,failed:set.length-good.length,p50_ms:percentile(good,50),p95_ms:p95,server_p95_ms:percentile(server,95),stages,target_ms:target,
+   status:p95===null||good.length<set.length?'invalid':p95<=target?'pass':'fail',deliveries,errors:[...new Set(set.filter(r=>!r.ok).map(r=>r.error))].slice(0,3)});
+ }
+ return {profile:profile.name,run,targets:TARGETS,rows,provider_calls:providerCalls.reduce((acc:any,c)=>{acc[c.kind]=(acc[c.kind]||0)+1;return acc;},{})};
+}
+
+const PATH_LABEL:Record<string,string>={typed:'Typed (Live), reply on screen',converse:'Voice, converseWithAgent, first audio',live_voice:'Voice, Live (default), first audio'};
+export function table(result:any){
+ const lines=['| Path | Reply type | Samples | p50 | p95 | Target | Result | Delivered as |','|---|---|---|---|---|---|---|---|'];
+ const s=(ms:number|null)=>ms===null?'n/a':(ms/1000).toFixed(2)+' s';
+ for(const r of result.rows)lines.push('| '+(PATH_LABEL[r.path]||r.path)+' | '+r.label+' | '+r.samples+(r.failed?' ('+r.failed+' failed)':'')+' | '+s(r.p50_ms)+' | '+s(r.p95_ms)+' | under '+s(r.target_ms)+' | '+r.status.toUpperCase()+' | '+Object.entries(r.deliveries).map(([k,v])=>k+' '+v).join(', ')+' |');
+ return lines.join('\n');
+}
+
+if(import.meta.url===new URL('file://'+process.argv[1]).href){
+ const arg=(name:string,fallback:string)=>{const i=process.argv.indexOf('--'+name);return i<0?fallback:process.argv[i+1];};
+ const result=await runBench({samples:Number(arg('samples','20')),concurrency:Number(arg('concurrency','4')),profilePath:arg('profile',''),paths:arg('paths','typed,converse,live_voice').split(',').map(s=>s.trim()).filter(Boolean),seed:Number(arg('seed','1'))});
+ const out=arg('out','');if(out)writeFileSync(out,JSON.stringify(result,null,1));
+ if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(result)+'\n');
+ else console.log('Profile: '+result.profile+'\n\n'+table(result)+'\n\nProvider calls replayed: '+JSON.stringify(result.provider_calls));
+ process.exit(0);
+}

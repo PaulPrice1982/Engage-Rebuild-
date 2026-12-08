@@ -207,3 +207,44 @@ for the transcript.
    the iPad and laptop speakers.
 3. **Transcript wait.** The guards wait for OpenAI's transcript of the visitor (at most 2 s). A faster transcription
    setting would shorten checked replies; it is an OpenAI choice to test on Dev, not a code change here.
+
+## RC2.1 speed: measuring against 1 s and 2 s
+
+**Targets (product owner, 08/12/2026), typed and voice, judged on p95.** Instant replies (pre-answered, common and
+learned questions, replies to the assistant's own questions): under 1 s. Replies that need checking (new questions,
+anything with a price, date, promise or condition): under 2 s. Typed is timed from pressing send to the reply on
+screen; voice from the end of the visitor's speech to the first audio of the answer.
+
+**Benchmark (no OpenAI key needed).** `node --import tsx scripts/latency-bench.ts [--samples 20] [--profile file.json]`
+runs the real API on a temporary SQLite copy with invented businesses and replays every OpenAI call from a timing
+profile. Paths: typed through Live (with the widget's early answer and collect loop), spoken turns through
+converseWithAgent, and Live voice (the real voice brain and tools, with the model's events replayed). The default
+profile is the doc estimates (answer call about 1.8 s, AI check about 1.8 s, Live 450 ms to first token, voice turn
+detection 650 ms of silence); `--profile` takes a JSON file with any part of `DEFAULT_PROFILE` replaced, for example
+real Dev timings. The figures are estimates: Engage's own time is real, provider time is assumed.
+
+**Release gate.** The last test in tests/server/responsiveness.test.ts runs the benchmark (20 samples per reply type and
+path) and always checks the measurement is sound. The 1 s and 2 s thresholds are reported, not enforced, until the speed
+work lands: `LATENCY_GATE=enforce pnpm test` enforces them on every path, `LATENCY_GATE=typed,live_voice` on the paths
+listed, and changing `GATE_DEFAULT` to `'enforce'` in that test makes it permanent.
+
+**Procedure on Dev (Tony).** Use a test business with approved knowledge (including a price), published instant
+replies and an assistant that asks a follow-up question. Use a normal widget session on the customer's page, not Try
+assistant: test conversations are left out of the dashboard.
+
+1. Typed: in the widget, ask about 20 of each: an instant reply question word for word; an answer to the assistant's
+   own question ("Mostly as a home office."); a plain new question with no figures; a question about a price, date,
+   time or condition. Use a new conversation for every plain and checked question, so the first question of a visit is
+   included.
+2. Voice: the same 20 of each, spoken, on Live voice (the default), at a normal pace with a short pause after each
+   answer. Use the device class the customer will use (loudspeaker or headset), because turn detection differs.
+3. Read the times. Command Centre, Overview, Responsiveness: "Typed chat: reply on screen" and "Voice: first useful
+   words", and the budgets table. For each reply type, read the per-turn values from the conversation's turn trace
+   (`client_displayed_ms` for typed; `voice_timing.useful_samples` for voice) and sort them: the 19th of 20 is the p95.
+   Live voice samples start at OpenAI's end-of-speech event, which comes after the turn-detection silence (650 ms on a
+   loudspeaker), so add that silence before judging: the visitor's wait starts when they stop talking.
+4. Judge: PASS when instant replies and replies to the assistant's questions are at or under 1.00 s at p95, and plain
+   and checked questions at or under 2.00 s. Record the date, device, browser and network with the figures.
+5. Put the Dev stage timings into a profile (`live_text.ttft_ms`, `live_voice.ttfa_ms`, `responses.check`, ...), run the
+   benchmark with `--profile`, and check it agrees with what was measured within about 10%. If it does, the benchmark
+   can be trusted to judge the speed changes before they reach Dev.
