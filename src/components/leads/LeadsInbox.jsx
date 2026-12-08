@@ -17,7 +17,7 @@ const linkedLead=()=>{try{const m=/^(callback|enquiry|handover):([A-Za-z0-9_-]{1
 // with its actions on the right, then Quick actions. Add lead opens the Calendar's Add booking window: a booking made
 // there is saved as a lead and listed here. Selected leads can be downloaded as a spreadsheet (CSV), built in the browser.
 const EMPTY={type:'all',status:'all',search:'',dateFrom:'',dateTo:''};
-const addLeadSearch=()=>{if(typeof window==='undefined')return '?section=calendar&add=booking';const params=new URLSearchParams(window.location.search);params.set('section','calendar');params.set('add','booking');params.delete('lead');return '?'+params.toString();};
+const addLeadSearch=()=>{try{const params=new URLSearchParams(window.location?.search||'');params.set('section','calendar');params.set('add','booking');params.delete('lead');return '?'+params.toString();}catch{return '?section=calendar&add=booking';}};
 // A cell starting with = + - or @ is prefixed so a spreadsheet never reads it as a formula.
 const cell=value=>{const text=String(value??'');return '"'+(/^[=+\-@]/.test(text)?"'"+text:text).replaceAll('"','""')+'"';};
 export default function LeadsInbox({workspace}){

@@ -299,7 +299,9 @@ const PHASES=[
  {name:'Conversation Web: Suggested flows first, upload a bridal journeys spreadsheet, go live',when:c=>c.changes,run:async c=>{
   const {context,page}=await ownerPage(c,1360);const watch=watchConsole(page,'flows');
   const book=join(dir,'ivory-lane-journeys.xlsx');writeFileSync(book,await bridalWorkbook());
-  // Knowledge uploaded in the Knowledge phase is approved through the Knowledge page's own action.
+  // Knowledge uploaded in the Knowledge phase is approved through the Knowledge page's own action (the API needs a page
+  // on the portal's origin, so the portal is opened first).
+  await page.goto(base+'/portal?section=knowledge');await settle(page);
   const sources=(await api(page,'getWorkspaceData',{workspaceId:c.workspace.id,action:'sources'}))?.items||[];
   const ready=sources.filter(s=>!s.archived&&s.status==='ready'&&!s.approved).map(s=>s.id);
   if(ready.length)await api(page,'manageKnowledgeSource',{action:'approveMany',workspaceId:c.workspace.id,sourceIds:ready});
@@ -352,7 +354,7 @@ const PHASES=[
   await shot(page,'conversation-web-add-form');
   // Someone else saves the draft while the form is open: the new conversation must still be saved, on top of theirs.
   const before=await web({action:'get'});
-  const other=await web({action:'save',graph:before.graph,expectedRevision:before.revision});
+  const other=await web({action:'save',graph:before.graph||{routes:[],nodes:[],edges:[]},expectedRevision:before.revision});
   check(other?.saved===true,'a second editor saved the draft meanwhile (revision '+before.revision+' to '+(before.revision+1)+')');
   await form.getByRole('button',{name:'Create conversation'}).click();
   const editor=section.getByRole('region',{name:'Conversation Web editor'});
@@ -385,7 +387,7 @@ const PHASES=[
    await wait(3500);
    return web({action:'flow_proposals',status:'all'});
   };
-  await toolbar.getByRole('button',{name:'Suggested flows'}).click();await drawer.waitFor({timeout:10000});
+  await toolbar.getByRole('button',{name:'Suggested flows'}).click();await drawer.waitFor({timeout:10000}).catch(async error=>{await shot(page,'conversation-web-no-drawer');throw error;});
   const fromBridal=await analyse();
   note('Suggested flows from the bridal spreadsheet alone: '+(fromBridal.items||[]).length+' (its questions are already steps in the journeys it became, and a question the Conversation Web covers is not suggested again)');
   // More example conversations, uploaded but not yet turned into journeys: two customers asking about alterations.
@@ -414,7 +416,10 @@ const PHASES=[
    await shot(page,'conversation-web-suggestion-saved');
   }
   textChecks('Conversation Web create',await readable(page.locator('body')));
-  const errors=watch.take();check(!errors.length,'Conversation Web create: no console errors',errors.slice(0,3).join(' | '));
+  // The one 409 is the conflict this phase causes on purpose (a second editor saved first); the page recovers from it.
+  const all=watch.take(),conflicts=all.filter(e=>/status of 409/.test(e)),errors=all.filter(e=>!/status of 409/.test(e));
+  check(conflicts.length<=1,'Conversation Web create: only the deliberate revision conflict is refused',conflicts.join(' | '));
+  check(!errors.length,'Conversation Web create: no console errors',errors.slice(0,3).join(' | '));
   await context.close();
  }},
  {name:'Assistant settings: upload a logo',when:c=>c.changes,run:async c=>{

@@ -12,7 +12,7 @@
 //  - a disabled question is never answered instantly; a suggestion is not used until it is added.
 const STEPS = [
   { title: 'Visitor asks', lines: ['A question in chat or by voice'] },
-  { title: 'Matched to an instant reply', lines: ['Same wording, an "Also asked as" wording, or the same meaning', 'Dates, colours, sizes and names must match too', 'Not while a booking or form is open'] },
+  { title: 'Matched to an instant reply', lines: ['Same wording, an "Also asked as" wording, or the same meaning', 'Days, months, colours, sizes and names must match too', 'Not while a booking or form is open'] },
   { title: 'Answered straight away', lines: ['Your approved reply, word for word', 'Prices and figures checked against approved knowledge each time'] },
 ];
 const STATES = [
