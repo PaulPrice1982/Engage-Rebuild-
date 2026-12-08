@@ -53,7 +53,7 @@ import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE} from './live-brain-voice.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode} from './live-brain-voice.ts';
 import {handoffConfig} from '../shared/handoff.ts';
 import {applyDetentMemory} from '../shared/detent-memory.ts';
 import {adoptedGuidance} from '../shared/persona.ts';
@@ -409,6 +409,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   .then((rows:any)=>(Array.isArray(rows)?rows:rows?.items||[]).filter((m:any)=>m?.role==='visitor'||m?.role==='agent').reverse()).catch(()=>[]):Promise.resolve([]);
  const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
  const opening=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:'',greeting:assistantOpening(behaviour),known}),behaviour);
+ // H-REL-2: the earlier messages also count as support for a figure Live repeats from them.
+ let historyTexts:string[]=[];
  const guidance=(Array.isArray(guidanceRows)?guidanceRows:[]).map((row:any)=>String(row?.guidance||'')).filter(Boolean);
  const core=await liveCorePack(service,workspace.id).catch(()=>'');
  // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
@@ -460,6 +462,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
    // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
    formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),
+   // H-REL-2: with LIVE_UNSOURCED_FIGURES=hold a figure nothing supports is stopped as it streams and corrected. Off by
+   // default (flag): hold is not yet reliable (RC2.1 audit H-RC21-3; RC2.2).
+   ...(unsourcedFiguresMode()==='hold'?{figures:{onCut:()=>sendProvider(sayExactly(FIGURE_CORRECTION)),
+    support:()=>[opening,VOICE_WARNING_INSTRUCTIONS,VOICE_TIME_UP_INSTRUCTIONS,...liveApproved.flatMap((a:any)=>[a.question,a.answer]),liveFactsContext(live.state),...guidance,...historyTexts]}}:{}),
    ...(prefetching?{prefetch:(name:string,args:any)=>{if(PREFETCHABLE.has(name))void runTool(name,args,{search:knowledgeSearch,guidance:()=>null,record:()=>null,booking:()=>null}).catch(()=>{});}}:{}),
    saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,channel:'voice',input_mode:'voice',sources:[],grounded:false});
     lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};void formFromChat();void countSpokenTurn();return message;},
@@ -499,7 +505,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     if(guarded){for(const field of ['safeguarding','visitor_control'])if(guarded[field])conversation[field]=guarded[field];}
     live.apply((state:any)=>recordFacts(state,[{concept:'engagement.mode',value:'answer_only',inputSeq:Date.now(),reason:'guard_'+decision.category}],{messageId:message.id,channel:'voice'}).state);
     return {messageId:saved.messageId,answerStatus:saved.answerStatus,stopVoice:saved.stopVoice,offerPerson:saved.offerPerson};},
-   saveAgent:async({text,interrupted,timings,audit,lookups,formCut}:any)=>{if(!interrupted)lastAgentText=String(text||'');
+   saveAgent:async({text,interrupted,timings,audit,lookups,formCut,figureCut}:any)=>{if(!interrupted)lastAgentText=String(text||'');
     const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
@@ -518,10 +524,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     // RC2.1: the same shared helper corrects the older voice path (converseWithAgent).
     // RC2.1 item 2: a reply stopped while it was starting such a question (formCut) has already been told to say the
     // correction; the words before the question and the correction are what is stored.
-    const corrected=formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
+    if(figureCut){text=[String(text||'').trim(),FIGURE_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
+    const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
-     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
+     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
@@ -551,7 +558,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   try{
    await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
    // v0.7 live: the earlier messages go into the call before the greeting.
-   for(const event of historyEvents(await earlier))sendProvider(event);
+   const replayed=await earlier;historyTexts=(Array.isArray(replayed)?replayed:[]).map((m:any)=>String(m?.content||''));
+   for(const event of historyEvents(replayed))sendProvider(event);
    // Live greets in its own voice, from the business's opening, once the visitor's browser reports its audio link is
    // ready (the widget's "ready" call), so the first words are never lost; a fallback greets after 4 s regardless.
    let greeted=false;const greet=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening+' Always say that you are an AI assistant.'}});};

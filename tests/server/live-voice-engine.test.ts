@@ -2,7 +2,8 @@
 // booking button and records timings. The Live session is simulated (no network). Synthetic data only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createLiveVoiceBrain,liveVoiceSession,liveTurnDetection,liveNoiseReduction,createLookupMemo,liveVoicePrefetchEnabled} from '../../server/runtime/live-brain-voice.ts';
+import {createLiveVoiceBrain,liveVoiceSession,liveTurnDetection,liveNoiseReduction,createLookupMemo,liveVoicePrefetchEnabled,unsupportedFigureSoFar,unsourcedFiguresMode,FIGURE_CORRECTION} from '../../server/runtime/live-brain-voice.ts';
+import {readFileSync} from 'node:fs';
 
 test('the Live voice session: its own instructions and lookups, one voice, interruptible, loudspeaker-safe turn-taking',()=>{
  const session:any=liveVoiceSession({instructions:'Be warm.',voice:'marin',deviceClassName:'speakerphone'});
@@ -123,4 +124,127 @@ test('L-RC21-3: with a slow visitor save, a search-only reply is still saved aft
  assert.deepEqual(order,[],'Past the old 1.5 s limit the reply still waits for the visitor\'s words');
  release?.();await answer;
  assert.deepEqual(order,['visitor','agent']);
+});
+
+// H-REL-2: a figure nothing supports is stopped as Live's words stream in (LIVE_UNSOURCED_FIGURES=hold, the default).
+const stream=async(brain:any,id:string,text:string,size=5)=>{for(let i=0;i<text.length;i+=size)await brain.handle({type:'response.output_audio_transcript.delta',response_id:id,delta:text.slice(i,i+size)});};
+const figureBrain=(sent:any[],agent:any[],extra:string[]=[],cuts={n:0})=>createLiveVoiceBrain({send:e=>sent.push(e),core:'Fittings last 90 minutes.',
+ tools:async()=>({results:[{source:'Prices',text:'Bridal gowns start from £950. Alterations are quoted after the first fitting.'}]}),
+ saveVisitor:async()=>({id:'m1'}),saveAgent:async reply=>{agent.push(reply);return {};},onTurn:()=>{},
+ figures:{support:()=>extra,onCut:()=>{cuts.n++;sent.push({type:'say',text:FIGURE_CORRECTION});}}});
+const lookupTurn=async(brain:any,question:string)=>{
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:question});
+ await brain.handle({...done([msg('Let me check that for you.'),call('search_knowledge',{query:question})]),response:{id:'r1',status:'completed',output:[msg('Let me check that for you.'),call('search_knowledge',{query:question})]}});
+};
+
+test('H-REL-2 (a): an invented price is cut before the end of its sentence, corrected once, and never saved',async()=>{
+ const sent:any[]=[],agent:any[]=[],cuts={n:0};const brain=figureBrain(sent,agent,[],cuts);
+ await lookupTurn(brain,'How much are your gowns?');
+ const reply='Our gowns start from £950. Alterations are £200 each, and the team will confirm.';
+ const before=sent.length;
+ await stream(brain,'r2',reply);
+ const cancelAt=sent.findIndex((e,i)=>i>=before&&e.type==='response.cancel');
+ assert.ok(cancelAt>0,'Stopped while streaming');
+ const heard=sent.slice(before,cancelAt).length;assert.ok(heard>=0);
+ assert.equal(sent[cancelAt+1].type,'output_audio_buffer.clear','Queued audio cleared at once');
+ assert.equal(cuts.n,1,'One correction');
+ await brain.handle({type:'response.done',response:{id:'r2',status:'cancelled',output:[msg('Our gowns start from £950. Alterations are £200')]}});
+ assert.equal(agent.length,1);assert.equal(agent[0].figureCut,true);
+ assert.equal(agent[0].text,'Our gowns start from £950.','The saved reply keeps the supported sentence and drops the one with the invented figure');
+ assert.ok(!agent[0].text.includes('200'));
+});
+
+test('H-REL-2 (a): the cut happens before the sentence with the figure ends, and a figure at the very end is still caught',async()=>{
+ // Streamed one character at a time: the stop comes as soon as the figure's digits are complete.
+ const sent:any[]=[],agent:any[]=[],cuts={n:0};const brain=figureBrain(sent,agent,[],cuts);
+ await lookupTurn(brain,'How long is delivery?');
+ const reply='Delivery takes 12 weeks from ordering.';
+ let cutAfter=-1;for(let i=0;i<reply.length;i++){await brain.handle({type:'response.output_audio_transcript.delta',response_id:'r2',delta:reply[i]});if(cutAfter<0&&cuts.n)cutAfter=i;}
+ assert.ok(cutAfter>0&&cutAfter<reply.indexOf(' from'),'Stopped at "12 " before the sentence ends (at character '+cutAfter+')');
+ // A reply whose last words are the figure: the end-of-reply check stops the rest of its audio and keeps it out.
+ const sent2:any[]=[],agent2:any[]=[],cuts2={n:0};const brain2=figureBrain(sent2,agent2,[],cuts2);
+ await lookupTurn(brain2,'How much is a fitting?');
+ await stream(brain2,'r2','A fitting is free. The deposit is 150');
+ await brain2.handle({type:'response.done',response:{id:'r2',status:'completed',output:[msg('A fitting is free. The deposit is 150')]}});
+ assert.equal(cuts2.n,1);assert.ok(sent2.some(e=>e.type==='output_audio_buffer.clear'));
+ assert.equal(agent2[0].text,'A fitting is free.');assert.equal(agent2[0].figureCut,true);
+});
+
+test('H-REL-2 (b): supported figures play on: lookups, the core pack, the visitor\'s words, approved answers and other formats of the same figure',async()=>{
+ const sent:any[]=[],agent:any[]=[],cuts={n:0};const brain=figureBrain(sent,agent,['Approved: We are open 9am to 5pm, Monday to Saturday.'],cuts);
+ await lookupTurn(brain,'We have 4 guests coming, how much are gowns?');
+ const reply='Gowns start from 950 pounds, which is £950.00, and fittings last 90 minutes. Your 4 guests are welcome, and we are open 9am to 5pm.';
+ await stream(brain,'r2',reply,3);
+ await brain.handle({type:'response.done',response:{id:'r2',status:'completed',output:[msg(reply)]}});
+ assert.equal(cuts.n,0,'Nothing cut');assert.ok(!sent.some(e=>e.type==='response.cancel'));
+ assert.equal(agent[0].text,reply);assert.equal(agent[0].figureCut,undefined);
+});
+
+test('H-REL-2 (b): no false positives over the evaluation corpus (evaluation/journeys.json)',async()=>{
+ const journeys=JSON.parse(readFileSync('evaluation/journeys.json','utf8')).journeys;
+ let supported=0,falseCuts=0,invented=0,missed=0;
+ for(const journey of journeys){
+  const facts:string[]=journey.approved_facts||[];
+  for(const fact of facts.filter(f=>/\d/.test(f))){
+   // The approved wording, and the same figures written another way (no symbol or commas, "pounds").
+   const variants=[fact,fact.replace(/£([\d,]+)/g,(_m,n)=>n.replace(/,/g,'')+' pounds'),fact.replace(/,(?=\d{3})/g,'')];
+   for(const variant of variants){supported++;
+    for(const size of [1,4,9]){let cut=false;for(let i=size;i<=variant.length+size;i+=size){if(unsupportedFigureSoFar(variant.slice(0,i),[...facts,...journey.turns]))cut=true;}
+     if(cut||unsupportedFigureSoFar(variant,[...facts,...journey.turns],{final:true}))falseCuts++;}}
+   // The same sentence with one figure changed: it must be stopped.
+   // Changed to a number that appears nowhere in the journey (its digits plus 1,007, then 9 appended).
+   const changed=fact.replace(/\d[\d,]*/,m=>String(Number(m.replace(/,/g,''))+1007)+'9');invented++;
+   if(!unsupportedFigureSoFar(changed,[...facts,...journey.turns],{final:true}))missed++;
+  }
+ }
+ assert.ok(supported>=100,'corpus size '+supported);
+ console.log('H-REL-2 corpus: '+supported+' supported replies x 3 stream sizes, '+falseCuts+' cut; '+invented+' invented figures, '+missed+' missed');
+ assert.equal(falseCuts,0,'False positives over '+supported+' supported replies, each streamed three ways');
+ assert.equal(missed,0,'Invented figures missed over '+invented);
+});
+
+test('H-REL-2 (c): LIVE_UNSOURCED_FIGURES=flag (the default) keeps today\'s behaviour exactly (nothing cut, the audit flags the figure)',async()=>{
+ const before=process.env.LIVE_UNSOURCED_FIGURES;
+ try{process.env.LIVE_UNSOURCED_FIGURES='hold';assert.equal(unsourcedFiguresMode(),'hold');process.env.LIVE_UNSOURCED_FIGURES='flag';assert.equal(unsourcedFiguresMode(),'flag');delete process.env.LIVE_UNSOURCED_FIGURES;assert.equal(unsourcedFiguresMode(),'flag','flag is the default (audit H-RC21-3)');}
+ finally{if(before===undefined)delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=before;}
+ // Flag mode: live-voice.ts passes no `figures`, so the brain runs as before this change.
+ const sent:any[]=[],agent:any[]=[];
+ const brain=createLiveVoiceBrain({send:e=>sent.push(e),core:'Fittings last 90 minutes.',tools:async()=>({results:[{source:'Prices',text:'Gowns from £950.'}]}),
+  saveVisitor:async()=>({id:'m1'}),saveAgent:async reply=>{agent.push(reply);return {};},onTurn:()=>{}});
+ await lookupTurn(brain,'How much are alterations?');
+ const reply='Alterations are £200 each.';const before2=sent.length;
+ await stream(brain,'r2',reply);
+ assert.equal(sent.length,before2,'Nothing is sent while the reply streams');
+ await brain.handle({type:'response.done',response:{id:'r2',status:'completed',output:[msg(reply)]}});
+ assert.equal(agent[0].text,reply);assert.equal(agent[0].figureCut,undefined);
+ assert.deepEqual(agent[0].audit.unsupported,['£200'],'The figure is flagged on the reply, as today');
+});
+
+// KNOWN RC2.2 (audit H-RC21-3): the auditor's probes, recording what `hold` does TODAY. These are wrong results kept on
+// purpose so RC2.2 can see them change; hold is off by default for this reason. Do not "fix" them by weakening a check.
+test('KNOWN RC2.2: hold mode today cuts these correct answers (false cuts) and misses a price the visitor said first',()=>{
+ const cuts=(reply:string,support:string[])=>!!unsupportedFigureSoFar(reply,support,{final:true});
+ assert.equal(cuts('We open at 9:30.',['We open at 9.30am.']),true,'"9:30" against "9.30am": cut today (RC2.2: times)');
+ assert.equal(cuts('We open at 9.30am.',['We open at 9:30.']),true,'"9.30am" against "9:30": cut today (RC2.2: times)');
+ assert.equal(cuts('We are open 7 days a week.',['Open every day.']),true,'"7 days a week" against "Open every day": cut today (RC2.2: number words)');
+ assert.equal(cuts('You can bring up to 3 guests.',['Brides may bring three guests.']),true,'"up to 3 guests" against "three guests": cut today (RC2.2: number words)');
+ assert.equal(cuts('Appointments last 90 minutes.',['Appointments last an hour and a half.']),true,'"90 minutes" against "an hour and a half": cut today (RC2.2: units)');
+ assert.equal(cuts('Book 2 weeks ahead.',['Please book two weeks ahead.']),true,'"Book 2 weeks ahead." against "two weeks": cut today (RC2.2: number words)');
+ assert.equal(cuts('Yes, that one is £500.',['Is the Ava gown £500?']),false,'A made-up price confirmed from the visitor\'s own words: missed today (RC2.2: visitor currency is not support)');
+ assert.match(FIGURE_CORRECTION,/get back to you/,'The correction always offers a callback today, also on guarded and no-callback calls (RC2.2)');
+});
+
+test('H-RC21-3: with the default (flag) nothing is cut, even for a figure nothing supports, and nothing extra is sent',async()=>{
+ const before=process.env.LIVE_UNSOURCED_FIGURES;delete process.env.LIVE_UNSOURCED_FIGURES;
+ try{assert.equal(unsourcedFiguresMode(),'flag');}finally{if(before!==undefined)process.env.LIVE_UNSOURCED_FIGURES=before;}
+ const sent:any[]=[],agent:any[]=[];
+ const brain=createLiveVoiceBrain({send:e=>sent.push(e),tools:async()=>({results:[]}),saveVisitor:async()=>({id:'m1'}),saveAgent:async reply=>{agent.push(reply);return {};},onTurn:()=>{}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'When do you open?'});
+ const reply='We open at 9:30 and appointments last 90 minutes.';
+ await stream(brain,'r1',reply,2);
+ await brain.handle({type:'response.done',response:{id:'r1',status:'completed',output:[msg(reply)]}});
+ assert.deepEqual(sent,[],'No cancel, no clear, no correction');
+ assert.equal(agent[0].text,reply);assert.equal(agent[0].figureCut,undefined);
 });
