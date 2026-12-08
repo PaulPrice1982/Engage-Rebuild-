@@ -11,8 +11,13 @@
 // "RC2.1 speed: measuring against 1 s and 2 s"). No OpenAI key is used or needed; no network call leaves the process.
 //
 //   node --import tsx scripts/latency-bench.ts [--samples 20] [--concurrency 4] [--profile timings.json]
-//     [--paths typed,converse,live_voice] [--seed 1] [--json] [--out report.json]
+//     [--paths typed_browser,typed,converse,live_voice] [--seed 1] [--json] [--out report.json]
+//   node --import tsx scripts/latency-bench.ts --print-profile > timings.json    (a profile to edit)
 //
+// Paths: typed_browser is the measurement point for typed chat: the widget in Chromium, Enter to the reply drawn.
+// typed drives the same requests without a browser (quicker, for comparison). converse is spoken turns through
+// converseWithAgent. live_voice is Live voice: end of speech to first audio, and the server's own time from Live's
+// tool call to its response.create (Server p95 column). Live rounds per turn are reported for every Live row.
 // --profile takes a JSON file with any subset of DEFAULT_PROFILE (deep merged), for example real Dev timings.
 // Synthetic data only. Never run against a real database: it creates its own temporary SQLite file.
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
@@ -170,11 +175,14 @@ function liveTextStub(profile:any){
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-type Sample={path:string,cls:string,ms:number,server_ms:number|null,delivery:string,engine:string,ok:boolean,error?:string,stages?:any};
-const STAGES=['knowledge_fetch_ms','answer_generation_ms','answer_verification_ms','qualification_ms','live_first_text_ms','total_ms'];
-const stagesOf=(trace:any)=>Object.fromEntries(STAGES.filter(k=>Number.isFinite(Number(trace?.timings?.[k]))).map(k=>[k,Math.round(Number(trace.timings[k]))]));
+type Sample={path:string,cls:string,ms:number,server_ms:number|null,delivery:string,engine:string,ok:boolean,error?:string,stages?:any,live_rounds?:number};
+const STAGES=['knowledge_fetch_ms','answer_generation_ms','answer_verification_ms','qualification_ms','live_first_text_ms','total_ms','server_tool_to_response_create_ms'];
+// Live model rounds in a typed turn: one when Live answered (or only saved a detail) in its first response, two when it
+// asked for a lookup first. Read from the turn trace's recorded tool calls; 0 when Live was not used.
+const liveRounds=(trace:any)=>trace?.engine!=='live'||trace?.delivery==='guard'||trace?.delivery==='repeat_question'?0:(Array.isArray(trace?.lookups)&&trace.lookups.some((n:string)=>n!=='record_details')?2:1);
+const stagesOf=(trace:any)=>Object.fromEntries(STAGES.filter(k=>trace?.timings?.[k]!==undefined&&Number.isFinite(Number(trace.timings[k]))).map(k=>[k,Math.round(Number(trace.timings[k]))]));
 
-export async function runBench({samples=20,concurrency=4,profilePath='',paths=['typed','converse','live_voice'],seed=1}:{samples?:number,concurrency?:number,profilePath?:string,paths?:string[],seed?:number}={}){
+export async function runBench({samples=20,concurrency=4,profilePath='',paths=['typed_browser','typed','converse','live_voice'],seed=1}:{samples?:number,concurrency?:number,profilePath?:string,paths?:string[],seed?:number}={}){
  const profile=loadProfile(profilePath);random=rng(seed);SPREAD=Number(profile.spread)||1;
  const dir=mkdtempSync(join(tmpdir(),'engage-latency-'));
  const ORIGIN='https://latency.invalid';
@@ -235,7 +243,7 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
    const list=(QUESTIONS as any)[cls];const t=await typedTurn('chatWithAgent',list[i%list.length],conv);
    const trace=conv.id?await lastTrace(conv.id):{};
    const ok=t.status===200&&!!t.data?.answer&&!t.data?.error;
-   return {path:'typed',cls,ms:t.ms,stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok,...(ok?{}:{error:'status '+t.status+' '+String(t.data?.error||'').slice(0,80)})};
+   return {path:'typed',cls,ms:t.ms,live_rounds:liveRounds(trace),stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok,...(ok?{}:{error:'status '+t.status+' '+String(t.data?.error||'').slice(0,80)})};
   };
 
   // Voice, converseWithAgent (spoken turns on the earlier engine): speech recognition, the real handler with
@@ -259,7 +267,7 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
    const list=(QUESTIONS as any)[cls];const t=await converseTurn(list[i%list.length],conv);
    const trace=conv.id?await lastTrace(conv.id):{};
    const ok=t.status===200&&!!t.data?.answer;
-   return {path:'converse',cls,ms:t.ms,stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok,...(ok?{}:{error:'status '+t.status+' '+String(t.data?.error||'').slice(0,80)})};
+   return {path:'converse',cls,ms:t.ms,live_rounds:liveRounds(trace),stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok,...(ok?{}:{error:'status '+t.status+' '+String(t.data?.error||'').slice(0,80)})};
   };
 
   // Voice, Live (the default): a real call is started through manageLiveVoice; the Realtime side connection is a fake
@@ -267,6 +275,59 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
   // sides. Timed from the end of the visitor's speech (the turn-detection silence is added) to the first audio of the
   // answer reaching the visitor. Instant replies are given to Live in its instructions, so Live speaks them with no
   // lookup; an answer to Live's own question saves the detail and speaks the next question; a question gets a lookup.
+
+  // Typed in a real browser (Chromium through Playwright): the widget page served by Vite from src, as in
+  // scripts/e2e-booking.mjs, talking to this API. Timed inside the page from the Enter key to the animation frame in
+  // which the reply's words are first in the page, so polling, rendering and the browser's own work are all included.
+  // The network round trip is added per API request (network.rtt_ms, half each way) by holding the request and the
+  // response in the browser's request router.
+  let browser:any=null,viteServer:any=null,widgetOrigin='';
+  const browserSetup=async()=>{
+   if(browser)return;
+   const root=process.cwd();
+   const {createServer}=await import('vite');const react=(await import('@vitejs/plugin-react')).default;
+   viteServer=await createServer({root,configFile:false,logLevel:'error',plugins:[react()],resolve:{alias:{'@':join(root,'src')}},
+    server:{port:5291,strictPort:false,host:'127.0.0.1',
+    // In production the widget frame is served from the API's own origin; the proxy presents that origin to the API.
+    proxy:{'/api':{target:base,configure:(proxy:any)=>proxy.on('proxyReq',(request:any)=>request.setHeader('origin',ORIGIN))}}}});
+   await viteServer.listen();widgetOrigin=String(viteServer.resolvedUrls?.local?.[0]||'http://127.0.0.1:5291/').replace(/\/$/,'');
+   await store.entity('Workspace').update(tenant.workspaceId,{allowed_origins:[ORIGIN,widgetOrigin]});
+   // The repository's playwright-core with the machine's Chromium (CHROME_PATH, else the preinstalled browser).
+   const {chromium}=await import('playwright-core');
+   browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/opt/pw-browsers/chromium',headless:true,args:['--no-sandbox']});
+   // The first load compiles the widget; it is not timed.
+   const page=await browser.newPage();await page.goto(widgetOrigin+'/widget?key='+encodeURIComponent(tenant.key),{waitUntil:'domcontentloaded'});
+   await page.locator('textarea').waitFor({timeout:process.env.LATENCY_BENCH_DEBUG?30000:120000}).catch(async(e:any)=>{if(process.env.LATENCY_BENCH_DEBUG){await page.screenshot({path:'.bench-shot.png'});process.stdout.write('PAGE '+(await page.locator('body').innerText()).slice(0,800)+'\n');}throw e;});await page.close();
+  };
+  const INSTANT_ANSWERS=['A design visit lasts about one hour','Our showroom is open Monday to Saturday','fully insulated','ten year structural warranty'];
+  const markersFor=(cls:string,i:number)=>cls==='instant'?[INSTANT_ANSWERS[i%INSTANT_ANSWERS.length]]:cls==='own_question'?['How soon would you like it installed?']:[FOLLOW_UP,'I will check that with the team'];
+  const browserSend=async(page:any,text:string,markers:string[])=>{
+   await page.locator('textarea').fill(text);
+   // Plain text, not a compiled function: tsx adds helpers to compiled functions that do not exist in the page.
+   await page.evaluate(`(()=>{const markers=${JSON.stringify(markers)};const w=window;
+    const count=()=>{const t=document.body.innerText;return markers.reduce((n,m)=>n+t.split(m).length-1,0);};
+    const before=count();w.__benchStart=0;w.__benchShown=0;
+    document.querySelector('textarea').addEventListener('keydown',e=>{if(e.key==='Enter'&&!w.__benchStart)w.__benchStart=performance.now();},{capture:true,once:true});
+    const watch=()=>{if(w.__benchStart&&count()>before){w.__benchShown=performance.now();return;}requestAnimationFrame(watch);};requestAnimationFrame(watch);})()`);
+   await page.locator('textarea').press('Enter');
+   await page.waitForFunction('window.__benchShown>0',null,{timeout:60000});
+   return page.evaluate('window.__benchShown-window.__benchStart');
+  };
+  const browserSample=async(cls:string,i:number):Promise<Sample>=>{
+   await browserSetup();
+   const context=await browser.newContext();const page=await context.newPage();
+   try{
+    await page.route('**/api/functions/**',async(route:any)=>{try{const half=rtt()/2;await sleep(half);const response=await route.fetch();await sleep(half);await route.fulfill({response});}catch{/* the page closed mid-request */}});
+    await page.goto(widgetOrigin+'/widget?key='+encodeURIComponent(tenant.key),{waitUntil:'domcontentloaded'});
+    await page.locator('textarea').waitFor({timeout:60000});
+    if(cls==='own_question')await browserSend(page,QUESTIONS.plain[i%QUESTIONS.plain.length],markersFor('plain',i));
+    const list=(QUESTIONS as any)[cls];
+    const ms=await browserSend(page,list[i%list.length],markersFor(cls,i));
+    const conversationId=await page.evaluate(`(()=>{try{return JSON.parse(sessionStorage.getItem(${JSON.stringify('detent_session_'+tenant.key)})||'{}').id||'';}catch{return '';}})()`);
+    const trace=conversationId?await lastTrace(conversationId):{};
+    return {path:'typed_browser',cls,ms,live_rounds:liveRounds(trace),stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok:Number.isFinite(ms)&&ms>0};
+   }finally{await context.close().catch(()=>{});}
+  };
   let starting:Promise<void>=Promise.resolve();
   const liveVoiceSample=async(cls:string,i:number):Promise<Sample>=>{
    const lv=profile.live_voice;const addr=nextIp();
@@ -287,7 +348,7 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
     if(kind==='speak'){
      await sleep(jitter(lv.ttfa_ms));const first=performance.now();emit({type:'output_audio_buffer.started'});
      emit({type:'response.done',response:{id,status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Our showroom is open Monday to Saturday, 9am to 5pm.'}]}]}});
-     emit({type:'output_audio_buffer.stopped'});return first-speechEnd+jitter(lv.playout_ms);
+     emit({type:'output_audio_buffer.stopped'});return {ms:first-speechEnd+jitter(lv.playout_ms),rounds:1,tool:null as number|null};
     }
     const name=kind==='lookup'?'search_knowledge':'record_details';
     const args=kind==='lookup'?{query:text}:{details:text};
@@ -296,32 +357,36 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
     // Saving a detail is said in the same response ("Lovely, and how soon...?"): its audio starts with the call.
     if(kind==='save'){const first=performance.now();emit({type:'output_audio_buffer.started'});
      emit({type:'response.done',response:{id,status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Lovely. How soon would you like it installed?'}]},{type:'function_call',name,call_id:'c'+n,arguments:JSON.stringify(args)}]}});
-     emit({type:'output_audio_buffer.stopped'});return first-speechEnd+jitter(lv.playout_ms);}
+     emit({type:'output_audio_buffer.stopped'});return {ms:first-speechEnd+jitter(lv.playout_ms),rounds:1,tool:null as number|null};}
     await sleep(jitter(lv.sideband_one_way_ms));
+    // Server time on the Live voice path: from the tool call reaching Engage to Engage asking Live for the answer
+    // (response.create), which covers the transcript wait, the real lookup and the function output.
+    const asked=performance.now();
     emit({type:'response.done',response:{id,status:'completed',output:[{type:'function_call',name,call_id:'c'+n,arguments:JSON.stringify(args)}]}});
     const sent=await Promise.race([replied,sleep(15000).then(()=>NaN)]);
-    if(!Number.isFinite(sent))return NaN;
+    if(!Number.isFinite(sent))return {ms:NaN,rounds:2,tool:null};
     await sleep(jitter(lv.sideband_one_way_ms));await sleep(jitter(lv.ttfa_ms));
     const first=performance.now();emit({type:'output_audio_buffer.started'});
     emit({type:'response.done',response:{id:id+'b',status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Here is what I found.'}]}]}});
     emit({type:'output_audio_buffer.stopped'});
-    return first-speechEnd+jitter(lv.playout_ms);
+    return {ms:first-speechEnd+jitter(lv.playout_ms),rounds:2,tool:sent-asked};
    };
    try{
     await sleep(50);
     if(cls==='own_question')await turn(QUESTIONS.plain[i%QUESTIONS.plain.length],'lookup',0);
     const list=(QUESTIONS as any)[cls];
-    const ms=await turn(list[i%list.length],cls==='instant'?'speak':cls==='own_question'?'save':'lookup',1);
-    return {path:'live_voice',cls,ms,server_ms:null,delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:Number.isFinite(ms),...(Number.isFinite(ms)?{}:{error:'no response.create from the server'})};
+    const timed=await turn(list[i%list.length],cls==='instant'?'speak':cls==='own_question'?'save':'lookup',1);const ms=timed.ms;
+    return {path:'live_voice',cls,ms,live_rounds:timed.rounds,stages:timed.tool===null?{}:{server_tool_to_response_create_ms:Math.round(timed.tool)},server_ms:timed.tool===null?null:Math.round(timed.tool),delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:Number.isFinite(ms),...(Number.isFinite(ms)?{}:{error:'no response.create from the server'})};
    }finally{await sleep(20);await stop();}
   };
 
-  const runners:Record<string,(cls:string,i:number)=>Promise<Sample>>={typed:typedSample,converse:converseSample,live_voice:liveVoiceSample};
+  const runners:Record<string,(cls:string,i:number)=>Promise<Sample>>={typed:typedSample,typed_browser:browserSample,converse:converseSample,live_voice:liveVoiceSample};
   const results:Sample[]=[];
   for(const path of paths)for(const cls of CLASSES){
    const queue=Array.from({length:samples},(_,i)=>i);
    await Promise.all(Array.from({length:Math.max(1,concurrency)},async()=>{for(let i=queue.shift();i!==undefined;i=queue.shift())results.push(await runners[path](cls,i).catch((e:any)=>({path,cls,ms:NaN,server_ms:null,delivery:'',engine:'',ok:false,error:String(e?.message||e).slice(0,120)})));}));
   }
+  if(browser)await browser.close().catch(()=>{});if(viteServer)await viteServer.close().catch(()=>{});
   server.close();
   return report(results,profile,{samples,concurrency,seed});
  }finally{
@@ -337,25 +402,27 @@ export function report(results:Sample[],profile:any,run:any){
   const set=results.filter(r=>r.path===path&&r.cls===cls);if(!set.length)continue;
   const good=set.filter(r=>r.ok&&Number.isFinite(r.ms)).map(r=>r.ms),target=TARGET_FOR[cls],p95=percentile(good,95);
   const deliveries:Record<string,number>={};for(const r of set)deliveries[r.delivery||'none']=(deliveries[r.delivery||'none']||0)+1;
+  const rounds:Record<string,number>={};for(const r of set)if(r.live_rounds!==undefined)rounds[String(r.live_rounds)]=(rounds[String(r.live_rounds)]||0)+1;
   const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length)stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);}
   const server=set.map(r=>r.server_ms).filter((v):v is number=>Number.isFinite(v as number));
-  rows.push({path,cls,label:CLASS_LABEL[cls],samples:set.length,failed:set.length-good.length,p50_ms:percentile(good,50),p95_ms:p95,server_p95_ms:percentile(server,95),stages,target_ms:target,
+  rows.push({path,cls,label:CLASS_LABEL[cls],samples:set.length,failed:set.length-good.length,p50_ms:percentile(good,50),p95_ms:p95,server_p95_ms:percentile(server,95),live_rounds:rounds,stages,target_ms:target,
    status:p95===null||good.length<set.length?'invalid':p95<=target?'pass':'fail',deliveries,errors:[...new Set(set.filter(r=>!r.ok).map(r=>r.error))].slice(0,3)});
  }
  return {profile:profile.name,run,targets:TARGETS,rows,provider_calls:providerCalls.reduce((acc:any,c)=>{acc[c.kind]=(acc[c.kind]||0)+1;return acc;},{})};
 }
 
-const PATH_LABEL:Record<string,string>={typed:'Typed (Live), reply on screen',converse:'Voice, converseWithAgent, first audio',live_voice:'Voice, Live (default), first audio'};
+const PATH_LABEL:Record<string,string>={typed:'Typed (Live), reply on screen (widget loop, server timer)',typed_browser:'Typed (Live), reply on screen in Chromium',converse:'Voice, converseWithAgent, first audio',live_voice:'Voice, Live (default), first audio'};
 export function table(result:any){
- const lines=['| Path | Reply type | Samples | p50 | p95 | Target | Result | Delivered as |','|---|---|---|---|---|---|---|---|'];
+ const lines=['| Path | Reply type | Samples | p50 | p95 | Target | Result | Server p95 (Live voice: tool call to response.create) | Live rounds | Delivered as |','|---|---|---|---|---|---|---|---|---|---|'];
  const s=(ms:number|null)=>ms===null?'n/a':(ms/1000).toFixed(2)+' s';
- for(const r of result.rows)lines.push('| '+(PATH_LABEL[r.path]||r.path)+' | '+r.label+' | '+r.samples+(r.failed?' ('+r.failed+' failed)':'')+' | '+s(r.p50_ms)+' | '+s(r.p95_ms)+' | under '+s(r.target_ms)+' | '+r.status.toUpperCase()+' | '+Object.entries(r.deliveries).map(([k,v])=>k+' '+v).join(', ')+' |');
+ for(const r of result.rows)lines.push('| '+(PATH_LABEL[r.path]||r.path)+' | '+r.label+' | '+r.samples+(r.failed?' ('+r.failed+' failed)':'')+' | '+s(r.p50_ms)+' | '+s(r.p95_ms)+' | under '+s(r.target_ms)+' | '+r.status.toUpperCase()+' | '+(r.server_p95_ms===null?'n/a':r.server_p95_ms+' ms')+' | '+(Object.entries(r.live_rounds||{}).map(([k,v])=>k+': '+v).join(', ')||'n/a')+' | '+Object.entries(r.deliveries).map(([k,v])=>k+' '+v).join(', ')+' |');
  return lines.join('\n');
 }
 
+if(import.meta.url===new URL('file://'+process.argv[1]).href&&process.argv.includes('--print-profile')){process.stdout.write(JSON.stringify(DEFAULT_PROFILE,null,1)+'\n');process.exit(0);}
 if(import.meta.url===new URL('file://'+process.argv[1]).href){
  const arg=(name:string,fallback:string)=>{const i=process.argv.indexOf('--'+name);return i<0?fallback:process.argv[i+1];};
- const result=await runBench({samples:Number(arg('samples','20')),concurrency:Number(arg('concurrency','4')),profilePath:arg('profile',''),paths:arg('paths','typed,converse,live_voice').split(',').map(s=>s.trim()).filter(Boolean),seed:Number(arg('seed','1'))});
+ const result=await runBench({samples:Number(arg('samples','20')),concurrency:Number(arg('concurrency','4')),profilePath:arg('profile',''),paths:arg('paths','typed_browser,typed,converse,live_voice').split(',').map(s=>s.trim()).filter(Boolean),seed:Number(arg('seed','1'))});
  const out=arg('out','');if(out)writeFileSync(out,JSON.stringify(result,null,1));
  if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(result)+'\n');
  else console.log('Profile: '+result.profile+'\n\n'+table(result)+'\n\nProvider calls replayed: '+JSON.stringify(result.provider_calls));
