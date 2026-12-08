@@ -11,7 +11,8 @@
 // "RC2.1 speed: measuring against 1 s and 2 s"). No OpenAI key is used or needed; no network call leaves the process.
 //
 //   node --import tsx scripts/latency-bench.ts [--samples 20] [--concurrency 4] [--profile timings.json]
-//     [--paths typed_browser,typed,converse,live_voice] [--seed 1] [--json] [--out report.json]
+//     [--paths typed_browser,typed_browser_buffered,typed,converse,live_voice] [--browser-concurrency 5] [--seed 1]
+//     [--json] [--out report.json]
 //   node --import tsx scripts/latency-bench.ts --print-profile > timings.json    (a profile to edit)
 //
 // Paths: typed_browser is the measurement point for typed chat: the widget in Chromium, Enter to the reply drawn.
@@ -194,7 +195,7 @@ const STAGES=['knowledge_fetch_ms','answer_generation_ms','answer_verification_m
 const liveRounds=(trace:any)=>trace?.engine!=='live'||trace?.delivery==='guard'||trace?.delivery==='repeat_question'?0:(Array.isArray(trace?.lookups)&&trace.lookups.some((n:string)=>n!=='record_details')?2:1);
 const stagesOf=(trace:any)=>Object.fromEntries(STAGES.filter(k=>trace?.timings?.[k]!==undefined&&Number.isFinite(Number(trace.timings[k]))).map(k=>[k,Math.round(Number(trace.timings[k]))]));
 
-export async function runBench({samples=20,concurrency=4,profilePath='',paths=['typed_browser','typed_browser_buffered','typed','converse','live_voice'],seed=1}:{samples?:number,concurrency?:number,profilePath?:string,paths?:string[],seed?:number}={}){
+export async function runBench({samples=20,concurrency=4,browserConcurrency=5,profilePath='',paths=['typed_browser','typed_browser_buffered','typed','converse','live_voice'],seed=1}:{samples?:number,concurrency?:number,browserConcurrency?:number,profilePath?:string,paths?:string[],seed?:number}={}){
  const profile=loadProfile(profilePath);random=rng(seed);SPREAD=Number(profile.spread)||1;
  const dir=mkdtempSync(join(tmpdir(),'engage-latency-'));
  const ORIGIN='https://latency.invalid';
@@ -362,8 +363,12 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
      }
      await sleep(half);await route.fulfill({response});
     }catch{/* the page closed mid-request */}});
-    await page.goto(widgetOrigin+'/widget?key='+encodeURIComponent(tenant.key),{waitUntil:'domcontentloaded'});
-    await page.locator('textarea').waitFor({timeout:60000});
+    // Loading the widget is set-up, not timed: on a busy machine (the full test suite) a load can be slow, so it gets
+    // 120 s and one retry. The timed turn itself is never retried.
+    for(let attempt=0;;attempt++){
+     try{await page.goto(widgetOrigin+'/widget?key='+encodeURIComponent(tenant.key),{waitUntil:'domcontentloaded',timeout:120000});await page.locator('textarea').waitFor({timeout:120000});break;}
+     catch(error){if(attempt>=1)throw error;}
+    }
     if(cls==='own_question')await browserSend(page,QUESTIONS.plain[i%QUESTIONS.plain.length],markersFor('plain',i));
     const list=(QUESTIONS as any)[cls];
     const t=await browserSend(page,list[i%list.length],markersFor(cls,i));
@@ -445,11 +450,13 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
   const results:Sample[]=[];
   for(const path of paths)for(const cls of PATH_CLASSES[path]||CLASSES){
    const queue=Array.from({length:samples},(_,i)=>i);
-   await Promise.all(Array.from({length:Math.max(1,concurrency)},async()=>{for(let i=queue.shift();i!==undefined;i=queue.shift())results.push(await runners[path](cls,i).catch((e:any):Sample=>({path,cls,first:NaN,useful:NaN,full:null,holding:false,server_ms:null,delivery:'',engine:'',ok:false,error:String(e?.message||e).slice(0,120)})));}));
+   // Browser pages are heavy: at most browserConcurrency at once, so the browser itself does not become the bottleneck.
+   const lanes=path.startsWith('typed_browser')?Math.min(concurrency,browserConcurrency):concurrency;
+   await Promise.all(Array.from({length:Math.max(1,lanes)},async()=>{for(let i=queue.shift();i!==undefined;i=queue.shift())results.push(await runners[path](cls,i).catch((e:any):Sample=>({path,cls,first:NaN,useful:NaN,full:null,holding:false,server_ms:null,delivery:'',engine:'',ok:false,error:String(e?.message||e).slice(0,120)})));}));
   }
   if(browser)await browser.close().catch(()=>{});if(viteServer)await viteServer.close().catch(()=>{});
   server.close();
-  return report(results,profile,{samples,concurrency,seed});
+  return report(results,profile,{samples,concurrency,browserConcurrency,seed});
  }finally{
   console.error=quiet;
   try{const store=await import('../server/runtime/store.ts');await store.closeDatabase?.();}catch{/* closed */}
@@ -494,7 +501,7 @@ export function table(result:any){
 if(import.meta.url===new URL('file://'+process.argv[1]).href&&process.argv.includes('--print-profile')){process.stdout.write(JSON.stringify(DEFAULT_PROFILE,null,1)+'\n');process.exit(0);}
 if(import.meta.url===new URL('file://'+process.argv[1]).href){
  const arg=(name:string,fallback:string)=>{const i=process.argv.indexOf('--'+name);return i<0?fallback:process.argv[i+1];};
- const result=await runBench({samples:Number(arg('samples','20')),concurrency:Number(arg('concurrency','4')),profilePath:arg('profile',''),paths:arg('paths','typed_browser,typed_browser_buffered,typed,converse,live_voice').split(',').map(s=>s.trim()).filter(Boolean),seed:Number(arg('seed','1'))});
+ const result=await runBench({samples:Number(arg('samples','20')),concurrency:Number(arg('concurrency','4')),browserConcurrency:Number(arg('browser-concurrency','5')),profilePath:arg('profile',''),paths:arg('paths','typed_browser,typed_browser_buffered,typed,converse,live_voice').split(',').map(s=>s.trim()).filter(Boolean),seed:Number(arg('seed','1'))});
  const out=arg('out','');if(out)writeFileSync(out,JSON.stringify(result,null,1));
  if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(result)+'\n');
  else console.log('Profile: '+result.profile+'\n\n'+table(result)+'\n\nProvider calls replayed: '+JSON.stringify(result.provider_calls));

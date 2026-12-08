@@ -155,9 +155,9 @@ test('the widget records on-screen time once, only for a reply in its own conver
 // listed), or change GATE_DEFAULT below to 'enforce' once the speed streams have landed.
 const GATE_DEFAULT='report';
 const GATE_PATHS=['typed_browser','typed_browser_buffered','converse','live_voice'];
-test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or check), typed in Chromium and voice, default profile',{timeout:600_000},async t=>{
+test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or check), typed in Chromium and voice, default profile',{timeout:900_000},async t=>{
  const {execFile}=await import('node:child_process');const {promisify}=await import('node:util');
- const {stdout}=await promisify(execFile)(process.execPath,['--import','tsx','scripts/latency-bench.ts','--samples','20','--concurrency','20','--paths',GATE_PATHS.join(','),'--json'],{maxBuffer:16*1024*1024,timeout:580_000});
+ const {stdout}=await promisify(execFile)(process.execPath,['--import','tsx','scripts/latency-bench.ts','--samples','20','--concurrency','20','--paths',GATE_PATHS.join(','),'--json'],{maxBuffer:16*1024*1024,timeout:880_000});
  const result=JSON.parse(stdout.trim().split('\n').at(-1) as string);
  const {table}=await import('../../scripts/latency-bench.ts');
  t.diagnostic('\n'+table(result));
