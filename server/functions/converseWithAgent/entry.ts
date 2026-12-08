@@ -25,7 +25,7 @@ import manageLeadRequest from '../manageLeadRequest/entry.ts';
 import {answeredResponse} from '../../shared/conversation-turns.ts';
 import {readLiveForm,requestFormFor,withoutFormQuestions,formFieldQuestions,formFieldFor,formPrefillFor,asksToSayDetails} from '../../shared/live-form.ts';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
-import {VOICE_FORM_LINE} from '../../shared/form-details.ts';
+import {VOICE_FORM_LINE,VOICE_FORM_ALOUD} from '../../shared/form-details.ts';
 import {unheardQuestionPatch} from '../../shared/voice-delivery.ts';
 
 const chatTurns=new Map();
@@ -88,6 +88,8 @@ async function obeyFormRule(response:Response,channel:'text'|'voice'):Promise<Re
  if(channel!=='voice'||form?.status!=='open')return Response.json(data);
  const corrected=withoutFormQuestions(data.answer,form);let answer=corrected.text;
  if(opened&&!/\b(?:form|below)\b/i.test(answer))answer=[answer.trim(),VOICE_FORM_LINE].filter(Boolean).join(' ');
+ // RC2.1 audit M-RC21-2: when the form opens, the caller is always told once how to give the details aloud instead.
+ else if(opened&&!answer.includes(VOICE_FORM_ALOUD))answer=[answer.trim(),VOICE_FORM_ALOUD].filter(Boolean).join(' ');
  if(answer!==String(data.answer??'')){data.answer=answer;if(data.messageId)await Promise.resolve().then(()=>entity('Message').update(data.messageId,{content:answer})).catch(()=>null);}
  if(corrected.removed.length)data.formQuestionReplaced=corrected.removed.length;
  if(dropped){if(data.questionMessageId)await Promise.resolve().then(()=>entity('Message').delete(data.questionMessageId)).catch(()=>null);data.bd={...data.bd,question:null};data.questionMessageId='';}

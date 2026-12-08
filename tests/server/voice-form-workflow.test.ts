@@ -362,13 +362,34 @@ test('RC2.1 rollback voice: the request form is pointed to and recorded with its
  assert.ok(!f.conversation.voice_form,'No spoken form is started');assert.equal(result.data.bd.voiceForm,undefined);
  assert.equal(result.data.bd.detailsRequired,true,'The on-screen form is shown');
  assert.doesNotMatch(result.data.answer,/phone number/i,'The field is not asked aloud');
- assert.equal(result.data.answer,'We can arrange a callback. You can add those details in the form on your screen.');
+ // RC2.1 audit M-RC21-2 (test changed: it asserted a reply that never tells the caller they may give details aloud).
+ assert.equal(result.data.answer,'We can arrange a callback. You can add those details in the form on your screen. If you would rather tell me your details, just say "I\'d rather tell you".');
  assert.equal(result.data.formQuestionReplaced,1);
  assert.equal(f.tables.Message.find((m:any)=>m.id===result.data.messageId).content,result.data.answer,'The stored reply is the corrected one');
  const form=f.conversation.live_form;
  assert.equal(form.status,'open');assert.equal(form.kind,'callback');assert.equal(form.channel,'voice');
  for(const key of ['name','email','phone','details','preferredTime'])assert.ok(form.fields.some((field:any)=>field.key===key),key);
  assert.ok(form.fields.every((field:any)=>Object.keys(field).every(k=>['key','label','concept','type','options'].includes(k))),'Labels only, never a value');
+}));
+
+// RC2.1 audit M-RC21-2: a caller who finds the form hard is told, once, the phrase that lets them give details aloud, on
+// both voice paths, and that phrase starts the spoken form on the older path.
+test('RC2.1 voice: when the form opens the caller hears how to give details aloud, once, and that phrase works',()=>rollback(async()=>{
+ const {VOICE_FORM_LINE,VOICE_FORM_ALOUD,LIVE_VOICE_CONTACT_RULE}=await import('../../server/shared/form-details.ts');
+ assert.ok(VOICE_FORM_LINE.endsWith(VOICE_FORM_ALOUD),'Live is told to say the opt-in with the form line');
+ assert.match(LIVE_VOICE_CONTACT_RULE,/rather tell you their details[^"]*"I'd rather tell you"/,'and how to take the details when the caller asks');
+ const phrase=VOICE_FORM_ALOUD.match(/"([^"]+)"/)![1];
+ assert.ok(asksToSayDetails(phrase),'the phrase offered is one the older path recognises');
+ const f=await fixture();f.conversation.voice_details_aloud=false;
+ chatImpl.reply=(_sent:any,tables:any)=>agentReply(tables,'We can arrange a callback.',{bd:FORM_OPEN});
+ const first=await f.call('Can someone call me?');
+ assert.equal(first.data.answer,'We can arrange a callback. '+VOICE_FORM_LINE,'pointed to the form, with the way to say them aloud');
+ chatImpl.reply=(_sent:any,tables:any)=>agentReply(tables,'Yes, we open at nine.',{bd:FORM_OPEN});
+ const second=await f.call('What time do you open?');
+ assert.equal(second.data.answer,'Yes, we open at nine.','said once, when the form opens, not on every turn');
+ delete chatImpl.reply;
+ const aloud=await f.call(phrase);
+ assert.equal(f.conversation.voice_details_aloud,true);assert.equal(aloud.data.bd.voiceForm.active,true,'the spoken form starts');
 }));
 
 test('RC2.1 rollback voice: a qualification question about a form field is not asked aloud and not counted as asked',()=>rollback(async()=>{
