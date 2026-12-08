@@ -1,5 +1,43 @@
+From 7a2e4a38d0adbe3bb1a8361eb9a61693e347ab6e Mon Sep 17 00:00:00 2001
+From: t <t@t.invalid>
+Date: Tue, 8 Dec 2026 00:04:53 +0000
+Subject: [PATCH 8/8] Accessibility H5, H6, M6 on RC2's Conversation Web
+ designer
+
+Summary:
+RC2 keeps the older Conversation Web designer (drag to move, Tidy layout); the Visio designer that
+the H5 and H6 commit on this branch changes is RC2.1. The same fixes are small on RC2's designer, so
+they are provided here as a patch made against origin/claude/v07-rc2 at 12da56a, for the assembler
+to apply with git apply --binary (or -3). It cannot be a commit on this branch, whose designer is the
+Visio one.
+
+Changes:
+- docs/reviews/a11y-rc2-designer.patch (applies cleanly to 12da56a; CRLF preserved with --binary):
+  - ConversationFlowDesigner.jsx: the focused step gets a 3px selected stroke and a 2px navy outer
+    outline, a focused path a visible 3px navy line (H5); toolbar "Connect this step to..." opens a
+    select of the other steps and calls the same addConnection as the drag (joinSteps); the drag
+    handle is aria-hidden with a tooltip (H6); the chart is role="group" (M6).
+  - src/index.css: .kb-svg-focus:focus-visible draws no browser outline (the chart draws its own).
+  - tests/spec31-ui.mjs: 8 checks on RC2's designer (button offered, handle hidden, list of other
+    steps, join made, no ring before focus, step ring, path ring, role group).
+  - server/content/engage-help.json (CRLF): design-your-conversations explains Connect this step
+    to... and the navy focus outline.
+
+Validation:
+On a worktree of 12da56a with the patch applied: node tests/spec31-ui.mjs passes (258 checks), eslint
+clean, tsc clean, node scripts/test-workflows.mjs exit 0. git apply --check passes on 12da56a.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DiPoYoxcLBySxLNp45sBVT
+---
+ server/content/engage-help.json               |  4 +--
+ .../bd/ConversationFlowDesigner.jsx           | 27 ++++++++++++++-----
+ src/index.css                                 |  2 +-
+ tests/spec31-ui.mjs                           | 20 ++++++++++++++
+ 4 files changed, 43 insertions(+), 10 deletions(-)
+
 diff --git a/server/content/engage-help.json b/server/content/engage-help.json
-index 21e4186..3de5377 100644
+index 62a53c2..0e34fd8 100644
 --- a/server/content/engage-help.json
 +++ b/server/content/engage-help.json
 @@ -584,8 +584,8 @@
@@ -93,19 +131,16 @@ index 70808be..6678e96 100644
     </svg>
    </div>}
 diff --git a/src/index.css b/src/index.css
-index 72120ad..d3fe142 100644
+index 684bbfa..7a1ba56 100644
 --- a/src/index.css
 +++ b/src/index.css
-@@ -164,4 +164,6 @@ h1,h2,h3{letter-spacing:-.035em}
- body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;line-height:40px} .bg-emerald-50{background:#E4F3EA}.text-emerald-800{color:#1F7A4D} .text-rose-600{color:#A32B1F}
- /* Visitor chat (/widget) on phones and tablets: iOS Safari zooms the whole page when a text box under 16px is focused,
-    so every box in the chat is 16px on touch screens. Desktop keeps the smaller size. */
--@media (pointer: coarse){.kb-widget input:not([type=checkbox]):not([type=radio]),.kb-widget textarea,.kb-widget select{font-size:16px}}
+@@ -186,4 +186,4 @@ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;
+  .kb-voice{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding-top:6px;padding-bottom:6px}
+  .kb-voice>details{margin-top:0}
+  .kb-chat-form{padding-top:8px;padding-bottom:8px}
+-}
 \ No newline at end of file
-+@media (pointer: coarse){.kb-widget input:not([type=checkbox]):not([type=radio]),.kb-widget textarea,.kb-widget select{font-size:16px}}
-+/* v0.7 accessibility (H5): Conversation Web designer steps and paths draw their own navy focus outline inside the chart. */
-+.kb-svg-focus:focus-visible{outline:none!important}
-\ No newline at end of file
++}
 diff --git a/tests/spec31-ui.mjs b/tests/spec31-ui.mjs
 index b6699b7..c7b118b 100644
 --- a/tests/spec31-ui.mjs
@@ -137,3 +172,6 @@ index b6699b7..c7b118b 100644
   const summary=webView.journeySummary({status:'completed',result:{counts:{conversations:30},journeys:[{steps:7},{steps:5}],skipped:[]}});
   check(summary==='30 conversations read. 2 journeys with 12 steps added to your draft as Not published. Review each one on the Flow tab, then publish.','the finished upload says what was added and that it is not published');
   let polls=0;const done=await webView.waitForJob(async()=>({data:{job:{id:'j',status:++polls<3?'processing':'completed',progress:{percent:50}}}}),'w1','j',{sleep:async()=>{}});
+-- 
+2.43.0
+

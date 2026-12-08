@@ -1,0 +1,81 @@
+From 07983db47de618b75307147b68a299a73567ae37 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 00:01:36 +0000
+Subject: [PATCH 7/8] Accessibility L8: the chat's holding line is no longer a
+ second live region inside the log
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Summary:
+The conversation history is role="log" (aria-live polite). The "holding" line shown while a reply
+is slow ("Bear with me one moment…", "Restoring your conversation…") was a role="status" live region
+nested inside it, so a screen reader could announce it twice, once for each region. The log is now the
+only live region for what appears in it. The early-answer path was checked: when the full reply
+arrives it replaces the early message in the same render, so an unchanged answer is not re-added and
+not read again. A real screen-reader pass (VoiceOver, TalkBack, NVDA) is still needed to confirm
+replies are read exactly once; that cannot be done in this container.
+
+Changes:
+- src/components/widget/WidgetChat.jsx: the holding line drops role="status" (marked data-holding);
+  it looks the same and the log still announces it as it appears.
+- tests/customer-ui.mjs: 1 check that nothing inside the log is a live region.
+- scripts/e2e-a11y.mjs: in the browser, after a reply, the log has no nested status, alert or
+  aria-live element and is itself polite.
+- Help: no change; nothing a visitor sees changes.
+
+Validation:
+node tests/customer-ui.mjs passes (23 accessibility checks); node --import tsx scripts/e2e-a11y.mjs:
+23 passed, 0 failed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DiPoYoxcLBySxLNp45sBVT
+---
+ scripts/e2e-a11y.mjs                 | 1 +
+ src/components/widget/WidgetChat.jsx | 3 ++-
+ tests/customer-ui.mjs                | 3 +++
+ 3 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/e2e-a11y.mjs b/scripts/e2e-a11y.mjs
+index 33eee2b..45c2630 100644
+--- a/scripts/e2e-a11y.mjs
++++ b/scripts/e2e-a11y.mjs
+@@ -90,6 +90,7 @@ try{
+   check(/TEXTAREA:Your question/.test(await frameFocus(frame)),'H2: focus stays in the question box while the reply is on its way',await frameFocus(frame));
+   await until(async()=>(await log.locator(':scope > div').count())>=before+2&&!(await box.getAttribute('aria-disabled')),60000,'the reply');
+   check(/TEXTAREA:Your question/.test(await frameFocus(frame)),'H2: focus is still in the question box after the reply',await frameFocus(frame));
++  check(await log.evaluate(e=>e.querySelectorAll('[role="status"],[role="alert"],[aria-live]').length===0&&e.getAttribute('aria-live')==='polite'),'L8: the conversation log is the only live region for the replies in it');
+   // H3: the outline of a focused button.
+   const talk=frame.getByRole('button',{name:'Talk to a person'});
+   await box.focus();for(let i=0;i<12&&!/Talk to a person/.test(await frameFocus(frame));i++)await p.keyboard.press('Shift+Tab');
+diff --git a/src/components/widget/WidgetChat.jsx b/src/components/widget/WidgetChat.jsx
+index bc25fe8..d74fffd 100644
+--- a/src/components/widget/WidgetChat.jsx
++++ b/src/components/widget/WidgetChat.jsx
+@@ -568,8 +568,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
+           </div>
+         ))}
+ 
++        {/* L8: no live region of its own: the conversation log around it already announces it once, as it appears. */}
+         {busy && (restoring || slowReply) && (
+-          <div role="status" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
++          <div data-holding="" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
+             <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
+           </div>
+         )}
+diff --git a/tests/customer-ui.mjs b/tests/customer-ui.mjs
+index 28cb3f0..38c6500 100644
+--- a/tests/customer-ui.mjs
++++ b/tests/customer-ui.mjs
+@@ -1126,5 +1126,8 @@ console.log('9 small talk staff rule checks passed.');
+  check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
+  // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
+  check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
++ // L8: the conversation log is the only live region for what appears in it, so a holding line or reply is read once.
++ const logPart=chatSource.slice(chatSource.indexOf('role="log"'),chatSource.indexOf('<div ref={endRef} />'));
++ check(logPart.length>200&&!/role="(?:status|alert)"|aria-live=/.test(logPart.slice(logPart.indexOf('className="kb-scroll'))),'L8: no live region is nested inside the conversation log');
+  console.log(a11yChecks+' accessibility checks passed.');
+ }
+-- 
+2.43.0
+

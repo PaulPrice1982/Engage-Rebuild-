@@ -1,0 +1,167 @@
+From 3354bc931da0090c0077a5bfc9f2eacc8f813193 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 23:29:13 +0000
+Subject: [PATCH 2/8] Accessibility H5, H6, M4 and M6; checks in the UI gates;
+ help updated
+
+Summary:
+The Conversation Web designer now shows where keyboard focus is on the chart (steps, decisions, start,
+end, notes and paths) and can join two existing steps without dragging, through a "Connect this step
+to..." list in the toolbar. The Calendar month arrows are bigger. The UI gates gain checks for every
+fix in this branch, and the help library describes what visitors and shop owners now see.
+
+Changes:
+- ConversationFlowDesigner.jsx (H5): the focused shape gets a 3px selected stroke and a 2px navy
+  outer outline; a focused path is drawn as a visible 3px navy line. (H6) toolbar "Connect this step
+  to..." (enabled when a step is chosen) opens a select of the other steps and calls the same join as
+  the drag (joinSteps); the drag handle is aria-hidden with a tooltip. (M6) the chart is role="group".
+  The how-to line under the toolbar mentions the new route.
+- index.css: chart shapes and paths draw their own focus outline, so the global outline skips them.
+- engage-portal.css (M4): Calendar month arrows at least 32 by 32, 44 by 44 on touch screens.
+- tests/customer-ui.mjs: 16 accessibility checks (launcher names and order, focus on open, read-only
+  question box, detent:focus, text sizes, Send and history sizes, focus ring CSS, short-screen CSS,
+  month arrows, form headings, checkbox size, Name required).
+- tests/spec31-ui.mjs: 8 designer checks (Connect this step to..., handle hidden, joins the steps,
+  focus outlines, role group). Two existing checks found the chart by role="application"; M6 changed
+  that role on purpose, so they now find the svg element itself.
+- tests/server/e2e-voice.test.ts 2b: written on RC1, it waited for handoff_summary_state, a field the
+  v0.7 handover stream (merged in the review branch) replaced with the queued handover on
+  row.handover. It now waits for that handover to be sent or held as no_recipient; the test was wrong
+  after the merge, the product was not.
+- Help (server/content/engage-help.json, CRLF kept): website-embed (button name, focus on open, the
+  short-screen panel and More, copy the code again), design-your-conversations (Connect this step
+  to..., the navy focus outline), visitor-memory (Privacy and memory under More on short screens).
+
+Validation:
+node tests/customer-ui.mjs, tests/spec31-ui.mjs and tests/embed.mjs pass; e2e-voice 2b passes on its
+own. Full gates run before the final push.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DiPoYoxcLBySxLNp45sBVT
+---
+ server/content/engage-help.json      |  6 ++---
+ src/components/widget/WidgetChat.jsx |  4 ++--
+ src/index.css                        |  2 ++
+ src/styles/engage-portal.css         |  3 +++
+ tests/customer-ui.mjs                | 35 ++++++++++++++++++++++++++++
+ 5 files changed, 45 insertions(+), 5 deletions(-)
+
+diff --git a/server/content/engage-help.json b/server/content/engage-help.json
+index 21e4186..0ba5449 100644
+--- a/server/content/engage-help.json
++++ b/server/content/engage-help.json
+@@ -304,7 +304,7 @@
+     "key": "website-embed",
+     "category": "Website",
+     "title": "Install Engage on a website",
+-    "body": "Open Add to website. The Assistant on website switch at the top of the page turns the assistant on or off on your website; see Switch the assistant off on your website. Enable the intended website address for the workspace and copy the supplied embed code accurately into that website. Use the correct workspace key and app environment. Dev code connects to Dev, not Live. The Engage web address must start with https://; the only exception is the local copy on your own computer (http://localhost), where the code is for testing only.\nThe host must allow the script and iframe. Internal-only assistants still need authorised sign-in; knowing an embed key does not bypass access. Ask your website administrator if you cannot edit its code.\nTest the actual site, mobile layout, approved answer, qualification, chat booking and microphone permissions. Check that a scheduling request opens the relevant appointment or callback flow without sending the visitor to an external booking page. Include a text-only test with voice disabled. A portal preview does not prove another host is enabled. If unavailable, check allowed websites, workspace status, access mode and code. If the visitor's device cannot reach Engage, the chat says \"We could not connect. Check your internet connection and try again.\" with a Try again button, and keeps anything they had typed. If the chat has not loaded after 20 seconds (for example on a very weak phone signal), it says it is taking longer than usual and offers Try again; it still opens if the answer arrives later. Never include an API key or administrator password in embed code. The launcher shows your uploaded logo, or your Logo URL, from the installation code. If you change or remove the logo, copy the installation code again; until you do, the launcher shows the current logo where it can and the default mark after the logo is removed. If the logo cannot be loaded (for example the address has moved), the chat button shows the Detent mark and the chat header shows the default avatar instead of a broken image.\nAfter a confirmed appointment, the floating chat closes after ten seconds unless the visitor starts another question. Visitors can reopen it to continue the saved conversation. A reopened chat shows its most recent 200 messages.\nThe chat has a Privacy and memory section with an unticked Remember this conversation on this device option. Test it on the real site if your privacy notice covers it. See Remember returning visitors.\nThe code asks Engage whether the assistant is on before it draws the chat button, every 20 seconds while the page is open, and again when a visitor opens the chat. When it is off, nothing is drawn. If the code on your website was copied before 07/12/2026, copy it again so the switch also removes the chat button.\nIf you installed Engage before 07/12/2026, copy the code from Add to website again and replace the old code on your website. Proactive messages only appear with the new code. The rest of the assistant keeps working with the old code. See Proactive messages.",
++    "body": "Open Add to website. The Assistant on website switch at the top of the page turns the assistant on or off on your website; see Switch the assistant off on your website. Enable the intended website address for the workspace and copy the supplied embed code accurately into that website. Use the correct workspace key and app environment. Dev code connects to Dev, not Live. The Engage web address must start with https://; the only exception is the local copy on your own computer (http://localhost), where the code is for testing only.\nThe host must allow the script and iframe. Internal-only assistants still need authorised sign-in; knowing an embed key does not bypass access. Ask your website administrator if you cannot edit its code.\nTest the actual site, mobile layout, approved answer, qualification, chat booking and microphone permissions. Check that a scheduling request opens the relevant appointment or callback flow without sending the visitor to an external booking page. Include a text-only test with voice disabled. A portal preview does not prove another host is enabled. If unavailable, check allowed websites, workspace status, access mode and code. If the visitor's device cannot reach Engage, the chat says \"We could not connect. Check your internet connection and try again.\" with a Try again button, and keeps anything they had typed. If the chat has not loaded after 20 seconds (for example on a very weak phone signal), it says it is taking longer than usual and offers Try again; it still opens if the answer arrives later. Never include an API key or administrator password in embed code. The chat button reads Chat, and screen readers and voice control call it \"Chat with the AI assistant\". Opening it moves the keyboard into the chat, ready to type; Escape or Close chat closes it and returns to the button. On a short screen (a phone turned sideways, the on-screen keyboard open, or the page zoomed to 200%) the chat opens as a full-height panel that fits the visible screen, so the question box stays in view; Start a new conversation and Privacy and memory are then under More at the top of the chat. Copy the installation code again to get these changes on your website. The launcher shows your uploaded logo, or your Logo URL, from the installation code. If you change or remove the logo, copy the installation code again; until you do, the launcher shows the current logo where it can and the default mark after the logo is removed. If the logo cannot be loaded (for example the address has moved), the chat button shows the Detent mark and the chat header shows the default avatar instead of a broken image.\nAfter a confirmed appointment, the floating chat closes after ten seconds unless the visitor starts another question. Visitors can reopen it to continue the saved conversation. A reopened chat shows its most recent 200 messages.\nThe chat has a Privacy and memory section with an unticked Remember this conversation on this device option. Test it on the real site if your privacy notice covers it. See Remember returning visitors.\nThe code asks Engage whether the assistant is on before it draws the chat button, every 20 seconds while the page is open, and again when a visitor opens the chat. When it is off, nothing is drawn. If the code on your website was copied before 07/12/2026, copy it again so the switch also removes the chat button.\nIf you installed Engage before 07/12/2026, copy the code from Add to website again and replace the old code on your website. Proactive messages only appear with the new code. The rest of the assistant keeps working with the old code. See Proactive messages.",
+     "reviewed_at": "2026-12-08"
+   },
+   {
+@@ -542,8 +542,8 @@
+     "key": "visitor-memory",
+     "category": "Privacy",
+     "title": "Remember returning visitors",
+-    "body": "Visitors can choose to be remembered on their own device. Under Privacy and memory in the chat, the option Remember this conversation on this device is unticked by default. Nothing is remembered unless the visitor ticks it.\nWhen ticked, the browser saves a random key for this assistant only. Engage stores a one-way digest of that key on the conversation, never the key itself. When the visitor starts a new conversation on the same device and the same website assistant, the assistant can reuse three things from their most recent earlier conversation: what they asked about (only a short description with no numbers or email addresses), their preferred time and their preferred meeting format. The first reply, or the voice greeting, starts with Welcome back. Last time you asked about, followed by that topic. Preferences already known are not asked again.\nOne more thing is used, only for proactive messages: if one of your proactive messages uses the {{first_name}} token, a remembered visitor's first name from their earlier conversation can fill it in. It is sent to their browser for that page view only and is not stored there. Visitors who did not tick the option never see their name.\nWhat is never remembered: full names, email addresses, phone numbers, company names, budgets and any other answer. Memory never crosses between businesses or workspaces, even on the same device.\nHow long: memory only uses an earlier conversation while it is inside this workspace's normal conversation retention period (30 days by default, from last activity) and has not been anonymised. After that nothing is recalled, even if the browser still holds the key. Closing a customer deletes its conversations and so its memory.\nHow visitors forget: untick the option, choose Forget me, or type forget me in the chat. Engage removes the key from the device and clears the digest from every conversation in this workspace that held it, then reports whether anything was found. Earlier transcripts stay under the normal retention period; only the link that allows recall is removed. If a visitor ticks the option again afterwards, remembering starts from their next conversation.\nYour privacy notice must explain this optional memory, what is kept and for how long, under UK GDPR. Engage provides the controls; it is not a compliance certification.",
+-    "reviewed_at": "2026-12-07"
++    "body": "Visitors can choose to be remembered on their own device. Under Privacy and memory in the chat, the option Remember this conversation on this device is unticked by default. On a very short screen (a phone turned sideways, or with the on-screen keyboard open) Privacy and memory is under More at the top of the chat. Nothing is remembered unless the visitor ticks it.\nWhen ticked, the browser saves a random key for this assistant only. Engage stores a one-way digest of that key on the conversation, never the key itself. When the visitor starts a new conversation on the same device and the same website assistant, the assistant can reuse three things from their most recent earlier conversation: what they asked about (only a short description with no numbers or email addresses), their preferred time and their preferred meeting format. The first reply, or the voice greeting, starts with Welcome back. Last time you asked about, followed by that topic. Preferences already known are not asked again.\nOne more thing is used, only for proactive messages: if one of your proactive messages uses the {{first_name}} token, a remembered visitor's first name from their earlier conversation can fill it in. It is sent to their browser for that page view only and is not stored there. Visitors who did not tick the option never see their name.\nWhat is never remembered: full names, email addresses, phone numbers, company names, budgets and any other answer. Memory never crosses between businesses or workspaces, even on the same device.\nHow long: memory only uses an earlier conversation while it is inside this workspace's normal conversation retention period (30 days by default, from last activity) and has not been anonymised. After that nothing is recalled, even if the browser still holds the key. Closing a customer deletes its conversations and so its memory.\nHow visitors forget: untick the option, choose Forget me, or type forget me in the chat. Engage removes the key from the device and clears the digest from every conversation in this workspace that held it, then reports whether anything was found. Earlier transcripts stay under the normal retention period; only the link that allows recall is removed. If a visitor ticks the option again afterwards, remembering starts from their next conversation.\nYour privacy notice must explain this optional memory, what is kept and for how long, under UK GDPR. Engage provides the controls; it is not a compliance certification.",
++    "reviewed_at": "2026-12-08"
+   },
+   {
+     "key": "small-talk",
+diff --git a/src/components/widget/WidgetChat.jsx b/src/components/widget/WidgetChat.jsx
+index b6e9637..5cbf623 100644
+--- a/src/components/widget/WidgetChat.jsx
++++ b/src/components/widget/WidgetChat.jsx
+@@ -566,7 +566,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
+         )}
+         <div ref={endRef} />
+       </div>
+-      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:scrollMotion(),block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[11px] text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
++      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:scrollMotion(),block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
+       </div>
+ 
+       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
+@@ -575,7 +575,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
+       {commerce?.enabled && <ShopPanel commerce={commerce} workspaceKey={workspaceKey} hostOrigin={hostOrigin} inputMode={voiceActive?'voice':'text'} disabled={busy} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onChange={setCommerce} onMessage={content=>setMessages(prev=>prev[prev.length-1]?.content===content?prev:[...prev,{role:'agent',content}])}/>}
+       <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
+       {personOpen
+-        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="px-4 pb-2 text-left text-[11px] text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
++        ? <div aria-label="Talk to a person"><BdCallbackForm workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onDone={confirmation=>{setPersonOpen(false);setBd(previous=>({...(previous||{}),state:'requested',detailsRequired:false}));setMessages(prev=>[...prev,{role:'agent',content:confirmation}]);}}/><button type="button" className="min-h-[24px] px-4 pb-2 text-left text-xs text-muted-foreground underline" onClick={()=>setPersonOpen(false)}>Not now, keep chatting</button></div>
+         : <>
+       {bd?.booking && !slot && !changing && !(bd?.state==='finding_time') && (
+         <BdBookingStatus booking={bd.booking} busy={busy||voiceActive} onChange={()=>setChanging(true)} onCancel={cancelAppointment}/>
+diff --git a/src/index.css b/src/index.css
+index aab5c89..684bbfa 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -172,6 +172,8 @@ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;
+ .dark-surface :focus-visible,.ep-sidebar :focus-visible,.ep-dash-hero :focus-visible{outline-color:#FFFFFF!important}
+ /* The chat's question box shows focus on its whole field (focus-within ring), so the box itself draws none. */
+ .kb-question:focus-visible{outline:none!important}
++/* Conversation Web designer (H5): flowchart shapes and paths draw their own navy focus outline inside the chart. */
++.kb-svg-focus:focus-visible{outline:none!important}
+ /* v0.7 accessibility (M2): on touch screens the chat's Send and Close buttons are 44 by 44. */
+ @media (pointer:coarse){.kb-widget .kb-send,.kb-widget .kb-close{width:44px;height:44px}}
+ /* v0.7 accessibility (H4): on a short screen (phone landscape, on-screen keyboard open, 200% zoom) the chat keeps its
+diff --git a/src/styles/engage-portal.css b/src/styles/engage-portal.css
+index 3c65c12..81a43c5 100644
+--- a/src/styles/engage-portal.css
++++ b/src/styles/engage-portal.css
+@@ -312,6 +312,9 @@ select.ep-field{max-width:190px;background:linear-gradient(#fff,#f3f6fb);box-sha
+ .ep-cal-mini-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:13px}
+ .ep-cal-mini-head button{border:0;background:none;font-size:18px;line-height:1;padding:2px 8px;border-radius:6px;cursor:pointer;color:var(--ep-ink)}
+ .ep-cal-mini-head button:hover{background:#e7effa}
++/* v0.7 accessibility (M4): the month arrows are at least 32 by 32 (44 by 44 on touch screens such as an iPad). */
++.ep-cal-mini-head button{min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}
++@media (pointer:coarse){.ep-cal-mini-head button{min-width:44px;min-height:44px}}
+ .ep-cal-mini-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}
+ .ep-cal-mini-dow{font-size:11px;font-weight:700;color:var(--ep-muted)}
+ .ep-cal-mini-grid button{border:0;background:none;border-radius:6px;padding:4px 0;font:inherit;font-size:12px;cursor:pointer;color:var(--ep-ink)}
+diff --git a/tests/customer-ui.mjs b/tests/customer-ui.mjs
+index cd4a6f6..f745418 100644
+--- a/tests/customer-ui.mjs
++++ b/tests/customer-ui.mjs
+@@ -1079,3 +1079,38 @@ console.log('9 small talk staff rule checks passed.');
+  hCheck(fine.render(props)===null,'no banner when all is well');
+  console.log(hChecks+' handover UI checks passed.');
+ }
++// v0.7 accessibility review (docs/reviews/REVIEW-A11Y.md): the visitor chat's focus, focus ring, short-screen layout,
++// target sizes and text sizes, and the Calendar month arrows.
++{
++ let a11yChecks=0;const check=(value,label)=>{assert.ok(value,label);a11yChecks++;};
++ const {buildSnippet}=await import('../src/components/embed/buildSnippet.js');
++ const snippet=buildSnippet('https://app.example.invalid','synthetic-embed-key');
++ check(snippet.includes("'Chat with the AI assistant'")&&snippet.includes("'Close chat'")&&!snippet.includes('Open AI assistant'),'M1: the launcher\'s spoken name starts with its visible word, Chat');
++ check(snippet.indexOf('root.appendChild(button); root.appendChild(panel);')>0,'H1: the launcher comes before the chat, so Tab from the launcher goes into the open chat');
++ check(/if\(value&&!was\)\{try\{frame\.focus\(\);\}catch\(e\)\{\}post\('detent:focus'\);\}/.test(snippet),'H1: opening the chat moves focus into it');
++ check(snippet.includes('window.innerHeight<500')&&snippet.includes("vv.addEventListener('resize',layout)")&&/v\?v\.height:window\.innerHeight/.test(snippet),'H4: under 500px tall the chat is a sheet sized to the visible area, kept in step with the on-screen keyboard');
++ const chatSource=fs.readFileSync('src/components/widget/WidgetChat.jsx','utf8');
++ check(/readOnly=\{busy \|\| voiceActive\}/.test(chatSource)&&/disabled=\{switchedOff\}/.test(chatSource),'H2: the question box is read-only, not disabled, while a reply is on its way, so focus stays in it');
++ check(/event\.data==='detent:focus'/.test(chatSource)&&/querySelector\('\[data-step-heading\]'\)\|\|questionRef\.current/.test(chatSource),'H1: the chat focuses the open form\'s heading or the question box when the page opens it');
++ check(!/text-\[1[01]px\]/.test(chatSource),'M3: no 10 or 11px text in the chat (consent, privacy and AI disclosure scale with the visitor\'s text size)');
++ check(/kb-send[^"]*h-8 w-8/.test(chatSource)&&/min-h-\[96px\] flex-1/.test(chatSource)&&/kb-short-only/.test(chatSource),'M2 and H4: Send is 32px (44px on touch), the conversation keeps 96px, and short screens get the More menu');
++ const css=fs.readFileSync('src/index.css','utf8');
++ check(/:focus-visible\{outline:2px solid #0E1B2A!important;outline-offset:2px\}/.test(css)&&!/outline-ring\/50/.test(css),'H3: a 2px navy focus outline replaces the faint half-strength amber one');
++ check(/\.ep-sidebar :focus-visible[^{]*\{outline-color:#FFFFFF!important\}/.test(css),'H3: the outline is white on the dark navy surfaces');
++ check(/@media \(max-height:480px\)\{[^]*\.kb-short-hide\{display:none!important\}/.test(css)&&/@media \(pointer:coarse\)\{\.kb-widget \.kb-send,\.kb-widget \.kb-close\{width:44px;height:44px\}\}/.test(css),'H4 and M2: short-screen layout and 44px touch targets');
++ check(/\.ep-cal-mini-head button\{min-width:32px;min-height:32px/.test(fs.readFileSync('src/styles/engage-portal.css','utf8')),'M4: the Calendar month arrows are at least 32px');
++ // H2 and M5: the booking form's steps have headings that take focus.
++ const focused=[];const form=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async()=>({data:{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London'},slots:[]}})}},crypto:{randomUUID:()=>'key'}});
++ const fprops={workspaceKey:'k',hostOrigin:'https://h.example.invalid',session:()=>({}),onDone(){},appointment:true};
++ let ft=form.render(fprops);await flush();ft=form.render(fprops);
++ const heading=nodes(ft).find(n=>n.type==='h2');
++ check(heading&&words(heading)==='Book an appointment'&&heading.props.tabIndex===-1&&heading.props['data-step-heading']!==undefined,'M5: the form title is a heading that can take focus');
++ heading.props.ref.current={focus:()=>focused.push('form')};
++ const boxes=nodes(ft).filter(n=>n.type==='input'&&n.props.type==='checkbox');
++ check(boxes.length===2&&boxes.every(n=>/h-5 w-5/.test(n.props.className)),'M2: the consent and updates checkboxes are 20px');
++ check(nodes(ft).some(n=>n.type==='span'&&words(n)==='Name (required)'),'L1: Name says it is required, like Email and Phone');
++ await nodes(ft).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();ft=form.render(fprops);
++ const step=nodes(ft).find(n=>n.type==='h3');
++ check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
++ console.log(a11yChecks+' accessibility checks passed.');
++}
+-- 
+2.43.0
+
