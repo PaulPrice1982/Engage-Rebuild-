@@ -319,7 +319,14 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  const httpsLine=read('src/lib/deviceSupport.js').match(/VOICE_NEEDS_HTTPS='([^']+)'/)?.[1];
  assert.ok(httpsLine,'the widget has its https voice line');
  for(const doc of ['docs/bridal/TONY-SETUP.md','docs/GO-LIVE-BRIDAL-SETUP.md']){const text=read(doc).replace(/\s+/g,' ');assert.match(text,/https/,doc+' mentions https');assert.ok(text.includes(httpsLine!),doc+' quotes the widget line: '+httpsLine);}
- assert.ok(at('voice needs https')<at('## Step 9.'),'the https check is made before switch-on');
+ assert.ok(at('voice needs https')<at('## Step 9.'),'the https address is checked before switch-on');
+ assert.ok(at('check the customer\'s test page address starts `https://`')<at('## Step 9.'),'Step 8 checks the address only');
+ // F-3: the real-browser voice check needs the widget live, which a paused workspace is not (getWidgetConfig returns
+ // status off until the Detent switch), and the code reaches the test page only at 9.2. So it comes after both.
+ const voiceCheck=at('check that **Start voice** starts a voice conversation');
+ assert.ok(at('switch the assistant on with the Detent switch')<voiceCheck&&at('2. Send the customer the embed code')<voiceCheck,'voice is checked after switch-on and the embed code');
+ assert.ok(voiceCheck<at('4. Thursday: walk the customer through'),'and before Thursday');
+ assert.doesNotMatch(tony.slice(at('## Step 8.'),at('## Step 9.')),/Start voice/,'Step 8 runs while paused, so no widget voice check there');
 });
 
 test('RC2 deploy: the firewall rule for the 0.0.0.0 bind is in both scripts and both documents, exactly the same',()=>{

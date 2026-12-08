@@ -220,9 +220,8 @@ a short notice, not the details.
    - check the shop's confirmed handover address received the handover email for each test (Step 6);
    - in typed chat, check the assistant never asks for a name, email or phone;
    - by voice, check it asks for name, email and phone one at a time;
-   - on the customer's test page in a real browser, check the address starts `https://` and that **Start voice**
-     starts a voice conversation. If the widget shows *"Voice needs a secure (https) page. You can keep typing
-     here."*, the page is not https: stop and ask the shop's web person to fix it before Thursday.
+   - check the customer's test page address starts `https://`. If it does not, ask the shop's web person to switch
+     it now: the real-browser voice check in Step 9.3 needs it.
 3. Any red flag in EVAL.md is a stop. Fix the knowledge or the journey wording, then test that case again.
 
 ## Step 9. Switch on
@@ -233,7 +232,12 @@ a short notice, not the details.
    Thursday's call. Allowed websites still list only the test page.
 2. Send the customer the embed code and their portal invitation. Remind their web person that every page carrying
    the assistant must be `https://`, or voice will not start there.
-3. Thursday: walk the customer through EVAL.md cases 1 to 8 on their own site, and collect anything still marked
+3. Before Thursday, once the code is on the test page and the assistant is switched on (allowed websites still list
+   only the test page): open the test page at its `https://` address in a real browser, on a computer and on a
+   phone, and check that **Start voice** starts a voice conversation. If the widget shows *"Voice needs a secure
+   (https) page. You can keep typing here."*, the page is not https: stop and ask the shop's web person to fix it
+   before Thursday. If the assistant was left off in 9.1, do this check as soon as it is switched on.
+4. Thursday: walk the customer through EVAL.md cases 1 to 8 on their own site, and collect anything still marked
    "to confirm".
 
 ---
