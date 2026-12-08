@@ -75,7 +75,7 @@ Reviewed 07/12/2026 on branch `claude/v07-security` (from `claude/v07-cloud-base
 
 **TLS and headers**
 3. TLS 1.2 or later only, with a valid certificate. HSTS is already sent by the app and by `public/web.config`.
-4. Add `Content-Security-Policy: frame-ancestors 'self'` (or `X-Frame-Options: SAMEORIGIN`) on every page except `/widget`. The widget must stay embeddable by customer sites.
+4. Done in RC2: `deploy/static.web.config` (the website's web.config) and `public/web.config` send `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'` on every response except `/widget`, which customer sites frame through the installation code. They are IIS URL Rewrite outbound rules keyed on the URL the browser asked for (`UNENCODED_URL`), because `/widget` and the portal pages are both served from `index.html`. A response that already has a Content-Security-Policy keeps it with `frame-ancestors 'self'` added. Check on the server with the commands in docs/GO-LIVE.md section 8.
 5. Add a Content-Security-Policy for the app pages. Test it against the widget and voice first.
 
 **IIS and network**

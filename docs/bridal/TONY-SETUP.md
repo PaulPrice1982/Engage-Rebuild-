@@ -7,13 +7,8 @@ booking is off. Off on day one: live handover to a person (Live conversations), 
 and Shop and payments. Saved booking requests and callbacks are still emailed to the shop (Step 6). This matches
 `docs/GO-LIVE-BRIDAL-SETUP.md`; if the two ever differ, that document wins.
 
-There is no bridal sector preset in this release (the preset fields arrive in RC2.1). The customer is set up as
-**Retail and e-commerce**, and the bridal starting point is the material in `docs/bridal/`: the knowledge template, the
-journeys and the instant replies.
-
-The bar we are setting, from Paul: *take the customer's best seller and make that seller into a chatbot.* The files
-in `docs/bridal/` give you a strong starting point. It only becomes *their* best seller once their own facts and
-wording are in.
+The bar we are setting, from Paul: *take the customer's best seller and make that seller into a chatbot.* The preset
+gives you a strong starting point. It only becomes *their* best seller once their own facts and wording are in.
 
 Everything in `docs/bridal/` is a starting point. It contains no facts about this shop. Anything in
 `[SQUARE BRACKETS]` must be replaced with the customer's real answer before switch-on.
@@ -59,20 +54,26 @@ Send this list on Tuesday if you can. Tick each item off as it arrives.
 
 ---
 
-## Step 1. Create the customer (about 10 minutes)
+## Step 1. Create the customer with the Bridal preset (about 10 minutes)
 
 1. Command Centre, **Customers**, **New customer**.
-2. On **Business**, fill in the details and set **Sector** to **Retail and e-commerce**. There is no bridal sector on
-   day one. Allowed websites: the customer's test page only. Save and continue.
-3. On **Assistant**, **Language and sector**, put the tone in the customer's own words under Style and boundaries, for
-   example *"Warm, calm and reassuring. Never pushy. Congratulate brides on their engagement. Be gentle about budget,
-   body image, bereavement and cancelled or postponed weddings."* Save.
-4. In the customer's **AI & voice** section, under **Sector policy**, choose **Retail (UK)**. There is no separate
+2. On **Business**, fill in the details and set **Business sector: Bridal and wedding wear** (this applies the
+   bridal preset). Allowed websites: the customer's test page only. Save and continue.
+3. That one choice loads the Bridal preset:
+   - the bridal script (the steps a top stylist follows);
+   - ten **Bridal starter** guidance items: tone, the order of questions, and the safeguarding rules for body image,
+     budget pressure, bereavement, cancelled or postponed weddings, family disagreement and short notice;
+   - seven bridal questions in the draft enquiry setup (wedding date, venue or season, style, who is coming, budget
+     band, size range, how they heard).
+4. If the customer already exists: open them, go to **Assistant**, set the sector to **Bridal and wedding wear** and
+   save. The same preset loads. Doing it twice does not create duplicates.
+5. In the customer's **AI & voice** section, under **Sector policy**, choose **Retail (UK)**. There is no separate
    bridal policy pack.
-5. In the same **AI & voice** staff controls, check that **Live conversations**, **Proactive messages**,
+6. In the same **AI & voice** staff controls, check that **Live conversations**, **Proactive messages**,
    **Detent Actions** and **Shop and payments** are unticked (`docs/DAY-ONE-GATING.md`).
 
-Check: on **Assistant**, the profile preview shows Sector *Retail and e-commerce* and your Style and boundaries text.
+Check: on **Assistant**, the profile preview should show Sector *Bridal and wedding wear*, the script, and the ten
+*Bridal starter* items.
 
 ## Step 2. Assistant name, welcome and voice (about 10 minutes)
 
@@ -116,8 +117,7 @@ name, email or phone in typed chat. The form collects those.
      fitting, Bridesmaid appointment, Accessories appointment, Alterations consultation.
    - **Wedding date (if you know it)**. Date, optional.
    - **Who is coming with you?** Short text, optional.
-2. If the customer wants other questions asked before the form (for example budget band or size range), add them
-   here by hand. There are no ready-made bridal questions in this release.
+2. Check the seven *Bridal:* questions in the draft enquiry setup. Untick any the customer does not want asked.
 3. In **How visitors book**, choose **Offer times from my calendar** once Outlook is connected (Step 7). Until the
    calendar is live, visitors automatically get the enquiry form, so nothing breaks in the meantime. If the customer
    does not want online booking on day one, choose **Collect details for my team**.
@@ -162,13 +162,14 @@ name, email or phone in typed chat. The form collects those.
 
 ---
 
-## What day one does not do
+## What the preset does not do
 
-- There is no bridal sector preset (no ready-made bridal script, starter guidance or bridal enquiry questions). They
-  arrive with RC2.1. The tone comes from Style and boundaries (Step 1), and the bridal material in `docs/bridal/`.
-- The files in `docs/bridal/` contain no facts about this shop. The knowledge template must be filled in from their
-  material.
-- No live handover to a person. Requests and callbacks are emailed to the shop (Step 6).
+- It contains no facts about this shop. The knowledge template must be filled in from their material.
+- The *Bridal starter* guidance is listed in the Assistant profile preview but cannot be edited in the console while
+  Suggested behaviour updates are archived (the default). To change the wording, ask a Detent admin to switch
+  **Retire Suggested behaviour updates** to Off on the Command Centre home page, then edit it in Suggested improvements,
+  Adopted guidance. Or ask Tom to change the preset itself.
+- No live handover to a person on day one. Requests and callbacks are emailed to the shop (Step 6).
 - One appointment length for every booking (see Step 7).
 - Instant replies and journeys only quote figures that are in approved knowledge. A placeholder left unanswered means
   that step will not state the fact.
