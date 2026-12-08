@@ -1,4 +1,4 @@
-import {formatDate,formatDateTime} from '../src/lib/format.js';
+import {formatDate,formatDateTime,formatZonedDateTime} from '../src/lib/format.js';
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ function mount(file,name,globals){
  };
  const source=fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
- const context=vm.createContext({...hooks,Fragment:'Fragment',useRegionalFormat:()=>({formatDate,formatDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
@@ -485,6 +485,17 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  const ws={id:'w',display_timezone:'Europe/London'};requests.render({workspace:ws});await flush();await flush();const text=words(requests.render({workspace:ws}));
  check(text.includes('Emily Carter · Booking request')&&text.includes('Priya Shah · Callback request')&&text.includes('Consent given 01/07/2026, 10:05 · Appointment request saved for the team.'),'saved requests name callbacks and show consent in UK time with the delivery note');
  check(!text.includes('5fb0185214a5fa542a3f01f6')&&!text.includes('2026-07-01T')&&!text.includes('synced CRM'),'saved requests show no raw IDs, ISO dates or CRM jargon');
+}
+// v0.7 polish D7: calendar bookings and callback requests are listed with the form requests, and the empty state
+// speaks of requests or bookings.
+{
+ const booked={items:[{id:'callback:b1',source:'callback',type:'Appointment',status:'Scheduled',name:'Grace Lee',email:'grace@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-12-12T10:00:00.000Z',preferredTime:''},{id:'callback:c1',source:'callback',type:'Callback',status:'Pending',name:'Tom Reid',email:'tom@example.invalid',phone:'',summary:'Alterations',start:'',preferredTime:'Friday morning'},{id:'enquiry:e1',source:'enquiry',type:'Enquiry',status:'New',name:'Form only'}]};
+ const withBookings=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async name=>name==='manageLeads'?{data:booked}:{data:{items:[]}}}}});
+ const ws={id:'w',display_timezone:'Europe/London'};withBookings.render({workspace:ws});await flush();await flush();const bt=words(withBookings.render({workspace:ws}));
+ check(bt.includes('Grace Lee · Appointment booked · Bridal try-on')&&bt.includes('12/12/2026 10:00 GMT · Scheduled')&&bt.includes('Tom Reid · Callback request')&&bt.includes('Preferred: Friday morning'),'bookings and callback requests made with the assistant are listed with their time');
+ check(!bt.includes('Form only')&&!bt.includes('No requests or bookings yet'),'form requests are not listed twice, and the empty line is not shown');
+ const none=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[]}})}}});none.render({workspace:ws});await flush();await flush();
+ check(words(none.render({workspace:ws})).includes('No requests or bookings yet'),'with nothing saved the empty line covers requests and bookings');
 }
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
@@ -1036,6 +1047,12 @@ console.log('9 small talk staff rule checks passed.');
  check(image.src==='/brand/assistant-avatar-default.svg','a logo that fails to load is replaced by the default avatar');
  image.src='https://app.example.com/brand/assistant-avatar-default.svg';avatar.props.onError({currentTarget:image});
  check(image.src==='https://app.example.com/brand/assistant-avatar-default.svg','the fallback is not retried in a loop');
+ // v0.7 polish D9 (390x844 phone, measured in Chromium: history 32px before, 160px after): forms scroll inside a capped
+ // area and the history keeps a minimum height, so "Back to latest" never sits over the header.
+ const layout=uiMount.nodes(widgetChat().render(props));const formsArea=layout.find(n=>n.props?.['data-testid']==='chat-forms');
+ const historyBox=layout.find(n=>n.type==='div'&&n.children?.some?.(c=>c?.props?.role==='log'));
+ check(/max-h-\[45vh\]/.test(formsArea?.props.className||'')&&/overflow-y-auto/.test(formsArea.props.className)&&/min-h-0/.test(formsArea.props.className),'request and booking forms scroll inside at most 45% of the screen');
+ check(/min-h-\[max\(96px,min\(160px,22vh\)\)\]/.test(historyBox?.props.className||''),'the chat history keeps a minimum height when a form is open');
  console.log(logoChecks+' chat logo fallback checks passed.');
 }
 
@@ -1116,4 +1133,54 @@ console.log('9 small talk staff rule checks passed.');
  await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
  check(sent.find(s=>/WithAgent$/.test(s.name))?.body.visitorId==='returning-0002','a returning visitor keeps their saved id');
  console.log(storeChecks+' chat device storage checks passed.');
+}
+// v0.7 accessibility review (docs/reviews/REVIEW-A11Y.md): the visitor chat's focus, focus ring, short-screen layout,
+// target sizes and text sizes, and the Calendar month arrows.
+{
+ let a11yChecks=0;const check=(value,label)=>{assert.ok(value,label);a11yChecks++;};
+ const {buildSnippet}=await import('../src/components/embed/buildSnippet.js');
+ const snippet=buildSnippet('https://app.example.invalid','synthetic-embed-key');
+ check(snippet.includes("'Chat with the AI assistant'")&&snippet.includes("'Close chat'")&&!snippet.includes('Open AI assistant'),'M1: the launcher\'s spoken name starts with its visible word, Chat');
+ check(snippet.indexOf('root.appendChild(button); root.appendChild(panel);')>0,'H1: the launcher comes before the chat, so Tab from the launcher goes into the open chat');
+ check(/if\(value&&!was\)\{try\{frame\.focus\(\);\}catch\(e\)\{\}post\('detent:focus'\);\}/.test(snippet),'H1: opening the chat moves focus into it');
+ check(snippet.includes('window.innerHeight<500')&&snippet.includes("vv.addEventListener('resize',layout)")&&/v\?v\.height:window\.innerHeight/.test(snippet),'H4: under 500px tall the chat is a sheet sized to the visible area, kept in step with the on-screen keyboard');
+ const chatSource=fs.readFileSync('src/components/widget/WidgetChat.jsx','utf8');
+ check(/readOnly=\{busy \|\| voiceActive\}/.test(chatSource)&&/disabled=\{switchedOff\}/.test(chatSource),'H2: the question box is read-only, not disabled, while a reply is on its way, so focus stays in it');
+ check(/event\.data==='detent:focus'/.test(chatSource)&&/querySelector\('\[data-step-heading\]'\)\|\|questionRef\.current/.test(chatSource),'H1: the chat focuses the open form\'s heading or the question box when the page opens it');
+ check(!/text-\[1[01]px\]/.test(chatSource),'M3: no 10 or 11px text in the chat (consent, privacy and AI disclosure scale with the visitor\'s text size)');
+ check(/kb-send[^"]*h-8 w-8/.test(chatSource)&&/min-h-\[max\(96px,min\(160px,22vh\)\)\] flex-1/.test(chatSource)&&/kb-short-only/.test(chatSource),'M2 and H4: Send is 32px (44px on touch), the conversation keeps 96px, and short screens get the More menu');
+ const css=fs.readFileSync('src/index.css','utf8');
+ check(/:focus-visible\{outline:2px solid #0E1B2A!important;outline-offset:2px\}/.test(css)&&!/outline-ring\/50/.test(css),'H3: a 2px navy focus outline replaces the faint half-strength amber one');
+ check(/\.ep-sidebar :focus-visible[^{]*\{outline-color:#FFFFFF!important\}/.test(css),'H3: the outline is white on the dark navy surfaces');
+ check(/@media \(max-height:480px\)\{[^]*\.kb-short-hide\{display:none!important\}/.test(css)&&/@media \(pointer:coarse\)\{\.kb-widget \.kb-send,\.kb-widget \.kb-close\{width:44px;height:44px\}\}/.test(css),'H4 and M2: short-screen layout and 44px touch targets');
+ check(/\.ep-cal-mini-head button\{min-width:32px;min-height:32px/.test(fs.readFileSync('src/styles/engage-portal.css','utf8')),'M4: the Calendar month arrows are at least 32px');
+ // H2 and M5: the booking form's steps have headings that take focus.
+ const focused=[];const form=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async()=>({data:{config:{fields:[],privacy_text:'Privacy',duration:15,timezone:'Europe/London'},slots:[]}})}},crypto:{randomUUID:()=>'key'}});
+ const fprops={workspaceKey:'k',hostOrigin:'https://h.example.invalid',session:()=>({}),onDone(){},appointment:true};
+ let ft=form.render(fprops);await flush();ft=form.render(fprops);
+ const heading=nodes(ft).find(n=>n.type==='h2');
+ check(heading&&words(heading)==='Book an appointment'&&heading.props.tabIndex===-1&&heading.props['data-step-heading']!==undefined,'M5: the form title is a heading that can take focus');
+ heading.props.ref.current={focus:()=>focused.push('form')};
+ const boxes=nodes(ft).filter(n=>n.type==='input'&&n.props.type==='checkbox');
+ check(boxes.length===2&&boxes.every(n=>/h-5 w-5/.test(n.props.className)),'M2: the consent and updates checkboxes are 20px');
+ check(nodes(ft).some(n=>n.type==='span'&&words(n)==='Name (required)'),'L1: Name says it is required, like Email and Phone');
+ await nodes(ft).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();ft=form.render(fprops);
+ const step=nodes(ft).find(n=>n.type==='h3');
+ check(step&&words(step)==='Next available appointment times'&&step.props.tabIndex===-1,'H2: the times step has its own heading for focus to land on');
+ check(/<main className="min-h-screen/.test(fs.readFileSync('src/components/AuthLayout.jsx','utf8')),'L5: the sign-in pages have a main landmark');
+ check(['src/components/widget/WidgetChat.jsx','src/components/widget/BdAvailability.jsx'].every(f=>!/[" ]animate-spin/.test(fs.readFileSync(f,'utf8'))),'L4: the chat\'s spinners stop when the visitor asks for reduced motion');
+ console.log(a11yChecks+' accessibility checks passed.');
+}
+// v0.7 polish D6: the Leads list says Time (not Callback time), shows the appointment type, and gives times in the
+// workspace's time zone with GMT or BST, 24-hour by default.
+{
+ let leadChecks=0;const lCheck=(value,label)=>{assert.ok(value,label);leadChecks++;};
+ const data={items:[{id:'callback:1',requestId:'1',source:'callback',type:'Appointment',status:'Qualified',name:'Jane Example',email:'jane@example.invalid',phone:'',summary:'',appointmentType:'Bridal try-on',start:'2026-07-08T14:30:00.000Z',createdAt:'2026-12-08T14:30:00.000Z',teamHandover:null,handover:null}],counts:{shown:1,callbacks:0,enquiries:0,appointments:1,followUp:1},statuses:['New','Qualified'],limited:false};
+ const list=uiMount.mount('src/components/leads/LeadsInbox.jsx','LeadList',{base44:{functions:{invoke:async()=>({data})}},Button:'Button',Badge:'Badge',Input:'Input',LeadDetail:'LeadDetail',CallbackCrm:'CallbackCrm',HandoverPanel:'HandoverPanel',BookingHealthBanner:'BookingHealthBanner',URLSearchParams,useRegionalFormat:()=>({formatZonedDateTime:value=>formatZonedDateTime(value,{display_timezone:'Europe/London'})})});
+ const lprops={workspace:{id:'w-leads'}};list.render(lprops);await uiMount.flush();await uiMount.flush();const lt=uiMount.words(list.render(lprops));
+ lCheck(lt.includes('Time')&&!lt.includes('Callback time'),'the time column is headed Time');
+ lCheck(lt.includes('Bridal try-on'),'the appointment type is shown in the Enquiry column');
+ lCheck(lt.includes('08/07/2026 15:30 BST')&&lt.includes('08/12/2026 14:30 GMT'),'times are UK time, 24-hour, with GMT or BST');
+ lCheck(lt.includes('Times are shown in UK time (GMT or BST)')&&!lt.includes('Dates use UTC'),'the footer names the time zone');
+ console.log(leadChecks+' leads list checks passed.');
 }

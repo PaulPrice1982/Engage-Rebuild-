@@ -33,6 +33,21 @@ What a shop team sees: copy, labels, empty states and status lines on the day-on
 
 Em dashes: none left in user-facing text (the e2e-portal test guards `src`; help, emails and server messages have none). En dashes for ranges and empty values are kept.
 
+## Second round (orchestrator items D9 to D13, after merging claude/v07-fix-booking d8dc39b)
+| Item | Fix |
+|---|---|
+| D9 widget at 390x844 | Forms scroll inside at most 45% of the screen; the history keeps min(160px, 22vh). Measured in Chromium after four turns and Talk to a person: history 32px before, 160px after at 390x844; 147px at 375x667; 132px at 400x600 with the message box still on screen. |
+| D10 staff audit labels | Not changed here: `claude/v07-fix-staff` already labels every action (kill switch and plan entries included), and the Action filter is built from the same labels. Editing the same map here would only conflict. |
+| D11 assistant switch | With Detent's switch off and the customer's on, the customer sees Off and a greyed-out Turn on (no Turn off); staff use the Detent switch. Staff read "The customer has switched the assistant off". |
+| D13 calendar | "Next free time visitors can book" (both feeders relabelled it; one wording kept, booking's check updated to match). "Callback minutes" was already relabelled on the booking branch. With Manual follow-up the visitor form says Continue and goes straight to review, with no times looked up (the form context now carries `manual`). |
+| Merge fix | The booking version of `LeadsInbox.jsx` brought back two em dash placeholders; replaced with en dashes. |
+
+## Third round (QA D6 and D7, after merging claude/v07-fix-handover bce3326)
+| Item | Fix |
+|---|---|
+| D6 Leads | Column headed Time; appointments with no time say To arrange; the Enquiry column shows the appointment type; Time and Received in the workspace time zone with GMT or BST, 24-hour unless the workspace chose 12-hour; footer names the zone; Qualified (awaiting confirmation) counts in To follow up. Server: each lead row carries appointmentType (read-only) and the count includes Qualified. |
+| D7 Conversations | The requests card also lists callback and appointment requests and bookings (from the Leads list), read-only with type, time and status; empty line "No requests or bookings yet". tests/ui-baseline.mjs now looks for the new empty line (four wording assertions; behaviour checks unchanged). |
+
 ## Left, with the reason
 - Optional pages (Proactive messages, Detent Actions, Team calendars, Content) show to every customer: needs a per-workspace switch; the gating session owns it.
 - Leads: repeated "Leads" heading and "Dates use UTC" sit on the line the booking branch rewrites; sent to that session. Appointment requests typed "Enquiry" and the "To follow up" count need server lead logic (booking session).
@@ -43,7 +58,15 @@ Em dashes: none left in user-facing text (the e2e-portal test guards `src`; help
 - 401 before sign-in: removing it changes the sign-in check; too risky for Tuesday.
 - Security accepted items not fixed: per-person erasure, whole-customer erasure leftovers and export gaps (GDPR work for the staff session); clickjacking header and CSP (IIS setting; `/widget` shares `index.html`, so it needs testing on IIS); login enumeration and register against an invited email (sign-in logic); summary email content, host email to widget, visitor limit keys, test-payment mode, colleague calendar links, archive access policy, owner demotion race, lockouts (logic or policy, not copy); `ingestText` `fileUri` (the tests branch rewrites that call).
 
-## Validation on the final tree
+## Validation on the final tree (third round)
+- `pnpm lint`, `pnpm typecheck`, `node scripts/test-workflows.mjs`: pass.
+- `pnpm test`: 1098 tests, 1087 pass, 1 fail, 10 cancelled (the known Node 22 ones). The failure is tests/server/qa-form-evidence.test.ts "a reserved time is announced as booked; a request stays a request..." (expects "New appointment booked", gets "New appointment request ... NOT confirmed"). It fails the same way on claude/v07-fix-handover at bce3326 before this branch merged it, so it comes from the handover and QA branches.
+
+## Validation on the final tree (second round)
+- `pnpm lint`, `pnpm typecheck`, `node scripts/test-workflows.mjs`: pass.
+- `pnpm test`: 1045 tests, 1033 pass, 2 fail, 10 cancelled before the em dash fix. The em dash failure is fixed (tests/server/e2e-portal.test.ts passes). The other failure, e2e-voice "transcripts are stored as spoken, shown in the conversation history" (expects question before answer), is flaky: 1 fail in 3 runs of the same code, so it is an ordering race in the voice or booking work, reported to the coordinator. The 10 cancellations are the known Node 22 mode-switch, answer-streaming and voice-streaming ones.
+
+## Validation on the tree after round one
 - `pnpm lint`, `pnpm typecheck`: pass.
 - `node scripts/test-workflows.mjs`: pass (customer-ui, spec31-ui 210 checks, workspace-navigation 182 checks and the rest).
 - `pnpm test`: 989 tests, 979 pass, 0 fail, 10 cancelled (the known Node 22 mode-switch, answer-streaming and voice-streaming cancellations; an earlier run on this branch had 6).

@@ -11,6 +11,11 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
  // Spec v3.2 C1: the launcher is drawn only while the widget configuration says "on". The script reads it on load,
  // every CHECK_MS (the answer may be cached for 20 seconds) and again, fresh, when the launcher is opened. When it says
  // "off" nothing is drawn: no button, no frame, no error. An open chat is removed as soon as the visitor closes it.
+ // v0.7 accessibility: the launcher's spoken name starts with its visible word "Chat" (M1). Opening moves focus into the
+ // chat, and the launcher comes before the chat in the page order so Tab goes into it (H1); closing returns focus to the
+ // launcher. On a short screen (under 500px tall: phone landscape, on-screen keyboard open, 200% zoom) the open chat is a
+ // full-height sheet sized to the visible area (visualViewport), with the launcher hidden while it is open (H4).
+ // Like the runtime, the snippet's indentation and whole-line comments are dropped, so it stays small.
  return `<script>
 (function () {
  if (window.__detentEngageLoaded || document.getElementById('detent-engage-widget')) return;
@@ -41,11 +46,20 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   var was = open; open = value;
   if (!value && frame && frame.contentWindow) frame.contentWindow.postMessage('detent:pause', ORIGIN);
   panel.style.display = value ? 'block' : 'none';
+  layout();
   button.setAttribute('aria-expanded', String(value));
-  button.setAttribute('aria-label', value ? 'Close AI assistant' : 'Open AI assistant');
+  button.setAttribute('aria-label', value ? 'Close chat' : 'Chat with the AI assistant');
   label.textContent = value ? 'Close' : 'Chat';
+  if(value&&!was){try{frame.focus();}catch(e){}post('detent:focus');}
   if (!value && button.focus) button.focus();
   if (proactive) { try { if (value) proactive.opened(); else if (was) proactive.closed(); } catch (error) {} }
+ }
+ var PANEL='border-radius:16px;overflow:hidden;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);';
+ function layout(){
+  if(!panel)return;
+  var v=window.visualViewport,s=open&&window.innerHeight<500;
+  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)+'px;':FLOAT)+'display:'+(open?'block':'none');
+  button.style.display=s?'none':'flex';
  }
  function draw() {
   if (host) return;
@@ -57,7 +71,6 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   panel.id = 'detent-engage-chat-panel';
   panel.setAttribute('role','dialog');
   panel.setAttribute('aria-label','Chat assistant');
-  panel.style.cssText = 'position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);border-radius:16px;overflow:hidden;background:white;box-shadow:0 20px 70px #0e1b2a30;display:none;';
   frame = document.createElement('iframe');
   frame.title = 'AI assistant';
   frame.referrerPolicy = 'origin';
@@ -72,15 +85,16 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   if (logo) { var image = document.createElement('img'); image.alt = ''; image.width = 20; image.height = 20; image.style.cssText = 'width:20px;height:20px;object-fit:contain;'; image.onerror = function () { mark.innerHTML = ${markJSON}; }; image.src = logo; mark.appendChild(image); }
   else { mark.innerHTML = ${markJSON}; }
   label = document.createElement('span'); label.textContent = 'Chat'; button.appendChild(mark); button.appendChild(label);
-  button.setAttribute('aria-label','Open AI assistant');
+  button.setAttribute('aria-label','Chat with the AI assistant');
   button.setAttribute('aria-expanded','false');
   button.setAttribute('aria-controls',panel.id);
   button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + ${safeColour} + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 25px #0e1b2a30;';
+  layout();
   button.onclick = function () {
    if (open) { setOpen(false); return; }
    status(true, function (state) { if (state === 'off') remove(); else setOpen(true); });
   };
-  root.appendChild(panel); root.appendChild(button);
+  root.appendChild(button); root.appendChild(panel);
   document.body.appendChild(host);
   if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: ${safeColour}, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }
  }
@@ -99,6 +113,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '') {
   else if (proactive && e.data && e.data.type === 'detent:proactive-config') { try { proactive.config(e.data); } catch (error) {} }
  });
  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && open) setOpen(false); });
+ var vv=window.visualViewport;window.addEventListener('resize',layout);if(vv){vv.addEventListener('resize',layout);vv.addEventListener('scroll',layout);}
 })();
-<\/script>`;
+<\/script>`.split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n');
 }
