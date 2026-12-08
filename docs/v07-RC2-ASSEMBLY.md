@@ -4,7 +4,7 @@ Branch `claude/v07-rc2`. Assembler for Detent Engage v0.7 release candidate 2. N
 coordinator cuts the release from this branch. Draft PR #1 (head claude/v07-rc2, base claude/elegant-brown-cys2p4)
 exists only so CI's SQL Server job runs on every push; it is never merged, marked ready or commented on.
 
-Status: RELEASE CANDIDATE 77a6459 (code) with this report on top, awaiting the independent auditor's GO. Updated 08/12/2026 02:05 UTC.
+Status: RELEASE CANDIDATE (second, after the auditor's NO-GO on 3771543: G7, #44, #46), awaiting the independent auditor's GO. Updated 08/12/2026 02:43 UTC.
 
 ## How RC2 is being built
 
@@ -60,6 +60,10 @@ rerere, so the real merge replays them.
 | 77eb139 | fix-sql (deployment scripts, publish gate on release, health reports release) | 0531cc2 |
 | 68512eb | fix-sql (firewall rule, release-guard in both package scripts) | 753e5ae |
 | 77a6459 | fix-limits FINAL (listen-failure exit, 15 s lease, SQL counters outside the turn transaction, CAPACITY and GO-LIVE sizing) | a7ad87f |
+| 3771543 | first candidate: this report and the bridal guide correction (auditor NO-GO: G7, #44, #46) | |
+| 68c0e05 | fix-staff (docs/PRIVACY-REQUESTS.md, auditor #44) | 4ea4293 |
+| 409de0c | fix-sql (TONY-SETUP bridal sector G7; framing headers except /widget, #46) | 17c4b97 |
+| 3229cec | e2e-staff: wait for the deliberate platform-switch refusals before the next page check (race seen once) | |
 
 rc2-local 26ab31b is fully contained. Every feeder the orchestrator called final is merged; none is outstanding.
 
@@ -145,6 +149,8 @@ json.dumps(..., ensure_ascii=False, indent=2) and CRLF, and checked to parse.
   and adds fix-staff's administrator-refused and owner-only platform switch checks.
 - fix-handover f7514c3, fix-staff ec25053 and da296fe, fix-threads 2a8899e, fix-sql 0531cc2 and 753e5ae, fix-limits
   a7ad87f: clean merges.
+- fix-staff 4ea4293 and fix-sql 17c4b97 (auditor NO-GO fixes): clean merges. runtime.test now forbids a blanket
+  X-Frame-Options and requires the /widget exception (reason in 17c4b97); not weakened.
 - fix-a11y 810c7f9: help conversations keeps polish D7 and gains "under Visitor conversations".
 - fix-gating a1c5449 and cloud-int 8e9c19a: help sentences placed where gating put them; e2e-staff takes cloud-int's
   response-waiting list checks and keeps gating's Claude "not offered" checks.
@@ -159,7 +165,15 @@ json.dumps(..., ensure_ascii=False, indent=2) and CRLF, and checked to parse.
   ea0972e 1266; f2f75ba 1267; 52882b4 1268; 2cfa121 1268; d331c85 1269; 77eb139 1274; 68512eb 1276;
   77a6459 1281; every run all passing, 0 fail, 0 cancelled, and each head pushed only after its run.
   70d02a0 (Node 22): 1164/1164. booking-reliability H1 did not fail in any of these Node 24 runs.
-- Candidate 77a6459: Node 24 1281/1281 and Node 22 (22.23.5) 1281/1281, both 0 fail, 0 cancelled; every tests/*.mjs UI
+- Candidate 409de0c/3229cec (second candidate): Node 24 1283/1283 and Node 22 1283/1283, both 0 fail, 0 cancelled;
+  all tests/*.mjs pass; build and local package-static pass; Chromium e2e-portal 391/0, e2e-booking 20/0, e2e-staff
+  579/0 twice on 3229cec (on 409de0c one run was 578/1: the administrator Overview visit counted the two deliberate
+  setPlatform 403s, whose problem entries arrive after the response body is read; 3229cec waits for them first, the
+  page check itself is unchanged). CI run 47970585143 on 409de0c: pnpm test 1283/0/0, test:sql 14/14 (signin-lockout
+  {"checked":5,"locked":45,"other":0} for account, admin and pilot); only package-static fails on the missing tag.
+  The framing headers (#46) live in IIS web.config and are not exercised by the Vite-based e2e runs: check them on the
+  IIS host after install (GO-LIVE).
+- First candidate 77a6459: Node 24 1281/1281 and Node 22 (22.23.5) 1281/1281, both 0 fail, 0 cancelled; every tests/*.mjs UI
   script passes; lint, typecheck, build, supply-chain check and test-workflows pass; `node scripts/package-static.mjs`
   (run locally, no tag needed) builds the static package through the new release guard.
 - Chromium on 77a6459: e2e-portal 391 passed / 0 failed; e2e-staff 579 / 0; e2e-booking 20 / 0.
@@ -321,9 +335,9 @@ Checked read-only in a detached worktree at `77a6459` (candidate head of `claude
 | 41 | Login limit bypass by encoding; email relay through chat summaries; pilot user can reach a second tenant's chats | SECURITY #3, #4, #6 | FIXED | security.test: "the login rate limit cannot be skipped by percent-encoding the function name", "rotating the visitor id cannot turn chat summaries into an email relay…", "a pilot session pinned to one workspace cannot use the members path into another". fix-staff adds the sliding-window limiter and per-account lock (S1): tests/sql/signin-lockout.test.ts "SQL Server: 50 parallel wrong passwords from two processes check exactly five and lock the account" (runs only on a disposable EngageTest SQL database) |
 | 42 | Pending plan change dropped; backdated change rewrites closed months; re-billing after a SUMMARY_VERSION bump; administrator can lift a legal hold; change written before its audit entry | STAFF 7, 8, 9, 11, 12 | FIXED | staff-billing-audit tests "a later pending change is kept…", "manageBilling: a due pending change survives…", "anonymisation stores the billable reply count…", "legal hold: … only an owner can lift it…", "manageBilling: when the audit entry cannot be written the change is not saved" |
 | 43 | The staff audit chain is not tamper-evident against a database writer | STAFF 13 | OPEN (mostly fixed) | HMAC events and checkpoints are tested (staff-billing-audit "audit chain: keyed events cannot be forged…"; `server/shared/staff-audit.ts:15,63`). New since 4d840ba: the install script generates `STAFF_AUDIT_KEY` on the server and sets `STAFF_AUDIT_ANCHOR_EMAIL` and `STAFF_AUDIT_ANCHOR_FILE` (`scripts/initialize-backend.mjs:45-46`). Still open, per REVIEW-STAFF-FIXES.md: events written before the key was set stay rewritable until a checkpoint covers them, and someone with server access (key, anchor file and database) can rewrite all three; only the emailed checkpoints show it. There is no external write-once store or third-party timestamp |
-| 44 | One person's data cannot be erased (leads, contacts, bookings and so on are kept) | SECURITY accepted | OPEN | Still no staff "erase this person" action in server/ (only whole-customer export in `server/shared/customer-export.ts` and the visitor's own memory "forget"). POLISH-v07.md lists it as left for the staff session. Needs a plan within 30 days |
+| 44 | One person's data cannot be erased (leads, contacts, bookings and so on are kept) | SECURITY accepted | MITIGATED (procedure) | fix-staff 4ea4293 (merged 68c0e05): docs/PRIVACY-REQUESTS.md gives the per-person access and erasure procedure with SQL proven on SQL Server 2022, linked from GO-LIVE and the security review; a drift test in staff-billing-audit keeps it in step with the schema. There is still no in-product "erase this person" action: staff run the documented procedure |
 | 45 | Erasing a whole customer leaves sales PDFs, support screenshots, export files and user accounts behind | SECURITY accepted | OPEN | `server/shared/retention.ts:20` still collects only knowledge-source `local-private:` files |
-| 46 | Portal and admin pages can be framed (clickjacking); no Content-Security-Policy | SECURITY accepted | OPEN | No `frame-ancestors`, X-Frame-Options or page CSP in server/, public/web.config or deploy/ (CSP is set only on the handover-confirm page and logo responses). Needs an IIS header on every page except `/widget`, tested on IIS because `/widget` shares `index.html` |
+| 46 | Portal and admin pages can be framed (clickjacking); no Content-Security-Policy | SECURITY accepted | FIXED | fix-sql 17c4b97 (merged 409de0c): URL Rewrite outbound rules in deploy/static.web.config and public/web.config add frame-ancestors and X-Frame-Options to every response except /widget (runtime.test "IIS serves SPA routes and proxies API before fallback"; ops.test static checks). Not exercised in Chromium: the e2e runs use the Vite server, not IIS; check the headers on the IIS host after install |
 | 47 | Detent Actions run on any id a visitor types | SECURITY accepted (design) | OPEN (mitigated) | Warning on the set-up screen (`src/components/DetentActionsPanel.jsx:109-110`). The feature is off by default (day-one gating). The code does not tie the input to a verified visitor |
 
 **Also needed before go-live (configuration or checks, not code):** the production checklist in SECURITY-REVIEW-v07.md, items 1-24 (retention now written by the install script; still check it on the worker; CSP/frame header; X-Forwarded-For through IIS/ARR; the API bound to 0.0.0.0 with the `Detent-engage-API-block-remote` firewall rule, checked from outside; SQL login rights; Node 24; TOKEN_ENCRYPTION_KEY). Check the two SQL Server query plans in CAPACITY.md item 4 on the target. Publish the bridal booking form's `wedding_date` and `guests` fields (HANDOVER M4), and choose How appointment requests are handled for the bridal workspace (a connected Outlook diary defaults to Enquiry form only). Run QA journeys 1, 2 and 5 and handover S1/S8b on Dev with the real model key; the reviews used the provider stub (QA D15). Run `pnpm test:sql` against a disposable EngageTest database so tests/sql/signin-lockout.test.ts is not skipped.
@@ -331,11 +345,13 @@ Checked read-only in a detached worktree at `77a6459` (candidate head of `claude
 
 ## Summary
 
-RC2 candidate: `claude/v07-rc2` at 77a6459 (code), with this report and the bridal guide correction on top. Every
-feeder the orchestrator called final is merged with merge commits only (no rebase, no force-push, CRLF kept). Node 24
-and Node 22 full suites are 1281/1281 with 0 fail and 0 cancelled; Chromium e2e-portal, e2e-staff and e2e-booking have
-0 failures; CI including SQL Server is green apart from the version-tag step. All 11 Blocker and 28 High go-live risks
-are fixed. Five Medium items stay open as accepted go-live risks (staff audit store outside the database, erasing one
-person, files left after erasing a customer, framing and CSP headers in IIS, Detent Actions trusting typed ids, which is
-off by default). Not verified here: a real Microsoft 365 tenant, SQL Server query plans on the target, a real-device
-screen reader. The candidate is not final until the independent auditor says GO; no tag was created.
+RC2 candidate: `claude/v07-rc2` at the commit carrying this report (code at 3229cec). Every feeder the orchestrator
+called final is merged with merge commits only (no rebase, no force-push, CRLF kept), including the auditor's NO-GO
+fixes (G7 TONY-SETUP sector, #44 privacy requests procedure, #46 framing headers). Node 24 and Node 22 full suites are
+1283/1283 with 0 fail and 0 cancelled; Chromium e2e-portal, e2e-staff and e2e-booking have 0 failures; CI including SQL
+Server is green apart from the version-tag step. All 11 Blocker and 28 High go-live risks are fixed. Of the Medium
+items, #46 is fixed and #44 is mitigated by a documented, tested procedure (no in-product action); three stay open as
+accepted risks: the staff audit store outside the database (#43), files left after erasing a whole customer (#45) and
+Detent Actions trusting typed ids, off by default (#47). Not verified here: a real Microsoft 365 tenant, SQL Server
+query plans on the target, a real-device screen reader, and the IIS framing headers on the real host. The candidate is
+not final until the independent auditor says GO; no tag was created.
