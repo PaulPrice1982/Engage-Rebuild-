@@ -692,7 +692,7 @@ test('appointment handling: the rule, default (B), and Live text and voice never
  }
  assert.doesNotMatch(ENQUIRY_ONLY_RULE,/\u2014/);
  // Under (B) the business's own booking link is not offered either (no self-booking anywhere), typed or voice; under (A)
- // it is. A business with no diary to choose keeps its link.
+ // it is. A business with no diary keeps its link only while it has made no choice; once it chooses Enquiry form only, no link.
  const linkMeta={booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://ivorylane.example.invalid/book',booking_link_label:'Book online'};
  const withLink=(workspace:any,config:any,channel:'text'|'voice')=>liveTools({service:null,workspace,conversation:{id:'c-synthetic',callback_config:config},engagement:{meta:linkMeta,questions:[]},calendarLive:false,search:async()=>[],channel,visitor:()=>({id:'m1',text:'Can I book a fitting?',at:Date.now()})});
  for(const channel of ['text','voice'] as const){
@@ -705,6 +705,8 @@ test('appointment handling: the rule, default (B), and Live text and voice never
   assert.equal((await a.run('booking_options',{})).method,'booking_link',channel+': the link under (A)');
   const noDiary=withLink({business_name:'Ivory Lane'},undefined,channel);
   assert.equal((await noDiary.run('booking_options',{})).method,'booking_link',channel+': a business with no diary keeps its link');
+  const noDiaryChosen=withLink({business_name:'Ivory Lane',appointment_handling:{mode:'enquiry'}},undefined,channel);
+  assert.notEqual((await noDiaryChosen.run('booking_options',{})).method,'booking_link',channel+': no diary but Enquiry form only chosen: no link');assert.equal(noDiaryChosen.bd?.bookingLink,undefined);
  }
  // "Call me Jane" is a name, not a request, on both channels; "call me back" under (B) gets the enquiry form, no times.
  for(const channel of ['text','voice'] as const){
