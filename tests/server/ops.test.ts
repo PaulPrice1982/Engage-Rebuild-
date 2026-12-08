@@ -277,10 +277,41 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  for(const job of ['Retention','Billing','Usage alerts','Staff audit checkpoint','Callback recovery','Calendar recovery'])assert.match(golive,new RegExp('\\| '+job+' \\|'),job);
  assert.match(read('server/runtime/daily-maintenance.ts'),/PRODUCTION_JOBS=\['retention','billing','usage_alerts','audit_anchor'\]/,'the production jobs the runbook lists');
  const security=read('docs/SECURITY-REVIEW-v07.md');
- assert.match(security,/^8\. The Node API listens on `0\.0\.0\.0`/m);assert.doesNotMatch(security,/must listen on `127\.0\.0\.1`/);
+ assert.match(security,/^8\. The Node API binds `0\.0\.0\.0`/m);assert.doesNotMatch(security,/must listen on `127\.0\.0\.1`/);
  const tony=read('docs/bridal/TONY-SETUP.md');
  assert.doesNotMatch(tony,/Bridal and wedding wear/,'no bridal sector preset on day one');
  assert.match(tony,/Leave \*\*Live conversations\*\* and \*\*Live handover settings\*\* off/);
  assert.match(tony,/This emailed handover stays on/);
  for(const doc of ['docs/GO-LIVE.md','docs/bridal/TONY-SETUP.md','docs/SECURITY-REVIEW-v07.md'])assert.doesNotMatch(read(doc),/\u2014/,doc+' has no em dash');
+});
+
+test('RC2 deploy: the firewall rule for the 0.0.0.0 bind is in both scripts and both documents, exactly the same',()=>{
+ const rule="New-NetFirewallRule -Name 'Detent-engage-API-block-remote' -DisplayName 'Detent Engage Live API: block port 3001 from other computers' -Direction Inbound -Protocol TCP -LocalPort 3001 -RemoteAddress Any -Action Block -Profile Any";
+ assert.ok(read('docs/GO-LIVE.md').includes(rule),'GO-LIVE.md gives the exact rule');
+ assert.ok(read('docs/SECURITY-REVIEW-v07.md').includes(rule),'the security checklist gives the exact rule');
+ for(const [file,port] of [['deploy/Install-Application-Backends.ps1','$apiPort'],['deploy/Update-Application-Backends.ps1','$port']]){
+  const script=read(file);
+  assert.ok(script.includes('$firewallRule = "Detent-$deploymentName-API-block-remote"'),file);
+  assert.ok(script.includes('Get-NetFirewallRule -Name $firewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule'),file+' replaces an existing rule (idempotent)');
+  assert.ok(script.includes('-Direction Inbound -Protocol TCP -LocalPort '+port+' -RemoteAddress Any -Action Block -Profile Any'),file+' blocks the API port from other computers');
+ }
+ assert.match(read('docs/GO-LIVE.md'),/Required: `0\.0\.0\.0`/,'HOST stays 0.0.0.0');
+});
+
+test('RC2 packaging: no .env, keys, local data, tests or credential-shaped values can enter a release package',async()=>{
+ const {allowedInRelease,assertCleanRelease}=await import('../../scripts/release-guard.mjs');
+ const root='/r';
+ for(const path of ['/r/.env','/r/server/.env.local','/r/deploy/site.pfx','/r/server/private.key','/r/server/engage.sqlite','/r/tests','/r/server/x.test.ts','/r/scripts/test-workflows.mjs','/r/scripts/create-test-db.ts','/r/node_modules','/r/local'])assert.equal(allowedInRelease(path,root),false,path);
+ for(const path of ['/r/.env.example','/r/server/app.ts','/r/deploy/Update-Application-Backends.ps1','/r/docs/GO-LIVE.md','/r/scripts/prod-schema.ts'])assert.equal(allowedInRelease(path,root),true,path);
+ const {mkdtempSync,mkdirSync,writeFileSync,rmSync}=await import('node:fs');
+ const pkg=mkdtempSync(join(tmpdir(),'engage-release-'));
+ try{
+  mkdirSync(join(pkg,'server'));writeFileSync(join(pkg,'server','app.ts'),'export const ok=1;\n');writeFileSync(join(pkg,'.env.example'),'SQL_PASSWORD=\n');
+  assert.equal(await assertCleanRelease(pkg),true,'a clean package passes');
+  writeFileSync(join(pkg,'server','leak.ts'),"const k='sk-proj-"+'A'.repeat(30)+"';\n");
+  await assert.rejects(()=>assertCleanRelease(pkg),/credential-shaped/,'a key-shaped value stops the package');
+  rmSync(join(pkg,'server','leak.ts'));writeFileSync(join(pkg,'.env'),'SQL_PASSWORD=x\n');
+  await assert.rejects(()=>assertCleanRelease(pkg),/\.env/,'a .env file stops the package');
+ }finally{rmSync(pkg,{recursive:true,force:true});}
+ for(const file of ['scripts/package.mjs','scripts/package-static.mjs']){const text=read(file);assert.match(text,/releaseFilter\(/,file);assert.match(text,/await assertCleanRelease\(/,file);}
 });

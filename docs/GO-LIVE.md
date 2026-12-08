@@ -48,7 +48,12 @@ Write these down on paper or in the team's password manager. Never in a chat or 
 - [ ] Outbound access to the SMTP server for emails (invitations, password resets, callback notifications).
 - [ ] An OpenAI project API key with access to the Realtime model (`gpt-realtime-2` by default) and enough usage limit for testing and the customer's first days.
 - [ ] The release package built and tested by engineering: `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:workflows`, `pnpm build`, then `pnpm package` (output in `release/engage`).
-- [ ] The Windows Firewall blocks inbound traffic to the API port (3001) from outside the server. Only IIS ports 80 and 443 are open to the internet. The API listens on all addresses (HOST=0.0.0.0) so that IIS and the health checks can always reach it; the firewall is what keeps it private.
+- [ ] The API binds `0.0.0.0` (`HOST=0.0.0.0`): it listens on every address so that IIS and the health checks can always reach it. The Windows Firewall is what keeps it private: port 3001 is open only to this server itself (IIS runs here and connects to `127.0.0.1:3001`) and blocked from every other computer. Only IIS ports 80 and 443 are open to the internet. `deploy/Install-Application-Backends.ps1` and `Update-Application-Backends.ps1` create this rule on every run (they replace it if it exists). To create it by hand, in an Administrator PowerShell window:
+  ```
+  Get-NetFirewallRule -Name 'Detent-engage-API-block-remote' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  New-NetFirewallRule -Name 'Detent-engage-API-block-remote' -DisplayName 'Detent Engage Live API: block port 3001 from other computers' -Direction Inbound -Protocol TCP -LocalPort 3001 -RemoteAddress Any -Action Block -Profile Any
+  ```
+  Windows Firewall does not filter traffic from the server to itself, so IIS still reaches the API, and a block rule wins over any allow rule (for example one Windows added for `node.exe`). Check: `Get-NetFirewallProfile | Select-Object Name, DefaultInboundAction` shows `Block` for every profile. If IIS ever runs on a different server, use the reverse instead: remove the block rule and allow only that server, `New-NetFirewallRule -Name 'Detent-engage-API-allow-iis' -DisplayName 'Detent Engage API: port 3001 from the IIS server only' -Direction Inbound -Protocol TCP -LocalPort 3001 -RemoteAddress IIS-SERVER-IP -Action Allow -Profile Any`, and rely on the default inbound Block for everything else.
 
 ## 2. Environment variables
 
@@ -218,7 +223,7 @@ PowerShell: `Invoke-RestMethod https://YOUR-ADDRESS/api/health/ready`
 
 - [ ] All three as expected. `database-unavailable` means the SQL settings or SQL login rights are wrong. A 502 or 503 page from IIS means the API service is not running or IIS cannot reach port 3001.
 - [ ] `http://YOUR-ADDRESS` redirects to `https://`.
-- [ ] `https://YOUR-ADDRESS:3001` cannot be reached from outside (the firewall in section 1).
+- [ ] `https://YOUR-ADDRESS:3001` cannot be reached from outside (the firewall in section 1). On the server, `Get-NetFirewallRule -Name 'Detent-engage-API-block-remote' | Get-NetFirewallPortFilter` shows `LocalPort 3001`, and `Invoke-RestMethod http://127.0.0.1:3001/api/health/live` still answers.
 
 Repeat these health checks after any restart, and at the start of Wednesday and Thursday.
 
