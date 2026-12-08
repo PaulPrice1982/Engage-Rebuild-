@@ -13,7 +13,8 @@ test('differently worded common questions match the pre-answered question that m
  const cases:[string,string][]=[['Do you do alterations?','Do you offer alterations?'],['alterations?','Do you offer alterations?'],['Which services do you provide?','What services do you offer?'],
   ['What do wedding dresses cost?','How much does a wedding dress cost?'],['How can I make a booking?','How do I book an appointment?'],['Where are you located?','Where are you based?'],['Is there parking?','Do you have parking?']];
  for(const [asked,expected] of cases)assert.equal(similarQuestion(asked,WARM)?.question,expected,asked);
- assert.deepEqual([...meaningWords('Do you sell offices?')],['sell','office']);
+ // RC2.1: "sell" is now filler like "offer" and "provide" ("Do you sell veils?" is "Do you have veils?"), so it is not a meaning word.
+ assert.deepEqual([...meaningWords('Do you sell offices?')],['office']);
 });
 
 test('a question that differs in substance, has a figure or a negation never matches',()=>{
@@ -55,3 +56,74 @@ test('renderApprovedReply skips the AI check only when the local check accepts t
  await renderApprovedReply({...base,draft:'Our designer wedding dresses come in lace, satin and tulle.'});
  assert.equal(verifications,2,'Without a local check every answer gets the AI check');
 });
+
+// RC2.1 speed: more replies instant without changing what they say. The matcher is stricter (identical meaning words,
+// so an extra topic on either side is no match) and knows a few more same-meaning words. Synthetic data only.
+import {similarQuestions,primeWarmCandidates} from '../../server/shared/instant-match.ts';
+import {measure,PROBES,HELD_OUT,BRIDAL_CANDIDATES} from '../../scripts/measure-instant-hits.ts';
+import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {memoryAnswerStore,answerCacheIdle,readEvidence} from '../../server/shared/answer-cache.ts';
+
+test('RC2.1: an extra topic, a need or a different product on either side never matches',()=>{
+ const cases:[string,string][]=[['How much are your bridesmaid dresses?','How much do dresses cost?'],['Is the shop wheelchair accessible?','Is the shop accessible?'],
+  ['Do you sell shoes?','Do you sell shoes and headpieces?'],['Do you sell veils and shoes?','Do you sell veils?'],['do i need to book?','Can I book an appointment?'],
+  ['Do I have to book an appointment?','Can I book an appointment?'],['When should I order my bridesmaid dresses?','When should I order my dress?'],
+  ['Do you do alterations on bridesmaid dresses?','Do you do bridesmaid dresses?'],['How much is a wedding dress alteration?','How much are your wedding dresses?'],['How much deposit do I pay?','Do I need to pay a deposit?']];
+ for(const [asked,candidate] of cases)assert.equal(similarQuestion(asked,[candidate]),null,asked+' / '+candidate);
+});
+
+test('RC2.1: same-meaning rewordings now match',()=>{
+ const cases:[string,string][]=[['what brands do you stock','Which designers do you stock?'],['do you have veils','Do you sell veils?'],['how many guests can i bring','How many people can I bring?'],
+  ['can i move my appointment','Can I change my appointment?'],['hi what are your opening hours','What are your opening hours?'],['what are ur opening hours','What are your opening hours?'],
+  ['When is the shop open?','When are you open?'],['do i need to book?','Do I need an appointment?'],['Do I have to pay a deposit?','Do I need to pay a deposit?'],['May I bring a guest to my fitting?','Can I bring a guest to my fitting?']];
+ for(const [asked,candidate] of cases)assert.equal(similarQuestion(asked,[candidate])?.question,candidate,asked);
+ // A month is still a fact: "may" is filler only as the verb.
+ assert.equal(similarQuestion('Are you open in May?',['Are you open in June?']),null);
+});
+
+test('RC2.1: the indexed lookup returns every equivalent wording and agrees with scoring every candidate',()=>{
+ assert.deepEqual(similarQuestions('how do i book in',BRIDAL_CANDIDATES).map(item=>item.question),['Can I book an appointment?','How do I book an appointment?']);
+ for(const [asked] of [...PROBES,...HELD_OUT]){
+  const indexed=similarQuestion(asked,BRIDAL_CANDIDATES)?.question||null;
+  const scored=similarQuestion(asked,[...BRIDAL_CANDIDATES],{threshold:0.999})?.question||null;
+  assert.equal(indexed,scored,asked);
+ }
+});
+
+test('RC2.1: on the bridal question sets no instant match is wrong, and at least nine in ten answerable rewordings are instant',()=>{
+ for(const set of [PROBES,HELD_OUT]){
+  const result=measure(set);
+  assert.deepEqual(result.wrong.map(row=>row.asked+' -> '+row.question),[]);
+  assert.ok(result.hitRate>=90,'hit rate '+result.hitRate);
+ }
+});
+
+test('RC2.1: the warm-up hands its list to the matcher, so the first visitor does not wait for it to be read',async()=>{
+ clearWarmCandidates();let loads=0;
+ primeWarmCandidates('ws-p','f1',['Do you do alterations?']);
+ assert.deepEqual(await warmCandidates('ws-p','f1',async()=>{loads++;return [];}),['Do you do alterations?']);
+ assert.equal(loads,0);
+ await warmCandidates('ws-p','f2',async()=>{loads++;return [];});
+ assert.equal(loads,1,'A newer fingerprint still reads the list again');
+});
+
+test('RC2.1 chat: a reworded question is answered from any equivalent pre-answered wording, never from a removed one',()=>withNonGuidedOrigin(async()=>{
+ const phrases=['Do you offer alterations?','Do you do alterations?'];
+ const ctx=await fixture({configExtra:{conversation_web:{nodes:[{id:'n1',phrases}],routes:[]}}}),store=memoryAnswerStore();
+ // Only the second wording is warmed, so the first equivalent wording has no kept answer.
+ assert.equal((await (await ctx.post(ctx.chat,{message:phrases[1]},{answerCache:store,warm:true})).json()).warmed,true);
+ await answerCacheIdle();
+ const workspace=ctx.tables.Workspace[0],evidence=await readEvidence(ctx.service,workspace.id);
+ // The fixture loads the handler from a data: URL, where its lazy import of answer-warm.ts cannot resolve; prime the list.
+ primeWarmCandidates(workspace.id,evidence.fingerprint,phrases);
+ const prompts=ctx.answerPrompts.length;
+ const delivery=()=>ctx.tables.Message.filter((m:any)=>m.role==='agent'&&m.turn_trace).at(-1).turn_trace.delivery;
+ const first=await (await ctx.post(ctx.chat,{message:'can you do alterations?'},{answerCache:store})).json();await answerCacheIdle();
+ assert.equal(first.grounded,true);assert.equal(delivery(),'instant_match');assert.equal(ctx.answerPrompts.length,prompts,'No answer generation');
+ // The business removes the warmed wording from instant replies: neither the exact nor a reworded question uses it.
+ ctx.tables.Workspace[0].instant_replies=[{question:phrases[1],answer:'',status:'removed',updated_at:'2026-12-08T09:00:00Z',updated_by:'owner@example.invalid'}];
+ for(const message of [phrases[1],'can you do alterations?']){
+  await (await ctx.post(ctx.chat,{message},{answerCache:store})).json();await answerCacheIdle();
+  assert.equal(delivery(),'generated',message);
+ }
+}));

@@ -111,5 +111,6 @@ test('the background pre-answer run skips questions the business removed',async(
  // scheduleAnswerWarm runs the real chat handler, so its filter is checked in the source rather than by running it.
  const {readFile}=await import('node:fs/promises');
  const source=await readFile('server/shared/speech-prewarm.ts','utf8');
- assert.match(source,/collectWarmQuestions\(service,fresh\)\)\.filter\(question=>!removedQuestion\(fresh,question\)\)/);
+ // RC2.1: the collected list is first handed to the instant matcher (which skips removed questions itself), then filtered.
+ assert.match(source,/const all=await warm\.collectWarmQuestions\(service,fresh\);[\s\S]*?const questions=all\.filter\(question=>!removedQuestion\(fresh,question\)\)/);
 });
