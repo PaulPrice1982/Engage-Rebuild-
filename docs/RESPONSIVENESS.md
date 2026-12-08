@@ -112,3 +112,89 @@ delays audio. A finished field question ("When is the big day?") is caught when 
 question while it is still being said. How much of the question the visitor hears depends on how far the words run
 ahead of the audio on a real call, which these tests cannot reproduce; step 6 of docs/VOICE-MANUAL-TEST.md measures it.
 The saved transcript was already clean and still is.
+
+## RC2.1 speed
+
+### More replies instant, without changing what they say (branch claude/v07-rc21-lat-instant, 08/12/2026)
+
+**What a visitor gets.** A question is answered instantly when its wording, or a wording that means exactly the same,
+was pre-answered (the warm-up gives every pre-answered question the full AI check before it is kept). Nothing about
+the answer, the model's input or the checks has changed: only which pre-answered question a visitor's wording is matched
+to, and how fast that lookup runs.
+
+**Changes.**
+
+- **Stricter match** (`server/shared/instant-match.ts`). The visitor's question and the pre-answered one must now have
+  identical meaning words (was: a Dice score of at least 0.8, which let one extra word through). Measured before the
+  change, 8 of 131 synthetic questions took a wrong answer, for example "How much are your bridesmaid dresses?" took the
+  answer kept for "How much do dresses cost?", "Do you sell shoes?" took "Do you sell shoes and headpieces?" and "Is the
+  shop wheelchair accessible?" took "Is the shop accessible?". The figure, @, negation and fact-word rules are unchanged.
+- **"need" is a meaning word.** It was filler, so "Do I need an appointment?" and "Can I book an appointment?" were the
+  same question to the matcher, and "do I need to book?" took the booking answer. "have to" and "must" now count as
+  "need".
+- **More same-meaning words**, each checked on the question sets below: text-speak (u, ur), greetings in front of a
+  question ("hi what are your opening hours"), the business's own premises (shop, store, boutique, showroom, like
+  "you"), having something on offer (sell, stock, carry, like the existing offer and provide), the modal verbs (may,
+  might, shall, should; the month May is still compared as a fact), brand or label = designer, guest or person = people,
+  move, reschedule or rearrange = change.
+- **Every equivalent wording is tried** (`server/functions/chatWithAgent/entry.ts`). When two pre-answered questions mean
+  the same (for example "Do you offer alterations?" and "Do you do alterations?") and the first has no kept answer, the
+  next is used (up to three, read together).
+- **A question the business disabled is never answered from kept answers**, exact or reworded. Before, an answer kept
+  for that exact wording (from a fresh visitor conversation) could still be served.
+- **Faster lookup.** The pre-answered list's meaning words are worked out once per list and indexed by word set, so a
+  lookup reads one bucket instead of scoring every question: 0.18 ms to 0.009 ms per lookup over the 45 bridal
+  questions, and it no longer grows with the list (up to 300 per channel).
+- **Fewer waits on a hit.** The exact lookup and the pre-answered list are read together, and the background warm-up
+  hands its list to the matcher as soon as it has collected it (`primeWarmCandidates`), so the first visitor after a
+  publish no longer waits for the list to be read from the database.
+
+**Hit rate** (`node --import tsx scripts/measure-instant-hits.ts`, add `--held-out` for the second set). Pre-answered list:
+the 42 bridal preset instant-reply examples plus the core list, through the same `warmQuestions` the warm-up uses (45
+questions). Each synthetic question names the pre-answered questions whose answer is right for it; a question that must
+not be answered instantly (a different fact, an extra topic, a negation, a statement) names none. The hit rate assumes
+every pre-answered question has a kept answer; in use, a warm-up whose answer fails the AI check keeps nothing and that
+question is answered the normal way.
+
+| Question set | Answerable | Before: instant | Before: wrong | After: instant | After: wrong |
+| --- | --- | --- | --- | --- | --- |
+| Tuning set (131 questions; the new words were chosen on it) | 84 | 68 (81.0%; 39 exact, 29 reworded) | 8 | 78 (92.9%; 39 exact, 39 reworded) | 0 |
+| Held-out set (56 questions; written after the changes, not used to tune them) | 31 | 22 (71.0%) | 5 | 30 (96.8%) | 0 |
+
+Seven held-out labels were corrected after the first run, where the match was right and the label too strict (for
+example "Can I cancel my appointment?" answered by "How do I cancel my appointment?"). Every remaining miss is answered
+the normal way (checked, under 2 s target), never wrongly.
+
+**Server time of the instant path** (`node --import tsx scripts/measure-instant-latency.ts 300`: the real chat handler
+with the in-memory store and a stub model; this container, Node 24.22, 4 vCPU; 300 turns per row after 20 warm-up turns;
+milliseconds from the request to the reply being released to the widget or voice layer, and to the end of the request).
+
+| Path | Before: released p50 / p95 | After: released p50 / p95 | Before: whole request p95 | After: whole request p95 |
+| --- | --- | --- | --- | --- |
+| Exact wording, typed | 1.9 / 3.1 | 2.2 / 3.0 | 5.7 | 5.2 |
+| Exact wording, voice | 3.4 / 5.9 | 3.8 / 5.9 | 8.6 | 8.4 |
+| Reworded, typed | 4.4 / 6.7 | 4.9 / 6.6 | 8.8 | 8.9 |
+| Reworded, voice | 5.2 / 8.4 | 4.8 / 7.8 | 10.8 | 10.0 |
+
+In process the instant path is under 11 ms at p95 before and after; the differences are within run-to-run noise. What
+these numbers leave out is the real cost on a host: the three evidence reads issued together before every lookup
+(knowledge sources, the published setup and adopted guidance; needed so a kept answer can never be served against newer
+evidence), the kept-answer file read, the network both ways and, on voice, the time to first audio. The first visitor
+after a publish also saved the list read (several queries) that the warm-up now hands over. **On-screen and first-audio
+times have not been measured here** (no Dev access or OpenAI key in this container); they need the shared latency
+harness (claude/v07-rc21-lat-bench, not yet pushed when this was written) or the dashboard stage timings on Dev.
+
+**Cost.** No change to warm-up calls: the same list, the same limit (`ANSWER_WARM_LIMIT`, default 120 per channel) and
+the same two calls per question. Detent Memory groups visitor questions with the same matcher, so a learned question may
+reach its two-conversation threshold a little sooner; the total stays inside the same limit.
+
+**Not shipped, and why.**
+
+- Skipping the evidence reads on a hit (holding the fingerprint in memory). Saves a database round trip per instant
+  reply, but a change on one API process would not reach the others until the held copy expired, so a withdrawn price
+  could be served for that time. Needs a cross-process change signal first; decision for Paul.
+- A faster path for replies to the assistant's own questions. It still makes one model call (extraction) before the
+  reply, so it is not instant. Answering simple replies without the model (an exact option, yes or no) would change what
+  is recorded, so it needs its own quality tests; not attempted today.
+- Warming more questions at once (concurrency 4) or more questions (limit 120). Faster full coverage after a publish and
+  more instant replies, at the cost of OpenAI rate limits and spend; decision for Paul.
