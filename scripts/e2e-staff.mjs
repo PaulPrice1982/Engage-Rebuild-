@@ -216,9 +216,11 @@ try{
   await search.fill('');
   await owner.getByRole('button',{name:'Suspended',exact:true}).click();await owner.getByText('No customers match this view.').waitFor({timeout:5000});check(true,'Suspended filter hides active customers');
   await owner.getByRole('button',{name:'Current',exact:true}).click();
-  await owner.getByLabel('Lifecycle stage').selectOption('churned');check(await owner.getByText('No customers match this view.').count()===1,'lifecycle stage filter applies');
+  // The list is filtered and sorted on the server since the v0.7 scale change, so each check waits for the new list
+  // (the old checks read the page at once and raced the request).
+  await owner.getByLabel('Lifecycle stage').selectOption('churned');check(await owner.getByText('No customers match this view.').waitFor({timeout:10000}).then(()=>true,()=>false),'lifecycle stage filter applies');
   await owner.getByLabel('Lifecycle stage').selectOption('');
-  await owner.getByLabel('Sort customers').selectOption('health');check(await owner.getByText('Existing Florist').count()>0,'sorting by health keeps the list');
+  await owner.getByLabel('Sort customers').selectOption('health');check(await owner.getByText('Existing Florist').first().waitFor({timeout:10000}).then(()=>true,()=>false),'sorting by health keeps the list');
   await owner.getByLabel('Sort customers').selectOption('newest');
   if(!readOnly){
    const row=owner.locator('li',{hasText:'Existing Florist'});
