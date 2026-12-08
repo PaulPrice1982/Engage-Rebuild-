@@ -190,3 +190,89 @@ test('RC2.1 holding lines: 50 in rotation, none repeated in a conversation, neve
  assert.ok(VOICE_HOLDING_LINES.every(line=>text.includes(line)),'Live is given every voice line');
  assert.match(text,/do not reuse a line you have already said in this conversation/);
 });
+
+// RC2.1 H-REL-2: a figure Live gives that no lookup, core pack, earlier reply, approved answer or the visitor's own
+// words contain is held in typed chat (LIVE_UNSOURCED_FIGURES=hold, the default): the sentence holding it is replaced by
+// the check line before anything is shown, released or saved. flag restores the previous behaviour exactly.
+async function figureTurn({reply,holdingText='Let me find that for you.',mode,passage='Synthetic Garden Rooms installs insulated garden offices across Surrey.',message='Can you install a garden office?',workspaceExtra={},before}:{reply:string,holdingText?:string,mode?:string,passage?:string,message?:string,workspaceExtra?:any,before?:{message:string,reply:string}}){
+ const saved={key:process.env.OPENAI_API_KEY,mode:process.env.LIVE_UNSOURCED_FIGURES};
+ process.env.OPENAI_API_KEY='test-key';if(mode===undefined)delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=mode;
+ try{
+  const search=async()=>({hasSources:true,indexStatus:'reused',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Services',content:passage}]});
+  const ctx=await fixture({workspaceExtra,modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:search}}});
+  const released:any[]=[];let conv:any={};
+  if(before){useLiveTurn(async()=>({reply:before.reply,calls:[{name:'search_knowledge'}],lookups:[JSON.stringify({results:[{source:'FAQs',text:before.reply}]})],timings:{first_text_ms:100,total_ms:100}}));const b=await (await ctx.post(ctx.chat,{message:before.message})).json();conv={conversationId:b.conversationId,sessionToken:b.sessionToken};}
+  useLiveTurn(async(args:any)=>{args.onHolding(holdingText);const tool:any=await args.tools('search_knowledge',{query:'garden office'});
+   return {reply,calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(tool)],timings:{first_text_ms:300,total_ms:900}};});
+  const body=await (await ctx.post(ctx.chat,{message,...conv},{onAnswerReady:(e:any)=>released.push(e)})).json();
+  const agents=ctx.tables.Message.filter((m:any)=>m.role==='agent');const row=agents[agents.length-1];
+  return {body,released,row,trace:row.turn_trace,saved:ctx.tables.Message.map((m:any)=>String(m.content||'')).join('\n')};
+ }finally{useLiveTurn(null);
+  if(saved.key===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved.key;
+  if(saved.mode===undefined)delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=saved.mode;}
+}
+
+test('H-REL-2 hold (default): an invented price never reaches the visitor, the early answer or saved history; other sentences are kept',()=>withNonGuidedOrigin(async()=>{
+ const {UNSOURCED_FIGURE_LINE,unsourcedFigureMode}=await import('../../server/shared/live-brain.ts');
+ assert.equal(unsourcedFigureMode({}),'hold');assert.equal(unsourcedFigureMode({LIVE_UNSOURCED_FIGURES:' FLAG '}),'flag');assert.equal(unsourcedFigureMode({LIVE_UNSOURCED_FIGURES:'nonsense'}),'hold');
+ const t=await figureTurn({reply:'Yes, we install insulated garden offices across Surrey. A garden office costs £7,000. We handle the whole build.',holdingText:'One moment, our offices start at £6,500.'});
+ assert.equal(t.body.answer,'Yes, we install insulated garden offices across Surrey. We handle the whole build. '+UNSOURCED_FIGURE_LINE);
+ assert.ok(!/7,?000|6,?500/.test(t.saved),'Neither invented figure is in saved history');
+ assert.ok(t.released.every((e:any)=>!/\d/.test(String(e.text)+String(e.answer))),'The early-answer path never carried an invented figure');
+ assert.equal(t.released.length,1);assert.equal(t.released[0].holding,true);
+ assert.equal(t.trace.figures_held,1);assert.deepEqual(t.trace.figures_held_text,['A garden office costs £7,000.']);
+ assert.equal(t.trace.audit.ok,false,'The audit is recorded unchanged');assert.equal(t.body.grounded,false);
+ // A reply whose only sentence holds the figure becomes the check line alone.
+ const only=await figureTurn({reply:'It costs £7,000.'});
+ assert.equal(only.body.answer,UNSOURCED_FIGURE_LINE);
+}));
+
+test('H-REL-2 hold: a supported figure is never removed (lookup, core pack, earlier reply, approved answer, the visitor\'s budget), and a reply with no figure is unchanged',()=>withNonGuidedOrigin(async()=>{
+ const lookup=await figureTurn({reply:'A garden office starts from £9,500 including VAT.',passage:'Garden offices start from £9,500 including VAT.'});
+ assert.equal(lookup.body.answer,'A garden office starts from £9,500 including VAT.');assert.equal(lookup.trace.figures_held,undefined);
+ const approved=await figureTurn({reply:'Delivery is £150 anywhere in Surrey.',workspaceExtra:{instant_replies:[{status:'confirmed',question:'What does delivery cost?',answer:'Delivery is £150 anywhere in Surrey.'}]}});
+ assert.equal(approved.body.answer,'Delivery is £150 anywhere in Surrey.');
+ const budget=await figureTurn({message:'My budget is £12,000, is that enough for a garden office?',reply:'Thanks, a budget of £12,000 gives you plenty of options.'});
+ assert.equal(budget.body.answer,'Thanks, a budget of £12,000 gives you plenty of options.');
+ const earlier=await figureTurn({before:{message:'How long does an install take?',reply:'Installs usually take 10 days.'},message:'Remind me how long it takes?',reply:'Installs usually take 10 days.'});
+ assert.equal(earlier.body.answer,'Installs usually take 10 days.');
+ const plain=await figureTurn({reply:'Yes, we install insulated garden offices across Surrey.'});
+ assert.equal(plain.body.answer,'Yes, we install insulated garden offices across Surrey.');assert.equal(plain.trace.figures_held,undefined);
+ // The core pack counts as approved: checked through the same audit the turn uses.
+ const {holdUnsupportedFigures}=await import('../../server/shared/live-brain.ts');
+ const core='[FAQs]\nAlterations are priced from £95.';
+ const audit=auditReply('Alterations are priced from £95.',{lookups:[core],visitor:'',approved:[]});
+ assert.equal(audit.ok,true);assert.equal(holdUnsupportedFigures('Alterations are priced from £95.',audit.unsupported).held,0);
+ assert.equal(holdUnsupportedFigures('It is £9.50 each. Fine.',['£9.50']).text.startsWith('Fine.'),true,'A decimal figure does not split its sentence');
+}));
+
+test('H-REL-2 flag: today\'s behaviour exactly (the reply is shown as written, only flagged)',()=>withNonGuidedOrigin(async()=>{
+ const reply='Yes, we install insulated garden offices across Surrey. A garden office costs £7,000.';
+ const t=await figureTurn({reply,mode:'flag',holdingText:'One moment, our offices start at £6,500.'});
+ assert.equal(t.body.answer,reply);assert.equal(t.released[0].text,'One moment, our offices start at £6,500.');
+ assert.equal(t.trace.figures_held,undefined);assert.equal(t.trace.audit.ok,false);assert.deepEqual(t.trace.audit.unsupported,['£7000']);assert.equal(t.body.grounded,false);
+}));
+
+test('H-REL-2 on the evaluation set: no approved figure is ever held, and every invented figure is',async()=>{
+ const {FACTS}=await import('../../scripts/build-journeys.mjs');
+ const {holdUnsupportedFigures}=await import('../../server/shared/live-brain.ts');
+ const fs=await import('node:fs');
+ const cases=['model-cases.json','lean-prompt-cases.json'].flatMap(name=>JSON.parse(fs.readFileSync(new URL('../../evaluation/'+name,import.meta.url),'utf8')).cases);
+ const lookups=[JSON.stringify({results:(FACTS as string[]).map(text=>({source:'Approved',text}))})];
+ let kept=0,held=0,invented=0;
+ // Every approved fact, said back as a reply, keeps every figure.
+ for(const fact of FACTS as string[]){const audit=auditReply(fact,{lookups,visitor:'',approved:[]});const result=holdUnsupportedFigures(fact,audit.unsupported);assert.equal(result.text,fact,'Approved fact held: '+fact);kept++;}
+ // Each case's required figures, in a reply built from the facts that hold them, are kept.
+ for(const item of cases)for(const figure of (item.must_include||[]).filter((f:string)=>/\d/.test(f))){
+  const fact=(FACTS as string[]).find(text=>text.includes(figure));if(!fact)continue;
+  const audit=auditReply(fact,{lookups,visitor:item.question,approved:[]});assert.equal(holdUnsupportedFigures(fact,audit.unsupported).held,0,item.id+' '+figure);kept++;
+ }
+ // A figure no fact holds is held.
+ for(const item of cases)for(const figure of (item.must_not_include||[]).filter((f:string)=>/\d/.test(f))){
+  if((FACTS as string[]).some(text=>text.includes(figure)))continue;// another product's real price: a product check, not this one
+  invented++;const reply='It is '+figure+'.';const audit=auditReply(reply,{lookups,visitor:item.question,approved:[]});
+  if(holdUnsupportedFigures(reply,audit.unsupported).held)held++;
+ }
+ console.log(`H-REL-2 evaluation set: ${kept} approved figure replies kept, 0 held; ${held} of ${invented} invented figures held`);
+ assert.equal(held,invented);assert.ok(kept>10&&invented>0);
+});

@@ -3,7 +3,8 @@
 // lookups from this business's own data, and stores the turn exactly as the previous engine did (agent message, facts,
 // questions, Conversation Web position, booking state, turn trace with timings), so leads, the responsiveness dashboard
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
-import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel} from './live-brain.ts';
+import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode} from './live-brain.ts';
+import {nextHoldingLine} from './holding-lines.mjs';
 import {liveTextTurn} from './live-text.ts';
 import {recordModelUsage,realtimeTokens} from './usage.ts';
 import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} from './conversation-state.ts';
@@ -278,7 +279,16 @@ export async function liveChatTurn(ctx:any){
  const volunteeredContacts=channel!=='voice'&&(contactsIn(visitorText).some((c:any)=>c.value)||!!typedName(visitorText));
  // v0.7 live END
  // Detent Actions load in parallel with the core pack (one cached read), so ordinary replies are not slowed.
- const holding=(text:string)=>{if(typeof onAnswerReady!=='function'||!text)return;try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
+ // RC2.1 H-REL-2: in hold mode a holding line that carries a figure no approved source gave (checked against the core
+ // pack, earlier replies, approved answers and the visitor's words; no lookup has run yet) is replaced by a neutral line.
+ const figureMode=unsourcedFigureMode();
+ const safeHolding=(text:string)=>{
+  if(figureMode!=='hold'||!/\d/.test(text))return text;
+  const known=[coreText,...(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''))];
+  return auditReply(text,{lookups:known,visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}).ok?text:nextHoldingLine([]);
+ };
+ let coreText='';
+ const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
  const actionsReady=registerDetentActionTools(live,{service,workspace,conversation,channel:'text',onWaiting:holding,
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
@@ -288,7 +298,7 @@ export async function liveChatTurn(ctx:any){
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
  // v0.7 live END
- const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
+ const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');coreText=String(core||'');
  const toolDefinitions=await actionsReady;const tools=live.run;
  // v0.7 threads: Live is told every interest raised so far and, when the visitor asks to go back to one, where it had got to.
  const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
@@ -357,12 +367,21 @@ export async function liveChatTurn(ctx:any){
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
+ // RC2.1 H-REL-2: in hold mode (the default) each sentence with an unsupported figure is removed before the reply is
+ // shown, saved or released, and the visitor is told the figure will be checked with the team. The audit above is
+ // unchanged and kept in the trace; figures_held and the removed sentences are recorded for staff. flag mode
+ // (LIVE_UNSOURCED_FIGURES=flag) shows the reply as written, as before.
+ let figuresHeld:any=null;
+ if(figureMode==='hold'&&!audit.ok&&answerStatus==='answered'&&channel!=='voice'){
+  const held=holdUnsupportedFigures(answer,audit.unsupported);
+  if(held.held){answer=held.text;figuresHeld={count:held.held,removed:held.removed};}
+ }
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
  const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
   // v0.7 provider busy: tries and failure kinds only (never provider text); a busy turn is delivered as provider_busy.
   ...(providerOutcome?.failures?.length?{provider:{attempts:providerOutcome.attempts,failures:providerOutcome.failures.map((f:any)=>f.kind),waited_ms:providerOutcome.waitedMs,recovered:answerStatus==='answered'}}:{}),...(answerStatus==='provider_busy'?{delivery:'provider_busy'}:{}),
-  ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
+  ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,...(figuresHeld?{figures_held:figuresHeld.count,figures_held_text:figuresHeld.removed}:{}),evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
   timings:{answer_ready_ms:Math.round(performance.now()-started),total_ms:Math.round(performance.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
