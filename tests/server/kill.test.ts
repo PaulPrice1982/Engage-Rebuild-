@@ -122,11 +122,20 @@ test('C1 suspend, reactivate, archive and restore still work with the Detent swi
  assert.equal(kill.offReason(await store.entity('Workspace').get(ws.id),{on:true}),'account');
 });
 
-test('C1 whole-platform switch: super admins only, overrides every customer, audited',async()=>{
+// Decision 08/12/2026: the whole-platform switch is for platform owners only (an explicit owner or a configured
+// ENGAGE_PLATFORM_OWNERS email). This test said "super admins only" and passed with any administrator; the requirement
+// is owner-only, so the owner here is explicit and an administrator is refused in both directions.
+test('C1 whole-platform switch: platform owners only, overrides every customer, audited; administrators are refused and recorded',async()=>{
  const ws=await customer();
  user={role:'user',email:'owner'+serial+'@example.invalid'};
  assert.equal((await call({action:'setPlatform',on:false,confirm:true})).status,403);
- user={role:'admin',email:'super@detent.invalid'};
+ user={role:'admin',staff_role:'administrator',email:'admin@detent.invalid'};
+ let refused=await call({action:'setPlatform',on:false,confirm:true,reason:'Trying as administrator'});
+ assert.equal(refused.status,403);assert.match(refused.data.error,/Only a platform owner/);
+ assert.equal((await call({action:'platform'})).data.platform.canChange,false,'an administrator sees the switch, locked');
+ assert.equal((await call({action:'platform'})).data.platform.on,true,'nothing changed');
+ user={role:'admin',staff_role:'owner',email:'super@detent.invalid'};
+ assert.equal((await call({action:'platform'})).data.platform.canChange,true);
  assert.equal((await call({action:'setPlatform',on:false})).status,400,'one confirmation');
  let r=await call({action:'setPlatform',on:false,confirm:true,reason:'Provider incident'});
  assert.equal(r.status,200);assert.equal(r.data.platform.on,false);assert.equal(r.data.platform.reason,'Provider incident');
@@ -135,10 +144,17 @@ test('C1 whole-platform switch: super admins only, overrides every customer, aud
  assert.equal((await call({action:'setCustomer',workspaceId:ws.id,on:true})).status,200,'nothing to turn on: the customer switch is already on');
  assert.equal((await call({action:'setCustomer',workspaceId:ws.id,on:false,confirm:true})).status,200);
  assert.equal((await call({action:'setCustomer',workspaceId:ws.id,on:true})).status,409,'the customer cannot turn on while the platform is off');
- user={role:'admin',email:'super@detent.invalid'};
+ user={role:'admin',staff_role:'administrator',email:'admin@detent.invalid'};
+ refused=await call({action:'setPlatform',on:true});assert.equal(refused.status,403,'switching back on is owner-only too');
+ assert.equal((await call({action:'platform'})).data.platform.on,false,'still off');
+ // An administrator still has each customer's own Detent switch for a single-customer emergency.
+ const other=await customer({status:'active'});
+ assert.equal((await call({action:'setDetent',workspaceId:other.id,on:false,confirm:true,reason:'One customer emergency'})).status,200);
+ assert.equal((await call({action:'setDetent',workspaceId:other.id,on:true})).status,200);
+ user={role:'admin',staff_role:'owner',email:'super@detent.invalid'};
  assert.equal((await call({action:'setPlatform',on:true})).data.platform.on,true,'turning back on is immediate');
- const actions=(await audits()).filter((e:any)=>e.action.startsWith('kill_switch.platform')).slice(-2);
- assert.deepEqual(actions.map((e:any)=>[e.action,e.actor,e.workspace_id]),[['kill_switch.platform.off','super@detent.invalid',''],['kill_switch.platform.on','super@detent.invalid','']]);
+ const actions=(await audits()).filter((e:any)=>e.action.startsWith('kill_switch.platform'));
+ assert.deepEqual(actions.slice(-4).map((e:any)=>[e.action,e.actor,e.workspace_id]),[['kill_switch.platform.refused','admin@detent.invalid',''],['kill_switch.platform.off','super@detent.invalid',''],['kill_switch.platform.refused','admin@detent.invalid',''],['kill_switch.platform.on','super@detent.invalid','']]);
 });
 
 test('C1 when off the widget configuration says off, and every chat, voice and form endpoint refuses new turns',async()=>{

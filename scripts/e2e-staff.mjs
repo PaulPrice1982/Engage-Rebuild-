@@ -368,6 +368,13 @@ try{
  await refused('edit a plan price','manageBilling',{action:'saveTier',tier:{key:'e2e-tier',name:'E2E tier',currency:'GBP',monthly_fee:1,annual_upfront_fee:1,included_voice_minutes:1,included_replies:1,overage_per_voice_minute:1,overage_per_reply:1},reason:'E2E'});
  await refused('change the conversation cap','manageBilling',{action:'saveCap',cap:{cap_amounts:{GBP:1,EUR:1,USD:1,AUD:1},resume_gap_minutes:30},reason:'E2E'});
  await refused('change health and alert settings','manageCustomerCare',{action:'saveSettings',settings:{},reason:'E2E'});
+ // The platform switch is owner-only in both directions (decision 08/12/2026); the refusal is recorded.
+ await refused('switch every assistant off','manageAssistantSwitch',{action:'setPlatform',on:false,confirm:true,reason:'E2E'});
+ await refused('switch every assistant back on','manageAssistantSwitch',{action:'setPlatform',on:true});
+ text=await visit(admin,adminWho,'/admin','Overview (administrator view of the platform switch)');
+ {const card=admin.locator('[aria-label="Assistant on every website"]');
+  check(await card.getByRole('button',{name:'Switch off for every customer'}).isDisabled(),'an administrator sees the platform switch locked');
+  check(/Only a platform owner can switch every customer/.test(await card.innerText()),'the platform switch tells an administrator it is owner-only');}
  // ...and allowed what administrators do.
  if(workspaceId&&!readOnly){
   const res=await call(admin,'manageBilling',{action:'saveSubscription',workspaceId,reason:'E2E: assign a catalogue plan',subscription:{tier_key:'tier-1',billing_cycle:'monthly',currency:'GBP'}});

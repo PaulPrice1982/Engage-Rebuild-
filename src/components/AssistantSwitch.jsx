@@ -77,7 +77,8 @@ export function DetentSwitchButton({workspace,onChange=undefined}){
  </div>;
 }
 
-// The whole-platform switch (Command Centre, Platform settings). Super admins only.
+// The whole-platform switch (Command Centre, Platform settings). Every Detent staff member sees it; only a platform
+// owner can change it (the server refuses anyone else and records the attempt).
 export function PlatformSwitchCard(){
  const [platform,setPlatform]=useState(null),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let current=true;invoke({action:'platform'}).then(data=>{if(current)setPlatform(data.platform);}).catch(err=>{if(current)setError(failure(err,'The platform switch could not be loaded.'));});return ()=>{current=false;};},[]);
@@ -87,7 +88,8 @@ export function PlatformSwitchCard(){
    <h3 className="font-semibold">Assistants on every customer website: {platform?(platform.on?'On':'Off'):'…'}</h3>
    <p className="mt-1 text-xs text-muted-foreground">Switches every customer's assistant off at once, whatever their own switches say. Customers see "Switched off by Detent".{changed(platform)}</p>
   </div>
-  {platform&&<Button variant={platform.on?'outline':'default'} disabled={busy||confirm} onClick={()=>platform.on?setConfirm(true):change(true)}>{platform.on?'Switch off for every customer':'Switch back on'}</Button>}</div>
+  {platform&&<Button variant={platform.on?'outline':'default'} disabled={busy||confirm||platform.canChange===false} onClick={()=>platform.on?setConfirm(true):change(true)}>{platform.on?'Switch off for every customer':'Switch back on'}</Button>}</div>
+  {platform?.canChange===false&&<p role="note" className="mt-2 text-sm text-muted-foreground">Only a platform owner can switch every customer's assistant off or back on. To stop one customer's assistant, use the Detent switch on that customer's page.</p>}
   {confirm&&<ConfirmSwitchOff title="Switch off the assistant for every customer?" detail={OFF_DETAIL+' This applies to every customer on this platform.'} busy={busy} onConfirm={reason=>change(false,reason)} onCancel={()=>setConfirm(false)}/>}
   {error&&<p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
  </article>;
