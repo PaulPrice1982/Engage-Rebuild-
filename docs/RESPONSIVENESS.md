@@ -192,6 +192,22 @@ Seven held-out labels were corrected after the first run, where the match was ri
 example "Can I cancel my appointment?" answered by "How do I cancel my appointment?"). Every remaining miss is answered
 the normal way (checked, under 2 s target), never wrongly.
 
+**First response, shared harness** (`scripts/latency-bench.ts` from claude/v07-rc21-lat-bench at c3d3ea0, run unchanged
+on 6ca4297 and on this branch at 6de927a: `--samples 40 --seed 1`, default provider stub profile, SQLite, this
+container. Milliseconds from sending to the first reply on screen (typed) or first audio (voice), p50 / p95).
+
+| Path, class | Before (6ca4297) | After (this branch) | Target | Served by |
+| --- | --- | --- | --- | --- |
+| Typed chat, instant | 134 / 198 | 131 / 190 | 1,000 | confirmed reply, before Live |
+| Spoken turn (converseWithAgent), instant | 793 / 1,004 | 782 / 956 | 1,000 | confirmed reply |
+| Live voice, instant | 1,253 / 1,482 | 1,221 / 1,542 | 1,000 | Live, given the confirmed replies |
+| Typed chat, reply to the assistant's question | 1,273 / 1,596 | 1,200 / 1,623 | 1,000 | Live |
+
+The first response time of a hit is unchanged within noise: this branch changes which questions hit and that no hit is
+wrong, not how fast a hit is served. Live voice still answers confirmed questions itself, so it misses 1 s at p95; serving
+them without Live on voice is a separate decision. Provider times are the stub's assumptions; real-key numbers are a
+human gate on Dev.
+
 **Server time of the kept-answer path** (older engine only, so not the production typed path; see above).
 (`node --import tsx scripts/measure-instant-latency.ts 300`: the real chat handler
 with the in-memory store and a stub model; this container, Node 24.22, 4 vCPU; 300 turns per row after 20 warm-up turns;
