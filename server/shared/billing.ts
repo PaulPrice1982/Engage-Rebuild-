@@ -23,7 +23,8 @@ export const PRICE_FIELDS=['monthly_fee','annual_upfront_fee','included_replies'
 export const COUNT_FIELDS=['included_replies','included_voice_minutes'];
 export const VOICE_SESSION_OPERATIONS=['live_session','natural_session','live_voice_session'];
 // Reply outcomes that are not billable replies (P1): clarifications and errors.
-export const NON_BILLABLE_STATUSES=['clarification','answer_unavailable','error'];
+// v0.7 provider busy: the calm line given when OpenAI could not answer after the retries is never billed.
+export const NON_BILLABLE_STATUSES=['clarification','answer_unavailable','error','provider_busy'];
 export const SUMMARY_VERSION=3;// v0.7 commercial: 3 when handover and Live failure replies stopped counting
 export const DEFAULT_TIME_ZONE='Europe/London';
 

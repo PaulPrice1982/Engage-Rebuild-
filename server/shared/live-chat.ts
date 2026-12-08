@@ -25,6 +25,8 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
 // v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
+// v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
+import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
 import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
@@ -32,6 +34,9 @@ import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
 const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
 let turnImpl:any=null;
 export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
+// Tests replace the wait between provider retries (records the waits instead of sleeping); production waits for real.
+let retrySleep:any=null;
+export const useRetrySleep=(fn:any)=>{retrySleep=fn||null;};
 // A visitor who has already sent the form and asks to change something gets it again.
 export const CHANGE_WORDS=/\b(?:change|update|correct|amend|edit|wrong|mistake|different|instead)\b/i;
 export const ALREADY_SENT_LINE='Your details have already gone to the team, and they will be in touch soon.';
@@ -247,6 +252,19 @@ export function threadsTurn(live:any,{conversation,text,reply,enabled,answered,a
  return {op:threadsOp(settled.threads),offer:settled.offer};
 }
 
+// v0.7 provider busy: the reply when OpenAI could not answer after the retries. The enquiry form is opened for the visitor
+// to leave their details, exactly as booking_options opens it (so the request it sends is accepted and saved), except
+// for a visitor under 18, after stop or a safeguarding reply, or one who only wants answers: they are asked to try
+// again. A visitor who already sent the form is told the team has their details.
+export function providerBusyTurn(live:any,conversation:any){
+ if(live.form?.status==='sent')return {line:PROVIDER_BUSY_SENT_LINE,form:false};
+ if(minorVisitor(conversation)||conversation?.safeguarding||conversation?.visitor_control||engagementMode(live.state)==='answer_only')return {line:PROVIDER_BUSY_RETRY_LINE,form:false};
+ if(live.formShown||live.form?.status==='open')return {line:PROVIDER_BUSY_FORM_LINE,form:false};
+ live.form=openForm({kind:'appointment',channel:'text',fields:APPOINTMENT_FORM_FIELDS});live.formDirty=true;live.formShown=true;live.requestType='appointment';live.keptBd=null;
+ live.bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:'appointment',enquiryOnly:true,handoff:'accepted',collectedFields:[],providerBusy:true};
+ return {line:PROVIDER_BUSY_LINE,form:true};
+}
+
 export async function liveChatTurn(ctx:any){
  const {service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,guidance,lock,calendarLive,search,started,onAnswerReady,turnId=''}=ctx;
  const live=liveTools({service,workspace,conversation,engagement,calendarLive,search,channel:channel==='voice'?'voice':'text',
@@ -276,7 +294,7 @@ export async function liveChatTurn(ctx:any){
  const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
  const threadNote=threadsInstructions(threadsBefore,{channel:'text',enabled:threadsEnabled,resume:resumeTopic});
  const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+(threadNote?'\n\n'+threadNote:'');
- let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
+ let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null,providerOutcome:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  const injection=plan.repeat?'':injectionCategory(visitorText);
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
@@ -294,14 +312,19 @@ export async function liveChatTurn(ctx:any){
  }
  else
  // v0.7 live END
- try{
+ {
   // Live's own holding line ("Bear with me one moment.") is shown at once; the full reply replaces it when ready.
   const onHolding=holding;
-  // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
-  result=await (turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,workspaceId:workspace.id,visitorKey:String(conversation.visitor_id||''),
-   onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')});
+  // v0.7 provider busy: a 429, provider error or timeout is retried with a short backoff (provider-retry.ts); a try after
+  // a timed-out one gets less time. If every try fails, the visitor gets a calm line and the enquiry form below.
+  providerOutcome=await withProviderRetry((_attempt,last)=>(turnImpl||defaultTurn())({conversationId:conversation.id,apiKey:process.env.OPENAI_API_KEY||'',instructions,history,userText:visitorText,userMessageId:visitorMessage.id,tools,onHolding,toolDefinitions,workspaceId:workspace.id,visitorKey:String(conversation.visitor_id||''),
+   ...(last?.kind==='timeout'?{turnTimeoutMs:RETRY_TURN_TIMEOUT_MS}:{}),
+   // v0.7 fix-staff (scope audit gap 14): Live text provider usage is recorded (tokens, for cost and margin; replies bill).
+   onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')}),retrySleep?{sleep:retrySleep}:{});
+  result=providerOutcome.value;
   if(result?.reply){answer=result.reply;answerStatus='answered';}
- }catch{result=null;}
+  else if(providerOutcome.failures.length){const busy=providerBusyTurn(live,conversation);answer=busy.line;answerStatus='provider_busy';}
+ }
  // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and
  // may not ask again for a detail the visitor has settled. String work only, before the reply is released.
  let claimGate:string[]=[],suppressed:string[]=[];
@@ -337,6 +360,8 @@ export async function liveChatTurn(ctx:any){
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
  const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
+  // v0.7 provider busy: tries and failure kinds only (never provider text); a busy turn is delivered as provider_busy.
+  ...(providerOutcome?.failures?.length?{provider:{attempts:providerOutcome.attempts,failures:providerOutcome.failures.map((f:any)=>f.kind),waited_ms:providerOutcome.waitedMs,recovered:answerStatus==='answered'}}:{}),...(answerStatus==='provider_busy'?{delivery:'provider_busy'}:{}),
   ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
@@ -360,7 +385,8 @@ export async function liveChatTurn(ctx:any){
  const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),
   ...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(ctx.handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
  // v0.7 live START: the question Live asked becomes the outstanding question, with its concept and delivered wording.
- const asked=questionPatch({conversation,plan,reply:liveAnswer,messageId:reply.id,state:live.state,questions:engagement?.questions||[],channel:channel==='voice'?'voice':'text'});
+ // The provider-busy line is not a question the visitor owes an answer to: nothing is recorded as outstanding.
+ const asked=answerStatus==='provider_busy'?{ops:[] as any[],fields:{}}:questionPatch({conversation,plan,reply:liveAnswer,messageId:reply.id,state:live.state,questions:engagement?.questions||[],channel:channel==='voice'?'voice':'text'});
  turnOps.push(...asked.ops);
  // v0.7 live END
  const committed=await lock(async()=>{
