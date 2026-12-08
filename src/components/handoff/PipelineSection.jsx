@@ -12,15 +12,21 @@ export const ddmmyyyy=iso=>{const d=new Date(iso);return Number.isNaN(d.getTime(
 const errorText=e=>e?.response?.data?.error||e?.message||'Please try again.';
 const DIMENSIONS=[['','All'],['channel','Channel'],['page','Entry page'],['person','Assigned person']];
 
-// A plain function rather than a component so the console checks see the rendered funnel.
+// A plain function rather than a component so the console checks see the rendered funnel. The six steps read in three
+// labelled blocks (first-look review): how interest turns into leads, what happens to meetings, and what was won.
+const FUNNEL_GROUPS=[['Funnel','From opening the assistant to a qualified lead',['opened','conversations','qualified']],['Meetings','Meetings booked from those leads and whether they took place',['booked','held']],['Outcome','Business won and its value',['won']]];
 export function funnelView(result,currency){
  if(!result)return null;
- return <div className="space-y-3">
-  <ol aria-label="Funnel" className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">{result.steps.map(step=><li key={step.key} className="rounded-md border p-3">
-   <span className="block text-xs text-muted-foreground">{step.label}</span><strong className="block text-2xl">{step.count}</strong>
-   {step.conversion!==null&&<span className="text-xs text-muted-foreground">{percent(step.conversion)} of previous step</span>}
-  </li>)}</ol>
-  <p className="text-sm">Pipeline value {money(result.pipeline_value,currency)} · Won value {money(result.won_value,currency)} · No-shows {result.no_show} · Opened to won {percent(result.overall)}</p>
+ const grouped=FUNNEL_GROUPS.flatMap(([, ,keys])=>keys);
+ const stat=step=><div key={step.key} className="ep-pipe-stat"><dt>{step.label}</dt><dd>{step.count}</dd>{step.conversion!==null&&<small>{percent(step.conversion)} of previous step</small>}</div>;
+ const figure=(label,value,hint='')=><div key={label} className="ep-pipe-stat"><dt>{label}</dt><dd>{value}</dd>{hint&&<small>{hint}</small>}</div>;
+ const extras={Meetings:[figure('No-shows',result.no_show)],Outcome:[figure('Won value',money(result.won_value,currency)),figure('Pipeline value',money(result.pipeline_value,currency),'Leads still open, at their deal value'),figure('Opened to won',percent(result.overall),'Of everyone who opened the assistant')]};
+ const others=result.steps.filter(step=>!grouped.includes(step.key));
+ return <div aria-label="Funnel" role="group" className="ep-pipe-groups">
+  {FUNNEL_GROUPS.map(([title,intro,keys])=><section key={title} className="ep-pipe-group" aria-label={title}>
+   <h4>{title}</h4><p>{intro}</p>
+   <dl>{keys.map(key=>result.steps.find(step=>step.key===key)).filter(Boolean).map(stat)}{title==='Outcome'&&others.map(stat)}{extras[title]}</dl>
+  </section>)}
  </div>;
 }
 

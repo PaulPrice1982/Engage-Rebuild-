@@ -22,16 +22,19 @@ export function handlingSummary(handling){
  return (chosen?labelFor(chosen,handling.provider):'Not chosen yet')+'. '+now;
 }
 
-export default function AppointmentHandling({workspace,refresh=0,readOnly=false}){
+// First look 08/12: set in Enquiry setup (How visitors book, embedded) and shown read-only to Detent staff. The Calendar
+// page no longer repeats it; it links to Enquiry setup. onChange tells the parent the new choice once it is saved.
+export default function AppointmentHandling({workspace,refresh=0,readOnly=false,embedded=false,onChange=undefined}){
  const [handling,setHandling]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const load=useCallback(async()=>{try{const {data}=await base44.functions.invoke('manageCallbacks',{workspaceId:workspace.id,action:'handling'});setHandling(data.handling);}catch(e){setError(e?.response?.data?.error||'How appointment requests are handled could not be loaded.');}},[workspace.id]);
  useEffect(()=>{load();},[load,refresh]);
- const choose=async value=>{setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageCallbacks',{workspaceId:workspace.id,action:'setHandling',value});setHandling(data.handling);setNotice(value==='diary'?'Saved. Engage read your diary successfully, so visitors can now choose a free time.':'Saved. Visitors now get the enquiry form and no times are offered.');}catch(e){setError(e?.response?.data?.error||'The change could not be saved. Please retry.');}finally{setBusy(false);}};
+ const choose=async value=>{setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageCallbacks',{workspaceId:workspace.id,action:'setHandling',value});setHandling(data.handling);onChange?.(data.handling);setNotice(value==='diary'?'Saved. Engage read your diary successfully, so visitors can now choose a free time.':'Saved. Visitors now get the enquiry form and no times are offered.');}catch(e){setError(e?.response?.data?.error||'The change could not be saved. Please retry.');}finally{setBusy(false);}};
  if(!handling)return <p role="status" className="text-sm text-muted-foreground">{error||'Loading how appointment requests are handled…'}</p>;
  const diaryReady=!!handling.provider;
- return <fieldset className="ep-card space-y-3 md:p-6" aria-label="How appointment requests are handled">
-  <legend className="font-display text-2xl">How appointment requests are handled</legend>
-  {handling.unavailable&&<p role="alert" className="text-sm text-destructive">Your {handling.diary||'Outlook'} diary has needed reconnecting since {whenText(handling.unavailable.at)}, so visitors are getting the enquiry form and no times are offered. Reconnect it under Calendar connections below; your choice is kept and booking starts again once it is reconnected.</p>}
+ return <fieldset className={embedded?'ep-enq-handling space-y-3':'ep-card space-y-3 md:p-6'} aria-label="How appointment requests are handled">
+  <legend className={embedded?'font-semibold':'font-display text-2xl'}>How appointment requests are handled</legend>
+  {embedded&&!readOnly&&<p className="text-xs text-muted-foreground">Saved as soon as you choose. It applies to the chat window and voice conversations alike.</p>}
+  {handling.unavailable&&<p role="alert" className="text-sm text-destructive">Your {handling.diary||'Outlook'} diary has needed reconnecting since {whenText(handling.unavailable.at)}, so visitors are getting the enquiry form and no times are offered. Reconnect it on the Calendar page under Calendar connections; your choice is kept and booking starts again once it is reconnected.</p>}
   {HANDLING_OPTIONS.map(option=>{const disabled=readOnly||busy||(option.value==='diary'&&!diaryReady);return <label key={option.value} className="flex gap-3 text-sm">
    <input type="radio" name={'appointment-handling-'+workspace.id} value={option.value} checked={handling.chosen===option.value} disabled={disabled} onChange={()=>choose(option.value)}/>
    <span><strong>{labelFor(option,handling.provider)}</strong><br/><span className="text-muted-foreground">{option.value==='diary'?diaryHelp(handling.provider):option.help}</span>{option.value==='diary'&&!diaryReady&&<><br/><span className="text-muted-foreground">Not available yet: {handling.diaryReason}</span></>}</span>

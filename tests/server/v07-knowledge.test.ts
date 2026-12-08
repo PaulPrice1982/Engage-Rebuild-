@@ -279,3 +279,26 @@ test('quality guard: the visitor reply path never imports the import, spreadshee
    assert.ok(!source.includes(module+'.ts'),file+' must not load '+module+' (imports and analysis run in background jobs only)');
  }
 });
+
+// First look (08/12): the Download CSV template link on Import replies serves public/templates/instant-replies-template.csv.
+// It must be read by the real importer exactly as written: the header is recognised, every example row is a new reply
+// with its "Also asked as" wordings, and no row needs knowledge the business has not approved (no prices or claims).
+test('the instant replies CSV template parses with the real importer and every example row can be saved',()=>{
+ const csv=readFileSync(new URL('../../public/templates/instant-replies-template.csv',import.meta.url),'utf8');
+ assert.match(csv.split(/\r?\n/)[0],/^Question,Answer,Also asked as$/);
+ const rows=readInstantReplyCsv(csv);
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.map(row=>row.line),[2,3,4]);
+ for(const row of rows){
+  assert.equal(replyProblem(row.question,row.answer),'',row.question);
+  assert.ok(row.aliases.length>=1,row.question+' has other wordings');
+ }
+ assert.equal(rows[0].question,'Do I need to book an appointment?');
+ assert.deepEqual(rows[0].aliases,['Can I just walk in?','Do you take walk-ins?']);
+ const {rows:preview,counts}=previewImport(rows,{workspace:{instant_replies:[]},approvedText:''});
+ assert.deepEqual(preview.map(row=>row.status),['new','new','new']);
+ assert.equal(counts.to_save,3);
+ const {replies,saved,held}=applyImport({instant_replies:[]},preview,{approvedText:'',actor:'owner@example.test',now:'2026-12-08T10:00:00.000Z'});
+ assert.equal(saved,3);assert.deepEqual(held,[]);
+ assert.ok(replies.every(reply=>reply.status==='edited'&&reply.source==='import'));
+});

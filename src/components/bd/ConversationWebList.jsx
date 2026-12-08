@@ -1,18 +1,44 @@
 import {useState} from 'react';
-import {Info,Lightbulb,Search,GitBranch,PlayCircle,FolderOpen,Sparkles} from 'lucide-react';
+import {Info,Lightbulb,Search,GitBranch,PlayCircle,FolderOpen,Upload,BookOpen} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 import RowMenu from '@/components/portal/RowMenu';
 import {UsageFilters,HitsLine,byActivity,QuickActions,currentMonth} from '@/components/portal/ListParts';
 import useUsageHits from '@/lib/useUsageHits';
-import {ROUTE_STATUSES,filterRows} from '@/lib/conversationWebList';
+import {ROUTE_STATUSES,filterRows,checkConversationName} from '@/lib/conversationWebList';
 
-// Conversation Web list page (UI prototype, 07/12/2026): every conversation the assistant can follow, as rows with a
-// real status, this month's hits and the actions that exist for it. Opening a row goes to the existing editor, where
-// Save draft, Approve and Publish keep every publication check. The four-step setup sits behind a Quick action.
+// Conversation Web page (UI prototype p-flows, 07/12/2026; first-look review 08/12/2026): one place for the business.
+// The header actions row puts Suggested flows first, then Add a conversation, search and status. Below it sit the info
+// banner, whatever is open (the add form, the editor or the upload steps, passed in as `panel`), the list of
+// conversations and Quick actions. Nothing opens on a separate screen, so the list stays in view while editing.
 const BADGE={Live:'ep-badge ep-live',Draft:'ep-badge ep-review','Not published':'ep-badge ep-disabled'};
 
-export default function ConversationWebList({workspace,rows,revision,liveVersion,busy,dirty,suggestOpen,onSuggest,onAdd,onOpen,onSimulate,onSteps,onTranscripts,onHistory,onSetup,onTest}){
+// Add a conversation, inline. It replaces a browser prompt(), which embedded and preview browsers block or suppress
+// silently (review 08/12/2026: "nothing happens"). onCreate resolves true once the server has saved the draft.
+export function AddConversationForm({rows,busy,error,onCreate,onCancel}){
+ const [label,setLabel]=useState(''),[phrase,setPhrase]=useState(''),[problem,setProblem]=useState('');
+ const submit=async event=>{
+  event.preventDefault();
+  const issue=checkConversationName(label,rows);setProblem(issue);if(issue)return;
+  if(await onCreate(label.trim(),phrase.trim())){setLabel('');setPhrase('');}
+ };
+ const shown=problem||error;
+ return <form aria-label="Add a conversation" className="ep-cw-card ep-cw-add" onSubmit={submit} noValidate>
+  <h2>Add a conversation</h2>
+  <p className="ep-cw-hint">Name the kind of enquiry. Engage adds it to your draft with a first step and opens it in the editor below. Nothing reaches visitors until you publish.</p>
+  <label className="ep-cw-label">What kind of enquiry is this?
+   <input className="ep-field" name="conversation-name" maxLength={80} autoFocus value={label} disabled={busy} aria-invalid={!!problem} onChange={event=>{setLabel(event.target.value);setProblem('');}} placeholder="For example: Wedding dress appointments"/></label>
+  <label className="ep-cw-label">What might a visitor say to start it? <span className="ep-cw-optional">(optional)</span>
+   <input className="ep-field" name="conversation-phrase" maxLength={300} value={phrase} disabled={busy} onChange={event=>setPhrase(event.target.value)} placeholder="For example: Can I book a bridal appointment?"/></label>
+  {shown&&<p role="alert" className="ep-error">{shown}</p>}
+  <div className="ep-cw-actions">
+   <Button type="submit" className={AMBER_BUTTON} disabled={busy}>{busy?'Saving…':'Create conversation'}</Button>
+   <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Cancel</Button>
+  </div>
+ </form>;
+}
+
+export default function ConversationWebList({workspace,rows,revision,liveVersion,busy,dirty,suggestOpen,onSuggest,onAdd,onOpen,onSimulate,onSteps,onTranscripts,onHistory,onUpload,onTest,panel=null,openEntry='',knowledgeHref='?section=knowledge'}){
  const [query,setQuery]=useState(''),[status,setStatus]=useState('all'),[month,setMonth]=useState(currentMonth()),[activity,setActivity]=useState('all');
  const [selected,setSelected]=useState([]),[showInfo,setShowInfo]=useState(true);
  const {hits}=useUsageHits(workspace.id,'flows',month);
@@ -38,20 +64,21 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
   </div>
   <UsageFilters month={month} onMonth={setMonth} activity={activity} onActivity={setActivity}/>
   {showInfo&&<div className="ep-info"><Info aria-hidden="true"/><div><strong>Conversation Web</strong>
-   <p>Routes the assistant can follow. Draft revision {revision}{liveVersion?', live version '+liveVersion:', nothing published yet'}. Changes only reach visitors after you publish.</p></div>
+   <p>Routes the assistant can follow. Draft revision {revision}{liveVersion?', live version '+liveVersion:', nothing published yet'}. Changes only reach visitors after you publish. The facts the assistant states come from your <a className="ep-cw-link" href={knowledgeHref}>Knowledge</a> page.</p></div>
    <button type="button" className="ep-dismiss" aria-label="Hide Conversation Web note" onClick={()=>setShowInfo(false)}>×</button></div>}
   {dirty&&<p role="status" className="ep-notice">You have changes in the editor that are not saved. Open a conversation and press Save draft to keep them.</p>}
+  {panel}
   {rows.length>0&&<div className="ep-bulk">
    <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!visible.length} onChange={toggleAll}/>Select all</label>
    {chosen.length>0&&<><span className="ep-count" role="status">{chosen.length} selected</span><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
   </div>}
-  {!visible.length?<p className="ep-empty">{rows.length?'No records match these filters.':'No conversations yet. Use Suggested flows, Add a conversation or the setup steps below.'}</p>:
-   <ul aria-label="Conversations" className="ep-rows">{visible.map(row=>{const isChosen=chosen.includes(row.id);return <li key={row.id} className="ep-row" data-selected={isChosen}>
+  {!visible.length?<p className="ep-empty">{rows.length?'No records match these filters.':'No conversations yet. Start from Suggested flows, add one yourself, or upload example conversations.'}</p>:
+   <ul aria-label="Conversations" className="ep-rows">{visible.map(row=>{const isChosen=chosen.includes(row.id),isOpen=!!openEntry&&row.entry===openEntry;return <li key={row.id} className="ep-row" data-selected={isChosen} data-open={isOpen||undefined}>
     <input type="checkbox" className="ep-check" aria-label={'Select '+row.label} checked={isChosen} onChange={()=>toggle(row.id)}/>
     <div className="ep-row-copy"><strong>{row.label}</strong><p>{row.description}</p><HitsLine count={hits.get(row.id)}/></div>
     <div className="ep-row-actions"><span className={BADGE[row.status]}>{row.status}</span>
      <div className="ep-controls">
-      <Button size="sm" variant="outline" disabled={busy} onClick={()=>onOpen(row)}><FolderOpen className="mr-1 h-3.5 w-3.5"/>Open</Button>
+      <Button size="sm" variant="outline" disabled={busy} aria-current={isOpen?'true':undefined} onClick={()=>onOpen(row)}><FolderOpen className="mr-1 h-3.5 w-3.5"/>{isOpen?'In the editor':'Open'}</Button>
       <Button size="sm" variant="outline" disabled={busy} onClick={()=>onSimulate(row)}><PlayCircle className="mr-1 h-3.5 w-3.5"/>Simulate</Button>
      </div>
     </div>
@@ -62,9 +89,11 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
     ]}/>
    </li>;})}</ul>}
   <QuickActions items={[
+   {label:'Suggested flows',detail:'Paths taken from your visitors’ conversations and the ones you uploaded. Open one to start a draft.',icon:Lightbulb,onClick:onSuggest,disabled:busy},
    {label:'Add a conversation',detail:'Start a new route in your draft and open it in the editor.',icon:GitBranch,onClick:onAdd,disabled:busy},
-   {label:'Set up from your knowledge and conversations',detail:'The four setup steps: knowledge, example conversations, what only you know, go live.',icon:Sparkles,onClick:onSetup},
+   {label:'Upload example conversations',detail:'Turn conversations from a spreadsheet, Word or text file into draft journeys, then go live.',icon:Upload,onClick:onUpload},
    {label:'Test the Conversation Web',detail:'Try visitor messages against your draft. Nothing is booked or sent.',icon:PlayCircle,onClick:onTest},
+   {label:'Knowledge',detail:'Add and approve the facts the assistant may state, on the Knowledge page.',icon:BookOpen,onClick:()=>{globalThis.location?.assign?.(knowledgeHref);}},
   ]}/>
  </section>;
 }

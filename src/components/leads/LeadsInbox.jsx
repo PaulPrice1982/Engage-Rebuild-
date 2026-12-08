@@ -2,26 +2,77 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {Badge} from '@/components/ui/badge';
-import {Input} from '@/components/ui/input';
+import {Link} from 'react-router-dom';
+import {Download,Plus,RefreshCw,Search,X} from 'lucide-react';
+import {QuickActions} from '@/components/portal/ListParts';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import LeadDetail from './LeadDetail';
 import CallbackCrm from './CallbackCrm';
 import HandoverPanel from '@/components/handover/HandoverPanel';
 import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
-const select='mt-1 w-full rounded-sm border border-input bg-background p-2 text-sm';
 // v0.7 handover: the email state of each lead's handover, and a link from a handover email (?lead=<source>:<id>).
 const HANDOVER_STATES={queued:'Being prepared',sending:'Sending',sent:'Emailed',retrying:'Email failed, retrying',failed:'Email failed',no_recipient:'Not emailed, no address',covered:'Covered by a later request',notice_sent:'Not emailed, no confirmed address'};
 const linkedLead=()=>{try{const m=/^(callback|enquiry|handover):([A-Za-z0-9_-]{1,80})$/.exec(new URLSearchParams(window.location?.search||'').get('lead')||'');return m?{source:m[1],requestId:m[2]}:null;}catch{return null;}};
+// First look 08/12 (approved Leads design): Add lead, search and filters in one row, Select all, one card row per lead
+// with its actions on the right, then Quick actions. Add lead opens the Calendar's Add booking window: a booking made
+// there is saved as a lead and listed here. Selected leads can be downloaded as a spreadsheet (CSV), built in the browser.
+const EMPTY={type:'all',status:'all',search:'',dateFrom:'',dateTo:''};
+const addLeadSearch=()=>{if(typeof window==='undefined')return '?section=calendar&add=booking';const params=new URLSearchParams(window.location.search);params.set('section','calendar');params.set('add','booking');params.delete('lead');return '?'+params.toString();};
+// A cell starting with = + - or @ is prefixed so a spreadsheet never reads it as a formula.
+const cell=value=>{const text=String(value??'');return '"'+(/^[=+\-@]/.test(text)?"'"+text:text).replaceAll('"','""')+'"';};
 export default function LeadsInbox({workspace}){
  return <LeadList key={workspace.id} workspace={workspace}/>;}
 function LeadList({workspace}){
  // v0.7 D6: Time and Received in the workspace time zone with GMT or BST, 24-hour unless the workspace chose 12-hour.
  const {formatZonedDateTime}=useRegionalFormat();
  const zone=workspace.display_timezone||'Europe/London',zoneLabel=zone==='Europe/London'?'UK time (GMT or BST)':zone.replaceAll('_',' ');
- const [data,setData]=useState(null),[filters,setFilters]=useState({type:'all',status:'all',search:'',dateFrom:'',dateTo:''}),[active,setActive]=useState(linkedLead),[loading,setLoading]=useState(true),[error,setError]=useState('');const generation=useRef(0);
+ const [data,setData]=useState(null),[filters,setFilters]=useState(EMPTY),[selected,setSelected]=useState([]),[active,setActive]=useState(linkedLead),[loading,setLoading]=useState(true),[error,setError]=useState('');const generation=useRef(0),addLead=useRef(null);
  const load=useCallback(async()=>{const turn=++generation.current;setLoading(true);setError('');try{const {data:result}=await base44.functions.invoke('manageLeads',{workspaceId:workspace.id,...filters});if(turn===generation.current)setData(result);}catch(e){if(turn===generation.current)setError(e?.response?.data?.error||'Leads could not be loaded.');}finally{if(turn===generation.current)setLoading(false);}},[workspace.id,filters]);
  useEffect(()=>{load();return()=>{generation.current++;};},[load]);const set=(key,value)=>setFilters(current=>({...current,[key]:value}));const close=()=>{setActive(null);load();};
  if(active&&active.source==='handover')return <div className="space-y-4"><Button variant="outline" onClick={close}>Back to leads</Button><HandoverPanel workspace={workspace} source="handover" id={active.requestId}/></div>;
  if(active)return active.source==='callback'?<CallbackCrm workspace={workspace} requestId={active.requestId} onClose={close}/>:<LeadDetail workspace={workspace} leadId={active.requestId} onClose={close}/>;
- return <div className="space-y-5"><div><p className="text-sm text-muted-foreground">Review callbacks, enquiries and handovers. Open a lead to read its handover brief and conversation.</p></div><BookingHealthBanner workspace={workspace}/>{data&&data.handoverAddressConfirmed===false&&<p role="status" data-warning="handover-address" className="rounded-sm border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> New handovers are kept here but not emailed to your team. Add an address in Settings, Connections, Handover email addresses, and click the link in its confirmation email.</p>}{data&&<div className="grid grid-cols-2 gap-3 sm:grid-cols-5">{[['Leads shown',data.counts.shown],['Appointments',data.counts.appointments||0],['Callbacks',data.counts.callbacks],['Enquiries',data.counts.enquiries],['To follow up',data.counts.followUp]].map(([label,value])=><div key={label} className="rounded-sm border border-border p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-semibold">{value}</p></div>)}</div>}<div className="flex flex-wrap items-end gap-3 rounded-sm border border-border p-4"><label className="text-sm">Lead type<select aria-label="Lead type" className={select} value={filters.type} onChange={e=>set('type',e.target.value)}><option value="all">All types</option><option>Appointment</option><option>Callback</option><option>Enquiry</option><option>Handover</option></select></label><label className="text-sm">Status<select aria-label="Lead status" className={select} value={filters.status} onChange={e=>set('status',e.target.value)}><option value="all">All statuses</option>{(data?.statuses||[]).map(status=><option key={status}>{status}</option>)}</select></label><label className="min-w-[200px] flex-1 text-sm">Search<Input aria-label="Search leads" className="mt-1" maxLength={80} value={filters.search} placeholder="Name, email, phone or enquiry" onChange={e=>set('search',e.target.value)}/></label>{[['dateFrom','Created from'],['dateTo','Created to']].map(([key,label])=><label className="text-sm" key={key}>{label}<Input className="mt-1" type="date" value={filters[key]} onChange={e=>set(key,e.target.value)}/></label>)}<Button variant="ghost" onClick={()=>setFilters({type:'all',status:'all',search:'',dateFrom:'',dateTo:''})}>Clear filters</Button><Button variant="outline" disabled={loading} onClick={load}>Refresh</Button></div>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{loading?<p role="status">Loading leads…</p>:data&&<><div className="overflow-x-auto rounded-sm border border-border"><table className="w-full min-w-[740px] text-left text-sm"><caption className="sr-only">Callback and enquiry leads</caption><thead className="bg-muted"><tr>{['Contact','Type','Request','Status','Time','Received'].map(label=><th className="p-4" key={label}>{label}</th>)}</tr></thead><tbody>{data.items.map(lead=><tr key={lead.id} className="border-t border-border align-top"><td className="p-4"><button className="font-medium underline underline-offset-4" onClick={()=>setActive(lead)}>{lead.name||'Visitor'}</button><p className="mt-1 text-xs text-muted-foreground">{lead.email}</p><p className="text-xs text-muted-foreground">{lead.phone}</p></td><td className="p-4"><Badge variant="outline">{lead.type}</Badge></td><td className="max-w-xs p-4">{lead.appointmentType&&lead.appointmentType!==lead.summary&&<p className="font-medium">{lead.appointmentType}</p>}<p className="line-clamp-3">{lead.summary||'None'}</p>{lead.teamHandover&&<p className="mt-2 text-xs text-muted-foreground">{[lead.teamHandover.location,lead.teamHandover.department,lead.teamHandover.memberName||'Unassigned'].filter(Boolean).join(' · ')}</p>}</td><td className="p-4">{lead.urgent&&<p data-urgent="true" className="mb-1 text-xs font-semibold text-amber-800">{lead.urgent}</p>}<Badge variant="secondary">{lead.status}</Badge>{lead.handover&&<p className={'mt-2 text-xs '+(['failed','retrying','no_recipient'].includes(lead.handover.state)?'font-semibold text-destructive':'text-muted-foreground')} data-handover={lead.handover.state}>{lead.handover.safeguarding?'Handle with care. ':''}{HANDOVER_STATES[lead.handover.state]||'Handover'}</p>}</td><td className="p-4">{lead.start?formatZonedDateTime(lead.start):lead.preferredTime?'Preferred: '+lead.preferredTime:['Callback','Appointment'].includes(lead.type)?'To arrange':'None'}</td><td className="p-4">{formatZonedDateTime(lead.createdAt)}</td></tr>)}</tbody></table>{!data.items.length&&<p className="p-8 text-center text-sm text-muted-foreground">No leads match these filters.</p>}</div><p className="text-xs text-muted-foreground">Counts reflect this view. Times are shown in {zoneLabel}. Date filters use GMT, so in summer they run one hour behind UK time.{data.limited?' Showing recent results only. Narrow the date range or search to find older leads.':''}</p></>}</div>;
+ const items=data?.items||[],chosen=items.filter(lead=>selected.includes(lead.id)),allChosen=!!items.length&&chosen.length===items.length;
+ const timeText=lead=>lead.start?formatZonedDateTime(lead.start):lead.preferredTime?'Preferred: '+lead.preferredTime:['Callback','Appointment'].includes(lead.type)?'To arrange':'None';
+ const download=rows=>{const text=[['Name','Email','Phone','Type','Status','Request','Time','Received'],...rows.map(lead=>[lead.name||'Visitor',lead.email,lead.phone,lead.type,lead.status,[lead.appointmentType,lead.summary].filter(Boolean).join(': '),timeText(lead),formatZonedDateTime(lead.createdAt)])].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='leads.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ const open=lead=>setActive(lead);
+ return <div className="ep-leads">
+  {data&&data.handoverAddressConfirmed===false&&<p role="status" data-warning="handover-address" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> New handovers are kept here but not emailed to your team. Add an address in Settings, Connections, Handover email addresses, and click the link in its confirmation email.</p>}
+  <BookingHealthBanner workspace={workspace}/>
+  <div className="ep-toolbar">
+   <Link ref={addLead} to={{search:addLeadSearch()}} className="ep-btn ep-primary" title="Book a customer in on the Calendar. The booking is saved as a lead."><Plus aria-hidden="true"/>Add lead</Link>
+   <label className="ep-search"><span className="sr-only">Search leads</span><Search aria-hidden="true"/><input aria-label="Search leads" className="ep-field" type="search" maxLength={80} value={filters.search} placeholder="Search name, email, phone or enquiry…" onChange={e=>set('search',e.target.value)}/></label>
+   <label><span className="sr-only">Lead type</span><select aria-label="Lead type" className="ep-field" value={filters.type} onChange={e=>set('type',e.target.value)}><option value="all">All types</option><option>Appointment</option><option>Callback</option><option>Enquiry</option><option>Handover</option></select></label>
+   <label><span className="sr-only">Lead status</span><select aria-label="Lead status" className="ep-field" value={filters.status} onChange={e=>set('status',e.target.value)}><option value="all">All statuses</option>{(data?.statuses||[]).map(status=><option key={status}>{status}</option>)}</select></label>
+  </div>
+  <div className="ep-lead-more">
+   {[['dateFrom','Created from'],['dateTo','Created to']].map(([key,label])=><label key={key}>{label}<input className="ep-field" type="date" value={filters[key]} onChange={e=>set(key,e.target.value)}/></label>)}
+   <button type="button" className="ep-btn" onClick={()=>setFilters(EMPTY)}>Clear filters</button>
+   <button type="button" className="ep-btn" disabled={loading} onClick={load}><RefreshCw aria-hidden="true"/>Refresh</button>
+   {data&&<p className="ep-lead-counts" aria-label="Lead counts">{[['shown',data.counts.shown],['appointments',data.counts.appointments||0],['callbacks',data.counts.callbacks],['enquiries',data.counts.enquiries],['to follow up',data.counts.followUp]].map(([label,value])=><span key={label}><b>{value}</b> {label}</span>)}</p>}
+  </div>
+  {error&&<p role="alert" className="ep-error">{error}</p>}
+  {loading?<p role="status" className="text-sm text-muted-foreground">Loading leads…</p>:data&&<>
+   <div className="ep-bulk">
+    <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!items.length} onChange={()=>setSelected(allChosen?[]:items.map(lead=>lead.id))}/>Select all</label>
+    {!!chosen.length&&<><span className="ep-count" role="status">{chosen.length} selected</span><Button size="sm" variant="outline" onClick={()=>download(chosen)}><Download className="mr-1 h-3.5 w-3.5"/>Download selected (CSV)</Button><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
+   </div>
+   {!items.length?<p className="ep-empty">No leads match these filters.</p>:<ul aria-label="Leads" className="ep-rows">{items.map(lead=>{const isChosen=selected.includes(lead.id),name=lead.name||'Visitor';return <li key={lead.id} className="ep-row ep-lead-row" data-selected={isChosen}>
+    <input type="checkbox" className="ep-check" aria-label={'Select '+name} checked={isChosen} onChange={()=>setSelected(current=>current.includes(lead.id)?current.filter(id=>id!==lead.id):[...current,lead.id])}/>
+    <div className="ep-row-copy">
+     <div className="ep-lead-title"><button type="button" className="ep-lead-name" onClick={()=>open(lead)}>{name}</button><Badge variant="outline">{lead.type}</Badge>{lead.urgent&&<span data-urgent="true" className="ep-badge ep-review">{lead.urgent}</span>}</div>
+     {lead.appointmentType&&lead.appointmentType!==lead.summary&&<p className="ep-lead-kind">{lead.appointmentType}</p>}
+     <p>{lead.summary||'None'}</p>
+     <small className="ep-lead-contact">{[lead.email,lead.phone].filter(Boolean).join(' · ')||'No contact details'}{lead.teamHandover?' · '+[lead.teamHandover.location,lead.teamHandover.department,lead.teamHandover.memberName||'Unassigned'].filter(Boolean).join(' · '):''}</small>
+    </div>
+    <dl className="ep-lead-meta">
+     <div><dt>Status</dt><dd><Badge variant="secondary">{lead.status}</Badge>{lead.handover&&<span className={'ep-lead-handover'+(['failed','retrying','no_recipient'].includes(lead.handover.state)?' ep-lead-bad':'')} data-handover={lead.handover.state}>{lead.handover.safeguarding?'Handle with care. ':''}{HANDOVER_STATES[lead.handover.state]||'Handover'}</span>}</dd></div>
+     <div><dt>Time</dt><dd>{timeText(lead)}</dd></div>
+     <div><dt>Received</dt><dd>{formatZonedDateTime(lead.createdAt)}</dd></div>
+    </dl>
+    <div className="ep-lead-actions">{lead.email&&<a className="ep-btn ep-small" href={'mailto:'+lead.email} aria-label={'Email '+name}>Email</a>}{lead.phone&&<a className="ep-btn ep-small" href={'tel:'+lead.phone} aria-label={'Call '+name}>Call</a>}<Button size="sm" variant="outline" aria-label={'Open '+name} onClick={()=>open(lead)}>Open</Button></div>
+   </li>;})}</ul>}
+   <p className="mt-3 text-xs text-muted-foreground">Counts reflect this view. Times are shown in {zoneLabel}. Date filters use GMT, so in summer they run one hour behind UK time.{data.limited?' Showing recent results only. Narrow the date range or search to find older leads.':''}</p>
+  </>}
+  <QuickActions items={[{label:'Add lead',detail:'Book a customer in on the Calendar',icon:Plus,onClick:()=>addLead.current?.click()},{label:'Clear filters',detail:'Return to all lead records',icon:X,onClick:()=>setFilters(EMPTY)},{label:'Download all shown',detail:'Save this view as a spreadsheet (CSV)',icon:Download,onClick:()=>download(items),disabled:!items.length}]}/>
+ </div>;
 }

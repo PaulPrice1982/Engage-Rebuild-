@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Download, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -15,6 +15,9 @@ const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUU
 const TERMINAL = ['completed', 'partially_failed', 'failed', 'cancelled'];
 export const ROW_LABEL = { new: 'New', update: 'Updates your reply', unchanged: 'Already saved', merged: 'Duplicate merged', needs_knowledge: 'Needs knowledge', invalid: 'Not valid', over_limit: 'Over the limit' };
 const SAVABLE = ['new', 'update'];
+// First look (08/12): a template in exactly the format the importer reads (server/shared/instant-reply-import.ts),
+// checked against the real importer in tests/server/v07-knowledge.test.ts.
+export const CSV_TEMPLATE = (import.meta.env?.BASE_URL || '/') + 'templates/instant-replies-template.csv';
 
 export function InstantReplyForm({ call, onSaved, onCancel }) {
   const [question, setQuestion] = useState('');
@@ -122,6 +125,7 @@ export function InstantReplyImport({ call, onSaved, onCancel, pollMs = 1500 }) {
       <div>
         <h3 className="font-semibold">Import instant replies</h3>
         <p className="text-sm text-muted-foreground">Upload a CSV file with a Question column and an Answer column. You can add an "Also asked as" column with other wordings separated by |. Duplicate questions are merged, and you see a preview before anything is saved.</p>
+        <a className="ep-iflow-csv mt-1" href={CSV_TEMPLATE} download="instant-replies-template.csv"><Download aria-hidden="true" />Download CSV template</a>
       </div>
       {!job && (
         <label className={'inline-flex cursor-pointer items-center rounded-md border px-3 py-1.5 text-sm ' + (busy ? 'pointer-events-none opacity-50' : '')}>

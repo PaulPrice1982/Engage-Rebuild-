@@ -1,11 +1,11 @@
-import {useEffect,useState} from 'react';
-import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,ArrowLeft} from 'lucide-react';
+import {useEffect,useRef,useState} from 'react';
+import {Loader2,Save,Upload,PlayCircle,CheckCircle2,Rocket,RotateCcw,Lightbulb,X} from 'lucide-react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import {describeChange,linesToList,listToLines,withNode,fileToBase64,newRequestId} from '@/lib/conversationWebView';
 import {OUTCOME_LABELS,testedPath,addRoute,conceptLabel,replyLinks,linkReply,unlinkReply,activeReply} from '@/lib/conversationFlow';
-import {routeRows,hasNoConversations} from '@/lib/conversationWebList';
+import {routeRows,hasNoConversations,routeForAdded} from '@/lib/conversationWebList';
 import ConversationFlowDesigner,{StepTypeChanger} from './ConversationFlowDesigner';
 import ConceptPicker from './ConceptPicker';
 // A one-item-per-line box that keeps the text exactly as typed (spaces, a new empty line) while editing and passes the
@@ -17,7 +17,7 @@ export function LinesTextarea({list,onList,...props}){
  useEffect(()=>{setText(current=>listToLines(linesToList(current))===incoming?current:incoming);},[incoming]);
  return <textarea {...props} value={text} onChange={e=>{setText(e.target.value);onList(linesToList(e.target.value));}}/>;
 }
-import ConversationWebList from './ConversationWebList';
+import ConversationWebList,{AddConversationForm} from './ConversationWebList';
 import UploadAndGoPanel from './UploadAndGoPanel';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 import UploadJobs from '@/components/knowledge/UploadJobs';
@@ -26,9 +26,11 @@ import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
 // version, simulate without side effects, approve, publish and restore. Shown only when the workspace has the
 // conversation_web_v1 capability.
-// page: the Conversation Web menu page. It opens on a list of conversations (ConversationWebList); Open shows this
-// editor as a detail view with "Back to Conversation Web", and the four setup steps open from a Quick action, or by
-// themselves when the workspace has no conversations at all. Without page (Enquiry setup) the editor shows as before.
+// page: the Conversation Web menu page, one place (first-look review 08/12/2026). The list of conversations
+// (ConversationWebList) stays on screen; the add form, this editor and the upload steps open inside it, under the info
+// banner, with a Close button instead of a separate screen. Suggested flows come first: the first button, the first
+// Quick action, and the panel opens by itself when the workspace has no conversations yet. Choosing a suggestion opens
+// it in the editor as a draft to save. Without page (Enquiry setup) the editor shows as before.
 export default function ConversationWebPanel({workspace,page=false}){
  const {toast}=useToast();
  const [progress,setProgress]=useState(''),[generateCount,setGenerateCount]=useState(10),[tone,setTone]=useState('');
@@ -36,10 +38,15 @@ export default function ConversationWebPanel({workspace,page=false}){
  const [suggest,setSuggest]=useState(false),[fromProposals,setFromProposals]=useState([]);
  const [chosen,setChosen]=useState({}),[script,setScript]=useState(''),[simulation,setSimulation]=useState(null),[mode,setMode]=useState('map');
  const [screen,setScreen]=useState('list'),[rarePercent,setRarePercent]=useState(10),[jobsKey,setJobsKey]=useState(0);
+ // screen: what is open inside the page ('list' nothing, 'add', 'editor' or 'setup'); opened: the route being edited.
+ const [opened,setOpened]=useState(''),[addError,setAddError]=useState('');
+ const panelRef=useRef(null);
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
  const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});return data;}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');return null;}};
- // The setup steps open by themselves only when there is nothing in the Conversation Web yet, draft or live.
- useEffect(()=>{setView(null);setScreen('list');void load().then(data=>{if(page&&data&&hasNoConversations(data))setScreen('setup');});},[workspace.id]);
+ // With nothing in the Conversation Web yet, draft or live, Suggested flows is the first thing offered.
+ useEffect(()=>{setView(null);setScreen('list');void load().then(data=>{if(page&&data&&hasNoConversations(data))setSuggest(true);});},[workspace.id]);
+ // Whatever opens inside the page is brought into view, as it sits above the list.
+ useEffect(()=>{if(page&&screen!=='list')panelRef.current?.scrollIntoView?.({block:'start',behavior:'smooth'});},[screen,opened]);
  const run=async(work,success)=>{setBusy(true);setError('');try{const result=await work();if(success)toast({title:success});await load();return result;}
   catch(err){const data=err?.response?.data;setError([data?.error,...(data?.blockers||data?.errors||[])].filter(Boolean).join(' ')||'That did not work. Please try again.');}finally{setBusy(false);}};
  if(!view)return error?<p role="alert" className="text-sm text-destructive">{error}</p>:<p role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin"/>Loading Conversation Web…</p>;
@@ -79,16 +86,23 @@ export default function ConversationWebPanel({workspace,page=false}){
  // against the drawer before and after that change.
  const dockProps={docked:page};
  const drawer=<SuggestionsDrawer kind="flow" open={suggest} call={call} listAction="flow_proposals" draftRevision={view.revision} onClose={()=>setSuggest(false)}
-   onDrafted={()=>{void load();}} {...dockProps} onPreview={(graph,id)=>{setDraft(graph);setFromProposals(list=>[...new Set([...list,id])]);setSuggest(false);if(page){setMode('map');setScreen('editor');}toast({title:'Suggested flow opened in the editor. Save the draft to keep it.'});}}/>;
- const routeName=(draft?.routes||[]).find(route=>route.entry===selected)?.label||'';
- const editor=<section aria-label="Conversation Web" className={page?'space-y-6':'space-y-6 border-t border-border pt-6'}>
+   onDrafted={out=>{void load().then(data=>{
+   // Approve into draft saved it on the server; on the page the new conversation then opens in the editor.
+   const route=routeForAdded(data?.graph,(out?.results||[]).find(item=>item.outcome==='drafted')?.added?.nodes);
+   if(page&&route){setSelected(route.entry);setOpened(route.entry);setMode('map');setScreen('editor');}
+  });}} {...dockProps} onPreview={(graph,id,out)=>{setDraft(graph);setFromProposals(list=>[...new Set([...list,id])]);setSuggest(false);
+   if(page){const entry=String(out?.entry||'');setSelected(entry);setOpened(entry);setMode('map');setScreen('editor');}
+   toast({title:'Suggested flow opened in the editor as a draft. Press Save draft to keep it.'});}}/>;
+ const routeName=(draft?.routes||[]).find(route=>route.entry===(page?opened:selected))?.label||'';
+ const closePanel=()=>{setScreen('list');setAddError('');};
+ const editor=<section aria-label={page?'Conversation Web editor':'Conversation Web'} className={page?'ep-cw-card ep-cw-editor space-y-6':'space-y-6 border-t border-border pt-6'}>
   {!page&&drawer}
-  {page&&<button type="button" className="ep-btn ep-cw-back" onClick={()=>setScreen('list')}><ArrowLeft aria-hidden="true"/>Back to Conversation Web</button>}
+  {page&&<div className="ep-cw-head"><h2>{routeName?'Editing: '+routeName:'Editing your draft'}</h2><button type="button" className="ep-btn" onClick={closePanel}><X aria-hidden="true"/>Close editor</button></div>}
   {fromProposals.length>0&&<p role="status" className="rounded-md border border-amber-500 p-3 text-sm">Showing {fromProposals.length} suggested flow{fromProposals.length===1?'':'s'} in the editor. Nothing is saved until you press Save draft.</p>}
   <div className="flex flex-wrap items-start justify-between gap-4">
-   <div>{/* On its own page the page title already says Conversation Web (one heading per title). */}{!page&&<h2 className="text-xl font-semibold">Conversation Web</h2>}{page&&routeName&&<p className="mt-1 text-sm font-medium">Editing: {routeName}</p>}<p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
+   <div>{/* On its own page the page title already says Conversation Web (one heading per title). */}{!page&&<h2 className="text-xl font-semibold">Conversation Web</h2>}<p className="mt-1 text-sm text-muted-foreground">Routes the assistant can follow. Draft revision {view.revision}{live?' · live version '+live.version:''}. Changes only reach visitors after you publish.</p></div>
    <div className="flex flex-wrap gap-2">
-    <Button type="button" className={AMBER_BUTTON} disabled={busy} onClick={()=>setSuggest(true)}><Lightbulb className="mr-1.5 h-4 w-4"/>Suggested flows</Button>
+    {/* On the page Suggested flows is already the first button of the header actions row. */}{!page&&<Button type="button" className={AMBER_BUTTON} disabled={busy} onClick={()=>setSuggest(true)}><Lightbulb className="mr-1.5 h-4 w-4"/>Suggested flows</Button>}
     <Button type="button" variant="outline" disabled={busy} onClick={async()=>{const out=await run(()=>call('save',{graph:draft,expectedRevision:view.revision,fromProposalIds:fromProposals}),'Draft saved');if(out?.saved)setFromProposals([]);}}><Save className="mr-1.5 h-4 w-4"/>Save draft</Button>
     {view.separation&&<Button type="button" variant="outline" disabled={busy} onClick={()=>run(()=>call('approve',{expectedRevision:view.revision}),'Draft approved')}><CheckCircle2 className="mr-1.5 h-4 w-4"/>Approve</Button>}
     <Button type="button" disabled={busy||view.blockers.length>0} onClick={()=>run(()=>call('publish',{expectedRevision:view.revision}),'Conversation Web published')}><Rocket className="mr-1.5 h-4 w-4"/>Publish</Button>
@@ -168,32 +182,54 @@ export default function ConversationWebPanel({workspace,page=false}){
  if(!page)return editor;
  const empty={routes:[],nodes:[],edges:[]};
  const dirty=JSON.stringify(draft)!==JSON.stringify(view.graph||empty);
- const openEditor=(entry,nextMode)=>{setSelected(entry||'');setMode(nextMode);setScreen('editor');};
- // Add a conversation: a real draft route through the editor's own addRoute, saved at the revision seen. If the editor
- // holds unsaved changes the route is added there instead, so saving never happens behind the business's back.
- const addConversation=async()=>{
-  const label=globalThis.prompt?.('What kind of enquiry is this? For example "Wedding dress appointments"');
-  if(label==null||!String(label).trim())return;
-  const {graph:next,id}=addRoute(draft,String(label).trim());
-  if(dirty){setDraft(next);openEditor(id,'map');toast({title:'Conversation added in the editor. Save the draft to keep it.'});return;}
-  const out=await run(()=>call('save',{graph:next,expectedRevision:view.revision}),'Conversation added to your draft');
-  if(out?.saved)openEditor(id,'map');
+ const openEditor=(entry,nextMode)=>{setSelected(entry||'');setOpened(entry||'');setMode(nextMode);setAddError('');setScreen('editor');};
+ // Add a conversation: a real draft route through the editor's own addRoute, saved at the revision seen. If someone
+ // else saved in the meantime (409), the latest draft is read and the route added to that once, so nothing of theirs
+ // is lost. If the editor holds unsaved changes the route is added there instead, so saving never happens behind the
+ // business's back. Resolves true once saved (or added to the open editor).
+ const createConversation=async(label,phrase)=>{
+  const build=graph=>{const {graph:next,id}=addRoute(graph||empty,label);return {graph:phrase?withNode(next,id,{phrases:[phrase]}):next,id};};
+  setAddError('');
+  if(dirty){const {graph:next,id}=build(draft);setDraft(next);openEditor(id,'map');toast({title:'Conversation added in the editor. Press Save draft to keep it.'});return true;}
+  setBusy(true);setError('');
+  try{
+   let current=view;
+   for(let attempt=0;;attempt++){
+    const {graph:next,id}=build(current.graph);
+    try{await call('save',{graph:next,expectedRevision:current.revision});}
+    catch(err){
+     if(err?.response?.status===409&&attempt===0){const latest=await call('get');setView(latest);setDraft(latest.graph||empty);current=latest;continue;}
+     throw err;
+    }
+    toast({title:'Conversation added to your draft'});
+    await load();openEditor(id,'map');return true;
+   }
+  }catch(err){const data=err?.response?.data;setAddError([data?.error,...(data?.errors||[])].filter(Boolean).join(' ')||'The conversation could not be saved. Please try again.');return false;}
+  finally{setBusy(false);}
  };
- const list=<ConversationWebList workspace={workspace} rows={routeRows(draft,liveGraph)} revision={view.revision} liveVersion={live?.version} busy={busy} dirty={dirty}
-  suggestOpen={suggest} onSuggest={()=>setSuggest(open=>!open)} onAdd={addConversation}
-  onOpen={row=>openEditor(row.entry,'map')} onSimulate={row=>{setScript(row.phrase);setSimulation(null);openEditor(row.entry,'simulate');}} onSteps={row=>openEditor(row.entry,'list')}
-  onTranscripts={()=>openEditor(selected,'imports')} onHistory={()=>openEditor(selected,'history')} onSetup={()=>setScreen('setup')} onTest={()=>openEditor(selected,'simulate')}/>;
- const setup=<div className="space-y-4">
-  <button type="button" className="ep-btn ep-cw-back" onClick={()=>{setScreen('list');void load();}}><ArrowLeft aria-hidden="true"/>Back to Conversation Web</button>
+ const rows=routeRows(draft,liveGraph);
+ const setup=<section aria-label="Upload example conversations" className="ep-cw-card space-y-4">
+  <div className="ep-cw-head"><h2>Upload example conversations</h2><button type="button" className="ep-btn" onClick={()=>{closePanel();void load();}}><X aria-hidden="true"/>Close</button></div>
   <UploadAndGoPanel workspace={workspace}/>
- </div>;
+ </section>;
+ const panel=screen==='add'?<AddConversationForm rows={rows} busy={busy} error={addError} onCreate={createConversation} onCancel={closePanel}/>:screen==='editor'?editor:screen==='setup'?setup:null;
+ const list=<ConversationWebList workspace={workspace} rows={rows} revision={view.revision} liveVersion={live?.version} busy={busy} dirty={dirty&&screen!=='editor'}
+  suggestOpen={suggest} onSuggest={()=>setSuggest(open=>!open)} onAdd={()=>{setAddError('');setScreen('add');}} knowledgeHref={knowledgeHref()}
+  panel={panel&&<div ref={panelRef} className="ep-cw-panel">{panel}</div>} openEntry={screen==='editor'?opened:''}
+  onOpen={row=>openEditor(row.entry,'map')} onSimulate={row=>{setScript(row.phrase);setSimulation(null);openEditor(row.entry,'simulate');}} onSteps={row=>openEditor(row.entry,'list')}
+  onTranscripts={()=>openEditor(opened,'imports')} onHistory={()=>openEditor(opened,'history')} onUpload={()=>setScreen('setup')} onTest={()=>openEditor(opened,'simulate')}/>;
  return <div className={'ep-screen'+(suggest?' ep-has-panel':'')}>
   <div className="min-w-0">
    {error&&screen!=='editor'&&<p role="alert" className="ep-error">{error}</p>}
-   {screen==='editor'?editor:screen==='setup'?setup:list}
+   {list}
   </div>
   {drawer}
  </div>;
+}
+
+// The Knowledge page of the same workspace, from the portal or from a staff member's view of the customer.
+export function knowledgeHref(){
+ try{const url=new URL(globalThis.location.href);url.searchParams.set('section','knowledge');return url.pathname+url.search;}catch{return '?section=knowledge';}
 }
 
 // v0.7 Visio view: the instant replies linked to a step (shown as a note beside it on the flowchart). Linking uses the

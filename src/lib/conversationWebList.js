@@ -51,3 +51,19 @@ export const filterRows=(rows,query,status)=>{
 
 // True when the workspace has nothing in the Conversation Web yet: no draft steps and nothing live.
 export const hasNoConversations=view=>!(view?.graph?.nodes||[]).length&&!(view?.graph?.routes||[]).length&&!view?.live;
+
+// The name typed in Add a conversation: required, at most 80 characters (the route label limit), and not the same as a
+// conversation already in the draft, so two rows can always be told apart. Returns the problem in plain words, or ''.
+export function checkConversationName(label,rows=[]){
+ const name=String(label||'').trim();
+ if(name.length<2)return 'Type a name for this kind of enquiry, for example "Wedding dress appointments".';
+ if(name.length>80)return 'Keep the name to 80 characters or fewer.';
+ if(rows.some(row=>String(row.label||'').trim().toLowerCase()===name.toLowerCase()))return 'You already have a conversation called "'+name+'". Open it from the list, or choose another name.';
+ return '';
+}
+
+// The conversation a suggested flow added: the route whose first step is one of the steps the server reports as added.
+export function routeForAdded(graph,added=[]){
+ const ids=new Set(added);
+ return (graph?.routes||[]).find(route=>ids.has(route.entry))||null;
+}

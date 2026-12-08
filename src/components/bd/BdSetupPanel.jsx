@@ -1,19 +1,18 @@
 import CallbackSettings from './CallbackSettings';
 import {useEffect,useState} from 'react';
 import {Loader2,Save} from 'lucide-react';
+import {Link} from 'react-router-dom';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
-import UploadAndGoPanel from './UploadAndGoPanel';
 import QualificationCriteria from './QualificationCriteria';
 import {loadBackendCapabilities,workflowAvailable,readinessUnreachable,workspaceHas} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
  const {toast}=useToast();
- const [meta,setMeta]=useState(null),[version,setVersion]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(''),[backend,setBackend]=useState(null);
- useEffect(()=>{let current=true;loadBackendCapabilities().then(next=>{if(current)setBackend(next);});return()=>{current=false;};},[]);
+ const [meta,setMeta]=useState(null),[version,setVersion]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{
   let current=true;
   setMeta(null);setError('');
@@ -25,27 +24,34 @@ export default function BdSetupPanel({workspace}){
   return()=>{current=false;};
  },[workspace.id]);
 
- const persist=async next=>{
+ const persist=async(next,title='Booking choices saved')=>{
   setBusy(true);setError('');
   try{
    const {data}=await base44.functions.invoke('manageBdSetup',{workspaceId:workspace.id,action:'saveSettings',meta:next,version});
-   setMeta(data.meta);setVersion(data.version);toast({title:'Enquiry settings saved'});return true;
+   setMeta(data.meta);setVersion(data.version);toast({title});return true;
   }catch(err){
    setError(err?.response?.data?.errors?.join(' ')||err?.response?.data?.error||'Could not save. Please try again.');return false;
   }finally{setBusy(false);}
  };
 
- // Engage v1.3 order: how visitors book and routing first (Save enquiry settings), then the callback form with its own
- // Save draft, Preview form, Reset to default and Publish callback changes.
- return <div className="space-y-6">
-  <form onSubmit={event=>{event.preventDefault();persist(meta);}} aria-label="Enquiry setup" className="space-y-3">
-   {error&&<p role="alert" className="ep-error">{error}</p>}
-   {meta?<fieldset disabled={busy}><BdHandoffSettings workspace={workspace} meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover})}/></fieldset>:!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>}
-   <Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save enquiry settings'}</Button>
+ // First look 08/12: four numbered cards in the order a business thinks about an enquiry. 1 How visitors book (Save
+ // booking choices), 2 the appointment and callback form (its own draft and publish), 3 qualification criteria (its own
+ // save), 4 team routing (each change saved from its dialog). Every card has one action row at its foot, primary last.
+ // The Conversation Web has its own page; Enquiry setup only links to it.
+ const loading=!meta&&!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>;
+ return <div className="ep-enquiry space-y-5">
+  <form onSubmit={event=>{event.preventDefault();persist(meta);}} aria-label="Enquiry setup" className="ep-card md:p-6">
+   <h2 className="ep-step-title"><span className="ep-step-no" aria-hidden="true">1</span>How visitors book</h2>
+   {error&&<p role="alert" className="ep-error mt-3">{error}</p>}
+   {meta?<fieldset disabled={busy}><BdHandoffSettings part="booking" workspace={workspace} meta={meta} onChange={setMeta}/></fieldset>:loading}
+   <div className="ep-card-actions"><p className="ep-card-actions-note">Covers the booking method, booking link and service name. How appointment requests are handled saves as soon as you choose.</p><Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save booking choices'}</Button></div>
   </form>
-  <CallbackSettings workspace={workspace}/>
-  <QualificationCriteria workspace={workspace}/>
-  {workflowAvailable('conversation_web',workspace,backend)?<><UploadAndGoPanel workspace={workspace}/><ConversationWebPanel workspace={workspace}/></>:<ConversationWebUnavailable workspace={workspace} backend={backend}/>}
+  <CallbackSettings workspace={workspace} step={2}/>
+  <QualificationCriteria workspace={workspace} step={3}/>
+  <section className="ep-card md:p-6" aria-label="Team routing">
+   {meta?<fieldset disabled={busy}><BdHandoffSettings part="routing" workspace={workspace} meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover},'Team routing saved')}/></fieldset>:loading||<p className="text-sm text-muted-foreground">Team routing is shown once enquiry setup has loaded.</p>}
+  </section>
+  <p className="ep-enq-aside">Guided journeys and example conversations are set up on the <Link to={{search:'?section=flows'}}>Conversation Web</Link> page.</p>
  </div>;
 }
 

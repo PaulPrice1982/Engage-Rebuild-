@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import RowMenu from '@/components/portal/RowMenu';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 import { InstantReplyForm, InstantReplyImport } from '@/components/InstantReplyTools';
+import InstantReplyFlow from '@/components/instant/InstantReplyFlow';
 import UploadJobs from '@/components/knowledge/UploadJobs';
 import { UsageFilters, HitsLine, byActivity, QuickActions, currentMonth } from '@/components/portal/ListParts';
 import useUsageHits, { usageKey } from '@/lib/useUsageHits';
@@ -18,6 +19,8 @@ export const AMBER_BUTTON = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 // beside the list. Every action calls the existing manageInstantReplies handler.
 // v0.7: Add instant reply writes a new question and answer (live at once); Import replies reads a CSV in the background
 // and shows a preview before saving (components/InstantReplyTools.jsx).
+// First look (08/12): the information card opens the approved diagram of how an instant reply is answered
+// (components/instant/InstantReplyFlow.jsx).
 const STATUS = {
   automatic: 'Automatic · live',
   confirmed: 'Reviewed',
@@ -55,6 +58,7 @@ export default function InstantRepliesPanel({ workspace }) {
   const [selected, setSelected] = useState([]);
   const [expanded, setExpanded] = useState([]);
   const [showInfo, setShowInfo] = useState(true);
+  const [showFlow, setShowFlow] = useState(false);
   const [suggestions, setSuggestions] = useState(false);
   const [tool, setTool] = useState('');
   const [month, setMonth] = useState(currentMonth());
@@ -182,8 +186,10 @@ export default function InstantRepliesPanel({ workspace }) {
           </div>
           <UsageFilters month={month} onMonth={setMonth} activity={activity} onActivity={setActivity} />
 
-          {showInfo && <div className="ep-info"><Info aria-hidden="true" /><div><strong>How instant replies work</strong>
-            <p>Your assistant answers these common questions straight away, from your approved knowledge. Review a reply, write your own wording, or disable a reply at any time. Any prices or figures in your own wording must already be in your approved knowledge.</p></div>
+          {showInfo && <div className="ep-info"><Info aria-hidden="true" /><div className="ep-info-body"><strong>How instant replies work</strong>
+            <p>Your assistant answers these common questions straight away, from your approved knowledge. Review a reply, write your own wording, or disable a reply at any time. Any prices or figures in your own wording must already be in your approved knowledge.</p>
+            <button type="button" className="ep-iflow-toggle" aria-expanded={showFlow} aria-controls="ep-iflow" onClick={() => setShowFlow(!showFlow)}>{showFlow ? 'Hide the diagram' : 'See how it works'}</button>
+            {showFlow && <div id="ep-iflow"><InstantReplyFlow /></div>}</div>
             <button type="button" className="ep-dismiss" aria-label="Hide how instant replies work" onClick={() => setShowInfo(false)}>×</button></div>}
 
           {tool === 'add' && <InstantReplyForm call={call} onCancel={() => setTool('')} onSaved={(data) => { setTool(''); if (data.items) setState((current) => ({ ...current, items: data.items })); setNotice(data.message || 'Your instant reply is live.'); }} />}

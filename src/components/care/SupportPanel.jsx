@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {STATUS_LABELS,breached,slaLine,when} from '@/lib/customerCare';
@@ -42,23 +42,35 @@ export function RequestCard({request,workspaceId=undefined,adminMode=false,staff
 }
 export default function SupportPanel({workspace,adminMode=false}){
  const [requests,setRequests]=useState(null),[meta,setMeta]=useState({categories:[],severities:[]}),[staff,setStaff]=useState([]),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [form,setForm]=useState({subject:'',category:'',description:'',screenshot:''}),[busy,setBusy]=useState(false),[showClosed,setShowClosed]=useState(false);
+ const [form,setForm]=useState({subject:'',category:'',description:'',screenshot:''}),[busy,setBusy]=useState(false),[view,setView]=useState('open');
+ // First-look review: Open and Closed requests are two tabs with counts (the old Show closed tickbox was unclear), and
+ // Raise a new request takes the person straight to the form.
+ const subjectRef=useRef(null);
  const load=async()=>{setError('');try{const {data}=await base44.functions.invoke('manageSupportRequests',{action:'list',workspaceId:workspace.id});setRequests(data.requests||[]);setMeta(data.meta||{categories:[],severities:[]});}catch(err){setError(errorText(err,'Support requests could not be loaded. Please retry.'));setRequests([]);}};
  useEffect(()=>{load();if(adminMode)base44.functions.invoke('manageSupportRequests',{action:'staff'}).then(({data})=>setStaff(data.staff||[])).catch(()=>{});},[workspace.id]);
  const set=(key,value)=>setForm(current=>({...current,[key]:value}));
  const pick=file=>{setError('');if(!file){set('screenshot','');return;}if(!/^image\/(png|jpeg|webp)$/.test(file.type)){setError('Attach a PNG, JPEG or WebP screenshot.');return;}if(file.size>SCREENSHOT_LIMIT){setError('The screenshot must be 3 MB or smaller.');return;}const reader=new FileReader();reader.onload=()=>set('screenshot',String(reader.result||''));reader.readAsDataURL(file);};
- const raise=async event=>{event.preventDefault();setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageSupportRequests',{action:'raise',workspaceId:workspace.id,...form});setRequests(current=>[data.request,...(current||[])]);setForm({subject:'',category:'',description:'',screenshot:''});setNotice(data.notice||'Request sent.');}catch(err){setError(errorText(err,'The request could not be sent. Please retry.'));}finally{setBusy(false);}};
+ const raise=async event=>{event.preventDefault();setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageSupportRequests',{action:'raise',workspaceId:workspace.id,...form});setRequests(current=>[data.request,...(current||[])]);setForm({subject:'',category:'',description:'',screenshot:''});setNotice(data.notice||'Request sent.');setView('open');}catch(err){setError(errorText(err,'The request could not be sent. Please retry.'));}finally{setBusy(false);}};
  const replace=next=>setRequests(current=>(current||[]).map(row=>row.id===next.id?{...row,...next}:row));
- const visible=(requests||[]).filter(row=>showClosed||row.status!=='closed');
- return <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+ const open=(requests||[]).filter(row=>row.status!=='closed'),closed=(requests||[]).filter(row=>row.status==='closed');
+ const visible=view==='closed'?closed:open;
+ const startRequest=()=>{const field=subjectRef.current;if(!field)return;field.scrollIntoView?.({behavior:'smooth',block:'center'});field.focus({preventScroll:true});};
+ const tabs=[['open','Open requests',open.length],['closed','Closed requests',closed.length]];
+ const tabKey=event=>{if(event.key!=='ArrowRight'&&event.key!=='ArrowLeft')return;event.preventDefault();const next=view==='open'?'closed':'open';setView(next);document.getElementById('support-tab-'+next)?.focus();};
+ const empty=view==='closed'?'No closed requests yet. A request moves here when Detent closes it, and you can reopen it if the problem comes back.':adminMode?'This customer has no open requests. Use Raise a new request to log one for them.':'You have no open requests. To ask Detent for help, use Raise a new request: give it a subject, say what it is about and what happened. Detent replies here and by email.';
+ return <div className="ep-support grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
   <section aria-label="Support requests" className="space-y-3">
-   <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">{adminMode?'Support requests from this customer':'Your support requests'}</h2><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showClosed} onChange={e=>setShowClosed(e.target.checked)}/>Show closed</label></div>
+   <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xl font-semibold">{adminMode?'Support requests from this customer':'Your support requests'}</h2><Button type="button" onClick={startRequest}>Raise a new request</Button></div>
+   <div role="tablist" aria-label="Which requests to show" className="ep-support-tabs">{tabs.map(([id,label,count])=><button key={id} type="button" role="tab" id={'support-tab-'+id} aria-selected={view===id} aria-controls="support-requests-list" tabIndex={view===id?0:-1} onClick={()=>setView(id)} onKeyDown={tabKey}>{label}<span className="ep-support-count">{requests===null?'…':count}</span></button>)}</div>
    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-   {requests===null?<p className="text-sm text-muted-foreground">Loading support requests…</p>:!visible.length?<p className="text-sm text-muted-foreground">{showClosed?'No support requests yet.':'No open support requests.'}</p>:visible.map(row=><RequestCard key={row.id} request={row} workspaceId={workspace.id} adminMode={adminMode} staff={staff} severities={meta.severities} onChange={replace}/>)}
+   <div id="support-requests-list" role="tabpanel" aria-labelledby={'support-tab-'+view} className="space-y-3">
+    {requests===null?<p className="text-sm text-muted-foreground">Loading support requests…</p>:!visible.length?<div className="ep-support-empty"><p>{empty}</p>{view==='open'&&<Button type="button" variant="outline" size="sm" onClick={startRequest}>Raise a new request</Button>}</div>:visible.map(row=><RequestCard key={row.id} request={row} workspaceId={workspace.id} adminMode={adminMode} staff={staff} severities={meta.severities} onChange={replace}/>)}
+   </div>
   </section>
-  <form onSubmit={raise} className="h-fit space-y-3 rounded-lg border p-4" aria-label="Raise a support request">
-   <h2 className="font-semibold">{adminMode?'Raise a request for this customer':'Raise a request'}</h2>
-   <label className="block text-sm">Subject<input className={input} maxLength={160} value={form.subject} onChange={e=>set('subject',e.target.value)} required/></label>
+  <form onSubmit={raise} id="raise-support-request" className="ep-support-form h-fit space-y-3 rounded-lg border p-4" aria-label="Raise a support request">
+   <h2 className="font-semibold">{adminMode?'Raise a new request for this customer':'Raise a new request'}</h2>
+   <p className="text-xs text-muted-foreground">{adminMode?'The customer sees it in their portal.':'Tell Detent what you need. You can follow the request under Open requests.'}</p>
+   <label className="block text-sm">Subject<input ref={subjectRef} className={input} maxLength={160} value={form.subject} onChange={e=>set('subject',e.target.value)} required/></label>
    <label className="block text-sm">What is it about?<select className={input} value={form.category} onChange={e=>set('category',e.target.value)} required><option value="">Choose…</option>{meta.categories.map(c=><option key={c.value} value={c.value}>{c.label}</option>)}</select></label>
    <label className="block text-sm">What happened?<textarea className={input+' min-h-28'} maxLength={5000} value={form.description} onChange={e=>set('description',e.target.value)} required/></label>
    <label className="block text-sm">Screenshot (optional, PNG, JPEG or WebP up to 3 MB)<input type="file" accept="image/png,image/jpeg,image/webp" className="mt-1 block w-full text-sm" onChange={e=>pick(e.target.files?.[0])}/></label>

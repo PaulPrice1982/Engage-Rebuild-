@@ -292,18 +292,33 @@ const PHASES=[
   textChecks('Knowledge after upload',await readable(page.locator('body')));
   await context.close();
  }},
- {name:'Conversation Web: approve knowledge, upload a bridal journeys spreadsheet, go live',when:c=>c.changes,run:async c=>{
+ // First-look review (08/12/2026): Conversation Web is one page. Suggested flows comes first, knowledge is approved on
+ // the Knowledge page (the setup no longer repeats it), and the upload steps, the add form and the editor open inside the
+ // page. Changed because the screens under test changed at the customer's request; the checks of the upload, the
+ // journeys and Go live are the same as before.
+ {name:'Conversation Web: Suggested flows first, upload a bridal journeys spreadsheet, go live',when:c=>c.changes,run:async c=>{
   const {context,page}=await ownerPage(c,1360);const watch=watchConsole(page,'flows');
   const book=join(dir,'ivory-lane-journeys.xlsx');writeFileSync(book,await bridalWorkbook());
+  // Knowledge uploaded in the Knowledge phase is approved through the Knowledge page's own action.
+  const sources=(await api(page,'getWorkspaceData',{workspaceId:c.workspace.id,action:'sources'}))?.items||[];
+  const ready=sources.filter(s=>!s.archived&&s.status==='ready'&&!s.approved).map(s=>s.id);
+  if(ready.length)await api(page,'manageKnowledgeSource',{action:'approveMany',workspaceId:c.workspace.id,sourceIds:ready});
   await page.goto(base+'/portal?section=flows');await settle(page);
-  const setup=page.locator('section[aria-label="Upload and go"]').first(),opener=page.getByRole('button',{name:/Set up from your knowledge/}).first();
-  // The set-up screen opens by itself when there are no conversations yet; otherwise it is a Quick action.
-  await until(async()=>await setup.isVisible().catch(()=>false)||await opener.isVisible().catch(()=>false),30000,'Conversation Web to load');
-  if(!await setup.isVisible().catch(()=>false))await opener.click();
-  await setup.waitFor({timeout:20000});
-  const approve=setup.getByRole('button',{name:/^Approve \d+ ready source/});
-  if(await approve.count()){await approve.click();await until(async()=>!(await approve.count()),20000,'knowledge approval');}
-  check(/[1-9]\d* approved source/.test(await setup.innerText()),'Upload and go: knowledge is approved');
+  const section=page.locator('[data-section="flows"]'),toolbar=section.locator('section[aria-label="Conversation Web list"] .ep-toolbar').first();
+  await toolbar.waitFor({timeout:30000});
+  check(/^Suggested flows$/.test((await toolbar.locator('button').first().innerText()).trim()),'Conversation Web: Suggested flows is the first button of the header actions row');
+  const drawer=page.getByRole('dialog',{name:'Suggested flows'});
+  check(await drawer.isVisible().catch(()=>false),'Conversation Web: with no conversations yet, Suggested flows is the first thing offered (the panel is open)');
+  const quick=await section.locator('section[aria-label="Quick actions"] button strong').allInnerTexts();
+  check(quick[0]==='Suggested flows'&&!quick.some(t=>/knowledge and conversations/i.test(t)),'Conversation Web: Quick actions start with Suggested flows and hold no knowledge setup',quick.join(' | '));
+  await shot(page,'conversation-web-list');
+  if(await drawer.isVisible().catch(()=>false))await drawer.getByRole('button',{name:'Close Suggested flows'}).click();
+  await section.getByRole('button',{name:/Upload example conversations/}).click();
+  const setup=page.locator('section[aria-label="Upload and go"]').first();
+  await setup.waitFor({timeout:20000});await until(async()=>/approved source/.test(await setup.innerText()),20000,'the upload steps to load');
+  const steps=await setup.innerText();
+  check(!/Your knowledge|Add knowledge|Approve \d+ ready source/.test(steps)&&/Knowledge page/.test(steps),'Upload example conversations: no knowledge steps, a link to the Knowledge page instead',steps.slice(0,200));
+  check(/[1-9]\d* approved source/.test(steps),'Upload and go: knowledge is approved');
   await setup.locator('input[type=file]').setInputFiles(book);
   await until(async()=>/journeys? with \d+ steps? added|could not|failed/i.test(await setup.innerText()),120000,'journeys to be built');
   const built=(await setup.innerText()).replace(/\s+/g,' ');
@@ -316,6 +331,90 @@ const PHASES=[
   check(on?/is live/.test(after):/switched off on your website/.test(after)&&!/Your assistant is live/.test(after),'Go live describes the website state honestly ('+(on?'on':'off')+')',after.slice(-220));
   const errors=watch.take();check(!errors.length,'Conversation Web: no console errors',errors.slice(0,3).join(' | '));
   await shot(page,'conversation-web-live');
+  await context.close();
+ }},
+ // The customer asked for proof that creating in Conversation Web works (review 08/12/2026), by hand and from a
+ // conversation-derived suggestion. Each is checked on screen and against the draft the server holds.
+ {name:'Conversation Web: create a conversation by hand and start a draft from a suggested flow',when:c=>c.changes,run:async c=>{
+  const {context,page}=await ownerPage(c,1360);const watch=watchConsole(page,'flows-create');
+  const web=body=>api(page,'manageConversationWeb',{workspaceId:c.workspace.id,...body});
+  await page.goto(base+'/portal?section=flows');await settle(page);
+  const section=page.locator('[data-section="flows"]'),toolbar=section.locator('section[aria-label="Conversation Web list"] .ep-toolbar').first();
+  await toolbar.waitFor({timeout:30000});
+  // 1. By hand: the inline form (a browser prompt() is blocked in embedded and preview browsers).
+  await toolbar.getByRole('button',{name:'Add a conversation'}).click();
+  const form=section.getByRole('form',{name:'Add a conversation'});
+  check(await form.waitFor({timeout:10000}).then(()=>true,()=>false),'Add a conversation opens a form inside the page');
+  await form.getByRole('button',{name:'Create conversation'}).click();
+  check(/Type a name/.test(await form.innerText()),'Add a conversation: an empty name is explained, nothing is saved');
+  await form.getByLabel('What kind of enquiry is this?').fill('Veils and accessories');
+  await form.getByLabel(/What might a visitor say/).fill('Do you sell veils and hair pieces?');
+  await shot(page,'conversation-web-add-form');
+  // Someone else saves the draft while the form is open: the new conversation must still be saved, on top of theirs.
+  const before=await web({action:'get'});
+  const other=await web({action:'save',graph:before.graph,expectedRevision:before.revision});
+  check(other?.saved===true,'a second editor saved the draft meanwhile (revision '+before.revision+' to '+(before.revision+1)+')');
+  await form.getByRole('button',{name:'Create conversation'}).click();
+  const editor=section.getByRole('region',{name:'Conversation Web editor'});
+  const opened=await until(async()=>/Editing: Veils and accessories/.test(await editor.innerText().catch(()=>'')),20000,'the new conversation in the editor').then(()=>true,()=>false);
+  const created=await web({action:'get'});
+  const route=(created.graph?.routes||[]).find(r=>r.label==='Veils and accessories');
+  const step=(created.graph?.nodes||[]).find(n=>n.id===route?.entry);
+  check(opened,'Add a conversation: the saved conversation opens in the editor inside the page',(await section.locator('[role=alert]').allInnerTexts()).join(' | '));
+  check(!!route&&created.revision===before.revision+2&&step?.phrases?.[0]==='Do you sell veils and hair pieces?','Add a conversation: the server draft holds the new route and its first phrase, saved after the other editor\'s change','revision '+created.revision+', route '+JSON.stringify(route||null));
+  check(await section.locator('li.ep-row').filter({hasText:'Veils and accessories'}).filter({hasText:'Not published'}).count()===1,'Add a conversation: the list shows it as Not published');
+  // The editor saves too: rename the first step and press Save draft.
+  await editor.getByLabel(/Step name/).fill('Start: veils, headpieces and accessories');
+  await editor.getByRole('button',{name:'Save draft'}).click();
+  const renamed=await until(async()=>{const now=await web({action:'get'});return now.revision===created.revision+1&&now.graph.nodes.find(n=>n.id===route?.entry)?.purpose==='Start: veils, headpieces and accessories'?now:null;},20000,'the edited step to be saved').then(()=>true,()=>false);
+  check(renamed,'the editor saves a change to the new conversation (Save draft)');
+  await shot(page,'conversation-web-created-draft');
+  await editor.getByRole('button',{name:'Close editor'}).click();
+  await toolbar.getByRole('button',{name:'Add a conversation'}).click();
+  await form.getByLabel('What kind of enquiry is this?').fill('veils and accessories');await form.getByRole('button',{name:'Create conversation'}).click();
+  check(/already have a conversation called/.test(await form.innerText()),'Add a conversation: a duplicate name is refused with a reason');
+  await form.getByRole('button',{name:'Cancel'}).click();
+
+  // 2. From a suggestion. Suggested flows come from the analysis of visitors' and uploaded conversations.
+  const drawer=page.getByRole('dialog',{name:'Suggested flows'});
+  const analyse=async()=>{
+   const started=Date.now();
+   await drawer.getByRole('button',{name:'Analyse conversations'}).click();
+   await until(async()=>{const list=await web({action:'flow_proposals',status:'all'});return list?.lastRun?.finished_at&&Date.parse(list.lastRun.finished_at)>=started-1000&&!list.job?list:null;},90000,'the analysis to finish');
+   await drawer.getByRole('button',{name:/Analys/}).waitFor({timeout:5000}).catch(()=>{});
+   await wait(3500);
+   return web({action:'flow_proposals',status:'all'});
+  };
+  await toolbar.getByRole('button',{name:'Suggested flows'}).click();await drawer.waitFor({timeout:10000});
+  const fromBridal=await analyse();
+  note('Suggested flows from the bridal spreadsheet alone: '+(fromBridal.items||[]).length+' (its questions are already steps in the journeys it became, and a question the Conversation Web covers is not suggested again)');
+  // More example conversations, uploaded but not yet turned into journeys: two customers asking about alterations.
+  const chats=['Customer: Do you do alterations on wedding dresses?','Consultant: Yes, our seamstress does alterations in house.','Customer: How long do alterations take?','Consultant: Usually three fittings over six weeks.','Customer: Can I book a fitting for my alterations?','Consultant: Of course. Which day suits you?'];
+  const imported=await api(page,'importConversationTranscript',{workspaceId:c.workspace.id,action:'import',fileName:'alterations-chats.txt',contentBase64:Buffer.from([...chats,'---',...chats,'Customer: Lovely, thank you.'].join('\n')).toString('base64')});
+  check(!!imported?.import?.id,'two alteration conversations are uploaded for review',JSON.stringify(imported).slice(0,200));
+  const fromChats=await analyse();
+  const proposal=(fromChats.items||[]).find(item=>/alterations/i.test(item.title)&&item.status==='ready');
+  check(!!proposal,'Suggested flows: the uploaded conversations give a suggested flow',(fromChats.items||[]).map(i=>i.title+' '+i.status).join(' | ')||'none');
+  const card=drawer.locator('li.ep-suggestion').filter({hasText:/alterations/i}).first();
+  await card.waitFor({timeout:15000}).catch(()=>{});
+  await shot(page,'conversation-web-suggestion-drawer');
+  if(proposal){
+   await card.getByRole('button',{name:'Open in editor'}).click();
+   const fromSuggestion=await until(async()=>/Showing 1 suggested flow/.test(await editor.innerText().catch(()=>'')),20000,'the suggestion in the editor').then(()=>true,()=>false);
+   check(fromSuggestion&&/Editing: /.test(await editor.innerText()),'Open in editor starts a draft from the suggestion, in the editor inside the page');
+   await shot(page,'conversation-web-draft-from-suggestion');
+   const was=await web({action:'get'});
+   await editor.getByRole('button',{name:'Save draft'}).click();
+   const saved=await until(async()=>{const now=await web({action:'get'});return now.revision===was.revision+1?now:null;},20000,'the suggested flow to be saved').catch(()=>null);
+   const entry=proposal.graph_patch?.entry;
+   check(!!saved&&(saved.graph.routes||[]).some(r=>r.entry===entry)&&(saved.graph.routes||[]).some(r=>r.label==='Veils and accessories'),'Save draft keeps the suggested flow in the server draft, next to the conversation added by hand');
+   const after=await web({action:'flow_proposals',status:'all'});
+   check((after.items||[]).find(i=>i.id===proposal.id)?.status==='drafted','the suggestion is marked In your draft');
+   await until(async()=>!/Showing 1 suggested flow/.test(await editor.innerText().catch(()=>'')),10000,'the editor to show the saved draft').catch(()=>{});
+   await shot(page,'conversation-web-suggestion-saved');
+  }
+  textChecks('Conversation Web create',await readable(page.locator('body')));
+  const errors=watch.take();check(!errors.length,'Conversation Web create: no console errors',errors.slice(0,3).join(' | '));
   await context.close();
  }},
  {name:'Assistant settings: upload a logo',when:c=>c.changes,run:async c=>{

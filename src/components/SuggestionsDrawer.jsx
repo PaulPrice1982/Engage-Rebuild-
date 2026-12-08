@@ -27,6 +27,10 @@ const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUU
 // "Missing: How much is it?" must not gain a second full stop.
 const sentence = (text) => { const t = String(text || '').trim(); return /[.?!]$/.test(t) ? t : t + '.'; };
 const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
+// First-look review (08/12/2026): an empty Suggested flows panel says why. A flow is suggested from questions asked in
+// a row in at least two conversations, and never for questions your draft or live Conversation Web already covers, so
+// conversations already turned into journeys by an upload do not come back here as suggestions.
+const EMPTY_FLOWS = 'No suggested flows yet. Press Analyse conversations to read your visitors’ conversations and the ones you uploaded. A flow is suggested when visitors ask the same questions in the same order in at least two conversations, and only for questions your Conversation Web does not cover yet.';
 
 export default function SuggestionsDrawer({ kind, open, onClose, call, listAction, draftRevision = null, onPreview = null, onDrafted = null, docked = true }) {
   const flow = kind === 'flow';
@@ -187,7 +191,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
 
       <div className="ep-suggest-body">
         {!data ? <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading suggestions…</p>
-          : !items.length ? <p className="ep-empty">{counts.total ? 'No suggestions match.' : 'No suggestions yet. Press Analyse conversations once your assistant has had some real conversations, or upload example conversations in Upload and go.'}</p>
+          : !items.length ? <p className="ep-empty">{counts.total ? 'No suggestions match.' : flow ? EMPTY_FLOWS : 'No suggestions yet. Press Analyse conversations once your assistant has had some real conversations, or upload example conversations in Upload and go.'}</p>
             : <ul aria-label={title} className="ep-suggest-list">
               {items.map((item) => {
                 const result = results[item.id];
@@ -231,7 +235,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
                         <div className="flex flex-wrap gap-2 pt-1">
                           {!flow && item.status === 'needs_answer' && supplying !== item.id && <Button size="sm" variant="outline" disabled={!!busy} onClick={() => { setSupplying(item.id); setAnswer(item.proposed_answer || ''); }}>Supply answer</Button>}
                           {flow && item.status === 'ready' && <>
-                            <Button size="sm" variant="outline" disabled={!!busy} onClick={async () => { const out = await preview(item, 'preview_proposal'); if (out?.valid) onPreview?.(out.graph, item.id); }}>Open in editor</Button>
+                            <Button size="sm" variant="outline" disabled={!!busy} onClick={async () => { const out = await preview(item, 'preview_proposal'); if (out?.valid) onPreview?.(out.graph, item.id, out); }}>Open in editor</Button>
                             <Button size="sm" variant="outline" disabled={!!busy} onClick={() => preview(item, 'simulate')}>Simulate</Button>
                           </>}
                           {['ready', 'needs_answer'].includes(item.status) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => change(item, flow ? 'dismiss_proposal' : 'dismiss')}>Dismiss</Button>}

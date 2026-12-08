@@ -1,21 +1,20 @@
 import {useCallback,useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
-import AddKnowledgeDialog from '@/components/knowledge/AddKnowledgeDialog';
 import UploadJobs from '@/components/knowledge/UploadJobs';
 import {fileToBase64,newRequestId} from '@/lib/conversationWebView';
 export const onWebsite=ws=>ws?.status==='active'&&ws?.assistant_on_website!==false&&(!ws?.customer_state||ws.customer_state==='active')&&ws?.onboarding?.status!=='draft';
 const OFF_SITE_PUBLISHED='Published. Your assistant is switched off on your website, so visitors see these conversations once it is switched on (Dashboard, Assistant on website).';
 
-// Upload and go: everything a business needs to give the assistant, on one screen, in four steps.
-// 1. Knowledge: add the website, documents and answers, and approve them.
-// 2. Conversations: upload example conversations (spreadsheet, Word or text) or create them from approved knowledge.
+// Upload and go: example conversations to a live Conversation Web, in three steps.
+// Knowledge is not a step here (first-look review 08/12/2026): it duplicated the Knowledge page, which has its own
+// add and approve screens. This panel only says how much approved knowledge there is and links to that page.
+// 1. Conversations: upload example conversations (spreadsheet, Word or text) or create them from approved knowledge.
 //    Uploaded conversations become step-by-step draft journeys in the background (spec v3.2 D2), one per conversation
 //    type; created conversations are adopted step by step as before. Steps hold customer wording, never facts.
-// 3. One checklist: the only work left for the business. Facts the conversations need are answered in a box and become
+// 2. One checklist: the only work left for the business. Facts the conversations need are answered in a box and become
 //    approved knowledge; promises and prices the conversations mention are confirmed, corrected or removed.
-// 4. Go live: publish. Engage then prepares answers to the likely questions so they come back straight away.
-// The detailed Conversation Web screen below stays available for anyone who wants to review or change things.
+// 3. Go live: publish. Engage then prepares answers to the likely questions so they come back straight away.
 const ROUTE_KINDS=['add_route','extend_node'];
 
 export function checklistFrom(view){
@@ -68,9 +67,11 @@ function ChecklistItem({entry,workspace,businessName,busy,onDone}){
  </li>;
 }
 
+const knowledgeLink=()=>{try{const url=new URL(globalThis.location.href);url.searchParams.set('section','knowledge');return url.pathname+url.search;}catch{return '?section=knowledge';}};
+
 export default function UploadAndGoPanel({workspace}){
  const [uploadsKey,setUploadsKey]=useState(0);
- const [sources,setSources]=useState(null),[view,setView]=useState(null),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState(''),[adding,setAdding]=useState(false),[live,setLive]=useState('');
+ const [sources,setSources]=useState(null),[view,setView]=useState(null),[busy,setBusy]=useState(false),[status,setStatus]=useState(''),[error,setError]=useState(''),[live,setLive]=useState('');
  const businessName=String(workspace.business_name||'your business');
  const load=useCallback(async()=>{
   try{
@@ -102,10 +103,6 @@ export default function UploadAndGoPanel({workspace}){
   const adopted=await adoptAll(data.import.id);
   setLive((data.import.conversations||0)+' conversations written from your knowledge, '+adopted+' conversation types added.');
  });
- const approveReady=()=>step('Approving your knowledge…',async()=>{
-  const ready=(sources||[]).filter(s=>!s.archived&&s.status==='ready'&&!s.approved).map(s=>s.id);
-  if(ready.length)await base44.functions.invoke('manageKnowledgeSource',{action:'approveMany',workspaceId:workspace.id,sourceIds:ready});
- });
  // Publishing is not the same as being on the website: while the assistant is switched off (by the business, by Detent or
  // because set-up is not finished) say so, instead of telling the business it is live.
  const goLive=()=>step('Going live…',async()=>{
@@ -121,30 +118,26 @@ export default function UploadAndGoPanel({workspace}){
  const published=!!view.live,changed=published&&JSON.stringify(view.live)!==JSON.stringify(view.graph);
  const card='rounded-md border p-4';
  return <section className="space-y-4 rounded-lg border p-5" aria-label="Upload and go">
-  <div><h2 className="text-xl font-semibold">Set up your assistant</h2><p className="mt-1 text-sm text-muted-foreground">Four steps. Upload what you have and Engage does the rest; you only confirm the facts it cannot know.</p></div>
-  <div className={card}><h3 className="font-medium">1. Your knowledge</h3>
-   <p className="mt-1 text-sm">{approved} approved source{approved===1?'':'s'}{waiting?', '+waiting+' ready to approve':''}. Add your website, brochures, price lists and FAQs. The assistant only states facts from approved knowledge.</p>
-   <div className="mt-2 flex flex-wrap gap-2"><Button size="sm" disabled={busy} onClick={()=>setAdding(true)}>Add knowledge</Button>{waiting>0&&<Button size="sm" variant="outline" disabled={busy} onClick={approveReady}>Approve {waiting} ready source{waiting===1?'':'s'}</Button>}</div>
-  </div>
-  <div className={card}><h3 className="font-medium">2. Example conversations</h3>
+  <p className="text-sm text-muted-foreground">Three steps. Upload what you have and Engage does the rest; you only confirm the facts it cannot know.</p>
+  <p className="text-sm" role="note">The assistant only states facts from approved knowledge: you have {approved} approved source{approved===1?'':'s'}{waiting?' and '+waiting+' waiting for approval':''}. Add and approve knowledge on the <a className="font-medium underline" href={knowledgeLink()}>Knowledge page</a>.</p>
+  <div className={card}><h3 className="font-medium">1. Example conversations</h3>
    <p className="mt-1 text-sm">{conversations?conversations+' conversation'+(conversations===1?'':'s')+' added so far, '+steps+' step'+(steps===1?'':'s')+' in your Conversation Web. ':''}Upload the conversations your customers have, in a spreadsheet, Word or text file, or let Engage write them from your approved knowledge.</p>
    <div className="mt-2 flex flex-wrap gap-2"><label className={'inline-flex cursor-pointer items-center rounded-md border px-3 py-1.5 text-sm '+(busy?'pointer-events-none opacity-50':'')}>Upload conversations<input type="file" multiple className="sr-only" accept=".xlsx,.xls,.csv,.docx,.txt,.srt,.vtt" disabled={busy} onChange={e=>{void upload(e.target.files);e.target.value='';}}/></label>
     <Button size="sm" variant="outline" disabled={busy||!approved} onClick={generate}>Create from my knowledge</Button></div>
   </div>
-  <div className={card}><h3 className="font-medium">3. Confirm what only you know {checklist.length>0&&<span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{checklist.length} to do</span>}</h3>
+  <div className={card}><h3 className="font-medium">2. Confirm what only you know {checklist.length>0&&<span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{checklist.length} to do</span>}</h3>
    {!checklist.length?<p className="mt-1 text-sm text-muted-foreground">{conversations?'Nothing to confirm. Everything your conversations need is covered by your approved knowledge.':'Questions appear here after you add conversations.'}</p>:
     <><p className="mt-1 text-sm">Your conversations mention things your approved knowledge does not cover yet. Answer each one; your answers become approved knowledge.</p>
      <ul className="mt-3 space-y-2">{checklist.slice(0,30).map(entry=><ChecklistItem key={entry.job.id+entry.item.id} entry={entry} workspace={workspace} businessName={businessName} busy={busy} onDone={load}/>)}</ul>
      {checklist.length>30&&<p className="mt-2 text-xs text-muted-foreground">Showing 30 of {checklist.length}. The rest appear as you answer these.</p>}</>}
   </div>
-  <div className={card}><h3 className="font-medium">4. Go live</h3>
+  <div className={card}><h3 className="font-medium">3. Go live</h3>
    <p className="mt-1 text-sm">{blocking?'Confirm the '+blocking+' promise'+(blocking===1?'':'s')+' and price'+(blocking===1?'':'s')+' above first.':!steps?'Add conversations first.':published&&!changed?(onWebsite(workspace)?'Your assistant is live with these conversations.':OFF_SITE_PUBLISHED):'Ready. Questions you have not answered are handled honestly: the assistant says it will check rather than guess.'}</p>
    <Button className="mt-2" size="sm" disabled={busy||blocking>0||!steps||(published&&!changed)} onClick={goLive}>Go live</Button>
   </div>
   {status&&<p role="status" className="text-sm text-muted-foreground">{status}</p>}
   {live&&!status&&<p role="status" className="text-sm">{live}</p>}
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  <UploadJobs workspace={workspace} types={['knowledge_upload','journey_import']} onFinished={load} refreshKey={uploadsKey}/>
-  <AddKnowledgeDialog workspace={workspace} sources={sources} open={adding} onOpenChange={setAdding} onSaved={()=>{load();setUploadsKey(k=>k+1);}}/>
+  <UploadJobs workspace={workspace} types={['journey_import']} onFinished={load} refreshKey={uploadsKey}/>
  </section>;
 }

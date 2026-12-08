@@ -2,7 +2,7 @@
 // and Suggested flows drawers (QQ-01 to QQ-05, FLOW-01 to FLOW-04).
 import assert from 'node:assert/strict';
 import {mount,nodes,words,flush,byText} from './helpers/ui-mount.mjs';
-import {routeRows,filterRows,hasNoConversations} from '../src/lib/conversationWebList.js';
+import {routeRows,filterRows,hasNoConversations,checkConversationName,routeForAdded} from '../src/lib/conversationWebList.js';
 import * as flowLib from '../src/lib/conversationFlow.js';
 import * as webView from '../src/lib/conversationWebView.js';
 // v0.7 uploads: UploadJobs now reads through the shared per-page jobs feed; the harness strips imports, so it is passed in.
@@ -156,9 +156,13 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  overlay.render({...props,docked:false});await flush();tree=overlay.render({...props,docked:false});
  check(tree.type==='div'&&nodes(tree).some(n=>n.type==='aside'&&n.props['aria-modal']==='true'),'docked={false} keeps the overlay drawer for callers that want it');
 }
-// 7. Conversation Web list page (UI prototype 07/12/2026): a list of conversations with a real status, Open goes to the
-// existing editor with a way back, Add a conversation saves a real draft route, and the setup steps open by themselves
-// only when there are no conversations at all.
+// 7. Conversation Web page (UI prototype 07/12/2026; first-look review 08/12/2026): one place. The list of conversations
+// stays on screen and the add form, the editor and the upload steps open inside it with a Close button. Suggested flows
+// is first, and opens by itself when there are no conversations at all. Add a conversation is an inline form (a browser
+// prompt() is blocked in embedded and preview browsers) that saves a real draft route, rereading the draft once on a
+// revision conflict. A suggested flow opens in the editor and is saved as a draft with its proposal id.
+// Changed 08/12/2026 because the behaviour under test changed at the customer's request: the earlier checks expected a
+// separate editor screen ("Back to Conversation Web"), a prompt() and the setup steps opening by themselves.
 {
  const node=(id,extra={})=>({id,purpose:'Step '+id,phrases:[],follow_up_concepts:[],variants:[],...extra});
  const live={routes:[{id:'r1',label:'Fittings',entry:'a'},{id:'r2',label:'Prices',entry:'c'}],nodes:[node('a',{phrases:['Can I book a fitting?']}),node('b'),node('c')],edges:[{id:'e1',from:'a',to:'b',priority:10}]};
@@ -168,45 +172,92 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  check(rows[0].description==='Starts when a visitor says "Can I book a fitting?" · 2 steps'&&rows[0].phrase==='Can I book a fitting?','a row describes how the conversation starts and how many steps it has');
  check(filterRows(rows,'changed','all').map(r=>r.id).join()==='r2'&&filterRows(rows,'','Not published').map(r=>r.id).join()==='r3','search reads step wording and the status filter uses the row status');
  check(hasNoConversations({graph:null,live:null})&&!hasNoConversations({graph:draft,live:null})&&!hasNoConversations({graph:null,live}),'the workspace counts as having no conversations only when the draft and the live version are both empty');
+ check(checkConversationName('',rows)&&checkConversationName('x'.repeat(81),rows)&&/already have a conversation called "fittings"/.test(checkConversationName(' fittings ',rows))&&checkConversationName('Wedding dresses',rows)==='','the add form needs a name of up to 80 characters that no other conversation has');
+ check(routeForAdded(draft,['zz','d'])?.id==='r3'&&routeForAdded(draft,['b'])===null,'a flow approved into the draft is found by the first step the server added');
 
- const stub=Object.fromEntries(['Button','Loader2','Save','Upload','PlayCircle','CheckCircle2','Rocket','RotateCcw','Lightbulb','ArrowLeft','ConversationFlowDesigner','ConceptPicker','SuggestionsDrawer','UploadAndGoPanel','ConversationWebList',
+ const stub=Object.fromEntries(['Button','Loader2','Save','Upload','PlayCircle','CheckCircle2','Rocket','RotateCcw','Lightbulb','X','BookOpen','ConversationFlowDesigner','ConceptPicker','SuggestionsDrawer','UploadAndGoPanel','ConversationWebList','AddConversationForm',
   'Info','Search','GitBranch','FolderOpen','Sparkles','RowMenu','UsageFilters','HitsLine','QuickActions','UploadJobs'].map(n=>[n,n]));
  const list=mount('src/components/bd/ConversationWebList.jsx','ConversationWebList',{...stub,AMBER_BUTTON:'amber',currentMonth:()=>'2026-12',byActivity:(items)=>items,useUsageHits:()=>({hits:new Map([['r1',4]])}),ROUTE_STATUSES:['Live','Draft','Not published'],filterRows});
  const opened=[];
- const lprops={workspace:{id:'w1'},rows,revision:7,liveVersion:3,busy:false,dirty:false,suggestOpen:false,onSuggest(){},onAdd(){},onOpen:r=>opened.push(['open',r.id]),onSimulate:r=>opened.push(['simulate',r.id]),onSteps(){},onTranscripts(){},onHistory(){},onSetup(){},onTest(){}};
+ const lprops={workspace:{id:'w1'},rows,revision:7,liveVersion:3,busy:false,dirty:false,suggestOpen:false,onSuggest(){},onAdd(){},onOpen:r=>opened.push(['open',r.id]),onSimulate:r=>opened.push(['simulate',r.id]),onSteps(){},onTranscripts(){},onHistory(){},onUpload(){},onTest(){},knowledgeHref:'/portal?section=knowledge'};
  let tree=list.render(lprops);
- check(words(tree).includes('Draft revision 7, live version 3')&&words(tree).includes('Suggested flows')&&words(tree).includes('Add a conversation'),'the toolbar has Suggested flows and Add a conversation, and the info card states the draft revision and live version');
+ check(words(tree).includes('Draft revision 7, live version 3')&&words(nodes(tree).find(n=>n.type==='Button'))==='Suggested flows'&&words(tree).includes('Add a conversation'),'Suggested flows is the first button of the header actions row, then Add a conversation; the info card states the draft revision and live version');
+ check(nodes(tree).some(n=>n.type==='a'&&n.props.href==='/portal?section=knowledge'),'the info card links to the Knowledge page');
  check(nodes(tree).filter(n=>n.type==='li').length===3&&nodes(tree).some(n=>n.type==='HitsLine'&&n.props.count===4),'every conversation is a row with its hits this month');
  byText(tree,'Open').props.onClick();byText(tree,'Simulate').props.onClick();
  check(opened.join()==='open,r1,simulate,r1','Open and Simulate act on that conversation');
- check(nodes(tree).find(n=>n.type==='QuickActions').props.items.some(i=>i.label==='Set up from your knowledge and conversations'),'the setup steps are reached from Quick actions');
+ const quick=nodes(tree).find(n=>n.type==='QuickActions').props.items.map(i=>i.label);
+ check(quick[0]==='Suggested flows'&&quick.includes('Upload example conversations')&&!quick.some(l=>/knowledge and conversations/.test(l)),'Quick actions start with Suggested flows; the setup without the knowledge steps is Upload example conversations');
+ tree=list.render({...lprops,panel:{type:'Editor',props:{},children:[]},openEntry:'c'});
+ check(nodes(tree).some(n=>n.type==='Editor')&&nodes(tree).findIndex(n=>n.type==='Editor')<nodes(tree).findIndex(n=>n.type==='ul')&&words(tree).includes('In the editor'),'what is open shows inside the page above the list, and the open conversation is marked');
  nodes(tree).find(n=>n.type==='input'&&n.props.type==='search').props.onChange({target:{value:'nothing like this'}});tree=list.render(lprops);
  check(words(tree).includes('No records match these filters.'),'an empty search shows the empty state');
 
- let server={graph:draft,revision:7,live,history:[{version:3,status:'published'}],blockers:[],imports:[],sources:[],separation:false};const sent=[];
- const invoke=async(name,body)=>{sent.push(body);if(body.action==='get')return {data:server};if(body.action==='save'){server={...server,graph:body.graph,revision:8};return {data:{saved:true,revision:8}};}throw new Error('unexpected '+body.action);};
- const globals={...stub,base44:{functions:{invoke}},useToast:()=>({toast(){}}),OUTCOME_LABELS:{},testedPath:flowLib.testedPath,addRoute:flowLib.addRoute,routeRows,hasNoConversations,...webView,AMBER_BUTTON:'amber',StepTypeChanger:'StepTypeChanger',
-  globalThis:{prompt:()=>'Wedding dresses'}};
+ // The inline form: client checks first, and the typed values stay until the server has saved.
+ const form=mount('src/components/bd/ConversationWebList.jsx','AddConversationForm',{...stub,AMBER_BUTTON:'amber',checkConversationName});
+ let created=[],answer=false;const fprops={rows,busy:false,error:'',onCreate:async(...args)=>{created.push(args);return answer;},onCancel(){}};
+ let ftree=form.render(fprops);
+ await nodes(ftree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});ftree=form.render(fprops);
+ check(!created.length&&nodes(ftree).some(n=>n.props?.role==='alert'&&/Type a name/.test(words(n))),'an empty name is explained and nothing is sent');
+ const [nameBox,phraseBox]=nodes(ftree).filter(n=>n.type==='input');
+ nameBox.props.onChange({target:{value:'Wedding dresses'}});phraseBox.props.onChange({target:{value:'Can I try on dresses?'}});ftree=form.render(fprops);
+ await nodes(ftree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});ftree=form.render(fprops);
+ check(JSON.stringify(created)==='[["Wedding dresses","Can I try on dresses?"]]'&&nodes(ftree).find(n=>n.type==='input').props.value==='Wedding dresses','a valid name is sent, and kept on screen while the save has not succeeded');
+
+ let server={graph:draft,revision:7,live,history:[{version:3,status:'published'}],blockers:[],imports:[],sources:[],separation:false};const sent=[];let conflict=false;
+ const invoke=async(name,body)=>{sent.push(body);if(body.action==='get')return {data:server};
+  if(body.action==='save'){if(conflict){conflict=false;server={...server,revision:server.revision+1};const e=new Error('409');e.response={status:409,data:{error:'Someone else changed this draft. Reload it and try again.'}};throw e;}
+   if(body.expectedRevision!==server.revision)throw new Error('stale save');server={...server,graph:body.graph,revision:server.revision+1};return {data:{saved:true,revision:server.revision}};}
+  throw new Error('unexpected '+body.action);};
+ const globals={...stub,base44:{functions:{invoke}},useToast:()=>({toast(){}}),OUTCOME_LABELS:{},testedPath:flowLib.testedPath,addRoute:flowLib.addRoute,routeRows,hasNoConversations,routeForAdded,...webView,AMBER_BUTTON:'amber',StepTypeChanger:'StepTypeChanger',
+  URL,globalThis:{location:{href:'https://engage.example/portal?workspace=w1&section=flows'}}};
  const panel=mount('src/components/bd/ConversationWebPanel.jsx','ConversationWebPanel',globals);
  const props={workspace:{id:'w1'},page:true};
+ const inPanel=t=>nodes(nodes(t).find(n=>n.type==='ConversationWebList')?.props.panel);
  panel.render(props);await flush();await flush();tree=panel.render(props);
  let shown=nodes(tree).find(n=>n.type==='ConversationWebList');
- check(shown&&shown.props.rows.length===3&&!nodes(tree).some(n=>n.type==='UploadAndGoPanel'),'with conversations the page opens on the list, not the setup steps');
+ check(shown&&shown.props.rows.length===3&&!inPanel(tree).length&&!nodes(tree).find(n=>n.type==='SuggestionsDrawer').props.open,'with conversations the page opens on the list with nothing else open');
+ check(shown.props.knowledgeHref==='/portal?workspace=w1&section=knowledge','the Knowledge link keeps the workspace');
  shown.props.onOpen(shown.props.rows[1]);tree=panel.render(props);
- check(nodes(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected==='c')&&words(tree).includes('Back to Conversation Web')&&words(tree).includes('Editing: Prices')&&byText(tree,'Publish'),'Open shows that conversation in the editor, with Save draft and Publish, and a way back');
- nodes(tree).find(n=>n.type==='button'&&words(n).includes('Back to Conversation Web')).props.onClick();tree=panel.render(props);
- shown=nodes(tree).find(n=>n.type==='ConversationWebList');
- await shown.props.onAdd();await flush();await flush();tree=panel.render(props);
- const save=sent.find(b=>b.action==='save');
- check(save&&save.expectedRevision===7&&save.graph.routes.some(r=>r.label==='Wedding dresses')&&nodes(tree).some(n=>n.type==='ConversationFlowDesigner'),'Add a conversation saves a real draft route at the revision seen and opens it in the editor');
+ check(inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected==='c')&&words(inPanel(tree)).includes('Editing: Prices')&&byText(inPanel(tree),'Publish')&&nodes(tree).find(n=>n.type==='ConversationWebList').props.openEntry==='c','Open shows that conversation in the editor inside the page, beside the list, with Save draft and Publish');
+ check(!byText(inPanel(tree),'Suggested flows'),'the editor does not repeat the Suggested flows button that heads the page');
+ nodes(inPanel(tree)).find(n=>n.type==='button'&&words(n).includes('Close editor')).props.onClick();tree=panel.render(props);
+ check(!inPanel(tree).length,'Close editor returns to the list alone');
+
+ shown=nodes(tree).find(n=>n.type==='ConversationWebList');shown.props.onAdd();tree=panel.render(props);
+ let addForm=inPanel(tree).find(n=>n.type==='AddConversationForm');
+ check(addForm&&addForm.props.rows.length===3,'Add a conversation opens the inline form in the page');
+ conflict=true;
+ const ok=await addForm.props.onCreate('Wedding dresses','Can I try on dresses?');await flush();tree=panel.render(props);
+ const saves=sent.filter(b=>b.action==='save'),save=saves.at(-1);
+ const route=save?.graph.routes.find(r=>r.label==='Wedding dresses');
+ check(ok===true&&saves.length===2&&saves[0].expectedRevision===7&&save.expectedRevision===8&&route&&save.graph.nodes.find(n=>n.id===route.entry).phrases[0]==='Can I try on dresses?','a revision conflict rereads the draft and saves the new conversation once more at the latest revision, with its first phrase');
+ check(server.graph.routes.length===4&&inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected===route.entry)&&words(inPanel(tree)).includes('Editing: Wedding dresses'),'the saved conversation opens in the editor');
+ shown=nodes(tree).find(n=>n.type==='ConversationWebList');shown.props.onAdd();tree=panel.render(props);
+ const refusing=async(name,body)=>{if(body.action==='save'){const e=new Error('400');e.response={status:400,data:{error:'The Conversation Web is too large or not readable.'}};throw e;}return invoke(name,body);};
+ globals.base44.functions.invoke=refusing;
+ const refused=await inPanel(tree).find(n=>n.type==='AddConversationForm').props.onCreate('Veils','');tree=panel.render(props);
+ check(refused===false&&inPanel(tree).find(n=>n.type==='AddConversationForm').props.error==='The Conversation Web is too large or not readable.','a refused save keeps the form open with the server’s reason');
+ globals.base44.functions.invoke=invoke;
+
+ // From a conversation-derived suggestion: Open in editor shows the suggested graph; Save draft sends the proposal id.
+ const suggested={...server.graph,routes:[...server.graph.routes,{id:'s-route',label:'Alterations questions',entry:'s-abc'}],nodes:[...server.graph.nodes,node('s-abc',{phrases:['Do you do alterations?']})]};
+ nodes(tree).find(n=>n.type==='SuggestionsDrawer').props.onPreview(suggested,'proposal-1',{entry:'s-abc',valid:true});tree=panel.render(props);
+ check(inPanel(tree).some(n=>n.type==='ConversationFlowDesigner'&&n.props.selected==='s-abc')&&words(inPanel(tree)).includes('Editing: Alterations questions')&&words(inPanel(tree)).includes('Showing 1 suggested flow'),'a suggestion opens in the editor as a draft, at its first step');
+ await byText(inPanel(tree),'Save draft').props.onClick();await flush();await flush();tree=panel.render(props);
+ const fromSuggestion=sent.filter(b=>b.action==='save').at(-1);
+ check(fromSuggestion.fromProposalIds.join()==='proposal-1'&&fromSuggestion.graph.routes.some(r=>r.entry==='s-abc')&&server.graph.routes.some(r=>r.entry==='s-abc'),'Save draft keeps the suggested flow in the draft and marks the suggestion as drafted');
+
  const enquiry=mount('src/components/bd/ConversationWebPanel.jsx','ConversationWebPanel',globals);
  enquiry.render({workspace:{id:'w1'}});await flush();tree=enquiry.render({workspace:{id:'w1'}});
- check(!nodes(tree).some(n=>n.type==='ConversationWebList')&&nodes(tree).some(n=>n.type==='ConversationFlowDesigner'),'Enquiry setup still shows the editor directly');
+ check(!nodes(tree).some(n=>n.type==='ConversationWebList')&&nodes(tree).some(n=>n.type==='ConversationFlowDesigner')&&byText(tree,'Suggested flows'),'Enquiry setup still shows the editor directly, with its own Suggested flows button');
 
  server={graph:null,revision:0,live:null,history:[],blockers:[],imports:[],sources:[],separation:false};
  const fresh=mount('src/components/bd/ConversationWebPanel.jsx','ConversationWebPanel',globals);
  fresh.render(props);await flush();await flush();tree=fresh.render(props);
- check(nodes(tree).some(n=>n.type==='UploadAndGoPanel')&&words(tree).includes('Back to Conversation Web'),'with no conversations at all the setup steps open by themselves, with a way to the list');
+ check(nodes(tree).find(n=>n.type==='SuggestionsDrawer').props.open===true&&!inPanel(tree).some(n=>n.type==='UploadAndGoPanel'),'with no conversations at all Suggested flows opens first; the upload steps wait for their Quick action');
+ nodes(tree).find(n=>n.type==='ConversationWebList').props.onUpload();tree=fresh.render(props);
+ check(inPanel(tree).some(n=>n.type==='UploadAndGoPanel')&&words(inPanel(tree)).includes('Upload example conversations'),'Upload example conversations opens the upload steps inside the page');
 }
 // 8. Regression (07/12/2026): spaces and new lines can be typed in a step's "What visitors say" box.
 {
