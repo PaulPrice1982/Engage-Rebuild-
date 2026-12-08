@@ -1185,6 +1185,15 @@ console.log('9 small talk staff rule checks passed.');
  hCheck(copied[0]===record.brief.text,'Copy brief copies the brief');
  await hButton(tree,'Resend').props.onClick();tree=panel.render(panelProps);
  hCheck(panelCalls.at(-1).action==='resend'&&panelCalls.at(-1).source==='enquiry'&&panelCalls.at(-1).id==='lead-1'&&hWords(tree).includes('Handover queued to send again'),'Resend queues the handover again');
+ // RC2.1 (review M5): earlier requests with the same email are links and refs only, shown even in the compact view.
+ const label='Earlier requests with this email (unverified match)';
+ const returning={...record,details:[...record.details,{label,value:'04/12/2026 enquiry, ref 0000EAR1'}],earlier:[{date:'04/12/2026',type:'enquiry',ref:'0000EAR1',text:'04/12/2026 enquiry, ref 0000EAR1',lead:'enquiry:lead-0'}]};
+ const earlierPanel=hMount('src/components/handover/HandoverPanel.jsx','HandoverPanel',{Button:'Button',Badge:'Badge',base44:{functions:{invoke:async()=>({data:{handover:returning}})}}});
+ earlierPanel.render({...panelProps,compact:true});await hFlush();tree=earlierPanel.render({...panelProps,compact:true});
+ const earlierLink=hNodes(tree).find(n=>n.type==='a'&&hWords(n).includes('ref 0000EAR1'));
+ hCheck(hWords(tree).includes(label)&&hWords(tree).includes('nobody has checked')&&earlierLink?.props.href==='/portal?workspace=tenant-h&section=leads&lead=enquiry%3Alead-0','a returning visitor’s earlier requests are listed as links to Leads, marked as an unverified match');
+ earlierPanel.render(panelProps);tree=earlierPanel.render(panelProps);
+ hCheck(hNodes(tree).filter(n=>n.type==='dt'&&hWords(n)===label).length===0&&hNodes(tree).filter(n=>n.type==='a'&&hWords(n).includes('ref 0000EAR1')).length===1,'the earlier requests are shown once, not repeated in Prospect details');
  const warning=hMount('src/components/care/CustomerCarePanel.jsx','HandoverAddressWarning',{base44:{functions:{invoke:async()=>({data:pending})}}});
  warning.render(props);await hFlush();tree=warning.render(props);
  hCheck(hWords(tree).includes('No confirmed handover address'),'Customer care warns when no handover address is confirmed');

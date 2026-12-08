@@ -56,6 +56,7 @@ async function workspace(){
  await fetch(API+'/api/handover-confirm',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'token='+link[1]});
  ready=workspace;return workspace;
 }
+const {memoryService}=await import('./helpers/memory-service.ts');
 const svc={entities:new Proxy({},{get:(_t,name:string)=>store.entity(name)})};
 const personRows=(ws:any,conversationId:string)=>store.entity('LiveHandover').filter({workspace_id:ws.id,conversation_id:conversationId,handover_kind:'person'},'-created_date',5);
 
@@ -440,4 +441,79 @@ test('M6: an urgent handover is stored with its reason and listed first in Leads
  const leads=await owner('manageLeads',{workspaceId:ws.id});
  assert.equal(leads.data.items[0].requestId,saved.data.id,'urgent first');assert.equal(leads.data.items[0].urgent,'Urgent: wedding on '+date);
  assert.ok(leads.data.counts.urgent>=1);
+});
+
+// ---------------------------------------------------------------- M5 (RC2.1)
+
+test('M5: earlier requests with the same email are listed as dated links and refs, tenant-scoped, within retention, never their conversation',async()=>{
+ const day=86400000,ago=(n:number)=>new Date(Date.now()-n*day).toISOString();
+ const W={id:'ws-m5',business_name:'Ivory Lane Bridal',owner_email:'owner@example.invalid',conversation_retention_days:30};
+ const email='emma.returning@example.invalid';
+ const {service}=memoryService({
+  Workspace:[W],
+  LeadRequest:[
+   {id:'lead-now-0000NOW1',workspace_id:W.id,conversation_id:'conv-now',name:'Emma Hart',email,email_normalized:email,request_type:'booking',appointment_request:true,details:'Second visit',created_date:ago(0)},
+   {id:'lead-old-0000EAR1',workspace_id:W.id,conversation_id:'conv-old',name:'Emma Hart',email:'Emma.Returning@example.invalid',email_normalized:email,request_type:'enquiry',details:'PRIVATE EARLIER DETAILS',created_date:ago(3)},
+   {id:'lead-other-ws0001',workspace_id:'ws-other',conversation_id:'conv-x',email,email_normalized:email,request_type:'enquiry',created_date:ago(2)},
+   {id:'lead-expired-0001',workspace_id:W.id,conversation_id:'conv-e',email,email_normalized:email,request_type:'enquiry',created_date:ago(45)},
+   {id:'lead-otheremail01',workspace_id:W.id,conversation_id:'conv-o',email:'someone@example.invalid',email_normalized:'someone@example.invalid',request_type:'enquiry',created_date:ago(1)},
+   {id:'lead-same-conv001',workspace_id:W.id,conversation_id:'conv-now',email,email_normalized:email,request_type:'enquiry',created_date:ago(0.01)},
+  ],
+  CallbackRequest:[
+   // An older callback saved before email_normalized was recorded is still matched on its email.
+   {id:'cb-legacy-0000CB01',workspace_id:W.id,conversation_id:'conv-cb',name:'Emma Hart',email,phone:'07700 900123',appointment_kind:'callback',status:'New',details:'PRIVATE CALLBACK DETAILS',created_date:ago(10)},
+   {id:'cb-other-ws-00001',workspace_id:'ws-other',conversation_id:'conv-y',email,email_normalized:email,created_date:ago(4)},
+  ],
+  Conversation:[{id:'conv-now',workspace_id:W.id},{id:'conv-old',workspace_id:W.id}],
+  Message:[
+   {id:'m1',workspace_id:W.id,conversation_id:'conv-old',role:'visitor',content:'EARLIER TRANSCRIPT SECRET',created_date:ago(3)},
+   {id:'m2',workspace_id:W.id,conversation_id:'conv-now',role:'visitor',content:'I came in before, can I book again?',created_date:ago(0)},
+  ],
+ });
+ const ctx:any=await handover.gatherHandover(service,{workspace:W,kind:'LeadRequest',id:'lead-now-0000NOW1'});
+ assert.deepEqual(ctx.earlier.map((e:any)=>[e.type,e.ref]),[['enquiry','0000EAR1'],['callback request','0000CB01']],'same workspace, same email, within retention, newest first');
+ assert.match(ctx.earlier[0].date,/^\d{2}\/\d{2}\/\d{4}$/);
+ assert.equal(ctx.earlier[0].link,ORIGIN+'/portal?workspace=ws-m5&section=leads&lead=enquiry%3Alead-old-0000EAR1');
+ const row=handover.prospectDetails(ctx).find(([l])=>l===handover.EARLIER_LABEL)!;
+ assert.match(row[1],/^\d{2}\/\d{2}\/\d{4} enquiry, ref 0000EAR1; \d{2}\/\d{2}\/\d{4} callback request, ref 0000CB01$/);
+ const mail=handover.handoverEmail(ctx,{text:'Brief.',source:'ai'});
+ assert.match(mail.body,/Earlier requests with this email \(unverified match\): \d{2}\/\d{2}\/\d{4} enquiry, ref 0000EAR1 \(https:\/\/\S+lead=enquiry%3Alead-old-0000EAR1\)/);
+ assert.match(mail.html,/<a href="https:\/\/handover-brief\.example\.invalid\/portal\?workspace=ws-m5&amp;section=leads&amp;lead=callback%3Acb-legacy-0000CB01">\d{2}\/\d{2}\/\d{4} callback request, ref 0000CB01<\/a>/);
+ for(const leak of ['EARLIER TRANSCRIPT SECRET','PRIVATE EARLIER DETAILS','PRIVATE CALLBACK DETAILS','07700 900123','R-WS0001','WS-00001','RED-0001','REMAIL01','-CONV001'])assert.ok(!(mail.body+mail.html).toUpperCase().includes(leak),'never in the email: '+leak);
+ assert.match(handover.briefInput(ctx),/Returning visitor: yes, unverified email match \(earlier requests on \d{2}\/\d{2}\/\d{4}, \d{2}\/\d{2}\/\d{4}\)/);
+ assert.doesNotMatch(handover.briefInput(ctx),/0000EAR1|lead-old|PRIVATE/,'the model gets the dates only');
+ assert.match(handover.structuredBrief(ctx),/Returning visitor \(unverified email match\)/);
+ const view:any=await handover.handoverView(service,W,{source:'enquiry',id:'lead-now-0000NOW1'});
+ assert.deepEqual(view.earlier.map((e:any)=>e.lead),['enquiry:lead-old-0000EAR1','callback:cb-legacy-0000CB01']);
+ assert.ok(view.details.some((d:any)=>d.label===handover.EARLIER_LABEL));
+ // The earlier request's own handover lists only what came before it (never the later one), and workspace B never sees
+ // workspace A's rows.
+ assert.deepEqual((await handover.gatherHandover(service,{workspace:W,kind:'LeadRequest',id:'lead-old-0000EAR1'}) as any).earlier.map((e:any)=>e.ref),['0000CB01']);
+ assert.equal(await handover.gatherHandover(service,{workspace:{id:'ws-other'},kind:'LeadRequest',id:'lead-now-0000NOW1'}),null);
+ assert.deepEqual((await handover.earlierRequests(service,{workspace:{id:'ws-other'},kind:'LeadRequest',record:{id:'x',email,created_date:ago(0)}})).map((e:any)=>e.ref),['R-WS0001','WS-00001'],'only that workspace\'s own rows')
+ // A shorter retention setting narrows the window; no email or a person request lists nothing.
+ assert.deepEqual((await handover.earlierRequests(service,{workspace:{...W,conversation_retention_days:5},kind:'LeadRequest',record:{id:'lead-now-0000NOW1',conversation_id:'conv-now',email,created_date:ago(0)}})).map((e:any)=>e.ref),['0000EAR1']);
+ assert.deepEqual(await handover.earlierRequests(service,{workspace:W,kind:'LeadRequest',record:{id:'n',email:'',created_date:ago(0)}}),[]);
+ assert.deepEqual(await handover.earlierRequests(service,{workspace:W,kind:'LiveHandover',record:{id:'n',email,created_date:ago(0)}}),[]);
+ // A first-time visitor: no row, and the model is told so.
+ const first:any=await handover.gatherHandover(service,{workspace:W,kind:'LeadRequest',id:'lead-otheremail01'});
+ assert.deepEqual(first.earlier,[]);assert.ok(!handover.prospectDetails(first).some(([l])=>l===handover.EARLIER_LABEL));
+ assert.match(handover.briefInput(first),/Returning visitor: no/);
+});
+
+test('M5: a returning visitor sending the form again gets a handover that lists the first request (real API)',async()=>{
+ const ws=await workspace();
+ const before=outbox().length,email='m5.returning@example.invalid';
+ const first=visitor(ws.embed_key);await first.say('Hello, can I book a bridesmaid appointment please?');
+ const one=await first.call('manageLeadRequest',{action:'submit',name:'Rosa Field',email:'M5.Returning@example.invalid',phone:'',details:'Bridesmaid dresses for four',requestType:'enquiry',consent:true});
+ assert.equal(one.status,200,JSON.stringify(one.data));
+ await waitFor(()=>mailsTo(before).find((m:any)=>/Rosa/.test(m.subject)));
+ const second=visitor(ws.embed_key);await second.say('Hello again, can I book a bridal appointment please?');
+ const two=await second.call('manageLeadRequest',{action:'submit',name:'Rosa Field',email,phone:'',details:'Now the bride',requestType:'booking',consent:true});
+ assert.equal(two.status,200,JSON.stringify(two.data));
+ const ref=String(one.data.id).slice(-8).toUpperCase();
+ const mail:any=await waitFor(()=>mailsTo(before).find((m:any)=>/Rosa/.test(m.subject)&&m.body.includes('Earlier requests with this email')));
+ assert.ok(mail,'the second handover lists the first');
+ assert.match(mail.body,new RegExp('Earlier requests with this email \\(unverified match\\): \\d{2}/\\d{2}/\\d{4} appointment request, ref '+ref));
+ assert.ok(!/bridesmaid/i.test(mail.body),'the first conversation and its details are never included');
 });

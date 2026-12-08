@@ -164,6 +164,11 @@ whole conversation) for every callback, appointment request, enquiry and request
 **confirmed** handover address. With none confirmed, each handover is kept in **Leads** and the customer owner gets only
 a short notice, not the details.
 
+When a visitor sends a request with an email address already used for an earlier request in the last 30 days, the
+handover lists those requests as **Earlier requests with this email (unverified match)**: the date, type and
+reference, each linking to Leads. It never includes the earlier conversation, because the email address is not
+checked.
+
 1. In the customer's **Settings**, **Connections**, **Handover email addresses**, enter the shop's enquiry address(es)
    from the checklist (up to 5, separated by commas) and choose **Add and send confirmation**.
 2. Someone at the shop opens each confirmation email and clicks the link. The page says the address *"will now receive
