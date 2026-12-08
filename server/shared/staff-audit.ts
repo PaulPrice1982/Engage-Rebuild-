@@ -104,7 +104,7 @@ export async function anchorStaffAudit({ordered,now=new Date(),file=anchorFile()
  const recipients=to.split(',').map(item=>item.trim()).filter(item=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item));
  const emailedToday=known.some((row:any)=>row.emailed&&String(row.at).slice(0,10)===anchor.at.slice(0,10));
  if(send&&recipients.length&&!emailedToday){
-  try{for(const recipient of recipients)await send({log:{template:'staff_audit_anchor',category:'alert'},to:recipient,subject:(process.env.PUBLIC_ORIGIN?.includes('engage-dev')?'[Dev] ':'')+'Engage staff audit checkpoint '+anchor.at.slice(0,10),
+  try{for(const recipient of recipients)await send({log:{template:'staff_audit_anchor',category:'alert'},to:recipient,subject:(process.env.PUBLIC_ORIGIN?.includes('engage-dev')?'[Dev] ':'')+'Engage staff audit checkpoint '+anchor.at.slice(8,10)+'/'+anchor.at.slice(5,7)+'/'+anchor.at.slice(0,4),
    body:'Daily checkpoint of the Engage staff audit log. Keep this email: it lets Detent show the log has not been changed since.\n\nEvents: '+anchor.count+'\nLatest event hash: '+anchor.head_hash+'\nTaken at: '+anchor.at+' (UTC)\nChain check: '+(anchor.chain_ok?'intact':'BROKEN. Tell the platform owner.')+'\n\nNo action is needed unless the chain check says broken.'});anchor.emailed=true;}
   catch{log(JSON.stringify({event:'staff_audit_anchor_email_failed',at:anchor.at}));}
  }
