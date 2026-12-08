@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "301c15b356af9e692eecae842103d1ec5755d18840b998ce77fc3830b2361c2d",
+  "sourceSchemaSha256": "3644902beb18d488bd9530e115deef42fe4f4b75d71f9a4ae406d32c08301eb2",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -49,6 +49,10 @@
     {
       "sha256": "301c15b356af9e692eecae842103d1ec5755d18840b998ce77fc3830b2361c2d",
       "description": "RC2 fresh-install baseline: SellerProfile (018), the 022 and 024 lookup indexes, and the read columns of the merged handover, job and booking fields, regenerated from server/schemas (2026.12.08)"
+    },
+    {
+      "sha256": "3644902beb18d488bd9530e115deef42fe4f4b75d71f9a4ae406d32c08301eb2",
+      "description": "RC2.1 fresh-install baseline: adds the CallbackRequest email_normalized read column (returning visitors, M5), regenerated from server/schemas (2026.12.08)"
     }
   ],
   "migrations": [
@@ -242,6 +246,7 @@
     {
       "table": "CallbackRequest",
       "additionalComputedColumns": [
+        "[email_normalized] AS JSON_VALUE([data], '$.email_normalized')",
         "[owner_host] AS JSON_VALUE([data], '$.owner_host')",
         "[owner_host_name] AS JSON_VALUE([data], '$.owner_host_name')",
         "[team_handover] AS JSON_QUERY([data], '$.team_handover')"
