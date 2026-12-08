@@ -1,6 +1,6 @@
 // RC2.1 speed: how often a visitor's question is answered from the pre-answered (instant) list, on the bridal demo
 // data and a synthetic set of realistic rewordings, and whether any match would give a wrong answer.
-//   node --import tsx scripts/measure-instant-hits.ts
+//   node --import tsx scripts/measure-instant-hits.ts [--held-out] [--confirmed] [--misses]
 // The pre-answered list is built exactly as the chat handler builds it (warmQuestions over the bridal instant-reply
 // examples, which reach the Conversation Web as phrases, plus the core list). Each probe names the pre-answered
 // questions whose answer is right for it; an empty list means the probe must NOT be answered instantly (a different
@@ -11,6 +11,7 @@ import {pathToFileURL} from 'node:url';
 import {normaliseQuestion} from '../server/shared/answer-cache.ts';
 import {warmQuestions,CORE_QUESTIONS} from '../server/shared/answer-warm.ts';
 import {similarQuestion} from '../server/shared/instant-match.ts';
+import {matchInstantReply} from '../server/shared/answer-first.ts';
 
 const preset=JSON.parse(readFileSync(new URL('../server/content/bridal-preset.json',import.meta.url),'utf8'));
 export const BRIDAL_PHRASES:string[]=preset.instant_replies.flatMap((reply:any)=>reply.examples);
@@ -123,8 +124,27 @@ export function measure(probes=PROBES,candidates=BRIDAL_CANDIDATES,match=similar
   hitRate:answerable.length?Math.round(1000*hits.length/answerable.length)/10:0,wrong:rows.filter(row=>row.wrong)};
 }
 
+// Production typed chat (Live engine on) serves only the business's confirmed instant replies before Live (answer-first.ts,
+// matchInstantReply, the same matcher). Here each bridal preset reply is confirmed with its first example as the question
+// and the rest as other wordings, as an import would store it. A hit is right when the matched reply's wordings include
+// one the probe accepts; a probe none of whose accepted questions is in a reply cannot be answered this way.
+export function measureConfirmed(probes=PROBES){
+ const replies=preset.instant_replies.map((reply:any)=>({question:reply.examples[0],aliases:reply.examples.slice(1),answer:reply.response,status:'edited',updated_at:'2026-12-08T09:00:00Z',updated_by:'synthetic'}));
+ const workspace={id:'ws-measure',instant_replies:replies};
+ const rows=probes.map(([asked,accept])=>{
+  const found=matchInstantReply(workspace,asked);
+  const wordings=found?[found.reply.question,...(found.reply.aliases||[])]:[];
+  const answerable=preset.instant_replies.some((reply:any)=>reply.examples.some((example:string)=>accept.includes(example)));
+  return {asked,accept,question:found?.matched||'',via:found?.how||'',wrong:!!found&&!wordings.some(w=>accept.includes(w)),answerable};
+ });
+ const answerable=rows.filter(row=>row.answerable),hits=answerable.filter(row=>row.question&&!row.wrong);
+ return {rows,probes:rows.length,answerable:answerable.length,hits:hits.length,exact:hits.filter(row=>row.via==='exact').length,near:hits.filter(row=>row.via==='similar').length,
+  hitRate:answerable.length?Math.round(1000*hits.length/answerable.length)/10:0,wrong:rows.filter(row=>row.wrong)};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const result=measure(process.argv.includes('--held-out')?HELD_OUT:PROBES);
+ const set=process.argv.includes('--held-out')?HELD_OUT:PROBES;
+ const result=process.argv.includes('--confirmed')?measureConfirmed(set):measure(set);
  console.log(JSON.stringify({candidates:BRIDAL_CANDIDATES.length,probes:result.probes,answerable:result.answerable,hits:result.hits,exact:result.exact,near:result.near,hitRate:result.hitRate,wrong:result.wrong.length},null,1));
  for(const row of result.wrong)console.log('WRONG',JSON.stringify(row.asked),'->',JSON.stringify(row.question));
  if(process.argv.includes('--misses'))for(const row of result.rows.filter(row=>row.answerable&&!row.question))console.log('MISS',JSON.stringify(row.asked));

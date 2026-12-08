@@ -289,6 +289,18 @@ The pushed reply needs IIS to pass the two lines on as they arrive. If IIS holds
 
 ### More replies instant, without changing what they say (branch claude/v07-rc21-lat-instant, 08/12/2026)
 
+**Where this runs (premise corrected the same day).** Production typed chat runs on the Live engine
+(`chatWithAgent/entry.ts` hands every typed turn to `liveChatTurn` whenever an OpenAI key is set). Two instant paths
+exist, and only one runs before Live:
+
+- **The business's confirmed instant replies** (Instant replies page, imports, accepted suggestions; `answer-first.ts`
+  `matchInstantReply`). Served before the Live handoff on typed chat, so a hit skips Live entirely. It uses the same
+  matcher, so every matcher change below applies here, and this is where wrong matches reached visitors. On voice, Live
+  is given these replies and still answers; the matcher only labels the turn instant or verified.
+- **Pre-answered kept answers** (the warm-up's automatic answers, `answer-cache.ts`). Read only by the older engine,
+  which runs when Live is off (no key, `LIVE_ENGINE=off`) and for warm-ups. On production typed chat and voice these are
+  **not served**; the warm-up still runs and spends its calls (see decisions below).
+
 **What a visitor gets.** A question is answered instantly when its wording, or a wording that means exactly the same,
 was pre-answered (the warm-up gives every pre-answered question the full AI check before it is kept). Nothing about
 the answer, the model's input or the checks has changed: only which pre-answered question a visitor's wording is matched
@@ -309,6 +321,9 @@ to, and how fast that lookup runs.
   "you"), having something on offer (sell, stock, carry, like the existing offer and provide), the modal verbs (may,
   might, shall, should; the month May is still compared as a fact), brand or label = designer, guest or person = people,
   move, reschedule or rearrange = change.
+- **Only the instant matcher changes.** The new words live in `matchWords`; the shared `meaningWords` (used by the
+  Live turn plan, the Conversation Web, conversation threads, analysis and Detent Memory) and the shared `questionLike`
+  (used to filter the warm-up list) are exactly as before, so nothing Live is given changes.
 - **Every equivalent wording is tried** (`server/functions/chatWithAgent/entry.ts`). When two pre-answered questions mean
   the same (for example "Do you offer alterations?" and "Do you do alterations?") and the first has no kept answer, the
   next is used (up to three, read together).
@@ -333,11 +348,24 @@ question is answered the normal way.
 | Tuning set (131 questions; the new words were chosen on it) | 84 | 68 (81.0%; 39 exact, 29 reworded) | 8 | 78 (92.9%; 39 exact, 39 reworded) | 0 |
 | Held-out set (56 questions; written after the changes, not used to tune them) | 31 | 22 (71.0%) | 5 | 30 (96.8%) | 0 |
 
+The production path, the business's confirmed replies served before Live (`--confirmed`): each bridal preset reply is
+confirmed with its first example as the question and the rest as other wordings, as an import stores it.
+
+| Question set | Answerable | Before: instant | Before: wrong | After: instant | After: wrong |
+| --- | --- | --- | --- | --- | --- |
+| Tuning set | 81 | 66 (81.5%) | 6 | 74 (91.4%) | 0 |
+| Held-out set | 30 | 22 (73.3%) | 4 | 29 (96.7%) | 0 |
+
+Before, these wrong replies were shown at once on production typed chat: "How much are your bridesmaid dresses?" got the
+wedding dress price reply, "Do you sell shoes?" got the shoes-and-headpieces reply, "How much is a wedding dress
+alteration?" got the wedding dress price reply.
+
 Seven held-out labels were corrected after the first run, where the match was right and the label too strict (for
 example "Can I cancel my appointment?" answered by "How do I cancel my appointment?"). Every remaining miss is answered
 the normal way (checked, under 2 s target), never wrongly.
 
-**Server time of the instant path** (`node --import tsx scripts/measure-instant-latency.ts 300`: the real chat handler
+**Server time of the kept-answer path** (older engine only, so not the production typed path; see above).
+(`node --import tsx scripts/measure-instant-latency.ts 300`: the real chat handler
 with the in-memory store and a stub model; this container, Node 24.22, 4 vCPU; 300 turns per row after 20 warm-up turns;
 milliseconds from the request to the reply being released to the widget or voice layer, and to the end of the request).
 
@@ -357,8 +385,7 @@ times have not been measured here** (no Dev access or OpenAI key in this contain
 harness (claude/v07-rc21-lat-bench, not yet pushed when this was written) or the dashboard stage timings on Dev.
 
 **Cost.** No change to warm-up calls: the same list, the same limit (`ANSWER_WARM_LIMIT`, default 120 per channel) and
-the same two calls per question. Detent Memory groups visitor questions with the same matcher, so a learned question may
-reach its two-conversation threshold a little sooner; the total stays inside the same limit.
+the same two calls per question. Detent Memory is unchanged (it keeps the shared meaning words).
 
 **Not shipped, and why.**
 
@@ -368,6 +395,11 @@ reach its two-conversation threshold a little sooner; the total stays inside the
 - A faster path for replies to the assistant's own questions. It still makes one model call (extraction) before the
   reply, so it is not instant. Answering simple replies without the model (an exact option, yes or no) would change what
   is recorded, so it needs its own quality tests; not attempted today.
+- Serving pre-answered kept answers before the Live handoff. They passed the full check, so this is the largest
+  available default-on gain (every hit skips both Live model rounds), but the reply would be the older engine's checked
+  wording instead of Live's, and the follow-up question and conversation state would need the older engine's handling in
+  front of Live. Decision for Paul: build it behind a switch (default off) and A/B it on the eval set, or stop the
+  warm-up spending calls on answers production never serves.
 - Warming more questions at once (concurrency 4) or more questions (limit 120). Faster full coverage after a publish and
   more instant replies, at the cost of OpenAI rate limits and spend; decision for Paul.
 
