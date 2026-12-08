@@ -301,3 +301,25 @@ test('SQL Server: usage counters run outside the turn transaction on their own p
  const counts=voiceSource.slice(voiceSource.indexOf('export async function voiceLeaseCounts'),voiceSource.indexOf('export async function activeVoiceLeases'));
  assert.doesNotMatch(counts,/EXISTS \(SELECT/,'no correlated lookup per call lease');
 });
+
+test('a threshold crossed by many turns at once takes the alert lock once per process, not once per turn',async()=>{
+ // Measured on SQL Server (4 processes, 400 visitors at once): every turn in flight queued on the alert lock holding a
+ // database connection, and replies stalled at p95 9 to 12 s.
+ const {raiseAlert}=await import('../../server/shared/usage-limits.ts');
+ forgetSeenAlerts();
+ let locks=0;const rows:any[]=[];
+ const lock=async(_key:string,work:any)=>{locks++;await new Promise(r=>setTimeout(r,30));return work();};
+ const service={entities:{UsageAlert:{filter:async(q:any)=>rows.filter(r=>r.workspace_id===q.workspace_id&&r.threshold===q.threshold),create:async(row:any)=>{rows.push(row);return row;}}}};
+ const workspace={id:'ws-single-flight'};
+ const results=await Promise.all(Array.from({length:50},()=>raiseAlert(service,workspace,{kind:'daily_messages',threshold:80,lock})));
+ assert.equal(locks,1,'one attempt, not fifty');
+ assert.equal(results.filter(Boolean).length,1,'one turn records the alert (and sends its email); the rest see it handled');
+ assert.equal(rows.length,1);
+ assert.equal(await raiseAlert(service,workspace,{kind:'daily_messages',threshold:80,lock}),null,'later turns do not take the lock');
+ assert.equal(locks,1);
+ // A failed attempt is retried by a later turn.
+ forgetSeenAlerts();
+ const failing=async()=>{throw new Error('database unavailable');};
+ await assert.rejects(raiseAlert(service,{id:'ws-retry'},{kind:'daily_messages',threshold:100,lock:failing}));
+ assert.ok(await raiseAlert(service,{id:'ws-retry'},{kind:'daily_messages',threshold:100,lock}),'retried after a failure');
+});
