@@ -69,7 +69,7 @@ export function questionConcept(sentence:string,questions:any[]=[]){
 
 // The plan for this turn. ops change the conversation record when the turn is saved; factOps are the visitor's own
 // answers (kept even if a newer message replaces the reply), turnOps are route and question records (not kept then).
-export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text'}:{conversation:any,engagement:any,graph:any,state:any,position:any,
+export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
  text:string,channel?:'text'|'voice'}){
  const questions=Array.isArray(engagement?.questions)?engagement.questions:[];
  const factOps:any[]=[],turnOps:any[]=[];let working=readState({conversation_state:state});
@@ -129,8 +129,10 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  const settledList=[...settled];
  const lines:string[]=[];
  if(guidance?.step)lines.push('- The business\'s flow is at this step: '+guidance.step);
- if(guidance?.paused_topic)lines.push('- The visitor has moved to a new topic; "'+guidance.paused_topic+'" is paused and you can return to it once this is answered.');
- if(guidance?.back_to_topic)lines.push('- The side topic is finished: gently return to "'+guidance.back_to_topic+'".');
+ // v0.7 threads: with conversation threads in charge of going back to an earlier topic (conversation-threads.ts), the
+ // route's own pause and return wording is not given to Live, so a reply never carries two offers to go back.
+ if(guidance?.paused_topic&&!deferTopics)lines.push('- The visitor has moved to a new topic; "'+guidance.paused_topic+'" is paused and you can return to it once this is answered.');
+ if(guidance?.back_to_topic&&!deferTopics)lines.push('- The side topic is finished: gently return to "'+guidance.back_to_topic+'".');
  if(onlyAnswers)lines.push('- The visitor only wants answers for now: do not ask qualifying questions or offer a booking unless they ask.');
  if(askNext.length)lines.push('- If you ask a question this turn, ask about only this: '+askNext.slice(0,1).map(conceptLabel).join('')+'. One question at most.');
  else lines.push('- Do not ask a qualifying question this turn. Answer, help and keep the conversation warm.');

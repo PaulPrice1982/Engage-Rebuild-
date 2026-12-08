@@ -54,6 +54,8 @@ import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import {commerceTurnApplies} from '../../shared/commerce/gate.ts';
 import {redactCardNumbers} from '../../shared/card-data.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
+// v0.7 threads: the separate interests a visitor raises, and the one-sentence offer to go back to an unfinished one.
+import {readThreads,settleThreads,threadsOp,returnOffersEnabled} from '../../shared/conversation-threads.ts';
 import {proactiveRouteEntry} from '../../shared/proactive.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -854,6 +856,14 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(contentSuffix&&!(bd?.question||bd?.detailsRequired||needsClarification)){answer+='\n\n'+contentSuffix;contentOffered=true;}
   const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
   if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
+  // v0.7 threads: the offer is added after everything else, so a kept answer (answer cache) is stored without it and a
+  // reply served from the cache gets a fresh offer only when this conversation needs one: never dropped, never doubled.
+  if(answerStatus==='answered'&&!outstanding&&!smallTalkAnswer&&!rehearsal&&!warm){
+   const settled=settleThreads({threads:readThreads(visitorState),text:visitorText,sources:knowledgeUsed.map((item:any)=>item.title).concat(sources),reply:answer,enabled:returnOffersEnabled(behaviour),channel:channel==='voice'?'voice':'text',
+    allowOffer:!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!bd?.bookingLink&&!needsClarification&&!handoffPrefix&&!contentOffered&&!recallOffered&&!holdQualification&&!conversation.safeguarding&&!conversation.visitor_control&&currentFact(visitorState,'engagement.mode')!=='answer_only'});
+   applyState(threadsOp(settled.threads),'question');
+   if(settled.offer)answer+='\n\n'+settled.offer;
+  }
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
   const supersede=async()=>{
    await conversationLock(async()=>{

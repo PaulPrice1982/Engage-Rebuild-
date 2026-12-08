@@ -24,6 +24,8 @@ export function normaliseAssistantBehaviour(raw = {}) {
     requestType: raw.requestType === 'appointment' ? 'appointment' : 'callback',
     offer: clean(raw.offer, 300),
     confirmation: clean(raw.confirmation, 400),
+    // v0.7 threads: offer once to go back to an earlier, unfinished topic (default on).
+    returnToTopics: raw.returnToTopics !== false,
   };
 }
 

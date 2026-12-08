@@ -24,6 +24,8 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
+// v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
+import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -49,7 +51,7 @@ export const approvedAnswers=(workspace:any)=>(Array.isArray(workspace?.instant_
 // has said; every change is also kept in `ops` so it can be replayed onto the freshly read conversation when saved.
 export function liveTools({service,workspace,conversation,engagement,calendarLive,search,channel,visitor}:{service:any,workspace:any,conversation:any,engagement:any,
  calendarLive:boolean,search:(query:string,limit:number)=>Promise<any[]>,channel:'text'|'voice',visitor:()=>{id:string,text:string,at:number}}){
- const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>()};
+ const self:any={state:readState(conversation),ops:[] as any[],bd:null,position:webPosition(conversation),sources:new Set<string>(),evidence:new Set<string>(),turnSources:[] as string[]};
  const apply=(op:any)=>{self.state=op(self.state);self.ops.push(op);};
  // v0.7 live START: chatWithAgent's per-turn facts and the server's turn plan are applied through the same path.
  self.apply=apply;self.plan=null;
@@ -101,18 +103,18 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  };
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
-  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title)self.sources.add(String(chunk.source_title));if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
+  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title){self.sources.add(String(chunk.source_title));if(self.turnSources.length<20)self.turnSources.push(String(chunk.source_title));}if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
   guidance:(message:string)=>{
    if(!graph)return null;
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.
-   if(self.plan)return self.plan.guidance;
+   if(self.plan)return withoutRouteTopics(self.plan.guidance);
    // v0.7 live END
    // v0.7 live: Live voice (and any turn without a server plan) uses the same server plan as typed chat, once per
    // visitor message: a side topic suspends the route the visitor was on and it resumes when the side topic ends, step
    // memory is applied, and a second call in the same turn does not skip a step.
    const said=visitor();
    if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
-   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel});
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true});
    for(const op of [...plan.factOps,...plan.turnOps])apply(op);
    self.position=webPosition({conversation_state:self.state});
    let result:any=null;
@@ -120,7 +122,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    else if(plan.guidance){
     // While a form is open, a follow-up whose answer goes in the form is not asked: the step says the form collects it.
     const followUps=formAwareFollowUps(self.form,plan.askNext||[]);
-    result={...plan.guidance,ask_next:followUps.ask.map(conceptLabel).slice(0,3),
+    result={...withoutRouteTopics(plan.guidance),ask_next:followUps.ask.map(conceptLabel).slice(0,3),
      ...(followUps.collected.length?{form_collects:followUps.collected,note:'The form on their screen collects '+followUps.collected.join(', ')+'. Do not ask for '+(followUps.collected.length>1?'them':'it')+' in chat.'}:{})};
    }
    if(plan.instructions)result={...(result||{}),this_turn:String(plan.instructions).slice(0,1500)};
@@ -215,6 +217,20 @@ export function liveConversationPatch(fresh:any,live:any){
   ...(live.formDirty?{live_form:live.form||null}:{})};
 }
 
+// v0.7 threads: one turn's topic record and return offer, shared by typed chat (and its tests). Guarded and safeguarded
+// conversations, minors and stopped visitors never get an offer; the topic is still recorded so staff see it.
+// v0.7 threads: the route's own "paused" and "back to" labels are left out of what Live is told, so going back to an
+// earlier topic has one mechanism only (conversation-threads.ts).
+export const withoutRouteTopics=(guidance:any)=>{if(!guidance||typeof guidance!=='object')return guidance;const {paused_topic:_p,back_to_topic:_b,...rest}=guidance;return rest;};
+export function threadsTurn(live:any,{conversation,text,reply,enabled,answered,allowOffer}:{conversation:any,text:string,reply:string,enabled:boolean,answered:boolean,allowOffer:boolean}){
+ if(!answered)return {op:null,offer:''};
+ // Audit: answer-only mode, kept booking buttons or times and the open form block it too (offersAllowed).
+ const quiet=minorVisitor(conversation)||!offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
+ const settled=settleThreads({threads:readThreads(live.state),text,sources:live.turnSources||[],reply,allowOffer:allowOffer&&!quiet,enabled,channel:'text'});
+ live.turnSources=[];
+ return {op:threadsOp(settled.threads),offer:settled.offer};
+}
+
 export async function liveChatTurn(ctx:any){
  const {service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,guidance,lock,calendarLive,search,started,onAnswerReady,turnId=''}=ctx;
  const live=liveTools({service,workspace,conversation,engagement,calendarLive,search,channel:channel==='voice'?'voice':'text',
@@ -233,14 +249,17 @@ export async function liveChatTurn(ctx:any){
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
- const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text'});
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');
  const toolDefinitions=await actionsReady;const tools=live.run;
- const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live);
+ // v0.7 threads: Live is told every interest raised so far and, when the visitor asks to go back to one, where it had got to.
+ const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
+ const threadNote=threadsInstructions(threadsBefore,{channel:'text',enabled:threadsEnabled,resume:resumeTopic});
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+(threadNote?'\n\n'+threadNote:'');
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  if(plan.repeat){answer=plan.repeat.wording;answerStatus='repeat_question';}
@@ -304,6 +323,13 @@ export async function liveChatTurn(ctx:any){
  const contentOffered=!!ctx.contentSuffix&&answerStatus==='answered'&&!plan.repeat&&!/\?\s*$/.test(answer)&&!live.bd&&!live.formShown;
  if(ctx.handoffPrefix&&answerStatus==='answered')answer=ctx.handoffPrefix+'\n\n'+answer;
  if(contentOffered)answer+='\n\n'+ctx.contentSuffix;
+ // v0.7 threads: the topic of this turn is recorded and, after a move to a new topic, one short offer to go back to the
+ // unfinished one is added. Never with a form, booking step, handover message, content offer, claim correction, Detent
+ // Action, or for a visitor who said stop, raised a safeguarding concern or is under 18.
+ const threadOffer=threadsTurn(live,{conversation,text:visitorText,reply:liveAnswer,enabled:threadsEnabled,answered:answerStatus==='answered'&&!plan.repeat,
+  allowOffer:!live.bd&&!live.formShown&&!ctx.handoffPrefix&&!contentOffered&&!claimGate.length&&!(live.detentActionRuns||[]).length});
+ if(threadOffer.op)turnOps.push(threadOffer.op);
+ if(threadOffer.offer)answer=stripReturnOffer(answer)+'\n\n'+threadOffer.offer;
  // v0.7 live END
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
  const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),

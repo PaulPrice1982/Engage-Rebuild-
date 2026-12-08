@@ -102,6 +102,7 @@ export default function ConversationsPanel({ workspace }) {
             {active?.visitor_id ? 'Visitor ' + String(active.visitor_id).slice(0, 8) : 'Visitor'}
             {active?.page_url ? ` · ${active.page_url}` : ''}
           </p>
+          {active?.topics?<p className="mt-0.5 text-xs text-muted-foreground">Topics: {active.topics}</p>:null}
           {active&&<ConversationHandoverLink workspace={workspace} conversationId={active.id}/>}
         </div>
 

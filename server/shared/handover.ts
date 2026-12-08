@@ -18,6 +18,8 @@ import {atomic,dbContext} from '../runtime/store.ts';
 import {sendEmail} from '../runtime/integrations.ts';
 import {openAI,tenantAI,AI_CATALOG} from './ai.ts';
 import {providerStubEnabled} from './provider-stub.ts';
+// v0.7 threads: every interest the visitor raised, so the team sees both A and B (conversation-threads.ts).
+import {topicsSummary} from './conversation-threads.ts';
 import {recordModelUsage} from './usage.ts';
 import {redactCardNumbers} from './card-data.ts';
 import {ROUTES,DIMENSION_LABELS} from './qualification-criteria.ts';
@@ -277,6 +279,7 @@ export function prospectDetails(ctx:any){
  add('Preferred time',r.preferred_time);
  if(Array.isArray(r.preferred_windows))add('Preferred windows',r.preferred_windows);
  if(r.service_label!==DEFAULT_SERVICE)add('Service',r.service_label);add('Need',r.need);add('Product',r.product);add('Timeframe',r.timeframe);
+ add('Interests in this conversation',(ctx.conversations||[]).map((c:any)=>topicsSummary(c)).filter(Boolean).join('; '));
  const shown=new Set(['name','email','phone','company','preferred_time','need','product','timeframe','service_label','timezone']);
  for(const [key,value] of Object.entries(ctx.answers))if(!shown.has(key))add(labelFor(key,ctx.labels),value);
  add('Details',r.details);
