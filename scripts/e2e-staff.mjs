@@ -371,6 +371,9 @@ try{
  // The platform switch is owner-only in both directions (decision 08/12/2026); the refusal is recorded.
  await refused('switch every assistant off','manageAssistantSwitch',{action:'setPlatform',on:false,confirm:true,reason:'E2E'});
  await refused('switch every assistant back on','manageAssistantSwitch',{action:'setPlatform',on:true});
+ // The page's response listener records a failed call only after reading its body, so the two deliberate refusals above
+ // can land in the problem list after the next visit has started counting. Wait until the list stops growing first.
+ for(let last=-1,i=0;i<40&&last!==problems.length;i++){last=problems.length;await admin.waitForTimeout(250);}
  text=await visit(admin,adminWho,'/admin','Overview (administrator view of the platform switch)');
  {const card=admin.locator('[aria-label="Assistant on every website"]');
   check(await card.getByRole('button',{name:'Switch off for every customer'}).isDisabled(),'an administrator sees the platform switch locked');
