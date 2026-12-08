@@ -433,3 +433,28 @@ test('the SQLite local copy refuses to run several serving processes (its locks 
  assert.equal(result.code,1);assert.match(result.stderr,/runs one serving process only/);
  assert.match(await readFile('docs/LOCAL-COPY.md','utf8'),/One serving process/);
 });
+
+// ---------- auditor #44: the manual privacy request procedure names every personal-data table ----------
+test('docs/PRIVACY-REQUESTS.md names every table with an email, phone or visitor column (schemas and SQL install scripts)',async()=>{
+ const {readdirSync}=await import('node:fs');
+ const doc=await readFile('docs/PRIVACY-REQUESTS.md','utf8');
+ const pattern=/email|phone|visitor/i,tables=new Map<string,Set<string>>();
+ const add=(table:string,column:string)=>{if(!tables.has(table))tables.set(table,new Set());tables.get(table)!.add(column);};
+ for(const [name,schema] of Object.entries<any>(schemas))for(const column of Object.keys(schema.properties||{}))if(pattern.test(column))add(name,column);
+ // The SQL install script and every migration: computed columns ([column] AS ...) inside each CREATE or ALTER TABLE.
+ for(const file of readdirSync('database').filter(name=>name.endsWith('.sql'))){
+  const sql=await readFile(path.join('database',file),'utf8');
+  for(const block of sql.split(/(?=CREATE TABLE|ALTER TABLE)/i)){
+   const table=block.match(/^(?:CREATE|ALTER) TABLE \[engage\]\.\[([A-Za-z]+)\]/i)?.[1];if(!table)continue;
+   for(const match of block.matchAll(/\[([a-z_]+)\] AS /g))if(pattern.test(match[1]))add(table,match[1]);
+  }
+ }
+ assert.ok(tables.size>=25,'the scan found the personal-data tables ('+tables.size+')');
+ const missing=[...tables.keys()].filter(table=>!doc.includes('[engage].['+table+']'));
+ assert.deepEqual(missing,[],'tables with email, phone or visitor columns missing from docs/PRIVACY-REQUESTS.md: '+missing.join(', '));
+ for(const table of ['LeadRequest','Contact','Booking','CallbackRequest','ContentSend','CommunicationLog','CallbackActivity','CommerceOrder','LiveHandover','PipelineEvent','DetentActionRun','Conversation','Message','ConversationArchive'])
+  assert.ok(doc.includes('[engage].['+table+']'),table);
+ for(const phrase of ['platform owner','one calendar month','privacy-subject-erasures.jsonl','PRIVACY_ERASURE_LEDGER','Confirm the person is gone'])assert.ok(doc.includes(phrase),phrase);
+ assert.doesNotMatch(doc,/—/,'no em dashes');
+ for(const linked of ['docs/GO-LIVE.md','docs/SECURITY-REVIEW-v07.md'])assert.match(await readFile(linked,'utf8'),/PRIVACY-REQUESTS\.md/,linked+' links the procedure');
+});
