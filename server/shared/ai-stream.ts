@@ -170,11 +170,7 @@ export type StreamEvidenceOptions={
 export async function streamEvidence(service,workspace,request,{onField,fields=STREAMED_FIELDS,signal:cancel,channel,onFallback,fallback=generateEvidence,onChunk}:StreamEvidenceOptions={}){
  cancel?.throwIfAborted();
  const provider=tenantAI(workspace).answer_provider;
- // v0.7 limits: tenantAI pins every answer to OpenAI, so the provider it returns is always 'openai'. A workspace whose
- // saved provider has no streaming path (neither OpenAI nor a Claude setting now answered by OpenAI) still takes the
- // non-streamed path, as before the pin; that check reads the saved setting.
- const saved=String(workspace?.answer_provider||'openai');
- if((provider!=='openai'&&provider!=='anthropic')||(saved!=='openai'&&saved!=='anthropic'))return fallback(service,workspace,request,channel,cancel);
+ if(provider!=='openai'&&provider!=='anthropic')return fallback(service,workspace,request,channel,cancel);
  const budget=Number(request.timeoutMs)||DEFAULT_TIMEOUT_MS;
  const startedAt=Date.now();
  // v0.7 limits: the deadline is a normal timer (cleared when the turn ends), not AbortSignal.timeout, whose timer does
