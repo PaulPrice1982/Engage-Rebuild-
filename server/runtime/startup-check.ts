@@ -1,13 +1,16 @@
 // Go-live rehearsal R4: at API and worker start in production, check the settings docs/GO-LIVE.md section 2 marks as
 // required. One log line per problem, naming the setting only: a value is never logged, measured or echoed.
+// GO-LIVE.md section 2 "Required" settings that do not stop start-up are logged as errors; optional ones as warnings.
 // Start-up stops (fail fast) only where running without the setting is already broken: without the SQL connection
 // settings nothing can be read or written. Everything else is logged and the process starts, because visitors can
 // still be answered (for example without SMTP, emails fail but chat works).
 export type SettingFinding={setting:string,level:'fatal'|'error'|'warning',reason:string};
+export const NODE_ENV_NOT_PRODUCTION='NODE_ENV is not production on an https site: cookies are not Secure and settings are not checked';
 const present=(env:NodeJS.ProcessEnv,name:string)=>String(env[name]??'').trim().length>0;
 
 export function checkRequiredSettings(env:NodeJS.ProcessEnv=process.env,role:'api'|'worker'='api'):SettingFinding[]{
- if(env.NODE_ENV!=='production')return [];
+ // Auditor (Low a): an https site that is not running in production mode gets no Secure cookies and no checks at all.
+ if(env.NODE_ENV!=='production')return /^https:\/\//i.test(String(env.PUBLIC_ORIGIN||'').trim())?[{setting:'NODE_ENV',level:'error',reason:NODE_ENV_NOT_PRODUCTION}]:[];
  const findings:SettingFinding[]=[];
  const add=(setting:string,level:SettingFinding['level'],reason:string)=>findings.push({setting,level,reason});
  // TOKEN_ENCRYPTION_KEY first: saved OpenAI and SMTP keys, calendar connections, conversation archives and staff-saved
@@ -21,9 +24,9 @@ export function checkRequiredSettings(env:NodeJS.ProcessEnv=process.env,role:'ap
  for(const name of ['SMTP_HOST','SMTP_FROM'])if(!present(env,name))add(name,'error','missing: invitations, password resets and notifications cannot be emailed unless SMTP is saved in Command Centre');
  if(!present(env,'OPENAI_API_KEY'))add('OPENAI_API_KEY','warning','not set: the assistant answers only if a key is saved in Command Centre (OpenAI integration)');
  if(!present(env,'ENGAGE_CAPABILITIES'))add('ENGAGE_CAPABILITIES','error','missing: the features this environment allows are not switched on');
- if(!present(env,'ENGAGE_PLATFORM_OWNERS'))add('ENGAGE_PLATFORM_OWNERS','warning','missing: only the first owner account is a platform owner');
- if(!present(env,'STAFF_AUDIT_KEY'))add('STAFF_AUDIT_KEY','warning','missing: staff audit entries are hashed but not signed');
- if(!present(env,'STAFF_AUDIT_ANCHOR_EMAIL'))add('STAFF_AUDIT_ANCHOR_EMAIL','warning','missing: no daily staff audit checkpoint email');
+ if(!present(env,'ENGAGE_PLATFORM_OWNERS'))add('ENGAGE_PLATFORM_OWNERS','error','missing: only the first owner account is a platform owner');
+ if(!present(env,'STAFF_AUDIT_KEY'))add('STAFF_AUDIT_KEY','error','missing: staff audit entries are hashed but not signed');
+ if(!present(env,'STAFF_AUDIT_ANCHOR_EMAIL'))add('STAFF_AUDIT_ANCHOR_EMAIL','error','missing: no daily staff audit checkpoint email');
  if(Number(env.ENGAGE_SERVING_PROCESSES)>1&&!present(env,'ENGAGE_INTERNAL_SECRET'))add('ENGAGE_INTERNAL_SECRET','error','missing with more than one serving process: a voice call cannot be passed to the process that owns it');
  // ENGAGE_RETENTION and PRIVACY_ERASURE_LEDGER are reported by the worker's retention check (runtime/retention.ts).
  return findings;
