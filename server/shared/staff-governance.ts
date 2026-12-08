@@ -83,6 +83,7 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'customer.profile_updated':'Company details updated','customer.lifecycle_changed':'Lifecycle stage changed',
  'customer.note_added':'Staff note added','customer.note_edited':'Staff note edited','customer.note_pinned':'Staff note pinned','customer.note_unpinned':'Staff note unpinned',
  'customer.export_requested':'Data export requested','customer.export_downloaded':'Data export downloaded',
+ 'customer.subject_exported':'One person’s data exported (subject access)','customer.subject_erased':'One person’s data erased',
  'customer.user_added':'Customer user added','customer.user_role_changed':'Customer user role changed','customer.user_removed':'Customer user removed',
  'customer.owner_transferred':'Primary admin transferred','customer.user_invited':'Invitation sent','customer.user_deactivated':'Customer user deactivated','customer.user_reactivated':'Customer user reactivated',
  'customer.staff_controls_saved':'Staff controls saved','customer.feature_on':'Feature switched on for this customer','customer.feature_off':'Feature switched off for this customer','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',

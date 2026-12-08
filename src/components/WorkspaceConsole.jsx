@@ -23,6 +23,7 @@ import CustomerCompany from '@/components/admin/CustomerCompany';
 import CustomerTimeline from '@/components/admin/CustomerTimeline';
 import StaffAuditLog from '@/components/admin/StaffAuditLog';
 import CustomerExportPanel from '@/components/admin/CustomerExportPanel';
+import SubjectRequestPanel from '@/components/admin/SubjectRequestPanel';
 import CompliancePanel from '@/components/admin/CompliancePanel';
 import KnowledgePanel from '@/components/knowledge/KnowledgePanel';
 import AgentPlayground from '@/components/agent/AgentPlayground';
@@ -117,6 +118,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='actions'&&inPlan&&<DetentActionsPanel key={ws.id} workspace={ws} adminMode={adminMode}/>}
         {section==='data'&&adminMode&&<CustomerDataSettings workspace={ws} onChange={update}/>}
         {section==='data'&&adminMode&&<CustomerExportPanel workspace={ws}/>}
+        {section==='data'&&adminMode&&<SubjectRequestPanel key={ws.id} workspace={ws}/>}
         {section==='company'&&adminMode&&<CustomerCompany workspace={ws}/>}
         {section==='timeline'&&adminMode&&<CustomerTimeline workspace={ws}/>}
         {section==='audit'&&adminMode&&<StaffAuditLog workspaceId={ws.id}/>}

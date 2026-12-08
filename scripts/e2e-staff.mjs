@@ -280,6 +280,14 @@ try{
   for(const label of ['Usage & data','Team access','AI & voice','Company','Notes & timeline','Audit','Customer care','Plan and billing','Orders'])check(staffGroup.includes(label),'Staff group lists '+label);
   text=await visit(owner,'owner',base+'?section=orders','customer Orders (commerce off)',{allow:COMMERCE_OFF});
   check(/not switched on for this customer, so there are no orders/.test(text),'Orders with commerce off says so plainly');
+  // RC2.1 (#44): One person's data sits with Data export, and a search through the page reaches the running API.
+  text=await visit(owner,'owner',base+'?section=data','customer Usage & data (one person)');
+  check(/One person’s data/.test(text)&&/Find records/.test(text),'Usage & data shows One person’s data beside Data export');
+  {const panel=owner.locator('[aria-label="One person’s data"]');await panel.getByLabel('Email address').fill('nobody@e2e-staff.invalid');
+   const r=await during(owner,'manageSubjectRequest',()=>panel.getByRole('button',{name:'Find records'}).click());
+   check(r.status===200&&r.data.total===0,'an owner can search one person’s data (got '+r.status+')');
+   await owner.getByText(/No records were found for these details/).waitFor({timeout:10000}).catch(()=>{});
+   check(await owner.getByText(/No records were found for these details/).count()>0,'a search with no match says so plainly');}
   if(!readOnly){
    // Staff controls: suspend with a reason, reactivate, Detent switch.
    await visit(owner,'owner',base+'?section=dashboard','customer staff controls');
@@ -363,6 +371,7 @@ try{
  if(workspaceId){
   await refused('archive a customer','manageCustomer',{workspaceId,action:'archive',confirmName:bridalName});
   await refused('export customer data','manageCustomerExport',{workspaceId,action:'request'});
+  await refused('find, export or erase one person’s data','manageSubjectRequest',{workspaceId,action:'preview',email:'someone@e2e-staff.invalid'});
   await refused('approve a discount','manageBilling',{action:'saveSubscription',workspaceId,reason:'E2E',subscription:{tier_key:'tier-1',billing_cycle:'monthly',currency:'GBP',discount_pct:20}});
  }
  await refused('edit a plan price','manageBilling',{action:'saveTier',tier:{key:'e2e-tier',name:'E2E tier',currency:'GBP',monthly_fee:1,annual_upfront_fee:1,included_voice_minutes:1,included_replies:1,overage_per_voice_minute:1,overage_per_reply:1},reason:'E2E'});
