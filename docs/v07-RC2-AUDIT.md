@@ -709,6 +709,8 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **F-3 Low, owner: author of 85cf8bb.** `TONY-SETUP.md:223-225` (Step 8) asks Tony to check, on the customer's test page in a real browser, that Start voice starts. In this guide the assistant is paused from Step 1.7 until Step 9.1, and a paused workspace gets `{status:'off'}` from `getWidgetConfig/entry.ts:22` (`kill-switch.ts:46` requires status `active`). The embed code is only sent at Step 9.2. So the check cannot be done at Step 8. Fix: keep the https address check before Step 9; move the "Start voice starts" check to after Step 9.2 and before Thursday, with allowed websites still set to the test page only; adjust `ops.test.ts` to match.
 
+**F-3 CLOSED at 7014ac8 (parent 85cf8bb), 06:35 UTC. GO for cutting 2026.12.08v0.2 on 7014ac8**, subject to the auditor's package-static check on the version SHA. 7014ac8 changes only `TONY-SETUP.md` and `ops.test.ts`. Step 8 now checks only that the address starts https; the new Step 9.3 checks that Start voice starts, after switch-on (9.1) and the embed code (9.2) and before Thursday. c2b5e3b to 7014ac8 is docs and tests only: no em dashes, LF unchanged. Auditor run on Node 22: ops.test 18/18, and it fails when the Step 9.3 wording is removed (negative control). Full pnpm test 1286/0/0.
+
 ## Findings
 
 F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
