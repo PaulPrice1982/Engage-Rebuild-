@@ -4,7 +4,7 @@ Branch `claude/v07-rc2`. Assembler for Detent Engage v0.7 release candidate 2. N
 coordinator cuts the release from this branch. Draft PR #1 (head claude/v07-rc2, base claude/elegant-brown-cys2p4)
 exists only so CI's SQL Server job runs on every push; it is never merged, marked ready or commented on.
 
-Status: ROLLING MERGES IN PROGRESS (not final). Updated 08/12/2026 00:14 UTC.
+Status: ROLLING MERGES IN PROGRESS (not final). Updated 08/12/2026 01:11 UTC at ea0972e.
 
 ## How RC2 is being built
 
@@ -39,10 +39,24 @@ rerere, so the real merge replays them.
 | 62e28ab | fix-qa | 2d0b01b |
 | fd7b9c7 | fix-handover | da2c6f3 |
 | eb44dc3 | fix-a11y | 28353ea |
+| d18c5fb | fix-polish round 3 (D6, D7, D9; brings fix-handover da2c6f3 reconciliation) | 3bc0fc2 |
+| f382f2b | fix-booking-mode | 3a5e1b9 |
+| 9fcccd3 | fix-threads | 0ddf65d |
+| 7a5ad8d | fix-live (voice prompt-injection guardrails) | 0f972c8 |
+| 633b538 | fix-limits (capacity; brings fix-sql f2af2e4) | bb38c2f |
+| 53c8112 | fix-threads (provider-busy retry) | 4db6200 |
+| adc0c66 | fix-booking-mode (atomic test outbox) | 0f6cfdd |
+| 4d18947 | fix-a11y (L2, L3, L7, L8) | 810c7f9 |
+| b995d17 | fix-handover (L5, audit order, M6) | 879a089 |
+| 1a1f201 | fix-gating (auditor F1, F2, F5) | a1c5449 |
+| 3aa8973 | cloud-int (auditor F4) | 8e9c19a |
+| 6e55cca | fix-staff (sliding-window sign-in limiter) | 9d8f8c9 |
+| d18e740 | cloud-int-b (report only) | 3c01d42 |
+| ea0972e | fix-staff (auditor S1 per-account sign-in lock, S2 429 passthrough) | ec25053 |
 
-rc2-local 26ab31b is fully contained. Still to merge when the orchestrator calls them final: fix-booking-mode,
-fix-polish round 3, fix-threads, fix-limits (final), and the late items (fix-a11y L2/L3/L7/L8, fix-handover L5,
-fix-live voice prompt-injection guardrails).
+rc2-local 26ab31b is fully contained. Still open (not final): fix-limits 55820d7 and later (C1 to C3, due about
+03:30), fix-staff follow-up (tests/sql/signin-lockout.test.ts, due 02:30), fix-handover pinned-clock test follow-up
+(due 02:00).
 
 Migrations: 018 (seller), 022 (scale) and 024 (voice capacity: IX_ProcessLease_name) present; no number clash. 020, 021
 and 023 never arrived as numbered files on any feeder (the live, uploads and handover work needed no new table).
@@ -104,12 +118,45 @@ json.dumps(..., ensure_ascii=False, indent=2) and CRLF, and checked to parse.
 - fix-a11y: one voice guard path; BdCallbackForm and WidgetChat token-merged (step headings, focus ring, field errors
   with RC2's booking wording); the "leave your details" offer moved from 11px to text-xs (a11y M3); fix-a11y's own
   test commits applied on RC2's UI tests.
+- fix-polish round 3 (JC): Leads keeps the word "None" for empty values (polish used '–'; e2e-staff's rule is words).
+  Chat history height: accessibility H4 needs at least 96px and polish D9 wants min(160px,22vh) on phones, so the class
+  is `min-h-[max(96px,min(160px,22vh))]`; both customer-ui checks look for the combined class and each still asserts
+  its own requirement (built CSS checked). Help conversations takes polish D7; website-embed keeps RC2 text plus
+  polish's phone-form sentence.
+- Order (JC, final tree unchanged): fix-booking-mode 3a5e1b9 was merged before fix-threads 0ddf65d, because threads
+  already carried booking-mode 1092dec; this replays resolutions tested in a scratch booking-mode + threads run (Node 24
+  1238/0/0). The tree after both equals that scratch result plus fix-polish, file for file.
+- fix-live 0f972c8: Live voice close keeps RC2's entry.cancelTimers; live-chat imports LINK_REPLY; e2e-voice keeps the
+  threads test and adds AT53 on voice and the RC2 voice replies test (18 tests).
+- fix-limits bb38c2f: VOICE_CHECKPOINT_MS (asserted by staff-billing-audit) kept beside the lock-free admission;
+  LIVE_VOICE_MAX_MS removed by fix-limits, and e2e-voice now asserts it is absent. Help staff-controls takes fix-limits'
+  capacity paragraph and keeps RC2's feature-gating text.
+- fix-threads 4db6200: threads' own merge of 4d840ba (4ac2ed5) reviewed; it differs from RC2 only where later feeders
+  changed lines and one stale EnquiryForm comment RC2 had removed with its code, so RC2's text stays. The turn trace
+  keeps fix-live's guard category and adds the provider outcome.
+- fix-booking-mode 0f6cfdd (JC): its test-side keep-alive timers are kept next to fix-limits' product timer fix; each is
+  cleared after its file and changes no deadline.
+- fix-a11y 810c7f9: help conversations keeps polish D7 and gains "under Visitor conversations".
+- fix-gating a1c5449 and cloud-int 8e9c19a: help sentences placed where gating put them; e2e-staff takes cloud-int's
+  response-waiting list checks and keeps gating's Claude "not offered" checks.
+- Auditor F3 (e2e-portal textarea): no change needed; the journey already targets the "Your question" box and runs to the
+  end in Chromium (person, stop, kill switch, back on).
 
 ## Test totals so far
 
 - Full Node 24 suite (`node --test tests/server/*.test.ts` on Node 24.22.3): a9af184 1184/1184; 9d4ac34 1194/1194;
-  fd7b9c7 1212/1212; eb44dc3 1212/1212; all 0 fail, 0 cancelled. 70d02a0 (Node 22): 1164/1164.
+  fd7b9c7 1212/1212; eb44dc3 1212/1212; d18c5fb 1213; f382f2b 1220; 9fcccd3 1239; 7a5ad8d 1244; 633b538 1246;
+  53c8112 1252; adc0c66 1252; 4d18947 1252; b995d17 1258; 1a1f201 1259; 3aa8973 1259; 6e55cca 1263; d18e740 1263;
+  ea0972e 1266; every run all passing, 0 fail, 0 cancelled, and each head pushed only after its run.
+  70d02a0 (Node 22): 1164/1164. booking-reliability H1 did not fail in any of these Node 24 runs.
+- Every pushed head since d18c5fb: lint, typecheck, every tests/*.mjs UI script (kill-switch-browser with tsx), build
+  and supply-chain check pass; scripts/test-workflows.mjs exit 0 on d18e740.
+- CI on d18c5fb, 9fcccd3 and 633b538: every step green including the SQL Server schema and pnpm test:sql; only the
+  version-tag step (package-static) fails, as expected with no tags.
 - CI on 9d4ac34: every step green including pnpm test:sql with 024; only the version-tag step fails (no tags).
+- Chromium on ea0972e: scripts/e2e-portal.mjs 391 passed, 0 failed (visitor journey, person, stop, kill switch,
+  menu by plan feature); scripts/e2e-staff.mjs 569 passed, 0 failed (including sign-in limits and the Customers list
+  filter and sort). On d18c5fb e2e-portal was 363/1: only the stale menu check, fixed by fix-gating F2.
 - scripts/e2e-a11y.mjs (Chromium) on eb44dc3: 22 passed, 0 failed.
 - Earlier: b2f9ad1 1031/1030 (1 e2e-voice ordering flake, passes in isolation; reported); 4ed7a5f 1141/1140 (golive
   schema, fixed by 0d76f38).
