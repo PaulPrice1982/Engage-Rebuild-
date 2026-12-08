@@ -1027,5 +1027,7 @@ console.log('9 small talk staff rule checks passed.');
  check(strip.scrollLeft===884,'L2: a current section past the edge is scrolled into view');
  const portalCss=fs.readFileSync('src/styles/engage-portal.css','utf8');
  check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
+ // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
+ check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
  console.log(a11yChecks+' accessibility checks passed.');
 }

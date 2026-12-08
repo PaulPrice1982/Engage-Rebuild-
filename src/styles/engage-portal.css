@@ -88,6 +88,11 @@ select.ep-field{max-width:190px;background:linear-gradient(#fff,#f3f6fb);box-sha
 .ep-bulk label{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .ep-bulk .ep-count{font-size:13px;color:#3b5169;font-weight:600}
 .ep-check{width:17px;height:17px;margin:0;accent-color:#a75c00;cursor:pointer;flex:none}
+/* v0.7 accessibility (L7): row checkboxes are 20px on touch screens (iPad), and the dismiss button on an info panel is
+   at least 24 by 24 (32 by 32 on touch). */
+@media (pointer:coarse){.ep-check{width:20px;height:20px}}
+.ep-info .ep-dismiss{min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center}
+@media (pointer:coarse){.ep-info .ep-dismiss{min-width:32px;min-height:32px}}
 .ep-rows{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .ep-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:12px;min-height:76px;padding:10px 11px;border:1px solid #dce6f1;border-radius:8px;background:linear-gradient(155deg,#fff,#f2f6fb);box-shadow:var(--ep-shadow)}
 .ep-row:hover{box-shadow:0 6px 13px #10274420}
