@@ -1,3 +1,4 @@
+import {randomId} from '@/lib/randomId';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -24,7 +25,7 @@ export default function QuestionEditorDialog({ open, question, answerTypes, targ
   useEffect(() => {
     if (!open) return;
     const next = { ...blank, ...(question || {}) };
-    if(!next.key)next.key='question_'+crypto.randomUUID().replaceAll('-','').slice(0,24);
+    if(!next.key)next.key='question_'+randomId().replaceAll('-','').slice(0,24);
     setForm(next);
     setChoices((next.choices || []).join('\n'));
     setConditions((next.ask_when || []).join('\n'));

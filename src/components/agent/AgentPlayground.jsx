@@ -1,3 +1,4 @@
+import {randomId} from '@/lib/randomId';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import WidgetChat from '@/components/widget/WidgetChat';
@@ -22,7 +23,7 @@ export default function AgentPlayground({workspace}) {
  useEffect(()=>{let cancelled=false;setConfig(null);setError('');setReviews([]);
  base44.functions.invoke('getWidgetConfig',{key:workspace.embed_key,hostOrigin:widgetHostOrigin(),testHarness:true}).then(response=>{const data=response?.data??response;if(data.error)throw Error(data.error);if(data.status==='off')throw Error('The assistant is switched off, so it cannot be tried here. Switch it on from the Dashboard or Add to website.');if(!data.config)throw Error('This assistant is unavailable.');if(!cancelled)setConfig(data.config);}).catch(err=>{if(!cancelled)setError(err?.response?.data?.error||err?.message||'The agent could not be opened. Check that it is active and try again.');});
  return ()=>{cancelled=true;};},[workspace.id,workspace.embed_key,attempt]);
- const reviewTrace=useCallback((entry)=>{if(!entry?.trace)return;setReviews(current=>[{...entry,id:crypto.randomUUID(),time:entry.createdAt?new Date(entry.createdAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})},...current].slice(0,12));},[]);
+ const reviewTrace=useCallback((entry)=>{if(!entry?.trace)return;setReviews(current=>[{...entry,id:randomId(),time:entry.createdAt?new Date(entry.createdAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})},...current].slice(0,12));},[]);
  return <div className="space-y-4">
   <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
    <div><p className="mt-1 text-sm text-muted-foreground">See which approved knowledge supports each reply and how the assistant qualifies the enquiry.</p></div>

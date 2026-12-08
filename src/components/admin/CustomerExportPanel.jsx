@@ -1,3 +1,4 @@
+import {randomId} from '@/lib/randomId';
 import {useCallback,useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {useAuth} from '@/lib/AuthContext';
@@ -20,7 +21,7 @@ export default function CustomerExportPanel({workspace}){
  const [items,setItems]=useState([]),[hours,setHours]=useState(24),[reason,setReason]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const load=useCallback(async()=>{if(!owner)return;try{const {data}=await base44.functions.invoke('manageCustomerExport',{workspaceId:workspace.id,action:'list'});setItems(data.items||[]);setHours(data.hours||24);}catch(err){setError(err?.response?.data?.error||'Exports could not be loaded.');}},[workspace.id,owner]);
  useEffect(()=>{load();},[load]);
- async function start(event){event.preventDefault();setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageCustomerExport',{workspaceId:workspace.id,action:'start',reason,requestId:crypto.randomUUID()});setNotice(data.notice);setReason('');await load();}catch(err){setError(err?.response?.data?.error||'The export could not be started.');}finally{setBusy(false);}}
+ async function start(event){event.preventDefault();setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageCustomerExport',{workspaceId:workspace.id,action:'start',reason,requestId:randomId()});setNotice(data.notice);setReason('');await load();}catch(err){setError(err?.response?.data?.error||'The export could not be started.');}finally{setBusy(false);}}
  async function download(id){setBusy(true);setError('');try{await downloadExport(workspace.id,id);await load();}catch(err){setError(err?.response?.data?.error||err.message);}finally{setBusy(false);}}
  return <section className="ep-card mt-8 max-w-3xl space-y-4" aria-label="Data export">
   <div><h2 className="text-xl font-semibold">Data export</h2><p className="mt-1 text-sm text-muted-foreground">Export everything this customer holds about their visitors and users as a zip of JSON files: conversations, leads, callbacks, bookings, live handovers, uploads, settings, users and every other customer record. Use it for a subject access request or when a customer leaves. Passwords, keys and tokens are never included; encrypted archives and Detent’s own staff notes and audit log are left out. The download link works for {hours} hours.</p></div>

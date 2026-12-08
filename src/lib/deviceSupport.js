@@ -21,4 +21,7 @@ export function deviceSupport(dependencies={}){
 export function missingForVoice(support,{webrtc=true}={}){
  return Object.entries(REQUIRED).filter(([key])=>(key!=='webrtc'||webrtc)&&support[key]!==true).map(([,label])=>label);
 }
-export const unsupportedMessage=missing=>'This browser cannot run live voice: it does not support '+missing.join(' or ')+'. You can keep typing here, or try another browser.';
+// A frame inside a plain http:// page is not a secure context: the browser hides the microphone, which is not a
+// missing browser feature. The widget says so in these words (components/widget/WidgetChat.jsx VOICE_NEEDS_HTTPS).
+export const VOICE_NEEDS_HTTPS='Voice needs a secure (https) page. You can keep typing here.';
+export const unsupportedMessage=(missing,{secure=globalThis.isSecureContext!==false}={})=>!secure?VOICE_NEEDS_HTTPS:'This browser cannot run live voice: it does not support '+missing.join(' or ')+'. You can keep typing here, or try another browser.';

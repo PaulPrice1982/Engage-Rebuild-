@@ -37,6 +37,11 @@ const isConfirmedAppointment = data => {
 
 // Works on plain http:// pages too (lib/randomId.js), where crypto.randomUUID is undefined.
 const createVisitorId = () => randomId();
+// Go-live rehearsal R1: the chat runs in a frame; inside a plain http:// retailer page that frame is not a secure
+// context, so the browser blocks the microphone. Starting voice there shows this one plain line in the chat instead of
+// an error or nothing; typing carries on. lib/deviceSupport.js uses the same words.
+const VOICE_NEEDS_HTTPS = 'Voice needs a secure (https) page. You can keep typing here.';
+const insecurePage = () => { try { return window.isSecureContext === false; } catch { return false; } };
 
 // Speed step 1: collect the rest of a turn whose answer was shown early, by resending the same turnId. The server
 // replays the recorded result once the turn has finished, or says it is still being answered. Gives up quietly
@@ -627,7 +632,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       </div>
       {config.voiceEnabled && !switchedOff && <section className="kb-voice border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
         {voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
-        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
+        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
         <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
           {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}

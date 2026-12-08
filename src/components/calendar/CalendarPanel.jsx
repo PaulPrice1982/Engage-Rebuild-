@@ -1,3 +1,4 @@
+import {randomId} from '@/lib/randomId';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import CallbackSettings from '@/components/bd/CallbackSettings';
 import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
@@ -53,7 +54,7 @@ function InternalCalendar({workspace}){
 }
 function BookingDialog({workspace,lead,timezone,onClose,onSaved,provider='internal'}){
  const diary=provider==='outlook'?'Outlook':provider==='google-calendar'?'Google Calendar':'';
- const [form,setForm]=useState({name:lead.name||'',email:lead.email||'',phone:lead.phone||'',details:lead.details||'',service:lead.service_label||(lead.type&&lead.type!=='Appointment'?lead.type:''),localStart:lead.localStart||'',duration:lead.duration||30,buffer:10,timezone,consent:false,idempotencyKey:crypto.randomUUID()}),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [form,setForm]=useState({name:lead.name||'',email:lead.email||'',phone:lead.phone||'',details:lead.details||'',service:lead.service_label||(lead.type&&lead.type!=='Appointment'?lead.type:''),localStart:lead.localStart||'',duration:lead.duration||30,buffer:10,timezone,consent:false,idempotencyKey:randomId()}),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const set=(key,value)=>setForm(values=>({...values,[key]:value}));
  const submit=async event=>{event.preventDefault();setBusy(true);setError('');try{const {data}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'confirm',...form,leadId:lead.id});await onSaved(data.booking,data.message);}catch(e){setError(e?.response?.data?.error||e?.message||'Booking could not be confirmed.');setBusy(false);}};
  return <Dialog open onOpenChange={open=>{if(!open&&!busy)onClose();}}><DialogContent className="max-h-[90vh] overflow-y-auto"><DialogHeader><DialogTitle>{lead.id?'Confirm appointment':'Add booking'}</DialogTitle><DialogDescription>{diary?'Checked against '+diary+' and booked there. A confirmation email will be sent once '+diary+' has it.':'Internal calendar. A confirmation email will be sent.'}</DialogDescription></DialogHeader><form className="space-y-4" onSubmit={submit}>
