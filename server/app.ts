@@ -11,7 +11,7 @@ import {counterAdmission} from './shared/chat-admission.ts';
 import {enqueueUpload} from './shared/jobs.ts';
 import {guidanceStage} from './shared/guidance-retirement.ts';
 import {readdir} from 'node:fs/promises';
-import {atomic,query,entity,lockStats,queryMeter,queryStats,outsideTransaction} from './runtime/store.ts';
+import {atomic,query,entity,lockStats,queryMeter,queryStats,outsideTransaction,traceStatements} from './runtime/store.ts';
 import {capabilityEnabled} from './shared/capabilities.ts';
 import {authAction,invite,nativePrincipal} from './runtime/auth.ts';
 import {oauthStart,oauthCallback} from './runtime/oauth.ts';
@@ -57,7 +57,7 @@ export async function createApp(){
  // queries a visitor turn or a console page costs can be measured under load and checked against tenant count.
  const routeStats=new Map<string,{requests:number,count:number}>();
  const routeName=(path:string)=>{const parts=path.split('/').filter(Boolean);return (parts[0]==='functions'?parts[1]:parts[0])||'api';};
- app.use('/api',(req,res,next)=>{const name=routeName(req.path).slice(0,60);let bucket=routeStats.get(name);if(!bucket){if(routeStats.size>200)return next();bucket={requests:0,count:0};routeStats.set(name,bucket);}bucket.requests++;(req as any).meter=bucket;queryMeter.run(bucket,next);});
+ app.use('/api',(req,res,next)=>{const name=routeName(req.path).slice(0,60);let bucket=routeStats.get(name);if(!bucket){if(routeStats.size>200)return next();bucket={requests:0,count:0};routeStats.set(name,bucket);}bucket.requests++;(req as any).meter=bucket;queryMeter.run(bucket,()=>traceStatements(req,res,next));});
  // v0.7 scale END
  // v0.7 scale: the widget configuration (read by every open web page every 20 seconds, and every 2 seconds during a
  // voice call) is answered from the configuration cache; counting it in the shared database counter would make it
@@ -104,7 +104,7 @@ export async function createApp(){
  app.use('/api/functions/ingestDocument',express.raw({type:()=>true,limit:'64mb'}));
  app.use('/api',express.raw({type:()=>true,limit:'24mb'}));
  // v0.7 scale: body parsing leaves the request's metering scope; re-enter it for the handlers below.
- app.use('/api',(req,_res,next)=>{const bucket=(req as any).meter;if(bucket)queryMeter.run(bucket,next);else next();});
+ app.use('/api',(req,res,next)=>{const bucket=(req as any).meter;const go=()=>traceStatements(req,res,next);if(bucket)queryMeter.run(bucket,go);else go();});
  // v0.7 limits: the shared usage counters run outside the turn's transaction, on their own connection pool
  // (runtime/store.ts outsideTransaction): held inside it, the counter rows queued and deadlocked a busy customer's turns.
  const admission=counterAdmission({hit:(...a:Parameters<typeof counterHit>)=>outsideTransaction(()=>counterHit(...a)),release:(...a:Parameters<typeof counterRelease>)=>outsideTransaction(()=>counterRelease(...a)),value:(...a:Parameters<typeof counterValue>)=>outsideTransaction(()=>counterValue(...a))});
