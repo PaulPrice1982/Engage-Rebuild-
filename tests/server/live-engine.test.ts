@@ -117,7 +117,7 @@ test('RC2.1 holding lines: 50 in rotation, none repeated in a conversation, neve
   assert.ok(!/\u2014/.test(line),'no em dash: '+line);
   assert.ok(!/\b(team|colleague|someone|staff|manager|person)\b/i.test(line),'never hints that a person is checking: '+line);
   assert.ok(!/£|\d/.test(line),'no figures: '+line);
-  assert.ok(!/\b(good question|worth checking|right answer|confirm)\b/i.test(line),'neutral, and no promise of an answer: '+line);
+  assert.ok(!/\b(good question|worth checking|right answer|confirm|before I answer)\b/i.test(line),'neutral, and no promise of an answer: '+line);
  }
  assert.ok(VOICE_HOLDING_LINES.length>=20&&VOICE_HOLDING_LINES.every(line=>line.split(/\s+/).length<8),'voice lines are short enough to say in about a second');
  let seed=1;const random=()=>{seed=(seed*16807)%2147483647;return (seed-1)/2147483646;};
