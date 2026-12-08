@@ -393,7 +393,7 @@ button.ep-cal-event:hover{filter:brightness(.97);box-shadow:var(--ep-shadow)}
 .ep-iflow-step{position:relative;padding:12px 14px;border:1.5px solid var(--ep-amber);border-radius:12px;background:#22384f}
 .ep-iflow-step+.ep-iflow-step::before{content:"";position:absolute;left:-23px;top:50%;width:16px;height:2px;background:var(--ep-amber)}
 .ep-iflow-step+.ep-iflow-step::after{content:"";position:absolute;left:-10px;top:calc(50% - 5px);border:5px solid transparent;border-left:7px solid var(--ep-amber)}
-.ep-iflow-step strong{display:block;margin-bottom:6px;color:var(--ep-amber);font-size:14px}
+.ep-iflow-step strong{display:block;margin-bottom:6px;padding-right:26px;color:var(--ep-amber);font-size:14px}
 .ep-iflow-step ul{margin:0;padding:0;list-style:none}
 .ep-iflow-step li{margin-top:3px;font-size:13px;line-height:1.4;color:#eef3f8}
 .ep-iflow-num{float:right;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--ep-amber);color:var(--ep-navy);font-size:11px;font-weight:800}
@@ -525,3 +525,5 @@ button.ep-cal-event:hover{filter:brightness(.97);box-shadow:var(--ep-shadow)}
  .ep-lead-counts{margin-left:0}
  .ep-card-actions{justify-content:stretch}
 }
+/* The sidebar artwork file has a pale rounded corner and edge at its bottom left; crop them off. */
+.ep-sidebar-art{background:linear-gradient(#10283c 0%,transparent 19%),url(/brand/engage/sidebar-art.webp) right -6px bottom -8px/112% auto no-repeat}
