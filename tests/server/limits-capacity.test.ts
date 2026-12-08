@@ -250,3 +250,27 @@ test('per-customer voice is alert-only by default; the platform cap is measured 
  // Two voice callers behind one address (about 240 status polls a minute each) are not cut off by the general API limit.
  assert.match(read('server/app.ts'),/req\.path==='\/functions\/manageLiveVoice'\?next\(\)/);assert.match(read('server/app.ts'),/ENGAGE_API_ADDRESS_LIMIT\)\)\|\|3000/);
 });
+
+test('a dead process stops holding voice capacity within 15 seconds; an older process without a liveness lease still counts while fresh',async()=>{
+ const coord=await import('../../server/runtime/coordination.ts');
+ const {voiceLeaseCounts,VOICE_LEASE,PROCESS_LEASE}=await import('../../server/runtime/live-voice.ts');
+ const ws='ws-liveness-'+randomUUID().slice(0,6),now=Date.now();
+ const call=(owner:string,id:string)=>coord.leaseAcquire(VOICE_LEASE+id,{owner,ttlMs:45_000,meta:{workspace_id:ws},now});
+ await coord.leaseAcquire(PROCESS_LEASE+'alive-proc',{owner:'alive-proc',ttlMs:15_000,now});
+ await coord.leaseAcquire(PROCESS_LEASE+'dead-proc',{owner:'dead-proc',ttlMs:15_000,now:now-20_000});// last renewed 20 s ago: expired
+ await call('alive-proc','a1');await call('alive-proc','a2');await call('dead-proc','d1');await call('legacy-proc','l1');
+ const counts=await voiceLeaseCounts(ws,now);
+ assert.equal(counts.tenant,3,'live process calls (2) and the freshly renewed legacy call (1) count; the dead process call does not');
+ assert.equal((await voiceLeaseCounts(ws,now+25_000)).tenant,0,'25 s later with no renewals: the process liveness lease has expired and the legacy call is stale, so nothing counts');
+});
+
+test('the API exits with code 1 and says why when its port is already in use (it used to exit 0 silently)',async()=>{
+ const {spawn}=await import('node:child_process');
+ const port=(server.address() as any).port;// this test's own server holds the port
+ const child=spawn(process.execPath,['--import','tsx','server/index.ts'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',ENGAGE_ROLE:'web'},stdio:['ignore','pipe','pipe']});
+ let output='';child.stdout.on('data',(d:any)=>{output+=d;});child.stderr.on('data',(d:any)=>{output+=d;});
+ const code=await new Promise<number|null>(resolve=>{const timer=setTimeout(()=>{child.kill('SIGKILL');resolve(null);},60_000);child.on('exit',(c:any)=>{clearTimeout(timer);resolve(c);});});
+ assert.equal(code,1,'a listen failure is a failed start');
+ assert.match(output,/"event":"api_listen_failed"[\s\S]*EADDRINUSE/);
+ assert.doesNotMatch(output,/listening on/,'it never claims to be listening');
+});

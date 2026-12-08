@@ -104,7 +104,7 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
   if(admission.ok)reportVoiceAlerts(auth.workspace,admission);
   if(!admission.ok)throw Object.assign(Error(VOICE_BUSY_LINE),{voiceBusy:true});
  }
- sessions.set(reservation.id,reservation);ensureVoiceSweep();
+ sessions.set(reservation.id,reservation);ensureVoiceSweep();ensureProcessLiveness();
  // v0.7 billing: usage records written for this call (speech, transcription, the session) carry the conversation id.
  try{return await withUsageContext({conversationId:conversation.id},()=>openLiveVoice(req,body,auth,conversation,dependencies,reservation));}
  catch(error){if(sessions.get(reservation.id)===reservation)sessions.delete(reservation.id);if(shared)void leaseRelease(VOICE_LEASE+reservation.id);throw error;}
@@ -131,12 +131,31 @@ async function reserveSharedVoice(reservation:any,workspace:any){
  return admission;
 }
 // Open voice leases (all, and this customer's). With `before` (a lease row id), only those created before that lease.
+// v0.7 limits: a dead process's calls stop counting within 15 s (they held capacity for up to 45 s, the call lease's
+// expiry). Each process holding voice calls renews one liveness lease (PROCESS_LEASE) every 5 s with a 15 s expiry; a
+// call counts while its owning process is alive. A call whose owner has no liveness lease at all (an older build during
+// a rolling deploy) still counts while its own lease was renewed in the last 20 s. The call lease itself keeps its
+// 45 s expiry, so forwarding a request to the owning process is unchanged.
+export const PROCESS_LEASE='serving-process:',PROCESS_LEASE_MS=15_000,PROCESS_RENEW_MS=5_000,LEGACY_FRESH_MS=20_000;
+let processBeat:any=null;
+export function ensureProcessLiveness(){
+ if(processBeat)return;
+ const beat=()=>{if(![...sessions.values()].some((entry:any)=>!entry.closed)){clearInterval(processBeat);processBeat=null;return;}void leaseAcquire(PROCESS_LEASE+PROCESS_ID,{ttlMs:PROCESS_LEASE_MS}).catch(()=>false);};
+ void leaseAcquire(PROCESS_LEASE+PROCESS_ID,{ttlMs:PROCESS_LEASE_MS}).catch(()=>false);
+ processBeat=setInterval(beat,PROCESS_RENEW_MS);processBeat.unref?.();
+}
+// Open voice leases (all, and this customer's). With `before` (a lease row id), only those created before that lease.
 export async function voiceLeaseCounts(workspaceId:string,now=Date.now(),before=''){
  const lite=sqliteEnabled(),T=lite?'"ProcessLease"':'[engage].[ProcessLease]';
- const name=lite?"json_extract([data],'$.name')":"JSON_VALUE([data],'$.name')",exp=lite?"json_extract([data],'$.expires_at')":"JSON_VALUE([data],'$.expires_at')",ws=lite?"json_extract([data],'$.meta.workspace_id')":"JSON_VALUE([data],'$.meta.workspace_id')";
- const seek=!lite&&indexedFields('ProcessLease')?.has('name')?'[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'';
- const rank=before?' AND ([created_date]<(SELECT [created_date] FROM '+T+' WHERE [id]=@p3) OR ([created_date]=(SELECT [created_date] FROM '+T+' WHERE [id]=@p3) AND [id]<@p3))':'';
- const row=(await query('SELECT COUNT(*) AS n, SUM(CASE WHEN '+ws+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' WHERE '+seek+name+' LIKE @p0 AND '+exp+'>@p1'+rank,[VOICE_LEASE+'%',new Date(now).toISOString(),workspaceId,before])).recordset?.[0]||{};
+ const j=(alias:string,path:string)=>lite?"json_extract("+alias+".[data],'"+path+"')":"JSON_VALUE("+alias+".[data],'"+path+"')";
+ const seek=!lite&&indexedFields('ProcessLease')?.has('name')?'v.[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'';
+ const seekOwner=!lite&&indexedFields('ProcessLease')?.has('name')?'p.[idx_name]=CONVERT(nvarchar(254),@p3'+(lite?'||':'+')+j('v','$.owner')+') AND ':'';
+ const ownerName=lite?"@p3||"+j('v','$.owner'):"CONCAT(@p3,"+j('v','$.owner')+")";
+ const alive=' AND (EXISTS (SELECT 1 FROM '+T+' p WHERE '+seekOwner+j('p','$.name')+'='+ownerName+' AND '+j('p','$.expires_at')+'>@p1)'
+  +' OR (NOT EXISTS (SELECT 1 FROM '+T+' p WHERE '+seekOwner+j('p','$.name')+'='+ownerName+') AND v.[updated_date]>@p4))';
+ const rank=before?' AND (v.[created_date]<(SELECT [created_date] FROM '+T+' WHERE [id]=@p5) OR (v.[created_date]=(SELECT [created_date] FROM '+T+' WHERE [id]=@p5) AND v.[id]<@p5))':'';
+ const sql='SELECT COUNT(*) AS n, SUM(CASE WHEN '+j('v','$.meta.workspace_id')+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' v WHERE '+seek+j('v','$.name')+' LIKE @p0 AND '+j('v','$.expires_at')+'>@p1'+alive+rank;
+ const row=(await query(sql,[VOICE_LEASE+'%',new Date(now).toISOString(),workspaceId,PROCESS_LEASE,new Date(now-LEGACY_FRESH_MS).toISOString(),...(before?[before]:[])])).recordset?.[0]||{};
  return {open:Number(row.n)||0,tenant:Number(row.t)||0};
 }
 export async function activeVoiceLeases(now=Date.now()){

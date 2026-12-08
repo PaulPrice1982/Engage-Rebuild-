@@ -31,7 +31,18 @@ if(arg('serve',false)){
  let lastCpu=process.cpuUsage(),lastAt=performance.now();const samples:any[]=[];
  setInterval(()=>{const cpu=process.cpuUsage(lastCpu),now=performance.now();samples.push({rss:Math.round(process.memoryUsage().rss/1048576),cpu:Math.round((cpu.user+cpu.system)/1000/(now-lastAt)*100),loop:Math.round(loop.percentile(99)/1e6)});lastCpu=process.cpuUsage();lastAt=now;loop.reset();if(samples.length>3600)samples.shift();},1000).unref();
  app.get('/__stats',(_req:any,res:any)=>res.json({rss_peak:Math.max(0,...samples.map(s=>s.rss)),cpu_peak:Math.max(0,...samples.map(s=>s.cpu)),cpu_mean:Math.round(samples.reduce((a,s)=>a+s.cpu,0)/Math.max(1,samples.length)),loop_p99_peak:Math.max(0,...samples.map(s=>s.loop)),rss_now:samples.at(-1)?.rss}));
- app.listen(port,'127.0.0.1',()=>process.stdout.write('ready\n'));
+ // Start-up and exit diagnostics (stderr goes to the server's log file): what this process did, and why it stopped.
+ const note=(event:string,extra:any={})=>process.stderr.write(JSON.stringify({event,pid:process.pid,port,at:new Date().toISOString(),...extra})+'\n');
+ process.on('beforeExit',(code)=>note('server_before_exit',{code,handles:(process as any)._getActiveHandles?.().map((h:any)=>h?.constructor?.name)}));
+ process.on('exit',(code)=>note('server_exit',{code}));
+ process.on('uncaughtException',(error:any)=>{note('server_uncaught',{message:String(error?.message||error),stack:String(error?.stack||'').slice(0,800)});process.exit(1);});
+ process.on('unhandledRejection',(error:any)=>{note('server_unhandled_rejection',{message:String(error?.message||error),stack:String(error?.stack||'').slice(0,800)});});
+ // Root cause of the earlier silent exits: a random port inside the ephemeral range was sometimes already taken; Express 5
+ // hands the EADDRINUSE to this callback, which printed 'ready' anyway, then the process had nothing to run and exited
+ // with code 0. The port now comes from the operating system (0) and a listen failure exits with code 1.
+ const listener=app.listen(port,'127.0.0.1',(error?:any)=>{if(error){note('server_listen_error',{message:String(error?.message||error)});process.exit(1);}
+  const actual=(listener.address() as any)?.port;process.env.PORT=String(actual);process.env.ENGAGE_INTERNAL_URL='http://127.0.0.1:'+actual;note('server_listening',{actual});process.stdout.write('ready '+actual+'\n');});
+ listener.on('close',()=>note('server_closed'));
 }else{
  // ---- driver ----
  const PROCS=Number(arg('procs',2)),VOICE=Number(arg('voice',1000)),USERS=Number(arg('users',2000)),RAMP=Number(arg('ramp',0)),KILL=arg('kill',false)===true,OUT=String(arg('out','')),TENANTS=Number(arg('tenants',1));
@@ -47,12 +58,12 @@ if(arg('serve',false)){
  const store=await import('../../server/runtime/store.ts');
  for(const tenant of keys)await store.entity('Workspace').update(tenant.workspaceId,{voice_provider:'openai',assistant_behaviour:{goal:'answer_questions',opening:'Hello.'}});
  await store.closeDatabase();
- const ports=Array.from({length:PROCS},(_,i)=>39100+i+Math.floor(Math.random()*500)*4);
+ const ports=Array.from({length:PROCS},()=>0);// the operating system chooses each server's port
  const servers=await Promise.all(ports.map((port,i)=>new Promise<any>((resolve,reject)=>{
   const log=openSync(String(arg('logs',dir))+'/server'+i+'.log','w');
-  const child=spawn(process.execPath,['--import','tsx','scripts/load/capacity-multi.ts','--serve',String(port)],{env:{...env,PORT:String(port),ENGAGE_INSTANCE:'proc'+i,ENGAGE_INTERNAL_URL:'http://127.0.0.1:'+port},stdio:['ignore','pipe',log]});
+  const child=spawn(process.execPath,['--import','tsx','scripts/load/capacity-multi.ts','--serve',String(port)],{env:{...env,ENGAGE_INSTANCE:'proc'+i},stdio:['ignore','pipe',log]});
   child.on('exit',(code:any,signal:any)=>{server_exits.push({process:i,code,signal});});
-  child.stdout.on('data',(d:any)=>{if(String(d).includes('ready'))resolve({child,port,base:'http://127.0.0.1:'+port});});child.on('exit',(code:any)=>reject(Error('server exited '+code)));})));
+  child.stdout.on('data',(d:any)=>{const m=String(d).match(/ready (\d+)/);if(m)resolve({child,port:Number(m[1]),base:'http://127.0.0.1:'+m[1]});});child.on('exit',(code:any)=>reject(Error('server exited '+code)));})));
  const keysFile=join(dir,'keys.json');writeFileSync(keysFile,JSON.stringify(keys));
  const post=async(base:string,name:string,body:any,ip:string)=>{const t=performance.now();try{const r=await fetch(base+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,'x-forwarded-for':ip},body:JSON.stringify(body),signal:AbortSignal.timeout(30000)});return {status:r.status,data:await r.json().catch(()=>({})) as any,ms:performance.now()-t};}catch(e:any){return {status:0,data:{error:String(e?.message||e)},ms:performance.now()-t};}};
  const pct=(list:number[],p:number)=>{const s=[...list].sort((a,b)=>a-b);return s.length?Math.round(s[Math.min(s.length-1,Math.ceil(p/100*s.length)-1)]):null;};
