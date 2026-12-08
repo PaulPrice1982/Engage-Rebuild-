@@ -54,7 +54,7 @@ const alerts=async(workspaceId:string)=>store.entity('UsageAlert').filter({works
 
 test('one source of truth: the customer numbers are alert thresholds with the agreed defaults; only the visitor limit refuses',async()=>{
  assert.deepEqual([DEFAULT_DAILY_LIMIT,DEFAULT_MINUTE_LIMIT,DEFAULT_CONVERSATION_LIMIT],[500,20,60]);
- assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:12,address:60});
+ assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:30,address:1000});
  const busy={id:'ws-scan'},service={entities:{Message:{filter:async()=>Array.from({length:900},()=>({created_date:new Date().toISOString()}))}}};
  const verdict:any=await scanAdmission(service,{})(busy,'v1');
  assert.equal(verdict.refused,null,'900 messages today (past the 500 allowance) and many this minute: still admitted');
@@ -115,9 +115,11 @@ test('a visitor sending faster than a person types is slowed politely with the e
 });
 
 test('voice capacity: raised defaults from the environment, an indexed lease lookup, and typed chat when full',()=>{
- assert.deepEqual(voiceLimits({},{}),{platform:100,tenant:10});
- assert.deepEqual(voiceLimits({live_voice_session_limit:25},{LIVE_VOICE_MAX_SESSIONS:'400'}),{platform:400,tenant:25});
- assert.deepEqual(voiceLimits({live_voice_session_limit:9999},{LIVE_VOICE_MAX_SESSIONS:'99999',ENGAGE_VOICE_PLATFORM_CEILING:'5000',ENGAGE_VOICE_TENANT_CEILING:'80'}),{platform:5000,tenant:80});
+ assert.deepEqual(voiceLimits({},{}),{platform:1000,tenant:0,tenantAlert:800,platformAlert:700},'no per-customer cap; platform = measured capacity of one process');
+ assert.deepEqual(voiceLimits({live_voice_session_limit:2},{}).tenant,0,'the old per-customer field no longer caps anybody');
+ assert.equal(voiceLimits({},{ENGAGE_VOICE_PER_PROCESS:'1000',ENGAGE_SERVING_PROCESSES:'3'}).platform,3000,'capacity times processes');
+ assert.deepEqual(voiceLimits({voice_hard_cap:25,voice_alert_calls:20},{LIVE_VOICE_MAX_SESSIONS:'400'}),{platform:400,tenant:25,tenantAlert:20,platformAlert:280});
+ assert.equal(voiceLimits({},{LIVE_VOICE_MAX_SESSIONS:'99999',ENGAGE_VOICE_PLATFORM_CEILING:'5000'}).platform,5000,'bounded by the ceiling');
  assert.match(VOICE_BUSY_LINE,/Type your question here and I will answer straight away/);
  const migration=REVIEWED_MIGRATIONS.find((m:any)=>m.file==='database/024-voice-capacity.sql');
  assert.deepEqual({indexOn:migration?.indexOn,indexes:migration?.indexes},{indexOn:['ProcessLease'],indexes:['IX_ProcessLease_name']});
@@ -158,7 +160,7 @@ test('Live text connections are capped per customer and per visitor without refu
  const opened:any[]=[];
  const open=async()=>{const s:any={closed:false,send:()=>{},nextDone:async()=>({response:{status:'completed',output:[]}}),close(){s.closed=true;}};opened.push(s);return s;};
  const turn=(conversationId:string,visitorKey:string,now:number)=>liveText.liveTextTurn({conversationId,apiKey:'k',instructions:'i',userText:'hi',tools:async()=>({}),open,now:()=>now,workspaceId:'ws-cap',visitorKey}).catch(()=>null);
- const caps=liveText.liveTextCaps({});assert.deepEqual(caps,{customer:100,visitor:2});
+ const caps=liveText.liveTextCaps({});assert.deepEqual(caps,{customer:0,visitor:2,alert:4000});
  const t=Date.now();
  await turn('c1','visitor-a',t);await turn('c2','visitor-a',t+1);await turn('c3','visitor-a',t+2);
  assert.equal(liveText.openLiveSessionsFor('ws-cap'),2,'a visitor keeps at most two open connections');
@@ -173,17 +175,17 @@ test('staff set the thresholds, abuse limit and voice settings per customer (aud
  const staff=(await loadSource('server/functions/manageStaffControls/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},'../../shared/pilot.ts':{requestUser:async()=>({email:'staff@detent.example',role:'admin'})},
   '../../shared/staff-governance.ts':{auditStaff:async(_s:any,_u:any,event:any)=>{audits.push(event);},changedFields:(before:any,after:any,keys:string[])=>({changed:keys,before:Object.fromEntries(keys.map(k=>[k,before?.[k]])),after:Object.fromEntries(keys.map(k=>[k,after[k]]))})}})).default;
  const call=async(handler:any,body:any)=>{const r=await handler(new Request('https://engage.example.invalid/api/functions/x',{method:'POST',body:JSON.stringify(body)}));return {status:r.status,data:await r.json()};};
- let result=await call(staff,{action:'save',workspaceId:'ws-s',values:{daily_message_limit:2000,conversation_message_alert:150,visitor_minute_limit:2,voice_call_minutes:30,live_voice_session_limit:15}});
+ let result=await call(staff,{action:'save',workspaceId:'ws-s',values:{daily_message_limit:2000,conversation_message_alert:150,visitor_minute_limit:2,voice_call_minutes:30,voice_hard_cap:0,voice_alert_calls:900}});
  assert.equal(result.status,200,JSON.stringify(result.data));
  const ws=await service.entities.Workspace.get('ws-s');
- assert.deepEqual([ws.daily_message_limit,ws.conversation_message_alert,ws.visitor_minute_limit,ws.voice_call_minutes,ws.live_voice_session_limit],[2000,150,5,30,15],'values are kept within bounds (one visitor at least 5 a minute)');
+ assert.deepEqual([ws.daily_message_limit,ws.conversation_message_alert,ws.visitor_minute_limit,ws.voice_call_minutes,ws.voice_hard_cap,ws.voice_alert_calls],[2000,150,5,30,0,900],'values are kept within bounds (one visitor at least 5 a minute)');
  assert.equal(audits.at(-1).action,'customer.staff_controls_saved');assert.ok(audits.at(-1).after.voice_call_minutes===30);
  assert.equal(result.data.settings.voice_call_minutes,30);assert.equal(result.data.settings.visitor_minute_limit,5);
  result=await call(staff,{action:'usageFlags'});
  assert.deepEqual(result.data.flags,[{workspace_id:'ws-s',kinds:['daily_messages','conversation_length'],daily:80,business_name:'Synthetic Bridal'}],'only today’s message alerts are flagged');
  const customer=(await loadSource('server/functions/manageUsageLimits/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},'../../shared/pilot.ts':{requestUser:async()=>({email:'owner@synthetic.example',role:'user'})},
   '../../shared/access.ts':{authorizeWorkspace:async(_c:any,_u:any,id:string)=>id==='ws-s'?{workspace:await service.entities.Workspace.get('ws-s')}:{error:'Forbidden',status:403}}})).default;
- const status=await customer(new Request('https://engage.example.invalid/api/functions/manageUsageLimits',{method:'POST',body:JSON.stringify({action:'status',workspaceId:'ws-s'})}),{value:async()=>1700});
+ const status=await customer(new Request('https://engage.example.invalid/api/functions/manageUsageLimits',{method:'POST',body:JSON.stringify({action:'status',workspaceId:'ws-s'})}),{value:async(_scope:string,key:string)=>key==='ws-s#0'?1700:0});
  const body=await status.json();
  assert.equal(body.usage.used,1700);assert.equal(body.usage.allowance,2000);assert.equal(body.usage.percent,85);
  assert.match(body.usage.notice,/1,700 of the 2,000 visitor messages a day in your plan\. It keeps answering every visitor/);
@@ -200,9 +202,9 @@ test('help explains allowances, alerts, the abuse limit, voice call length and b
  const raw=read('server/content/engage-help.json');
  assert.ok(raw.includes('\r\n'),'the help file keeps its Windows line endings');
  const arts=JSON.parse(raw),by=Object.fromEntries(arts.map((a:any)=>[a.key,a]));
- assert.match(by['message-limits'].body,/alerts, not limits[\s\S]*80% and again at 100%[\s\S]*keeps answering every visitor past 100%[\s\S]*12 messages a minute[\s\S]*60[\s\S]*leave their details/);
+ assert.match(by['message-limits'].body,/alerts, not limits[\s\S]*80% and again at 100%[\s\S]*keeps answering every visitor past 100%[\s\S]*30 messages a minute[\s\S]*1,000[\s\S]*leave their details/);
  assert.doesNotMatch(by['message-limits'].body,/When a limit is reached|protect it from runaway use/);
- assert.match(by['voice-call-length'].body,/20 minutes[\s\S]*Two minutes before the end[\s\S]*kept[\s\S]*10 voice calls[\s\S]*type their question/);
+ assert.match(by['voice-call-length'].body,/20 minutes[\s\S]*Two minutes before the end[\s\S]*kept[\s\S]*1,000 voice calls and 5,000 typed conversations[\s\S]*does not cap[\s\S]*typed chat/);
  assert.match(by['voice-natural'].body,/up to 20 minutes/);assert.doesNotMatch(by['voice-natural'].body,/15-minute limit/);
  assert.doesNotMatch(by['bridal-speech-engine'].body,/fifteen minutes/);
  assert.match(by['staff-controls'].body,/no number here stops a paying customer's genuine visitors/);
@@ -210,4 +212,41 @@ test('help explains allowances, alerts, the abuse limit, voice call length and b
  const all=arts.map((a:any)=>a.title+' '+a.body).join('\n');
  assert.doesNotMatch(all,/—/);
  assert.doesNotMatch(all,/reached its (?:current )?usage limit|message limit\. Start a new conversation|15-minute limit|session limit/i);
+});
+
+test('a full platform is logged, flagged under Usage alerts today and emailed once a day to platform owners',async()=>{
+ forgetSeenAlerts();
+ const {platformVoiceFull,messageAlertFlags}=await import('../../server/shared/usage-limits.ts');
+ const {service}=memoryService({AuthAccount:[{id:'o1',email:'owner@detent.example',role:'admin'},{id:'o2',email:'admin@detent.example',role:'admin',staff_role:'administrator'},{id:'u1',email:'shop@customer.example',role:'user'}]});
+ const sent:any[]=[],logged:string[]=[],warn=console.warn;console.warn=(line:string)=>{logged.push(String(line));};
+ try{
+  assert.equal(await platformVoiceFull({service,limit:250,open:250,send:async(m:any)=>{sent.push(m);}}),true);
+  assert.equal(await platformVoiceFull({service,limit:250,open:250,send:async(m:any)=>{sent.push(m);}}),false,'once a day');
+ }finally{console.warn=warn;}
+ assert.equal(logged.filter(line=>line.includes('voice_platform_capacity_full')).length,2,'every refusal is logged');
+ assert.deepEqual(sent.map(m=>m.to),['owner@detent.example'],'platform owners only, one email');
+ assert.match(sent[0].body,/All 250 voice lines[\s\S]*LIVE_VOICE_MAX_SESSIONS/);assert.doesNotMatch(sent[0].subject+sent[0].body,/—/);
+ assert.deepEqual((await messageAlertFlags(service)).map((f:any)=>[f.workspace_id,f.kinds]),[['platform',['voice_platform_capacity']]]);
+ assert.match(read('server/runtime/live-voice.ts'),/reason==='platform_limit'\)reportPlatformFull/);
+ // A daily count of voice starts no longer stops a busy customer's visitors (found by the load test).
+ assert.doesNotMatch(read('server/functions/manageLiveVoice/entry.ts'),/reserveVoiceUse|Voice usage limit reached/);
+});
+
+test('per-customer voice is alert-only by default; the platform cap is measured capacity times processes, alerted at 70%',async()=>{
+ const {voiceAdmissionCounts}=await import('../../server/shared/voice-capacity.ts');
+ const a=voiceAdmissionCounts(999,999,{id:'big'},{});
+ assert.equal(a.ok,true,'a customer with 999 calls open is never refused by our own cap');assert.equal(a.alerts.customer,true);assert.equal(a.alerts.platform,true);
+ assert.equal(voiceAdmissionCounts(1000,10,{id:'x'},{}).reason,'platform_limit','only the measured platform capacity refuses');
+ assert.equal(voiceAdmissionCounts(1000,10,{id:'x'},{ENGAGE_SERVING_PROCESSES:'2'}).ok,true,'a second process doubles it');
+ assert.equal(voiceAdmissionCounts(5,5,{id:'x',voice_hard_cap:5},{}).reason,'customer_limit','an opt-in staff cap still works');
+ assert.deepEqual(voiceAdmissionCounts(10,10,{id:'x'},{}).alerts,{customer:false,platform:false});
+ const {voiceCapacityAlerts,forgetSeenAlerts:forget}=await import('../../server/shared/usage-limits.ts');forget();
+ const {service}=memoryService({});const warn=console.warn;console.warn=()=>{};
+ try{assert.deepEqual(await voiceCapacityAlerts({service,workspace:{id:'big'},admission:a}),['voice_calls','voice_platform_alert']);
+  assert.deepEqual(await voiceCapacityAlerts({service,workspace:{id:'big'},admission:a}),[],'once a day each');}finally{console.warn=warn;}
+ // A provider rate limit or outage at call start offers typed chat (503 voiceBusy), like a full platform.
+ assert.match(read('server/functions/manageLiveVoice/entry.ts'),/Live voice is unavailable\/[\s\S]*providerUnavailable:true/);
+ assert.match(read('scripts/load/capacity-mixed.ts'),/--fail/);
+ // Two voice callers behind one address (about 240 status polls a minute each) are not cut off by the general API limit.
+ assert.match(read('server/app.ts'),/req\.path==='\/functions\/manageLiveVoice'\?next\(\)/);assert.match(read('server/app.ts'),/ENGAGE_API_ADDRESS_LIMIT\)\)\|\|3000/);
 });

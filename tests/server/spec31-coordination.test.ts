@@ -12,7 +12,7 @@ const store=await import('../../server/runtime/store.ts');
 const coord=await import('../../server/runtime/coordination.ts');
 const {sharedRateLimit}=await import('../../server/runtime/shared-rate-limit.ts');
 const {lockKeyFor}=await import('../../server/runtime/lock-policy.ts');
-const {counterAdmission,admissionLimits,admissionCeilings}=await import('../../server/shared/chat-admission.ts');
+const {counterAdmission,admissionLimits,admissionCeilings,dailyUsage}=await import('../../server/shared/chat-admission.ts');
 const {isInternalRequest}=await import('../../server/runtime/internal.ts');
 test.after(async()=>{await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
 
@@ -78,7 +78,9 @@ test('lock policy: uploads, chat and reads take no workspace lock; feature areas
  assert.notEqual(lockKeyFor('manageInstantReplies',body,'w1'),lockKeyFor('manageConversationWeb',body,'w1'),'an instant-reply decision does not wait for a flow edit');
  assert.equal(lockKeyFor('manageKnowledgeSource',{sourceId:'s9'},'/functions/manageKnowledgeSource'),'knowledge-source:s9','a source-only call no longer falls back to a platform-wide key');
  assert.equal(lockKeyFor('manageLiveVoice',{action:'status',workspaceId:'w1'},'w1'),null);
- assert.equal(lockKeyFor('manageLiveVoice',{action:'start',workspaceId:'w1'},'w1'),'voice:w1','voice start no longer takes the whole workspace lock');
+ // v0.7 limits: start no longer takes the customer's voice lock either (it serialised one customer's starts behind each
+ // provider call); the old assertion of 'voice:w1' described the replaced behaviour.
+ assert.equal(lockKeyFor('manageLiveVoice',{action:'start',workspaceId:'w1'},'w1'),null,'voice start takes no transaction lock');
  assert.equal(lockKeyFor('updateAgentSettings',body,'w1'),'w1','everything else keeps the workspace lock');
 });
 
@@ -101,8 +103,8 @@ test('an upload holding its locks does not delay a visitor turn or a settings ch
 // those numbers are alert thresholds and only the per-visitor and per-address abuse limits refuse. The assertions on the
 // old refusals and ceilings were therefore wrong and now check the new rule.
 test('chat admission: the customer allowances are alerts only; per-visitor and per-address abuse limits refuse and give hits back',async()=>{
- assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:12,address:60},'defaults (one source of truth)');
- assert.deepEqual(admissionLimits({daily_message_limit:5000,minute_message_limit:900,visitor_minute_limit:30,conversation_message_alert:200},{}),{minute:900,day:5000,conversation:200,visitor:30,address:60},'staff overrides apply');
+ assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:30,address:1000},'defaults (one source of truth)');
+ assert.deepEqual(admissionLimits({daily_message_limit:5000,minute_message_limit:900,visitor_minute_limit:30,conversation_message_alert:200},{}),{minute:900,day:5000,conversation:200,visitor:30,address:1000},'staff overrides apply');
  assert.deepEqual(admissionCeilings({ENGAGE_MAX_DAILY_MESSAGES:'10'}),{minute:10_000,day:1_000_000},'ceilings never go below the alert bounds');
  const admit=counterAdmission({hit:coord.counterHit,release:coord.counterRelease,value:coord.counterValue},{ENGAGE_VISITOR_MINUTE_LIMIT:'3',ENGAGE_ADDRESS_MINUTE_LIMIT:'100'});
  const workspace={id:'ws-admission',minute_message_limit:20,daily_message_limit:10};
@@ -117,7 +119,8 @@ test('chat admission: the customer allowances are alerts only; per-visitor and p
  assert.deepEqual(address,[null,null,'visitor'],'a script rotating visitor ids is stopped by its network address');
  assert.equal(await coord.counterValue('chat-visitor','ws-address\nbot2',{windowMs:60_000}),0,'a refused message gives its visitor hit back');
  const ok:any=(await admit({id:'ws-other'},'v1'));assert.equal(ok.refused,null,'another customer is unaffected');
- await ok.release();assert.equal(await coord.counterValue('chat-day','ws-other',{windowMs:86_400_000}),0,'a turn that is not recorded gives its hits back');
+ // v0.7 limits: the daily usage counter is sharded (one customer's messages no longer queue on one row), so it is read with dailyUsage.
+ await ok.release();assert.equal(await dailyUsage(coord.counterValue,'ws-other'),0,'a turn that is not recorded gives its hits back');
 });
 
 test('staff can set a customer’s message alert thresholds within the bounds the account owner set',async()=>{

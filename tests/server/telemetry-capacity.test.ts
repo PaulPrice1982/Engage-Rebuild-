@@ -11,11 +11,13 @@ import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
 test('voice limits are explicit per platform and customer, and closed sessions do not count',()=>{
  // v0.7 limits: the defaults were raised (30 and 2 were too low for real use); the old default assertions were for the old sizes.
- assert.deepEqual(voiceLimits({},{}),{platform:100,tenant:10});
- assert.deepEqual(voiceLimits({live_voice_session_limit:500},{LIVE_VOICE_MAX_SESSIONS:'5000'}),{platform:1000,tenant:50},'Limits are bounded');
+ // v0.7 limits (08/12): no per-customer cap unless staff set voice_hard_cap; the platform cap is the measured per-process
+ // capacity times the process count. The old default assertions were for the earlier fixed caps.
+ assert.deepEqual(voiceLimits({},{}),{platform:1000,tenant:0,tenantAlert:800,platformAlert:700});
+ assert.deepEqual(voiceLimits({voice_hard_cap:500},{LIVE_VOICE_MAX_SESSIONS:'5000',ENGAGE_VOICE_PLATFORM_CEILING:'2000'}),{platform:2000,tenant:500,tenantAlert:800,platformAlert:1400},'Limits are bounded');
  const entries=[{workspaceId:'a'},{workspaceId:'a',closed:true},{workspaceId:'b'}];
  assert.equal(voiceAdmission(entries,{id:'a'},{}).ok,true);
- assert.deepEqual({ok:voiceAdmission(entries,{id:'a',live_voice_session_limit:1},{}).ok,reason:voiceAdmission(entries,{id:'a',live_voice_session_limit:1},{}).reason},{ok:false,reason:'customer_limit'});
+ assert.deepEqual({ok:voiceAdmission(entries,{id:'a',voice_hard_cap:1},{}).ok,reason:voiceAdmission(entries,{id:'a',voice_hard_cap:1},{}).reason},{ok:false,reason:'customer_limit'});
  assert.equal(voiceAdmission(entries,{id:'c'},{LIVE_VOICE_MAX_SESSIONS:'2'}).reason,'platform_limit');
 });
 
@@ -27,13 +29,13 @@ function voiceStart(workspace,{fail=false,delay=30}={}){
 }
 
 test('AT64 simultaneous voice starts cannot exceed the customer limit; a failed start releases its slot',async()=>{
- const workspace={id:'capacity-tenant',live_voice_session_limit:1,assistant_behaviour:{}};
+ const workspace={id:'capacity-tenant',voice_hard_cap:1,assistant_behaviour:{}};
  const results=await Promise.allSettled([voiceStart(workspace),voiceStart(workspace)]);
  assert.deepEqual(results.map(r=>r.status).sort(),['fulfilled','rejected'],'Exactly one of two simultaneous starts is admitted');
  // v0.7 limits: the refusal now offers typed chat (the wording changed; the rule did not).
  assert.match((results.find(r=>r.status==='rejected') as any).reason.message,/voice lines are busy/);
  const started=(results.find(r=>r.status==='fulfilled') as any).value;
- const other={id:'capacity-tenant-2',live_voice_session_limit:1,assistant_behaviour:{}};
+ const other={id:'capacity-tenant-2',voice_hard_cap:1,assistant_behaviour:{}};
  await assert.rejects(voiceStart(other,{fail:true}),/unavailable/);
  const after=await voiceStart(other);
  assert.ok(after.id,'The slot held by the failed start was released');

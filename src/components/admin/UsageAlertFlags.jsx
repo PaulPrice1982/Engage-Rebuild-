@@ -15,7 +15,7 @@ export default function UsageAlertFlags(){
   {!error&&flags===null&&<p role="status" className="mt-2 text-sm text-muted-foreground">Loading…</p>}
   {flags?.length===0&&<p className="mt-2 text-sm">No usage alerts today.</p>}
   {flags?.length>0&&<ul className="mt-2 divide-y divide-border">{flags.map(flag=><li key={flag.workspace_id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-   <Link className="font-medium underline" to={'/admin/customers/'+flag.workspace_id}>{flag.business_name||flag.workspace_id}</Link>
+   {flag.workspace_id==='platform'?<span className="font-medium">Whole platform</span>:<Link className="font-medium underline" to={'/admin/customers/'+flag.workspace_id}>{flag.business_name||flag.workspace_id}</Link>}
    {flag.kinds.map(kind=><span key={kind} className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-900">{USAGE_ALERT_LABELS[kind]||kind}{kind==='daily_messages'&&flag.daily?' '+flag.daily+'%':''}</span>)}
   </li>)}</ul>}
  </section>;

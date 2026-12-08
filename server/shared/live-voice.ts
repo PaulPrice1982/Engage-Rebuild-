@@ -1,7 +1,6 @@
 import {LIVE_VOICES,ASSISTANT_LOCALE} from './tenant-preferences.mjs';
 import {createProgressGate} from './progress.ts';
 import {capabilityEnabled,providerReady} from './capabilities.ts';
-export const LIVE_VOICE_MAX_MS=15*60*1000;
 export const LIVE_VOICE_ORIGIN='https://engage-dev.mialab.co.uk';
 // CH11: live voice needs the environment capability and at least one configured provider key.
 export const liveVoiceEnabled=()=>capabilityEnabled('live_voice')&&(providerReady('openai')||providerReady('elevenlabs'));

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../server/shared/voice.ts';
+// v0.7 limits: manageLiveVoice now records voice starts with recordVoiceUse (no daily refusal), so the sandbox provides it.
+import {voiceAccess,reserveVoiceUse,recordVoiceUse,validVoiceSession} from '../../server/shared/voice.ts';
 import {liveVoiceEnabled} from '../../server/shared/live-voice.ts';
 import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../server/shared/speech-engine.ts';
 import {digestToken} from '../../server/shared/guardrails.ts';
@@ -17,7 +18,7 @@ test('live endpoint gates Dev, tenant access, conversation secrets, SDP and sess
  const conversation={id:'conversation-a',workspace_id:workspace.id,expires_at:new Date(Date.now()+60000).toISOString(),session_digest:await digestToken('conversation-secret')};
  const client={auth:{me:async()=>user},asServiceRole:{entities:{Workspace:{filter:async()=>[workspace]},Conversation:{get:async()=>conversation},VoiceUsage:{filter:async()=>[],create:async()=>({})}}}};
  let closed=false;
- const context=vm.createContext({Response,Date,JSON,Number,String,process,createClientFromRequest:()=>client,voiceAccess,reserveVoiceUse,validVoiceSession,liveVoiceEnabled,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER,
+ const context=vm.createContext({Response,Date,JSON,Number,String,process,createClientFromRequest:()=>client,voiceAccess,reserveVoiceUse,recordVoiceUse,validVoiceSession,liveVoiceEnabled,bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER,
   // v0.14: the harness injects imports by hand; ChatGPT Live is off here so the existing gates are what is tested.
   liveEngineEnabled:()=>false,
   // Spec v3.1: the entry now imports voiceOwner/internalHeaders for cross-process forwarding; the hand-built harness must

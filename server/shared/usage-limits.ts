@@ -9,9 +9,11 @@
 //  message_rate         threshold = the per-minute number crossed, once a day
 //  conversation_length  threshold = the long-conversation number crossed, once a day (the conversation is flagged too)
 //  visitor_abuse        threshold = the per-visitor limit, once a day: the abuse limit stopped a visitor's messages
-import {admissionLimits,DAY} from './chat-admission.ts';
+import {admissionLimits,dailyUsage} from './chat-admission.ts';
 
 export const MESSAGE_ALERT_KINDS=['daily_messages','message_rate','conversation_length','visitor_abuse'] as const;
+// Shown in the staff console's Usage alerts today panel (message alerts per customer, plus the platform voice cap).
+export const STAFF_FLAG_KINDS=[...MESSAGE_ALERT_KINDS,'voice_calls','voice_platform_alert','voice_platform_capacity','typed_connections'] as const;
 export const utcDay=(now:Date=new Date())=>now.toISOString().slice(0,10);
 const listOf=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 // Alerts already recorded by this process, so a busy day costs one database read per alert, not one per message.
@@ -76,7 +78,7 @@ export async function recordUsageAlerts({service,workspace,usage,conversation=nu
 // Today's figures for the Command Centre and the staff console. counter reads the shared daily counter.
 export async function messageUsage(service:any,workspace:any,{value,now=new Date()}:{value?:(scope:string,key:string,o:{windowMs:number})=>Promise<number>,now?:Date}={}){
  const limits=admissionLimits(workspace),day=utcDay(now);
- const used=value?await value('chat-day',workspace.id,{windowMs:DAY}).catch(()=>0):0;
+ const used=value?await dailyUsage(value,workspace.id):0;
  const alerts=listOf(await service.entities.UsageAlert.filter({workspace_id:workspace.id,cycle:day},'-created_date',50).catch(()=>[]))
   .filter((row:any)=>(MESSAGE_ALERT_KINDS as readonly string[]).includes(row.kind))
   .map((row:any)=>({kind:row.kind,threshold:row.threshold,status:row.status,created_date:row.created_date,conversation_id:row.conversation_id||''}));
@@ -98,11 +100,52 @@ export function usageNotice({used,allowance,alerts}:{used:number,allowance:numbe
 
 // Every customer with a message alert today, for the staff console.
 export async function messageAlertFlags(service:any,{now=new Date(),limit=500}:any={}){
- const rows=listOf(await service.entities.UsageAlert.filter({cycle:utcDay(now),kind:{$in:[...MESSAGE_ALERT_KINDS]}},'-created_date',limit).catch(()=>[]));
+ const rows=listOf(await service.entities.UsageAlert.filter({cycle:utcDay(now),kind:{$in:[...STAFF_FLAG_KINDS]}},'-created_date',limit).catch(()=>[]));
  const byWorkspace=new Map<string,any>();
  for(const row of rows){const item=byWorkspace.get(row.workspace_id)||{workspace_id:row.workspace_id,kinds:[] as string[],daily:0};
   if(!item.kinds.includes(row.kind))item.kinds.push(row.kind);
   if(row.kind==='daily_messages')item.daily=Math.max(item.daily,Number(row.threshold)||0);
   byWorkspace.set(row.workspace_id,item);}
  return [...byWorkspace.values()];
+}
+
+// v0.7 limits: the whole platform's voice lines are full (LIVE_VOICE_MAX_SESSIONS). The visitor is offered typed chat;
+// staff need to know so they can raise the limit. Each time: one structured log line. Once a UTC day: a UsageAlert on
+// the 'platform' scope (shown under Usage alerts today) and one email to every platform owner (staff accounts whose
+// staff_role is not 'administrator'). Never awaited by the caller, so a visitor's refusal is not slowed.
+export const PLATFORM_SCOPE='platform';
+export async function platformVoiceFull({service,limit,open,send,now=new Date()}:{service:any,limit:number,open:number,send?:any,now?:Date}){
+ console.warn(JSON.stringify({event:'voice_platform_capacity_full',limit,open,at:now.toISOString()}));
+ const alert=await raiseAlert(service,{id:PLATFORM_SCOPE},{kind:'voice_platform_capacity',threshold:limit,now,detail:{open}});
+ if(!alert)return false;
+ const owners=listOf(await Promise.resolve(service.entities.AuthAccount?.filter?.({role:'admin'},undefined,200)).catch(()=>[]))
+  .filter((account:any)=>account.staff_role!=='administrator'&&!account.disabled&&account.email&&!String(account.email).endsWith('.invalid')).map((account:any)=>String(account.email));
+ const mailer=send||service.integrations?.Core?.SendEmail;
+ let sent=0;
+ for(const to of [...new Set(owners)]){
+  try{await mailer?.({log:{workspace_id:PLATFORM_SCOPE,template:'voice_platform_capacity',category:'alert',related_id:alert.id},to,
+   subject:(isDev()?'[Dev] ':'')+'Engage: every platform voice line was in use',
+   body:'All '+limit.toLocaleString('en-GB')+' voice lines on the platform were in use at '+now.toISOString().slice(11,16)+' UTC today, so a visitor was offered typed chat instead of voice.\n\n'
+    +'If this happens again, raise LIVE_VOICE_MAX_SESSIONS on the server (up to ENGAGE_VOICE_PLATFORM_CEILING) after checking the OpenAI account’s Realtime limits. This email is sent at most once a day.'});sent++;}
+  catch{/* recorded on the alert below */}
+ }
+ await service.entities.UsageAlert.update(alert.id,{status:sent?'sent':'recorded',sent_at:sent?now.toISOString():undefined}).catch(()=>{});
+ return true;
+}
+
+// v0.7 limits: early warnings for voice capacity, never refusals. A customer reaching its voice alert (default 800
+// simultaneous calls, 80% of the 1,000 it is designed for) and the platform reaching 70% of its measured capacity are
+// each logged and recorded once a UTC day, and show under Usage alerts today in the staff console.
+export async function voiceCapacityAlerts({service,workspace,admission,now=new Date()}:{service:any,workspace:any,admission:any,now?:Date}){
+ const raised:string[]=[];
+ if(admission?.alerts?.customer){
+  // Logged once, when the day's alert is recorded (not on every call past the threshold).
+  if(await raiseAlert(service,workspace,{kind:'voice_calls',threshold:admission.tenantAlert,now,detail:{open:admission.tenantOpen+1}})){raised.push('voice_calls');
+   console.warn(JSON.stringify({event:'voice_customer_alert',workspace_id:workspace.id,open:admission.tenantOpen+1,alert:admission.tenantAlert,at:now.toISOString()}));}
+ }
+ if(admission?.alerts?.platform){
+  if(await raiseAlert(service,{id:PLATFORM_SCOPE},{kind:'voice_platform_alert',threshold:admission.platformAlert,now,detail:{open:admission.open+1,limit:admission.platform}})){raised.push('voice_platform_alert');
+   console.warn(JSON.stringify({event:'voice_platform_alert',open:admission.open+1,alert:admission.platformAlert,limit:admission.platform,at:now.toISOString()}));}
+ }
+ return raised;
 }

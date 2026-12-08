@@ -48,6 +48,9 @@ export async function voiceAccess(base44,req,body) {
  }else if(!apiKey)return {error:'Voice is awaiting configuration. You can still type your question.',status:503};
  return {workspace,apiKey};
 }
+// v0.7 limits: a live voice call start is recorded but never refused here (refuse=false). Its capacity is the
+// simultaneous-call limits (shared/voice-capacity.ts); a daily count of 200 starts stopped a busy shop's visitors.
+export async function recordVoiceUse(base44,workspace,operation){await base44.asServiceRole.entities.VoiceUsage.create({workspace_id:workspace.id,owner_email:workspace.owner_email,operation}).catch(()=>{});return true;}
 export async function reserveVoiceUse(base44,workspace,operation) {
  const service=base44.asServiceRole;
  const today=new Date().toISOString().slice(0,10);

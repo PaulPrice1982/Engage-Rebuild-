@@ -31,8 +31,12 @@ test('readiness, draining, request ids and operator metrics',async()=>{
  assert.equal((await fetch(origin+'/api/health/live')).status,200,'requests already arriving are still served while draining');
 });
 
+// v0.7 limits: the default per-address limit is now 3,000 a minute (ENGAGE_API_ADDRESS_LIMIT; 300 cut off a second
+// voice caller on one network address). This test checks the limit is shared across processes, so it sets 300 and
+// keeps every count it had.
 test('the per-address API limit holds across two serving processes',async()=>{
- const a=await start(),b=await start();
+ const saved=process.env.ENGAGE_API_ADDRESS_LIMIT;process.env.ENGAGE_API_ADDRESS_LIMIT='300';
+ let a:any,b:any;try{a=await start();b=await start();}finally{if(saved===undefined)delete process.env.ENGAGE_API_ADDRESS_LIMIT;else process.env.ENGAGE_API_ADDRESS_LIMIT=saved;}
  const statuses:number[]=[];
  for(let i=0;i<320;i+=20)statuses.push(...await Promise.all(Array.from({length:20},(_v,j)=>fetch(((i+j)%2?a:b).origin+'/api/settings',{headers:{'x-forwarded-for':'198.51.100.77'}}).then(r=>r.status))));
  assert.equal(statuses.filter(s=>s===200).length,300,'300 a minute in total, not 300 per process');

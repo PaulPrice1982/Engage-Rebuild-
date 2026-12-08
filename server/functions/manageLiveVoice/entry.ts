@@ -4,7 +4,7 @@ import {findLiveVoice,startLiveVoice,voiceOwner} from '../../runtime/live-voice.
 import {internalHeaders} from '../../runtime/internal.ts';
 import {findSpeechEngine,startSpeechEngine} from '../../runtime/speech-engine.ts';
 import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
-import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.ts';
+import {voiceAccess,recordVoiceUse,validVoiceSession} from '../../shared/voice.ts';
 import {liveVoiceEnabled} from '../../shared/live-voice.ts';
 import {VOICE_BUSY_LINE} from '../../shared/voice-capacity.ts';
 import {newToken,digestToken,normaliseOrigin} from '../../shared/guardrails.ts';
@@ -51,7 +51,8 @@ export default async function(req){
    return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,notice:entry.notice||null,endReason:entry.endReason||'',switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:entry.speech?.generation||0,audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)});
   }
   if((realtime||(!engine&&auth.workspace.voice_provider!=='elevenlabs'))&&(typeof body.sdp!=='string'||body.sdp.length>64000||!body.sdp.startsWith('v=0')||!body.sdp.includes('m=audio')||!body.sdp.includes('m=application')))return Response.json({error:'A valid audio connection is required.'},{status:400});
-  if(!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Please type your question.'},{status:429});
+  // v0.7 limits: recorded, never refused; simultaneous-call limits govern voice capacity (startLiveVoice).
+  await recordVoiceUse(client,auth.workspace,'speak');
   if(!conversation){
    body.sessionToken=newToken();const config=await activeConfig(client.asServiceRole,auth.workspace.id);
    // Recommendation 8: a visitor who opted in to being remembered sends a memory token; only its digest is stored.
@@ -65,6 +66,8 @@ export default async function(req){
  }catch(error){
   // v0.7 limits: a full voice capacity offers typed chat at once (the widget keeps the chat open and the voice button usable).
   if(error?.voiceBusy||String(error?.message||'').startsWith('Voice is busy for this customer'))return Response.json({error:VOICE_BUSY_LINE,voiceBusy:true,offerTyped:true},{status:503});
+  // v0.7 limits: the provider refusing or failing a new call (rate limit, capacity, outage, timeout) also offers typed chat.
+  if(/^Live voice is unavailable/.test(String(error?.message||'')))return Response.json({error:'Voice is not available just now. Type your question here and I will answer straight away.',voiceBusy:true,offerTyped:true,providerUnavailable:true},{status:503});
   const safe=/^(Live voice is unavailable|The live voice control connection could not open)/.test(error.message||'');return Response.json({error:safe?error.message:'Live voice could not start. Please try again or type your question.'},{status:502});}
 }
 

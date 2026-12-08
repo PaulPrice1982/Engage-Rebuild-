@@ -14,7 +14,7 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {ENVIRONMENT_CAPABILITIES,TENANT_CAPABILITIES,DEFAULT_ON_TENANT_CAPABILITIES,environmentCapabilities,providerReady,workspaceHasCapability,PRODUCTION_CAPABILITIES,capabilityWarnings} from '../../shared/capabilities.ts';
 import {TUNING_LIMITS,EAGERNESS,DEVICE_CLASSES} from '../../shared/voice-tuning.ts';
-import {voiceLimits,voiceCallLimitMs,tenantVoiceCeiling,DEFAULT_TENANT_SESSIONS,DEFAULT_CALL_MINUTES,CALL_MINUTE_BOUNDS} from '../../shared/voice-capacity.ts';
+import {voiceLimits,voiceCallLimitMs,DEFAULT_TENANT_VOICE_ALERT,DEFAULT_CALL_MINUTES,CALL_MINUTE_BOUNDS} from '../../shared/voice-capacity.ts';
 import {LIVE_VOICES} from '../../shared/tenant-preferences.mjs';
 import {readSpeedReference,saveSpeedReference} from '../../shared/speed-reference.ts';
 import {purgeAnswerCache,defaultAnswerStore,listAnswers,answerCacheEnabled} from '../../shared/answer-cache.ts';
@@ -47,11 +47,11 @@ export const STAFF_FEATURES=(TENANT_CAPABILITIES as readonly string[]).filter(ke
 // v0.7 limits: the message numbers are alert thresholds, not stops (shared/chat-admission.ts is the one source of truth
 // for their defaults and bounds); the visitor limit is the only refusal (an abuse limit per visitor). The voice numbers
 // are the customer's simultaneous calls and call length (shared/voice-capacity.ts). Every save is audited.
-export const LIMITS={daily_message_limit:[1,1_000_000,DEFAULT_DAILY_LIMIT],live_voice_session_limit:[1,50,DEFAULT_TENANT_SESSIONS],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0],
+export const LIMITS={daily_message_limit:[1,1_000_000,DEFAULT_DAILY_LIMIT],live_voice_session_limit:[1,50,10],voice_hard_cap:[0,100_000,0],voice_alert_calls:[1,100_000,DEFAULT_TENANT_VOICE_ALERT],price_max_age_days:[0,3650,0],credit_tokens:[0,1_000_000_000,0],
  conversation_message_alert:[CONVERSATION_LIMIT_BOUNDS[0],CONVERSATION_LIMIT_BOUNDS[1],DEFAULT_CONVERSATION_LIMIT],visitor_minute_limit:[VISITOR_LIMIT_BOUNDS[0],VISITOR_LIMIT_BOUNDS[1],DEFAULT_VISITOR_MINUTE_LIMIT],
  voice_call_minutes:[CALL_MINUTE_BOUNDS[0],CALL_MINUTE_BOUNDS[1],DEFAULT_CALL_MINUTES]} as const;
-export const limitsFor=(env:any=process.env)=>{const c=admissionCeilings(env);return {...LIMITS,daily_message_limit:[1,c.day,DEFAULT_DAILY_LIMIT] as const,minute_message_limit:[1,c.minute,DEFAULT_MINUTE_LIMIT] as const,live_voice_session_limit:[1,tenantVoiceCeiling(env),DEFAULT_TENANT_SESSIONS] as const};};
-const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','minute_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode','conversation_message_alert','visitor_minute_limit','voice_call_minutes'];
+export const limitsFor=(env:any=process.env)=>{const c=admissionCeilings(env);return {...LIMITS,daily_message_limit:[1,c.day,DEFAULT_DAILY_LIMIT] as const,minute_message_limit:[1,c.minute,DEFAULT_MINUTE_LIMIT] as const};};
+const SETTINGS=['capabilities','native_claims_verify','realtime_voice_name','daily_message_limit','minute_message_limit','live_voice_session_limit','price_max_age_days','credit_tokens','voice_tuning','conversation_web_separation','small_talk_mode','conversation_message_alert','visitor_minute_limit','voice_call_minutes','voice_hard_cap','voice_alert_calls'];
 
 const clampInt=(value:any,[min,max]:readonly [number,number,number])=>{const n=Math.round(Number(value));return Number.isFinite(n)?Math.min(max,Math.max(min,n)):null;};
 
@@ -108,7 +108,7 @@ export function workspaceControls(workspace:any,env:any=process.env){
  return {
   features:STAFF_FEATURES.map(key=>({key,...FEATURES[key],enabled:workspaceHasCapability(workspace,key),environment:ENTITLEMENT_ONLY.includes(key)||allowed.has(key),entitlement:(ENTITLED_FEATURES as readonly string[]).includes(key)})),
   settings:{native_claims_verify:workspace?.native_claims_verify==='transcript'?'transcript':'audio',realtime_voice_name:LIVE_VOICES.includes(workspace?.realtime_voice_name)?workspace.realtime_voice_name:'marin',
-   daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],limitsFor(env).daily_message_limit),minute_message_limit:clampInt(workspace?.minute_message_limit??DEFAULT_MINUTE_LIMIT,limitsFor(env).minute_message_limit),live_voice_session_limit:limits.tenant,platform_voice_sessions:limits.platform,
+   daily_message_limit:clampInt(workspace?.daily_message_limit??LIMITS.daily_message_limit[2],limitsFor(env).daily_message_limit),minute_message_limit:clampInt(workspace?.minute_message_limit??DEFAULT_MINUTE_LIMIT,limitsFor(env).minute_message_limit),live_voice_session_limit:clampInt(workspace?.live_voice_session_limit??10,LIMITS.live_voice_session_limit),voice_hard_cap:limits.tenant,voice_alert_calls:limits.tenantAlert,platform_voice_sessions:limits.platform,platform_voice_alert:limits.platformAlert,
    conversation_message_alert:message.conversation,visitor_minute_limit:message.visitor,voice_call_minutes:voiceCallLimitMs(workspace,env)/60_000,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),
    voice_tuning:workspace?.voice_tuning||null,conversation_web_separation:workspace?.conversation_web_separation===true,small_talk_mode:workspace?.small_talk_mode==='strict'?'strict':'wider'},
@@ -142,7 +142,7 @@ export default async function(req:Request){
   if(body.action==='usageFlags'){
    const flags=await messageAlertFlags(service);
    const names=new Map(list(await service.entities.Workspace.filter({id:{$in:flags.map((f:any)=>f.workspace_id).slice(0,500)}},'-created_date',500).catch(()=>[])).map((ws:any)=>[ws.id,ws.business_name]));
-   return Response.json({flags:flags.map((f:any)=>({...f,business_name:names.get(f.workspace_id)||''}))});
+   return Response.json({flags:flags.map((f:any)=>({...f,business_name:f.workspace_id==='platform'?'Whole platform':names.get(f.workspace_id)||''}))});
   }
   if(body.action==='saveSpeedReference'){const speedReference=await saveSpeedReference(service,body.reference,user.email);await auditStaff(service,user,{action:'platform.speed_reference_saved',after:speedReference});return Response.json({speedReference});}
   if(body.action==='requests'){

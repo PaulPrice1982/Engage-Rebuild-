@@ -189,7 +189,7 @@ export async function startSpeechEngine(req,body,auth,conversation,engineId) {
   byConversation.set(providerId,entry);
   entry.timer = setTimeout(entry.close,20000);
   entry.timer.unref();
-  return {id:entry.id,secret:entry.secret,conversationToken:token,voiceProvider:'elevenlabs-speech-engine',maxDurationMs:voiceCallLimitMs(auth.workspace)};
+  return {id:entry.id,secret:entry.secret,conversationToken:token,voiceProvider:'elevenlabs-speech-engine',maxDurationMs:entry.callLimitMs};
  } finally { starting--; }
 }
 

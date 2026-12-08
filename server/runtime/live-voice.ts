@@ -1,7 +1,7 @@
 import WebSocket from 'ws';
 import {BRIDAL_REALTIME_MODEL,BRIDAL_REALTIME_PROVIDER} from '../shared/speech-engine.ts';
 import {createRealtimeSpeech,createRealtimeTranscriptRouter,openBridalRealtime} from './bridal-realtime.ts';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {entity} from './store.ts';
 import {dbContext} from './store.ts';
 import {conversationTurn} from '../functions/converseWithAgent/entry.ts';
@@ -17,7 +17,9 @@ import {openAIRequest} from '../shared/voice.ts';
 import {assistantOpening,readAssistantBehaviour,withVoiceDisclosure} from '../shared/assistant-behaviour.mjs';
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledResponses,deliveryPatch,confirmationPending,reviewDeliveryFrom,clipStillPlaying} from '../shared/voice-delivery.ts';
 import {voiceOpening} from '../shared/mode-switch.ts';
-import {voiceAdmission,deliverySummary,voiceCallLimitMs,VOICE_BUSY_LINE} from '../shared/voice-capacity.ts';
+import {voiceAdmission,voiceAdmissionCounts,deliverySummary,voiceCallLimitMs,VOICE_BUSY_LINE} from '../shared/voice-capacity.ts';
+import {platformVoiceFull,voiceCapacityAlerts} from '../shared/usage-limits.ts';
+import {sendEmail} from './integrations.ts';
 import {startVoiceTimers,voiceNotice,VOICE_WARNING_INSTRUCTIONS,VOICE_TIME_UP_INSTRUCTIONS} from '../shared/voice-timer.ts';// v0.7 limits
 import {knownAnswers} from '../shared/bd.ts';
 import {atomic,query,indexedFields} from './store.ts';
@@ -102,9 +104,13 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
  const shared=dependencies.sharedAdmission!==false&&!dependencies.Socket;
  if(shared){
   const admitted=await reserveSharedVoice(reservation,auth.workspace);
+  if(!admitted.ok&&admitted.reason==='platform_limit')reportPlatformFull(admitted);
+  if(admitted.ok)reportVoiceAlerts(auth.workspace,admitted);
   if(!admitted.ok)throw Object.assign(Error(VOICE_BUSY_LINE),{voiceBusy:true});
  }else{
   const admission=voiceAdmission([...sessions.values()],auth.workspace);
+  if(!admission.ok&&admission.reason==='platform_limit')reportPlatformFull(admission);
+  if(admission.ok)reportVoiceAlerts(auth.workspace,admission);
   if(!admission.ok)throw Object.assign(Error(VOICE_BUSY_LINE),{voiceBusy:true});
  }
  sessions.set(reservation.id,reservation);ensureVoiceSweep();
@@ -114,17 +120,34 @@ export async function startLiveVoice(req,body,auth,conversation,dependencies={})
 }
 
 // Shared voice admission: one short lock around counting the live voice leases of every process and taking a new one.
+// v0.7 limits: a full platform is logged and alerted to staff (shared/usage-limits.ts), never awaited by the visitor.
+const reportPlatformFull=(admission:any)=>{void platformVoiceFull({service:{entities:{UsageAlert:entity('UsageAlert'),AuthAccount:entity('AuthAccount')}},limit:admission.platform,open:admission.open,send:sendEmail}).catch(()=>{});};
+const reportVoiceAlerts=(workspace:any,admission:any)=>{if(admission?.alerts?.customer||admission?.alerts?.platform)void voiceCapacityAlerts({service:{entities:{UsageAlert:entity('UsageAlert')}},workspace,admission}).catch(()=>{});};
 export const VOICE_LEASE='voice-session:';
 const VOICE_LEASE_MS=45_000;
 export const VOICE_CHECKPOINT_MS=15_000;
+// v0.7 limits: lock-free shared admission. The global 'voice-admission' lock serialised every voice start on the
+// platform (measured: mean wait 170 ms, max 1.4 s at about 33 starts a second). Now each start takes its lease first,
+// then counts the open voice leases created before it (its rank). It is admitted when its rank is below the cap, and
+// otherwise gives its lease back. Two starts at the edge cannot both pass (the earlier one ranks below the later one),
+// so the cap is never exceeded; at worst a start racing a release is offered typed chat and can retry.
+const leaseRowId=(name:string)=>createHash('sha256').update('lease\n'+name).digest('hex').slice(0,40);
 async function reserveSharedVoice(reservation:any,workspace:any){
- return atomic('voice-admission',async()=>{
-  const open=await activeVoiceLeases();
-  const admission=voiceAdmission(open.map((lease:any)=>({workspaceId:lease.meta?.workspace_id,closed:false})),workspace);
-  if(!admission.ok)return admission;
-  await leaseAcquire(VOICE_LEASE+reservation.id,{ttlMs:VOICE_LEASE_MS,meta:{workspace_id:workspace.id,url:internalUrl()}});
-  return admission;
- });
+ const name=VOICE_LEASE+reservation.id;
+ await leaseAcquire(name,{ttlMs:VOICE_LEASE_MS,meta:{workspace_id:workspace.id,url:internalUrl()}});
+ const counts=await voiceLeaseCounts(workspace.id,Date.now(),leaseRowId(name));
+ const admission=voiceAdmissionCounts(counts.open,counts.tenant,workspace);
+ if(!admission.ok)await leaseRelease(name);
+ return admission;
+}
+// Open voice leases (all, and this customer's). With `before` (a lease row id), only those created before that lease.
+export async function voiceLeaseCounts(workspaceId:string,now=Date.now(),before=''){
+ const lite=sqliteEnabled(),T=lite?'"ProcessLease"':'[engage].[ProcessLease]';
+ const name=lite?"json_extract([data],'$.name')":"JSON_VALUE([data],'$.name')",exp=lite?"json_extract([data],'$.expires_at')":"JSON_VALUE([data],'$.expires_at')",ws=lite?"json_extract([data],'$.meta.workspace_id')":"JSON_VALUE([data],'$.meta.workspace_id')";
+ const seek=!lite&&indexedFields('ProcessLease')?.has('name')?'[idx_name] LIKE CONVERT(nvarchar(254),@p0) AND ':'';
+ const rank=before?' AND ([created_date]<(SELECT [created_date] FROM '+T+' WHERE [id]=@p3) OR ([created_date]=(SELECT [created_date] FROM '+T+' WHERE [id]=@p3) AND [id]<@p3))':'';
+ const row=(await query('SELECT COUNT(*) AS n, SUM(CASE WHEN '+ws+'=@p2 THEN 1 ELSE 0 END) AS t FROM '+T+' WHERE '+seek+name+' LIKE @p0 AND '+exp+'>@p1'+rank,[VOICE_LEASE+'%',new Date(now).toISOString(),workspaceId,before])).recordset?.[0]||{};
+ return {open:Number(row.n)||0,tenant:Number(row.t)||0};
 }
 export async function activeVoiceLeases(now=Date.now()){
  const lite=sqliteEnabled(),T=lite?'"ProcessLease"':'[engage].[ProcessLease]';

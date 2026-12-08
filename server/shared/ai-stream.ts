@@ -173,7 +173,10 @@ export async function streamEvidence(service,workspace,request,{onField,fields=S
  if(provider!=='openai'&&provider!=='anthropic')return fallback(service,workspace,request,channel,cancel);
  const budget=Number(request.timeoutMs)||DEFAULT_TIMEOUT_MS;
  const startedAt=Date.now();
- const timeout=AbortSignal.timeout(budget);
+ // v0.7 limits: the deadline is a normal timer (cleared when the turn ends), not AbortSignal.timeout, whose timer does
+ // not keep the process running: with nothing else pending, an expired deadline never fired and the turn hung.
+ const deadline=new AbortController(),deadlineTimer=setTimeout(()=>deadline.abort(new DOMException('The operation was aborted due to timeout','TimeoutError')),budget);
+ const timeout=deadline.signal;
  const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
  let emitted=false;
  const fieldExtractor=createFieldExtractor(fields,(name,text,done)=>{if(text)emitted=true;onField?.(name,text,done);});
@@ -192,4 +195,5 @@ export async function streamEvidence(service,workspace,request,{onField,fields=S
   try{onFallback?.({reason,emitted});}catch{}
   return fallback(service,workspace,{...request,timeoutMs:remaining},channel,cancel);
  }
+ finally{clearTimeout(deadlineTimer);}
 }
