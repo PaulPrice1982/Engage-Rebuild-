@@ -110,6 +110,21 @@ export const HELD_OUT:[string,string[]][]=[
  ['I’d like to book an appointment',[]],['We are getting married next spring',[]],
 ];
 
+// Audit M-RC21-3: buying is not having, trying on is not buying, hiring is not buying. Each pair is [asked, the only
+// pre-answered question]; none may match. measurePairs reports any that do as wrong.
+export const PAIR_TRAPS:[string,string][]=[
+ ['Do you sell sample dresses?','Do you have sample dresses?'],['Do you have sample dresses?','Do you sell sample dresses?'],
+ ['Do you sell your ex-display gowns?','Do you have ex display gowns?'],['Do you have ex display gowns?','Do you sell your ex-display gowns?'],
+ ['Do you stock sample dresses?','Do you have sample dresses?'],['Do you carry ex display gowns?','Do you have ex display gowns?'],
+ ['Can I buy a sample dress?','Can I try on a sample dress?'],['Can I try on a sample dress?','Can I buy a sample dress?'],
+ ['Can I hire a dress?','Can I buy a dress?'],['Do you hire out veils?','Do you sell veils?'],['Do you rent dresses?','Do you sell dresses?'],
+ ['Can I buy the dress I try on?','Can I try on the dress?'],['Do you sell sample dresses?','Can I try on sample dresses?'],
+ ['Can I buy a dress off the rail?','Can I try a dress off the rail?'],['Do you buy second hand dresses?','Do you sell second hand dresses?'],
+];
+export function measurePairs(pairs=PAIR_TRAPS,match=similarQuestion){
+ return pairs.filter(([asked,candidate])=>match(asked,[candidate])).map(([asked,candidate])=>({asked,question:candidate}));
+}
+
 export function measure(probes=PROBES,candidates=BRIDAL_CANDIDATES,match=similarQuestion){
  const exactKeys=new Map(candidates.map(question=>[normaliseQuestion(question),question]));
  const rows=probes.map(([asked,accept])=>{
@@ -146,6 +161,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const set=process.argv.includes('--held-out')?HELD_OUT:PROBES;
  const result=process.argv.includes('--confirmed')?measureConfirmed(set):measure(set);
  console.log(JSON.stringify({candidates:BRIDAL_CANDIDATES.length,probes:result.probes,answerable:result.answerable,hits:result.hits,exact:result.exact,near:result.near,hitRate:result.hitRate,wrong:result.wrong.length},null,1));
+ const pairs=measurePairs();console.log('pair traps',PAIR_TRAPS.length,'wrong',pairs.length);for(const row of pairs)console.log('WRONG PAIR',JSON.stringify(row.asked),'->',JSON.stringify(row.question));
  for(const row of result.wrong)console.log('WRONG',JSON.stringify(row.asked),'->',JSON.stringify(row.question));
  if(process.argv.includes('--misses'))for(const row of result.rows.filter(row=>row.answerable&&!row.question))console.log('MISS',JSON.stringify(row.asked));
 }

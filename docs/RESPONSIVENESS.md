@@ -146,7 +146,8 @@ to, and how fast that lookup runs.
   "need".
 - **More same-meaning words**, each checked on the question sets below: text-speak (u, ur), greetings in front of a
   question ("hi what are your opening hours"), the business's own premises (shop, store, boutique, showroom, like
-  "you"), having something on offer (sell, stock, carry, like the existing offer and provide), the modal verbs (may,
+  "you"), stock and carry = sell (audit M-RC21-3: sell stays a meaning word, because selling is not having: "Do you sell sample
+  dresses?" is not "Do you have sample dresses?"), the modal verbs (may,
   might, shall, should; the month May is still compared as a fact), brand or label = designer, guest or person = people,
   move, reschedule or rearrange = change.
 - **Only the instant matcher changes.** The new words live in `matchWords`; the shared `meaningWords` (used by the
@@ -173,16 +174,21 @@ question is answered the normal way.
 
 | Question set | Answerable | Before: instant | Before: wrong | After: instant | After: wrong |
 | --- | --- | --- | --- | --- | --- |
-| Tuning set (131 questions; the new words were chosen on it) | 84 | 68 (81.0%; 39 exact, 29 reworded) | 8 | 78 (92.9%; 39 exact, 39 reworded) | 0 |
-| Held-out set (56 questions; written after the changes, not used to tune them) | 31 | 22 (71.0%) | 5 | 30 (96.8%) | 0 |
+| Tuning set (131 questions; the new words were chosen on it) | 84 | 68 (81.0%; 39 exact, 29 reworded) | 8 | 74 (88.1%) | 0 |
+| Held-out set (56 questions; written after the changes, not used to tune them) | 31 | 22 (71.0%) | 5 | 27 (87.1%) | 0 |
+| Buy, have, try on and hire pairs (15, all must not match; audit M-RC21-3) | 0 | | | | 0 |
+
+After figures are with the audit M-RC21-3 fix. Before it (6de927a, where sell, stock and carry were filler) they were
+92.9% and 96.8%, but "Do you sell sample dresses?" would have taken "Do you have sample dresses?". The fix turns a few
+right answers into misses ("do you have veils" no longer takes "Do you sell veils?"); misses are answered the normal way.
 
 The production path, the business's confirmed replies served before Live (`--confirmed`): each bridal preset reply is
 confirmed with its first example as the question and the rest as other wordings, as an import stores it.
 
 | Question set | Answerable | Before: instant | Before: wrong | After: instant | After: wrong |
 | --- | --- | --- | --- | --- | --- |
-| Tuning set | 81 | 66 (81.5%) | 6 | 74 (91.4%) | 0 |
-| Held-out set | 30 | 22 (73.3%) | 4 | 29 (96.7%) | 0 |
+| Tuning set | 81 | 66 (81.5%) | 6 | 70 (86.4%) | 0 |
+| Held-out set | 30 | 22 (73.3%) | 4 | 26 (86.7%) | 0 |
 
 Before, these wrong replies were shown at once on production typed chat: "How much are your bridesmaid dresses?" got the
 wedding dress price reply, "Do you sell shoes?" got the shoes-and-headpieces reply, "How much is a wedding dress

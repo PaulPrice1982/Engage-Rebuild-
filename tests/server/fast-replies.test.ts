@@ -59,7 +59,7 @@ test('renderApprovedReply skips the AI check only when the local check accepts t
 // RC2.1 speed: more replies instant without changing what they say. The matcher is stricter (identical meaning words,
 // so an extra topic on either side is no match) and knows a few more same-meaning words. Synthetic data only.
 import {similarQuestions,primeWarmCandidates,matchWords,questionLike} from '../../server/shared/instant-match.ts';
-import {measure,measureConfirmed,PROBES,HELD_OUT,BRIDAL_CANDIDATES} from '../../scripts/measure-instant-hits.ts';
+import {measure,measureConfirmed,measurePairs,PROBES,HELD_OUT,BRIDAL_CANDIDATES} from '../../scripts/measure-instant-hits.ts';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 import {memoryAnswerStore,answerCacheIdle,readEvidence} from '../../server/shared/answer-cache.ts';
 
@@ -71,8 +71,15 @@ test('RC2.1: an extra topic, a need or a different product on either side never 
  for(const [asked,candidate] of cases)assert.equal(similarQuestion(asked,[candidate]),null,asked+' / '+candidate);
 });
 
+test('audit M-RC21-3: selling is not having, trying on is not buying, hiring is not buying',()=>{
+ assert.deepEqual(measurePairs(),[]);
+ // stock and carry still mean sell, so these rewordings still match.
+ assert.equal(similarQuestion('what brands do you stock',['Which designers do you carry?'])?.question,'Which designers do you carry?');
+ assert.equal(similarQuestion('Do you stock veils?',['Do you sell veils?'])?.question,'Do you sell veils?');
+});
+
 test('RC2.1: same-meaning rewordings now match',()=>{
- const cases:[string,string][]=[['what brands do you stock','Which designers do you stock?'],['do you have veils','Do you sell veils?'],['how many guests can i bring','How many people can I bring?'],
+ const cases:[string,string][]=[['what brands do you stock','Which designers do you stock?'],['how many guests can i bring','How many people can I bring?'],
   ['can i move my appointment','Can I change my appointment?'],['hi what are your opening hours','What are your opening hours?'],['what are ur opening hours','What are your opening hours?'],
   ['When is the shop open?','When are you open?'],['do i need to book?','Do I need an appointment?'],['Do I have to pay a deposit?','Do I need to pay a deposit?'],['May I bring a guest to my fitting?','Can I bring a guest to my fitting?']];
  for(const [asked,candidate] of cases)assert.equal(similarQuestion(asked,[candidate])?.question,candidate,asked);
@@ -83,7 +90,7 @@ test('RC2.1: same-meaning rewordings now match',()=>{
 test('RC2.1: the new vocabulary is the instant matcher\'s own; the shared meaning words and question test are unchanged',()=>{
  // meaningWords feeds the Live turn plan, Conversation Web, threads, analysis and Detent Memory, so it must not move.
  assert.deepEqual([...meaningWords('Do I need to sell my shop stock?')],['sell','shop','stock']);
- assert.deepEqual([...matchWords('Do I need to sell my shop stock?')],['need']);
+ assert.deepEqual([...matchWords('Do I need to sell my shop stock?')],['need','sell']);
  assert.equal(questionLike('hi what are your opening hours'),false);
  assert.equal(questionLike('hi what are your opening hours',{greeting:true}),true);
 });
@@ -97,12 +104,13 @@ test('RC2.1: the indexed lookup returns every equivalent wording and agrees with
  }
 });
 
-test('RC2.1: on the bridal question sets no instant match is wrong, and at least nine in ten answerable rewordings are instant',()=>{
+test('RC2.1: on the bridal question sets no instant match is wrong, and at least 85% of answerable rewordings are instant',()=>{
  for(const set of [PROBES,HELD_OUT]){
   // measureConfirmed: the business's confirmed replies, served before Live on production typed chat (answer-first.ts).
   for(const result of [measure(set),measureConfirmed(set)]){
    assert.deepEqual(result.wrong.map(row=>row.asked+' -> '+row.question),[]);
-   assert.ok(result.hitRate>=90,'hit rate '+result.hitRate);
+   // 85%, not 90%, since audit M-RC21-3 (sell is not have): "do you have veils" no longer takes "Do you sell veils?".
+   assert.ok(result.hitRate>=85,'hit rate '+result.hitRate);
   }
  }
 });
