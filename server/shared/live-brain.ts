@@ -14,6 +14,7 @@
 // Accuracy: lookups only. Live may only state facts, figures, sizes, prices and availability that a lookup returned in
 // this conversation. Every reply is audited afterwards against what the lookups returned; anything unsupported is
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
+import {VOICE_HOLDING_LINES} from './holding-lines.mjs';
 import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
 import {contactRule,LIVE_VOICE_CONTACT_RULE} from './form-details.ts';
@@ -26,7 +27,8 @@ export const LIVE_MODEL_DEFAULT='gpt-realtime-2';
 export const liveModel=(env:any=process.env)=>String(env.LIVE_MODEL||'').trim()||LIVE_MODEL_DEFAULT;
 export const LIVE_HOLDING_LINE='Let me just check that for you.';
 // A broad range of holding lines, varied naturally by Live (it never repeats the one it used last).
-export const HOLDING_LINES=[LIVE_HOLDING_LINE,'Bear with me one moment.','Good question, let me look that up.','Let me find that for you.','One second, I\'ll check.','Let me just have a look.','I\'ll check that now.','Leave that with me a second.'];
+// RC2.1: the short, speakable lines from the shared set (server/shared/holding-lines.mjs).
+export const HOLDING_LINES=VOICE_HOLDING_LINES;
 export const MAX_TOOL_ROUNDS=4;
 export const SEARCH_RESULTS=10;
 
@@ -98,7 +100,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
    :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
    :'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.',
   'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.',
-  `HOLDING: when you are about to call search_knowledge or booking_options, first say one short, natural holding line, then call it, as ChatGPT does. Vary it and never repeat the one you used last, for example: ${HOLDING_LINES.map(line=>'"'+line+'"').join(', ')}. Keep it under eight words. Do not use one for greetings, small talk, acknowledgements or when no lookup is needed.`,
+  `HOLDING: when you are about to call search_knowledge or booking_options, first say one short, natural holding line, then call it, as ChatGPT does. Vary it: do not reuse a line you have already said in this conversation, and do not start two in a row with the same word. Choose from: ${HOLDING_LINES.map(line=>'"'+line+'"').join(', ')}. Keep it under eight words. Do not use one for greetings, small talk, acknowledgements or when no lookup is needed.`,
   'If the visitor interrupts you, stop, and respond to what they have just said. Keep answers short so they rarely need to.',
   'RANGES AND OPTIONS: when knowledge gives a range or list that includes what the visitor asked for (for example sizes 8 to 16 and they asked for a 14, or colours ivory or blush and they asked for blush), say so plainly and positively ("the Aurora comes in UK sizes 8 to 16, so a 14 is one of its sizes"). Say "comes in", never "in stock", "definitely available" or "available today", unless the knowledge says so; offer an appointment to try it.',
   'FLOW: call conversation_guidance at the start of a new topic to learn what this business does at that step and what to ask next. When the visitor gives a detail about themselves (a wedding date or month, budget, style, size, who is coming, name, email, phone), call record_details in the SAME response as your reply, with no holding line, so it costs no time. Never ask for a detail they have already given.',
