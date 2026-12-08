@@ -16,6 +16,7 @@ const STAGES = ['new', 'qualifying', 'qualified', 'follow_up', 'converted', 'clo
 const CALLBACK_STATES = ['none', 'requested', 'pending', 'confirmed', 'cancelled', 'completed', 'no_show'];
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 const emailKey = (value) => String(value || '').trim().toLowerCase();
+const CALLBACK_PHONE = 'Add a phone number so the team can call you back.';
 const windows = (value) => (Array.isArray(value) ? value : []).map((item) => clean(item, 120)).filter(Boolean).slice(0, 4);
 
 async function log(service, { workspace, leadId, actor, action, detail = '' }) {
@@ -76,15 +77,19 @@ export default async function (req) {
       }
       // v0.7 handover review H4: a phone number is optional when an email address is given (some visitors will not share one).
       if(guidedHandoffEnabled()&&(!name||!email))return Response.json({error:'Name and email are required. A phone number is optional.'},{status:400});
+      // RC2.1 (review H2): the visitor's own choice in the request form, an appointment or a callback, decides the request
+      // type, so the handover, its subject and Leads follow it. A callback needs a number to call.
+      const choice = ['appointment', 'callback'].includes(body.requestType) ? body.requestType : '';
+      if (choice === 'callback' && !phone) return Response.json({ error: CALLBACK_PHONE, fields: { phone: CALLBACK_PHONE } }, { status: 400 });
       const fieldErrors=callbackFieldErrors(config,{name,email,phone,timezone,company},body.extra,normaliseAnswer,{phoneOptionalWithEmail:true});
       if(Object.keys(fieldErrors).length)return Response.json({error:'Check the highlighted details.',fields:fieldErrors},{status:400});
       const known = (await knownAnswers(service, ws.id, conversation.id)).map;
       const answers = { ...known, name, email, timezone, ...(phone ? { phone } : {}), ...Object.fromEntries(extraEntries.map((entry) => [entry.key, entry.value])) };
       const { score, reasons } = config ? scoreLead(config, answers) : { score: 0, reasons: [] };
       const qualified=conversation.bd_lead_qualified===true||conversation.bd_handoff==='accepted'||conversation.bd_booking_requested===true;
-      const appointmentRequest=guidedHandoffEnabled()&&conversation.guided_request_type==='appointment';
+      const appointmentRequest=choice?choice==='appointment':guidedHandoffEnabled()&&conversation.guided_request_type==='appointment';
       const confirmation=appointmentRequest?'Your appointment request has been saved. The team will confirm a time.':DEFAULT_CONFIRMATION;
-      const requestType = body.requestType === 'enquiry' ? 'enquiry' : 'booking';
+      const requestType = body.requestType === 'enquiry' ? 'enquiry' : choice === 'callback' ? 'callback' : 'booking';
       // An unverified address must never attach somebody else's lead or transcript.
       // Repeat submits may only update this authenticated visitor conversation.
       // v0.7 booking reliability (M5): one lead per conversation. Two submits at once (a double tap, or a voice submit
@@ -137,7 +142,7 @@ export default async function (req) {
       }
       if (extraEntries.length) await log(service, { workspace: ws, leadId: lead.id, actor: email || phone, action: 'Callback form answers recorded', detail: extraEntries.map((entry) => entry.key).join(', ') });
       await service.entities.LeadAnswer.updateMany({ workspace_id: ws.id, conversation_id: conversation.id }, { $set: { lead_id: lead.id } });
-      await service.entities.Conversation.update(conversation.id, { bd_state: 'requested', lead_id: lead.id });
+      await service.entities.Conversation.update(conversation.id, { bd_state: 'requested', lead_id: lead.id, ...(choice ? { guided_request_type: choice } : {}) });
       return { lead, fields };
       });
       if (saved.denied) return Response.json({ error: 'Request unavailable.' }, { status: 403 });

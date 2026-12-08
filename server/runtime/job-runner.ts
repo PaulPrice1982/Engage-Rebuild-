@@ -3,6 +3,7 @@
 // this process (default 1), on top of the per-customer and global limits enforced when a job is claimed.
 import {entities} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
+import {randomBytes} from 'node:crypto';
 import {PROCESS_ID} from './coordination.ts';
 import {claimNextJob,claimJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob,failStuckJobs} from '../shared/jobs.ts';
 import {invalidateAnswerCache} from '../shared/answer-cache.ts';
@@ -58,7 +59,8 @@ registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{ser
 // stopped heartbeating, as a provider, mail or extraction call that never answers would) or another worker holds it.
 // The job is then claimed again from its last checkpoint, or stopped by the sweep, and the lane moves on to other
 // jobs instead of waiting for ever. A handler that is still heartbeating is never abandoned, however long it runs.
-// If an abandoned handler wakes up later, its next heartbeat throws LeaseLost and nothing is written twice.
+// If an abandoned handler wakes up later, its next heartbeat throws LeaseLost (each claim has its own token, see
+// claimToken) and nothing is written twice.
 export const laneWatch=(env:any=process.env)=>({
  everyMs:Math.max(50,Math.floor(Number(env.ENGAGE_JOB_WATCH_MS))||15_000),
  graceMs:env.ENGAGE_JOB_LAPSE_GRACE_MS!=null&&env.ENGAGE_JOB_LAPSE_GRACE_MS!==''&&Number.isFinite(Number(env.ENGAGE_JOB_LAPSE_GRACE_MS))?Math.max(0,Math.floor(Number(env.ENGAGE_JOB_LAPSE_GRACE_MS))):30_000,
@@ -87,7 +89,12 @@ const released=(error:unknown)=>{
  return true;
 };
 
-export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
+// RC2.1 audit H-RC21-1: every claim gets its own lease token, so a handler a lane let go of can never heartbeat a job
+// that the same process has since claimed again (both would otherwise carry the same PROCESS_ID and run at once).
+export const claimToken=(owner:string)=>owner+':'+randomBytes(4).toString('hex');
+
+export async function runOneJob({owner:base=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
+ const owner=claimToken(base);
  const job=await claimNextJob({owner,types:[...handlers.keys()]});
  if(!job)return null;
  const handler=handlers.get(job.type)!;
@@ -103,7 +110,8 @@ export async function runOneJob({owner=PROCESS_ID,service={entities:entities('wo
 }
 
 // Runs one named job now if it is still queued (the process that queued it); otherwise a worker has it or will.
-export async function runJobById(id:string,{owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
+export async function runJobById(id:string,{owner:base=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
+ const owner=claimToken(base);
  const job=await claimJob(id,{owner});
  if(!job)return null;
  const handler=handlers.get(job.type);
