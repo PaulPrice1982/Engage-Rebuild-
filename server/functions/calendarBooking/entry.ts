@@ -168,7 +168,7 @@ export default async function (req) {
 
     return Response.json({ error: 'Unsupported request.' }, { status: 400 });
   } catch (error) {
-    return Response.json({ error: 'That appointment request could not be completed.', detail: String(error?.message || error) }, { status: 500 });
+    return Response.json({ error: 'That appointment request could not be completed.' }, { status: 500 });
   }
 }
 

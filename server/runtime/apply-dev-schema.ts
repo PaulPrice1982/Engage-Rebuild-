@@ -16,8 +16,19 @@ export async function missingReviewedIndexes(names:string[]=REVIEWED_INDEXES){
  const rows=(await query("SELECT i.name AS name FROM sys.indexes i JOIN sys.tables t ON t.object_id=i.object_id JOIN sys.schemas s ON s.schema_id=t.schema_id WHERE s.name='engage' AND i.name IN ("+names.map((_,i)=>'@p'+i).join(',')+")",names)).recordset;
  return names.filter(name=>!rows.some((row:any)=>row.name===name));
 }
-// One reviewed migration in one transaction: a failure rolls back every statement in it.
-export async function applyReviewedMigration(sql:string,{tables=FEATURE_TABLES,lock=REVIEWED_MIGRATIONS[0].lock}:{tables?:string[],lock?:string}={}){
+// One reviewed table migration in one transaction: a failure rolls back every statement in it.
+// v0.7 fix-sql: an index-only migration (no tables, such as 022) runs each guarded batch in its own short transaction
+// instead. One transaction around every index build held locks on Message, Conversation and AgentUsage for the whole
+// run, blocking visitor writes on a busy database. Each batch is guarded (IF NOT EXISTS / COL_LENGTH IS NULL), so a
+// failure part-way leaves the built indexes in place and a re-run carries on. The indexes are then checked to exist.
+export async function applyReviewedMigration(sql:string,{tables=FEATURE_TABLES,lock=REVIEWED_MIGRATIONS[0].lock,indexes=[]}:{tables?:string[],lock?:string,indexes?:string[]}={}){
+ if(!tables.length&&indexes.length){
+  const batches=sql.split(/^GO\s*$/mi).filter(batch=>batch.replace(/--[^\n]*/g,'').trim());
+  for(const batch of batches)await atomic(lock,()=>query(batch));
+  const missing=await missingReviewedIndexes(indexes);
+  if(missing.length)throw Error('The Dev migration is incomplete: indexes '+missing.join(', ')+' are missing.');
+  return {tables:0,indexes:indexes.length,batches:batches.length};
+ }
  return atomic(lock,async()=>{
   for(const batch of sql.split(/^GO\s*$/mi))if(batch.trim())await query(batch);
   const state=await featureSchemaState(tables);if(state.missing.length)throw Error('The Dev migration is incomplete.');
@@ -25,9 +36,11 @@ export async function applyReviewedMigration(sql:string,{tables=FEATURE_TABLES,l
  });
 }
 // Applies each reviewed migration in order; each is idempotent, so an installed one is a no-op.
-export async function applyReviewedMigrations(migrations:{sql:string,tables:string[],lock:string,file:string}[]){
+export async function applyReviewedMigrations(migrations:{sql:string,tables:string[],lock:string,file:string,indexes?:string[]}[]){
  const applied=[];
- for(const item of migrations){await applyReviewedMigration(item.sql,{tables:item.tables,lock:item.lock});applied.push(item.file);}
+ for(const item of migrations){await applyReviewedMigration(item.sql,{tables:item.tables,lock:item.lock,indexes:item.indexes||[]});applied.push(item.file);}
+ // v0.7 fix-sql: every reviewed index (022) must exist once the migrations have run, or the install stops here.
+ const missing=await missingReviewedIndexes();if(missing.length)throw Error('The Dev migration is incomplete: indexes '+missing.join(', ')+' are missing.');
  return {applied,tables:ALL_FEATURE_TABLES.length};
 }
 async function main(){

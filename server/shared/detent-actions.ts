@@ -186,7 +186,9 @@ export function mapResponse(mapping:any[],parsed:any){
 }
 const fill=(template:string,data:Record<string,string>)=>clean(String(template||'').replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g,(_m,k)=>data[k]??''),600);
 // URL placeholders are URL-encoded; the host is checked again afterwards by secureRequest.
-export const renderUrl=(url:string,values:Record<string,any>)=>String(url).replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g,(_m,k)=>encodeURIComponent(String(values[k]??'')));
+// v0.7 security review: a value of . or .. would be read as a path step (even percent-encoded) and move the request to
+// another endpoint on the business's API, so such values are refused.
+export const renderUrl=(url:string,values:Record<string,any>)=>String(url).replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/g,(_m,k)=>{const value=String(values[k]??'');if(/^\s*(?:\.|%2e){1,2}\s*$/i.test(value))throw Object.assign(Error('Enter a real value for '+k+'.'),{status:400});return encodeURIComponent(value);});
 // The body is rendered as JSON values, never by pasting text into JSON, so a visitor's quote cannot change its shape.
 export function renderBody(template:string,values:Record<string,any>){
  if(!template)return undefined;

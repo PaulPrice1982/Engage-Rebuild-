@@ -12,7 +12,9 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {requireStaffRole,auditStaff,changedFields,AUDIT_ACTION_LABELS} from '../../shared/staff-governance.ts';
 import {RecordError,profileInput,viewProfile,staffDirectory,buildTimeline,customerSummary,LIFECYCLE_STAGES,LIFECYCLE_LABELS,REGIONS,REGION_LABELS,COMPANY_SIZES} from '../../shared/customer-record.ts';
+import {readFields} from '../../shared/scan-rows.ts';// v0.7 scale
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
+const SUMMARY_WORKSPACE_FIELDS=['business_name','owner_email','contact_email','business_address','primary_contact_name','contact_phone','website_url','sector'],SUMMARY_PROFILE_FIELDS=['workspace_id','legal_name','trading_name','account_manager','tags','lifecycle_stage','region'];
 const PROFILE_FIELDS=['legal_name','trading_name','company_number','vat_number','registered_address','billing_address','billing_contact','website','sector','company_size','account_manager','tags','lifecycle_stage','region'];
 async function savedProfile(service:any,workspaceId:string){return rows(await service.entities.CustomerProfile.filter({workspace_id:workspaceId},'-created_date',1))[0]||null;}
 const sortNotes=(notes:any[])=>notes.toSorted((a,b)=>(b.pinned?1:0)-(a.pinned?1:0)||String(b.created_date).localeCompare(String(a.created_date)));
@@ -22,8 +24,10 @@ export default async function(req:Request){
   const denied=requireStaffRole(user);if(denied)return denied;
   const body:any=await req.json().catch(()=>({})),service=client.asServiceRole,action=String(body.action||'get');
   if(action==='summaries'){
-   const workspaces=rows(await service.entities.Workspace.filter({},'-created_date',1000)),profiles=rows(await service.entities.CustomerProfile.filter({},'-created_date',1000));
-   const byWorkspace=new Map();for(const profile of profiles)if(!byWorkspace.has(profile.workspace_id))byWorkspace.set(profile.workspace_id,profile);
+   // v0.7 scale: every customer (it stopped at the newest 1,000 workspaces and company records), key-paged, with only
+   // the fields the summary uses. The newest company record per customer wins, as before.
+   const [workspaces,profiles]=await Promise.all([readFields(service.entities.Workspace,{},SUMMARY_WORKSPACE_FIELDS),readFields(service.entities.CustomerProfile,{},SUMMARY_PROFILE_FIELDS)]);
+   const byWorkspace=new Map();for(const profile of profiles){const held=byWorkspace.get(profile.workspace_id);if(!held||String(profile.created_date)>String(held.created_date))byWorkspace.set(profile.workspace_id,profile);}
    return Response.json({items:workspaces.map((ws:any)=>customerSummary(ws,byWorkspace.get(ws.id))),staff:await staffDirectory(service)});
   }
   const workspace=await service.entities.Workspace.get(String(body.workspaceId||'')).catch(()=>null);

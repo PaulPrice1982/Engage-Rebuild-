@@ -15,6 +15,9 @@ import {randomBytes} from 'node:crypto';
 
 export const LIMIT_PER_DAY=3;
 export const LIMIT_PER_CONVERSATION=3;
+// v0.7 security review: the visitor key is chosen by the browser, so sends are also capped by what the server knows:
+// each email address gets at most 3 a day from a workspace, and a workspace sends at most 50 a day in total.
+export const LIMIT_PER_RECIPIENT_PER_DAY=3,LIMIT_PER_WORKSPACE_PER_DAY=50;
 export const MAX_PDF_BYTES=10*1024*1024;
 const clean=(value:any,max=200)=>String(value??'').trim().slice(0,max);
 const EMAIL=/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
@@ -70,11 +73,13 @@ export function matchItem(items:any[],text:string){
 // ---------------------------------------------------------------- sending
 
 const visitorKeyOf=(conversation:any)=>clean(conversation.visitor_id||conversation.id,128);
-export async function withinLimit(workspaceId:string,conversation:any,now=Date.now()){
+export async function withinLimit(workspaceId:string,conversation:any,now=Date.now(),recipient=''){
  const since=new Date(now-86400000).toISOString();
  const byVisitor=await entity('ContentSend').count({workspace_id:workspaceId,visitor_key:visitorKeyOf(conversation),status:'sent',created_date:{$gte:since}});
  const byConversation=await entity('ContentSend').count({workspace_id:workspaceId,conversation_id:conversation.id,status:'sent'});
- return byVisitor<LIMIT_PER_DAY&&byConversation<LIMIT_PER_CONVERSATION;
+ if(byVisitor>=LIMIT_PER_DAY||byConversation>=LIMIT_PER_CONVERSATION)return false;
+ if(recipient&&await entity('ContentSend').count({workspace_id:workspaceId,recipient,status:'sent',created_date:{$gte:since}})>=LIMIT_PER_RECIPIENT_PER_DAY)return false;
+ return await entity('ContentSend').count({workspace_id:workspaceId,status:'sent',created_date:{$gte:since}})<LIMIT_PER_WORKSPACE_PER_DAY;
 }
 export function footer(business:string){
  return '\n\n--\nSent by '+business+' because you asked for this in a chat on our website. This is a one-off email: it does not sign you up to marketing. To ask '+business+' not to email you again, reply with the word UNSUBSCRIBE.';
@@ -89,7 +94,7 @@ export async function conversationSummary(workspace:any,conversation:any){
 export async function sendToVisitor({workspace,conversation,offer,email,now=new Date()}:any){
  const recipient=clean(email,254).toLowerCase();if(!EMAIL.test(recipient)||recipient.match(EMAIL)![0]!==recipient)fail(400,'Enter a valid email address.');
  return atomic('content-send:'+workspace.id+':'+visitorKeyOf(conversation),async()=>{
-  if(!await withinLimit(workspace.id,conversation,now.getTime()))return {sent:false,reason:'limit'};
+  if(!await withinLimit(workspace.id,conversation,now.getTime(),recipient))return {sent:false,reason:'limit'};
   const business=clean(workspace.business_name||'our team',120);
   let subject='',body='',attachments:any=undefined,title='',contentId='';
   if(offer.kind==='summary'){title='Summary of your conversation';subject='Your conversation with '+business;body='Hello,\n\nHere is a summary of your conversation with '+business+', as you asked.\n\n'+await conversationSummary(workspace,conversation);}
