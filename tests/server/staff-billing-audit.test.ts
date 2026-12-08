@@ -17,6 +17,12 @@ import {chainOrder} from '../../server/shared/staff-governance.ts';
 import {realtimeTokens} from '../../server/shared/usage.ts';
 import {rateTable,seedRows,rateFor} from '../../server/shared/provider-rates.ts';
 
+// The sign-in limit tests at the end use the real shared counter on a throwaway SQLite database. Nothing above them
+// loads the store, so it is chosen here before anything imports it.
+import {mkdtempSync} from 'node:fs';
+const limitDir=mkdtempSync(path.join(tmpdir(),'engage-limit-'));
+Object.assign(process.env,{DB_ENGINE:'sqlite',SQLITE_PATH:path.join(limitDir,'engage.sqlite')});
+test.after(async()=>{const store=await import('../../server/runtime/store.ts');await store.closeDatabase().catch(()=>{});await rm(limitDir,{recursive:true,force:true});});
 const {applySubscriptionChange,catalogueSeed,termsOn,monthCharges,classifyUsage,billableReplyCount,reconcileOpenVoiceRecords,callSeconds,billableMinutes}=billing;
 const tiers=catalogueSeed(),tier=(key:string)=>tiers.find(row=>row.key===key);
 const subscribe=(key:string,start:string,extra:any={})=>({id:'sub-1',...applySubscriptionChange(null,{tier_key:key,billing_cycle:'monthly',currency:'GBP',start_date:start,workspace_id:'A',...extra},tier(key),start).record});
@@ -316,4 +322,63 @@ test('a part month: the dashboard and Charges use the same allowance figures and
  assert.equal(overview.allowance.minutes.included,december.included_minutes);assert.equal(overview.allowance.replies.included,december.included_replies);
  assert.equal(overview.allowance.part_month.text,december.notes[0]);
  const ui=await readFile('src/components/billing/UsageAllowance.jsx','utf8');assert.match(ui,/overview\.allowance\.part_month\.text/);
+});
+
+// ---------- sign-in attempt limit: never more than the limit, whatever the timing ----------
+const limiterCall=async(mw:any,ip:string)=>{let status=200;const res:any={setHeader(){},status(code:number){status=code;return res;},send(){return res;}};let passed=false;
+ await mw({ip,get:()=>undefined,socket:{remoteAddress:'203.0.113.1'}},res,()=>{passed=true;});return passed?200:status;};
+test('sign-in limit: 50 and 200 parallel attempts, and two processes at once, let exactly the limit through',async()=>{
+ const {sharedRateLimit,CREDENTIAL_LIMITS}=await import('../../server/runtime/shared-rate-limit.ts');
+ assert.deepEqual(CREDENTIAL_LIMITS,['auth','adminPasswordLogin','unifiedLogin','pilotLogin']);
+ const limit=sharedRateLimit({name:'auth',windowMs:900_000,limit:40});
+ const burst=async(mws:any[],count:number,ip:string)=>(await Promise.all(Array.from({length:count},(_,i)=>limiterCall(mws[i%mws.length],ip))));
+ let statuses=await burst([limit],50,'198.51.100.1');
+ assert.equal(statuses.filter(s=>s===200).length,40,'50 parallel attempts: exactly 40 through');assert.ok(statuses.every(s=>s===200||s===429));
+ statuses=await burst([limit],200,'198.51.100.2');assert.equal(statuses.filter(s=>s===200).length,40,'200 parallel attempts: exactly 40 through');
+ // Two serving processes share only the database.
+ const other=sharedRateLimit({name:'auth',windowMs:900_000,limit:40});
+ statuses=await burst([limit,other],60,'198.51.100.3');assert.equal(statuses.filter(s=>s===200).length,40,'two processes together: 40, not 80');
+});
+
+test('sign-in limit: a burst across the 15-minute boundary still gets no more than the limit',async()=>{
+ const {sharedRateLimit}=await import('../../server/runtime/shared-rate-limit.ts');
+ const realNow=Date.now,windowMs=900_000,boundary=Math.ceil(realNow()/windowMs)*windowMs+windowMs;let clock=boundary-1000;Date.now=()=>clock;
+ try{
+  const limit=sharedRateLimit({name:'auth',windowMs,limit:40}),ip='198.51.100.9';
+  const run=async(n:number)=>{let ok=0;for(let i=0;i<n;i++)if(await limiterCall(limit,ip)===200)ok++;return ok;};
+  assert.equal(await run(45),40,'one second before the boundary: 40');
+  clock=boundary+1000;assert.equal(await run(45),0,'one second after it: none (the old fixed window let 40 more through)');
+  // Half way through the next window half of the earlier 40 still count: 20 more are allowed.
+  clock=boundary+windowMs/2;assert.equal(await run(45),20);
+  clock=boundary+windowMs+windowMs;assert.equal(await run(45),40,'a quiet window later the full limit is back');
+ }finally{Date.now=realNow;}
+});
+
+test('sign-in limit fails closed when the shared counter fails; other limits keep counting in memory from what they saw',async()=>{
+ const {sharedRateLimit}=await import('../../server/runtime/shared-rate-limit.ts');
+ let fail=false,calls=0;const hit=async(...args:any[])=>{calls++;if(fail)throw new Error('database down');const {counterHit}=await import('../../server/runtime/coordination.ts');return (counterHit as any)(...args);};
+ const signIn=sharedRateLimit({name:'auth',windowMs:900_000,limit:40,hit,value:async()=>{if(fail)throw new Error('database down');return 0;}});
+ fail=true;assert.deepEqual(await Promise.all([1,2,3].map(()=>limiterCall(signIn,'198.51.100.20'))),[503,503,503],'no sign-in attempt goes uncounted');
+ // A general limit: three requests counted by the database, then it fails. The memory fallback already saw those three.
+ fail=false;const api=sharedRateLimit({name:'api-fallback',windowMs:60_000,limit:4,hit});
+ for(let i=0;i<3;i++)assert.equal(await limiterCall(api,'198.51.100.21'),200);
+ fail=true;assert.deepEqual([await limiterCall(api,'198.51.100.21'),await limiterCall(api,'198.51.100.21'),await limiterCall(api,'198.51.100.21')],[200,429,429],
+  'the fallback allows only the one request left, not a fresh four');
+ assert.ok(calls>0);
+});
+
+test('the running API: 50 parallel wrong-password sign-ins from one address let at most 40 reach the sign-in check',async()=>{
+ Object.assign(process.env,{STORAGE_PATH:path.join(limitDir,'storage'),ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:path.join(limitDir,'local'),PUBLIC_ORIGIN:'https://engage.example.invalid',
+  TOKEN_ENCRYPTION_KEY:process.env.TOKEN_ENCRYPTION_KEY||Buffer.alloc(32,5).toString('base64'),ENGAGE_CUSTOMER_CARE:'off'});
+ const {createApp}=await import('../../server/app.ts');const app=await createApp();
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+ try{
+  const root='http://127.0.0.1:'+(server.address() as any).port;
+  const statuses=await Promise.all(Array.from({length:50},(_,i)=>fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'nobody'+i+'@limit.invalid',password:'wrong-password-1234'})}).then(r=>r.status)));
+  const through=statuses.filter(s=>s!==429);
+  assert.equal(through.length,40,'exactly the limit reaches the password check: '+statuses.join(','));
+  assert.ok(through.every(s=>s!==200),'no wrong password signs in');
+  // Checking who is signed in is still never counted, even once the limit is used up.
+  assert.notEqual((await fetch(root+'/api/auth/me')).status,429);
+ }finally{await new Promise(r=>server.close(r));}
 });
