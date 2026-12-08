@@ -164,7 +164,7 @@ test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or c
  const row=(path:string,cls:string)=>result.rows.find((r:any)=>r.path===path&&r.cls===cls);
  // The measurement itself must be sound whatever the gate mode: every reply type on every path, 20 samples each (the
  // minimum for a p95), none failed, and each reply type took the path it is meant to measure.
- assert.equal(result.rows.length,16,'Five reply types typed and on Live voice, four on converse, two behind the buffering proxy');
+ assert.equal(result.rows.length,19,'Five reply types typed, behind the buffering proxy and on Live voice; four on converse');
  for(const r of result.rows){
   assert.equal(r.samples,20,r.path+' '+r.cls);assert.equal(r.failed,0,r.path+' '+r.cls+': '+r.errors.join('; '));
   assert.ok(Number.isFinite(r.first.p95_ms)&&Number.isFinite(r.useful.p95_ms),r.path+' '+r.cls+' has first-response and answer p95s');

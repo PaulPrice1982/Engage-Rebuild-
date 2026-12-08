@@ -70,9 +70,8 @@ export const CLASS_LABEL:Record<string,string>={instant:'Instant (pre-answered)'
 // line (judged on the first response); the full answer may then take 5 to 7.5 s.
 export const TARGET_FOR:Record<string,number>={instant:TARGETS.instant,own_question:TARGETS.instant,plain:TARGETS.checked,checked:TARGETS.checked,slow_first:TARGETS.checked};
 export const JUDGED_ON:Record<string,'first'|'useful'>={instant:'useful',own_question:'first',plain:'first',checked:'first',slow_first:'first'};
-// Reply types per path. The earlier engine (converse) has no Live round, so no slow-first-round case; the buffering
-// proxy run shows what a visitor sees when early replies are held back, for a normal and a slow turn.
-export const PATH_CLASSES:Record<string,readonly string[]>={typed_browser:CLASSES,typed:CLASSES,converse:['instant','own_question','plain','checked'],live_voice:CLASSES,typed_browser_buffered:['plain','slow_first']};
+// Reply types per path. The earlier engine (converse) has no Live round, so no slow-first-round case.
+export const PATH_CLASSES:Record<string,readonly string[]>={typed_browser:CLASSES,typed:CLASSES,converse:['instant','own_question','plain','checked'],live_voice:CLASSES,typed_browser_buffered:CLASSES};
 
 const merge=(base:any,over:any):any=>{if(!over||typeof over!=='object'||Array.isArray(over))return over===undefined?base:over;const out:any={...base};for(const [k,v] of Object.entries(over))out[k]=base&&typeof base[k]==='object'&&!Array.isArray(base[k])?merge(base[k],v):v;return out;};
 export const loadProfile=(path='')=>path?merge(DEFAULT_PROFILE,JSON.parse(readFileSync(path,'utf8'))):DEFAULT_PROFILE;
@@ -298,8 +297,9 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
   // to: first = the first frame with any new assistant text in the conversation (Live's holding line, the widget's own
   // holding line, or the answer); useful = the first frame with the answer's words; full = the first frame with the
   // answer in place, no holding line and the question box usable again. The network round trip is added per API request
-  // (network.rtt_ms, half each way) in the browser's request router. With buffered=true the router also stands in for a
-  // buffering proxy: an early reply (holding line or early answer) is held until the turn has finished.
+  // (network.rtt_ms) in the browser's request router. With buffered=true the router stands in for a buffering proxy:
+  // each response is read to its end before the page sees it, and an early reply (holding line or early answer) is
+  // also held until the turn has finished.
   let browser:any=null,viteServer:any=null,widgetOrigin='';
   const browserSetup=async()=>{
    if(browser)return;
@@ -347,6 +347,10 @@ export async function runBench({samples=20,concurrency=4,profilePath='',paths=['
    const context=await browser.newContext();const page=await context.newPage();
    try{
     await page.route('**/api/functions/**',async(route:any)=>{try{
+     // Unbuffered: the whole round trip is added before the request goes on, and the response is not intercepted, so a
+     // streamed or pushed response reaches the page as it is sent. Buffered: route.fetch reads the whole response before
+     // the page gets any of it (a proxy that buffers until the response has ended, such as IIS ARR with buffering on).
+     if(!buffered){await sleep(rtt());await route.continue();return;}
      const half=rtt()/2;await sleep(half);const response=await route.fetch();
      if(buffered&&/chatWithAgent|converseWithAgent/.test(route.request().url())){
       const body:any=await response.json().catch(()=>null);

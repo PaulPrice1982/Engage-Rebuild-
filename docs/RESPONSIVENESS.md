@@ -225,7 +225,9 @@ by 2 s, the server's p95 and Live model rounds per turn. Paths:
 
 - `typed_browser`: the widget, served by Vite from src, in Chromium. A timer in the page runs from the Enter key to the
   animation frame in which assistant text (the widget's own holding line, Live's holding line or the answer) is drawn.
-- `typed_browser_buffered`: the same behind a simulated buffering proxy (an early reply is held until the turn ends).
+- `typed_browser_buffered`: the same behind a simulated buffering proxy (such as IIS ARR with response buffering): each
+  response is read to its end before the page sees any of it, and an early reply is also held until the turn ends. In
+  `typed_browser` responses are not intercepted, so a streamed or pushed reply reaches the page as it is sent.
 - `typed`: the widget's requests without a browser, for comparison.
 - `converse`: spoken turns through converseWithAgent (the earlier engine; its spoken holding line is modelled).
 - `live_voice`: Live voice, the real voice brain and tools with the model's events replayed, including the server's
@@ -238,7 +240,7 @@ and `--profile` takes a JSON file with any part replaced, for example real Dev t
 provider time is assumed.
 
 **Release gate.** The last test in tests/server/responsiveness.test.ts runs `typed_browser`, `typed_browser_buffered`,
-`converse` and `live_voice` with 20 samples per reply type. It always checks the measurement is sound, the Live rounds
+`converse` and `live_voice` with 20 samples per reply type (19 rows). It always checks the measurement is sound, the Live rounds
 per reply type, and that no typed turn has nothing on screen by 2 s. The 1 s and 2 s thresholds are reported, not
 enforced, while Live voice misses them: `LATENCY_GATE=enforce pnpm test` enforces them on every path, and a list such
 as `LATENCY_GATE=typed_browser,typed_browser_buffered` on the paths listed. Changing `GATE_DEFAULT` to `'enforce'` in
