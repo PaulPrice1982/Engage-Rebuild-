@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import {createApp} from './app.ts';
 import {closeDatabase} from './runtime/store.ts';
+import {reportRequiredSettings} from './runtime/startup-check.ts';
 import {closeLiveVoiceSessions} from './runtime/live-voice.ts';
 import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
 import {startMemoryAndWarm} from './runtime/memory-and-warm.ts';
@@ -13,6 +14,8 @@ import {startBookingMaintenance} from './runtime/booking-maintenance.ts';// v0.7
 import {attachSpeechEngine} from './runtime/speech-engine.ts';
 import {configureAnswerCache,defaultAnswerStore} from './shared/answer-cache.ts';
 import {scheduleAnswerPrewarm} from './shared/speech-prewarm.ts';
+// Go-live rehearsal R4: name each missing required setting (never its value); stop only where Engage cannot work.
+if(reportRequiredSettings('api').fatal)process.exit(1);
 if(process.env.NODE_ENV==='production'&&!/^https:\/\/[^/]+$/.test(process.env.PUBLIC_ORIGIN||''))throw new Error('PUBLIC_ORIGIN must be an HTTPS origin without a trailing slash.');
 // Spec v3.1 SCALE-02: ENGAGE_ROLE chooses what this process does.
 //   all (default)  one process serves visitors and also runs background jobs and schedules (the pre-v3.1 layout).

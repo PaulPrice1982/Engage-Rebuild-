@@ -5,6 +5,7 @@
 // v0.7 provider busy: provider failures carry their status and Retry-After, so typed chat can retry or fall back calmly.
 import {providerError,parseRetryAfter,realtimeError} from './provider-retry.ts';
 import {liveModel,runTurn,TOOLS} from './live-brain.ts';
+import {logOpenAIFailure,logOpenAIException} from './openai-log.ts';
 
 export const IDLE_MS=3*60*1000;
 export const TURN_TIMEOUT_MS=20_000;
@@ -64,10 +65,12 @@ export async function openTextSession({apiKey,instructions,Socket,model=liveMode
  });
  socket.on('error',()=>{if(holder.session)holder.session.closed=true;fail(Error('Live connection error'));});
  socket.on('close',()=>{closed=true;if(holder.session)holder.session.closed=true;fail(Error('Live connection closed'));});
- await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Live connection timed out')),timeoutMs);(timer as any).unref?.();
-  socket.once('open',()=>{clearTimeout(timer);resolve();});socket.once('error',(e:any)=>{clearTimeout(timer);reject(e);});
+ // Go-live rehearsal R5: a session that cannot open is logged with status, error code, model and request id only.
+ await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>{logOpenAIFailure('realtime/text',{code:'timeout',model});reject(Error('Live connection timed out'));},timeoutMs);(timer as any).unref?.();
+  socket.once('open',()=>{clearTimeout(timer);resolve();});socket.once('error',(e:any)=>{clearTimeout(timer);logOpenAIException('realtime/text',e,model);reject(e);});
   // A refused handshake (429 rate limit, 5xx) keeps its status and Retry-After.
   socket.once('unexpected-response',(_req:any,res:any)=>{clearTimeout(timer);try{socket.terminate?.();}catch{}
+   logOpenAIFailure('realtime/text',{status:Number(res?.statusCode)||0,code:'handshake_refused',model,requestId:String(res?.headers?.['x-request-id']||'')});
    reject(providerError('Live connection refused',{status:Number(res?.statusCode)||0,retryAfterMs:parseRetryAfter(res?.headers?.['retry-after'])}));});});
  const send=(event:any)=>{if(!closed)socket.send(JSON.stringify(event));};
  send({type:'session.update',session:{type:'realtime',instructions,tools:[...TOOLS,...toolDefinitions],tool_choice:'auto',output_modalities:['text']}});
