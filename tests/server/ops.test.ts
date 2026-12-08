@@ -283,7 +283,17 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  assert.match(tony,/\*\*Sector policy\*\*, choose \*\*Retail \(UK\)\*\*/);
  assert.match(read('docs/GO-LIVE-BRIDAL-SETUP.md'),/Business sector: Bridal and wedding wear/);
  assert.match(tony,/Leave \*\*Live conversations\*\* and \*\*Live handover settings\*\* off/);
- assert.match(tony,/This emailed handover stays on/);
+ // Rehearsal fixes: handover email needs a confirmed address; appointment types replace the old single length;
+ // booking wording is the console's (src/components/calendar/AppointmentHandling.jsx, handover/HandoverEmailSettings.jsx).
+ assert.match(tony,/\*\*Settings\*\*, \*\*Connections\*\*, \*\*Handover email addresses\*\*/);
+ assert.match(tony,/\*\*Add and send confirmation\*\*/);
+ assert.match(tony,/receives the handover email for it/,'a test handover email is checked');
+ assert.match(tony,/\*\*Add appointment type\*\*/);
+ assert.match(tony,/\*\*How appointment requests are handled\*\*/);
+ for(const stale of [/one appointment length/i,/Offer times from my calendar/,/Collect details for my team/,/Microsoft 365\/Outlook/])assert.doesNotMatch(tony,stale,String(stale));
+ const consoleText=['src/components/handover/HandoverEmailSettings.jsx','src/components/bd/CallbackSettings.jsx','src/components/calendar/AppointmentHandling.jsx','src/components/leads/LeadsInbox.jsx'].map(read).join('\n');
+ for(const label of ['Handover email addresses','Add and send confirmation','Resend confirmation','Pending confirmation','Add appointment type','Type name','Length (minutes)','Callback length (minutes)','Buffer minutes','Minimum notice (hours)','Offer next (days)','Book into our Outlook diary','Enquiry form only','No confirmed handover address.'])assert.ok(consoleText.includes(label),'console label still exists: '+label);
+ assert.doesNotMatch(read('server/content/engage-help.json'),/one appointment length for every booking/);
  for(const doc of ['docs/GO-LIVE.md','docs/bridal/TONY-SETUP.md','docs/SECURITY-REVIEW-v07.md'])assert.doesNotMatch(read(doc),/\u2014/,doc+' has no em dash');
 });
 
