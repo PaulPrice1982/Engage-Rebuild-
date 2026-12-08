@@ -62,6 +62,86 @@ test('conversation retention can run outside Dev when switched on, and stays off
  }finally{delete process.env.ENGAGE_RETENTION;}
 });
 
+// Audit #45: erasing a whole customer leaves nothing behind except the staff audit chain and the erasure ledger
+// record (docs/DATA_RETENTION_AND_TELEMETRY.md, "Whole-customer erasure"). Every table that carries workspace_id
+// gets a row, and every place on disk that holds customer files gets a file, before the 30-day purge runs.
+test('whole-customer erasure leaves only the staff audit chain and the erasure ledger record',async()=>{
+ await start();
+ const fs=await import('node:fs');
+ const {createHash}=await import('node:crypto');
+ const {schemas}=await import('../../server/runtime/schema.ts');
+ const {runRetentionMaintenance}=await import('../../server/runtime/retention.ts');
+ const {storePdf}=await import('../../server/shared/content-send.ts');
+ const {saveScreenshot}=await import('../../server/shared/support-requests.ts');
+ const storage=process.env.STORAGE_PATH as string,hex=(bytes:number)=>randomBytes(bytes).toString('hex');
+ const owner='erase-owner@a.invalid',shared='erase-shared@a.invalid',staff='erase-staff@detent.invalid';
+ const ws=await store.entity('Workspace').create({name:'Erased Bridal',owner_email:owner,member_emails:[shared],admin_emails:[staff],embed_key:'embed-'+hex(10),status:'paused',
+  customer_state:'archived',archived_at:new Date(Date.now()-31*86400000).toISOString(),purge_after:new Date(Date.now()-60000).toISOString(),legal_hold:false});
+ const kept=await store.entity('Workspace').create({name:'Kept Bridal',owner_email:'kept-owner@a.invalid',member_emails:[shared],embed_key:'embed-'+hex(10),status:'active'});
+ // One row in every table that carries workspace_id, for both customers.
+ const tenantTables=Object.keys(schemas).filter(name=>(schemas as any)[name].properties.workspace_id);
+ assert.ok(tenantTables.length>60,String(tenantTables.length));
+ for(const name of tenantTables)for(const id of [ws.id,kept.id])await store.entity(name).create({workspace_id:id,owner_email:id===ws.id?owner:'kept-owner@a.invalid',email:id===ws.id?'visitor@example.invalid':'other@example.invalid'});
+ // Files: a knowledge upload, a content PDF, a support screenshot, a job folder, a customer export and the
+ // answer, speech and logo caches.
+ const upload=hex(24)+'.docx';fs.mkdirSync(storage,{recursive:true});fs.writeFileSync(join(storage,upload),'synthetic knowledge file');
+ await store.entity('KnowledgeSource').create({workspace_id:ws.id,title:'Price list',file_uri:'local-private:'+upload});
+ const pdf=await storePdf('brochure.pdf',Buffer.from('%PDF-1.4 synthetic'));
+ await store.entity('ContentItem').create({workspace_id:ws.id,title:'Brochure',...pdf});
+ const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(16)]);
+ const shot:any=await saveScreenshot(ws.id,'data:image/png;base64,'+png.toString('base64'));assert.ok(shot.key);
+ const keptShot:any=await saveScreenshot(kept.id,'data:image/png;base64,'+png.toString('base64'));
+ const jobDir=hex(12);fs.mkdirSync(join(storage,'jobs',jobDir),{recursive:true});fs.writeFileSync(join(storage,'jobs',jobDir,'0'),'seller transcript with visitor@example.invalid');
+ await store.entity('BackgroundJob').create({workspace_id:ws.id,type:'seller_profile',status:'failed',payload:{dir:jobDir}});
+ const exportToken=hex(16);fs.mkdirSync(join(storage,'exports'),{recursive:true});fs.writeFileSync(join(storage,'exports',exportToken+'.zip'),'synthetic export');
+ await store.entity('BackgroundJob').create({workspace_id:ws.id,type:'customer_export',status:'completed',result:{file:exportToken}});
+ for(const folder of ['answer-cache','speech-cache','logos']){fs.mkdirSync(join(storage,folder,ws.id),{recursive:true});fs.writeFileSync(join(storage,folder,ws.id,hex(8)+'.bin'),'cached');}
+ const files=[join(storage,upload),join(storage,pdf.file_uri.slice(14)),join(storage,'support',ws.id,shot.key),join(storage,'jobs',jobDir),join(storage,'exports',exportToken+'.zip'),
+  ...['answer-cache','speech-cache','logos'].map(folder=>join(storage,folder,ws.id))];
+ for(const file of files)assert.ok(fs.existsSync(file),file);
+ // Sign-in records: the owner belongs only to this customer; the shared member also belongs to the kept customer;
+ // the platform administrator is Detent staff.
+ const account=await store.entity('AuthAccount').create({email:owner,role:'user',verified:true,session_version:auth.secret()});
+ const sharedAccount=await store.entity('AuthAccount').create({email:shared,role:'user',verified:true,session_version:auth.secret()});
+ const staffAccount=await store.entity('AuthAccount').create({email:staff,role:'admin',verified:true,session_version:auth.secret()});
+ await store.entity('AuthSession').create({token_digest:hex(32),account_id:account.id,version:account.session_version,expires_at:new Date(Date.now()+86400000).toISOString()});
+ await store.entity('AuthChallenge').create({email:owner,account_id:account.id,purpose:'reset',token_digest:hex(32),attempts:0,expires_at:new Date(Date.now()+600000).toISOString()});
+ await store.entity('OAuthConnection').create({account_id:account.id,provider:'microsoft',access_token:'synthetic'});
+ await store.entity('OAuthState').create({provider:'microsoft',token_digest:hex(32),account_id:account.id,return_to:'/portal',expires_at:new Date(Date.now()+600000).toISOString()});
+ const grant=await store.entity('PilotGrant').create({workspace_id:ws.id,email:owner});
+ await store.entity('PilotSession').create({token_digest:hex(32),grant_id:grant.id,expires_at:new Date(Date.now()+86400000).toISOString()});
+
+ process.env.ENGAGE_RETENTION='on';
+ try{const report:any=await runRetentionMaintenance();assert.ok(report.purged>=1,JSON.stringify(report));assert.equal(report.filesPending,0,JSON.stringify(report));}
+ finally{delete process.env.ENGAGE_RETENTION;}
+
+ // Database: nothing for this customer except the staff audit chain.
+ assert.equal(await store.entity('Workspace').get(ws.id).then(()=>'kept',()=>'removed'),'removed');
+ const left:string[]=[];
+ for(const name of tenantTables)if(name!=='StaffAuditEvent'&&(await store.entity(name).filter({workspace_id:ws.id},undefined,5)).length)left.push(name);
+ assert.deepEqual(left,[]);
+ const audit=await store.entity('StaffAuditEvent').filter({workspace_id:ws.id},undefined,50);
+ assert.ok(audit.some((row:any)=>row.action==='customer.purged'),'the purge is on the staff audit chain');
+ for(const [name,query] of [['AuthAccount',{email:owner}],['AuthSession',{account_id:account.id}],['AuthChallenge',{email:owner}],['OAuthConnection',{account_id:account.id}],['OAuthState',{account_id:account.id}],['PilotSession',{grant_id:grant.id}]] as const)
+  assert.equal((await store.entity(name).filter(query as any,undefined,5)).length,0,name);
+ // The erasure ledger record: one hashed tenant key, in the ledger file and the completed CustomerErasure row.
+ const tenantKey=createHash('sha256').update(ws.id).digest('hex');
+ assert.ok(fs.readFileSync(process.env.PRIVACY_ERASURE_LEDGER as string,'utf8').includes(tenantKey));
+ const erasure=await store.entity('CustomerErasure').filter({tenant_key:tenantKey},undefined,5);
+ assert.equal(erasure.length,1);assert.equal(erasure[0].status,'complete');assert.deepEqual(erasure[0].file_keys,[]);
+ assert.ok(!JSON.stringify(erasure[0]).includes(ws.id)&&!JSON.stringify(erasure[0]).includes(owner),'the ledger record names no customer or person');
+ // Disk: every file is gone, and nothing under storage is named after the customer.
+ for(const file of files)assert.equal(fs.existsSync(file),false,file);
+ const named=(fs.readdirSync(storage,{recursive:true}) as string[]).filter(entry=>String(entry).includes(ws.id));
+ assert.deepEqual(named,[]);
+ // The other customer, the shared member and Detent staff are untouched.
+ assert.ok(await store.entity('Workspace').get(kept.id));
+ for(const name of tenantTables)assert.ok((await store.entity(name).filter({workspace_id:kept.id},undefined,1)).length,name);
+ assert.ok(fs.existsSync(join(storage,'support',kept.id,keptShot.key)));
+ assert.ok(await store.entity('AuthAccount').get(sharedAccount.id));
+ assert.ok(await store.entity('AuthAccount').get(staffAccount.id));
+});
+
 async function staffToken(email:string,staff_role:'owner'|'administrator'){
  const admin=await import('../../server/shared/admin-auth.ts');
  const salt=admin.secret(),adminPassword='staff-'+randomBytes(16).toString('hex');

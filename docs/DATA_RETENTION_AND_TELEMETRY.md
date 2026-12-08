@@ -8,7 +8,28 @@ Raw conversations are copied into ConversationArchive using AES-256-GCM with a k
 
 Normal history excludes expired/archived records. Super-admin archive access requires a purpose and writes ArchiveAccessAudit. Expired archives cannot be read through the API even before the next sweep. After 90 days, minimal session reporting records are also removed. Saved leads, bookings, approved business knowledge and adopted guidance are separate records with separate retention purposes. This release does not invent a lawful basis or a universal policy for those records.
 
-On contract-end purge, all entities with workspace_id are deleted together with the workspace. Private uploaded files have durable cleanup jobs; paths are restricted to validated generated file keys inside STORAGE_PATH. Shared login accounts and shared platform guidance are not deleted. Failed physical cleanup is retained for retry. An erasure tombstone is flushed to `C:\DetentData\engage-dev\privacy-erasure-ledger.jsonl` before database deletion (or PRIVACY_ERASURE_LEDGER if explicitly configured). It contains only a hashed tenant identifier and time. Secure it with the service/data-directory ACLs and back it up separately from SQL. On startup, earlier database restores are reconciled against that ledger before requests are served. **Do not restore an old erasure ledger over the current one.**
+On contract-end purge, all entities with workspace_id are deleted together with the workspace, except the staff audit chain (below). Private files have durable cleanup jobs; paths are restricted to validated generated file keys inside STORAGE_PATH. Failed physical cleanup is retained for retry.
+
+### Whole-customer erasure: what goes and what stays (audit #45)
+
+`applyRetention` in `server/shared/retention.ts` erases an archived customer 30 days after archiving, unless it is on legal hold. The test "whole-customer erasure leaves only the staff audit chain and the erasure ledger record" in `tests/server/security.test.ts` fills every table that carries workspace_id and every customer file location, runs the purge and checks that only the two kept items below remain.
+
+What goes:
+
+- Every row in every table that carries workspace_id: conversations, messages, encrypted archives, transcript imports, leads, bookings, callbacks, contacts, handover records and handover jobs, communication (email) records, visitor memory (held on the conversation), seller profiles, knowledge, content, support requests, background jobs, billing and usage rows, and the workspace itself.
+- Files under STORAGE_PATH: private knowledge uploads and content PDFs (`<key>.docx` or `<key>.pdf`), background job folders (`jobs/<token>/`), customer export files (`exports/<token>.zip`), support screenshots (`support/<workspaceId>/`), the answer cache, the speech cache and logos. Job folders and export files are named by a job token, not the workspace, so their keys go in the durable CustomerErasure record and are retried until deleted.
+- The customer's own sign-in accounts (the owner, administrators, members and team people with a sign-in), with their sessions, sign-in codes, calendar connections and unfinished calendar sign-ins. Pilot sign-ins for the customer's pilot grants go too.
+
+What stays, and why:
+
+- **Staff audit chain** (StaffAuditEvent rows for the customer, including the `customer.purged` entry). It is Detent's own platform-wide hash chain: deleting one customer's rows would break verification for every customer and lose the record of who archived the customer and why. It holds staff actions and settings changes, not conversations or visitor details.
+- **Erasure ledger record**: one line in the PRIVACY_ERASURE_LEDGER file and one CustomerErasure row. Both hold only the hashed tenant key and times (the row's file keys are cleared once the files are gone). They are what lets a restored backup be erased again before it is served.
+
+Not customer data, so not touched: a sign-in account whose person still belongs to another customer, or who is Detent staff (role admin); shared platform guidance and anonymised sector insights (counts across customers, never one customer's facts); platform cost and rate records; short-lived rate-limit counters, which hold only digests and expire on their own. In-process caches are cleared for the content list and expire within minutes for everything else.
+
+Outside this code: database and file backups (see below), copies held by email providers once an email was sent, and the local test outbox (`LOCAL_DATA_DIR/outbox`), which exists only when ENGAGE_LOCAL_TEST is on and never in production. Erasing one person on request is a separate action (docs/PRIVACY-REQUESTS.md).
+
+An erasure tombstone is flushed to `C:\DetentData\engage-dev\privacy-erasure-ledger.jsonl` before database deletion (or PRIVACY_ERASURE_LEDGER if explicitly configured). It contains only a hashed tenant identifier and time. Secure it with the service/data-directory ACLs and back it up separately from SQL. On startup, earlier database restores are reconciled against that ledger before requests are served. **Do not restore an old erasure ledger over the current one.**
 
 Database and file backups still need a documented expiry schedule, access restrictions and beyond-use controls. Before a restore is exposed, preserve the current ledger and encryption keys, restore into isolation, start the guarded reconciliation path, complete erasures and verify retention. Do not represent this code as a GDPR certification. The controller must document purpose, lawful basis, necessary duration, notices, access/erasure rights and any legal hold. ICO guidance: https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/data-protection-principles/a-guide-to-the-data-protection-principles/storage-limitation/ and https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/individual-rights/individual-rights/right-to-erasure/.
 
