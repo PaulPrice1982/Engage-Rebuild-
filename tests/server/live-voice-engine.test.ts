@@ -204,9 +204,9 @@ test('H-REL-2 (b): no false positives over the evaluation corpus (evaluation/jou
  assert.equal(missed,0,'Invented figures missed over '+invented);
 });
 
-test('H-REL-2 (c): LIVE_UNSOURCED_FIGURES=flag keeps today\'s behaviour exactly (nothing cut, the audit flags the figure)',async()=>{
+test('H-REL-2 (c): LIVE_UNSOURCED_FIGURES=flag (the default) keeps today\'s behaviour exactly (nothing cut, the audit flags the figure)',async()=>{
  const before=process.env.LIVE_UNSOURCED_FIGURES;
- try{process.env.LIVE_UNSOURCED_FIGURES='flag';assert.equal(unsourcedFiguresMode(),'flag');delete process.env.LIVE_UNSOURCED_FIGURES;assert.equal(unsourcedFiguresMode(),'hold','hold is the default');}
+ try{process.env.LIVE_UNSOURCED_FIGURES='hold';assert.equal(unsourcedFiguresMode(),'hold');process.env.LIVE_UNSOURCED_FIGURES='flag';assert.equal(unsourcedFiguresMode(),'flag');delete process.env.LIVE_UNSOURCED_FIGURES;assert.equal(unsourcedFiguresMode(),'flag','flag is the default (audit H-RC21-3)');}
  finally{if(before===undefined)delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=before;}
  // Flag mode: live-voice.ts passes no `figures`, so the brain runs as before this change.
  const sent:any[]=[],agent:any[]=[];
@@ -219,4 +219,32 @@ test('H-REL-2 (c): LIVE_UNSOURCED_FIGURES=flag keeps today\'s behaviour exactly 
  await brain.handle({type:'response.done',response:{id:'r2',status:'completed',output:[msg(reply)]}});
  assert.equal(agent[0].text,reply);assert.equal(agent[0].figureCut,undefined);
  assert.deepEqual(agent[0].audit.unsupported,['£200'],'The figure is flagged on the reply, as today');
+});
+
+// KNOWN RC2.2 (audit H-RC21-3): the auditor's probes, recording what `hold` does TODAY. These are wrong results kept on
+// purpose so RC2.2 can see them change; hold is off by default for this reason. Do not "fix" them by weakening a check.
+test('KNOWN RC2.2: hold mode today cuts these correct answers (false cuts) and misses a price the visitor said first',()=>{
+ const cuts=(reply:string,support:string[])=>!!unsupportedFigureSoFar(reply,support,{final:true});
+ assert.equal(cuts('We open at 9:30.',['We open at 9.30am.']),true,'"9:30" against "9.30am": cut today (RC2.2: times)');
+ assert.equal(cuts('We open at 9.30am.',['We open at 9:30.']),true,'"9.30am" against "9:30": cut today (RC2.2: times)');
+ assert.equal(cuts('We are open 7 days a week.',['Open every day.']),true,'"7 days a week" against "Open every day": cut today (RC2.2: number words)');
+ assert.equal(cuts('You can bring up to 3 guests.',['Brides may bring three guests.']),true,'"up to 3 guests" against "three guests": cut today (RC2.2: number words)');
+ assert.equal(cuts('Appointments last 90 minutes.',['Appointments last an hour and a half.']),true,'"90 minutes" against "an hour and a half": cut today (RC2.2: units)');
+ assert.equal(cuts('Book 2 weeks ahead.',['Please book two weeks ahead.']),true,'"Book 2 weeks ahead." against "two weeks": cut today (RC2.2: number words)');
+ assert.equal(cuts('Yes, that one is £500.',['Is the Ava gown £500?']),false,'A made-up price confirmed from the visitor\'s own words: missed today (RC2.2: visitor currency is not support)');
+ assert.match(FIGURE_CORRECTION,/get back to you/,'The correction always offers a callback today, also on guarded and no-callback calls (RC2.2)');
+});
+
+test('H-RC21-3: with the default (flag) nothing is cut, even for a figure nothing supports, and nothing extra is sent',async()=>{
+ const before=process.env.LIVE_UNSOURCED_FIGURES;delete process.env.LIVE_UNSOURCED_FIGURES;
+ try{assert.equal(unsourcedFiguresMode(),'flag');}finally{if(before!==undefined)process.env.LIVE_UNSOURCED_FIGURES=before;}
+ const sent:any[]=[],agent:any[]=[];
+ const brain=createLiveVoiceBrain({send:e=>sent.push(e),tools:async()=>({results:[]}),saveVisitor:async()=>({id:'m1'}),saveAgent:async reply=>{agent.push(reply);return {};},onTurn:()=>{}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'When do you open?'});
+ const reply='We open at 9:30 and appointments last 90 minutes.';
+ await stream(brain,'r1',reply,2);
+ await brain.handle({type:'response.done',response:{id:'r1',status:'completed',output:[msg(reply)]}});
+ assert.deepEqual(sent,[],'No cancel, no clear, no correction');
+ assert.equal(agent[0].text,reply);assert.equal(agent[0].figureCut,undefined);
 });

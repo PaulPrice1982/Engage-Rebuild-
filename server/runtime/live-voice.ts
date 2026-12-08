@@ -462,7 +462,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
    // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
    formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),
-   // H-REL-2: with LIVE_UNSOURCED_FIGURES=hold (default) a figure nothing supports is stopped as it streams and corrected.
+   // H-REL-2: with LIVE_UNSOURCED_FIGURES=hold a figure nothing supports is stopped as it streams and corrected. Off by
+   // default (flag): hold is not yet reliable (RC2.1 audit H-RC21-3; RC2.2).
    ...(unsourcedFiguresMode()==='hold'?{figures:{onCut:()=>sendProvider(sayExactly(FIGURE_CORRECTION)),
     support:()=>[opening,VOICE_WARNING_INSTRUCTIONS,VOICE_TIME_UP_INSTRUCTIONS,...liveApproved.flatMap((a:any)=>[a.question,a.answer]),liveFactsContext(live.state),...guidance,...historyTexts]}}:{}),
    ...(prefetching?{prefetch:(name:string,args:any)=>{if(PREFETCHABLE.has(name))void runTool(name,args,{search:knowledgeSearch,guidance:()=>null,record:()=>null,booking:()=>null}).catch(()=>{});}}:{}),

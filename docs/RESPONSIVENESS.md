@@ -244,6 +244,16 @@ in that path.
 
 ## RC2.1: unsupported figures in Live voice (H-REL-2)
 
+**Status (audit H-RC21-3, 08/12/2026): off by default (`LIVE_UNSOURCED_FIGURES=flag`).** The mechanism below is
+accepted, but `hold` is not yet reliable and is planned for RC2.2. It cuts correct answers: "9:30" against "9.30am"
+(both ways), "7 days a week" against "Open every day", "up to 3 guests" against "three guests", "90 minutes" against
+"an hour and a half", and "Book 2 weeks ahead." against "two weeks". It misses a made-up price the visitor said first
+("is the Ava gown £500?", "Yes, that one is £500"). Its correction always offers a callback, including on guarded
+calls and calls with no callback route. These cases are kept as tests of today's `hold` behaviour, marked RC2.2.
+RC2.2: normalise times, number words and units; stop counting currency figures from the visitor as support; use a
+correction without an offer on guarded and no-callback calls; widen the corpus. With `flag` (default) the reply
+audit flags the figure, as before. The rest of this section describes `hold`.
+
 On a Live voice call a figure (price, duration, date, amount) that nothing supported could still be spoken: the reply
 audit only flagged it afterwards. Live's audio streams from OpenAI to the browser, so the fix works like the form cut
 above: on Live's spoken transcript as it streams, which runs ahead of the audio.
@@ -260,14 +270,15 @@ above: on Live's spoken transcript as it streams, which runs ahead of the audio.
   which are server data), the visitor's earlier words in the call, the replayed conversation, the opening, the
   adopted guidance and the server's time-limit wording. Figures are compared by their number, so "£950", "950 pounds"
   and "£950.00" are one figure.
-- **Switch.** `LIVE_UNSOURCED_FIGURES=hold` (default) or `flag`. With `flag` the brain is given no figure check and
+- **Switch.** `LIVE_UNSOURCED_FIGURES=flag` (default) or `hold`. With `flag` the brain is given no figure check and
   behaves exactly as before: the reply plays and the audit flags the figure.
 - **Model input unchanged.** Nothing is added to Live's instructions or tools. lat-equiv against 34c65e1: identical
   for 25 cases and 136 model requests.
 - **False positives.** Over evaluation/journeys.json (200 journeys), 2,400 supported replies (each approved figure
   sentence in three forms), each streamed in 1, 4 and 9 character pieces: 0 cut. 800 invented figures: 0 missed.
   Those 200 journeys share only 4 distinct facts with figures, so this corpus is narrow. The e2e voice, form and live
-  tests and the 25 lat-equiv cases also ran with `hold` and nothing was cut.
+  tests and the 25 lat-equiv cases also ran with `hold` and nothing was cut. The auditor's probes above show the corpus
+  missed real false cuts.
 - **Limits.** A figure said in words ("nine hundred and fifty pounds") is not caught, as in the reply audit. Realtime
   transcripts often write numbers as words, so a real-key test on Dev should count how often that happens. How much of
   the sentence is heard before the stop depends on how far the transcript runs ahead of the audio (step 6 of

@@ -52,9 +52,10 @@ export const TRANSCRIPT_WAIT_MS=2000;
 // H-REL-2 (RC2.1): a figure (price, duration, date, amount) Live says that nothing supports is stopped as its words
 // stream in, the way formCut stops a form question. Support is what auditReply uses (this call's knowledge lookups, the
 // core pack, approved answers, the visitor's words) plus the call's other lookup results and server wording.
-// LIVE_UNSOURCED_FIGURES=hold (default) stops and corrects; flag keeps today's behaviour (the audit flags the reply).
+// LIVE_UNSOURCED_FIGURES=flag (default, RC2.1 audit H-RC21-3) keeps today's behaviour: the audit flags the reply.
+// hold stops and corrects, but is not yet reliable (false cuts on times, number words and durations): RC2.2.
 export const FIGURE_CORRECTION='Sorry, I\'ll need to check that figure with the team. Would you like them to get back to you?';
-export const unsourcedFiguresMode=()=>String(process.env.LIVE_UNSOURCED_FIGURES||'').toLowerCase()==='flag'?'flag':'hold';
+export const unsourcedFiguresMode=()=>String(process.env.LIVE_UNSOURCED_FIGURES||'').toLowerCase()==='hold'?'hold':'flag';
 // The number in a figure, so "£150", "150" and "150.00" are one figure; a figure differs when its number differs.
 const figureNumber=(figure:string)=>{const n=Number(String(figure).replace(/[^\d.]/g,'').replace(/\.$/,''));return Number.isFinite(n)?String(n):'';};
 // The figures in `text` that nothing in `support` has, counting only figures whose digits are complete (a following
