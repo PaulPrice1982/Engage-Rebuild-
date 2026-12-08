@@ -422,7 +422,7 @@ Findings sent to the orchestrator:
 - **F1 (High, fix-gating).** The staff console offers the Claude (Anthropic) and ElevenLabs integration pages. `AdminIntegrations.jsx:23` calls `getAIIntegrationStatus` with `anthropic`, which returns 400 because `ai.ts:4` is OpenAI-only. Console errors for owners and administrators.
 - **F2 (Medium, assembler or e2e-portal owner).** The e2e-portal test still expects the day-one-off menus, so it is stale.
 - **F3 (Medium).** In the e2e-portal embed journey, `locator('textarea')` matches 2 elements because "Talk to a person" now opens the form. The rest of that journey (stop, kill switch) was cut short.
-- **F4 (pending re-run).** The lifecycle stage filter and sort by health on the server-paged Customers list fail.
+- **F4 (cloud-int session, due 02:30).** The lifecycle stage filter and sort by health on the server-paged Customers list fail **deterministically, in 2 of 2 runs**. The root cause is still to be found: either the parameters are ignored or the script reads before the fetch resolves.
 - **F5 (Low, buildSnippet).** The embed snippet carries the proactive runtime even when proactive is off. The "center" and "undefined" text checks hit the code box.
 
 ### Pre-audit 11: voice injection check, fix-live 6a5170e (08/12/2026, about 00:20 UTC)
