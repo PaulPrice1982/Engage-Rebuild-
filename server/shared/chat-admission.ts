@@ -61,6 +61,26 @@ export async function dailyUsage(value:(scope:string,key:string,o:{windowMs:numb
  return counts.reduce((a,b)=>a+(Number(b)||0),0);
 }
 
+// Counts one message against the customer's minute and day usage. Measures only: it never refuses.
+async function countUsage(counter:Counter,workspace:any,limits:ReturnType<typeof admissionLimits>){
+  const taken:[string,string,number][]=[];
+  // The customer's minute usage: counted up to its alert threshold; a hit over it is the minute alert, not a refusal.
+  const shard=Math.floor(Math.random()*USAGE_SHARDS),minuteKey=shardKey(workspace.id,shard),dayKey=shardKey(workspace.id,shard);
+  const minute=await counter.hit('chat-minute',minuteKey,{windowMs:MINUTE,limit:Math.max(1,Math.ceil(limits.minute/USAGE_SHARDS))});
+  if(minute.allowed)taken.push(['chat-minute',minuteKey,MINUTE]);
+  await counter.hit('chat-day',dayKey,{windowMs:DAY,limit:UNCAPPED});taken.push(['chat-day',dayKey,DAY]);
+  // One read per message: this shard's count times the shard count estimates the day; all shards are summed only when
+  // the estimate nears the 80% alert, so the alert figures (and emails) use the exact total.
+  // Near the alert, the exact total is read at most every EXACT_REFRESH_MS per customer per process (it was read on every
+  // message: 8 extra reads a message for a busy customer past 70% of the allowance), and added to since locally.
+  let day=0;
+  if(counter.value){const own=await counter.value('chat-day',dayKey,{windowMs:DAY}).catch(()=>0);day=own*USAGE_SHARDS;
+   if(day>=limits.day*0.7){const window=Math.floor(Date.now()/DAY),memo=exactDay.get(workspace.id);
+    if(memo&&memo.window===window&&Date.now()-memo.at<EXACT_REFRESH_MS){memo.total++;day=memo.total;}
+    else{day=await dailyUsage(counter.value,workspace.id);exactDay.set(workspace.id,{window,at:Date.now(),total:day});if(exactDay.size>10_000)exactDay.delete(exactDay.keys().next().value as string);}}}
+  return {taken,usage:{day,allowance:limits.day,minuteOver:!minute.allowed,minuteLimit:limits.minute}};
+}
+
 // Shared-counter admission. Takes a hit from each abuse limit (refusing if one is over, and giving back any hits already
 // taken), then counts the message against the customer's minute and day usage. Returns {refused:null, release, usage}
 // when admitted (release() gives every hit back if the turn is then not recorded), or {refused:'visitor'}.
@@ -77,21 +97,19 @@ export function counterAdmission(counter:Counter,env:any=process.env){
    if(!result.allowed){await giveBack();return {refused:'visitor' as const};}
    taken.push([scope,key,MINUTE]);
   }
-  // The customer's minute usage: counted up to its alert threshold; a hit over it is the minute alert, not a refusal.
-  const shard=Math.floor(Math.random()*USAGE_SHARDS),minuteKey=shardKey(workspace.id,shard),dayKey=shardKey(workspace.id,shard);
-  const minute=await counter.hit('chat-minute',minuteKey,{windowMs:MINUTE,limit:Math.max(1,Math.ceil(limits.minute/USAGE_SHARDS))});
-  if(minute.allowed)taken.push(['chat-minute',minuteKey,MINUTE]);
-  await counter.hit('chat-day',dayKey,{windowMs:DAY,limit:UNCAPPED});taken.push(['chat-day',dayKey,DAY]);
-  // One read per message: this shard's count times the shard count estimates the day; all shards are summed only when
-  // the estimate nears the 80% alert, so the alert figures (and emails) use the exact total.
-  // Near the alert, the exact total is read at most every EXACT_REFRESH_MS per customer per process (it was read on every
-  // message: 8 extra reads a message for a busy customer past 70% of the allowance), and added to since locally.
-  let day=0;
-  if(counter.value){const own=await counter.value('chat-day',dayKey,{windowMs:DAY}).catch(()=>0);day=own*USAGE_SHARDS;
-   if(day>=limits.day*0.7){const window=Math.floor(Date.now()/DAY),memo=exactDay.get(workspace.id);
-    if(memo&&memo.window===window&&Date.now()-memo.at<EXACT_REFRESH_MS){memo.total++;day=memo.total;}
-    else{day=await dailyUsage(counter.value,workspace.id);exactDay.set(workspace.id,{window,at:Date.now(),total:day});if(exactDay.size>10_000)exactDay.delete(exactDay.keys().next().value as string);}}}
-  return {refused:null,release:giveBack,usage:{day,allowance:limits.day,minuteOver:!minute.allowed,minuteLimit:limits.minute}};
+  const counted=await countUsage(counter,workspace,limits);taken.push(...counted.taken);
+  return {refused:null,release:giveBack,usage:counted.usage};
+ };
+}
+
+// RC2.1: spoken turns in a Live voice call count toward the same daily and per-minute usage as typed messages (one
+// spoken visitor turn counts as one visitor message) and raise the same alerts. There is no abuse limit on this path:
+// a call is already limited by voice capacity and call length, and a spoken turn is never refused. Same return shape
+// as counterAdmission, with refused always null.
+export function counterUsageOnly(counter:Counter,env:any=process.env){
+ return async(workspace:any,_visitorKey:string='',_address:string='')=>{
+  const {taken,usage}=await countUsage(counter,workspace,admissionLimits(workspace,env));
+  return {refused:null,release:()=>Promise.all(taken.map(([s,k,w])=>counter.release(s,k,{windowMs:w}))).then(()=>{}),usage};
  };
 }
 

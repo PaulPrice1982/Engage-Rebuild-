@@ -582,3 +582,28 @@ test('RC2 voice: booking without the form carries on into the shop\'s booking st
  assert.ok(!stored.some((t:string)=>/Of course, done/.test(t)));
  await c.stop();
 });
+
+test('RC2.1 usage alerts: each spoken turn counts as one visitor message toward the daily and long-conversation alerts, and the call carries on',async()=>{
+ const {forgetSeenAlerts,messageUsage}=await import('../../server/shared/usage-limits.ts');
+ const {counterValue}=await import('../../server/runtime/coordination.ts');
+ forgetSeenAlerts();
+ const workspace=await plainWorkspace({daily_message_limit:5,conversation_message_alert:10,owner_email:'owner-'+randomUUID().slice(0,6)+'@harbour.example'});
+ const v=visitor(workspace.embed_key),before=outbox().length;
+ const c=await startCall(v);assert.equal(c.started.status,200,JSON.stringify(c.started.data));
+ await store.entity('Conversation').update(v.session.conversationId,{message_count:40});
+ for(const [question,answer] of [['Do you sell veils?','Yes, veils start at £150.'],['And gowns?','Gowns start at £1,200.'],['Can I come in?','You are very welcome to visit.'],['Is Saturday busy?','Saturdays are popular, so book ahead.'],['Thank you','You are welcome.']]){
+  c.speak(question);c.respond([say(answer)]);const turn=await c.turn();assert.equal(turn.interrupted,false,'every spoken turn is answered past the allowance');
+ }
+ const usage=await until(async()=>{const u=await messageUsage({entities:{UsageAlert:store.entity('UsageAlert')}},workspace,{value:counterValue});return u.used>=5&&u;},4000,'five spoken turns counted');
+ assert.equal(usage.used,5,'one visitor message per spoken turn, not per minute or per reply');
+ const rows=await until(async()=>{const r=(await store.entity('UsageAlert').filter({workspace_id:workspace.id})).filter((a:any)=>a.kind==='daily_messages');return r.length>=2&&r.every((a:any)=>a.status!=='sending')&&r;},5000,'the daily alerts');
+ assert.deepEqual(rows.map((a:any)=>a.threshold).sort((a:number,b:number)=>a-b),[80,100],'once at 80% and once at 100%');
+ const mail=await until(()=>{const m=outbox().slice(before).filter((x:any)=>x.to===workspace.owner_email&&/visitor message allowance/.test(x.subject));return m.length>=2&&m;},5000,'two alert emails');
+ assert.match(mail[0].body,/spoken turns in voice calls: each thing a visitor says in a call counts as one message/);
+ assert.match(mail[0].body,/Voice minutes are counted separately/);assert.doesNotMatch(mail.map((m:any)=>m.subject+m.body).join(' '),/\u2014/);
+ const long=await until(async()=>(await store.entity('UsageAlert').filter({workspace_id:workspace.id})).find((a:any)=>a.kind==='conversation_length'),4000,'the long-conversation alert');
+ assert.equal(long.conversation_id,v.session.conversationId);
+ assert.ok((await store.entity('Conversation').get(v.session.conversationId)).length_alert_at,'the conversation is flagged');
+ assert.equal(findLiveVoice(c.lease.id,c.lease.secret,workspace.id,v.session.conversationId)?.closed,false,'an alert never ends the call');
+ await c.stop();
+});

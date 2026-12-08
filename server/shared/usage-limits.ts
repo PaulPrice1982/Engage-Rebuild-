@@ -3,6 +3,9 @@
 // UsageAlert (the same table as the plan allowance alerts in shared/billing.ts, with its own kinds), which shows as a
 // notice in the customer's Command Centre and a flag in the Detent staff console. The daily allowance also emails the
 // workspace owner at 80% and at 100%.
+// RC2.1: a visitor message is typed or spoken. Each spoken visitor turn in a Live voice call counts as one message
+// (runtime/live-voice.ts), so a voice-heavy day is not under-counted. Call minutes are not part of this count; they
+// have the plan's monthly voice minute alerts (shared/billing.ts).
 //
 // Kinds (cycle is the UTC day, YYYY-MM-DD, the same day the daily counter uses):
 //  daily_messages       threshold 80 or 100 (% of the daily allowance), emailed once each a day
@@ -50,6 +53,7 @@ export function dailyAlertEmail(workspace:any,{threshold,used,allowance}:{thresh
  const name=String(workspace.business_name||'Your business');
  return {subject:(isDev()?'[Dev] ':'')+'Engage usage: '+threshold+'% of today’s visitor message allowance',
   body:name+': your website assistant has handled '+used.toLocaleString('en-GB')+' visitor messages today, '+threshold+'% of the '+allowance.toLocaleString('en-GB')+' a day in your plan.\n\n'
+   +'Visitor messages include typed messages and spoken turns in voice calls: each thing a visitor says in a call counts as one message, however long the call. Voice minutes are counted separately against your plan’s monthly allowance.\n\n'
    +'This is an alert only. Your assistant keeps answering every visitor. Open your Engage Command Centre to see today’s usage, or contact Detent if you expect this level of use to continue.\n\n'
    +'Days run from midnight to midnight UTC.'};
 }
@@ -93,6 +97,7 @@ export async function messageUsage(service:any,workspace:any,{value,now=new Date
 }
 
 // One plain sentence for the customer, or '' when there is nothing to say.
+// "Visitor messages" are typed messages and spoken turns in voice calls (see the note at the top of this file).
 export function usageNotice({used,allowance,alerts}:{used:number,allowance:number,alerts:any[]}){
  const kinds=new Set(alerts.map(row=>row.kind));
  const parts:string[]=[];

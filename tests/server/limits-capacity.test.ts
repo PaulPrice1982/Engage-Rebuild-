@@ -323,3 +323,28 @@ test('a threshold crossed by many turns at once takes the alert lock once per pr
  await assert.rejects(raiseAlert(service,{id:'ws-retry'},{kind:'daily_messages',threshold:100,lock:failing}));
  assert.ok(await raiseAlert(service,{id:'ws-retry'},{kind:'daily_messages',threshold:100,lock}),'retried after a failure');
 });
+
+test('RC2.1: spoken turns are counted on the shared usage counters with no abuse limit, so a voice turn is never refused',async()=>{
+ const {counterUsageOnly,counterAdmission}=await import('../../server/shared/chat-admission.ts');
+ const counts=new Map<string,number>(),released:string[]=[];
+ const counter={hit:async(scope:string,key:string,{limit}:{windowMs:number,limit:number})=>{const k=scope+'|'+key,n=(counts.get(k)||0)+1;if(n>limit)return {allowed:false};counts.set(k,n);return {allowed:true};},
+  release:async(scope:string,key:string)=>{released.push(scope);counts.set(scope+'|'+key,(counts.get(scope+'|'+key)||1)-1);},
+  value:async(scope:string,key:string)=>counts.get(scope+'|'+key)||0};
+ const ws={id:'ws-spoken',visitor_minute_limit:5,daily_message_limit:1000,minute_message_limit:8};
+ const spoken=counterUsageOnly(counter,{});
+ const verdicts=[];for(let i=0;i<40;i++)verdicts.push(await spoken(ws,'same-caller'));
+ assert.ok(verdicts.every(v=>v.refused===null),'40 spoken turns in a minute from one caller: none refused (the typed abuse limit is 5 here)');
+ assert.ok(![...counts.keys()].some(k=>k.startsWith('chat-visitor')||k.startsWith('chat-address')),'no abuse counter is touched on the voice path');
+ const day=[...counts].filter(([k])=>k.startsWith('chat-day|')).reduce((n,[,c])=>n+c,0);
+ assert.equal(day,40,'each spoken turn is one message on the same daily counter typed chat uses');
+ assert.equal(verdicts.at(-1).usage.minuteOver,true,'a busy minute of speech raises the busy-minute alert');
+ await verdicts[0].release();assert.ok(released.includes('chat-day'),'release gives the hit back, as for typed chat');
+ // Typed chat keeps its abuse limit and counts on the same counters.
+ const typed=counterAdmission(counter,{});
+ const results=[];for(let i=0;i<6;i++)results.push((await typed(ws,'typist')).refused);
+ assert.deepEqual(results,[null,null,null,null,null,'visitor']);
+ const voice=read('server/runtime/live-voice.ts');
+ assert.match(voice,/void countSpokenTurn\(\)/,'Live engine: each saved spoken turn is counted, never awaited');
+ assert.match(voice,/admission:dependencies\.usageAdmission\|\|spokenTurnUsage/,'pipeline voice: turns use the usage-only counter, not the typed abuse limit');
+ for(const name of ['counterHit','counterRelease','counterValue'])assert.match(voice,new RegExp('outsideTransaction\\(\\(\\)=>'+name+'\\('),name+' runs outside the turn transaction');
+});

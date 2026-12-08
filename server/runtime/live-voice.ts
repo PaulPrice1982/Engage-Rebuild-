@@ -18,7 +18,8 @@ import {assistantOpening,readAssistantBehaviour,withVoiceDisclosure} from '../sh
 import {issueClip,applyReceipts,unheardQuestionPatch,createWaiter,settledResponses,deliveryPatch,confirmationPending,reviewDeliveryFrom,clipStillPlaying} from '../shared/voice-delivery.ts';
 import {voiceOpening} from '../shared/mode-switch.ts';
 import {voiceAdmission,voiceAdmissionCounts,deliverySummary,voiceCallLimitMs,VOICE_BUSY_LINE} from '../shared/voice-capacity.ts';
-import {platformVoiceFull,voiceCapacityAlerts} from '../shared/usage-limits.ts';
+import {platformVoiceFull,voiceCapacityAlerts,recordUsageAlerts} from '../shared/usage-limits.ts';
+import {counterUsageOnly} from '../shared/chat-admission.ts';
 import {sendEmail} from './integrations.ts';
 import {startVoiceTimers,voiceNotice,VOICE_WARNING_INSTRUCTIONS,VOICE_TIME_UP_INSTRUCTIONS} from '../shared/voice-timer.ts';// v0.7 limits
 import {knownAnswers} from '../shared/bd.ts';
@@ -63,7 +64,13 @@ import {liveCorePack} from '../shared/live-core.ts';
 import {offReason,readPlatformSwitch,SWITCHED_OFF_LINE} from '../shared/kill-switch.ts';
 
 const sessions=new Map();
-import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID} from './coordination.ts';
+import {leaseAcquire,leaseRelease,leaseHolder,PROCESS_ID,counterHit,counterRelease,counterValue} from './coordination.ts';
+import {outsideTransaction} from './store.ts';
+// RC2.1: each spoken visitor turn counts as one visitor message toward the customer's daily and per-minute usage alerts
+// (shared/chat-admission.ts counterUsageOnly), on the same shared counters as typed chat (outside the turn transaction,
+// as in server/app.ts). Alerts only: a spoken turn is never refused. Call minutes are not counted here; they stay with
+// the plan's monthly voice minute alerts (shared/billing.ts).
+const spokenTurnUsage=counterUsageOnly({hit:(...a:Parameters<typeof counterHit>)=>outsideTransaction(()=>counterHit(...a)),release:(...a:Parameters<typeof counterRelease>)=>outsideTransaction(()=>counterRelease(...a)),value:(...a:Parameters<typeof counterValue>)=>outsideTransaction(()=>counterValue(...a))});
 import {sqliteEnabled} from './store-sqlite.ts';
 import {PENDING_STATUS,answeredResponse} from '../shared/conversation-turns.ts';
 import {platformGuardrails} from '../shared/platform-guardrails.mjs';
@@ -293,7 +300,7 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
     const request=new Request(req.url,{method:'POST',headers,body:JSON.stringify({key:body.key,hostOrigin:body.hostOrigin,_pilotSession:body._pilotSession,conversationId:conversation.id,sessionToken:body.sessionToken,message:question,turnId:control?.turnId,formVersion:control?.formVersion??entry.formVersion,fieldEdits:control?.fieldEdits,inputMode:'voice',testHarness:body.testHarness===true})});
     const client=createClientFromRequest(request),access=await voiceAccess(client,request,body);
     if(access.error||!await validVoiceSession(client,access.workspace,conversation.id,body.sessionToken))throw Error('Voice access ended.');
-    const result=await conversationTurn(request,realtime?{...control,settleConfirmation:control?.formVersion===undefined}:control);
+    const result=await conversationTurn(request,{...(realtime?{...control,settleConfirmation:control?.formVersion===undefined}:control),admission:dependencies.usageAdmission||spokenTurnUsage});
     if(control?.fieldEdits&&result.status===400){const error=await result.json();return {formEditErrors:error.fields||{details:error.error},answer:'Check the edited details.'};}
     if(result.status===409||result.status===PENDING_STATUS){const refreshed=await voiceAccess(client,request,body);const fresh=!refreshed.error&&await validVoiceSession(client,refreshed.workspace,conversation.id,body.sessionToken);if(fresh?.voice_form){const form=formPayload(fresh.voice_form);entry.formVersion=form.version;return {...(control?.fieldEdits?{formEditErrors:{details:'The request changed. Check the latest details before editing.'}}:{}),answer:'The request changed. '+form.question,conversationId:conversation.id,sessionToken:body.sessionToken,bd:{state:form.active?'details_required':'requested',detailsRequired:form.active,qualifiedForHandoff:true,requestType:form.kind,voiceForm:form}};}}
     if(!answeredResponse(result))throw Error('Answer unavailable');const reply=await result.json();if(!reply.knowledgeReview)entry.formVersion=reply.bd?.voiceForm?.version;return reply;
@@ -437,9 +444,14 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    const recorded=readLiveForm(fresh).form;const formKey=(form:any)=>form?[form.status,form.kind,(form.fields||[]).map((f:any)=>f.key).join(',')].join('|'):'';if(formKey(recorded)===formKey(live.form))return;
    live.form=recorded;live.formShown=recorded?.status==='open';if(recorded)live.keptBd=null;refreshInstructions();};
   const stopFormWatch=onFormChange(conversation.id,()=>{void formFromChat();});
+  // RC2.1: the spoken turn counts toward the daily and per-conversation usage alerts, as a typed message does in
+  // chatWithAgent. Never awaited: counting or an alert email never delays or stops the call.
+  const countSpokenTurn=()=>dbContext.run(undefined,async()=>{const verdict=await (dependencies.usageAdmission||spokenTurnUsage)(workspace);
+   const fresh:any=await entity('Conversation').get(conversation.id).catch(()=>conversation);
+   await recordUsageAlerts({service,workspace,usage:verdict.usage,conversation:fresh,conversationLength:(Number(fresh?.message_count)||0)+1,lock:(key:string,work:any)=>atomic(key,work)});}).catch(()=>{});
   const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
    saveVisitor:async(text:string)=>{const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'visitor',content:text,channel:'voice',input_mode:'voice',sources:[],grounded:false});
-    lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};void formFromChat();return message;},
+    lastVisitor={id:message.id,text,at:Date.parse(message.created_date)||Date.now()};void formFromChat();void countSpokenTurn();return message;},
    // The typed-chat guards (visitor-guard.ts) on every spoken turn. A bare "no thanks" after a question answers it.
    // v0.7 live (merged with e2e-voice): the brain cancels Live's reply and says the fixed wording; the rest of the call
    // is told not to qualify, offer or sell (GUARDED_VOICE_NOTE).
