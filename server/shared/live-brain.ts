@@ -228,10 +228,12 @@ export function auditReply(reply:string,{lookups=[],visitor='',approved=[]}:{loo
 }
 
 // RC2.1 H-REL-2: what typed chat does with a figure no lookup, the core pack, an earlier reply, an approved answer or
-// the visitor's own message contains. "hold" (the default) removes each sentence holding one and says the figure will be
+// the visitor's own message contains. "hold" removes each sentence holding one and says the figure will be
 // checked with the team instead; "flag" keeps today's behaviour (the reply is shown as written and only marked not
-// grounded). LIVE_UNSOURCED_FIGURES=flag switches back. Local string work only: no model call, nothing added to the reply time.
-export const UNSOURCED_FIGURE_DEFAULT:'hold'|'flag'='hold';
+// grounded) and is the default for RC2.1: the auditor's probes found false cuts of correct answers in hold ("9:30" against
+// "9.30am", "7 days a week", "3 guests" against "three", "90 minutes" against "an hour and a half", "2 weeks") and a
+// missed figure taken from the visitor's own question, so hold is RC2.2 work. LIVE_UNSOURCED_FIGURES=hold switches it on. Local string work only: no model call, nothing added to the reply time.
+export const UNSOURCED_FIGURE_DEFAULT:'hold'|'flag'='flag';
 export const UNSOURCED_FIGURE_LINE='I\'ll need to check that figure with the team. Would you like them to get back to you?';
 export const unsourcedFigureMode=(env:any=process.env):'hold'|'flag'=>{const value=String(env?.LIVE_UNSOURCED_FIGURES||'').trim().toLowerCase();return value==='hold'||value==='flag'?value:UNSOURCED_FIGURE_DEFAULT;};
 // Removes every sentence that holds one of the unsupported figures (as auditReply reports them) and adds the check line

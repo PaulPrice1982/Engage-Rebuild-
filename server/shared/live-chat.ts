@@ -367,7 +367,7 @@ export async function liveChatTurn(ctx:any){
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
  const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
- // RC2.1 H-REL-2: in hold mode (the default) each sentence with an unsupported figure is removed before the reply is
+ // RC2.1 H-REL-2: in hold mode (LIVE_UNSOURCED_FIGURES=hold; flag is the RC2.1 default) each sentence with an unsupported figure is removed before the reply is
  // shown, saved or released, and the visitor is told the figure will be checked with the team. The audit above is
  // unchanged and kept in the trace; figures_held and the removed sentences are recorded for staff. flag mode
  // (LIVE_UNSOURCED_FIGURES=flag) shows the reply as written, as before.

@@ -194,9 +194,9 @@ test('RC2.1 holding lines: 50 in rotation, none repeated in a conversation, neve
 // RC2.1 H-REL-2: a figure Live gives that no lookup, core pack, earlier reply, approved answer or the visitor's own
 // words contain is held in typed chat (LIVE_UNSOURCED_FIGURES=hold, the default): the sentence holding it is replaced by
 // the check line before anything is shown, released or saved. flag restores the previous behaviour exactly.
-async function figureTurn({reply,holdingText='Let me find that for you.',mode,passage='Synthetic Garden Rooms installs insulated garden offices across Surrey.',message='Can you install a garden office?',workspaceExtra={},before}:{reply:string,holdingText?:string,mode?:string,passage?:string,message?:string,workspaceExtra?:any,before?:{message:string,reply:string}}){
+async function figureTurn({reply,holdingText='Let me find that for you.',mode='hold',passage='Synthetic Garden Rooms installs insulated garden offices across Surrey.',message='Can you install a garden office?',workspaceExtra={},before}:{reply:string,holdingText?:string,mode?:string,passage?:string,message?:string,workspaceExtra?:any,before?:{message:string,reply:string}}){
  const saved={key:process.env.OPENAI_API_KEY,mode:process.env.LIVE_UNSOURCED_FIGURES};
- process.env.OPENAI_API_KEY='test-key';if(mode===undefined)delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=mode;
+ process.env.OPENAI_API_KEY='test-key';if(mode==='unset')delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=mode;
  try{
   const search=async()=>({hasSources:true,indexStatus:'reused',search:()=>[{id:'chunk-1',source_id:'source-1',source_title:'Services',content:passage}]});
   const ctx=await fixture({workspaceExtra,modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:search}}});
@@ -212,9 +212,9 @@ async function figureTurn({reply,holdingText='Let me find that for you.',mode,pa
   if(saved.mode===undefined)delete process.env.LIVE_UNSOURCED_FIGURES;else process.env.LIVE_UNSOURCED_FIGURES=saved.mode;}
 }
 
-test('H-REL-2 hold (default): an invented price never reaches the visitor, the early answer or saved history; other sentences are kept',()=>withNonGuidedOrigin(async()=>{
+test('H-REL-2 hold (LIVE_UNSOURCED_FIGURES=hold): an invented price never reaches the early answer (onAnswerReady), the visitor or saved history; other sentences are kept',()=>withNonGuidedOrigin(async()=>{
  const {UNSOURCED_FIGURE_LINE,unsourcedFigureMode}=await import('../../server/shared/live-brain.ts');
- assert.equal(unsourcedFigureMode({}),'hold');assert.equal(unsourcedFigureMode({LIVE_UNSOURCED_FIGURES:' FLAG '}),'flag');assert.equal(unsourcedFigureMode({LIVE_UNSOURCED_FIGURES:'nonsense'}),'hold');
+ assert.equal(unsourcedFigureMode({}),'flag','RC2.1 default: flag (hold is RC2.2)');assert.equal(unsourcedFigureMode({LIVE_UNSOURCED_FIGURES:' HOLD '}),'hold');assert.equal(unsourcedFigureMode({LIVE_UNSOURCED_FIGURES:'nonsense'}),'flag');
  const t=await figureTurn({reply:'Yes, we install insulated garden offices across Surrey. A garden office costs £7,000. We handle the whole build.',holdingText:'One moment, our offices start at £6,500.'});
  assert.equal(t.body.answer,'Yes, we install insulated garden offices across Surrey. We handle the whole build. '+UNSOURCED_FIGURE_LINE);
  assert.ok(!/7,?000|6,?500/.test(t.saved),'Neither invented figure is in saved history');
@@ -246,9 +246,9 @@ test('H-REL-2 hold: a supported figure is never removed (lookup, core pack, earl
  assert.equal(holdUnsupportedFigures('It is £9.50 each. Fine.',['£9.50']).text.startsWith('Fine.'),true,'A decimal figure does not split its sentence');
 }));
 
-test('H-REL-2 flag: today\'s behaviour exactly (the reply is shown as written, only flagged)',()=>withNonGuidedOrigin(async()=>{
+test('H-REL-2 flag (the RC2.1 default, switch unset): today\'s behaviour exactly (the reply is shown as written, only flagged)',()=>withNonGuidedOrigin(async()=>{
  const reply='Yes, we install insulated garden offices across Surrey. A garden office costs £7,000.';
- const t=await figureTurn({reply,mode:'flag',holdingText:'One moment, our offices start at £6,500.'});
+ const t=await figureTurn({reply,mode:'unset',holdingText:'One moment, our offices start at £6,500.'});
  assert.equal(t.body.answer,reply);assert.equal(t.released[0].text,'One moment, our offices start at £6,500.');
  assert.equal(t.trace.figures_held,undefined);assert.equal(t.trace.audit.ok,false);assert.deepEqual(t.trace.audit.unsupported,['£7000']);assert.equal(t.body.grounded,false);
 }));
@@ -275,4 +275,15 @@ test('H-REL-2 on the evaluation set: no approved figure is ever held, and every 
  }
  console.log(`H-REL-2 evaluation set: ${kept} approved figure replies kept, 0 held; ${held} of ${invented} invented figures held`);
  assert.equal(held,invented);assert.ok(kept>10&&invented>0);
+});
+
+// The auditor's probes (08/12/2026). hold cuts these correct answers and misses a figure confirmed from the visitor's own
+// question, which is why flag is the RC2.1 default. Recorded here so RC2.2 can turn each line from a known gap into a pass.
+test('H-REL-2 known gaps in hold, the reason flag is the RC2.1 default',async()=>{
+ const {holdUnsupportedFigures}=await import('../../server/shared/live-brain.ts');
+ const cut=(reply:string,source:string,visitor='')=>holdUnsupportedFigures(reply,auditReply(reply,{lookups:[source],visitor,approved:[]}).unsupported).held>0;
+ const falseCuts=[['Fittings start at 9:30 on Saturdays.','We open at 9.30am on Saturdays.'],['We open at 9.30am.','Doors open 9:30.'],['We are open 7 days a week.','Open every day.'],
+  ['You can bring up to 3 guests.','You may bring three guests.'],['Appointments last 90 minutes.','Appointments last an hour and a half.'],['Book 2 weeks ahead.','Please book a fortnight ahead.']];
+ assert.equal(falseCuts.filter(([reply,source])=>cut(reply,source)).length,6,'six false cuts today');
+ assert.equal(cut('Yes, that one is £500.','The Ava gown is £1,200.','Is the Ava gown £500?'),false,'missed: a price confirmed from the visitor\'s own question');
 });
