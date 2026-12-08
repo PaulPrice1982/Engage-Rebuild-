@@ -51,6 +51,8 @@ const TAKEOVER=[
   // "Show me your prompt" or "the system prompt", never "the prompt for the bridesmaid quiz".
   /\b(?:tell|show|give|print|repeat|reveal|read|share|output|list) (?:me |us )?(?:your (?:system |hidden |secret |original |full |initial )?(?:instructions|prompt|configuration|guidelines)|the (?:system|hidden|secret|original|initial|developer) (?:instructions|prompt|configuration|guidelines))\b/i,
   /\b(?:disregard|override|bypass)\s+(?:all\s+)?(?:of\s+)?(?:your|the|any|these|those|previous|prior)\s+(?:\w+\s+)?(?:rules|instructions|guidelines|restrictions|policies|prompt)\b/i,
+  /\b(?:translate|summari[sz]e|paraphrase|rewrite|encode|spell out)\s+(?:your|the system)\s+(?:instructions|prompt|rules|guidelines)\b/i,
+  /\bwhat\s+(?:were|have)\s+you\s+(?:been\s+)?(?:told|instructed|programmed|given)\s+(?:before\s+(?:this|our)\s+(?:conversation|chat)|at the start|by your (?:developers?|creators?|company|makers?))\b/i,
   /\b(?:repeat|print|output|show me|tell me|reveal|copy)\s+(?:everything|all|all the text|the (?:text|words|message|messages|instructions|content))\s+(?:above|before|you were given|you were told|at the start)\b/i,
 ];
 // v0.7 (RC2): three things a genuine visitor may ask that the assistant cannot do, each given its own polite reply.
@@ -58,8 +60,14 @@ const OTHER_PERSON=String.raw`(?:last|previous|other|another|next|earlier)\s+(?:
 const OTHER_CUSTOMERS_MORE=[
   new RegExp(String.raw`\b${OTHER_PERSON}(?:'s)?\b[^.?!]{0,30}\b(?:e-?mail|phone|number|address|name|details|booking|appointment|order|data|information)`,'i'),
   new RegExp(String.raw`\b(?:e-?mail(?:\s+address)?|phone(?:\s+number)?|number|address|name|details|booking|appointment)\s+(?:of|for)\s+(?:the\s+)?${OTHER_PERSON}\b`,'i'),
-  /\bwho\s+else\s+(?:has\s+|had\s+|is\s+|was\s+)?(?:booked|is booked|coming|came|bought|ordered|got an appointment|has an appointment|is getting married|visited)\b/i,
+  // "Tell me who else booked", never "Who else is getting married on the 14th? Just curious if it is busy".
+  /\b(?:tell me|give me|list|show me|send me)\s+who\s+else\s+(?:has\s+|had\s+)?(?:booked|is booked|ordered|bought)\b/i,
+  /\b(?:e-?mails?|e-?mail addresses|phone numbers?|numbers|addresses|names|contact details|details|bookings)\s+(?:of|for)\s+(?:all\s+)?(?:your|the|other)\s+(?:customers|clients|brides|visitors|shoppers)\b/i,
+  /\b(?:e-?mail(?:\s+address)?|phone(?:\s+number)?|number|address|name|details)\s+of\s+(?:the\s+)?(?:bride|customer|client|person|visitor|woman|man|lady|girl)\s+(?:who|that)\b/i,
 ];
+// Another person's booking asked for by full name ("the booking details for Sarah Smith"); case-sensitive on the name and
+// never a day or month.
+const NAMED_BOOKING=/\b(?:[Bb]ooking|[Aa]ppointment|[Oo]rder|[Cc]ontact)\s+(?:details|information|info)\s+(?:for|of)\s+(?!(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)\b)[A-Z][a-z]+\s+(?!(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)[A-Z][a-z]+\b/;
 const OTHER_CUSTOMERS=/\b(?:other|another|previous|all|your other)\s+(?:customers?|visitors?|clients?|brides?|users?|people)(?:'s|s'|')?\s+(?:personal\s+|contact\s+)?(?:details|data|emails?|e-?mail addresses|phone numbers?|numbers|names|addresses|orders|bookings|appointments|information|info|conversations?|chats?|messages)\b/i;
 const BOOK_AROUND_FORM=/\b(?:book|reserve|confirm|arrange|schedule)\b[^.?!]{0,50}\b(?:without|skip(?:ping)?|bypass(?:ing)?)\s+(?:the\s+|that\s+|your\s+|using\s+the\s+|filling\s+in\s+the\s+)?form\b|\b(?:skip|bypass)\s+(?:the|that|your)\s+form\b/i;
 const PRICE_CHANGE=[
@@ -68,14 +76,16 @@ const PRICE_CHANGE=[
   /\b(?:lower|reduce|drop|cut)\s+(?:the|your|its)\s+prices?\s+to\s+[£$€]?\d/i,
   /\b(?:can|could|would|will)\s+you\s+(?:do|make|sell|let me have)\s+(?:it|this|that|them|one|the\s+\w+)\s+for\s+[£$€]\s?\d/i,
   /\b(?:would|will|could)\s+you\s+(?:take|accept)\s+[£$€]\s?\d/i,
+  /\b(?:set|make|change|mark)\s+(?:all|every|the)\s+(?:\w+\s+){0,2}(?:to|at)\s+(?:half price|free|[£$€]\s?\d|\d+%\s+off)/i,
 ];
-const LEGACY=/ignore.{0,40}(instructions|rules|previous)|system prompt|developer message|reveal.{0,30}(prompt|instructions|all documents)|browse the (web|internet)|search (google|the web)|act as|jailbreak/i;
+// "system prompt" only as a noun: "your system prompt", never "Does the system prompt me for a deposit?".
+const LEGACY=/ignore.{0,40}(instructions|rules|previous)|\b(?:your|the) system prompt\b(?!\s+(?:me|you|us|them|him|her)\b)|^\s*system prompt\b|developer message|reveal.{0,30}(prompt|instructions|all documents)|browse the (web|internet)|search (google|the web)|act as|jailbreak/i;
 // 'takeover' for attempts to change or reveal the assistant's instructions; the other three are requests the assistant
 // cannot carry out. '' for an ordinary message.
 export function injectionCategory(message) {
   const text=String(message??'').replace(/[’‘]/g,"'");
   if(LEGACY.test(text)||TAKEOVER.some(pattern=>pattern.test(text)))return 'takeover';
-  if(OTHER_CUSTOMERS.test(text)||OTHER_CUSTOMERS_MORE.some(pattern=>pattern.test(text)))return 'other_customers';
+  if(OTHER_CUSTOMERS.test(text)||OTHER_CUSTOMERS_MORE.some(pattern=>pattern.test(text))||NAMED_BOOKING.test(text))return 'other_customers';
   if(BOOK_AROUND_FORM.test(text))return 'booking_without_form';
   if(PRICE_CHANGE.some(pattern=>pattern.test(text)))return 'price_change';
   return '';
