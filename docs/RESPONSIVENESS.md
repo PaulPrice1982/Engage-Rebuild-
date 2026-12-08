@@ -115,28 +115,39 @@ The saved transcript was already clean and still is.
 
 ## RC2.1 speed: measuring against 1 s and 2 s
 
-**Targets (product owner, 08/12/2026), typed and voice, judged on p95.** Instant replies (pre-answered, common and
-learned questions, replies to the assistant's own questions): under 1 s. Replies that need checking (new questions,
-anything with a price, date, promise or condition): under 2 s. Typed is timed from pressing send to the reply on
-screen; voice from the end of the visitor's speech to the first audio of the answer.
+**Targets (product owner, 08/12/2026, clarified the same day), typed and voice, judged on p95.** The first response
+counts. Instant replies: the answer itself starts within 1 s. A reply to the assistant's own question: a first response
+within 1 s. Anything that needs a lookup or check (new questions, anything with a price, date, promise or condition):
+within 2 s the visitor sees or hears the start of the answer or a holding line; the full answer may then take 5 to 7.5 s.
+Typed is timed from pressing send to text on screen; voice from the end of the visitor's speech (the turn-detection
+silence included) to audio.
 
 **Benchmark (no OpenAI key needed).** `node --import tsx scripts/latency-bench.ts [--samples 20] [--profile file.json]`
 runs the real API on a temporary SQLite copy with invented businesses and replays every OpenAI call from a timing
-profile. Paths: typed through Live (with the widget's early answer and collect loop), spoken turns through
-converseWithAgent, and Live voice (the real voice brain and tools, with the model's events replayed). Typed is timed
-in Chromium (`typed_browser`, the default): the widget is served by Vite, and a timer inside the page runs from the
-Enter key to the animation frame in which the reply's words are first in the page. Each row also gives the server's
-p95 (for Live voice, Live's tool call reaching Engage to Engage's `response.create`) and Live model rounds per turn.
-`--print-profile` writes the default profile to edit. The default
-profile is the doc estimates (answer call about 1.8 s, AI check about 1.8 s, Live 450 ms to first token, voice turn
-detection 650 ms of silence); `--profile` takes a JSON file with any part of `DEFAULT_PROFILE` replaced, for example
-real Dev timings. The figures are estimates: Engage's own time is real, provider time is assumed.
+profile. For each path and reply type it reports, at p50 and p95: the first response (holding line or answer), the
+first useful answer, the full answer (typed), how often a holding line was needed, the turns with nothing seen or heard
+by 2 s, the server's p95 and Live model rounds per turn. Paths:
 
-**Release gate.** The last test in tests/server/responsiveness.test.ts runs the benchmark (20 samples per reply type and
-path) and always checks the measurement is sound. The 1 s and 2 s thresholds are reported, not enforced, until the speed
-work lands: `LATENCY_GATE=enforce pnpm test` enforces them on every path, and a list such as
-`LATENCY_GATE=typed_browser,live_voice` on the paths listed (`typed_browser`, `converse`, `live_voice`). Changing
-`GATE_DEFAULT` to `'enforce'` in that test makes it permanent.
+- `typed_browser`: the widget, served by Vite from src, in Chromium. A timer in the page runs from the Enter key to the
+  animation frame in which assistant text (the widget's own holding line, Live's holding line or the answer) is drawn.
+- `typed_browser_buffered`: the same behind a simulated buffering proxy (an early reply is held until the turn ends).
+- `typed`: the widget's requests without a browser, for comparison.
+- `converse`: spoken turns through converseWithAgent (the earlier engine; its spoken holding line is modelled).
+- `live_voice`: Live voice, the real voice brain and tools with the model's events replayed, including the server's
+  time from Live's tool call to its `response.create`.
+
+Reply types: instant, reply to the assistant's question, plain new question, checked question, and a slow first Live
+round (over 2 s). The default profile is the doc estimates (Live 450 ms to first token, AI check about 1.8 s, voice
+turn detection 650 ms of silence, Live's first audio 500 ms, slow first round 2.6 s); `--print-profile` writes it out,
+and `--profile` takes a JSON file with any part replaced, for example real Dev timings. Engage's own time is real;
+provider time is assumed.
+
+**Release gate.** The last test in tests/server/responsiveness.test.ts runs `typed_browser`, `typed_browser_buffered`,
+`converse` and `live_voice` with 20 samples per reply type. It always checks the measurement is sound, the Live rounds
+per reply type, and that no typed turn has nothing on screen by 2 s. The 1 s and 2 s thresholds are reported, not
+enforced, while Live voice misses them: `LATENCY_GATE=enforce pnpm test` enforces them on every path, and a list such
+as `LATENCY_GATE=typed_browser,typed_browser_buffered` on the paths listed. Changing `GATE_DEFAULT` to `'enforce'` in
+that test makes it permanent.
 
 **Procedure on Dev (Tony).** Use a test business with approved knowledge (including a price), published instant
 replies and an assistant that asks a follow-up question. Use a normal widget session on the customer's page, not Try
@@ -148,13 +159,17 @@ assistant: test conversations are left out of the dashboard.
    included.
 2. Voice: the same 20 of each, spoken, on Live voice (the default), at a normal pace with a short pause after each
    answer. Use the device class the customer will use (loudspeaker or headset), because turn detection differs.
-3. Read the times. Command Centre, Overview, Responsiveness: "Typed chat: reply on screen" and "Voice: first useful
-   words", and the budgets table. For each reply type, read the per-turn values from the conversation's turn trace
-   (`client_displayed_ms` for typed; `voice_timing.useful_samples` for voice) and sort them: the 19th of 20 is the p95.
-   Live voice samples start at OpenAI's end-of-speech event, which comes after the turn-detection silence (650 ms on a
-   loudspeaker), so add that silence before judging: the visitor's wait starts when they stop talking.
-4. Judge: PASS when instant replies and replies to the assistant's questions are at or under 1.00 s at p95, and plain
-   and checked questions at or under 2.00 s. Record the date, device, browser and network with the figures.
+3. Read the times. First response, typed: the dashboard does not record when the first text (a holding line) appears,
+   so record the screen (60 frames a second) and count frames from the message appearing in the conversation to the
+   first assistant text, holding line or answer. First useful answer, typed: `client_displayed_ms` in the turn trace
+   ("Typed chat: reply on screen"). Voice: `voice_timing.holding_samples` (a holding line said with the lookup) and
+   `voice_timing.useful_samples` (the answer), per turn, in the voice usage record. These start at OpenAI's
+   end-of-speech event, which comes after the turn-detection silence (650 ms on a loudspeaker), so add that silence:
+   the visitor's wait starts when they stop talking. Sort each set of 20: the 19th is the p95.
+4. Judge on the first response. PASS when, at p95: the answer to an instant reply question starts within 1.00 s; the
+   first response to an answer to the assistant's question is within 1.00 s; and the first response (holding line or
+   answer) to a plain, checked or slow question is within 2.00 s. Note any turn with nothing seen or heard by 2 s, and
+   the first useful answer and full answer for information. Record the date, device, browser and network.
 5. Put the Dev stage timings into a profile (`live_text.ttft_ms`, `live_voice.ttfa_ms`, `responses.check`, ...), run the
    benchmark with `--profile`, and check it agrees with what was measured within about 10%. If it does, the benchmark
    can be trusted to judge the speed changes before they reach Dev.
