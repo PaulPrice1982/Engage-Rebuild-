@@ -48,7 +48,7 @@ function LeadList({workspace}){
    {[['dateFrom','Created from'],['dateTo','Created to']].map(([key,label])=><label key={key}>{label}<input className="ep-field" type="date" value={filters[key]} onChange={e=>set(key,e.target.value)}/></label>)}
    <button type="button" className="ep-btn" onClick={()=>setFilters(EMPTY)}>Clear filters</button>
    <button type="button" className="ep-btn" disabled={loading} onClick={load}><RefreshCw aria-hidden="true"/>Refresh</button>
-   {data&&<p className="ep-lead-counts" aria-label="Lead counts">{[['shown',data.counts.shown],['appointments',data.counts.appointments||0],['callbacks',data.counts.callbacks],['enquiries',data.counts.enquiries],['to follow up',data.counts.followUp]].map(([label,value])=><span key={label}><b>{value}</b> {label}</span>)}</p>}
+   {data&&<p className="ep-lead-counts" aria-label="Lead counts">{[['shown','shown',data.counts.shown],['appointment','appointments',data.counts.appointments||0],['callback','callbacks',data.counts.callbacks],['enquiry','enquiries',data.counts.enquiries],['to follow up','to follow up',data.counts.followUp]].map(([one,many,value])=><span key={many}><b>{value}</b> {value===1?one:many}</span>)}</p>}
   </div>
   {error&&<p role="alert" className="ep-error">{error}</p>}
   {loading?<p role="status" className="text-sm text-muted-foreground">Loading leads…</p>:data&&<>

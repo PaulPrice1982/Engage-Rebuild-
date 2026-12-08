@@ -509,13 +509,13 @@ button.ep-cal-event:hover{filter:brightness(.97);box-shadow:var(--ep-shadow)}
 .ep-lead-name:hover{text-decoration-color:currentColor}
 .ep-row-copy p.ep-lead-kind{font-weight:650;color:var(--ep-ink)}
 .ep-lead-contact{display:block;margin-top:5px;font-size:12px;color:#52657b;overflow-wrap:anywhere}
-.ep-lead-meta{display:grid;grid-template-columns:repeat(3,minmax(0,auto));gap:4px 18px;margin:0;font-size:13px}
+.ep-lead-meta{display:grid;grid-template-columns:110px 170px 170px;gap:4px 14px;margin:0;font-size:13px}
 .ep-lead-meta dt{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#52657b}
 .ep-lead-meta dd{margin:2px 0 0;display:flex;flex-direction:column;align-items:flex-start;gap:3px}
 .ep-lead-handover{font-size:12px;color:#52657b}
 .ep-lead-handover.ep-lead-bad{font-weight:650;color:#a32b1f}
-.ep-lead-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px}
-@media (max-width:1100px){.ep-lead-meta{grid-template-columns:minmax(0,auto)}}
+.ep-lead-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:5px;min-width:170px}
+@media (max-width:1100px){.ep-lead-meta{grid-template-columns:150px}.ep-lead-actions{min-width:0}}
 @media (max-width:850px){.ep-cal-week{grid-template-columns:repeat(4,minmax(0,1fr))}.ep-cal-where-grid{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:600px){
  .ep-cal-week{grid-template-columns:repeat(2,minmax(0,1fr))}
