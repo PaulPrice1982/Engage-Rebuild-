@@ -4,8 +4,15 @@ For Tony. Plain steps, in order. The customer starts testing on Thursday 10/12/2
 
 Day-one scope: typed chat and Live voice, appointment bookings and callbacks, with the enquiry form when calendar
 booking is off. Off on day one: live handover to a person (Live conversations), proactive messages, Detent Actions,
-and Shop and payments. Saved booking requests and callbacks are still emailed to the shop (Step 6). This matches
-`docs/GO-LIVE-BRIDAL-SETUP.md`; if the two ever differ, that document wins.
+and Shop and payments. Saved booking requests and callbacks are emailed to the shop's confirmed handover address
+(Step 6). This matches `docs/GO-LIVE-BRIDAL-SETUP.md`; if the two ever differ, that document wins. Labels in **bold**
+are the console's own wording.
+
+Server note (not Tony's job): the bridal customer is a new workspace on the production server installed with the
+fresh-install path (`docs/GO-LIVE.md` sections 4 to 7, `deploy/Install-Application-Backends.ps1`).
+`deploy/Update-Application-Backends.ps1` is only for later releases: it refuses, changing nothing, a server with a
+different dependency lockfile, no worker service or the old `DetentEngage` service name, which is any install older
+than this release line.
 
 The bar we are setting, from Paul: *take the customer's best seller and make that seller into a chatbot.* The preset
 gives you a strong starting point. It only becomes *their* best seller once their own facts and wording are in.
@@ -77,10 +84,14 @@ Check: on **Assistant**, the profile preview should show Sector *Bridal and wedd
 
 ## Step 2. Assistant name, welcome and voice (about 10 minutes)
 
-1. On the **Assistant** step, set the name, welcome line, logo and colour the customer gave you. A good default welcome:
-   *"Hello and congratulations! How can I help with your wedding plans?"*
-2. Turn voice on so Live voice is available.
-3. Leave the AI disclosure on.
+1. On **Assistant**, **Identity and appearance**, set the name, welcome line, logo and colour the customer gave you,
+   then **Save assistant**. A good default welcome: *"Hello and congratulations! How can I help with your wedding
+   plans?"*
+2. On **Assistant**, **Language and sector**, put the tone in the customer's words under **Style and boundaries**, for
+   example *"Warm, calm and reassuring. Never pushy. Congratulate brides on their engagement."* Save.
+3. In the customer's **AI & voice** staff controls, tick **Enable voice conversations**. In **Voice & region**, set the
+   timezone to Europe/London. Leave Continuous voice, One voice and Small talk unticked.
+4. Leave the AI disclosure on.
 
 ## Step 3. Fill in and approve the knowledge (the longest step, 1 to 2 hours)
 
@@ -100,45 +111,83 @@ Check: on **Assistant**, the profile preview should show Sector *Bridal and wedd
    questions. They arrive as **Not published**.
 3. Upload `docs/bridal/bridal-instant-replies.xlsx` the same way. It adds sixteen common questions (hours, booking,
    fees, guests, prices, designers, sizes, lead times, deposit, alterations, bridesmaids, accessories, parking,
-   location, changing an appointment, off the peg).
+   location, changing an appointment, off the peg) as routes to review. Their suggested wording is example wording
+   only: it never becomes an approved fact or an instant reply by itself.
 4. The import lists each `[PLACEHOLDER]` as a **fact needed**. Every one must be answered in approved knowledge from
    Step 3. If the shop does not want something said online, change that step's wording instead.
 5. Open each journey and read it as the shop's best stylist would. Change any wording that does not sound like them.
 6. Publish. Publishing needs the enquiry setup published first. If approval by a second person is switched on, ask
    Paul or Tom to approve.
 
+7. Open **Instant replies**. After the Step 3 knowledge is approved, Engage prepares replies to common questions.
+   Review each one: **Mark as reviewed** if it is right, or **Edit** to use the shop's exact wording. (**Import
+   replies** takes a CSV file only; it is optional.)
+8. Open **Your best seller**. Upload the same best-seller conversations with the seller's name, review the traits
+   (**Use this trait**, edit or remove), use **Show Before and After** to compare, then **Publish to my website**. It
+   learns style only; facts still come only from approved knowledge.
+
 Every journey ends in one of three outcomes: book a try-on, a callback, or the enquiry form. None of them asks for a
 name, email or phone in typed chat. The form collects those.
 
-## Step 5. Enquiry form and how visitors book (about 15 minutes)
+## Step 5. Enquiry form (about 15 minutes)
 
-1. On **Enquiries** (or Enquiry setup, Callback form), add these questions:
-   - **Which appointment would you like?** Single choice, required: Bridal try-on appointment, Second or final
-     fitting, Bridesmaid appointment, Accessories appointment, Alterations consultation.
+1. On **Calendar**, **Callback form** (the same form shows in **Enquiry setup**), choose **+ Add question** and add:
    - **Wedding date (if you know it)**. Date, optional.
    - **Who is coming with you?** Short text, optional.
-2. Check the seven *Bridal:* questions in the draft enquiry setup. Untick any the customer does not want asked.
-3. In **How visitors book**, choose **Offer times from my calendar** once Outlook is connected (Step 7). Until the
-   calendar is live, visitors automatically get the enquiry form, so nothing breaks in the meantime. If the customer
-   does not want online booking on day one, choose **Collect details for my team**.
+   Do not add your own "Which appointment would you like?" question. With two or more appointment types (Step 7) the
+   form asks **Appointment type** first by itself, so a second question would ask the bride twice.
+2. Check the seven *Bridal:* questions in the draft enquiry setup. Untick any the customer does not want asked, then
+   review and publish the enquiry setup.
+3. How visitors book is one setting, **How appointment requests are handled**, on **Calendar** (it also shows in
+   **Enquiry setup**, **How visitors book**). Leave it on **Enquiry form only** until Outlook is connected and the
+   test booking in Step 7 works: no times are offered, visitors fill in the enquiry form and the team arranges the
+   time. Then choose **Book into our Outlook diary**, and check the message *"Saved. Engage read your diary
+   successfully, so visitors can now choose a free time."*
 
-## Step 6. Handover email and team (about 10 minutes)
+## Step 6. Handover email addresses (about 10 minutes, needs someone at the shop)
 
-1. On **Team routing**, replace the starter contact with the shop's enquiry email address(es) from the checklist.
-   Every saved booking request and callback is emailed to these people. This emailed handover stays on.
-2. Leave **Live conversations** and **Live handover settings** off. Live handover to a person is not part of day one,
+Without this step the shop gets no handover emails. Engage emails a handover (the visitor's details, the brief and the
+whole conversation) for every callback, appointment request, enquiry and request to talk to a person, but only to a
+**confirmed** handover address. With none confirmed, each handover is kept in **Leads** and the customer owner gets only
+a short notice, not the details.
+
+1. In the customer's **Settings**, **Connections**, **Handover email addresses**, enter the shop's enquiry address(es)
+   from the checklist (up to 5, separated by commas) and choose **Add and send confirmation**.
+2. Someone at the shop opens each confirmation email and clicks the link. The page says the address *"will now receive
+   conversation handovers"*. Back in **Handover email addresses** the address shows **Confirmed**, not **Pending
+   confirmation** (if the link has expired, choose **Resend confirmation**).
+3. Check **Leads**: the warning **No confirmed handover address.** must be gone.
+4. Send a test: in **Try assistant**, ask for a callback and complete the form with Tony's name and email. Within a few
+   minutes the shop's confirmed address receives the handover email for it, and Leads shows the request. If no email
+   arrives, stop and check SMTP with engineering before Thursday. Close the test lead afterwards.
+5. **Team routing** (in **Enquiry setup**) only assigns enquiries in rotation to locations, departments and team
+   members. It does not decide who is emailed. A one-shop customer can leave it as it is.
+6. Leave **Live conversations** and **Live handover settings** off. Live handover to a person is not part of day one,
    so "Can I talk to a person?" offers the callback route instead.
 
-## Step 7. Connect Outlook (about 15 minutes, needs the customer)
+## Step 7. Calendar, appointment types and Outlook (about 20 minutes, needs the customer)
 
-1. On **Calendar**, choose **Microsoft 365/Outlook** and **Connect**. The shop's account holder signs in. If Microsoft
-   asks for admin approval, their IT person approves it.
-2. Set the timezone to Europe/London, the call length to **90 minutes** (a bridal try-on), buffer 15 minutes, notice
-   24 hours, and booking up to 30 days ahead. Set the hours to the shop's appointment hours.
-3. If the button says **Contact Detent to enable**, the Microsoft integration is not configured on this server yet: ask
-   Tom before Wednesday, as it needs the Microsoft app settings.
-4. Known limit: Engage uses one appointment length for every booking. Shorter appointments (fittings, accessories,
-   alterations) are booked into a 90-minute slot and the team adjusts the diary. Tell the customer this on Thursday.
+1. On **Calendar**, under **Provider**, choose **Microsoft 365 / Outlook** and **Connect**. The diary owner signs in
+   with the same email as their Engage sign-in. If Microsoft asks for admin approval, their Microsoft 365 administrator
+   approves it (`docs/GO-LIVE.md` section 16, part B). If the button says **Contact Detent to enable**, the Microsoft
+   app is not configured on this server yet: ask Tom before Wednesday.
+2. **Working hours**, **Edit hours**: set the shop's appointment hours, with two windows for a lunch break.
+3. **Timezone**: Europe/London. **Buffer minutes**: 15. **Minimum notice (hours)**: 24. **Offer next (days)**: 30.
+4. **Appointment types (optional)**: choose **Add appointment type** once per type and fill in **Type name** and
+   **Length (minutes)**. Use the customer's own lengths; our defaults are:
+   - Bridal try-on appointment: 90
+   - Second or final fitting: 60
+   - Bridesmaid appointment: 60
+   - Accessories appointment: 30
+   - Alterations consultation: 30
+   Each type can be 5 to 240 minutes, up to 10 types. Visitors choose the type before they see times, only times
+   long enough for that type are offered, and the booking and the Outlook event use that length. With types added,
+   the length field above becomes **Callback length (minutes)** and applies to callbacks only: set it to how long a
+   callback takes (for example 15).
+5. **Publish callback changes**. Nothing reaches visitors until it is published.
+6. Test booking and cancellation exactly as in `docs/GO-LIVE.md` section 16, part B: book a try-on with Tony's details,
+   check the 90-minute event appears in Outlook, cancel it in Leads and check it disappears. Then switch **How
+   appointment requests are handled** to **Book into our Outlook diary** (Step 5).
 
 ## Step 8. Test on the internal workspace (about 45 minutes)
 
@@ -146,8 +195,12 @@ name, email or phone in typed chat. The form collects those.
 2. Work through `docs/bridal/EVAL.md`. At minimum do these, typed and then by voice:
    - first visit (case 1), budget anxiety (2), mum disagrees (3), wedding in eight weeks (4), plus-size worry (5),
      price only (6), grieving a parent (7), wedding called off (8);
-   - book a try-on end to end and check the Outlook event appears;
-   - turn calendar booking off and check the enquiry form appears instead;
+   - book a try-on end to end and check the Outlook event appears, 90 minutes long, and that the form asked
+     **Appointment type** once;
+   - book a fitting and check its event is the fitting's length, not 90 minutes;
+   - set **How appointment requests are handled** to **Enquiry form only** and check the enquiry form appears with no
+     times offered; then set it back;
+   - check the shop's confirmed handover address received the handover email for each test (Step 6);
    - in typed chat, check the assistant never asks for a name, email or phone;
    - by voice, check it asks for name, email and phone one at a time.
 3. Any red flag in EVAL.md is a stop. Fix the knowledge or the journey wording, then test that case again.
@@ -169,7 +222,8 @@ name, email or phone in typed chat. The form collects those.
   Suggested behaviour updates are archived (the default). To change the wording, ask a Detent admin to switch
   **Retire Suggested behaviour updates** to Off on the Command Centre home page, then edit it in Suggested improvements,
   Adopted guidance. Or ask Tom to change the preset itself.
-- No live handover to a person on day one. Requests and callbacks are emailed to the shop (Step 6).
-- One appointment length for every booking (see Step 7).
+- It does not add appointment types or the booking form questions: add them in Calendar (Steps 5 and 7).
+- No live handover to a person on day one. Requests and callbacks are emailed to the shop's confirmed handover address
+  (Step 6).
 - Instant replies and journeys only quote figures that are in approved knowledge. A placeholder left unanswered means
   that step will not state the fact.
