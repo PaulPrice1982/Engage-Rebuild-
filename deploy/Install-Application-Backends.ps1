@@ -116,6 +116,19 @@ try {
     } else { $source = $staged }
     if (!(Test-Path -LiteralPath "$source\scripts\initialize-backend.mjs")) { throw 'Staged release is missing the setup helper. Wait for the latest GitHub workflow.' }
     if (Test-Path -LiteralPath "$source\.env") { throw 'The release must not contain production configuration.' }
+    # RC2: every script and XML file names the API service DetentEngageAPI (Dev: DetentEngageDevAPI). An install made by
+    # hand from the old deploy/EngageService.xml used the id DetentEngage: stop it and remove its registration so the
+    # service below takes over the same folder, .env and data. Its files and logs are kept.
+    $legacyName = "Detent$displayName"
+    if ($Environment -eq 'Live' -and $legacyName -ne $serviceName) {
+      $legacyService = Get-Service -Name $legacyName -ErrorAction SilentlyContinue
+      if ($legacyService) {
+        if ($legacyService.Status -ne 'Stopped') { Stop-Service -Name $legacyName; $legacyService.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30)) }
+        & sc.exe delete $legacyName | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not remove the old service $legacyName. Remove it with sc.exe delete $legacyName, then run this script again." }
+        Write-Host "Replaced the old service $legacyName with $serviceName."
+      }
+    }
     $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
     if ($existingService) { Stop-Service -Name $serviceName; $existingService.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30)) }
     # Spec v3.1 SCALE-02: Engage runs background jobs and schedules (server/worker.ts) as its own Windows service, so
@@ -136,6 +149,8 @@ try {
     foreach ($name in @('server','database','scripts','package.json','pnpm-lock.yaml','pnpm-workspace.yaml')) {
       Copy-Item -LiteralPath (Join-Path $source $name) -Destination $appRoot -Recurse -Force
     }
+    # The reviewed schema tool (scripts/prod-schema.ts) checks every migration against deploy/dev-schema-review.json.
+    if ($app -eq 'engage') { Copy-Item -LiteralPath (Join-Path $source 'deploy') -Destination $appRoot -Recurse -Force }
     if ($app -eq 'recover') { Copy-Item -LiteralPath "$source\base44" -Destination $appRoot -Recurse -Force }
     Push-Location -LiteralPath $appRoot
     try {
@@ -146,6 +161,7 @@ try {
       $adminSecret = Read-AdministratorPassword $displayName $AdminEmail
       try {
         $env:DETENT_SETUP_APPLICATION = $app
+        $env:DETENT_SETUP_ENVIRONMENT = $Environment
         $env:DETENT_SETUP_SQL_DATABASE = "Detent-$displayName-$Environment"
         $env:DETENT_SETUP_SQL_LOGIN = if ($Environment -eq 'Dev') { "detent_$($app)_dev_app" } else { "detent_$($app)_app" }
         $env:DETENT_SETUP_PUBLIC_ORIGIN = "https://$deploymentName.mialab.co.uk"
@@ -163,6 +179,7 @@ try {
       } finally {
         $env:DETENT_SETUP_SQL_PASSWORD = $null
         $env:DETENT_SETUP_ADMIN_PASSWORD = $null
+        $env:DETENT_SETUP_ENVIRONMENT = $null
         $adminSecret.Dispose()
       }
     } finally { Pop-Location }
@@ -237,6 +254,14 @@ try {
       if ($LASTEXITCODE -ne 0) { throw 'Could not grant the worker service access to the data folder.' }
       Start-Service -Name $workerName
       (Get-Service -Name $workerName).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+      # Recovery tasks, as Update-Application-Backends.ps1 registers them: callback recovery every 5 minutes and
+      # calendar (booking) recovery every 15 minutes, as SYSTEM from the application folder (docs/GO-LIVE.md section 7).
+      $taskSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -StartWhenAvailable
+      foreach ($task in @(@{Name='CallbackRecovery';Script='scripts/recover-callbacks.ts';Minutes=5},@{Name='CalendarRecovery';Script='scripts/recover-calendar.ts';Minutes=15})) {
+        $taskAction = New-ScheduledTaskAction -Execute $node -Argument ('--env-file=.env --import tsx ' + $task.Script) -WorkingDirectory $appRoot
+        $taskTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $task.Minutes)
+        Register-ScheduledTask -TaskName "Detent-$deploymentName-$($task.Name)" -Action $taskAction -Trigger $taskTrigger -Settings $taskSettings -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+      }
     }
     $webConfig = "C:\inetpub\detent\$deploymentName\web.config"
     Copy-Item -LiteralPath $webConfig -Destination "$dataRoot\web.config.before-api.xml" -Force

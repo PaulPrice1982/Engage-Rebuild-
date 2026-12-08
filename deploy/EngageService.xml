@@ -1,5 +1,7 @@
 <service>
- <id>DetentEngage</id><name>Detent Engage API</name><description>Engage API (visitors only) backed by SQL Server, behind IIS</description>
+ <!-- The same service id as Install-Application-Backends.ps1 and Update-Application-Backends.ps1 (Live). An older install
+      made from this file as DetentEngage is replaced by running Install-Application-Backends.ps1 once. -->
+ <id>DetentEngageAPI</id><name>Detent Engage API</name><description>Engage API (visitors only) backed by SQL Server, behind IIS</description>
  <executable>C:\Program Files\nodejs\node.exe</executable>
  <arguments>--import tsx server/index.ts</arguments>
  <workingdirectory>%BASE%\..</workingdirectory>

@@ -28,10 +28,10 @@ Write these down on paper or in the team's password manager. Never in a chat or 
 | Previous release folder (rollback) | for example `C:\Apps\Detent\engage-previous` | a full copy of the folder before this release, if there was one |
 | Private data folder | for example `C:\DetentData\engage` | STORAGE_PATH is `uploads` inside it |
 | SQL Server and port | | |
-| Database name (SQL_DATABASE) | | you repeat this when installing tables |
+| Database name (SQL_DATABASE) | | you repeat this when installing tables. The install script writes `Detent-Engage-Live`; an older server may use `Detent-Engage`. Every script uses whatever `.env` says. |
 | Application SQL login | | only SELECT, INSERT, UPDATE, DELETE on schema `engage` |
 | SQL schema administrator | | used once for the table install; typed into the prompt, never saved |
-| API service name | for example `DetentEngageAPI` | |
+| API service name | `DetentEngageAPI` | the same in every script and in `deploy/EngageService.xml`. An older install named `DetentEngage` is replaced by running `deploy/Install-Application-Backends.ps1` once (section 7). |
 | Worker service name | `DetentEngageWorker` | new in this release |
 | API port | `3001` | |
 | Backup file name and location | | section 3 |
@@ -76,9 +76,9 @@ The settings live in the `.env` file in the application folder. Start from `.env
 | `PRIVACY_ERASURE_LEDGER` | Required | Where the record of erased customers is kept, for example `C:\DetentData\engage\privacy-erasure-ledger.jsonl`. Without it the Dev path is used. Back it up with the database. |
 | `ENGAGE_RETENTION` | Required: `on` | Runs the background jobs outside Dev: conversation retention (30-day history, 90-day archive), erasure of archived customers after 30 days, billing upkeep (daily usage summaries, scheduled plan changes, closing voice call records left open by a crash), plan usage alert emails, and the staff audit checkpoint. Needs `PRIVACY_ERASURE_LEDGER`. Without it none of these run: transcripts are never anonymised, archived customers are never erased, scheduled plan changes never apply, customers get no usage alerts and the audit log has no checkpoints. Set it on the worker (or on the API if there is no worker). |
 | `ENGAGE_PLATFORM_OWNERS` | Required | Detent staff emails that are always platform owners, comma separated (at least yours). A staff account with no role recorded is an administrator, so without this the only owner is the account made in section 9; if that account is lost, nobody can manage staff, edit prices, export or archive customers, or lift a legal hold. |
-| `STAFF_AUDIT_KEY` | Required | A secret of at least 32 characters (generate like `TOKEN_ENCRYPTION_KEY`) that signs each staff audit entry. Keep a copy in the password manager; never put it in the database. Without it entries are only hashed, so someone with database access could rewrite the log undetected. If it is lost or changed, Verify chain reports that keyed entries cannot be checked. |
-| `STAFF_AUDIT_ANCHOR_EMAIL` | Required | Who receives the daily staff audit checkpoint email (comma separated, for example the platform owners). Keep these emails: they prove the log has not been changed since. Without it there is no copy of the checkpoint off the server. |
-| `STAFF_AUDIT_ANCHOR_FILE` | Optional | Where checkpoints of the staff audit log are appended every 15 minutes. Default: `staff-audit-anchors.jsonl` next to the erasure ledger. Back it up with the ledger, outside the database backups. Without a ledger or this file, no checkpoints are kept and Verify chain says so. |
+| `STAFF_AUDIT_KEY` | Required | A secret of at least 32 characters that signs each staff audit entry. `deploy/Install-Application-Backends.ps1` generates it on the server when `.env` has none. To make one by hand, run this on the server and paste the output into `.env` only: `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`. Keep a copy in the password manager; never put it in the database. Without it entries are only hashed, so someone with database access could rewrite the log undetected. If it is lost or changed, Verify chain reports that keyed entries cannot be checked. |
+| `STAFF_AUDIT_ANCHOR_EMAIL` | Required | Who receives the daily staff audit checkpoint email (comma separated, for example the platform owners). The install script sets it to the administrator email; change it to the platform owners' emails if needed. Not a secret. Keep these emails: they prove the log has not been changed since. Without it there is no copy of the checkpoint off the server. |
+| `STAFF_AUDIT_ANCHOR_FILE` | Optional | Where checkpoints of the staff audit log are appended. Default: `staff-audit-anchors.jsonl` next to the erasure ledger; the install script writes `C:\DetentData\engage\staff-audit-anchors.jsonl` (inside the private data folder). Back it up with the ledger, outside the database backups. Without a ledger or this file, no checkpoints are kept and Verify chain says so. |
 | `ALLOW_REGISTRATION` | Required: `false` | Nobody can sign themselves up. |
 | `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | Temporary only | Used once in section 9, then deleted from `.env`. |
 | `LIVE_MODEL` | Optional | The Realtime model. Leave unset for the default `gpt-realtime-2`. |
@@ -91,6 +91,8 @@ The settings live in the `.env` file in the application folder. Start from `.env
 | `JINA_API_KEY` | Optional | Faster website imports into Knowledge. |
 
 Must not be set in production: `DB_ENGINE`, `SQLITE_PATH` (the local copy only), `ENGAGE_PROVIDER_STUB` (the test simulator; it is ignored in production anyway), `LIVE_ENGINE=off` (switches ChatGPT Live off), `STREAM_ANSWERS`, `ELEVENLABS_API_KEY`.
+
+`deploy/Install-Application-Backends.ps1` writes a new `.env` with `HOST`, `ENGAGE_ROLE`, `ENGAGE_RETENTION`, `PRIVACY_ERASURE_LEDGER`, `STAFF_AUDIT_KEY`, `STAFF_AUDIT_ANCHOR_EMAIL`, `STAFF_AUDIT_ANCHOR_FILE`, `ENGAGE_PLATFORM_OWNERS` and (Live) the `ENGAGE_CAPABILITIES` list above. On a server that already has a `.env` it adds only the ones that are missing and never changes an existing value. It prints the names it added, never the values.
 
 Checks:
 - [ ] Every required name above is in `.env` with a value.
@@ -144,7 +146,9 @@ All commands run in an Administrator PowerShell window in the application folder
    `YourDatabase` must be exactly the `SQL_DATABASE` value in `.env`; the tool refuses anything else.
    The order is fixed: 001 first (its tables in one transaction), then 002, 003, 004, 005, 007, 010, 011, 012, 013, 014, 015, 016, 018, 022 and 024, each in its own transaction (006, 008, 009, 017, 019, 020, 021 and 023 do not exist). 001's own lookup indexes, after its index marker, are each built in their own transaction after its tables. If any step fails, that step is rolled back and the tool stops.
    - [ ] It ends with "Schema install complete" and "After: 85 of 85 Engage tables present". Otherwise STOP.
-4. [ ] Run the check once more and see "Schema check passed".
+4. [ ] Run the check once more and see "Schema check passed". The check also lists any missing lookup index (022, 024) and then asks for `--apply`.
+
+Later releases: `deploy/Update-Application-Backends.ps1` runs this same tool from the new package before it stops the API: `--check`, then, only if something is missing, `--apply --database` with the `SQL_DATABASE` from `.env`, then `--check` again. Pass `-SqlMigrationCredential (Get-Credential)` with the SQL schema administrator when tables or indexes are missing. If any step fails it stops, and the running API is not stopped or replaced. The install script (`Install-Application-Backends.ps1`) creates the tables with the same tool.
 
 Rolling the tables back: you should not need to. An earlier release simply ignores tables it does not use, so the safe rollback is to leave the tables in place (section 13). The rollback scripts in `database/rollback/` (003 to 016) exist for a database administrator to use by hand, newest first. Each refuses to drop a table that holds rows. There is no rollback script for 001 and 002; the only way back from those is the backup in section 3.
 
@@ -169,11 +173,34 @@ Both use WinSW (see [IIS-DEPLOYMENT.md](IIS-DEPLOYMENT.md), "Start the API and I
 .\EngageWorker.exe start
 ```
 
-If the API service already exists from an earlier install, just `Start-Service` it. Then:
+`deploy/Install-Application-Backends.ps1` does all of this for you (both services, their file access, and the two recovery tasks below), and replaces an older API service named `DetentEngage` with `DetentEngageAPI`. Use the XML files by hand only when you are not using that script. If the API service already exists from an earlier install, just `Start-Service` it. Then:
 - [ ] `Get-Service DetentEngage*` shows both services Running.
 - [ ] The worker's log (`logs\worker`) shows `worker_started`.
 - [ ] Set both services to start automatically and to restart on failure (the XML files already ask WinSW to restart after 10 seconds).
-- [ ] In Windows Task Scheduler, as the API service account, every 15 minutes from the application folder: `node --env-file=.env --import tsx scripts/recover-calendar.ts`, and every 5 minutes: `node --env-file=.env --import tsx scripts/recover-callbacks.ts`.
+- [ ] In Windows Task Scheduler, two tasks run from the application folder: `Detent-engage-CalendarRecovery` every 15 minutes (`node --env-file=.env --import tsx scripts/recover-calendar.ts`) and `Detent-engage-CallbackRecovery` every 5 minutes (`node --env-file=.env --import tsx scripts/recover-callbacks.ts`). The install and update scripts register both, as SYSTEM. If you set them up by hand, use the same names and commands.
+
+Updates: `deploy/Update-Application-Backends.ps1 -Application engage` stops the worker, then the API, replaces the code, gives both services their file access again (read the code, change the data folder), starts the API, waits until it reports the new release, then starts the worker. It refuses to run, changing nothing, if the worker service is missing (an API with `ENGAGE_ROLE=web` and no worker would run no scheduled job at all). Only after the new API is running does it publish the new website files: the GitHub workflow never publishes a website ahead of its API (it waits until `/api/health/ready` reports the same `release` commit).
+
+### Scheduled jobs in production
+
+All of these run in the worker service (or in the API when there is no worker and `ENGAGE_ROLE` is not `web`). Each runs once across the server even with several processes. Check the worker log for `maintenance_complete` lines on the first evening.
+
+| Job | How often | What it does | Runs in production when | Switch |
+|---|---|---|---|---|
+| Retention | every 15 minutes, catching up | 30-day conversation history, 90-day archive, erasure of archived customers after 30 days | `ENGAGE_RETENTION=on` and `PRIVACY_ERASURE_LEDGER` set | `ENGAGE_RETENTION` |
+| Billing | every 15 minutes, catching up | daily usage summaries, scheduled plan changes that have come into effect (plan-change settlement), closing voice call records left open by a crash | same as Retention | `ENGAGE_RETENTION` |
+| Usage alerts | every 15 minutes | plan allowance alert emails to customers | same as Retention | `ENGAGE_RETENTION` |
+| Staff audit checkpoint | every 15 minutes (email once a day) | checkpoint of the staff audit log to the anchor file, and the anchor email once a day | same as Retention | `ENGAGE_RETENTION`; needs `STAFF_AUDIT_ANCHOR_EMAIL` for the email |
+| Detent Memory and answer prewarm | daily | relearns from each active customer's recent conversations and prepares spoken answers | always | `MEMORY_AND_WARM=off` stops it |
+| Customer care | every 15 minutes | customer health, operations figures and support time limits, staff alert emails | always | `ENGAGE_CUSTOMER_CARE=off` stops it |
+| Booking upkeep | every 2 minutes | reconciles unconfirmed calendar reservations, sends booking and callback emails that never went out, checks each connected diary | always | `ENGAGE_BOOKING_MAINTENANCE=off` stops it |
+| Housekeeping | hourly | removes expired rate counters, voice and scheduler leases and finished jobs | always | none |
+| OpenAI cost import | hourly | imports actual daily OpenAI costs for the staff cost reports | only when `OPENAI_ADMIN_KEY` is set | `OPENAI_ADMIN_KEY` |
+| Shop schedule | every minute | expires and reconciles shop orders | only with `commerce_v1` in `ENGAGE_CAPABILITIES` (not on day one) | `ENGAGE_CAPABILITIES` |
+| Callback recovery | every 5 minutes | retries callback requests whose reservation did not complete (at most five attempts each) | always (Windows Task Scheduler) | the scheduled task |
+| Calendar recovery | every 15 minutes | retires calendar availability that can no longer be trusted, and tells the host about appointments still waiting to be confirmed or needing removal | always (Windows Task Scheduler) | the scheduled task |
+
+`ENGAGE_WORKER_SCHEDULES=off` stops every schedule in the worker (uploads and analysis still run); leave it unset. The daily website refresh and the sector learning run on Dev only.
 
 If the worker will not start, stop here or, to keep going, remove `ENGAGE_ROLE=web` from `.env` and restart the API service: it then does the background work itself.
 

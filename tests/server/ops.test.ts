@@ -197,3 +197,90 @@ test('AT50 Live: no payment tool, payment rules in the instructions, and a heard
   assert.doesNotMatch(data.answer,/\b(?:payment|deposit)\b[^.]*\b(?:taken|processed|received)\b/i);
  }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
 }));
+
+// ---- RC2 go-live rehearsal fixes: static checks on the deployment scripts (PowerShell cannot run in CI's Linux job). ----
+test('RC2 deploy: one service id and one database variable in every script, XML file and runbook',()=>{
+ const install=read('deploy/Install-Application-Backends.ps1'),update=read('deploy/Update-Application-Backends.ps1');
+ for(const script of [install,update]){
+  assert.match(script,/\$serviceName = if \(\$Environment -eq 'Dev'\) \{ "Detent\$\(\$displayName\)DevAPI" \} else \{ "Detent\$\(\$displayName\)API" \}/);
+  assert.match(script,/\$workerName = if \(\$Environment -eq 'Dev'\) \{ "Detent\$\(\$displayName\)DevWorker" \} else \{ "Detent\$\(\$displayName\)Worker" \}/);
+  assert.match(script,/\$legacyName = "Detent\$displayName"/,'both scripts know the old DetentEngage service id');
+ }
+ assert.match(install,/sc\.exe delete \$legacyName/,'the installer replaces an old DetentEngage service');
+ assert.match(read('deploy/EngageService.xml'),/<id>DetentEngageAPI<\/id>/);
+ assert.match(read('deploy/EngageWorker.xml'),/<id>DetentEngageWorker<\/id>/);
+ assert.doesNotMatch(read('deploy/EngageService.xml'),/<id>DetentEngage<\/id>/);
+ for(const doc of ['docs/GO-LIVE.md'])assert.ok(read(doc).includes('`DetentEngageAPI`')&&read(doc).includes('`DetentEngageWorker`'),doc);
+ // The database is whatever SQL_DATABASE says in .env: no script requires one fixed name, and an empty one is refused.
+ assert.doesNotMatch(update,/SQL_DATABASE!==\(dev\?'Detent-Engage-Dev':'Detent-Engage'\)/);
+ assert.match(update,/process\.env\.SQL_DATABASE\|\|''/);
+ assert.match(update,/if \(\$LASTEXITCODE -ne 0 -or !\$database\) \{ throw "SQL_DATABASE is empty/);
+ assert.match(install,/\$env:DETENT_SETUP_SQL_DATABASE = "Detent-\$displayName-\$Environment"/);
+ // CRLF kept on every Windows file touched here.
+ for(const file of ['deploy/Install-Application-Backends.ps1','deploy/Update-Application-Backends.ps1','deploy/EngageService.xml','.github/workflows/build.yml','scripts/initialize-backend.mjs','scripts/package.mjs'])assert.doesNotMatch(read(file),/[^\r]\n/,file);
+});
+
+test('RC2 deploy: updates install the schema through the reviewed tool, before the API stops, and stop on error',()=>{
+ const update=read('deploy/Update-Application-Backends.ps1'),init=read('scripts/initialize-backend.mjs');
+ const check=update.indexOf('$schemaTool --check'),apply=update.indexOf('$schemaTool --apply --database $database'),stop=update.indexOf('Stop-Service -Name $serviceName');
+ assert.ok(check>0&&apply>check&&stop>apply,'check, then apply only when needed, all before the API is stopped');
+ assert.match(update,/if \(\$checkExit -eq 3\)/,'apply only when the check reports something missing');
+ assert.match(update,/elseif \(\$checkExit -ne 0\) \{ throw/,'any other check failure stops the update');
+ assert.match(update,/if \(\$LASTEXITCODE -ne 0\) \{ throw 'SQL schema install failed/);
+ assert.match(update,/\$folders \+= @\('database','deploy'\)/,'the manifest ships with the code');
+ assert.doesNotMatch(update,/001-initial\.sql'\) \$Environment/,'the old 001-only migration is gone');
+ // The installer creates the tables the same way: 001 and every reviewed migration, never 001 alone.
+ assert.match(init,/run\('scripts\/prod-schema\.ts', \{ DETENT_MIGRATION_SQL_USER: admin\.user, DETENT_MIGRATION_SQL_PASSWORD: admin\.password \}, \['--apply', '--database', database\]\)/);
+ assert.doesNotMatch(init,/run\(app === 'engage' \? 'scripts\/migrate\.ts'/);
+ // The check counts the reviewed lookup indexes (022, 024), so a database without them is not "passed".
+ assert.match(read('scripts/prod-schema.ts'),/missingReviewedIndexes\(\)/);
+});
+
+test('RC2 deploy: the worker stops first, starts last, and each service gets its file access; both recovery tasks',()=>{
+ const update=read('deploy/Update-Application-Backends.ps1'),install=read('deploy/Install-Application-Backends.ps1');
+ assert.ok(update.indexOf('Stop-Service -Name $workerName')<update.indexOf('Stop-Service -Name $serviceName'),'worker stopped before the API');
+ assert.ok(update.indexOf('Start-Service -Name $workerName; (Get-Service')>update.indexOf('$runningRelease -ne $version'),'worker started after the new API reports its release');
+ assert.match(update,/throw "\$workerName is not installed/,'an Engage server without the worker is refused, changing nothing');
+ for(const sid of ['serviceSid','workerSid']){
+  assert.match(update,new RegExp('icacls\\.exe \\$appRoot /grant "\\*\\$\\{'+sid+'\\}:'),sid+' reads the code');
+  assert.match(update,new RegExp('icacls\\.exe \\$dataRoot /grant "\\*\\$\\{'+sid+'\\}:\\(OI\\)\\(CI\\)M"'),sid+' changes the data folder');
+ }
+ for(const script of [update,install]){
+  assert.match(script,/Name='CallbackRecovery';Script='scripts\/recover-callbacks\.ts';Minutes=5/);
+  assert.match(script,/Name='CalendarRecovery';Script='scripts\/recover-calendar\.ts';Minutes=15/);
+ }
+});
+
+test('RC2 deploy: the website is published only once the API runs the same release',async()=>{
+ const workflow=read('.github/workflows/build.yml');
+ const publish=workflow.slice(workflow.indexOf('- name: Publish frontend to matching IIS environment'));
+ assert.match(publish,/\$releaseReady = \(\[string\]\$readiness\.release -eq \$env:GITHUB_SHA\) -and/,'publish waits for the new API release');
+ assert.ok(publish.indexOf('if (!$releaseReady)')<publish.indexOf('/static/Deploy-Static.ps1'),'the release check comes before the publish');
+ assert.doesNotMatch(publish,/\$callbacksReady/,'callbacks-v1 alone no longer publishes');
+ // The package records its commit, the API reports it, and the update script publishes after checking it.
+ assert.match(read('scripts/package.mjs'),/path\.join\(release,'server','release\.json'\)/);
+ assert.match(read('server/app.ts'),/res\.json\(\{status:'ready',process:PROCESS_ID,release:releaseCommit\(\),/);
+ const update=read('deploy/Update-Application-Backends.ps1');
+ assert.ok(update.indexOf('$runningRelease -ne $version')<update.indexOf('& $staticPublisher -Application engage'),'update publishes the website after the release check');
+ const {releaseCommit}=await import('../../server/runtime/release.ts');
+ assert.equal(releaseCommit(()=>{throw Object.assign(Error('missing'),{code:'ENOENT'});}),null,'a source checkout reports no release');
+});
+
+test('RC2 docs: staff audit settings, production jobs, bind address and the day-one bridal setup',()=>{
+ const golive=read('docs/GO-LIVE.md'),init=read('scripts/initialize-backend.mjs');
+ for(const name of ['STAFF_AUDIT_KEY','STAFF_AUDIT_ANCHOR_EMAIL','STAFF_AUDIT_ANCHOR_FILE']){
+  assert.ok(golive.includes('`'+name+'`'),name+' in GO-LIVE.md');
+  assert.ok(init.includes(name+':'),name+' written by the installer');
+ }
+ assert.match(init,/STAFF_AUDIT_KEY: randomBytes\(48\)\.toString\('base64url'\)/,'generated on the server, never a fixed value');
+ assert.match(golive,/randomBytes\(48\)\.toString\('base64url'\)/,'GO-LIVE.md gives the generation step');
+ for(const job of ['Retention','Billing','Usage alerts','Staff audit checkpoint','Callback recovery','Calendar recovery'])assert.match(golive,new RegExp('\\| '+job+' \\|'),job);
+ assert.match(read('server/runtime/daily-maintenance.ts'),/PRODUCTION_JOBS=\['retention','billing','usage_alerts','audit_anchor'\]/,'the production jobs the runbook lists');
+ const security=read('docs/SECURITY-REVIEW-v07.md');
+ assert.match(security,/^8\. The Node API listens on `0\.0\.0\.0`/m);assert.doesNotMatch(security,/must listen on `127\.0\.0\.1`/);
+ const tony=read('docs/bridal/TONY-SETUP.md');
+ assert.doesNotMatch(tony,/Bridal and wedding wear/,'no bridal sector preset on day one');
+ assert.match(tony,/Leave \*\*Live conversations\*\* and \*\*Live handover settings\*\* off/);
+ assert.match(tony,/This emailed handover stays on/);
+ for(const doc of ['docs/GO-LIVE.md','docs/bridal/TONY-SETUP.md','docs/SECURITY-REVIEW-v07.md'])assert.doesNotMatch(read(doc),/\u2014/,doc+' has no em dash');
+});

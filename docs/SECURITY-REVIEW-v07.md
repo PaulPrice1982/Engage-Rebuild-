@@ -71,7 +71,7 @@ Reviewed 07/12/2026 on branch `claude/v07-security` (from `claude/v07-cloud-base
 
 **Retention and maintenance**
 1. Set `ENGAGE_RETENTION=on` and `PRIVACY_ERASURE_LEDGER` to a file outside the database and file backups. Check the ledger survives a restore.
-2. Note that outside Dev the other daily jobs do not run in production: billing summaries, usage alerts, website refresh and Detent Memory. Decide whether that is intended.
+2. With item 1 set, the worker service also runs, in production, billing (daily usage summaries and scheduled plan changes), plan usage alert emails and the staff audit checkpoint. Detent Memory and pre-recorded answers refresh daily (switch `MEMORY_AND_WARM`). Only the daily website refresh and the sector learning run on Dev alone. The full list, with each switch, is in docs/GO-LIVE.md section 7.
 
 **TLS and headers**
 3. TLS 1.2 or later only, with a valid certificate. HSTS is already sent by the app and by `public/web.config`.
@@ -81,7 +81,7 @@ Reviewed 07/12/2026 on branch `claude/v07-security` (from `claude/v07-cloud-base
 **IIS and network**
 6. IIS/ARR must pass the real visitor address in `X-Forwarded-For`. Otherwise every visitor shares one rate-limit bucket of 300 requests a minute.
 7. IIS must not decode `%2F` or double-decode paths.
-8. The Node API must listen on `127.0.0.1` (`HOST`) behind IIS.
+8. The Node API listens on `0.0.0.0` (`HOST=0.0.0.0`, the default) behind IIS, and the Windows Firewall blocks inbound traffic to the API port (3001) from outside the server, so only IIS on 80 and 443 is reachable from the internet. Why not `127.0.0.1`: a loopback-only bind left the API healthy but unreachable from anything that does not connect over loopback (a proxy or a port mapping, server/index.ts), so the standing rule is one bind setting everywhere and the firewall, not the bind address, keeps the port private. IIS still reaches the API at `127.0.0.1:3001`. Check from outside the server that `https://YOUR-ADDRESS:3001` cannot be reached (docs/GO-LIVE.md sections 1 and 8).
 9. IIS serves only `dist`.
 
 **Environment settings**
