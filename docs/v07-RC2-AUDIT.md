@@ -687,9 +687,23 @@ Ruling sent on fix-handover 879a089: `qa-form-evidence` must pin the clock and a
 
 **F-2 Low, owner assembler (version commit text):** the Summary says "capacity designed for 1,000 voice calls and 5,000 typed conversations per customer". The shipped server handles about 100 typed visitors sending at once (`docs/CAPACITY.md:5-8`). Reword to "per-customer capacity limits of 1,000 voice calls and 5,000 typed conversations with alerts; the measured ceiling is in docs/CAPACITY.md" when the version commit is cut again for F-1.
 
+## Confirmation: version commit c2b5e3b (parent fix-sql 2f878a7), 08/12/2026, 03:55 UTC
+
+**Verdict: GO for 2026.12.08v0.1 at c2b5e3b4159196dbcec38c8e92e4c7acafac4c50.** F-1 and F-2 are closed. Condition: the PR #1 CI run on 2f878a7 (in progress at 03:56 UTC) must end as before, with only `package-static` failing on the tag error.
+
+| Check | Result |
+|---|---|
+| Scope | 65d1402 to c2b5e3b changes `docs/bridal/TONY-SETUP.md`, `tests/server/ops.test.ts` and `tests/server/provider-busy.test.ts` only. No code changed; the 3924a98 gate, browser runs and clock shift carry over |
+| F-1 | **CLOSED.** New Step 1.7 finishes the wizard paused, and finishing publishes the callback form and the enquiry setup whether or not it activates (`manageCustomerOnboarding/entry.ts:62`; paused finish covered in `e2e-portal.test.ts:43` and `e2e-staff.test.ts:126`). Step 4.6 now follows it; Step 5.1 ends with **Publish callback changes**; Step 7.6 selects the Outlook diary before the 7.7 test booking; Step 9.1 uses the Detent switch. `QuestionBankEditor` is not imported anywhere, so dropping that step is correct. `ops.test.ts` asserts the order |
+| provider-busy test | Legitimate. The check skipped random hex values (session token and record ids) that could contain "429" by chance; every visitor-facing field is still checked. 5 repeat runs 0 fail |
+| F-2 | **CLOSED.** Summary and Changes now read "per-customer capacity limits of 1,000 voice calls and 5,000 typed conversations with alerts", pointing to docs/CAPACITY.md |
+| Tests (Node 22, clean worktree) | ops plus provider-busy 25/25. Full pnpm test 1286/1286, 0 fail, 0 cancelled. Lint and typecheck exit 0 |
+| package-static | Unshallow repository, local tag 2026.12.08v0.1 on c2b5e3b, `GITHUB_SHA` set: `commit-version` prints 2026.12.08v0.1; `deployment.json` has commit c2b5e3b and that version. Tag deleted; no tags on origin |
+| Hygiene | No em dash in the diff or in TONY-SETUP.md; help JSON parses with CRLF on 1052 of 1052 lines |
+
 ## Findings
 
-Open: F-1 and F-2 above (both Low). Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
+F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and High is closed or agreed RC2.1 (tables above).
 
 ## Accepted items the product owner must know
 
