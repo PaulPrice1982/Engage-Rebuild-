@@ -274,3 +274,14 @@ test('the API exits with code 1 and says why when its port is already in use (it
  assert.match(output,/"event":"api_listen_failed"[\s\S]*EADDRINUSE/);
  assert.doesNotMatch(output,/listening on/,'it never claims to be listening');
 });
+
+test('typed turns through converseWithAgent (spoken forms on) get the shared abuse limit and usage counting too',async()=>{
+ forgetSeenAlerts();
+ const ws=await workspace({visitor_minute_limit:5});
+ const session:any={},visitorId='vc-'+randomUUID().slice(0,8);
+ const say=async(message:string)=>{const r=await post('converseWithAgent',{key:ws.embed_key,hostOrigin:ORIGIN,visitorId,message,turnId:randomUUID(),inputMode:'text',...session});if(r.data?.conversationId){session.conversationId=r.data.conversationId;session.sessionToken=r.data.sessionToken||session.sessionToken;}return r;};
+ const statuses=[];for(let i=0;i<6;i++)statuses.push((await say('Question number '+i+' about veils')).status);
+ assert.deepEqual(statuses,[200,200,200,200,200,429],'the per-visitor limit applies on this path (it fell back to a scan that never refused)');
+ const usage=await messageUsage({entities:{UsageAlert:store.entity('UsageAlert')}},ws,{value:(await import('../../server/runtime/coordination.ts')).counterValue});
+ assert.equal(usage.used,5,'admitted messages are counted in the shared daily usage');
+});

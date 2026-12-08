@@ -22,7 +22,7 @@ import {execFileSync,spawn} from 'node:child_process';
 
 const arg=(name:string,fallback:any)=>{const i=process.argv.indexOf('--'+name);return i<0?fallback:process.argv[i+1];};
 const VOICE=Number(arg('voice',250)),USERS=Number(arg('users',1000)),TURNS=Number(arg('turns',2)),TENANTS=Number(arg('tenants',4)),OUT=String(arg('out',''));
-const CLIENTS=Math.max(1,Number(arg('clients',Math.ceil(USERS/1000)))),CAP=Number(arg('cap',VOICE||1)),EXTRA=Number(arg('extra',1)),HOLD=Number(arg('hold',0)),FAIL=Number(arg('fail',0)),RAMP=Number(arg('ramp',0));
+const CLIENTS=Math.max(1,Number(arg('clients',Math.ceil(USERS/1000)))),FN=String(arg('fn','chatWithAgent')),THINK=String(arg('think','0-3000')),CAP=Number(arg('cap',VOICE||1)),EXTRA=Number(arg('extra',1)),HOLD=Number(arg('hold',0)),FAIL=Number(arg('fail',0)),RAMP=Number(arg('ramp',0));
 const dir=mkdtempSync(join(tmpdir(),'engage-capacity-'));
 const ORIGIN='https://loadtest.invalid';
 const env={NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',PUBLIC_ORIGIN:ORIGIN,
@@ -54,9 +54,10 @@ const baseline={rss_mb:Math.round(process.memoryUsage().rss/1048576)};
 const SDP='v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
 const post=async(name:string,body:any,ip:string)=>{const t=performance.now();const r=await fetch(base+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,'x-forwarded-for':ip},body:JSON.stringify(body)});return {status:r.status,data:await r.json().catch(()=>({})) as any,ms:performance.now()-t};};
 
+const queriesBefore=(store as any).queryStats.total;
 // Typed chat: the existing qualify.mjs harness, as a child process, against this process.
 const qualifyOut=join(dir,'qualify.json');
-const runClient=(users:number,index:number)=>new Promise<any>(resolve=>{if(users<=0)return resolve(null);const child=spawn(process.execPath,['scripts/load/qualify.mjs','--base',base,'--tenants',keysFile,'--users',String(users),'--turns',String(TURNS),'--think','0-3000','--spread','--label','mixed-'+index,'--out',qualifyOut+index],{stdio:['ignore','pipe','ignore']});
+const runClient=(users:number,index:number)=>new Promise<any>(resolve=>{if(users<=0)return resolve(null);const child=spawn(process.execPath,['scripts/load/qualify.mjs','--base',base,'--tenants',keysFile,'--users',String(users),'--turns',String(TURNS),'--think',THINK,'--spread','--fn',FN,'--label','mixed-'+index,'--out',qualifyOut+index],{stdio:['ignore','pipe','ignore']});
  let text='';child.stdout.on('data',d=>{text+=d;});child.on('close',()=>{try{resolve(JSON.parse(readFileSync(qualifyOut+index,'utf8')));}catch{resolve({error:'qualify output unreadable',text:text.slice(0,300)});}});});
 const qualify=Promise.all(Array.from({length:CLIENTS},(_,i)=>runClient(Math.floor(USERS/CLIENTS)+(i<USERS%CLIENTS?1:0),i))).then(parts=>{
  const rows=parts.filter(Boolean).flatMap((p:any)=>p.turns_detail||[]);if(!rows.length)return parts[0];
@@ -88,6 +89,8 @@ const report={
   provider_429_simulated:provider429,provider_unavailable_offered_typed:starts.filter((s:any)=>s.status===503&&s.data?.providerUnavailable).length,
   past_platform_limit:{tried:EXTRA,offered_typed:extras.filter(e=>e.status===503&&e.data?.voiceBusy).length,other:extras.filter(e=>!(e.status===503&&e.data?.voiceBusy)).map(e=>e.status).slice(0,5),first_status:extra.status,existing_calls_still_open_of_50:aliveAfterOverload}},
  typed,
+ queries:{total:(store as any).queryStats.total-queriesBefore,per_served_turn:Math.round(((store as any).queryStats.total-queriesBefore)/Math.max(1,typed?.served_turns||1)*10)/10,
+  top_shapes:Object.entries((store as any).queryStats.shapes||{}).sort((a:any,b:any)=>b[1]-a[1]).slice(0,25)},
  lock_waits:Object.fromEntries(Object.entries((store as any).lockStats?.families||{}).map(([k,v]:any)=>[k,{count:v.count,wait_ms_max:Math.round(v.wait_ms_max),wait_ms_mean:Math.round(v.wait_ms_total/Math.max(1,v.count)),hold_ms_max:Math.round(v.hold_ms_max),waits_over_1s:v.waits_over_1s}]).sort((a:any,b:any)=>b[1].count-a[1].count).slice(0,6)),// the voice admission lock has no ':' prefix, so it is in the 'workspace' family
  event_loop:{p99_ms_max:Math.max(...samples.map(s=>s.loop_p99_ms)),max_ms:Math.max(...samples.map(s=>s.loop_max_ms))},
  hold:HOLD?{seconds:HOLD,rss_start_mb:samples[holdSamplesFrom]?.rss_mb,rss_end_mb:samples.at(-1)?.rss_mb,heap_start_mb:samples[holdSamplesFrom]?.heap_mb,heap_end_mb:samples.at(-1)?.heap_mb}:null,
