@@ -93,7 +93,9 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  // The spoken transcript so far, per response, and the responses stopped by formCut (with the text kept).
  const spoken=new Map<string,string>(),cut=new Map<string,string>();
  const finish=async(text:string,interrupted:boolean,formCutReply=false)=>{
-  await Promise.race([visitorSaved,new Promise(resolve=>setTimeout(resolve,1500))]);
+  // L-RC21-3: the reply is saved only after the visitor's words, however slow that save is (the audio is already
+  // playing, so this delays nothing the visitor hears); history never shows an answer above its question.
+  await visitorSaved;
   const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
    ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{})};
   const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
