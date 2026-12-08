@@ -1937,3 +1937,37 @@ BEGIN
  CREATE INDEX [IX_OAuthConnection_account_id] ON [engage].[OAuthConnection] ([idx_account_id]);
 END;
 GO
+-- engage:index-batches (one guarded batch per statement; installers run each in its own transaction)
+IF COL_LENGTH(N'engage.BackgroundJob',N'idx_status') IS NULL
+ ALTER TABLE [engage].[BackgroundJob] ADD [idx_status] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.status')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_BackgroundJob_status' AND object_id=OBJECT_ID(N'engage.BackgroundJob'))
+ CREATE INDEX [IX_BackgroundJob_status] ON [engage].[BackgroundJob] ([idx_status],[created_date]);
+GO
+IF COL_LENGTH(N'engage.PilotSettings',N'idx_name') IS NULL
+ ALTER TABLE [engage].[PilotSettings] ADD [idx_name] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.name')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_PilotSettings_name' AND object_id=OBJECT_ID(N'engage.PilotSettings'))
+ CREATE INDEX [IX_PilotSettings_name] ON [engage].[PilotSettings] ([idx_name]);
+GO
+IF COL_LENGTH(N'engage.OperationsSnapshot',N'idx_scope') IS NULL
+ ALTER TABLE [engage].[OperationsSnapshot] ADD [idx_scope] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.scope')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_OperationsSnapshot_scope' AND object_id=OBJECT_ID(N'engage.OperationsSnapshot'))
+ CREATE INDEX [IX_OperationsSnapshot_scope] ON [engage].[OperationsSnapshot] ([idx_scope]);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Message_workspace_created' AND object_id=OBJECT_ID(N'engage.Message'))
+ CREATE INDEX [IX_Message_workspace_created] ON [engage].[Message] ([idx_workspace_id],[created_date]);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_Conversation_workspace_created' AND object_id=OBJECT_ID(N'engage.Conversation'))
+ CREATE INDEX [IX_Conversation_workspace_created] ON [engage].[Conversation] ([idx_workspace_id],[created_date]);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_AgentUsage_workspace_created' AND object_id=OBJECT_ID(N'engage.AgentUsage'))
+ CREATE INDEX [IX_AgentUsage_workspace_created] ON [engage].[AgentUsage] ([idx_workspace_id],[created_date]);
+GO
+IF COL_LENGTH(N'engage.ProcessLease',N'idx_name') IS NULL
+ ALTER TABLE [engage].[ProcessLease] ADD [idx_name] AS CONVERT(nvarchar(254), JSON_VALUE([data], '$.name')) PERSISTED;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name=N'IX_ProcessLease_name' AND object_id=OBJECT_ID(N'engage.ProcessLease'))
+ CREATE INDEX [IX_ProcessLease_name] ON [engage].[ProcessLease] ([idx_name]);
+GO

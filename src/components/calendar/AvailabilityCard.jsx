@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import {formatDateTime} from '@/lib/format';
 
 const stateLabel = (connection) => {
   if (connection.snapshot_state === 'fresh') return 'Published';
@@ -26,7 +27,7 @@ export default function AvailabilityCard({ connection, busy, onPublish }) {
       <div className="grid gap-3 text-sm sm:grid-cols-3">
         <div><p className="text-xs text-muted-foreground">Open times</p><p className="mt-1 font-heading text-2xl">{connection.snapshot_count || 0}</p></div>
         <div><p className="text-xs text-muted-foreground">Busy appointments read</p><p className="mt-1 font-heading text-2xl">{connection.snapshot_busy_count || 0}</p></div>
-        <div><p className="text-xs text-muted-foreground">Last published</p><p className="mt-1 text-sm">{connection.snapshot_at ? new Date(connection.snapshot_at).toLocaleString() : 'Never'}</p></div>
+        <div><p className="text-xs text-muted-foreground">Last published</p><p className="mt-1 text-sm">{connection.snapshot_at ? formatDateTime(connection.snapshot_at) : 'Never'}</p></div>
       </div>
 
       {slots.length > 0 && (

@@ -154,8 +154,12 @@ test('LEAD-02: unknown stays unknown, refusal is never a denial, and protected c
 // details and no transcript. The product owner decided on 07/12/2026 that, with no CRM connection, the handover email
 // must carry the prospect's contact details and the conversation, so the assertion is reversed. Sending at most once
 // and the visitor's next step are unchanged. The send itself now runs in the background job (shared/handover.ts).
+// LEAD-05 changed by requirement (RC2 blocker, product owner): the handover with contact details and the conversation
+// goes only to an address the customer confirmed in the Command Centre. This test sent it to the routed expert's
+// unconfirmed address; now the expert's address is confirmed first, and a second case checks that with none
+// confirmed only the owner gets a notice without visitor details.
 test('LEAD-05: the expert gets one handover with the contact details and the conversation, and the visitor sees the next step',async()=>{
- const workspace={id:'w1',business_name:'Synthetic Rooms',owner_email:'owner@example.invalid'};
+ const workspace={id:'w1',business_name:'Synthetic Rooms',owner_email:'owner@example.invalid',handover_recipients:[{email:'expert@example.invalid',state:'confirmed',confirmed_at:'2026-12-07T08:00:00Z'}]};
  const row={id:'cb1',workspace_id:'w1',conversation_id:'c1',name:'Sam Synthetic',email:'sam@example.invalid',phone:'07700 900123',answers:{need:'Garden office',timeframe:'this month',buying_stage:'ready'},team_handover:{memberEmail:'expert@example.invalid'}};
  const {service,tables,lock}=memoryService({CallbackRequest:[row],Conversation:[{id:'c1',workspace_id:'w1'}],Message:[{id:'m1',workspace_id:'w1',conversation_id:'c1',role:'visitor',content:'I would like a garden office this month',created_date:'2026-12-07T09:00:00.000Z'}]});
  const prepared=await qualifyHandoff(service,{workspace,conversation:{id:'c1'},kind:'CallbackRequest',row});
@@ -169,6 +173,20 @@ test('LEAD-05: the expert gets one handover with the contact details and the con
  assert.match(sent[0].body,/Visitor: I would like a garden office this month/);
  assert.equal(tables.CallbackRequest[0].handover.email.state,'sent');
  assert.ok(tables.CallbackActivity.length===1);
+});
+
+test('LEAD-05: with no confirmed handover address, only the owner is told a new enquiry is waiting, with no visitor details',async()=>{
+ const workspace={id:'w1',business_name:'Synthetic Rooms',owner_email:'owner@example.invalid',handoff_email:'contact@example.invalid',handover_recipients:[{email:'pending@example.invalid',state:'pending'}]};
+ const row={id:'cb2',workspace_id:'w1',conversation_id:'c2',name:'Sam Synthetic',email:'sam@example.invalid',phone:'07700 900123',team_handover:{memberEmail:'expert@example.invalid'}};
+ const {service,tables,lock}=memoryService({CallbackRequest:[row],Conversation:[{id:'c2',workspace_id:'w1'}],Message:[{id:'m2',workspace_id:'w1',conversation_id:'c2',role:'visitor',content:'I would like a garden office this month',created_date:'2026-12-07T09:00:00.000Z'}]});
+ const sent:any[]=[];const send=async(message:any)=>{sent.push(message);};
+ await processHandover(service,{workspace,kind:'CallbackRequest',id:'cb2',send,lock,invoke:async()=>{throw new Error('no model in this test');}});
+ await processHandover(service,{workspace,kind:'CallbackRequest',id:'cb2',send,lock});
+ assert.deepEqual(sent.map(m=>m.to),['owner@example.invalid'],'one notice, to the owner only: never the expert, the handoff contact or a pending address');
+ assert.match(sent[0].body,/A new enquiry is waiting in your Command Centre\. Set up your confirmed handover address to receive the full brief by email\./);
+ for(const text of [sent[0].subject,sent[0].body,sent[0].html])for(const secret of ['Sam','sam@example','07700 900123','garden office'])assert.ok(!text.includes(secret),secret);
+ assert.equal(tables.CallbackRequest[0].handover.email.state,'notice_sent','kept on the record and shown in Leads');
+ assert.ok(tables.CallbackRequest[0].handover.brief,'the brief is still written and kept');
 });
 
 // REG-06 -----------------------------------------------------------------------------------------------------------
@@ -185,7 +203,7 @@ test('REG-06: a complaint export rebuilds the conversation, redacted, without re
  assert.deepEqual(record.timeline[1].source_ids,['source-1','chunk-1']);
  assert.deepEqual(record.policy.applied,['retail-uk-1.0']);
  assert.equal(record.consent[0].consent_at,'2026-12-07T09:01:00Z');
- assert.equal(redact('key sk-live-synthetic-abcdefghijklmnopqrstu'),'key [key removed]');
+ assert.equal(redact('key sk-live-synthetic-abcdefghijklmnopqrst'),'key [key removed]');
 });
 
 test('REG-01, REG-06, OPS-03: compliance actions are role checked, need a reason and are staff audited',async()=>{

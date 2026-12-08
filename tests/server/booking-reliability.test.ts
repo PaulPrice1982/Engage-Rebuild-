@@ -84,9 +84,12 @@ globalThis.fetch=(async(input:any,init:any={})=>{
 }) as any;
 
 // A bridal shop with its own Outlook diary connected and published. Each test gets its own shop and diary owner.
+// RC2 blocker: handovers go only to confirmed addresses, so each shop confirms its own address (they relied on the
+// removed fallback to the owner).
+const confirmAddress=(workspaceId:string,email:string)=>store.entity('Workspace').update(workspaceId,{handover_recipients:[{email,state:'confirmed',requested_at:new Date().toISOString(),confirmed_at:new Date().toISOString(),added_by:'test'}]});
 async function outlookShop(name:string){
  const email=name+'@reliability.invalid';
- const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_rel_'+name.replace(/[^a-z0-9]/g,'').slice(0,20)+'_01',owner:email,duration:45});
+ const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_rel_'+name.replace(/[^a-z0-9]/g,'').slice(0,20)+'_01',owner:email,duration:45});await confirmAddress(workspace.id,email);
  const staff=await owner(workspace.id,email);
  graph.me=email;
  const start=await realFetch(API+'/api/oauth/outlook/start',{headers:{authorization:'Bearer '+staff.token}});
@@ -284,7 +287,7 @@ test('M2: the handover email states a booked time only when the diary confirmed 
 // ---------------------------------------------------------------- M5
 
 test('M5: two enquiry submits at once make one lead and one team email',async()=>{
- const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_rel_double_0001',owner:'double@reliability.invalid',calendar:false});
+ const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_rel_double_0001',owner:'double@reliability.invalid',calendar:false});await confirmAddress(workspace.id,'double@reliability.invalid');
  const v=visitor(workspace.embed_key);
  const turn=await v.say('Hello, can I book a bridal appointment please?');assert.equal(turn.data.bd?.detailsRequired,true);
  const before=outbox().length;
@@ -305,7 +308,8 @@ test('M6: a handover stuck in sending is sent; a failed one gets extra rounds, t
  const saved=await submit(v,times.slots[0].start,'Mia Rowe');
  await handover.settleHandovers();
  const id=saved.data.requestId;
- const mails=()=>outbox().filter((m:any)=>m.to===shop.email&&/Mia/.test(m.subject)&&/New callback request/.test(m.subject)).length;
+ // A callback the diary confirmed is "New callback booked" (v0.7 QA and handover review H1), not a request.
+ const mails=()=>outbox().filter((m:any)=>m.to===shop.email&&/Mia/.test(m.subject)&&/New callback booked/.test(m.subject)).length;
  const first=await waitFor(()=>mails()>=1);assert.ok(first,'sent normally');
  // A restart mid-send leaves it "sending": the sweep sends it again.
  const row=await store.entity('CallbackRequest').get(id);

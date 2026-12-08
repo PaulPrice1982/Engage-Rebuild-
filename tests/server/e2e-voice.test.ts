@@ -122,7 +122,7 @@ test('1. session start: the server opens the Realtime call with the persona, app
  const c=await startCall(v);
  assert.equal(c.started.status,200,JSON.stringify(c.started.data));
  const result=c.started.data;
- assert.equal(result.voiceProvider,'openai-realtime');assert.equal(result.liveEngine,true);assert.equal(result.maxDurationMs,15*60*1000);
+ assert.equal(result.voiceProvider,'openai-realtime');assert.equal(result.liveEngine,true);assert.equal(result.maxDurationMs,20*60*1000,'v0.7 limits: the default call length is 20 minutes (was a fixed 15)');
  assert.match(result.sdp,/^v=0/,'the browser receives the provider answer to its own offer');
  assert.ok(result.id&&result.secret&&result.conversationId&&result.sessionToken);
  // No ephemeral token is handed to the browser: the server posts the browser's offer to OpenAI with its own key.
@@ -221,16 +221,19 @@ test('2b. a booking made by voice: the visitor is pointed to the form, details s
  const prefill=status.data.turns.at(-1).reply.bd?.prefill;
  assert.deepEqual({name:prefill?.name,email:prefill?.email,phone:prefill?.phone},{name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123'},'spoken details are put into the form');
  await c.stop();
+ // RC2 blocker: handovers go only to a confirmed address (this relied on the removed fallback to the owner).
+ await store.entity('Workspace').update(workspace.id,{handover_recipients:[{email:BRIDAL_OWNER,state:'confirmed',requested_at:new Date().toISOString(),confirmed_at:new Date().toISOString()}]});
  const before=outbox().length;
  const sent=await v.call('manageLeadRequest',{action:'submit',name:'Amelia Rose',email:'amelia@example.invalid',phone:'07700 900123',details:'Bridal appointment',preferredTime:'Saturday morning',requestType:'booking',timezone:'Europe/London',consent:true});
  assert.equal(sent.status,200,JSON.stringify(sent.data));assert.match(sent.data.message,/appointment request has been saved/);
  const lead=await store.entity('LeadRequest').get(sent.data.id);
  assert.equal(lead.appointment_request,true);assert.equal(lead.conversation_id,v.session.conversationId);
  const team=await mailTo(BRIDAL_OWNER,before);assert.match(team.subject,/Ivory Lane Bridal/);
- // The handover stream (shared/handover.ts) replaced handoff_summary_state with handover.email.state and the handover email.
+ // The v0.7 handover stream (handover.ts) replaced handoff-summary.ts and its handoff_summary_state field, so the
+ // team handover is checked on the record's handover state and the handover email (this test predates that merge).
  const handed=await until(async()=>{const row=await store.entity('LeadRequest').get(lead.id);return row.handover?.email?.state==='sent'&&row;},5000,'the handover summary');
- assert.ok(handed.qualification_outcome?.route,'the same team handover as typed chat (handoff-summary.ts)');
- assert.ok(outbox().slice(before).some((m:any)=>/^New (?:enquiry|appointment request|callback request):.*\(Ivory Lane Bridal, ref /.test(m.subject)),'handover summary email');
+ assert.ok(handed.handover.brief,'the same team handover as typed chat (handover.ts)');
+ assert.ok(outbox().slice(before).some((m:any)=>/^New appointment request: Amelia, .*\(Ivory Lane Bridal, ref /.test(m.subject)),'handover email');
 });
 
 test('2c. a callback asked for by voice opens the callback form; the visitor reserves a time; both sides are emailed',async()=>{
@@ -308,27 +311,42 @@ test('4. transcripts are stored as spoken, shown in the conversation history and
  assert.equal(day.voice_calls,1);assert.equal(day.voice_minutes,2);assert.equal(day.replies,0);assert.equal(day.voice_conversations,1);
 });
 
-test('5. limits: 15-minute cut-off, two calls per customer, the platform cap (current behaviour, unchanged)',async()=>{
- assert.equal(LIVE_VOICE_MAX_MS,900000);
- const workspace=await plainWorkspace();
+// v0.7 limits: this test was written for the old behaviour (a silent 15-minute cut-off, two calls per customer, a bare
+// "Voice is busy" error). The product owner's requirement changed: no hard stop without warning, capacity sized for
+// real use, and typed chat offered when voice is full. It now checks the new behaviour.
+test('5. limits: a warned, graceful end at the customer\'s call length, ten calls per customer by default, the platform cap, typed chat when full',async()=>{
+ assert.equal(LIVE_VOICE_MAX_MS,900000,'the old constant is no longer used for calls');
+ const workspace=await plainWorkspace({live_voice_session_limit:2});
  const a=visitor(workspace.embed_key),b=visitor(workspace.embed_key),third=visitor(workspace.embed_key);
  const first=await startCall(a),second=await startCall(b);
  assert.equal(first.started.status,200);assert.equal(second.started.status,200);
+ assert.equal(first.started.data.maxDurationMs,20*60*1000,'the browser is given the same limit as the server');
  const refused=await third.call('manageLiveVoice',{action:'start',sdp:SDP});
- assert.equal(refused.status,502);assert.match(refused.data.error,/Voice is busy for this customer/,'the default per-customer limit is 2');
- // The 15-minute timer belongs to the call; firing it ends the call as the real timer would.
+ assert.equal(refused.status,503);assert.equal(refused.data.voiceBusy,true);assert.equal(refused.data.offerTyped,true);
+ assert.match(refused.data.error,/voice lines are busy.*Type your question/,'a full customer is offered typed chat, not a dead end');
  const entry=findLiveVoice(first.lease.id,first.lease.secret,workspace.id,a.session.conversationId);
- assert.equal(entry.timer._idleTimeout,LIVE_VOICE_MAX_MS);
- entry.timer._onTimeout();
- const ended=await first.status();assert.equal(ended.data.closed,true);
+ const [warn,end,close]=entry.cancelTimers.timers;
+ assert.deepEqual([warn._idleTimeout,end._idleTimeout,close._idleTimeout],[18*60*1000,20*60*1000,20*60*1000+15000],'warned two minutes before, goodbye at the limit, closed 15 seconds later');
+ warn._onTimeout();
+ let state=await first.status();assert.equal(state.data.closed,false);assert.equal(state.data.notice.kind,'time_warning');assert.match(state.data.notice.text,/two minutes left/);
+ assert.ok(first.sent().some((e:any)=>e.type==='response.create'&&/two minutes left/.test(e.response?.instructions||'')),'the warning is spoken');
+ end._onTimeout();
+ state=await first.status();assert.equal(state.data.closed,false,'the goodbye is spoken before the call closes');assert.equal(state.data.notice.kind,'time_up');assert.equal(state.data.endReason,'time_limit');
+ assert.ok(first.sent().some((e:any)=>e.type==='response.create'&&/time limit/.test(e.response?.instructions||'')),'the goodbye offers typed chat or leaving details');
+ close._onTimeout();
+ const ended=await first.status();assert.equal(ended.data.closed,true);assert.equal(ended.data.endReason,'time_limit');
  assert.equal(first.provider.hangups,1,'the provider call is hung up at the limit');
+ assert.ok(await store.entity('Conversation').get(a.session.conversationId),'the conversation is kept for typed chat');
  await second.stop();
- // Platform cap (LIVE_VOICE_MAX_SESSIONS, default 30) counts open calls across every customer and process.
+ // A customer without its own setting has ten calls at once (it was two).
+ const roomy=await plainWorkspace(),three=[];for(let i=0;i<3;i++)three.push(await startCall(visitor(roomy.embed_key)));
+ assert.deepEqual(three.map(c=>c.started.status),[200,200,200]);for(const c of three)await c.stop();
+ // Platform cap (LIVE_VOICE_MAX_SESSIONS, default 100) counts open calls across every customer and process.
  const other=await plainWorkspace(),held=await startCall(visitor(workspace.embed_key));
  process.env.LIVE_VOICE_MAX_SESSIONS='1';
  try{
   const capped=await visitor(other.embed_key).call('manageLiveVoice',{action:'start',sdp:SDP});
-  assert.equal(capped.status,502);assert.match(capped.data.error,/Voice is busy/);
+  assert.equal(capped.status,503);assert.equal(capped.data.voiceBusy,true);
  }finally{delete process.env.LIVE_VOICE_MAX_SESSIONS;}
  await held.stop();
  const free=await startCall(visitor(other.embed_key));assert.equal(free.started.status,200,'a stopped call frees its slot');await free.stop();

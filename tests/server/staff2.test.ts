@@ -148,7 +148,7 @@ test('end to end: a customer raises a request, staff reply, assign and close; ev
  const app=await createApp(),server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  const origin='http://127.0.0.1:'+(server.address() as any).port;
  try{
-  const account=async(email:string,role:string)=>{const a=await store.entity('AuthAccount').create({email,role,verified:true,session_version:'v1'});return 'engage_session='+await auth.issueSession(a);};
+  const account=async(email:string,role:string)=>{const a=await store.entity('AuthAccount').create({email,role,...(role==='admin'?{staff_role:'owner'}:{}),verified:true,session_version:'v1'});return 'engage_session='+await auth.issueSession(a);};
   const staff=await account('staff@example.invalid','admin'),customer=await account('owner@example.com','user'),stranger=await account('other@example.invalid','user');
   await account('second@example.invalid','admin');
   const ws=await store.entity('Workspace').create({business_name:'Synthetic Bakery',owner_email:'owner@example.com',status:'paused',customer_state:'active',onboarding:{status:'draft',completed:['business']}});

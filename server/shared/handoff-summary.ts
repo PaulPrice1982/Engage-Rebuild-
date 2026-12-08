@@ -21,7 +21,11 @@ export function handoffRecipient(workspace:any,row:any){
 export async function qualifyHandoff(service:any,{workspace,conversation,kind,row,answers={}}:{workspace:any,conversation:any,kind:'CallbackRequest'|'LeadRequest',row:any,answers?:Record<string,any>,send?:(message:any)=>Promise<any>}){
  const fresh=await service.entities[kind].get(row.id).catch(()=>row);
  if(fresh.workspace_id!==workspace.id)return null;
- const outcome=evaluateQualification(workspaceCriteria(workspace),{answers:{...answers,...(fresh.answers||{})},state:readState(conversation),conversation});
+ const outcome:any=evaluateQualification(workspaceCriteria(workspace),{answers:{...answers,...(fresh.answers||{})},state:readState(conversation),conversation});
+ // v0.7 QA D5: a booking the calendar confirmed is routed as Booked (it was "Researching", low priority, with "no
+ // obligation" wording); safeguarding and urgent routes still win.
+ if(kind==='CallbackRequest'&&fresh.start&&fresh.reservation_state==='reserved'&&fresh.status!=='Cancelled'&&['research','ready_buyer'].includes(outcome.route))
+  Object.assign(outcome,{route:'booked',explanation:['The visitor booked a time and the calendar confirmed it.',...outcome.explanation]});
  const route=ROUTES[outcome.route]||ROUTES.research;
  const updated=await service.entities[kind].update(fresh.id,{qualification_outcome:outcome,priority:route.priority,route_next_step:route.teamAction,visitor_next_step:route.visitorStep});
  await recordConversationAudit(service,{workspaceId:workspace.id,conversationId:conversation.id,kind:'qualification',action:'route_assigned',reason:outcome.route,outcome:outcome.explanation[0],

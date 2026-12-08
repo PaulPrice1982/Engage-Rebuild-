@@ -1,9 +1,13 @@
 // Kept as an import alias while the migrated UI uses the standalone Engage API.
+export const NETWORK_ERROR='We could not connect. Check your internet connection and try again.';
 async function request(path,body,method='POST'){
  const headers=new Headers();const admin=sessionStorage.getItem('detent_admin_session'),pilot=sessionStorage.getItem('detent_pilot_session');
  if(admin)headers.set('X-Detent-Admin',admin);else if(pilot)headers.set('X-Detent-Pilot',pilot);
  const isForm=body instanceof FormData;if(body!==undefined&&!isForm)headers.set('Content-Type','application/json');
- const response=await fetch('/api'+path,{method,credentials:'include',headers,body:body===undefined?undefined:isForm?body:JSON.stringify(body)});
+ // A request that never reaches the server (offline, server down, blocked) rejects with the browser's own words, such as
+ // "Failed to fetch" or "Load failed" on iPhone. People see this one plain line instead (flagged network:true).
+ let response;try{response=await fetch('/api'+path,{method,credentials:'include',headers,body:body===undefined?undefined:isForm?body:JSON.stringify(body)});}
+ catch(error){if(error?.name==='AbortError')throw error;throw Object.assign(new Error(NETWORK_ERROR),{network:true,cause:error});}
  const data=await response.json().catch(()=>({}));if(!response.ok){throw Object.assign(new Error(data.error||data.message||'Request failed.'),{status:response.status,data,response:{status:response.status,data}});}return data;
 }
 const invoke=async(name,data={})=>({data:await request('/functions/'+encodeURIComponent(name),data)});

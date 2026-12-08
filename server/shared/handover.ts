@@ -25,6 +25,8 @@ import {redactCardNumbers} from './card-data.ts';
 import {ROUTES,DIMENSION_LABELS} from './qualification-criteria.ts';
 import {enqueueJob} from './jobs.ts';
 import {recordConversationAudit} from './conversation-audit.ts';
+import {readState} from './conversation-state.ts';
+import {isFormEvidence,formEvidenceText} from './form-evidence.ts';
 
 export const MAX_RECIPIENTS=5;
 export const CONFIRM_DAYS=7;
@@ -46,17 +48,31 @@ export function normaliseEmail(value:any){const email=String(value??'').trim().t
 export const publicRecipients=(workspace:any)=>(Array.isArray(workspace?.handover_recipients)?workspace.handover_recipients:[]).map((r:any)=>({email:r.email,state:r.state==='confirmed'?'confirmed':'pending',
  requested_at:r.requested_at||'',confirmed_at:r.confirmed_at||'',expired:r.state!=='confirmed'&&!!r.token_expires_at&&Date.parse(r.token_expires_at)<Date.now()}));
 export const confirmedRecipients=(workspace:any)=>publicRecipients(workspace).filter((r:any)=>r.state==='confirmed').map((r:any)=>r.email);
-// The existing chain (handoff-summary.ts handoffRecipient): the team member the team handover assigned, the host, the
-// workspace's handoff contact, then the owner.
-export function fallbackRecipient(workspace:any,row:any){
- const candidates=[row?.team_handover?.memberEmail,row?.owner_host,workspace?.handoff_email,workspace?.owner_email].map(normaliseEmail);
- return candidates.find(Boolean)||'';
-}
-export function handoverRecipients(workspace:any,row:any){
+// v0.7 RC2 blocker (product owner): a handover, with the visitor's contact details and the conversation, is emailed
+// only to the handover addresses the customer confirmed in the Command Centre. The earlier unverified chain (team
+// member, host, handoff contact, owner) is gone. With no confirmed address the handover is still kept and shown in
+// Leads, and the owner's sign-in address gets a short notice with no visitor details (noticeTo).
+export function noticeRecipient(workspace:any){return normaliseEmail(workspace?.owner_email);}
+export function handoverRecipients(workspace:any,_row?:any){
  const confirmed=confirmedRecipients(workspace);
- if(confirmed.length)return {recipients:confirmed,fallback:false};
- const fallback=fallbackRecipient(workspace,row);
- return {recipients:fallback?[fallback]:[],fallback:true};
+ if(confirmed.length)return {recipients:confirmed,fallback:false,noticeTo:''};
+ return {recipients:[] as string[],fallback:true,noticeTo:noticeRecipient(workspace)};
+}
+export const NOTICE_FIRST='You have a new enquiry in Engage. Sign in to see it.';
+export const NOTICE_LINE='A new enquiry is waiting in your Command Centre. Set up your confirmed handover address to receive the full brief by email.';
+// The notice: no name, contact details, brief or conversation, only that something is waiting and where to set up
+// the address. The link needs sign in.
+export function handoverNotice(workspace:any,kind:string,id:string){
+ const business=clean(workspace?.business_name||'your business',120),link=recordLink(workspace.id,kind,id);
+ const settings=(process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspace.id)+'&section=settings';
+ const body=[NOTICE_FIRST,'',NOTICE_LINE,'','Open it in the Command Centre (sign in required): '+link,'',
+  'To set up the address: Settings, Connections, Handover email addresses. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.','',
+  'Sent by Detent Engage to the account owner of '+business+', because no handover address is confirmed yet.'].join('\n');
+ const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px">'+
+  '<p><strong>'+escapeHtml(NOTICE_FIRST)+'</strong></p><p>'+escapeHtml(NOTICE_LINE)+'</p><p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
+  '<p>To set up the address: <a href="'+escapeHtml(settings)+'">Settings, Connections, Handover email addresses</a>. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.</p>'+
+  '<p style="color:#52606d;font-size:12px">Sent by Detent Engage to the account owner of '+escapeHtml(business)+', because no handover address is confirmed yet.</p></div>';
+ return {subject:'A new enquiry is waiting in your Command Centre ('+business+')',body,html};
 }
 const confirmLink=(workspaceId:string,token:string)=>(process.env.PUBLIC_ORIGIN||'')+'/api/handover-confirm?token='+encodeURIComponent(workspaceId+'.'+token);
 function confirmationEmail(workspace:any,email:string,token:string){
@@ -149,15 +165,35 @@ export function formatWhen(iso:string,timezone='Europe/London'){
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:tz,day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(iso)).map(p=>[p.type,p.value]));
  return parts.day+'/'+parts.month+'/'+parts.year+' '+parts.hour+':'+parts.minute;
 }
-// What kind of handover a record is: an appointment, a callback, an enquiry without a booking, or a person request.
-export function handoverKind(kind:string,row:any){
- if(kind==='LiveHandover')return 'person';
- if(kind==='CallbackRequest')return row.appointment_kind==='appointment'?'appointment':'callback';
- if(row.appointment_request===true||/appointment|booking/i.test(String(row.request_type||'')))return 'appointment';
- if(/callback/i.test(String(row.request_type||''))||row.callback_state&&row.callback_state!=='none')return 'callback';
- return 'enquiry';
+// A time with its zone as a shop reads it: "Tue 08/12/2026 09:45 GMT" (BST in summer). Review L1.
+export function formatSlot(iso:string,timezone='Europe/London'){
+ if(!iso||!Number.isFinite(Date.parse(iso)))return '';
+ let tz=timezone;try{new Intl.DateTimeFormat('en-GB',{timeZone:tz});}catch{tz='Europe/London';}
+ const parts=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:tz,weekday:'short',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'short'}).formatToParts(new Date(iso)).map(p=>[p.type,p.value]));
+ return parts.weekday+' '+parts.day+'/'+parts.month+'/'+parts.year+' '+parts.hour+':'+parts.minute+' '+parts.timeZoneName;
 }
-export const KIND_LABELS:Record<string,string>={appointment:'New appointment request',callback:'New callback request',enquiry:'New enquiry',person:'Visitor asked for a person'};
+// v0.7 handover review H1: the one booking status used by the details, the fallback brief, the subject, the At a glance
+// line and the model input. A time is confirmed only when the calendar confirmed the reservation.
+export function bookingStatus(kind:string,r:any){
+ if(kind!=='CallbackRequest'||!r?.start)return r?.preferred_time||(Array.isArray(r?.preferred_windows)&&r.preferred_windows.length)?'requested':'none';
+ if(r.status==='Cancelled')return 'cancelled';
+ return r.reservation_state==='reserved'?'confirmed':'unconfirmed';
+}
+const CALL_ME=/\bcall (?:me )?back\b|\bring me\b|\bcall me\b|\bphone me\b/i;
+// What kind of handover a record is (review H2): a confirmed booking, an appointment request (time to confirm), a
+// callback, an enquiry, or a person request. requested is the form the conversation opened ('callback' or
+// 'appointment'), when known.
+export function handoverKind(kind:string,row:any,requested=''){
+ if(kind==='LiveHandover')return 'person';
+ if(kind==='CallbackRequest')return row.appointment_kind==='appointment'?(row.reservation_state==='reserved'&&row.status!=='Cancelled'&&row.start?'booked':'appointment'):'callback';
+ if(row.appointment_request===true)return 'appointment';
+ if(requested==='callback'||/callback/i.test(String(row.request_type||''))||CALL_ME.test(String(row.details||'')))return 'callback';
+ return row.request_type==='booking'?'appointment':'enquiry';
+}
+export const KIND_LABELS:Record<string,string>={booked:'New appointment booked',appointment:'New appointment request',callback:'New callback request',enquiry:'New enquiry',person:'Visitor asked for a person'};
+const isAppointment=(type:string)=>type==='booked'||type==='appointment';
+// v0.7 QA wording for a time the calendar confirmed (fix-qa); 'booked' above is the appointment one.
+export const BOOKED_LABELS:Record<string,string>={appointment:'New appointment booked',callback:'New callback booked'};
 
 // Gathers everything a handover needs. Returns null when the record is missing or belongs to another workspace.
 export async function gatherHandover(service:any,{workspace,kind,id}:{workspace:any,kind:string,id:string}){
@@ -180,13 +216,41 @@ export async function gatherHandover(service:any,{workspace,kind,id}:{workspace:
  for(const [key,value] of Object.entries(record.answers||{}))if(valueText(value))answers[key]=value;
  const safeguarding=conversations.map((c:any)=>c.safeguarding?.category).find(Boolean)||(record.qualification_outcome?.route==='safe_escalation'?'unspecified':'');
  const timezone=clean(record.timezone||workspace.display_timezone||'Europe/London',60);
- const fullName=clean(record.name,120),firstName=fullName.split(/\s+/)[0]||'';
- return {workspace,kind,record,conversations,messages,labels,answers,safeguarding,timezone,fullName,firstName,type:handoverKind(kind,record),
-  route:ROUTES[record.qualification_outcome?.route]||null};
+ const chatContact=kind==='LiveHandover'?contactFromChat(conversations,messages):{};
+ const fullName=clean(record.name||chatContact.name,120),firstName=fullName.split(/\s+/)[0]||'';
+ const requested=clean(conversations.map((c:any)=>c.guided_request_type).find(Boolean)||'',20);
+ return {workspace,kind,record,conversations,messages,labels,answers,safeguarding,timezone,fullName,firstName,chatContact,type:handoverKind(kind,record,requested),
+  route:effectiveRoute(kind,record)};
 }
+// v0.7 QA D5: a booking the calendar confirmed gets the Booked next step in the brief, the fallback and the model
+// input, even on a record routed before the Booked route existed (it said "No pressure to commit" for a booked bride).
+export function effectiveRoute(kind:string,record:any){
+ const stored=record?.qualification_outcome?.route;
+ if(bookingStatus(kind,record)==='confirmed'&&(!stored||['research','ready_buyer'].includes(stored)))return ROUTES.booked;
+ return ROUTES[stored]||null;
+}
+// Review H4: a person request has no form, so the contact details the visitor gave in the chat are shown, marked as
+// not verified: the conversation's recorded facts first, then an address or number the visitor typed.
+const CHAT_EMAIL=/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const CHAT_PHONE=/(?:\+44\s?|\b0)\d(?:[ -]?\d){8,9}\b/;
+export function contactFromChat(conversations:any[],messages:any[]){
+ const facts:Record<string,string>={};
+ for(const c of conversations){const state=readState(c);for(const key of ['name','email','phone']){const fact=state.facts?.['contact.'+key];if(!facts[key]&&fact&&fact.status!=='declined'&&fact.value)facts[key]=clean(valueText(fact.value),200);}}
+ for(const m of messages){
+  if(m.role!=='visitor'||isSystemLine(m))continue;const text=redactCardNumbers(String(m.content||''));
+  if(!facts.email){const e=CHAT_EMAIL.exec(text);if(e)facts.email=e[0].toLowerCase();}
+  if(!facts.phone){const p=CHAT_PHONE.exec(text);if(p)facts.phone=p[0].trim();}
+ }
+ return facts;
+}
+// Lines the system saved as the visitor's (the form's consent record), shown as a notice, never as visitor speech
+// (review M2); their JSON carries contact details and is never shown or sent to the model.
+export const isSystemLine=(m:any)=>isFormEvidence(m);
 export function transcriptLines(ctx:any){
  return ctx.messages.filter((m:any)=>String(m.content||'').trim()).map((m:any)=>{
   const voice=m.turn_trace?.channel==='voice'||m.channel==='voice'||m.input_mode==='voice';
+  // v0.7 QA: the line saved when the visitor sent a form is shown as the form, not as something the visitor said.
+  if(isFormEvidence(m))return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker:'Form',role:'form',voice:false,text:redactCardNumbers(formEvidenceText(m)).slice(0,4000)};
   const speaker=m.role==='visitor'?'Visitor'+(voice?' (voice, as transcribed)':''):m.author_kind==='person'?clean(m.live_author||'Team member',80)+' (team)':m.live_notice?'Notice':'Assistant'+(voice?' (voice)':'');
   return {at:m.created_date||'',when:formatWhen(m.created_date,ctx.timezone),speaker,role:m.role==='visitor'?'visitor':m.author_kind==='person'?'person':'assistant',voice,text:redactCardNumbers(String(m.content||'')).slice(0,4000)};
  });
@@ -196,22 +260,27 @@ export function transcriptLines(ctx:any){
 // shown as requested, with what the team must do.
 export function bookedTime(ctx:any){
  const r=ctx.record;if(!r?.start)return null;
- const when=formatWhen(r.start,ctx.timezone)+' ('+ctx.timezone+')';
- if(ctx.kind!=='CallbackRequest'||r.reservation_state==='reserved')return {booked:true,label:ctx.type==='appointment'?'Booked slot':'Callback time',value:when};
+ const when=formatSlot(r.start,ctx.timezone);
+ const status=bookingStatus(ctx.kind,r);
+ if(status==='cancelled')return {booked:false,label:'Cancelled time',value:when+'. The booking was cancelled.'};
+ if(ctx.kind!=='CallbackRequest'||status==='confirmed')return {booked:true,label:isAppointment(ctx.type)?'Booked slot':'Callback time',value:when+', booked and confirmed'};
  const pending=['unknown','processing'].includes(r.reservation_state);
  return {booked:false,label:'Requested time (not booked)',value:when+'. '+(pending?'Not yet confirmed in the diary: check Leads before confirming it with the visitor.':'Not booked'+(r.failure_reason?' ('+clean(r.failure_reason,160).replace(/\.$/,'')+')':'')+'. Arrange a time with the visitor.')};
 }
+const DEFAULT_SERVICE='specialist callback';
 // The prospect's details: everything on the form. Contact details are included by product owner decision (07/12/2026).
 export function prospectDetails(ctx:any){
  const r=ctx.record,rows:[string,string][]=[];
  const add=(label:string,value:any)=>{const text=valueText(value);if(text)rows.push([label,redactCardNumbers(text)]);};
  add('Name',r.name);add('Email',r.email);add('Phone',r.phone);add('Company',r.company);
+ const chat=ctx.chatContact||{};
+ if(!r.name)add('Name (given in chat)',chat.name);if(!r.email)add('Email (typed in chat, not verified)',chat.email);if(!r.phone)add('Phone (typed in chat, not verified)',chat.phone);
  const slot=bookedTime(ctx);if(slot)add(slot.label,slot.value);
  add('Preferred time',r.preferred_time);
  if(Array.isArray(r.preferred_windows))add('Preferred windows',r.preferred_windows);
- add('Service',r.service_label);add('Need',r.need);add('Product',r.product);add('Timeframe',r.timeframe);
+ if(r.service_label!==DEFAULT_SERVICE)add('Service',r.service_label);add('Need',r.need);add('Product',r.product);add('Timeframe',r.timeframe);
  add('Interests in this conversation',(ctx.conversations||[]).map((c:any)=>topicsSummary(c)).filter(Boolean).join('; '));
- const shown=new Set(['name','email','phone','company','preferred_time','need','product','timeframe','service_label']);
+ const shown=new Set(['name','email','phone','company','preferred_time','need','product','timeframe','service_label','timezone']);
  for(const [key,value] of Object.entries(ctx.answers))if(!shown.has(key))add(labelFor(key,ctx.labels),value);
  add('Details',r.details);
  if(r.team_handover)add('Assigned to',[r.team_handover.location,r.team_handover.department,r.team_handover.memberName].filter(Boolean).join(', '));
@@ -220,20 +289,97 @@ export function prospectDetails(ctx:any){
  return rows;
 }
 
+// ---------------------------------------------------------------- at a glance
+
+// Today's date in the business's time zone, as YYYY-MM-DD.
+function dayIn(timezone:string,now:Date){
+ let tz=timezone;try{new Intl.DateTimeFormat('en-GB',{timeZone:tz});}catch{tz='Europe/London';}
+ const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:tz,day:'2-digit',month:'2-digit',year:'numeric'}).formatToParts(now).map(x=>[x.type,x.value]));
+ return p.year+'-'+p.month+'-'+p.day;
+}
+const ukDay=(iso:string)=>iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4);
+function parseDay(text:string){
+ let m=/\b(\d{4})-(\d{2})-(\d{2})\b/.exec(text);if(m)return m[1]+'-'+m[2]+'-'+m[3];
+ m=/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(text);
+ if(m){const d=m[1].padStart(2,'0'),mo=m[2].padStart(2,'0');if(Number(mo)>=1&&Number(mo)<=12&&Number(d)>=1&&Number(d)<=31)return m[3]+'-'+mo+'-'+d;}
+ return '';
+}
+const WEDDING=/wedding|getting married|big day|event/i;
+// The wedding (or event) date: a saved answer first, then a full date the visitor wrote next to the word wedding.
+export function weddingDate(ctx:any){
+ const a=ctx.answers||{},labels=ctx.labels||{};
+ const key=Object.keys(a).find(k=>WEDDING.test(k+' '+(labels[k]||''))&&/date|month|when/i.test(k+' '+(labels[k]||'')));
+ if(key){const text=valueText(a[key]);if(text)return {text,iso:parseDay(text),source:'answer',label:/event/i.test(key+' '+(labels[key]||''))&&!/wedding/i.test(key+' '+(labels[key]||''))?'Event':'Wedding'};}
+ for(const m of ctx.messages||[]){
+  if(m.role!=='visitor'||isSystemLine(m))continue;const text=String(m.content||'');
+  if(!/wedding|getting married|big day/i.test(text))continue;
+  const iso=parseDay(text);if(iso)return {text:ukDay(iso),iso,source:'chat',label:'Wedding'};
+ }
+ return null;
+}
+export const URGENT_DAYS=56;
+// Review change 2: one deterministic block, built from the record (never the model), first in every email and in the
+// Handover panel. It says what to do, when, and how to reach them; the subject uses the same status.
+export function atAGlance(ctx:any,now=new Date()){
+ const r=ctx.record,status=bookingStatus(ctx.kind,r),slot=r.start?formatSlot(r.start,ctx.timezone):'';
+ const kindWord=isAppointment(ctx.type)?'Appointment':'Callback';
+ const typeLabel=shortFact(ctx.answers?.appointment_type||'');
+ const preferred=clean(r.preferred_time||(Array.isArray(r.preferred_windows)?r.preferred_windows.join(', '):''),120);
+ let status_line='';
+ if(status==='confirmed')status_line=kindWord+' booked: '+slot;
+ else if(status==='unconfirmed')status_line=kindWord+' time chosen but NOT confirmed: '+slot+'. Check the diary, then confirm it with them';
+ else if(status==='cancelled')status_line=kindWord+' cancelled: '+slot;
+ else if(ctx.type==='person')status_line='Asked to speak to a person and nobody was free. Get in touch with them';
+ else if(ctx.type==='enquiry')status_line='New enquiry'+(preferred?', preferred time: '+preferred:'')+'. Reply to them';
+ else status_line=kindWord+' request'+(preferred?', preferred time: '+preferred:', no time given')+'. Agree a time with them';
+ if(typeLabel&&isAppointment(ctx.type))status_line+=' ('+typeLabel+')';
+ const wedding=weddingDate(ctx);
+ let weddingLine='',days:number|null=null;
+ if(wedding){
+  if(wedding.iso){days=Math.round((Date.parse(wedding.iso+'T12:00:00Z')-Date.parse(dayIn(ctx.timezone,now)+'T12:00:00Z'))/86400000);}
+  const away=days===null?'':days<0?'':days===0?' (today)':days<14?' ('+days+' day'+(days===1?'':'s')+' away)':' ('+Math.floor(days/7)+' weeks away)';
+  weddingLine=wedding.label+': '+(wedding.iso?ukDay(wedding.iso):wedding.text)+away+(wedding.source==='chat'?', from the chat':'');
+ }
+ const soon=days!==null&&days>=0&&days<=URGENT_DAYS;
+ const urgent=r.qualification_outcome?.route==='urgent'||soon;
+ const chat=ctx.chatContact||{};
+ const contact={name:clean(r.name||chat.name,120),phone:clean(r.phone||chat.phone,60),email:clean(r.email||chat.email,254),fromChat:!r.email&&!r.phone&&!!(chat.email||chat.phone)};
+ const contactLine=[contact.name,contact.phone,contact.email].filter(Boolean).join(' | ')+(contact.fromChat?' (typed in chat, not verified)':'');
+ const head=(urgent?'URGENT'+(soon?' (wedding within 8 weeks)':'')+': ':'')+status_line+'.';
+ return {status,urgent,soon,head,statusLine:status_line,contact,contactLine:contactLine||'No contact details were given.',weddingLine,slot,
+  lines:[head,contactLine||'No contact details were given.',...(weddingLine?[weddingLine]:[])]};
+}
+const telHref=(phone:string)=>'tel:'+phone.replace(/[^\d+]/g,'');
+function glanceHtml(g:any){
+ const c=g.contact,parts:string[]=[];
+ if(c.name)parts.push(escapeHtml(c.name));
+ if(c.phone&&c.phone.replace(/[^\d]/g,'').length>=7)parts.push('<a href="'+escapeHtml(telHref(c.phone))+'">'+escapeHtml(c.phone)+'</a>');else if(c.phone)parts.push(escapeHtml(c.phone));
+ if(c.email&&EMAIL.test(c.email))parts.push('<a href="mailto:'+escapeHtml(c.email)+'">'+escapeHtml(c.email)+'</a>');else if(c.email)parts.push(escapeHtml(c.email));
+ return '<div style="border:1px solid #9aa5b1;background:#f5f7fa;padding:8px 12px;margin:0 0 12px">'+
+  '<p style="margin:0 0 4px;font-size:15px"><strong>'+escapeHtml(g.head)+'</strong></p>'+
+  '<p style="margin:0 0 4px">'+(parts.length?parts.join(' | ')+(c.fromChat?' (typed in chat, not verified)':''):'No contact details were given.')+'</p>'+
+  (g.weddingLine?'<p style="margin:0">'+escapeHtml(g.weddingLine)+'</p>':'')+'</div>';
+}
+
 // ---------------------------------------------------------------- the brief
 
 // The structured brief used when the model is unavailable: built only from the saved answers and the route.
 export function structuredBrief(ctx:any){
  const name=ctx.firstName||'The visitor';
- const ask={appointment:'asked for an appointment',callback:'asked for a callback',enquiry:'left their details with an enquiry',person:'asked to speak to a person, but nobody from the team was free at the time'}[ctx.type as string];
+ const ask={booked:'booked an appointment',appointment:'asked for an appointment',callback:'asked for a callback',enquiry:'left their details with an enquiry',person:'asked to speak to a person, but nobody from the team was free at the time'}[ctx.type as string];
  const r=ctx.record,facts=prospectDetails(ctx).filter(([label])=>!['Name','Email','Phone','Consent','Page','Details'].includes(label));
  const lines=[name+' '+ask+'.'];
  const want=clean(r.need||r.service_label||r.product||ctx.answers.need||ctx.answers.service||ctx.answers.appointment_type||'',200);
  lines.push(want?'What they are looking for: '+want+'.':'What they are looking for is not recorded in their saved answers; check the conversation history.');
  if(facts.length)lines.push('','Key details they gave:',...facts.map(([label,value])=>'- '+label+': '+value));
  if(r.details)lines.push('','In their own words: '+clean(r.details,600));
- const slot=bookedTime(ctx);
- const time=slot?(slot.booked?'They booked '+slot.value+'.':'They asked for '+slot.value):r.preferred_time?'They would prefer '+clean(r.preferred_time,120)+'. Agree a time with them.':'No time has been booked. Arrange one with them.';
+ const status=bookingStatus(ctx.kind,r),when=r.start?formatSlot(r.start,ctx.timezone):'';
+ const time=status==='confirmed'?'They booked '+when+' (confirmed).':status==='unconfirmed'?'They chose '+when+' but the booking is not confirmed. Confirm it with them.'
+  :status==='cancelled'?'The booking for '+when+' was cancelled.':r.preferred_time?'They would prefer '+clean(r.preferred_time,120)+'. Agree a time with them.':'No time has been booked. Arrange one with them.';
+ const g=atAGlance(ctx);if(g.weddingLine&&!facts.some(([label])=>/wedding|event/i.test(label)))lines.push('',g.weddingLine+'.');
+ // Review M4: the fallback is never thinner than the transcript; with no saved wedding date, their first words.
+ if(!weddingDate(ctx)||weddingDate(ctx)?.source==='chat'){const own=transcriptLines(ctx).filter((t:any)=>t.role==='visitor').slice(0,3).map((t:any)=>'"'+clean(t.text,300)+'"');
+  if(own.length&&!ctx.safeguarding)lines.push('','In their own words (from the chat): '+own.join(' '));}
  lines.push('',time);
  if(ctx.route)lines.push('Agreed next step for the team: '+ctx.route.teamAction);
  const known=Object.keys(ctx.answers).map(key=>labelFor(key,ctx.labels).toLowerCase());
@@ -243,17 +389,24 @@ export function structuredBrief(ctx:any){
  lines.push('','This brief was put together from the saved answers because the written summary was not available. Read the conversation history before you get in touch.');
  return lines.join('\n');
 }
-const BRIEF_INSTRUCTIONS=(ctx:any)=>['You write a handover brief for '+clean(ctx.workspace.business_name||'the business',120)+'’s team, as their best salesperson would hand a prospect over to a colleague.',
- 'Write in plain UK English, in the business’s tone'+(ctx.workspace.tone?' ('+clean(ctx.workspace.tone,80)+')':'')+', in short paragraphs, '+BRIEF_WORDS.min+' to '+BRIEF_WORDS.max+' words. No headings, no bullet lists, no em dashes.',
- 'Cover, where the conversation shows them: who the person is (first name only), what they are looking for and why, the key details (for a bridal shop, for example: wedding date or month, style, budget, size, who is coming, timescales), what was discussed and answered, any concerns or objections and how they were handled, what was promised to them (for example a call tomorrow afternoon), the agreed next step, and what the team must not ask again because it was already answered.',
- 'Say a time is booked only when the saved details list a Booked slot or Callback time; a Requested time (not booked) is not booked, so say the team must arrange or confirm it.',
- 'Use only what is in the conversation and the saved answers. Never invent a detail. If something is unclear or only implied, say it is uncertain. Do not include email addresses, phone numbers or card details.',
- ...(ctx.safeguarding?['This conversation included a safeguarding signal. Be factual and gentle, and say the team should contact them carefully, with no sales follow-up.']:[])].join(' ');
-function briefInput(ctx:any){
- const details=prospectDetails(ctx).filter(([label])=>!['Email','Phone','Consent'].includes(label)).map(([l,v])=>l+': '+v).join('\n');
- let transcript=transcriptLines(ctx).map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text).join('\n');
+// Review P1: the brief as a colleague would want it, with the booking status, today's date and the urgency rule.
+const BRIEF_INSTRUCTIONS=(ctx:any)=>['You write a handover brief for '+clean(ctx.workspace.business_name||'the business',120)+'’s team, as their best salesperson would hand a customer over to a colleague who will phone them.',
+ 'Write in plain UK English, in the business’s tone'+(ctx.workspace.tone?' ('+clean(ctx.workspace.tone,80)+')':'')+', in short paragraphs, '+BRIEF_WORDS.min+' to '+BRIEF_WORDS.max+' words. No headings, no bullet lists, no dashes as punctuation.',
+ 'Start with one sentence that says who they are (first name only), what they want and the booking status exactly as given: "booked and confirmed for" the time given, "chose a time that is not yet confirmed", "asked for a callback" or "left an enquiry". Never say a time is booked unless the booking status says confirmed.',
+ 'Then cover, where the conversation shows them: the wedding date or month and how far away it is from today\'s date, the venue or season, the style they like, budget, size (only if they raised it), who is coming, what was answered and what was promised, any worry or objection, and the agreed next step.',
+ 'Write dates as DD/MM/YYYY and times as 24-hour with the time zone. If the wedding is within 8 weeks of today or they asked to be contacted today, say so in the first sentence.',
+ 'Use only what is in the conversation and the saved answers; never invent a detail; say "not mentioned" or "uncertain" where it is. Do not include email addresses, phone numbers or card details.',
+ 'End with one sentence: "Already answered, so do not ask again: " followed by what they already told you.',
+ ...(ctx.safeguarding?['This conversation included a safeguarding signal. Do not repeat or summarise what the visitor disclosed about their safety, health, relationships or feelings. Say only that a safeguarding signal was recorded, what they asked the business to do, and that the team should contact them carefully, with no sales follow-up.']:[])].join(' ');
+export const BOOKING_STATUS_WORDS:Record<string,string>={confirmed:'confirmed',unconfirmed:'not confirmed (a time was chosen but the calendar did not confirm it)',cancelled:'cancelled',requested:'not booked (a preferred time was given)',none:'not booked'};
+export function briefInput(ctx:any,now=new Date()){
+ const details=prospectDetails(ctx).filter(([label])=>!/^(Email|Phone|Consent)/.test(label)).map(([l,v])=>l+': '+v).join('\n');
+ let transcript=transcriptLines(ctx).filter((t:any)=>t.role!=='notice'&&t.role!=='form').map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text).join('\n');
  if(transcript.length>24000)transcript='(earlier messages omitted)\n'+transcript.slice(-24000);
- return 'Request: '+KIND_LABELS[ctx.type]+(ctx.route?'\nRoute: '+ctx.route.label+'. Team action: '+ctx.route.teamAction:'')+'\nFirst name: '+(ctx.firstName||'not given')+'\n\nSaved details:\n'+(details||'none')+'\n\nConversation:\n'+(transcript||'(no messages kept)');
+ const g=atAGlance(ctx,now),route=ctx.route&&['safe_escalation','urgent'].includes(ctx.record.qualification_outcome?.route)?ctx.route:null;
+ return 'Today: '+ukDay(dayIn(ctx.timezone,now))+' ('+ctx.timezone+')\nRequest: '+KIND_LABELS[ctx.type]+'\nBooking status: '+BOOKING_STATUS_WORDS[g.status]+(g.slot?'\nTime: '+g.slot:'')+
+  (route?'\nRoute: '+route.label+'. Team action: '+route.teamAction:'')+(g.weddingLine?'\n'+g.weddingLine:'')+(g.urgent?'\nUrgent: yes':'')+'\nFirst name: '+(ctx.firstName||'not given')+
+  '\n\nSaved details:\n'+(details||'none')+'\n\nConversation:\n'+(transcript||'(no messages kept)');
 }
 const textModel=(workspace:any)=>{const model=tenantAI(workspace||{}).answer_model;return AI_CATALOG.answer_models.openai.includes(model)?model:'gpt-4.1-mini';};
 const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -302,27 +455,45 @@ const shortFact=(value:any)=>clean(valueText(value),40).replace(/[.,;:]+$/,'');
 export function handoverSubject(ctx:any){
  const r=ctx.record,a=ctx.answers;
  const facts:string[]=[];
- const service=shortFact(r.service_label||a.appointment_type||a.service||r.need||r.product||a.need||'');
+ const service=shortFact((r.service_label!==DEFAULT_SERVICE&&r.service_label)||a.appointment_type||a.service||r.need||r.product||a.need||'');
  if(service)facts.push(service.charAt(0).toLowerCase()===service.charAt(0)?service:service.charAt(0).toLowerCase()+service.slice(1));
  const dateKey=Object.keys(a).find(k=>/wedding|event/i.test(k+' '+(ctx.labels[k]||''))&&/date|month|when/i.test(k+' '+(ctx.labels[k]||'')));
+ const wedding=weddingDate(ctx);
  if(dateKey&&shortFact(a[dateKey]))facts.push(shortFact(a[dateKey])+(/wedding/i.test(dateKey+' '+(ctx.labels[dateKey]||''))?' wedding':''));
+ else if(wedding?.iso)facts.push('wedding '+ukDay(wedding.iso));
  const ref=String(r.id).slice(-8).toUpperCase();
- return (ctx.safeguarding?'[Handle with care] ':'')+KIND_LABELS[ctx.type]+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
+ // Review change 2: the subject leads with the same status as the At a glance line.
+ const g=atAGlance(ctx);
+ if(g.slot)facts.unshift(g.status==='confirmed'?g.slot:g.status==='unconfirmed'?g.slot+' NOT confirmed':g.slot+' cancelled');
+ else if(r.preferred_time&&shortFact(r.preferred_time))facts.unshift('preferred '+shortFact(r.preferred_time));
+ // Review H3: no bracketed tag (lock-screen previews read normally) and never the category.
+ const prefix=ctx.safeguarding?'Handle with care: ':g.urgent?'Urgent: ':'';
+ // The label follows the record's booking status (H1): booked only when the calendar confirmed the time.
+ const label=g.status==='confirmed'?BOOKED_LABELS[isAppointment(ctx.type)?'appointment':'callback']:ctx.type==='booked'?KIND_LABELS.appointment:KIND_LABELS[ctx.type];
+ return prefix+label+': '+[ctx.firstName||'Visitor',...facts].join(', ')+' ('+clean(ctx.workspace.business_name||'your website',80)+', ref '+ref+')';
 }
+export const SAFEGUARDING_EMAIL_NOTE='The written brief and the conversation are in the Command Centre (sign in required). They are not included in this email because they contain personal information shared in confidence.';
 export function handoverEmail(ctx:any,brief:any){
- const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id);
+ const details=prospectDetails(ctx),lines=transcriptLines(ctx),link=recordLink(ctx.workspace.id,ctx.kind,ctx.record.id),g=atAGlance(ctx);
  const care=ctx.safeguarding?'Handle with care: this conversation included a safeguarding signal ('+(SAFEGUARDING_LABELS[ctx.safeguarding]||'see the conversation')+'). Contact the visitor carefully, with no sales follow-up.':'';
+ // Review H3: a safeguarding handover is emailed with the care note, the contact details and what they asked for
+ // (their own Details text) only. The brief and the transcript stay in the Command Centre (signed in, audited).
+ const confidential=!!ctx.safeguarding;
  const source=brief.source==='ai'?'Written by the AI assistant from the conversation and the saved answers. Anything marked uncertain needs checking.':'Prepared from the saved answers, because the written summary was not available.';
- const text=[...(care?[care,'']:[]),'HANDOVER BRIEF','',brief.text,'',source,'','PROSPECT DETAILS','',...(details.length?details.map(([l,v])=>l+': '+v):['No contact details were given.']),'',
-  'CONVERSATION HISTORY ('+lines.length+' message'+(lines.length===1?'':'s')+', times in '+ctx.timezone+')','',...(lines.length?lines.map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text):['No messages were kept for this conversation.']),'',
-  'Open this handover in the Command Centre (sign in required): '+link,'','Sent by Detent Engage to the handover addresses confirmed for '+clean(ctx.workspace.business_name||'your business',120)+'.'].join('\n');
+ const glance=['AT A GLANCE','',...g.lines,''];
+ const text=[...(care?[care,'']:[]),...glance,...(confidential?[SAFEGUARDING_EMAIL_NOTE,'']:['HANDOVER BRIEF','',brief.text,'',source,'']),'PROSPECT DETAILS','',...(details.length?details.map(([l,v])=>l+': '+v):['No contact details were given.']),'',
+  ...(confidential?[]:['CONVERSATION HISTORY ('+lines.length+' message'+(lines.length===1?'':'s')+', times in '+ctx.timezone+')','',...(lines.length?lines.map((t:any)=>'['+t.when+'] '+t.speaker+': '+t.text):['No messages were kept for this conversation.']),'']),
+  'Open this handover in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+clean(ctx.workspace.business_name||'your business',120)+'.'].join('\n');
  const cell='padding:4px 12px 4px 0;vertical-align:top;';
- const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px">'+
-  (care?'<p style="border:1px solid #b91c1c;background:#fef2f2;padding:8px 12px"><strong>'+escapeHtml(care)+'</strong></p>':'')+
-  '<h2 style="font-size:18px">Handover brief</h2>'+brief.text.split(/\n{2,}/).map((p:string)=>'<p>'+escapeHtml(p).replace(/\n/g,'<br>')+'</p>').join('')+'<p style="color:#52606d;font-size:12px">'+escapeHtml(source)+'</p>'+
-  '<h2 style="font-size:18px">Prospect details</h2>'+(details.length?'<table>'+details.map(([l,v])=>'<tr><th style="'+cell+'text-align:left">'+escapeHtml(l)+'</th><td style="'+cell+'">'+escapeHtml(v)+'</td></tr>').join('')+'</table>':'<p>No contact details were given.</p>')+
-  '<h2 style="font-size:18px">Conversation history</h2><p style="color:#52606d;font-size:12px">Times in '+escapeHtml(ctx.timezone)+'.</p>'+
-  (lines.length?lines.map((t:any)=>'<p><span style="color:#52606d">['+escapeHtml(t.when)+']</span> <strong>'+escapeHtml(t.speaker)+':</strong> '+escapeHtml(t.text).replace(/\n/g,'<br>')+'</p>').join(''):'<p>No messages were kept for this conversation.</p>')+
+ // Review M2: long unbroken text (a pasted link) wraps, so the email fits a 375px phone screen.
+ const wrap='word-break:break-word;overflow-wrap:anywhere;';
+ const valueHtml=(l:string,v:string)=>/^Phone/.test(l)&&v.replace(/[^\d]/g,'').length>=7?'<a href="'+escapeHtml(telHref(v))+'">'+escapeHtml(v)+'</a>':/^Email/.test(l)&&EMAIL.test(v)?'<a href="mailto:'+escapeHtml(v)+'">'+escapeHtml(v)+'</a>':escapeHtml(v);
+ const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px;'+wrap+'">'+
+  (care?'<p style="border:1px solid #b91c1c;background:#fef2f2;padding:8px 12px"><strong>'+escapeHtml(care)+'</strong></p>':'')+glanceHtml(g)+
+  (confidential?'<p>'+escapeHtml(SAFEGUARDING_EMAIL_NOTE)+'</p>':'<h2 style="font-size:18px">Handover brief</h2>'+brief.text.split(/\n{2,}/).map((p:string)=>'<p style="'+wrap+'">'+escapeHtml(p).replace(/\n/g,'<br>')+'</p>').join('')+'<p style="color:#52606d;font-size:12px">'+escapeHtml(source)+'</p>')+
+  '<h2 style="font-size:18px">Prospect details</h2>'+(details.length?'<table style="table-layout:fixed;width:100%">'+details.map(([l,v])=>'<tr><th style="'+cell+'text-align:left;width:35%">'+escapeHtml(l)+'</th><td style="'+cell+wrap+'">'+valueHtml(l,v)+'</td></tr>').join('')+'</table>':'<p>No contact details were given.</p>')+
+  (confidential?'':'<h2 style="font-size:18px">Conversation history</h2><p style="color:#52606d;font-size:12px">Times in '+escapeHtml(ctx.timezone)+'.</p>'+
+  (lines.length?lines.map((t:any)=>'<p style="'+wrap+'"><span style="color:#52606d">['+escapeHtml(t.when)+']</span> <strong>'+escapeHtml(t.speaker)+':</strong> '+escapeHtml(t.text).replace(/\n/g,'<br>')+'</p>').join(''):'<p>No messages were kept for this conversation.</p>'))+
   '<p><a href="'+escapeHtml(link)+'">Open this handover in the Command Centre</a> (sign in required).</p></div>';
  return {subject:handoverSubject(ctx),body:text,html};
 }
@@ -371,7 +542,7 @@ export function recordPersonRequest({workspace,conversationId,channel='text',han
  running.add(task);task.finally(()=>running.delete(task));
  return task;
 }
-const STATES=['queued','sending','sent','retrying','failed','no_recipient','covered'];
+const STATES=['queued','sending','sent','retrying','failed','no_recipient','covered','notice_sent'];
 // Runs one handover: the brief (once, or again when asked) then the email to each recipient not yet sent.
 export async function processHandover(service:any,{workspace,kind,id,regenerate=false,resend=false,send=sendEmail,lock=atomic,invoke,attempt=0}:any){
  const ctx=await gatherHandover(service,{workspace,kind,id});
@@ -397,7 +568,16 @@ export async function processHandover(service:any,{workspace,kind,id,regenerate=
  const email=handover.email||{};
  if(email.state==='sent'&&!resend)return {email};
  if(email.state==='covered'&&!resend)return {email};
- const {recipients,fallback}=handoverRecipients(workspace,ctx.record);
+ const {recipients,fallback,noticeTo}=handoverRecipients(workspace,ctx.record);
+ // No confirmed address: the handover stays in Leads; the owner gets the short notice once (again on Resend).
+ if(!recipients.length&&noticeTo&&(email.state!=='notice_sent'||resend)){
+  let ok=false;try{await send({to:noticeTo,...handoverNotice(workspace,kind,id)});ok=true;}catch{/* never logged with content */}
+  await save(h=>({email:{...(h.email||{}),state:ok?'notice_sent':'no_recipient',fallback:true,recipients:[],notice:{to:noticeTo,at:nowIso(),result:ok?'sent':'failed'},
+   attempts:[...(h.email?.attempts||[]),{at:nowIso(),to:noticeTo,result:ok?'notice_sent':'failed',reason:'No confirmed handover address'}].slice(-30)}}));
+  await activity(service,ctx,ok?'notice_sent':'no_recipient',[noticeTo]).catch(()=>null);
+  return {state:ok?'notice_sent':'no_recipient'};
+ }
+ if(!recipients.length&&email.state==='notice_sent')return {email};
  if(!recipients.length){await save(h=>({email:{...(h.email||{}),state:'no_recipient',recipients:[],attempts:[...(h.email?.attempts||[]),{at:nowIso(),to:'',result:'failed',reason:'No handover address'}].slice(-30)}}));return {state:'no_recipient'};}
  // A new round on Resend; otherwise only recipients not yet sent. A recipient left 'sending' by a stopped attempt is
  // never sent again automatically (it may have arrived): it is marked unconfirmed so the team can Resend.
@@ -428,9 +608,9 @@ export async function processHandover(service:any,{workspace,kind,id,regenerate=
  return {email:final.email};
 }
 async function activity(service:any,ctx:any,state:string,recipients:string[]){
- const text=state==='sent'?'Handover emailed to '+recipients.join(', '):state==='retrying'?'Handover email failed; it will be retried':'Handover email could not be sent';
+ const text=state==='sent'?'Handover emailed to '+recipients.join(', '):state==='notice_sent'?'No confirmed handover address: the account owner was told a new enquiry is waiting':state==='no_recipient'?'Handover not emailed: no confirmed handover address':state==='retrying'?'Handover email failed; it will be retried':'Handover email could not be sent';
  if(ctx.kind==='CallbackRequest')await service.entities.CallbackActivity.create({workspace_id:ctx.workspace.id,request_id:ctx.record.id,action:text,actor_id:'system',detail:''});
- else if(ctx.kind==='LeadRequest')await service.entities.LeadActivity.create({workspace_id:ctx.workspace.id,owner_email:ctx.workspace.owner_email,lead_id:ctx.record.id,actor:'assistant',action:state==='sent'?'Handover emailed':'Handover email failed',detail:state==='sent'?recipients.join(', '):'',at:nowIso()});
+ else if(ctx.kind==='LeadRequest')await service.entities.LeadActivity.create({workspace_id:ctx.workspace.id,owner_email:ctx.workspace.owner_email,lead_id:ctx.record.id,actor:'assistant',action:state==='sent'?'Handover emailed':state==='notice_sent'?'Owner notified, no confirmed handover address':'Handover email failed',detail:state==='sent'?recipients.join(', '):'',at:nowIso()});
  if(ctx.record.conversation_id)await recordConversationAudit(service,{workspaceId:ctx.workspace.id,conversationId:ctx.record.conversation_id,kind:'handoff',action:state==='sent'?'summary_sent':'summary_failed',reason:ctx.record.qualification_outcome?.route||ctx.type,outcome:state==='sent'?'Handover emailed to the team.':'Team must follow up from Leads.'}).catch(()=>null);
 }
 
@@ -445,13 +625,14 @@ export async function handoverView(service:any,workspace:any,{source,id}:{source
  const ctx=await gatherHandover(service,{workspace,kind,id});
  if(!ctx)return null;
  const h=ctx.record.handover||{},email=h.email||{};
- const {recipients,fallback}=handoverRecipients(workspace,ctx.record);
+ const {recipients,fallback,noticeTo}=handoverRecipients(workspace,ctx.record);
  return {source,id:ctx.record.id,kind:ctx.type,label:KIND_LABELS[ctx.type],subject:handoverSubject(ctx),safeguarding:ctx.safeguarding?SAFEGUARDING_LABELS[ctx.safeguarding]||'safeguarding signal':'',
   brief:h.brief?{text:h.brief.text,source:h.brief.source,version:h.brief.version||1,generated_at:h.brief.generated_at||''}:null,versions:(h.brief_versions||[]).length+(h.brief?1:0),
+  glance:(({lines,urgent,status,contact})=>({lines,urgent,status,contact}))(atAGlance(ctx)),
   details:prospectDetails(ctx).map(([label,value])=>({label,value})),transcript:transcriptLines(ctx),conversation_id:ctx.record.conversation_id||'',
   email:{state:STATES.includes(email.state)?email.state:'queued',recipients:(email.recipients||[]).map((r:any)=>({email:r.email,state:r.state,at:r.at||''})),attempts:(email.attempts||[]).slice(-10),
    sent_at:email.sent_at||'',next_attempt_at:email.next_attempt_at||'',covered_by:email.covered_by||'',fallback:email.fallback===true},
-  would_send_to:recipients,would_use_fallback:fallback,can_resend:!['sending','queued'].includes(email.state||'queued')||!h.brief};
+  would_send_to:recipients,would_use_fallback:fallback,notice_to:noticeTo,notice:email.notice||null,can_resend:!['sending','queued'].includes(email.state||'queued')||!h.brief};
 }
 // Finds the handover for a conversation (the request saved from it, or a person request), for the Conversations view.
 export async function handoverForConversation(service:any,workspace:any,conversationId:string){

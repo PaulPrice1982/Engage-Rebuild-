@@ -85,9 +85,9 @@ export function profileInput(raw:any,staffEmails:Set<string>){
 export async function staffDirectory(service:any){
  const now=Date.now(),out=new Map<string,{email:string,name:string,staff_role:string}>();
  const credentials=rows(await Promise.resolve(service.entities.AdminCredential?.filter?.({scope:'detent_admin'},'-created_date',200)).catch(()=>[])||[]);
- for(const row of credentials)if(row.revoked===false&&Date.parse(row.expires_at)>now)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role)});
+ for(const row of credentials)if(row.revoked===false&&Date.parse(row.expires_at)>now)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role,row.email)});
  const accounts=rows(await Promise.resolve(service.entities.AuthAccount?.filter?.({role:'admin'},undefined,200)).catch(()=>[])||[]);
- for(const row of accounts)if(!row.disabled&&row.email)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role)});
+ for(const row of accounts)if(!row.disabled&&row.email)out.set(String(row.email).toLowerCase(),{email:String(row.email).toLowerCase(),name:row.full_name||row.email,staff_role:storedStaffRole(row.staff_role,row.email)});
  return [...out.values()].sort((a,b)=>a.email.localeCompare(b.email));
 }
 
@@ -100,7 +100,7 @@ export function buildTimeline(workspace:any,profile:any,notes:any[],events:any[]
  const audited=new Map<string,string[]>();
  for(const event of events){
   if(String(event.action).startsWith('customer.note_'))continue;
-  items.push({id:'audit:'+event.id,kind:'audit',at:event.at||event.created_date,actor:event.actor,title:labels[event.action]||event.action,body:event.reason||'',action:event.action});
+  items.push({id:'audit:'+event.id,kind:'audit',at:event.at||event.created_date,actor:event.actor,title:labels[event.action]||String(event.action||'').replace(/[._]+/g,' ').replace(/^./,(c:string)=>c.toUpperCase()),body:event.reason||'',action:event.action});
   (audited.get(event.action)||audited.set(event.action,[]).get(event.action)!).push(event.at||event.created_date);
  }
  const near=(action:string,at:string)=>(audited.get(action)||[]).some(stamp=>Math.abs(Date.parse(stamp)-Date.parse(at))<120_000);

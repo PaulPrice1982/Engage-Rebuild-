@@ -5,8 +5,8 @@ import {entities} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {PROCESS_ID} from './coordination.ts';
 import {claimNextJob,claimJob,runUploadJob,runCheckpointedJob,LeaseLost,mutateJob,failStuckJobs} from '../shared/jobs.ts';
-import {processHandover} from '../shared/handover.ts';
 import {invalidateAnswerCache} from '../shared/answer-cache.ts';
+import {processHandover} from '../shared/handover.ts';
 import {readUpload,noSourceMessage,sourceFields} from '../shared/knowledge-ingest.ts';
 import {indexKnowledge,activateSources,createKnowledgeDraft} from '../shared/knowledge.ts';
 import {archiveWorkspaceGuidance} from '../shared/guidance-retirement.ts';
@@ -43,9 +43,6 @@ registerJobHandler('guidance_migration',(job,{service,owner})=>runCheckpointedJo
 registerJobHandler('customer_export',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The data export could not be completed. Try again.',
  work:(workspace,context)=>runCustomerExport(service,workspace,context)}));
 
-// v0.7 handover: the brief and the handover email for one saved request (shared/handover.ts).
-registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The handover could not be prepared. Use Resend in Leads.',
- work:(workspace)=>processHandover(service,{workspace,...(job.payload||{}),attempt:Number(job.attempts)||1})}));
 // v0.7 seller START: "Your best seller" uploads build a draft seller profile; 'evaluate' measures it (seller-import.ts).
 registerJobHandler('seller_profile',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'Your best seller could not be learned from these files. Nothing was changed; try again.',
  work:(workspace,context)=>runSellerJob(service,workspace,job,context)}));
@@ -53,6 +50,9 @@ registerJobHandler('seller_profile',(job,{service,owner})=>runCheckpointedJob(jo
 // v0.7 knowledge stream: a CSV of instant replies is read and checked here, and its preview stored on the job.
 registerJobHandler('instant_reply_import',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The file could not be read. Nothing was changed; check it is a CSV file and try again.',
  work:(workspace,context)=>runInstantReplyImport(service,workspace,job,context)}));
+// v0.7 handover: the brief and the handover email for one saved request (shared/handover.ts).
+registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The handover could not be prepared. Use Resend in Leads.',
+ work:(workspace)=>processHandover(service,{workspace,...(job.payload||{}),attempt:Number(job.attempts)||1})}));
 
 export async function runOneJob({owner=PROCESS_ID,service={entities:entities('worker'),integrations}}:{owner?:string,service?:any}={}){
  const job=await claimNextJob({owner,types:[...handlers.keys()]});

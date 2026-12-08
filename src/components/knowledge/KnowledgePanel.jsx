@@ -10,6 +10,7 @@ import AddKnowledgeDialog from './AddKnowledgeDialog';
 import UploadJobs from './UploadJobs';
 import RowMenu from '@/components/portal/RowMenu';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
+import {formatDateTime} from '@/lib/format';
 const icons={document:FileText,website:Globe,text:AlignLeft};
 // v0.7 uploads: a source the server is still reading is "Uploaded, processing", never "Awaiting approval"; "In use" means
 // what the reply path uses (approved, ready and not archived), and a source still processing is never in use.
@@ -105,7 +106,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   !visible.length?<p className="ep-empty">No knowledge matches these filters.</p>:
   <ul aria-label="Knowledge sources" className="ep-rows">{visible.map(s=>{const Icon=icons[s.type]||FileText;const state=stateOf(s);const chosen=selection.has(s.id);return <li key={s.id} className="ep-row" data-selected={chosen}>
    <Checkbox disabled={busy} checked={chosen} onCheckedChange={()=>toggle(s.id)} aria-label={'Select '+s.title}/>
-   <div className="ep-row-copy"><strong><Icon aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px] text-muted-foreground"/>{s.title}</strong><p>{s.last_checked_at?'Checked '+new Date(s.last_checked_at).toLocaleString()+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{s.type} · {s.chunk_count||0} passages{s.source_url?' · '+s.source_url:''}</p><HitsLine count={hits.get(s.id)||0}/></div>
+   <div className="ep-row-copy"><strong><Icon aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px] text-muted-foreground"/>{s.title}</strong><p>{s.last_checked_at?'Checked '+formatDateTime(s.last_checked_at)+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{({text:'Typed text',document:'Document',website:'Website'})[s.type]||s.type} · {s.chunk_count||0} {Number(s.chunk_count)===1?'passage':'passages'}{s.source_url?' · '+s.source_url:''}</p><HitsLine count={hits.get(s.id)||0}/></div>
    <div className="ep-row-actions"><span className={badgeOf(state)}>{state}</span><div className="ep-controls">
     <Button variant="outline" size="sm" disabled={busy} onClick={()=>action(s,'review')}><Eye className="mr-1 h-3.5 w-3.5"/>Review</Button>
     {s.archived?<Button size="sm" variant="outline" disabled={busy} onClick={()=>action(s,'restore')}><Undo2 className="mr-1 h-3.5 w-3.5"/>Restore</Button>:<Button size="sm" variant="outline" disabled={busy} onClick={()=>action(s,'archive')}><Archive className="mr-1 h-3.5 w-3.5"/>Archive</Button>}

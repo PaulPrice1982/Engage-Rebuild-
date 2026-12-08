@@ -96,29 +96,35 @@ test('an upload holding its locks does not delay a visitor turn or a settings ch
  assert.ok(!JSON.stringify(stats).includes('s1'),'lock keys are never recorded, only their family');
 });
 
-test('chat admission: shared counters keep the old default limits, add a per-visitor limit, and give hits back on refusal',async()=>{
- assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,visitor:12},'defaults unchanged');
- assert.deepEqual(admissionLimits({daily_message_limit:5000,minute_message_limit:900},{}),{minute:20,day:1000,visitor:12},'customer settings cannot pass the platform ceilings');
- assert.deepEqual(admissionLimits({daily_message_limit:50000,minute_message_limit:900},{ENGAGE_MAX_DAILY_MESSAGES:'100000',ENGAGE_MAX_MINUTE_MESSAGES:'5000'}),{minute:900,day:50000,visitor:12},'the account owner can raise the ceilings for a high-volume customer');
- assert.deepEqual(admissionCeilings({ENGAGE_MAX_DAILY_MESSAGES:'10'}),{minute:20,day:1000},'ceilings never go below the old limits');
- const admit=counterAdmission({hit:coord.counterHit,release:coord.counterRelease},{ENGAGE_VISITOR_MINUTE_LIMIT:'3'});
- const workspace={id:'ws-admission',minute_message_limit:20};
+// v0.7 limits: these two tests were written for the hard customer-wide limits (a refusal at 20 a minute and 500 a day,
+// ceilings of 20 and 1,000). The product owner's requirement is now "no hard limit" for a customer's genuine visitors:
+// those numbers are alert thresholds and only the per-visitor and per-address abuse limits refuse. The assertions on the
+// old refusals and ceilings were therefore wrong and now check the new rule.
+test('chat admission: the customer allowances are alerts only; per-visitor and per-address abuse limits refuse and give hits back',async()=>{
+ assert.deepEqual(admissionLimits({},{}),{minute:20,day:500,conversation:60,visitor:12,address:60},'defaults (one source of truth)');
+ assert.deepEqual(admissionLimits({daily_message_limit:5000,minute_message_limit:900,visitor_minute_limit:30,conversation_message_alert:200},{}),{minute:900,day:5000,conversation:200,visitor:30,address:60},'staff overrides apply');
+ assert.deepEqual(admissionCeilings({ENGAGE_MAX_DAILY_MESSAGES:'10'}),{minute:10_000,day:1_000_000},'ceilings never go below the alert bounds');
+ const admit=counterAdmission({hit:coord.counterHit,release:coord.counterRelease,value:coord.counterValue},{ENGAGE_VISITOR_MINUTE_LIMIT:'3',ENGAGE_ADDRESS_MINUTE_LIMIT:'100'});
+ const workspace={id:'ws-admission',minute_message_limit:20,daily_message_limit:10};
  const visitor=[];for(let i=0;i<5;i++)visitor.push((await admit(workspace,'v1')).refused);
- assert.deepEqual(visitor,[null,null,null,'visitor','visitor'],'one visitor cannot use the whole allowance');
- // 17 more visitors use the rest of the workspace's minute: 3 + 17 = 20.
- const others=await Promise.all(Array.from({length:20},(_v,i)=>admit(workspace,'other'+i)));
- assert.equal(others.filter(r=>!r.refused).length,17);
- assert.equal(others.filter(r=>r.refused==='workspace').length,3);
- assert.equal(await coord.counterValue('chat-visitor','ws-admission\nother19',{windowMs:60_000})+await coord.counterValue('chat-visitor','ws-admission\nother18',{windowMs:60_000}),others.slice(18).filter(r=>!r.refused).length,'a visitor refused by the workspace limit gets their visitor hit back');
+ assert.deepEqual(visitor,[null,null,null,'visitor','visitor'],'one visitor sending too fast is slowed down');
+ const others=await Promise.all(Array.from({length:30},(_v,i)=>admit(workspace,'other'+i)));
+ assert.equal(others.filter(r=>!r.refused).length,30,'past the customer minute and day numbers every genuine visitor is still admitted');
+ assert.ok(others.some((r:any)=>r.usage.minuteOver),'the busy minute is reported for an alert');
+ assert.ok(Math.max(...others.map((r:any)=>r.usage.day))>=33,'the day is counted past the allowance (an alert, not a stop)');
+ const byAddress=counterAdmission({hit:coord.counterHit,release:coord.counterRelease},{ENGAGE_ADDRESS_MINUTE_LIMIT:'2'});
+ const address=[];for(let i=0;i<3;i++)address.push((await byAddress({id:'ws-address'},'bot'+i,'203.0.113.9')).refused);
+ assert.deepEqual(address,[null,null,'visitor'],'a script rotating visitor ids is stopped by its network address');
+ assert.equal(await coord.counterValue('chat-visitor','ws-address\nbot2',{windowMs:60_000}),0,'a refused message gives its visitor hit back');
  const ok:any=(await admit({id:'ws-other'},'v1'));assert.equal(ok.refused,null,'another customer is unaffected');
- await ok.release();assert.equal(await coord.counterValue('chat-minute','ws-other',{windowMs:60_000}),0,'a turn that is not recorded gives its hits back');
+ await ok.release();assert.equal(await coord.counterValue('chat-day','ws-other',{windowMs:86_400_000}),0,'a turn that is not recorded gives its hits back');
 });
 
-test('staff can raise a customer’s message limits only up to the ceilings the account owner set',async()=>{
+test('staff can set a customer’s message alert thresholds within the bounds the account owner set',async()=>{
  const {staffChanges,limitsFor}=await import('../../server/functions/manageStaffControls/entry.ts');
- assert.deepEqual(limitsFor({}).minute_message_limit,[1,20,20]);assert.deepEqual(limitsFor({}).daily_message_limit,[1,1000,500],'defaults unchanged');
- assert.deepEqual(staffChanges({},{daily_message_limit:5000,minute_message_limit:900},{}).changes,{daily_message_limit:1000,minute_message_limit:20});
- const env={ENGAGE_MAX_DAILY_MESSAGES:'200000',ENGAGE_MAX_MINUTE_MESSAGES:'15000'};
- assert.deepEqual(staffChanges({},{daily_message_limit:150000,minute_message_limit:12000},env).changes,{daily_message_limit:150000,minute_message_limit:12000});
+ assert.deepEqual(limitsFor({}).minute_message_limit,[1,10_000,20]);assert.deepEqual(limitsFor({}).daily_message_limit,[1,1_000_000,500],'defaults unchanged');
+ assert.deepEqual(staffChanges({},{daily_message_limit:5000,minute_message_limit:900},{}).changes,{daily_message_limit:5000,minute_message_limit:900});
+ const env={ENGAGE_MAX_DAILY_MESSAGES:'2000000',ENGAGE_MAX_MINUTE_MESSAGES:'15000'};
+ assert.deepEqual(staffChanges({},{daily_message_limit:1_500_000,minute_message_limit:12000},env).changes,{daily_message_limit:1_500_000,minute_message_limit:12000});
  assert.match(staffChanges({},{minute_message_limit:'lots'},env).error,/number/);
 });

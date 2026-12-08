@@ -247,6 +247,32 @@ test('the hourly operations run reads the window a page at a time, counts every 
  assert.equal((await operations.readOperations(service,a.id)).history.length,2);
 });
 
+// v0.7 fix-sql: created_date keyset pages must seek to the previous page's last row. The fake store below behaves like
+// a SQL Server index seek on (created_date, id): it starts at the first row allowed by the top-level created_date range
+// bounds (a sargable range, reached through any $and) and reads forward until the page is full. A $or is not a range,
+// so without a created_date >= last bound every page started again at the window start and re-read earlier pages.
+test('created_date keyset pages seek to the last row read: no page is re-read from the start of the window',async()=>{
+ const {forEachPage}=await import('../../server/shared/scan-rows.ts');
+ const at=(i:number)=>new Date(Date.UTC(2026,11,7,9,0,Math.floor(i/4))).toISOString();// groups of 4 share a creation time
+ const rows=Array.from({length:53},(_,i)=>({id:'r'+String(1000-i),created_date:at(i)})).sort((x,y)=>x.created_date<y.created_date?-1:x.created_date>y.created_date?1:x.id<y.id?-1:x.id>y.id?1:0);
+ const cmp=(v:any,c:any)=>c&&typeof c==='object'&&!Array.isArray(c)?Object.entries(c).every(([op,x]:any)=>op==='$gt'?v>x:op==='$gte'?v>=x:op==='$lt'?v<x:op==='$lte'?v<=x:false):v===c;
+ const match=(row:any,w:any):boolean=>Object.entries(w||{}).every(([k,v]:any)=>k==='$and'?v.every((x:any)=>match(row,x)):k==='$or'?v.some((x:any)=>match(row,x)):cmp(row[k],v));
+ const seekFrom=(w:any):string=>{let low='';const walk=(x:any)=>{for(const [k,v] of Object.entries(x||{}) as any){if(k==='$and')v.forEach(walk);else if(k==='created_date'&&v&&typeof v==='object'){for(const op of ['$gte','$gt'])if(v[op]!==undefined&&v[op]>low)low=v[op];}}};walk(w);return low;};
+ const pages:{examined:number,ids:string[],where:any}[]=[];
+ const entity={select:async(where:any,_fields:string[],sort:string,limit:number)=>{
+  assert.equal(sort,'created_date');const low=seekFrom(where);let i=rows.findIndex(r=>r.created_date>=low);if(i<0)i=rows.length;
+  const out:any[]=[];let examined=0;for(;i<rows.length&&out.length<limit;i++){examined++;if(match(rows[i],where))out.push(rows[i]);}
+  pages.push({examined,ids:out.map(r=>r.id),where});return out;}};
+ const windowStart=rows[0].created_date,seen:string[]=[];
+ const result=await forEachPage(entity,{created_date:{$gte:windowStart}},page=>{seen.push(...page.map((r:any)=>r.id));},{order:'created_date',pageSize:7,fields:['id']});
+ assert.equal(result.rows,53);assert.equal(seen.length,53);assert.equal(new Set(seen).size,53,'every row once, ties on created_date included');
+ assert.deepEqual(seen,rows.map(r=>r.id),'in (created_date, id) order');
+ for(const [n,page] of pages.entries())assert.ok(page.examined<=7+4,'page '+(n+1)+' read '+page.examined+' rows for '+page.ids.length+': it started again before the previous page ended');
+ const total=pages.reduce((sum,p)=>sum+p.examined,0);
+ assert.ok(total<=53+4*pages.length,'all pages together read about the window once ('+total+' rows), not once per page');
+ for(const page of pages.slice(1))assert.ok(seekFrom(page.where)>windowStart,'each later page carries a created_date >= last bound');
+});
+
 test('the earlier Customers list summaries and the go-live check cover every customer, past the old 1,000 ceiling',async()=>{
  const {loadSource}=await import('./helpers/load-source.ts');
  const {runCustomerCare}=await import('../../server/runtime/customer-care.ts');

@@ -3,6 +3,7 @@ import {promisify} from 'node:util';
 import {entity,atomic} from './store.ts';
 import {fail} from './errors.ts';
 import {sendEmail} from './integrations.ts';
+import {storedStaffRole} from '../shared/staff-governance.ts';
 const scrypt=promisify(scryptCallback);
 export const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 export const secret=()=>randomBytes(32).toString('hex');
@@ -10,7 +11,7 @@ export function emailAddress(v:any){const email=String(v||'').trim().toLowerCase
 export async function passwordHash(password:string){if(typeof password!=='string'||password.length<12||password.length>128)fail(400,'Use a password of 12 to 128 characters.');const salt=randomBytes(16).toString('hex');return salt+':'+Buffer.from(await scrypt(password,salt,64) as any).toString('hex');}
 export async function passwordMatches(password:string,stored:string){if(typeof password!=='string'||password.length>128)return false;const [salt,hash]=String(stored||'').split(':');const actual=Buffer.from(await scrypt(password,salt||'invalid-account',64) as any),expected=Buffer.from(hash||'','hex');return actual.length===expected.length&&timingSafeEqual(actual,expected);}
 // v0.7: staff carry a staff role (owner or administrator); an admin account from before roles is an owner.
-export const publicAccount=(a:any)=>({id:a.id,email:a.email,full_name:a.full_name||a.email,role:a.role==='admin'?'admin':'user',...(a.role==='admin'?{staff_role:a.staff_role==='administrator'?'administrator':'owner'}:{})});
+export const publicAccount=(a:any)=>({id:a.id,email:a.email,full_name:a.full_name||a.email,role:a.role==='admin'?'admin':'user',...(a.role==='admin'?{staff_role:storedStaffRole(a.staff_role,a.email)}:{})});
 export function requestToken(req:Request){const bearer=req.headers.get('authorization');if(bearer?.startsWith('Bearer '))return bearer.slice(7);return (req.headers.get('cookie')||'').split(';').map(s=>s.trim()).find(s=>s.startsWith('engage_session='))?.slice(15)||'';}
 export async function nativePrincipal(req:Request){const token=requestToken(req);if(!/^[a-f0-9]{64}$/.test(token))fail(401,'Sign in to continue.');const session=(await entity('AuthSession').filter({token_digest:digest(token)},undefined,1))[0];if(!session||Date.parse(session.expires_at)<=Date.now())fail(401,'Session expired.');const account=await entity('AuthAccount').get(session.account_id).catch(()=>null);if(!account||account.disabled||!account.verified||session.version!==account.session_version)fail(401,'Session revoked.');return publicAccount(account);}
 export function cookie(token:string,maxAge=28800){return 'engage_session='+token+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+maxAge+(process.env.NODE_ENV==='production'?'; Secure':'');}

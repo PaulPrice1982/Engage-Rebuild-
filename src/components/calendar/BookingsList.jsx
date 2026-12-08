@@ -1,6 +1,7 @@
 import { CalendarCheck, CircleSlash, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import {formatDateTime} from '@/lib/format';
 
 const STATES = {
   pending: { label: 'Awaiting your calendar', variant: 'secondary' },
@@ -10,7 +11,7 @@ const STATES = {
   failed: { label: 'Failed', variant: 'destructive' },
 };
 
-const when = (booking) => booking.slot_label || new Date(booking.slot_start).toLocaleString();
+const when = (booking) => booking.slot_label || formatDateTime(booking.slot_start);
 
 export default function BookingsList({ bookings = [], pending, busy, onCommit, onCancel }) {
   const needsHost = bookings.filter((booking) => ['pending', 'rescheduled'].includes(booking.state) || (booking.state === 'cancelled' && booking.needs_attention));
@@ -44,7 +45,7 @@ export default function BookingsList({ bookings = [], pending, busy, onCommit, o
                     <p>{booking.visitor_name || 'Visitor'}</p>
                     <p className="text-xs text-muted-foreground">{booking.visitor_email || booking.visitor_phone || 'No contact'}</p>
                   </td>
-                  <td className="py-3">{when(booking)}{booking.previous_start ? <p className="text-xs text-muted-foreground">moved from {new Date(booking.previous_start).toLocaleString()}</p> : null}</td>
+                  <td className="py-3">{when(booking)}{booking.previous_start ? <p className="text-xs text-muted-foreground">moved from {formatDateTime(booking.previous_start)}</p> : null}</td>
                   <td className="py-3"><Badge variant={STATES[booking.state]?.variant || 'secondary'}>{STATES[booking.state]?.label || booking.state}</Badge></td>
                   <td className="py-3 max-w-[260px] text-xs text-muted-foreground">
                     {booking.needs_attention && <span className="flex items-center gap-1 text-destructive"><CircleSlash className="h-3 w-3" />Needs your attention</span>}

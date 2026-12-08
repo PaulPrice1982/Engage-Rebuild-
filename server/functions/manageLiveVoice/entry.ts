@@ -6,6 +6,7 @@ import {findSpeechEngine,startSpeechEngine} from '../../runtime/speech-engine.ts
 import {bridalSpeechEngine,BRIDAL_REALTIME_PROVIDER} from '../../shared/speech-engine.ts';
 import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.ts';
 import {liveVoiceEnabled} from '../../shared/live-voice.ts';
+import {VOICE_BUSY_LINE} from '../../shared/voice-capacity.ts';
 import {newToken,digestToken,normaliseOrigin} from '../../shared/guardrails.ts';
 import {activeConfig} from '../../shared/bd.ts';
 import {callbackSnapshot} from '../../shared/callback-config.ts';
@@ -47,7 +48,7 @@ export default async function(req){
     const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==(entry.speech?.generation||0));
     if(waitMs&&entry.wait&&!fresh()){await entry.wait(waitMs);body.waited=true;}
    }
-   return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:entry.speech?.generation||0,audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)});
+   return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,notice:entry.notice||null,endReason:entry.endReason||'',switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:entry.speech?.generation||0,audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)});
   }
   if((realtime||(!engine&&auth.workspace.voice_provider!=='elevenlabs'))&&(typeof body.sdp!=='string'||body.sdp.length>64000||!body.sdp.startsWith('v=0')||!body.sdp.includes('m=audio')||!body.sdp.includes('m=application')))return Response.json({error:'A valid audio connection is required.'},{status:400});
   if(!await reserveVoiceUse(client,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. Please type your question.'},{status:429});
@@ -61,7 +62,10 @@ export default async function(req){
   }
   const connection=engine?await startSpeechEngine(req,body,auth,conversation,engine):await startLiveVoice(req,body,auth,conversation);
   return Response.json({...connection,conversationId:conversation.id,sessionToken:body.sessionToken});
- }catch(error){const safe=/^(Live voice is unavailable|Voice is busy for this customer|The live voice control connection could not open)/.test(error.message||'');return Response.json({error:safe?error.message:'Live voice could not start. Please try again or type your question.'},{status:502});}
+ }catch(error){
+  // v0.7 limits: a full voice capacity offers typed chat at once (the widget keeps the chat open and the voice button usable).
+  if(error?.voiceBusy||String(error?.message||'').startsWith('Voice is busy for this customer'))return Response.json({error:VOICE_BUSY_LINE,voiceBusy:true,offerTyped:true},{status:503});
+  const safe=/^(Live voice is unavailable|The live voice control connection could not open)/.test(error.message||'');return Response.json({error:safe?error.message:'Live voice could not start. Please try again or type your question.'},{status:502});}
 }
 
 async function forwardVoice(url:string,req:Request,body:any){

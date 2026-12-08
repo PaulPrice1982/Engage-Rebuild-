@@ -6,13 +6,16 @@ import {reviewWorkspaceKnowledge} from '../../shared/knowledge-review.ts';
 import {allRows} from '../../shared/daily-maintenance.ts';
 import {guidedHandoffEnabled} from '../../shared/handoff.ts';
 import {topicsSummary} from '../../shared/conversation-threads.ts';
+// v0.7 day-one gating: the portal menu and pages follow the features Detent staff have given this customer.
+import {workspaceEntitlements} from '../../shared/entitlements.ts';
+const withEntitlements=ws=>ws?{...ws,entitlements:workspaceEntitlements(ws)}:ws;
 const list=value=>Array.isArray(value)?value:value?.items||[];
 export default async function(req){
  try{
  const base44=createClientFromRequest(req),user=await requestUser(base44,req);
  if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),service=base44.asServiceRole,email=String(user.email||'').toLowerCase();
- if(body.action==='workspaces'&&user.pilot_workspace_id){const ws=await service.entities.Workspace.get(user.pilot_workspace_id);const canManage=user.pilot_role==='customer_admin';return Response.json({workspaces:[{workspace:canManage?ws:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:canManage?'customer_admin':'agent_user'}]});}
+ if(body.action==='workspaces'&&user.pilot_workspace_id){const ws=await service.entities.Workspace.get(user.pilot_workspace_id);const canManage=user.pilot_role==='customer_admin';return Response.json({workspaces:[{workspace:canManage?withEntitlements(ws):{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:canManage?'customer_admin':'agent_user'}]});}
  if(body.action==='workspaces'){
  const groups=await Promise.all([
  service.entities.Workspace.filter({owner_email:email},undefined,100),
@@ -21,7 +24,7 @@ export default async function(req){
  const seen=new Map();for(const item of groups.flatMap(list))seen.set(item.id,item);
  return Response.json({workspaces:[...seen.values()].filter(ws=>!ws.customer_state||ws.customer_state==='active').map(ws=>{
  const canManage=ws.owner_email?.toLowerCase()===email||(ws.admin_emails||[]).includes(email)||user.role==='admin';
- return canManage?{workspace:ws,accessRole:'customer_admin'}:{workspace:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:'agent_user'};
+ return canManage?{workspace:withEntitlements(ws),accessRole:'customer_admin'}:{workspace:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:'agent_user'};
  })});
  }
  const auth=await authorizeWorkspace(base44,user,body.workspaceId);

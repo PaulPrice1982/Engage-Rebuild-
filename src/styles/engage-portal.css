@@ -312,6 +312,9 @@ select.ep-field{max-width:190px;background:linear-gradient(#fff,#f3f6fb);box-sha
 .ep-cal-mini-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:13px}
 .ep-cal-mini-head button{border:0;background:none;font-size:18px;line-height:1;padding:2px 8px;border-radius:6px;cursor:pointer;color:var(--ep-ink)}
 .ep-cal-mini-head button:hover{background:#e7effa}
+/* v0.7 accessibility (M4): the month arrows are at least 32 by 32 (44 by 44 on touch screens such as an iPad). */
+.ep-cal-mini-head button{min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center}
+@media (pointer:coarse){.ep-cal-mini-head button{min-width:44px;min-height:44px}}
 .ep-cal-mini-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}
 .ep-cal-mini-dow{font-size:11px;font-weight:700;color:var(--ep-muted)}
 .ep-cal-mini-grid button{border:0;background:none;border-radius:6px;padding:4px 0;font:inherit;font-size:12px;cursor:pointer;color:var(--ep-ink)}

@@ -18,7 +18,7 @@ import {readWorkbook,table} from './xlsx-lite.ts';
 import {readXls} from './xls-lite.ts';
 import {stripHtml} from './knowledge.ts';
 
-export const CONVERSATION_REFUSAL='This looks like example conversations. Upload it in Conversation flows, step 2, so it shapes how the assistant talks instead of being treated as facts.';
+export const CONVERSATION_REFUSAL='This looks like example conversations. Upload it in Conversation Web, on the Transcripts tab, so it shapes how the assistant talks instead of being treated as facts.';
 export const UPLOAD_LIMITS={documentBytes:10*1024*1024,spreadsheetBytes:20*1024*1024,zipBytes:60*1024*1024,zipFiles:50,zipFileBytes:20*1024*1024,zipTotalBytes:60*1024*1024,textChars:400_000};
 // Types accepted inside a zip, and on their own.
 export const INNER_FILE=/\.(pdf|docx|xlsx|xls|csv|txt|md|markdown|html?)$/i;

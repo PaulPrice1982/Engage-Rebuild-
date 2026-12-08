@@ -105,7 +105,7 @@ export default function LeadsPanel({ workspace, embedded = false }) {
         <Button variant="outline" onClick={load} disabled={loading}><Filter className="mr-1.5 h-4 w-4" />Refresh</Button>
       </div>
 
-      <p className="text-xs text-muted-foreground">Totals reflect the current filters. Date filters use UTC dates. {limited?"Showing the latest 200 matches; narrow the filters to see older leads.":""}</p>
+      <p className="text-xs text-muted-foreground">Totals reflect the current filters. Date filters use GMT, so in summer they run one hour behind UK time. {limited?"Showing the latest 200 matches; narrow the filters to see older leads.":""}</p>
       {error && <p role="alert" className="rounded-sm border border-destructive p-3 text-sm text-destructive">{error}</p>}
       {loading && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading leads…</p>}
 
@@ -132,7 +132,7 @@ export default function LeadsPanel({ workspace, embedded = false }) {
                     <p className="mt-1 text-xs text-muted-foreground">{lead.email || lead.phone || 'No contact'}</p>
                     {lead.company && <p className="mt-0.5 text-xs text-muted-foreground">{lead.company}</p>}
                   </td>
-                  <td className="max-w-[260px] p-4 text-muted-foreground">{lead.need || lead.product || lead.details?.slice(0, 90) || '—'}</td>
+                  <td className="max-w-[260px] p-4 text-muted-foreground">{lead.need || lead.product || lead.details?.slice(0, 90) || 'None'}</td>
                   <td className="p-4"><Badge variant="outline">{label(STAGES, lead.stage, 'New')}</Badge></td>
                   <td className="p-4">{Number(lead.qualification_score) || 0}{lead.qualification_reasons?.length ? <span className="ml-1 text-xs text-muted-foreground">({lead.qualification_reasons.length} signals)</span> : null}</td>
                   <td className="p-4"><Badge variant={lead.callback_state === 'confirmed' ? 'default' : 'secondary'}>{label(CALLBACKS, lead.callback_state, 'Requested')}</Badge></td>

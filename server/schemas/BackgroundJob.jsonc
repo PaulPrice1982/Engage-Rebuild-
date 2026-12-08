@@ -13,9 +13,9 @@
         "guidance_migration",
         "journey_import",
         "customer_export",
-        "handover",
         "seller_profile",
-        "instant_reply_import"
+        "instant_reply_import",
+        "handover"
       ]
     },
     "status": {

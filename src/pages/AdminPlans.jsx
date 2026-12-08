@@ -35,7 +35,7 @@ export function CapEditor({cap,onSaved}){
  const field='mt-1 block w-full rounded-md border bg-background px-3 py-2 text-sm';
  return <section className="ep-card mt-6" aria-label="Conversation cap">
   <h2 className="font-semibold">Conversation cap</h2>
-  <p className="mt-2 text-sm">A customer never pays more than the cap for a single conversation; Detent covers the rest. Replies and voice minutes in one conversation are valued together at the plan’s overage prices. A conversation that resumes after the pause below starts a new cap.</p>
+  <p className="mt-2 text-sm">The cap protects a customer's monthly allowance: once a conversation reaches it, the rest of that conversation is not counted. The assistant keeps going; there is no hard stop. Replies and voice minutes in one conversation are valued together at the plan’s overage prices. A conversation that resumes after the pause below starts a new cap.</p>
   <div className="mt-3 grid gap-3 md:grid-cols-5">
    {CURRENCIES.map(code=><label key={code} className="text-sm">Cap in {code}<input aria-label={'Cap in '+code} type="number" min="0.01" step="0.01" className={field} value={amounts[code]} onChange={e=>setAmounts(current=>({...current,[code]:e.target.value}))}/></label>)}
    <label className="text-sm">New conversation after (minutes)<input aria-label="Resume gap in minutes" type="number" min="1" max="1440" className={field} value={gap} onChange={e=>setGap(e.target.value)}/></label>
@@ -65,12 +65,13 @@ export default function AdminPlans(){
       <td>{money(tier.overage_per_voice_minute,tier.currency)} a minute · {money(tier.overage_per_reply,tier.currency)} a reply</td>
      </>}
      <td>{tier.active===false?'Not offered':'Offered'}</td>
-     <td>{tier.kind!=='add_on'&&<Button size="sm" variant="outline" onClick={()=>setEditing(tier)}>Edit</Button>}</td>
+     <td>{tier.kind!=='add_on'&&data.canEdit!==false&&<Button size="sm" variant="outline" onClick={()=>setEditing(tier)}>Edit</Button>}</td>
     </tr>)}</tbody>
    </table></div>
+   {data.canEdit===false?<p role="note" className="mt-4 text-sm text-muted-foreground">Only a platform owner can change plans, prices and the conversation cap. Ask a platform owner.</p>:<>
    <div className="mt-3"><Button variant="outline" onClick={()=>setEditing({})}>Add a plan</Button></div>
    {editing&&<TierEditor key={editing.id||'new'} tier={editing.id?editing:null} onSaved={done} onCancel={()=>setEditing(null)}/>}
-   <CapEditor key={JSON.stringify(data.cap)} cap={data.cap} onSaved={()=>setReload(value=>value+1)}/>
+   <CapEditor key={JSON.stringify(data.cap)} cap={data.cap} onSaved={()=>setReload(value=>value+1)}/></>}
   </>}
  </div>;
 }

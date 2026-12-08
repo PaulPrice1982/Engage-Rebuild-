@@ -33,9 +33,9 @@ function InternalCalendar({workspace}){
  const time=(value,zone)=>new Date(value).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:zone});
  const when=(value,zone)=>ukDay(dayKey(value,zone))+' '+time(value,zone);
  return <div className="space-y-6">
- <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-display text-3xl">Calendar</h2><p className="mt-1 text-sm text-muted-foreground">Internal calendar · {displayZone}</p></div><div className="flex gap-2"><Button variant="outline" onClick={()=>setBlocking({})}>Add unavailable time</Button><Button onClick={()=>setAdding({})}>Add booking</Button></div></div>
+ <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-sm text-muted-foreground">Internal calendar · times in {displayZone}</p></div><div className="flex gap-2"><Button variant="outline" onClick={()=>setBlocking({})}>Add unavailable time</Button><Button onClick={()=>setAdding({})}>Add booking</Button></div></div>
  <BookingHealthBanner workspace={workspace}/>
- {!!data?.availability?.slots?.length&&<p className="text-sm text-emerald-800">Next free time: {data.availability.slots[0].label}</p>}
+ {!!data?.availability?.slots?.length&&<p className="text-sm text-emerald-800">Next free time visitors can book: {data.availability.slots[0].label}</p>}
  {data?.availability?.reason&&<p role="status" className="text-sm text-muted-foreground">{data.availability.reason}</p>}
  {notice&&<p role="status" className="text-sm">{notice}</p>}
  {error&&<p role="alert" className="text-sm text-destructive">{error}<button className="ml-3 underline" onClick={load}>Retry</button></p>}
