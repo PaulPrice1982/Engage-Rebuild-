@@ -33,7 +33,8 @@ const push=arg('push',false)===true,pollMs=Number(arg('poll',150));
 const facts=Number(arg('facts',2)),label=String(arg('label','scale-'+customers+'x'+conversations+'-'+instances+'p')),out=String(arg('out',''));
 const basePort=Number(arg('port',3401));
 const dir=mkdtempSync(join(tmpdir(),'engage-scale-run-')),secret=randomBytes(32).toString('hex');
-const env={...process.env,DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),NODE_ENV:'development',ENGAGE_PROVIDER_STUB:'on',
+// RC2.1: pushing is off unless ENGAGE_TURN_PUSH=on (audit H-RC21-2); --push switches it on for the serving processes.
+const env={...process.env,...(process.argv.includes('--push')?{ENGAGE_TURN_PUSH:'on'}:{}),DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),NODE_ENV:'development',ENGAGE_PROVIDER_STUB:'on',
  ENGAGE_INTERNAL_SECRET:secret,ENGAGE_ROLE:'web',ENGAGE_DRAIN_MS:'0',HOST:'127.0.0.1'};
 delete env.SQL_SERVER;delete env.OPENAI_API_KEY;delete env.ANTHROPIC_API_KEY;delete env.ELEVENLABS_API_KEY;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));

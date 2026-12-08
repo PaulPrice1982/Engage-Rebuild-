@@ -15,11 +15,29 @@
 // then two JSON lines (application/x-ndjson): the early answer, then {final:true,status,body} with exactly the reply
 // the resend would have collected. If the second line never arrives (a proxy cut the response, the turn outlived
 // PUSH_LIMIT_MS, the turn failed), the widget falls back to the resend loop, which works exactly as before.
-// ENGAGE_TURN_PUSH=off turns pushing off (the reply is then the single early-answer JSON, as before).
+//
+// Off by default (audit H-RC21-2). A proxy that buffers responses (IIS ARR with its default response buffer) would hold
+// the early answer back until the turn ends, which is later than the resend loop shows it. ENGAGE_TURN_PUSH=on is set
+// by scripts/Enable-PushedReplies.ps1 only after it has set ARR's responseBufferLimit to 0 and proved, through IIS, that
+// the two lines of /api/health/push-probe arrive at different times (scripts/check-push-iis.mjs).
 export const PUSH_CONTENT_TYPE='application/x-ndjson; charset=utf-8';
 // Longer than the turn's own deadlines (8 s connection, 20 s turn); after this the widget's resend loop takes over.
 export const PUSH_LIMIT_MS=30_000;
-export const turnPushEnabled=(env:any=process.env)=>String(env.ENGAGE_TURN_PUSH||'on').trim().toLowerCase()!=='off';
+export const turnPushEnabled=(env:any=process.env)=>String(env.ENGAGE_TURN_PUSH||'').trim().toLowerCase()==='on';
+export const PUSH_PROBE_GAP_MS=1200;
+
+// /api/health/push-probe: one line at once, the second PUSH_PROBE_GAP_MS later, sent exactly like a pushed reply. Through
+// a proxy that passes lines on as they are written the first arrives at once; through a buffering proxy both arrive at
+// the end. No data, no database.
+export function pushProbeResponse(gapMs=PUSH_PROBE_GAP_MS){
+ const encoder=new TextEncoder();
+ const body=new ReadableStream({async start(controller){
+  controller.enqueue(encoder.encode(JSON.stringify({probe:1,at:Date.now()})+'\n'));
+  await new Promise(resolve=>setTimeout(resolve,gapMs));
+  controller.enqueue(encoder.encode(JSON.stringify({probe:2,at:Date.now()})+'\n'));controller.close();
+ }});
+ return new Response(body,{status:200,headers:{'Content-Type':PUSH_CONTENT_TYPE,'Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no','X-Engage-Push':'1'}});
+}
 
 export function earlyAnswerPayload(early:any){
  if(!early||typeof early.answer!=='string'||!early.answer.trim()||!early.conversationId||!early.sessionToken)return null;

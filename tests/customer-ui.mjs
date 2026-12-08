@@ -296,6 +296,18 @@ for(const cut of [false,true]){const calls=[];const streams=[];
  check(cut?resends.length===1&&resends[0].body.turnId===streams[0].body.turnId&&resends[0].body.conversationId==='c-push':resends.length===0,cut?'RC2.1: a reply cut before the rest arrives falls back to resending the same turn':'RC2.1: the pushed rest is used without resending the turn');
  check(words(view).includes('When is the wedding?')&&words(view).split('Yes, we do.').length===2,'RC2.1: the follow-up is drawn once and the answer is not shown twice'+(cut?' (fallback)':''));
  check(calls.some(c=>c.name==='recordDisplayTiming'&&c.body.messageId==='m-push'),'RC2.1: on-screen time is still reported for the reply'+(cut?' (fallback)':''));}
+// RC2.1 (audit H-RC21-2): while nothing has arrived yet (a proxy holding the pushed reply back), the widget's own
+// rotating holding line still appears after half a second, because it is drawn in the browser, not sent by the server.
+{let release;const firstLine=new Promise(resolve=>{release=resolve;});
+ const heldChat=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,setTimeout,emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),
+  base44:{functions:{stream:async()=>{await firstLine;return {data:{answer:'Yes, we do.',conversationId:'c-held',sessionToken:'s-held',messageId:'m-held',bd:null},rest:null};},invoke:async()=>({data:{ok:true}})}}});
+ let view=heldChat.render(chatProps);nodes(view).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'Do you do made to order?'}});view=heldChat.render(chatProps);
+ const sent=nodes(view).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
+ view=heldChat.render(chatProps);const early=nodes(view).some(n=>n.props&&'data-holding' in n.props);
+ await new Promise(r=>setTimeout(r,650));view=heldChat.render(chatProps);
+ const holding=nodes(view).find(n=>n.props&&'data-holding' in n.props);
+ check(!early&&holding&&ALL_HOLDING_LINES.some(line=>words(holding).includes(line.replace(/[.…]+$/,'').slice(0,12))),'RC2.1: with no reply line yet, the rotating holding line appears after half a second');
+ release();await sent;}
 // v0.7 handoff stream: the visitor is offered a person, sees who joined, the assistant stays silent while a person is in
 // control, and the person's messages arrive by polling without touching the reply path.
 {const calls=[];let turn={answer:'Would you like me to bring a member of the team into this chat?',liveHandover:{status:'offered',actions:['Yes, bring them in','No thanks']}};

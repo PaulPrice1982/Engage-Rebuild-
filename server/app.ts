@@ -31,7 +31,7 @@ import {guardrailsEnabled} from './shared/platform-guardrails.mjs';
 import {guidedHandoffEnabled} from './shared/handoff.ts';
 import {initializeBridalSpeechEngine} from './runtime/speech-engine-settings.ts';
 import {answerCacheOptions} from './shared/answer-cache.ts';
-import {withEarlyAnswer,turnPushEnabled} from './shared/early-answer.ts';
+import {withEarlyAnswer,turnPushEnabled,pushProbeResponse} from './shared/early-answer.ts';
 import {logoResponse} from './shared/workspace-logo.ts';
 import {VISITOR_FUNCTIONS,visitorGate,assistantOffReason,WIDGET_CONFIG_MAX_AGE_S} from './shared/kill-switch.ts';
 import {registerCommerceRoutes} from './shared/commerce/routes.ts';
@@ -70,6 +70,9 @@ export async function createApp(){
  const apiAddressLimit=Math.max(60,Math.floor(Number(process.env.ENGAGE_API_ADDRESS_LIMIT))||3000);
  const apiLimit=sharedRateLimit({name:'api',windowMs:60000,limit:apiAddressLimit}),widgetLimit=sharedRateLimit({name:'widget-config',windowMs:60000,limit:apiAddressLimit,hit:async()=>{throw new Error('local');}});
  app.use('/api',(req,res,next)=>req.path==='/widget-config'?widgetLimit(req,res,next):req.path==='/functions/manageLiveVoice'?next():apiLimit(req,res,next));
+ // RC2.1 speed (audit H-RC21-2): proves a proxy in front passes pushed replies on line by line (scripts/check-push-iis.mjs).
+ // Counted by the per-address API limit above; holds a connection for about a second and touches no data.
+ app.get('/api/health/push-probe',(_req,res)=>{void send(res,pushProbeResponse());});
  // The sign-in limit counts credential attempts (login, register, codes, resets) only. Checking who is signed in (me)
  // and signing out are not attempts: every portal page load and every widget load on a customer's website asks 'me',
  // so counting them signed people out after 40 page views in 15 minutes from one address (a shop's own network).

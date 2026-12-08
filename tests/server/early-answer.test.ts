@@ -4,7 +4,9 @@
 // Synthetic data only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {withEarlyAnswer,earlyAnswerPayload,turnPushEnabled} from '../../server/shared/early-answer.ts';
+import {withEarlyAnswer,earlyAnswerPayload,turnPushEnabled,pushProbeResponse} from '../../server/shared/early-answer.ts';
+import {judgePushProbe,probePush} from '../../scripts/check-push-iis.mjs';
+import http from 'node:http';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 
 test('only a complete early answer with its conversation and session can be sent early',()=>{
@@ -95,12 +97,13 @@ test('push: a superseded turn is pushed as its 409 outcome; a failed, server-err
  assert.equal((await lines(slow)).length,1,'A turn longer than the limit is left to the resend loop');
 });
 
-test('push: turns with no early answer, and push not asked for, reply exactly as before; ENGAGE_TURN_PUSH=off switches it off',async()=>{
+test('push: turns with no early answer, and push not asked for, reply exactly as before; pushing is off unless ENGAGE_TURN_PUSH=on',async()=>{
  const plain=await withEarlyAnswer(async()=>Response.json({answer:'Which service do you mean?'}),{push:true});
  assert.match(plain.headers.get('content-type')||'',/application\/json/);assert.equal((await plain.json()).answer,'Which service do you mean?');
  const unpushed=await withEarlyAnswer(async onAnswerReady=>{onAnswerReady({answer:'Yes.',conversationId:'c1',sessionToken:'s'});return Response.json({answer:'Yes. More?'});});
  assert.equal((await unpushed.json()).partial,true);
- assert.equal(turnPushEnabled({}),true);assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:'off'}),false);assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:' OFF '}),false);
+ // Audit H-RC21-2: off unless deploy has proved IIS passes lines on (scripts/Enable-PushedReplies.ps1).
+ assert.equal(turnPushEnabled({}),false,'Off by default');assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:'off'}),false);assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:' ON '}),true);assert.equal(turnPushEnabled({ENGAGE_TURN_PUSH:'yes'}),false);
 });
 
 test('end to end, pushed: the chat handler sends the checked answer, then the recorded full reply on the same response, with no resend',()=>withNonGuidedOrigin(async()=>{
@@ -117,3 +120,18 @@ test('end to end, pushed: the chat handler sends the checked answer, then the re
  assert.equal(replay.answer,final.body.answer);assert.equal(replay.messageId,final.body.messageId);
  assert.equal(ctx.tables.Message.filter((row:any)=>row.role==='visitor').length,1);
 }));
+
+// Audit H-RC21-2: deploy proves that IIS passes the lines on before switching pushing on.
+test('push probe: the two lines arrive apart from a direct server, and together through a buffering proxy',async()=>{
+ const direct=http.createServer(async(_req,res)=>{const response=pushProbeResponse(700);res.writeHead(200,Object.fromEntries(response.headers));const reader=response.body!.getReader();for(;;){const {done,value}=await reader.read();if(done)break;res.write(Buffer.from(value));}res.end();});
+ const buffering=http.createServer(async(_req,res)=>{const response=pushProbeResponse(700);const text=await response.text();res.writeHead(200,{'content-type':'application/x-ndjson'});res.end(text);});
+ await Promise.all([new Promise<void>(r=>direct.listen(0,'127.0.0.1',()=>r())),new Promise<void>(r=>buffering.listen(0,'127.0.0.1',()=>r()))]);
+ try{
+  const url=(server:http.Server)=>'http://127.0.0.1:'+(server.address() as any).port;
+  const streamed=await probePush({url:url(direct)});
+  assert.equal(streamed.lines,2);assert.equal(streamed.streaming,true,'Lines written apart arrive apart');
+  const held=await probePush({url:url(buffering)});
+  assert.equal(held.lines,2);assert.equal(held.streaming,false,'A buffering proxy is detected, so pushing stays off');
+ }finally{direct.close();buffering.close();}
+ assert.equal(judgePushProbe({lines:1,firstMs:5,lastMs:5}),false);assert.equal(judgePushProbe({lines:2,firstMs:5,lastMs:900}),true);assert.equal(judgePushProbe({lines:2,firstMs:5,lastMs:300}),false);
+});

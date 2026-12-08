@@ -256,6 +256,11 @@ PowerShell: `Invoke-RestMethod https://YOUR-ADDRESS/api/health/ready`
   ```
   The `/admin` response shows both `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'`. The `/widget` response shows neither. If `/widget` shows either header, customers' websites cannot show the chat: STOP and tell engineering. If `/admin` shows neither, IIS URL Rewrite 2.1 is missing or the website's `web.config` is not the one from this release.
 - [ ] `https://YOUR-ADDRESS:3001` cannot be reached from outside (the firewall in section 1). On the server, `Get-NetFirewallRule -Name 'Detent-engage-API-block-remote' | Get-NetFirewallPortFilter` shows `LocalPort 3001`, and `Invoke-RestMethod http://127.0.0.1:3001/api/health/live` still answers.
+- [ ] Pushed chat replies (RC2.1, audit H-RC21-2). The install or update script prints `Pushed chat replies: on` or `off`. It is `on` only when ARR response buffering is off (`responseBufferLimit` 0) and the check below passed through IIS. From PowerShell on a machine outside the server:
+  ```
+  curl.exe -sN -w "\n%{time_total}\n" https://YOUR-ADDRESS/api/health/push-probe
+  ```
+  The first line (`{"probe":1,...}`) appears straight away and the second (`{"probe":2,...}`) about 1.2 seconds later, then the total time. If both lines appear together at the end, IIS or a proxy between you and the server is buffering: leave `ENGAGE_TURN_PUSH` off (or set it to `off` in the API `.env` and restart the API) and tell engineering. Chat still works with it off; replies are collected the previous way. On the server, `node scripts\check-push-iis.mjs engage` runs the same check through the local IIS site and prints `"streaming":true` when it passes.
 
 Repeat these health checks after any restart, and at the start of Wednesday and Thursday.
 

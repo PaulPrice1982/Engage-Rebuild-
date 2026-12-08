@@ -289,6 +289,9 @@ try {
     if ($Environment -eq 'Dev') { $checkArgs += '--dev' }
     & $node @checkArgs
     if ($LASTEXITCODE -ne 0) { throw 'Local HTTPS API check failed.' }
+    # RC2.1 speed (audit H-RC21-2): pushed chat replies only once IIS is proved to pass them on line by line (ARR
+    # responseBufferLimit 0, checked through this site). Otherwise ENGAGE_TURN_PUSH stays off and chat polls as before.
+    if ($app -eq 'engage') { & "$appRoot\scripts\Enable-PushedReplies.ps1" -AppRoot $appRoot -ServiceName $serviceName -Port $apiPort -Environment $Environment -Node $node }
     $configPath = 'C:\DetentDeploy\config'
     New-Item -ItemType Directory -Path $configPath -Force | Out-Null
     Set-Content -LiteralPath "$configPath\$deploymentName-api.enabled" -Value $version
