@@ -729,6 +729,7 @@ F-1 and F-2 are closed at c2b5e3b. No open findings. Every earlier Blocker and H
 
 ## Accepted items the product owner must know
 
+- **Paul's decisions, 08/12/2026 (relayed by the orchestrator at 07:02 UTC), no code change:** (1) The typed capacity ceiling is ACCEPTED in the CAPACITY.md wording: one 4 vCPU server with 4 serving processes supports about 100 typed visitors sending at once at p95 2.5 s; 5,000 at once needs about 50 servers; at a normal pace 2 servers carry 5,000 conversations. No "5,000 concurrent" claim may be made until Tony's 250-at-once check on the production SQL Server passes (p95 within 5.4 s). (2) The whole-platform kill switch stays owner-only, as shipped. Both items are confirmed and closed.
 - **Decision made overnight by the orchestrator, for Paul to confirm:** switching every customer's assistant off or on (the platform kill switch) is now owner-only in both directions (fix-staff f7a69c7). Administrators get 403, and the attempt is audited as `kill_switch.platform.refused`. Administrators keep the per-customer Detent switch. Code read done; verified in e2e-staff on the candidate.
 
 - **Capacity ceiling, for Paul to accept (agreed RC2.1 for the performance work):** one 4 vCPU server with 4 serving processes handles about 100 typed visitors sending at once at p95 2.5 s. 5,000 sending at once needs about 50 such servers; at a normal reply pace 2 servers carry 5,000 open conversations (`docs/CAPACITY.md`).
