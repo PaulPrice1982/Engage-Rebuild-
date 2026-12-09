@@ -62,18 +62,22 @@ export const DEFAULT_PROFILE={
  live_voice:{vad_silence_ms:650,ttfa_ms:500,tool_call_ms:700,sideband_one_way_ms:40,playout_ms:60,holding_with_lookup:true,slow_first_ttfa_ms:2600},
  voice_pipeline:{stt_ms:350,tts_first_audio_ms:450,progress_delay_ms:800,holding_clip_ms:150},
 };
-// User targets set on 09/12/2026 (p95, first audible or visible reply): instant replies (known answers, no model call)
-// under 1 s; replies that need validation (own_question, the visitor's answer checked and saved) under 2 s; replies that
-// need larger checks first (slow_first) under 2.5 s, with something heard well before that. Plain and checked questions
-// keep the 2 s target of 08/12/2026. own_question was 1 s and slow_first 2 s before; both now follow the user's targets.
-export const TARGETS={instant:1000,checked:2000,validated:2000,larger:2500};
+// User targets set on 09/12/2026 (p95, first audible reply) apply to VOICE only (converse and live_voice): instant
+// replies (known answers, no model call) under 1 s; replies that need validation (own_question, the visitor's answer
+// checked and saved) under 2 s; replies that need larger checks first (slow_first) under 2.5 s, with something heard well
+// before that. Typed paths keep the 08/12/2026 targets unchanged (own_question 1 s, slow_first 2 s). Plain and checked
+// questions keep 2 s on every path.
+export const TARGETS={instant:1000,checked:2000,voice_validated:2000,voice_larger:2500};
 export const CLASSES=['instant','own_question','plain','checked','slow_first'] as const;
 export const CLASS_LABEL:Record<string,string>={instant:'Instant (pre-answered)',own_question:'Reply to the assistant\'s question',plain:'Plain new question',checked:'Checked question (price, date, condition)',slow_first:'Slow first Live round (over 2 s)'};
 // Target clarified by the product owner (08/12/2026): the FIRST response counts. Instant replies: the answer itself
 // starts within 1 s (judged on the first useful answer). Replies to the assistant's own questions: a first response within
 // 1 s. Anything that needs a lookup or check: within 2 s the visitor sees or hears the start of the answer or a holding
 // line (judged on the first response); the full answer may then take 5 to 7.5 s.
-export const TARGET_FOR:Record<string,number>={instant:TARGETS.instant,own_question:TARGETS.validated,plain:TARGETS.checked,checked:TARGETS.checked,slow_first:TARGETS.larger};
+export const TARGET_FOR:Record<string,number>={instant:TARGETS.instant,own_question:TARGETS.instant,plain:TARGETS.checked,checked:TARGETS.checked,slow_first:TARGETS.checked};
+export const VOICE_PATHS=new Set(['converse','live_voice']);
+export const VOICE_TARGET_FOR:Record<string,number>={...TARGET_FOR,own_question:TARGETS.voice_validated,slow_first:TARGETS.voice_larger};
+export const targetFor=(path:string,cls:string)=>(VOICE_PATHS.has(path)?VOICE_TARGET_FOR:TARGET_FOR)[cls];
 export const JUDGED_ON:Record<string,'first'|'useful'>={instant:'useful',own_question:'first',plain:'first',checked:'first',slow_first:'first'};
 // Reply types per path. The earlier engine (converse) has no Live round, so no slow-first-round case.
 export const PATH_CLASSES:Record<string,readonly string[]>={typed_browser:CLASSES,typed:CLASSES,converse:['instant','own_question','plain','checked'],live_voice:CLASSES,typed_browser_buffered:CLASSES};
@@ -407,12 +411,15 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
    const emit=(event:any)=>socket.emit('message',Buffer.from(JSON.stringify(event)));
    // The server's holding line on a slow turn (live-brain-voice.ts): an out-of-band response the model answers like any
    // other, after its own time to first audio (live_voice.ttfa_ms). It is heard when its audio starts.
-   let speechEnd=0,holdingHeard=NaN,holdingN=0,transcriptAt=0,engageRelease=NaN;
+   let speechEnd=0,holdingHeard=NaN,holdingN=0,transcriptAt=0,engageRelease=NaN;const cancelledIds=new Set<string>();
    // Engage's own time on a Live voice instant reply: from the visitor's transcript reaching Engage to Engage asking Live
    // to say the approved reply word for word (the forced instant response.create). No provider time is in it.
-   socket.watch=(event:any)=>{if(event?.type==='response.create'&&event.response?.metadata?.kind==='instant'&&transcriptAt&&!Number.isFinite(engageRelease))engageRelease=performance.now()-transcriptAt;
+   socket.watch=(event:any)=>{if(event?.type==='response.cancel'&&event.response_id)cancelledIds.add(String(event.response_id));
+    if(event?.type==='response.create'&&event.response?.metadata?.kind==='instant'&&transcriptAt&&!Number.isFinite(engageRelease))engageRelease=performance.now()-transcriptAt;
     if(event?.type!=='response.create'||event.response?.metadata?.kind!=='holding')return;const turnEnd=speechEnd,hid='h'+(++holdingN);
     void (async()=>{emit({type:'response.created',response:{id:hid,status:'in_progress',metadata:event.response.metadata}});await sleep(jitter(lv.ttfa_ms));
+     // A holding response cancelled before its audio started is never heard.
+     if(cancelledIds.has(hid)){emit({type:'response.done',response:{id:hid,status:'cancelled',metadata:event.response.metadata,output:[]}});return;}
      if(turnEnd===speechEnd&&!Number.isFinite(holdingHeard))holdingHeard=performance.now()-turnEnd+jitter(lv.playout_ms);
      emit({type:'output_audio_buffer.started',response_id:hid});
      emit({type:'response.done',response:{id:hid,status:'completed',metadata:event.response.metadata,output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'One moment while I check.'}]}]}});
@@ -495,7 +502,7 @@ export function report(results:Sample[],profile:any,run:any){
   const set=results.filter(r=>r.path===path&&r.cls===cls);if(!set.length)continue;
   const good=set.filter(r=>r.ok&&Number.isFinite(r.first)&&Number.isFinite(r.useful));
   const pick=(key:'first'|'useful'|'full')=>good.map(r=>r[key]).filter((v):v is number=>Number.isFinite(v as number));
-  const judged=JUDGED_ON[cls],target=TARGET_FOR[cls],values=pick(judged),p95=percentile(values,95);
+  const judged=JUDGED_ON[cls],target=targetFor(path,cls),values=pick(judged),p95=percentile(values,95);
   const deliveries:Record<string,number>={};for(const r of set)deliveries[r.delivery||'none']=(deliveries[r.delivery||'none']||0)+1;
   const rounds:Record<string,number>={};for(const r of set)if(r.live_rounds!==undefined)rounds[String(r.live_rounds)]=(rounds[String(r.live_rounds)]||0)+1;
   const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length){stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);stages[key.replace(/_ms$/,'_p95_ms')]=percentile(v,95);if(key==='engage_release_ms')stages.engage_release_samples=v.length;}}

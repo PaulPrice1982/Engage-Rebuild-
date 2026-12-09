@@ -91,8 +91,8 @@ export function corePack(chunks:any[],{budget=CORE_BUDGET}:{budget?:number}={}){
  return out.join('\n');
 }
 
-export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null}:{
- workspace:any,behaviour?:any,guardrails?:any,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
+export function buildInstructions({workspace,guidance=[],examples=[],approved=[],channel='text',booking={method:'callback_request'},known='',core='',form='',turn='',behaviour=null,guardrails=null,serverHolding=false}:{
+ workspace:any,behaviour?:any,guardrails?:any,serverHolding?:boolean,guidance?:string[],examples?:string[],approved?:{question:string,answer:string}[],channel?:'text'|'voice',booking?:any,known?:string|Record<string,string>,core?:string,form?:string,turn?:string}){
  const business=clean(workspace?.business_name,80)||'this business';
  // v0.7 seller: the business's tone, "don't know" line and goal from its Assistant settings shape the fixed lines too.
  const tone=String(behaviour?.tone||workspace?.assistant_behaviour?.tone||workspace?.tone||'friendly');
@@ -109,6 +109,10 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
    :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
    :'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.',
   'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.',
+  // Live voice with the server's holding line on (live-brain-voice.ts, 09/12/2026): the application says the holding
+  // line when a reply is slow, so Live does not say its own as well. Off (LIVE_VOICE_HOLDING_MS=off) and typed chat keep
+  // Live's own holding line.
+  channel==='voice'&&serverHolding?'HOLDING: do not say a holding line such as "Let me check that for you" yourself. When a lookup takes a moment, the application says one for you. Call search_knowledge or booking_options straight away, then answer from what it returns.':
   `HOLDING: when you are about to call search_knowledge or booking_options, first say one short, natural holding line, then call it, as ChatGPT does. Vary it: do not reuse a line you have already said in this conversation, and do not start two in a row with the same word. Choose from: ${HOLDING_LINES.map(line=>'"'+line+'"').join(', ')}. Keep it under eight words. Do not use one for greetings, small talk, acknowledgements or when no lookup is needed.`,
   'If the visitor interrupts you, stop, and respond to what they have just said. Keep answers short so they rarely need to.',
   'RANGES AND OPTIONS: when knowledge gives a range or list that includes what the visitor asked for (for example sizes 8 to 16 and they asked for a 14, or colours ivory or blush and they asked for blush), say so plainly and positively ("the Aurora comes in UK sizes 8 to 16, so a 14 is one of its sizes"). Say "comes in", never "in stock", "definitely available" or "available today", unless the knowledge says so; offer an appointment to try it.',

@@ -212,8 +212,10 @@ test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or c
 const USER_TARGETS_MS={instant:1000,own_question:2000,slow_first:2500};
 test('user voice targets (09/12/2026): instant 1 s on Engage time, validated 2 s and larger checks 2.5 s end to end',{timeout:900_000},async t=>{
  const {execFile}=await import('node:child_process');const {promisify}=await import('node:util');
- const {TARGET_FOR,table}=await import('../../scripts/latency-bench.ts');
- for(const [cls,ms] of Object.entries(USER_TARGETS_MS))assert.equal(TARGET_FOR[cls],ms,'The bench judges '+cls+' against the user target');
+ const {TARGET_FOR,targetFor,table}=await import('../../scripts/latency-bench.ts');
+ // The user targets are for voice; typed paths keep the 08/12/2026 targets (own_question 1 s, slow_first 2 s).
+ for(const [cls,ms] of Object.entries(USER_TARGETS_MS))for(const path of ['converse','live_voice'])assert.equal(targetFor(path,cls),ms,'The bench judges spoken '+cls+' against the user target');
+ assert.deepEqual([TARGET_FOR.own_question,TARGET_FOR.slow_first,targetFor('typed_browser','own_question'),targetFor('typed_browser','slow_first')],[1000,2000,1000,2000],'Typed targets are not loosened');
  const {stdout}=await promisify(execFile)(process.execPath,['--import','tsx','scripts/latency-bench.ts','--samples','20','--concurrency','20','--paths','converse,live_voice','--json'],{maxBuffer:16*1024*1024,timeout:880_000});
  const result=JSON.parse(stdout.trim().split('\n').at(-1) as string);
  t.diagnostic('\n'+table(result));
@@ -282,4 +284,78 @@ test('Live voice holding line: the rotation is said on a slow turn only, never r
  await guarded.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'I am 15'});await wait(50);
  assert.equal(guarded.holds().length,0);
  assert.ok(guarded.sent.some(e=>e.type==='response.create'&&e.response?.metadata?.kind==='guard'),'The guard wording is still forced');
+});
+
+// Voice audit NO-GO (09/12/2026): once sent, the holding line is cancelled by its own response id (a plain
+// response.cancel does not reach an out-of-band response): when Live's own transcript or audio starts (cancel only, so
+// Live's answer is not cut), when the visitor speaks (cancel and clear) and before a forced reply (cancel and clear). A
+// cancel asked for before response.created is sent when the id arrives.
+test('Live voice holding line: cancelled by id when Live starts, on barge-in and before a forced reply, including before its id is known',async()=>{
+ const {createLiveVoiceBrain}=await import('../../server/runtime/live-brain-voice.ts');
+ const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+ const make=(extra:any={})=>{const sent:any[]=[],states:string[]=[],cancelled:string[]=[];
+  const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:()=>{},
+   onState:(s:string)=>states.push(s),onInstantCancelled:(id:string)=>cancelled.push(id),holdingLine:()=>'One moment while I check.',holdingMs:20,...extra});
+  const holding=()=>sent.find(e=>e.type==='response.create'&&e.response?.metadata?.kind==='holding');
+  const cancelOf=(id:string)=>sent.findIndex(e=>e.type==='response.cancel'&&e.response_id===id);
+  const clears=()=>sent.filter(e=>e.type==='output_audio_buffer.clear').length;
+  const slowTurn=async()=>{await brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);assert.ok(holding(),'The holding line was sent');};
+  const created=(id='h1')=>brain.handle({type:'response.created',response:{id,metadata:holding().response.metadata}});
+  return {brain,sent,states,cancelled,holding,cancelOf,clears,slowTurn,created};};
+
+ // (a) Live's own transcript starts after the holding line was created: cancelled by id, no clear.
+ let c=make();await c.slowTurn();await c.created();
+ await c.brain.handle({type:'response.output_audio_transcript.delta',response_id:'r1',delta:'Our design visits'});
+ assert.ok(c.cancelOf('h1')>=0,'Cancelled when Live starts');assert.equal(c.clears(),0,'Live\'s own answer is not cut');
+ // (a) Live's own audio starts: cancelled by id.
+ c=make();await c.slowTurn();await c.created();
+ await c.brain.handle({type:'output_audio_buffer.started',response_id:'r1'});assert.ok(c.cancelOf('h1')>=0);
+ // The holding line's own transcript does not cancel it.
+ c=make();await c.slowTurn();await c.created();
+ await c.brain.handle({type:'response.output_audio_transcript.delta',response_id:'h1',delta:'One moment'});assert.equal(c.cancelOf('h1'),-1);
+ // (b) The visitor speaks over the holding line: cancelled by id and cleared.
+ c=make();await c.slowTurn();await c.created();await c.brain.handle({type:'output_audio_buffer.started',response_id:'h1'});
+ await c.brain.handle({type:'input_audio_buffer.speech_started'});
+ assert.ok(c.cancelOf('h1')>=0);assert.equal(c.clears(),1);
+ // (c) A guarded turn: the holding line is cancelled and cleared before the forced wording is asked for.
+ const guard={screen:()=>({kind:'safeguarding',reply:'Approved safeguarding wording.'}),saveGuard:async()=>null};
+ c=make(guard);await c.slowTurn();await c.created();
+ await c.brain.handle({type:'input_audio_buffer.committed'});await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'I am 15'});
+ const forced=c.sent.findIndex(e=>e.type==='response.create'&&e.response?.metadata?.kind==='guard');
+ assert.ok(c.cancelOf('h1')>=0&&c.cancelOf('h1')<forced,'Cancelled before the forced reply');
+ assert.ok(c.sent.findIndex(e=>e.type==='output_audio_buffer.clear')<forced,'Cleared before the forced reply');
+ // Cancel asked for before response.created: (b) barge-in, and (c) a forced reply. Sent as soon as the id arrives, with
+ // no further clear (it would cut the forced reply).
+ c=make();await c.slowTurn();await c.brain.handle({type:'input_audio_buffer.speech_started'});
+ assert.equal(c.sent.filter(e=>e.type==='response.cancel').length,0,'No id yet');
+ await c.created();assert.ok(c.cancelOf('h1')>=0,'Cancelled when the id arrives');
+ c=make(guard);await c.slowTurn();
+ await c.brain.handle({type:'input_audio_buffer.committed'});await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'I am 15'});
+ const clearsBefore=c.clears();await c.created();
+ assert.ok(c.cancelOf('h1')>=0);assert.equal(c.clears(),clearsBefore,'No clear after the forced reply was asked for');
+ // (a) Live starts before the holding line's id is known: cancelled when the id arrives.
+ c=make();await c.slowTurn();await c.brain.handle({type:'response.output_audio_transcript.delta',response_id:'r1',delta:'Our'});
+ await c.created();assert.ok(c.cancelOf('h1')>=0);
+ // When the holding audio ends before Live's answer starts, the call is still thinking, not listening.
+ c=make();await c.slowTurn();await c.created();await c.brain.handle({type:'output_audio_buffer.started',response_id:'h1'});
+ await c.brain.handle({type:'output_audio_buffer.stopped',response_id:'h1'});assert.equal(c.states.at(-1),'thinking');
+ // An error about the holding request does not cancel a pending instant reply.
+ c=make({instant:()=>({answer:'We are open Monday to Saturday, 9am to 5pm.',question:'When are you open?'}),saveInstant:async()=>({messageId:'m2'})});
+ await c.slowTurn();
+ await c.brain.handle({type:'input_audio_buffer.committed'});await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'When are you open?'});
+ assert.ok(c.sent.some(e=>e.type==='response.create'&&e.response?.metadata?.kind==='instant'),'The instant reply is forced');
+ await c.brain.handle({type:'error',error:{type:'invalid_request_error',code:'unknown',message:'Holding request failed.',event_id:c.holding().event_id}});
+ await c.brain.handle({type:'response.created',response:{id:'i1',metadata:{engage:'forced',kind:'instant'}}});
+ await c.brain.handle({type:'output_audio_buffer.started',response_id:'i1'});await wait(20);
+ assert.deepEqual(c.cancelled,[],'The instant reply is not marked cancelled');assert.equal(c.brain.stats().instant_samples.length,1,'and its audio is timed');
+});
+
+// Voice audit (09/12/2026): with the server's holding line on, Live is told not to say its own holding line in voice, so a
+// slow turn does not hear two. Off (LIVE_VOICE_HOLDING_MS=off) and typed chat keep Live's own holding line.
+test('Live voice instructions: no holding line of Live\'s own while the server holding line is on',async()=>{
+ const {buildInstructions}=await import('../../server/shared/live-brain.ts');
+ const workspace={business_name:'Synthetic Garden Rooms'};
+ const on=buildInstructions({workspace,channel:'voice',serverHolding:true}),off=buildInstructions({workspace,channel:'voice',serverHolding:false}),typed=buildInstructions({workspace,channel:'text',serverHolding:true});
+ assert.match(on,/do not say a holding line such as "Let me check that for you" yourself/);assert.doesNotMatch(on,/first say one short, natural holding line/);
+ assert.match(off,/first say one short, natural holding line/);assert.match(typed,/first say one short, natural holding line/);
 });

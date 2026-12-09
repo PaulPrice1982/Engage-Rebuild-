@@ -493,7 +493,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // booking button or times on screen (offersAllowed, shared with typed chat).
  const voiceOffers=()=>!guardNote&&!minorVisitor(conversation)&&offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
  const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:voiceOffers()});return note?'\n\n'+note:'';};
- const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote();
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,serverHolding:liveVoiceHoldingMs()>0,guidance,examples:exampleExchanges(live.graph),approved:approvedNow.approved(),channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote();
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
