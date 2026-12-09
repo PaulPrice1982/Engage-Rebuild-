@@ -132,7 +132,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // press of the microphone in this browser session: the voice privacy notice is shown, and audio starts only when the
   // visitor chooses Continue and start voice.
   const [privacyOpen, setPrivacyOpen] = useState(''); // '', 'open' or 'voice'
-  const privacyButtonRef = useRef(null), micButtonRef = useRef(null), privacyHeadingRef = useRef(null);
+  const privacyButtonRef = useRef(null), micButtonRef = useRef(null), privacyHeadingRef = useRef(null), endVoiceRef = useRef(null), focusEndVoiceRef = useRef(false);
   useEffect(()=>{if(privacyOpen)privacyHeadingRef.current?.focus?.({preventScroll:true});},[privacyOpen]);
   const shopTurnRef = useRef(false);
   const [changing, setChanging] = useState(false);
@@ -410,6 +410,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const naturalVoice=!!config.liveVoiceEnabled;
   const voice=naturalVoice?liveVoice:standardVoice;
   const voiceActive=voice.phase!=='idle';
+  useEffect(()=>{if(voiceActive&&focusEndVoiceRef.current){focusEndVoiceRef.current=false;try{endVoiceRef.current?.focus?.({preventScroll:true});}catch{}}},[voiceActive]);
   voiceStopRef.current=voice.stop;
   // Spec v3.2 C1: while a voice call is open, check the switch every VOICE_SWITCH_CHECK_MS (fresh, never cached).
   useEffect(()=>{
@@ -595,7 +596,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // The microphone button: on an insecure page nothing can start; the first time in this session the voice privacy
   // notice opens instead (the microphone is not requested); after that it starts voice straight away.
   const pressMic=async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}if(!voiceNoticeSeen()){setPrivacyOpen('voice');return;}await startVoice();};
-  const continueVoice=async()=>{try{sessionStorage.setItem(VOICE_NOTICE_KEY,'1');}catch{}setPrivacyOpen('');await startVoice();};
+  // After Continue and start voice the notice closes: focus goes to the microphone button at once (not to the page
+  // body), then to End voice as soon as the call is on. Never scrolls (preventScroll).
+  const continueVoice=async()=>{try{sessionStorage.setItem(VOICE_NOTICE_KEY,'1');}catch{}setPrivacyOpen('');focusEndVoiceRef.current=true;try{micButtonRef.current?.focus?.({preventScroll:true});}catch{}await startVoice();};
   const closePrivacy=()=>{const back=privacyOpen==='voice'?micButtonRef.current:privacyButtonRef.current;setPrivacyOpen('');try{back?.focus?.({preventScroll:true});}catch{}};
   const hasPrivacy=!testHarness||(config.voiceEnabled&&!switchedOff);
   const voicePrivacySection=<section aria-labelledby="kb-voice-privacy-title" className="text-xs text-muted-foreground"><h3 id="kb-voice-privacy-title" className="py-1 font-medium text-foreground">Voice privacy</h3><p className="mt-1">{voicePrivacyText}</p></section>;
@@ -613,15 +616,18 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
   return (
     <div className="flex h-full flex-col bg-background">
-      <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="kb-head flex items-center gap-3 border-b border-border px-4 py-3">
+      {/* The header stays at the top of the chat's scrolling page (sticky, opaque), so on a very short sheet that scrolls
+          the "AI assistant" disclosure is still on screen (audit, 10/12). */}
+      <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
           {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
           {<img src={config.logoUrl || DEFAULT_AVATAR} alt="" onError={event=>{const image=event.currentTarget;if(image&&!String(image.src||'').endsWith(DEFAULT_AVATAR))image.src=DEFAULT_AVATAR;}} className="h-9 w-9 rounded-full bg-white object-contain"/>}
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-heading text-sm font-semibold leading-tight text-foreground">{config.agentName}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {config.businessName} · AI assistant
+          {/* Only the business name may be cut short: "AI assistant" is never truncated (audit, 10/12). */}
+          <p className="flex min-w-0 text-xs text-muted-foreground" data-ai-disclosure="">
+            <span className="min-w-0 truncate">{config.businessName}</span><span className="shrink-0 whitespace-nowrap">{'\u00a0· AI assistant'}</span>
           </p>
         </div>
         {/* Short screens only (H4): Start a new conversation and Privacy and memory move here, so the question box stays in view. */}
@@ -745,7 +751,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
           {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
-          <button type="button" className="flex items-center gap-1 text-xs underline" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-3 w-3"/>End voice</button>
+          <button type="button" ref={endVoiceRef} className="flex items-center gap-1 text-xs underline" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-3 w-3"/>End voice</button>
         </div></div>
         {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
         </section>}

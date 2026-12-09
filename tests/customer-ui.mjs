@@ -158,7 +158,11 @@ check(!nodes(tree).some(n=>n.props['aria-label']==='Voice mode')&&!words(tree).i
  await mic.props.onClick();tree=chat.render(chatProps);
  const notice=nodes(tree).find(n=>n.props?.['data-voice-notice']!==undefined);
  check(notice&&words(notice).includes('Voice privacy')&&words(notice).includes('OpenAI processes speech input and generates the spoken voice.')&&liveStarts===0&&standardStarts===0&&unlocks===0,'folded footer: the first microphone press shows the voice privacy notice before the microphone is requested');
- nodes(tree).find(n=>n.type==='button'&&words(n)==='Continue and start voice').props.onClick();tree=chat.render(chatProps);}
+ // Audit 10/12/2026: after Continue the notice closes and focus goes to the microphone button (then End voice once the
+ // call is on), without scrolling, instead of falling to the page body.
+ const focused=[];mic.props.ref.current={focus:options=>focused.push(options)};
+ nodes(tree).find(n=>n.type==='button'&&words(n)==='Continue and start voice').props.onClick();tree=chat.render(chatProps);
+ check(focused.length===1&&focused[0]?.preventScroll===true,'folded footer: after Continue and start voice, focus moves to the microphone button without scrolling');}
 // Folded footer: one line under the question box keeps "AI assistant" visible; Privacy opens one panel with both
 // privacy sections, wording and controls unchanged; Talk to a person and Start a new conversation share one row.
 {const footer=nodes(tree).find(n=>n.props?.['data-footer-line']!==undefined);

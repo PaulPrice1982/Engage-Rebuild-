@@ -64,7 +64,10 @@ try{
   await frame.getByRole('button',{name:'Start voice conversation'}).click({timeout:30_000});
   // Changed 09/12/2026 (folded footer): the first press in a session shows the voice privacy notice; voice starts from
   // its Continue and start voice button. Later presses in the same session start voice straight away.
-  await frame.getByRole('button',{name:'Continue and start voice'}).click({timeout:5_000}).catch(()=>{});
+  // Changed 10/12/2026 (audit): on the first round the notice always applies, so the click is required there (a missing
+  // notice now fails the test); on later rounds it is pressed only if it is shown.
+  if(label===switches[0][0])await frame.getByRole('button',{name:'Continue and start voice'}).click({timeout:5_000});
+  else await frame.getByRole('button',{name:'Continue and start voice'}).click({timeout:2_000}).catch(()=>{});
   await frame.getByText('Listening').first().waitFor({timeout:15_000});
   check(true,label+': a voice call is open');
   // Switch off. The open call ends within 5 seconds with one line, written in the chat.

@@ -492,6 +492,30 @@ try{
   const b=await expandButton(frame).boundingBox();
   check(b&&Math.round(b.width)===44&&Math.round(b.height)===44,'iPad landscape: the Expand chat button is 44x44 on a touch screen',b?Math.round(b.width)+'x'+Math.round(b.height):'not found');
   await context.close();}
+ // Audit, 10/12/2026: the AI disclosure. A business name of 80 characters is cut short but "AI assistant" in the header
+ // is never truncated (1280x720 and 390px), and on the 568x200 sheet (a phone sideways with the keyboard open), where
+ // the chat scrolls, the sticky header keeps "AI assistant" on screen even when the chat is scrolled to the bottom.
+ const LONG_NAME='Ivory Lane Bridal Couture, Alterations, Accessories and Evening Wear of Harrogate';
+ for(const [name,device] of [['1280x720',{viewport:{width:1280,height:720}}],['390px',devices['iPhone 13']],['568x200',{viewport:{width:568,height:200},hasTouch:true}]]){
+  const label='AI disclosure, '+name+(name==='568x200'?'':', 80-character business name');
+  const context=await browser.newContext({...device});
+  await context.route(url=>url.pathname==='/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const body=await response.json();if(body?.config)body.config.businessName=LONG_NAME.slice(0,80);await route.fulfill({response,json:body});});
+  const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(600);
+  const read=()=>frame.evaluate(()=>{const line=document.querySelector('[data-ai-disclosure]'),spans=line?[...line.children]:[];const ai=spans.find(s=>s.textContent.includes('AI assistant'));const r=ai?.getBoundingClientRect();
+   return {name:spans[0]?.textContent.length||0,aiText:ai?.textContent.trim()||'',full:ai?ai.scrollWidth<=ai.clientWidth+1:false,top:r?r.top:-1,bottom:r?r.bottom:-1,left:r?r.left:-1,right:r?r.right:-1,height:window.innerHeight,width:window.innerWidth,page:document.querySelector('.kb-widget')?.scrollTop||0,
+    nameCut:spans[0]?spans[0].scrollWidth>spans[0].clientWidth:false};});
+  let seen=await read();
+  check(seen.name===80&&seen.aiText==='· AI assistant'&&seen.full&&seen.left>=0&&seen.right<=seen.width+0.5,label+': "AI assistant" is shown in full in the header',JSON.stringify(seen));
+  if(name!=='568x200')check(seen.nameCut,label+': only the business name is cut short');
+  if(name==='568x200'){
+   await frame.evaluate(()=>{const page=document.querySelector('.kb-widget');page.scrollTop=page.scrollHeight;});await wait(200);
+   seen=await read();
+   check(seen.page>0&&seen.top>=0&&seen.bottom<=seen.height+0.5,label+': with the chat scrolled to the bottom, "AI assistant" is still on screen','page scrolled '+seen.page+'px, AI assistant '+Math.round(seen.top)+' to '+Math.round(seen.bottom)+' of '+seen.height);
+  }
+  await shot(p,'ai-'+name.replace(/\W+/g,'-'));
+  await context.close();
+ }
  await browser.close();browser=null;
  }
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}
