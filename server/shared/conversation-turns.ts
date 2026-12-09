@@ -34,6 +34,10 @@ export function finishTurn(turns:any[],id:string,{status,messageId='',response=n
 }
 
 export const isCurrentRevision=(conversation:any,revision:number)=>(Number(conversation?.input_revision)||0)===revision;
+// 09/12/2026 (re-audit of Conversations delete): a conversation deleted by the business, or anonymised by retention,
+// while a reply was being prepared is a counts-only record. Nothing from that turn (turns, counts, state, preview or
+// the reply itself) is written onto it.
+export const isAnonymised=(conversation:any)=>conversation?.anonymised===true;
 export const PENDING_STATUS=202;
 // True only for a response that carries an answer (a 202 pending turn is not one).
 export const answeredResponse=(response:{ok:boolean,status:number})=>response.ok&&response.status!==PENDING_STATUS;

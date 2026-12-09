@@ -52,7 +52,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
  'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
  // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
- 'InstantReplyForm','InstantReplyImport'];
+ 'InstantReplyForm','InstantReplyImport',
+ // 09/12/2026 Conversations search, delete and Load more: the panel's children and icons are stubbed like every other child (checked below).
+ 'LeadRequests','ConversationHandoverLink','TestTraceDetails','MessagesSquare','Trash2'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
@@ -724,6 +726,89 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(!bt.includes('Form only')&&!bt.includes('No requests or bookings yet'),'form requests are not listed twice, and the empty line is not shown');
  const none=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[]}})}}});none.render({workspace:ws});await flush();await flush();
  check(words(none.render({workspace:ws})).includes('No requests or bookings yet'),'with nothing saved the empty line covers requests and bookings');
+}
+// 09/12/2026 (product owner: "Conversations has no search or delete, and shows at most 50"): Load more, Search and
+// Delete on the Conversations page. The server side is tests/server/conversation-search-delete.test.ts.
+{
+ const row=(i,extra={})=>({id:'c'+i,preview:'Question '+i,updated_date:'2026-12-08T10:00:00.000Z',message_count:2,...extra});
+ const convoCalls=[];let releaseSlow=null;
+ const convoInvoke=async(name,body)=>{convoCalls.push({name,body});
+  if(name==='manageConversations')return {data:{deleted:true,conversationId:body.conversationId,notice:'Conversation deleted. The lead or booking made from it is still in Leads, without the transcript.'}};
+  if(body.action==='messages')return {data:{items:[{id:'m1',role:'visitor',content:'Hello',created_date:'2026-12-08T10:00:00.000Z'},
+   {id:'m2',role:'agent',content:'Callback request saved.',grounded:false,callback_request_id:'cb1',created_date:'2026-12-08T10:01:00.000Z'},
+   {id:'m3',role:'agent',content:'I do not have that information.',grounded:false,created_date:'2026-12-08T10:02:00.000Z'}]}};
+  if(body.query==='slow')return new Promise(resolve=>{releaseSlow=()=>resolve({data:{items:[],total:0,nextCursor:null,limited:true,query:'slow'}});});
+  if(body.query==='aurora')return {data:{items:[row(7,{preview:'Aurora gown',matched:['Message text']})],total:1,nextCursor:null,limited:false,query:'aurora'}};
+  if(body.query)return {data:{items:[],total:0,nextCursor:null,limited:false,query:body.query}};
+  if(body.cursor==='next-1')return {data:{items:[row(50),row(51)],nextCursor:null}};
+  return {data:{items:Array.from({length:50},(_,i)=>row(i)),nextCursor:'next-1'}};};
+ const panel=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:(...names)=>names.filter(Boolean).join(' '),base44:{functions:{invoke:convoInvoke}}});
+ const cws={id:'tenant-c'};const rerender=async(props={workspace:cws})=>{await flush();await flush();return panel.render(props);};
+ panel.render({workspace:cws});let view=await rerender();
+ const items=tree=>nodes(nodes(tree).find(n=>n.type==='ul'&&n.props['aria-label']==='Visitor conversations')).filter(n=>n.type==='li');
+ // Delivery audit 09/12/2026: the count line says "the latest" while more can be loaded (the earlier wording here was replaced on request).
+ check(items(view).length===50&&words(view).includes('Showing the latest 50 conversations from the last 30 days.'),'Conversations shows the latest 50 with a count line');
+ check(nodes(view).some(n=>n.type==='p'&&n.props['aria-live']==='polite'&&words(n).includes('Showing the latest 50')),'the count line is announced politely when it changes');
+ view=await rerender();const transcript=words(view);
+ check(transcript.includes('Callback request saved.')&&transcript.includes('I do not have that information.')&&transcript.split('not covered by knowledge').length===2,'a callback status line is not labelled not covered by knowledge; an unanswered reply still is');
+ const more=nodes(view).find(n=>n.type==='Button'&&words(n)==='Load more');
+ check(!!more,'Load more is offered when there are more conversations');
+ more.props.onClick();view=await rerender();
+ check(convoCalls.some(c=>c.body.action==='conversations'&&c.body.cursor==='next-1'),'Load more asks the server for the next page with its cursor');
+ check(items(view).length===52&&!nodes(view).some(n=>n.type==='Button'&&words(n)==='Load more'),'Load more adds the next page and disappears at the end of the list');
+ check(words(view).includes('Showing 52 conversations from the last 30 days.')&&!words(view).includes('the latest 52'),'with nothing more to load the count line drops "the latest"');
+ const box=nodes(view).find(n=>n.type==='Input'&&n.props['aria-label']==='Search conversations');
+ check(!!box&&nodes(view).some(n=>n.type==='form'&&n.props.role==='search'),'Conversations has a search box');
+ box.props.onChange({target:{value:'aurora'}});view=panel.render({workspace:cws});
+ nodes(view).find(n=>n.type==='form'&&n.props.role==='search').props.onSubmit({preventDefault(){}});view=await rerender();
+ check(convoCalls.some(c=>c.body.action==='conversations'&&c.body.query==='aurora'&&c.body.workspaceId==='tenant-c'),'search is sent to the server for this workspace');
+ check(items(view).length===1&&words(view).includes('1 conversation matches “aurora”.')&&words(view).includes('Found in: Message text')&&words(view).includes('Clear search'),'search results say how many matched and where');
+ nodes(view).find(n=>n.type==='Input'&&n.props['aria-label']==='Search conversations').props.onChange({target:{value:'wedding cake'}});view=panel.render({workspace:cws});
+ nodes(view).find(n=>n.type==='form'&&n.props.role==='search').props.onSubmit({preventDefault(){}});view=await rerender();
+ check(words(view).includes('No conversations match “wedding cake”. Try a name, an email address, a phone number or a word the visitor used.'),'a search with no results says so in plain English');
+ nodes(view).find(n=>n.type==='button'&&words(n)==='Clear search').props.onClick();view=await rerender();
+ check(items(view).length===50,'Clear search returns to the full list');
+ const writes=()=>convoCalls.filter(c=>c.name==='manageConversations').length;
+ const open=nodes(view).find(n=>n.type==='Button'&&words(n).trim()==='Delete conversation'&&n.props.variant==='outline');
+ check(!!open,'the transcript has a Delete conversation button');
+ open.props.onClick();view=panel.render({workspace:cws});
+ const dialog=nodes(view).find(n=>n.type==='Dialog');
+ check(dialog.props.open===true&&words(dialog).includes('Delete this conversation?')&&words(dialog).includes('This cannot be undone.')&&words(dialog).includes('the lead and any booking stay in Leads, but without the transcript'),'Delete asks for confirmation and says the lead is kept without the transcript');
+ check(writes()===0,'opening the confirmation deletes nothing');
+ // Code audit 09/12/2026: two fast clicks on the confirm button send exactly one delete.
+ const confirmButton=nodes(dialog).find(n=>n.type==='Button'&&n.props.variant==='destructive');
+ await Promise.all([confirmButton.props.onClick(),confirmButton.props.onClick()]);view=await rerender();
+ check(writes()===1,'two fast clicks on Delete conversation send exactly one request');
+ const sent=convoCalls.find(c=>c.name==='manageConversations');
+ check(sent.body.action==='delete'&&sent.body.confirm===true&&sent.body.conversationId==='c0'&&sent.body.workspaceId==='tenant-c','confirming deletes exactly the conversation being read');
+ check(items(view).length===49&&!items(view).some(li=>words(li).includes('Question 0'))&&words(view).includes('still in Leads, without the transcript'),'the deleted conversation leaves the list and the notice says the lead is kept');
+ check(nodes(view).find(n=>n.type==='Dialog').props.open===false,'the confirmation closes after deleting');
+ const staffPanel=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:()=>'',base44:{functions:{invoke:convoInvoke}}});
+ staffPanel.render({workspace:cws,staff:true});await flush();await flush();const staffView=staffPanel.render({workspace:cws,staff:true});
+ check(!nodes(staffView).some(n=>n.type==='Button'&&words(n).includes('Delete conversation')&&n.props.variant==='outline'),'Detent staff do not see Delete (they use the subject request)');
+// Delivery audit 09/12/2026: a search shows Searching… and its button is disabled while it runs; a broad search gives
+ // advice that helps find older conversations.
+ nodes(view).find(n=>n.type==='Input'&&n.props['aria-label']==='Search conversations').props.onChange({target:{value:'slow'}});view=panel.render({workspace:cws});
+ nodes(view).find(n=>n.type==='form'&&n.props.role==='search').props.onSubmit({preventDefault(){}});view=panel.render({workspace:cws});
+ check(nodes(view).some(n=>n.props.role==='status'&&words(n)==='Searching…')&&nodes(view).find(n=>n.type==='Button'&&n.props.type==='submit').props.disabled===true,'while a search runs it says Searching… and the search button is disabled');
+ releaseSlow();view=await rerender();
+ check(!nodes(view).some(n=>n.props.role==='status'&&words(n)==='Searching…')&&nodes(view).find(n=>n.type==='Button'&&n.props.type==='submit').props.disabled===false,'Searching… goes and the button comes back when the search finishes');
+ // Re-audit 09/12/2026: the earlier text suggested an email or phone search would reach older conversations, which a
+ // capped search does not do; the test expected that wrong promise.
+ check(words(view).includes('Only your most recent conversations were searched.')&&!/email address or phone number to find older/.test(words(view)),'a broad search says only the most recent conversations were searched, and promises nothing more');
+ // Delivery audit 09/12/2026: deleting every loaded conversation while more exist loads the next page, never No conversations yet.
+ const pageCalls=[];
+ const paged=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:()=>'',base44:{functions:{invoke:async(name,body)=>{pageCalls.push({name,body});
+  if(name==='manageConversations')return {data:{deleted:true,notice:'Conversation deleted.'}};
+  if(body.action==='messages')return {data:{items:[]}};
+  if(body.cursor==='n2')return {data:{items:[row(80),row(81)],nextCursor:null}};
+  return {data:{items:[row(1)],nextCursor:'n2'}};}}}});
+ paged.render({workspace:cws});await flush();await flush();let pv=paged.render({workspace:cws});await flush();await flush();pv=paged.render({workspace:cws});
+ nodes(pv).find(n=>n.type==='Button'&&words(n).trim()==='Delete conversation'&&n.props.variant==='outline').props.onClick();pv=paged.render({workspace:cws});
+ await nodes(pv).find(n=>n.type==='Dialog').children.flatMap(nodes).find(n=>n.type==='Button'&&n.props.variant==='destructive').props.onClick();
+ await flush();await flush();await flush();pv=paged.render({workspace:cws});
+ check(pageCalls.some(c=>c.body.cursor==='n2'),'deleting the last loaded conversation loads the next page');
+ check(!words(pv).includes('No conversations yet')&&words(pv).includes('Question 80')&&words(pv).includes('Question 81'),'the next page is shown instead of No conversations yet');
 }
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});
@@ -1491,6 +1576,15 @@ console.log('9 small talk staff rule checks passed.');
  check(strip.scrollLeft===884,'L2: a current section past the edge is scrolled into view');
  const portalCss=fs.readFileSync('src/styles/engage-portal.css','utf8');
  check(/\.ep-nav\[data-more=right\]\{-webkit-mask-image:linear-gradient\(to right/.test(portalCss)&&/data-more=both/.test(portalCss),'L2: the fade is drawn on phones');
+ // Delivery audit 09/12/2026: at 1360x900 with Settings open the desktop column had links below the fold and no cue.
+ const column=(scrollTop,clientHeight,scrollHeight)=>({scrollLeft:0,clientWidth:196,scrollWidth:196,scrollTop,clientHeight,scrollHeight,dataset:{}});
+ const downCues=[column(0,520,760),column(120,520,760),column(240,520,760),column(0,700,700)].map(nav=>{markScrollCue(nav);return nav.dataset.more;});
+ check(downCues.join(',')==='down,up-down,up,','Sidebar: the desktop column fades at the edge with more links, and not when everything fits');
+ const tall={...column(0,520,760),querySelector:()=>({getBoundingClientRect:()=>({top:600,bottom:636,height:36,left:13,right:209})}),getBoundingClientRect:()=>({top:100,bottom:620,left:13,right:209})};
+ check(showCurrentSection(tall)===true&&tall.scrollTop===64,'Sidebar: a current link below the fold (Conversations under Settings) is scrolled into view');
+ check(showCurrentSection({...column(0,520,760),querySelector:()=>null})===false&&showCurrentSection({...column(0,520,760),querySelector:()=>({getBoundingClientRect:()=>({top:0,bottom:0,height:0})})})===false,'Sidebar: with no current link yet, or one in a closed group, the menu is left alone and tried again on the next render');
+ check(/@media \(min-width:601px\)\{\r?\n \.ep-nav\[data-more=down\]\{-webkit-mask-image:linear-gradient\(to bottom/.test(portalCss)&&/data-more=up-down/.test(portalCss),'Sidebar: the column fade is drawn on desktops');
+ check(/shownFor\.current!==page&&navs\.length&&navs\.every\(showCurrentSection\)/.test(fs.readFileSync('src/components/ConsoleLayout.jsx','utf8')),'Sidebar: the current link is brought into view once per page, not on every render');
  // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
  check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
  // L8: the conversation log is the only live region for what appears in it, so a holding line or reply is read once.

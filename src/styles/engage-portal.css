@@ -536,3 +536,12 @@ button.ep-cal-event:hover{filter:brightness(.97);box-shadow:var(--ep-shadow)}
 .ep-add-lead .ep-choice span{display:grid;gap:2px}
 .ep-add-lead .ep-choice small{color:#5b6b7c;font-size:12px}
 .ep-add-lead textarea.ep-field{resize:vertical}
+/* Sidebar on a short desktop window (09/12/2026): at 1360x900 with Settings open the last links (Conversations among
+   them) sit below the fold. The column fades at the edge with more links beyond it (data-more, set by ConsoleLayout),
+   the current link is scrolled into view, and the picture at the foot is smaller so more links fit. */
+@media (min-width:601px){
+ .ep-nav[data-more=down]{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 44px),transparent)}
+ .ep-nav[data-more=up]{-webkit-mask-image:linear-gradient(to top,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(to top,#000 calc(100% - 44px),transparent)}
+ .ep-nav[data-more=up-down]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 44px,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(to bottom,transparent,#000 44px,#000 calc(100% - 44px),transparent)}
+}
+@media (min-width:601px) and (max-height:940px){.ep-sidebar-art{height:9vh;max-height:80px}}

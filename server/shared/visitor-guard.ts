@@ -9,7 +9,7 @@ import {evaluatePolicy,redactCardNumbers,containsCardNumber} from './policy-pack
 import {stopRequest,safeguardingSignal,STOP_REPLY,DECLINE_REPLY,SAFEGUARDING_REPLIES} from './visitor-safety.ts';
 import {recordConversationAudit} from './conversation-audit.ts';
 import {readState,recordFacts} from './conversation-state.ts';
-import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
+import {finishTurn,isCurrentRevision,isAnonymised} from './conversation-turns.ts';
 
 export type GuardDecision={kind:'safeguarding'|'policy'|'user_control',category:string,reply:string,answerStatus:string,stopVoice:boolean,
  policy:{id:string,version:string}|null,route:'escalate'|'refuse'|'stop',redactCard:boolean};
@@ -44,8 +44,8 @@ export async function guardTurn({service,workspace,conversation,token,visitorMes
  const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer:decision.reply,grounded:false,sources:[],answerStatus:decision.answerStatus,bd:null,
   offerPerson:decision.kind!=='user_control'||decision.category==='decline',stopVoice:decision.stopVoice,...(decision.policy?{policy:decision.policy}:{})};
  const at=new Date().toISOString(),inputSeq=Date.parse(visitorMessage.created_date)||Date.now();
- await lock(async()=>{
-  const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+ const recorded=await lock(async()=>{
+  const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
   const current=isCurrentRevision(fresh,inputRevision);
   const state=recordFacts(readState(fresh),[{concept:'engagement.mode',value:'answer_only',inputSeq,reason:'guard_'+decision.category}],{messageId:visitorMessage.id,channel}).state;
   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,conversation_state:state,bd_pending_question:null,
@@ -55,6 +55,8 @@ export async function guardTurn({service,workspace,conversation,token,visitorMes
    ...(decision.route==='escalate'&&decision.kind==='policy'?{urgent_at:at,urgent_reason:decision.category}:{}),
    chat_turns:current?finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}):fresh.chat_turns});
  });
+ // Deleted while this turn ran: the fixed reply is withdrawn too, so nothing is left on the counts-only record.
+ if(recorded===false){await service.entities.Message.delete(reply.id).catch(()=>{});return response;}
  await recordConversationAudit(service,{workspaceId:workspace.id,conversationId:conversation.id,kind:decision.kind==='user_control'?'user_control':decision.kind,
   action:decision.route==='stop'?'prompting_stopped':decision.route==='escalate'?'safe_escalation_offered':'request_refused',reason:decision.category,
   outcome:decision.kind==='user_control'?'No further questions or offers; visitor can still ask anything or choose Talk to a person.':'Fixed approved reply; person offered; no qualification or selling.',

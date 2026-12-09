@@ -8,7 +8,7 @@
 // and never counts as answered (see recalledNeed and answeredState below).
 import {digestToken} from './guardrails.ts';
 import {readState,recordFacts,currentFact} from './conversation-state.ts';
-import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
+import {finishTurn,isCurrentRevision,isAnonymised} from './conversation-turns.ts';
 
 const DAY_MS=86_400_000;
 export const MEMORY_CONCEPTS=['service.need','booking.preferred_time','booking.meeting_format'] as const;
@@ -156,10 +156,11 @@ export async function forgetTurn({service,workspace,conversation,token,visitorMe
  const answer=cleared>0?FORGET_CONFIRMED:FORGET_NOTHING;
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:false});
  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded:false,sources:[],answerStatus:'memory_forgotten',bd:null,memoryForgotten:true,memoryCleared:cleared};
- await lock(async()=>{
-  const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+ const recorded=await lock(async()=>{
+  const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
   const turns=isCurrentRevision(fresh,inputRevision)?finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response:result}):fresh.chat_turns;
   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(visitorMessage?.content||'').slice(0,160),chat_turns:turns});
  });
+ if(recorded===false)await service.entities.Message.delete(reply.id).catch(()=>{});
  return result;
 }

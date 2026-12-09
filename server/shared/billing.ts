@@ -115,8 +115,14 @@ const replyInVoiceConversation=(row:any)=>row?.turn_trace?.channel==='text';
 // are removed, so a later recalculation bills exactly what was billed before (no handover notices, person-typed
 // messages, Live failure lines, errors or safeguarding replies; in a voice conversation only replies sent as text).
 export function billableReplyCount(conversation:any,messages:any[],usage:any[]=[]){
+ return billableReplyTimes(conversation,messages,usage).length;
+}
+// 09/12/2026 (code audit of Conversations delete): the time of each billable reply, oldest first. Stored as
+// billable_reply_at on the counts-only record (timestamps only, never text), so classifyUsage bills the same replies on
+// the same days with the same cap segments after the messages are removed, by retention or by the business deleting it.
+export function billableReplyTimes(conversation:any,messages:any[],usage:any[]=[]){
  const voice=voiceConversationIds({conversations:[conversation],messages,usage}).has(String(conversation?.id));
- return messages.filter(row=>billableReply(row)&&(!voice||replyInVoiceConversation(row))).length;
+ return messages.filter(row=>billableReply(row)&&(!voice||replyInVoiceConversation(row))).map(row=>String(row.created_date||'')).filter(at=>Number.isFinite(Date.parse(at))).sort();
 }
 
 // ---------- per-conversation cap (product owner, 07/12/2026) ----------
@@ -198,7 +204,10 @@ export function classifyUsage(data:any,timeZone=DEFAULT_TIME_ZONE,options:any={}
   // billable_reply_count (stored by retention from v0.7 fix-staff) is exact; older rows fall back to agent_reply_count.
   const exact=row.billable_reply_count!==undefined&&row.billable_reply_count!==null;
   const stored=Math.max(0,Number(exact?row.billable_reply_count:row.agent_reply_count)||0);
-  if(row.anonymised===true&&(exact||!voice.has(id))&&stored)units.push({conversation_id:id,at:Date.parse(row.created_date),kind:'reply',count:stored,in_range:counted});
+  // billable_reply_at (from 09/12/2026) holds each billable reply's time: one reply unit per time, exactly as the live
+  // messages were billed (same day, same cap segments). Older counts-only records bill their total on the start day.
+  if(row.anonymised===true&&Array.isArray(row.billable_reply_at)){for(const at of row.billable_reply_at)if(Number.isFinite(Date.parse(at)))units.push({conversation_id:id,at:Date.parse(at),kind:'reply',count:1,in_range:inRange(at)});}
+  else if(row.anonymised===true&&(exact||!voice.has(id))&&stored)units.push({conversation_id:id,at:Date.parse(row.created_date),kind:'reply',count:stored,in_range:counted});
  }
  for(const row of data.usage||[]){
   if(!isVoiceCall(row)||tests.has(String(row.conversation_id||'')))continue;
@@ -434,16 +443,21 @@ export async function computeDays(service:any,workspaceId:string,from:string,to:
  const start=dayStart(from,timeZone),end=dayStart(addDays(to,1),timeZone);
  // A day either side picks up a conversation's voice turns and earlier units (for its cap) that fall outside the range.
  const wideStart=dayStart(addDays(from,-1),timeZone),wideEnd=dayStart(addDays(to,2),timeZone);
- const [conversations,messages,usage]=await Promise.all([
+ const [conversations,earlier,messages,usage]=await Promise.all([
   readAll(service.entities.Conversation,{workspace_id:workspaceId,created_date:{$gte:wideStart,$lt:wideEnd}}),
+  // A counts-only record started earlier but last active in the range carries reply times in the range.
+  readAll(service.entities.Conversation,{workspace_id:workspaceId,anonymised:true,created_date:{$lt:wideStart},last_activity_at:{$gte:wideStart}},5000),
   readAll(service.entities.Message,{workspace_id:workspaceId,role:'agent',created_date:{$gte:wideStart,$lt:wideEnd}}),
   readAll(service.entities.AgentUsage,{workspace_id:workspaceId,operation:{$in:VOICE_SESSION_OPERATIONS},created_date:{$gte:wideStart,$lt:wideEnd}}),
  ]);
- const days=classifyUsage({conversations:conversations.rows,messages:messages.rows,usage:usage.rows},timeZone,
+ // Reply times on a counts-only record are read through the same window as live messages, so a recalculation after
+ // the messages go walks the cap over exactly the replies it walked before.
+ const windowed=(row:any)=>Array.isArray(row?.billable_reply_at)?{...row,billable_reply_at:row.billable_reply_at.filter((at:any)=>String(at)>=wideStart&&String(at)<wideEnd)}:row;
+ const days=classifyUsage({conversations:[...conversations.rows,...earlier.rows].map(windowed),messages:messages.rows,usage:usage.rows},timeZone,
   {range:{start,end},pricingFor:context?.pricingFor||(()=>null),gapFor:context?.gapFor});
  for(const day of [...days.keys()])if(day<from||day>to)days.delete(day);
  for(const day of eachDay(from,to))if(!days.has(day))days.set(day,emptyDay(day));
- return {days,truncated:conversations.truncated||messages.truncated||usage.truncated};
+ return {days,truncated:conversations.truncated||earlier.truncated||messages.truncated||usage.truncated};
 }
 // Ensures a stored summary exists for every complete local day in [from, to] (to must be before today). A summary is
 // final once computed two days after its day ended (late call records are in by then); earlier ones are recomputed.

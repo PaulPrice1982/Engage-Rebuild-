@@ -144,7 +144,7 @@ export default function LeadDetail({ workspace, leadId, onClose, staff = false }
                   </div>
                 ))}
               </div>
-            ) : <p className="text-sm text-muted-foreground">No messages are attached to this lead.</p>}
+            ) : <p className="text-sm text-muted-foreground">{data.transcriptDeleted ? 'The transcript was deleted on the Conversations page. The lead’s details and answers are kept.' : data.transcriptExpired ? 'The transcript was removed at the end of your conversation history window. The lead’s details and answers are kept.' : 'No messages are attached to this lead.'}</p>}
           </Section>
         </div>
 

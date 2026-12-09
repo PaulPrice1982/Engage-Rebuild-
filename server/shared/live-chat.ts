@@ -13,7 +13,7 @@ import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {bookingMethod,LINK_REPLY} from './booking-method.ts';
 import {appointmentTypes,appointmentHandling,chosenHandling,bookingLinkAllowed,withoutBookingLink} from './callback-schema.ts';
-import {finishTurn,isCurrentRevision} from './conversation-turns.ts';
+import {finishTurn,isCurrentRevision,isAnonymised} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
 import {liveCorePack} from './live-core.ts';
@@ -409,7 +409,7 @@ export async function liveChatTurn(ctx:any){
  turnOps.push(...asked.ops);
  // v0.7 live END
  const committed=await lock(async()=>{
-  const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+  const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
   if(!isCurrentRevision(fresh,inputRevision))return false;
   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
    ...liveConversationPatch(fresh,{...live,ops:[...live.ops,...turnOps]}),...asked.fields,...(contentOffered&&ctx.contentRecord?ctx.contentRecord:{}),
@@ -421,7 +421,7 @@ export async function liveChatTurn(ctx:any){
  if(!committed){
   // A newer message replaced this turn: facts the visitor gave are kept; the reply is withdrawn (as the previous engine did).
   await service.entities.Message.delete(reply.id).catch(()=>{});
-  await lock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+  await lock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
    await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
     ...(live.ops.length?{conversation_state:live.ops.reduce((next:any,op:any)=>op(next),readState(fresh))}:{})});});
   return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
