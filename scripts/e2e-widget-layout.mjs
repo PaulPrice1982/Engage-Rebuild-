@@ -149,8 +149,8 @@ try{
  // A shop theme with generous inherited typography (it reaches into the launcher's shadow root): on f4ed707 it made the
  // panel scrollable further, down and to the right, so the chat could be pushed further up and to the left.
  const themed=page.replace('<style>','<style>body{font:20px/1.9 Georgia,serif;text-indent:16px;letter-spacing:.04em}');
- // A page zoomed with CSS zoom (125%, or 200% with ?2): the panel must still fit on screen, header included.
- const zoomed=level=>page.replace('<style>','<style>body{zoom:'+(level==='2'?'2':'1.25')+'}');
+ // A page zoomed with CSS zoom (125%, 150% with ?1.5 or 200% with ?2): the panel must still fit on screen, header included.
+ const zoomed=level=>page.replace('<style>','<style>body{zoom:'+(level==='2'?'2':level==='1.5'?'1.5':'1.25')+'}');
  const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:req.url.startsWith('/zoom')?zoomed(req.url.split('?')[1]):page);});
  await new Promise(r=>host.listen(hostPort,'127.0.0.1',r));
  started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
@@ -351,7 +351,8 @@ try{
   check(box.width===420&&box.height===height,name+': the default panel is 420x'+height,box.width+'x'+box.height);
   const expand=expandButton(frame);
   await until(async()=>await expand.isVisible(),10000,'the expand button').catch(()=>{});
-  check(await expand.isVisible()&&(await expand.getAttribute('aria-label'))==='Expand chat'&&(await expand.getAttribute('aria-pressed'))==='false',name+': the header has an Expand chat button, not pressed');
+  // Changed 10/12/2026 (audit): the button no longer has aria-pressed; its changing label alone gives the state.
+  check(await expand.isVisible()&&(await expand.getAttribute('aria-label'))==='Expand chat'&&(await expand.getAttribute('aria-pressed'))===null,name+': the header has an Expand chat button (label only, no aria-pressed)');
   await shot(p,'size-'+viewport.width+'-default');
   // The shop's own page (another window and another origin than the chat) cannot resize the chat.
   await p.evaluate(()=>window.postMessage({type:'detent:size',expanded:true},'*'));await wait(300);
@@ -360,14 +361,14 @@ try{
   await until(async()=>(await panelBox(p)).width===640,5000,'the expanded panel').catch(()=>{});
   box=await panelBox(p);
   check(box.width===640&&box.height===viewport.height-120&&box.top>=0&&box.left>=0,name+': expanded is 640px wide and the full available height ('+(viewport.height-120)+'px)',box.width+'x'+box.height+' at '+box.left+','+box.top);
-  check((await expand.getAttribute('aria-label'))==='Return to normal size'&&(await expand.getAttribute('aria-pressed'))==='true',name+': the button reads Return to normal size and is pressed');
+  check((await expand.getAttribute('aria-label'))==='Return to normal size'&&(await expand.getAttribute('aria-pressed'))===null,name+': the button reads Return to normal size');
   assertLayout(await measure(p,frame),name+', expanded',{firstMessage:false});
   await shot(p,'size-'+viewport.width+'-expanded');
   // Kept while the chat is open (a reload of the page in the same tab), reset when the chat is closed.
   await p.reload({waitUntil:'domcontentloaded'});const again=await openChat(p);await wait(500);
   check((await panelBox(p)).width===640,name+': the expanded size is kept for the visit while the chat stays open');
   await closeChat(p);await openChat(p);await wait(500);
-  box=await panelBox(p);check(box.width===420&&(await expandButton(again).getAttribute('aria-pressed'))==='false',name+': closing the chat resets it to the normal size',box.width+'px wide');
+  box=await panelBox(p);check(box.width===420&&(await expandButton(again).getAttribute('aria-label'))==='Expand chat',name+': closing the chat resets it to the normal size',box.width+'px wide');
   await context.close();
  }
  // Phone: no expand button, and the same 380x600 panel (capped at 100vw - 40px) as before.
@@ -464,6 +465,33 @@ try{
   }
   await context.close();
  }
+ // Audit, 10/12/2026: on a page zoomed with CSS zoom the panel must stay between the left and right edges. Before the
+ // fix only the height cap was divided by the zoom, so an expanded panel at 125% and 700px wide spanned -125 to 675,
+ // and the default panel at 390px overflowed at 125% and 150%. Default and expanded (where offered), 800px tall.
+ for(const zoom of ['1.25','1.5'])for(const width of [390,700,760,900]){
+  const viewport={width,height:800};const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+'/zoom?'+zoom,{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const label='page zoomed '+Math.round(Number(zoom)*100)+'% at '+width+'px';
+  const edges=async state=>{const b=await p.locator('#detent-engage-chat-panel').boundingBox();
+   check(b&&b.x>=0&&b.x+b.width<=width+0.5&&b.y>=0&&b.y+b.height<=viewport.height+0.5,label+', '+state+': the panel is within the left and right edges and on screen',b?'left '+Math.round(b.x)+', right '+Math.round(b.x+b.width)+', top '+Math.round(b.y)+', bottom '+Math.round(b.y+b.height)+' of '+width+'x'+viewport.height:'not found');};
+  await edges('default');
+  const expand=expandButton(frame);
+  if(width>=700){
+   check(await expand.isVisible(),label+': the Expand chat button is offered');
+   // Clicked from inside the chat (Playwright's pointer cannot hit an element inside a frame on a CSS-zoomed page).
+   await expand.evaluate(button=>button.click());await wait(500);
+   check((await expand.getAttribute('aria-label'))==='Return to normal size',label+': the panel is expanded');
+   await edges('expanded');
+   if(zoom==='1.25'&&width===700)await shot(p,'zoom-125-700-expanded');
+  }else check(await expand.count()===0,label+': no Expand chat button');
+  await context.close();
+ }
+ // The Expand chat button is a 44px touch target on a touch screen, like Close and Send.
+ {const context=await browser.newContext({...devices['iPad Pro 11 landscape']});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const b=await expandButton(frame).boundingBox();
+  check(b&&Math.round(b.width)===44&&Math.round(b.height)===44,'iPad landscape: the Expand chat button is 44x44 on a touch screen',b?Math.round(b.width)+'x'+Math.round(b.height):'not found');
+  await context.close();}
  await browser.close();browser=null;
  }
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}

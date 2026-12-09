@@ -125,6 +125,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [commerce, setCommerce] = useState(null);
   // Widget size (9 Dec 2026): the embed code says whether a larger panel is offered here (a wide screen, not the
   // full-screen sheet) and whether it is in use. Older embed code never says so, and then there is no expand control.
+  // The button's label says the state (Expand chat / Return to normal size), so it has no aria-pressed as well (audit,
+  // 10/12: a screen reader announced the state twice). kb-close makes it 44px on touch screens, like Close and Send.
   const [size, setSize] = useState({available:false,expanded:false});
   // Folded footer (9 Dec 2026): one Privacy panel holds Privacy and memory and Voice privacy. 'voice' is the first
   // press of the microphone in this browser session: the voice privacy notice is shown, and audio starts only when the
@@ -634,11 +636,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           <button
             type="button"
             aria-label={size.expanded?'Return to normal size':'Expand chat'}
-            aria-pressed={size.expanded}
             title={size.expanded?'Return to normal size':'Expand chat'}
             data-expand-chat=""
             onClick={()=>window.parent.postMessage({type:'detent:size',expanded:!size.expanded},hostOrigin||window.location.origin)}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="kb-close flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {size.expanded?<Minimize2 className="h-4 w-4" aria-hidden="true"/>:<Maximize2 className="h-4 w-4" aria-hidden="true"/>}
           </button>

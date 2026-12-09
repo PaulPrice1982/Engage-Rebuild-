@@ -2,10 +2,9 @@
 // most six cards. Every card was built on the server from the business's own pages, catalogue or store and stored on
 // the message, so the same cards come back after a reload and appear in the Command Centre transcript.
 // Add to basket goes through shopWithAgent, the same validated tools and the same basket as the shop panel.
-// Widget size (9 Dec 2026): two or more cards are one row, each card 240px wide, that the visitor scrolls sideways
-// (snapping to each card; the row, links and buttons all take keyboard focus with a visible ring), with descriptions
-// cut to two lines, so a reply with cards stays short. A single card is unchanged, except that its photo is never
-// taller than 40% of the chat (vh inside the chat frame is the chat panel's height).
+// Widget size (9 Dec 2026): the sideways row itself is unchanged. What changed: with two or more cards each description
+// is cut to two lines, links and buttons show a visible focus ring, and a single card's photo is never taller than 40%
+// of the chat (vh inside the chat frame is the chat panel's height).
 import {useState} from 'react';
 
 const httpUrl=value=>{try{const url=new URL(String(value||''));return /^https?:$/.test(url.protocol)?url.href:'';}catch{return '';}};

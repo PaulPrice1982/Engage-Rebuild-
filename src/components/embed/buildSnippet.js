@@ -19,6 +19,9 @@ const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>lin
 // When the assistant is switched off: An open chat is told, so the visitor sees the switched-off line straight away (the chat checks it itself first).
 // 9 Dec 2026 (widget size): from 700px wide the panel is 420x680 (380x600 below that, as before), within the same caps.
 // The chat can ask for a larger panel with {type:'detent:size',expanded}: 640px wide and the full available height.
+// The request is ignored where expanding is not offered (under 700px wide, or the short-screen sheet). Both caps are
+// divided by the page's CSS zoom (audit, 10/12): with only the height divided, a zoomed page pushed the panel off the
+// left edge (an expanded panel at 125% and 700px wide spanned -125 to 675).
 // Accepted only from this snippet's own frame and origin, like detent:close. The snippet tells the chat whether that
 // is offered (detent:size-state), so a chat inside an older snippet never shows an expand control it cannot use. The
 // choice lasts for the browser session (sessionStorage) and is cleared when the chat is closed.
@@ -82,18 +85,19 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   if (!value && button.focus) button.focus();
   if (proactive) { try { if (value) proactive.opened(); else if (was) proactive.closed(); } catch (error) {} }
  }
- var PANEL='border-radius:16px;overflow:hidden;overflow:clip;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;max-width:calc(100vw - 40px);';
+ var PANEL='border-radius:16px;overflow:hidden;overflow:clip;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;';
  function layout(){
   if(!panel)return;
-  var v=window.visualViewport,s=open&&window.innerHeight<500,z=host.currentCSSZoom||1,wide=!s&&window.innerWidth>=700,big=wide&&expanded;
+  var v=window.visualViewport,s=open&&window.innerHeight<500,z=host.currentCSSZoom||1,wide=wideOK(),big=wide&&expanded;
   var size=big?'width:640px;height:calc(100dvh/'+z+' - 120px);':wide?'width:420px;height:680px;':'width:380px;height:600px;';
-  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+size+'max-height:calc(100dvh/'+z+' - 120px);')+'display:'+(open?'block':'none');
+  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+size+'max-width:calc(100vw/'+z+' - 40px);max-height:calc(100dvh/'+z+' - 120px);')+'display:'+(open?'block':'none');
   button.style.display=s?'none':'flex';
   panel.scrollTop=0;panel.scrollLeft=0;
   sizeState(false);
  }
- function sizeState(force){var wide=!(open&&window.innerHeight<500)&&window.innerWidth>=700,key=wide+','+(wide&&expanded);if(!force&&key==sizeSent)return;sizeSent=key;post({type:'detent:size-state',available:wide,expanded:wide&&expanded});}
- function size(value){expanded=value===true;try{if(expanded)window.sessionStorage.setItem(SIZE_KEY,'1');else window.sessionStorage.removeItem(SIZE_KEY);}catch(e){}layout();sizeState(true);}
+ function wideOK(){return !(open&&window.innerHeight<500)&&window.innerWidth>=700;}
+ function sizeState(force){var wide=wideOK(),key=wide+','+(wide&&expanded);if(!force&&key==sizeSent)return;sizeSent=key;post({type:'detent:size-state',available:wide,expanded:wide&&expanded});}
+ function size(value){if(!wideOK())return;expanded=value===true;try{if(expanded)window.sessionStorage.setItem(SIZE_KEY,'1');else window.sessionStorage.removeItem(SIZE_KEY);}catch(e){}layout();sizeState(true);}
  function draw() {
   if (host) return;
   host = document.createElement('div');
