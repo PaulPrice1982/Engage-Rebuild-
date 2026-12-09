@@ -37,6 +37,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'QualificationQuestions',
  // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
  'BookingHealthBanner',
+ // 09/12 move a booking: Calendar, the lead and callback leads open the Move booking window; stubbed like every other child (checked below).
+ 'MoveBookingDialog',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
@@ -509,6 +511,31 @@ const leads=mount('src/components/leads/LeadsInbox.jsx','LeadList',{...component
 // Test changed 08/12 (first-look review, Leads): the approved design shows leads as a list of rows, not a table, so
 // the check looks for the one Leads list. The behaviour checked (both lead types in one place) is unchanged.
 tree=leads.render({workspace});await flush();tree=leads.render({workspace});check(nodes(tree).filter(n=>n.type==='ul'&&n.props['aria-label']==='Leads').length===1&&words(tree).includes('Callback')&&words(tree).includes('Enquiry'),'callback and enquiry types share one lead list');nodes(tree).find(n=>n.type==='button'&&words(n)==='Alex').props.onClick();tree=leads.render({workspace});check(nodes(tree).some(n=>n.type==='CallbackCrm'&&n.props.requestId==='1'),'callback leads retain their booking and conversation actions');
+// 09/12 move a booking ("you can't move a booking from the lead"): a lead with a confirmed future booking shows it with
+// Move booking, which opens the move window for that booking; after the move the lead reloads and says what happened.
+{const future=new Date(Date.now()+5*86400000).toISOString();let detailCalls=0;const toasts=[];
+ const detailData={lead:{id:'L1',name:'Amelia Rose',appointment_request:true,appointment_id:'R1',callback_state:'confirmed'},answers:[],messages:[],activity:[],booking:{id:'R1',start:future,end:future,timezone:'Europe/London',status:'Scheduled',reservation:'reserved',provider:'internal',kind:'appointment',name:'Amelia Rose',movedFrom:''}};
+ const leadGlobals={...components,ArrowLeft:'ArrowLeft',BadgeCheck:'BadgeCheck',StickyNote:'StickyNote',LeadAnswers:'LeadAnswers',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',HandoverPanel:'HandoverPanel',useToast:()=>({toast:t=>toasts.push(t)}),base44:{functions:{invoke:async()=>{detailCalls++;return {data:structuredClone(detailData)};}}}};
+ const leadView=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);
+ const lp={workspace,leadId:'L1',onClose(){}};let lt=leadView.render(lp);await flush();lt=leadView.render(lp);
+ const moveButton=nodes(lt).find(n=>n.type==='Button'&&words(n)==='Move booking');
+ check(nodes(lt).some(n=>n.props?.title==='Booking')&&words(lt).includes('(Europe/London)')&&moveButton,'a lead with a confirmed booking shows its time with Move booking');
+ moveButton.props.onClick();lt=leadView.render(lp);const moveNode=nodes(lt).find(n=>n.type==='MoveBookingDialog');
+ check(moveNode?.props.booking.id==='R1'&&moveNode.props.booking.start===future&&moveNode.props.booking.timezone==='Europe/London','Move booking on the lead opens the move window for the lead\'s booking');
+ const loads=detailCalls;await moveNode.props.onMoved({id:'R1'},'Booking moved to Monday 14 December at 14:00.');await flush();lt=leadView.render(lp);
+ check(!nodes(lt).some(n=>n.type==='MoveBookingDialog')&&detailCalls>loads&&toasts[0]?.description==='Booking moved to Monday 14 December at 14:00.','after a move the lead reloads and says what happened');
+ detailData.booking={...detailData.booking,status:'Cancelled',reservation:'none'};
+ const cancelledLead=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);let ct=cancelledLead.render(lp);await flush();ct=cancelledLead.render(lp);
+ check(!nodes(ct).some(n=>n.type==='Button'&&words(n)==='Move booking')&&words(ct).includes('A cancelled booking cannot be moved.'),'a cancelled booking on a lead offers no Move booking');}
+// The same for a callback lead (a booking the visitor made in the chat): Move booking opens the move window.
+{const future=new Date(Date.now()+4*86400000).toISOString();
+ const request={id:'CR1',name:'Jo Visitor',email:'jo@example.invalid',phone:'+447700900333',status:'Scheduled',reservation_state:'reserved',start:future,end:future,timezone:'Europe/London',appointment_kind:'appointment',answers:{},moved_at:'2026-12-09T09:00:00.000Z',previous_start:'2030-01-07T11:00:00.000Z'};
+ const crm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',{...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request,history:[],messages:[],activity:[]}})}}});
+ const cp={workspace,embedded:true,requestId:'CR1',onClose(){}};let crmTree=crm.render(cp);await flush();crmTree=crm.render(cp);
+ const crmMove=nodes(crmTree).find(n=>n.type==='Button'&&words(n)==='Move booking');
+ check(crmMove&&words(crmTree).includes('Moved from 7 Jan 2030'),'a callback lead with a confirmed future booking offers Move booking and says where it was moved from');
+ crmMove.props.onClick();crmTree=crm.render(cp);
+ check(nodes(crmTree).find(n=>n.type==='MoveBookingDialog')?.props.booking.id==='CR1','Move booking on a callback lead opens the move window for that booking');}
 const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
 
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
@@ -883,6 +910,32 @@ console.log('9 small talk staff rule checks passed.');
  ok(panelCalls.some(body=>body.action==='cancel'&&body.bookingId==='b1'),'the existing cancel action still works from a booking opened on the grid');
  gridProps().onOpenBlock(data.blocks[0]);panel=panelView.render({workspace:ws});press('Remove block');await flush();
  ok(panelCalls.some(body=>body.action==='unblock'&&body.blockId==='k1'),'the existing remove-block action still works from blocked time on the grid');
+ // 09/12 move a booking: a confirmed future booking opened on the grid offers Move booking, which opens the move window
+ // for it; a past or cancelled booking does not. The window itself loads only free times and sends one request key.
+ {const soon=new Date(Date.now()+3*86400000).toISOString(),moveData={...data,items:[...data.items,{id:'b4',start:soon,end:new Date(Date.parse(soon)+1800000).toISOString(),name:'Nadia Patel',service:'Fitting',status:'Scheduled',reservation:'reserved',provider:'outlook',timezone:z,movedFrom:'2026-12-01T10:00:00.000Z'}]};
+  const moveView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:moveData})}}});
+  let mv=moveView.render({workspace:ws});await flush();mv=moveView.render({workspace:ws});
+  const moveGrid=()=>calNodes(mv).find(n=>n.type==='CalendarGrid').props,hasMove=()=>calNodes(mv).some(n=>n.type==='Button'&&calWords(n)==='Move booking');
+  moveGrid().onOpenBooking(moveData.items[0]);mv=moveView.render({workspace:ws});ok(!hasMove(),'a booking whose time has passed offers no Move booking');
+  moveGrid().onOpenBooking(moveData.items[2]);mv=moveView.render({workspace:ws});ok(!hasMove(),'a cancelled booking offers no Move booking');
+  moveGrid().onOpenBooking(moveData.items[3]);mv=moveView.render({workspace:ws});
+  ok(hasMove()&&calWords(mv).includes('Moved from 01/12/2026 10:00'),'a confirmed future booking offers Move booking and says where it was moved from');
+  calNodes(mv).find(n=>n.type==='Button'&&calWords(n)==='Move booking').props.onClick();mv=moveView.render({workspace:ws});
+  const moveNode=calNodes(mv).find(n=>n.type==='MoveBookingDialog');
+  ok(moveNode?.props.booking.id==='b4'&&moveNode.props.booking.start===soon&&moveNode.props.booking.timezone===z,'Move booking opens the move window for that booking');
+  await moveNode.props.onMoved({id:'b4'},'Booking moved to Friday 11 December at 14:00. Outlook has been updated.');await flush();mv=moveView.render({workspace:ws});
+  ok(calWords(mv).includes('Booking moved to Friday 11 December at 14:00. Outlook has been updated.')&&!calNodes(mv).some(n=>n.type==='MoveBookingDialog'),'after a move the Calendar says what happened and closes the window');
+  const calls=[];let movedMessage='';
+  const times={timezone:z,zone:'UK time',current:{label:'Monday 7 January at 11:00'},times:[{start:'2030-01-08T14:00:00.000Z',label:'Tuesday 8 January at 14:00'},{start:'2030-01-08T15:00:00.000Z',label:'Tuesday 8 January at 15:00'}]};
+  const windowView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async(name,body)=>{calls.push({name,...body});return {data:body.action==='move'?{booking:{id:'b4'},message:'Booking moved.'}:times};}}}});
+  const wp={workspace:ws,booking:{id:'b4',start:'2030-01-07T11:00:00.000Z',timezone:z,name:'Nadia Patel'},onClose(){},onMoved:(_b,message)=>{movedMessage=message;}};
+  let wt=windowView.render(wp);await flush();wt=windowView.render(wp);
+  ok(calls[0]?.name==='manageInternalCalendar'&&calls[0].action==='moveTimes'&&calls[0].bookingId==='b4'&&calls[0].date==='2030-01-07'&&calWords(wt).includes('Now booked for Monday 7 January at 11:00'),'the move window loads the free times for the booking\'s own day');
+  const picks=calNodes(wt).filter(n=>n.type==='button'&&n.props['aria-pressed']!==undefined),go=()=>calNodes(wt).find(n=>n.type==='Button'&&calWords(n)==='Move booking');
+  ok(picks.map(calWords).join()==='14:00,15:00'&&go().props.disabled,'only the free times are offered, and nothing moves until one is chosen');
+  picks[0].props.onClick();wt=windowView.render(wp);const button=go();button.props.onClick();button.props.onClick();await flush();
+  const sent=calls.filter(c=>c.action==='move');
+  ok(sent.length>=1&&sent.every(c=>c.start==='2030-01-08T14:00:00.000Z'&&c.idempotencyKey===sent[0].idempotencyKey)&&/^[0-9a-f-]{36}$/.test(sent[0].idempotencyKey)&&movedMessage==='Booking moved.','a double click sends one request key, so the server moves the booking once');}
  console.log(e1+' Outlook-style calendar checks passed.');
 }
 // v0.7 Proactive messages page (Growth group): list with results per A/B version, templates, editor, on/off and the

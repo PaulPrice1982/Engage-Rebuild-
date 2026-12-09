@@ -9,6 +9,7 @@ import {confirmInternalAppointment,appointmentTime} from '../../shared/internal-
 import {blockedTimes,overlaps} from '../../shared/callback-calendar.ts';
 import {sendAppointmentConfirmation} from '../../shared/appointment-mail.ts';
 import {typeDuration} from '../../shared/callback-schema.ts';
+import {moveBooking,moveTimes,teamMember} from '../../shared/booking-move.ts';
 // The kind of appointment a request is for: its chosen type, else its service when that says more than the default.
 const pendingType=(r:any)=>String(r.appointment_type||(r.service_label&&r.service_label!=='specialist callback'?r.service_label:'')||'Appointment').slice(0,80);
 export default async function(req:Request){try{
@@ -25,7 +26,7 @@ export default async function(req:Request){try{
   const config=await callbackSnapshot(workspace.id);
   let availability;try{availability=await offerSlots(config,{from:from.toISOString(),to:to.toISOString()});}catch{availability={slots:[],reason:'Callback availability could not be checked. Refresh to retry.'};}
   const blocks=(await blockedTimes(workspace.id)).filter(b=>b.start<to.toISOString()&&b.end>from.toISOString());
-  return Response.json({hours:config.hours,blocks,availability:{...availability,provider:config.provider,version:config.version},timezone:config.timezone||'Europe/London',displayTimezone:workspace.display_timezone||config.timezone||'Europe/London',items:rows.map(r=>({id:r.id,service:serviceOf(r),reservation:r.reservation_state||'',start:r.start,end:r.end,name:r.name,email:r.email,phone:r.phone,timezone:r.timezone,provider:r.provider,status:r.status,kind:r.appointment_kind||'callback',emailState:r.confirmation_email_state||'',emailRetryAt:r.confirmation_email_until||'',source:r.source})),pending:pending.map(r=>({id:r.id,name:r.name,email:r.email,phone:r.phone,details:r.details,type:pendingType(r),requested:String(r.preferred_time||'').slice(0,150),duration:typeDuration(config,pendingType(r))})),connections:['outlook','google-calendar'].map(provider=>({provider,connected:connections.some(c=>c.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}))});
+  return Response.json({hours:config.hours,blocks,availability:{...availability,provider:config.provider,version:config.version},timezone:config.timezone||'Europe/London',displayTimezone:workspace.display_timezone||config.timezone||'Europe/London',items:rows.map(r=>({id:r.id,service:serviceOf(r),reservation:r.reservation_state||'',start:r.start,end:r.end,name:r.name,email:r.email,phone:r.phone,timezone:r.timezone,provider:r.provider,status:r.status,kind:r.appointment_kind||'callback',emailState:r.confirmation_email_state||'',emailRetryAt:r.confirmation_email_until||'',source:r.source,movedFrom:r.moved_at?r.previous_start||'':''})),pending:pending.map(r=>({id:r.id,name:r.name,email:r.email,phone:r.phone,details:r.details,type:pendingType(r),requested:String(r.preferred_time||'').slice(0,150),duration:typeDuration(config,pendingType(r))})),connections:['outlook','google-calendar'].map(provider=>({provider,connected:connections.some(c=>c.provider===provider),configured:provider==='outlook'?!!process.env.MICROSOFT_CLIENT_ID&&!!process.env.MICROSOFT_CLIENT_SECRET:!!process.env.GOOGLE_CLIENT_ID&&!!process.env.GOOGLE_CLIENT_SECRET}))});
  }
  if(body.action==='block')return Response.json(await atomic('callback-create',async()=>{
   const config=await callbackSnapshot(workspace.id),timezone=config.timezone||'Europe/London';
@@ -43,6 +44,14 @@ export default async function(req:Request){try{
  if(body.action==='unblock')return Response.json(await atomic('callback-create',async()=>{const block=await entity('CalendarException').get(String(body.blockId||'')).catch(()=>null);if(!block||block.workspace_id!==workspace.id||block.scope!=='callback')fail(403,'Unavailable period not found.');await entity('CalendarException').update(block.id,{active:false});return {saved:true};}));
  // A booking the connected calendar did not take comes back with staff_message: shown to staff, never stored.
  if(body.action==='confirm'){const {staff_message,...booking}=await confirmInternalAppointment(workspace,body,user.id);return Response.json({booking,...(staff_message?{message:staff_message}:{})});}
+ // Move a booking to another free time (shared/booking-move.ts): from Calendar and from the lead. Only the business's own
+ // owner or admins may move its bookings; Detent staff who are not on the workspace are refused.
+ if(body.action==='moveTimes'||body.action==='move'){
+  if(!teamMember(workspace,user))fail(403,'Only the business\'s own team can move its bookings.');
+  if(body.action==='moveTimes')return Response.json(await moveTimes(workspace,body));
+  const moved=await moveBooking(workspace,body,String(user.email||user.id));
+  return Response.json({booking:moved.row,message:moved.message,...(moved.duplicate?{duplicate:true}:{}),...(moved.unchanged?{unchanged:true}:{})});
+ }
  const row=await entity('CallbackRequest').get(String(body.bookingId||'')).catch(()=>null);if(!row||row.workspace_id!==workspace.id)fail(403,'Booking unavailable.');
  if(body.action==='retryEmail')return Response.json({booking:await sendAppointmentConfirmation(row.id)});
  if(body.action==='cancel'){

@@ -99,6 +99,12 @@ export async function calendarClient(config:any,{probe=false,staff=false}:{probe
    if(config.provider==='google-calendar')return reservationResult(await call(token,GOOGLE+'/calendars/primary/events?sendUpdates=none',{method:'POST',body:JSON.stringify({id:identity,summary:subject,description,start:{dateTime:request.start},end:{dateTime:request.reserved_end},transparency:'opaque',visibility:'private',extendedProperties:{private:{engageCallback:request.id}}})}),config.provider);
    return reservationResult(await call(token,GRAPH+'/me/events',{method:'POST',body:JSON.stringify({transactionId:identity,subject,body:{contentType:'text',content:description},start:{dateTime:request.start,timeZone:'UTC'},end:{dateTime:request.reserved_end,timeZone:'UTC'},showAs:'busy',sensitivity:'private',isOnlineMeeting:false})}),config.provider);
   },
+  // Moving a booking (booking-move.ts): the event keeps its identity and moves to the new start and end. PATCH is
+  // safe to repeat, so a lost answer is retried like a read.
+  move:async(request:any)=>{
+   if(config.provider==='google-calendar')return reservationResult(await call(token,GOOGLE+'/calendars/primary/events/'+encodeURIComponent(request.event_id)+'?sendUpdates=none',{method:'PATCH',body:JSON.stringify({start:{dateTime:request.start},end:{dateTime:request.reserved_end}})}),config.provider);
+   return reservationResult(await call(token,GRAPH+'/me/events/'+encodeURIComponent(request.event_id),{method:'PATCH',body:JSON.stringify({start:{dateTime:request.start,timeZone:'UTC'},end:{dateTime:request.reserved_end,timeZone:'UTC'}})}),config.provider);
+  },
   cancel:async(request:any)=>{try{await call(token,config.provider==='google-calendar'?GOOGLE+'/calendars/primary/events/'+encodeURIComponent(request.event_id)+'?sendUpdates=none':GRAPH+'/me/events/'+encodeURIComponent(request.event_id),{method:'DELETE'});}catch(e:any){if(![404,410].includes(e.providerStatus))throw e;}}
  };
 }
