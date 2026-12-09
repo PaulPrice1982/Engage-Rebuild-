@@ -23,7 +23,7 @@ const plus=(iso:string,minutes:number)=>new Date(Date.parse(iso)+minutes*60000).
 const booking=(id:string,start:string,extra:any={})=>({id,workspace_id:'A',provider:'internal',host_account_id:'internal:A',status:'Scheduled',reservation_state:'reserved',internal_reserved:true,appointment_kind:'appointment',
  start,end:plus(start,30),reserved_end:plus(start,40),timezone:ZONE,name:'Amelia Rose',email:'visitor@example.com',phone:'+447700900123',...extra});
 
-async function fixture({user={role:'user',email:'admin@example.com'} as any,seed={} as any,outlook=null as any}={}){
+async function fixture({user={role:'user',email:'admin@example.com'} as any,seed={} as any,outlook=null as any,teamQueue=true}={}){
  const d1=dayAhead(3),d2=dayAhead(4);
  const f=memoryService({
   Workspace:[{id:'A',owner_email:'owner@example.com',admin_emails:['admin@example.com'],status:'active',business_name:'Example Bridal',time_format:'24',contact_phone:'020 7946 0000',contact_email:'hello@examplebridal.example'},{id:'B',owner_email:'other@example.com',status:'active',business_name:'Other'}],
@@ -46,15 +46,16 @@ async function fixture({user={role:'user',email:'admin@example.com'} as any,seed
  const mails:any[]=[];
  const adapter=await loadSource('server/shared/callback-calendar.ts',{'../runtime/store.ts':store,'../runtime/oauth.ts':{callbackCalendarToken:()=>assert.fail('No OAuth token is needed here')},'./calendar.ts':calendar,'./callback-schema.ts':schema,'../runtime/errors.ts':errors});
  const diary={...adapter,calendarClient:async(config:any,options:any)=>config?.provider==='outlook'?outlook:adapter.calendarClient(config,options)};
- let failVisitor=false;
- const integrations={sendEmail:async(message:any)=>{if(failVisitor&&message.to==='visitor@example.com')throw Error('SMTP refused');mails.push(message);return {sent:true};}};
+ let failVisitor=false;const failing=new Set<string>(),attempts:string[]=[];
+ const integrations={sendEmail:async(message:any)=>{attempts.push(message.to);if((failVisitor&&message.to==='visitor@example.com')||failing.has(message.to))throw Error('SMTP refused');mails.push(message);return {sent:true};}};
  const service=await loadSource('server/shared/callback-service.ts',{'../runtime/store.ts':store,'./callback-calendar.ts':diary,'../runtime/errors.ts':errors});
  const config=await loadSource('server/shared/callback-config.ts',{'../runtime/store.ts':store});
  const team=await loadSource('server/shared/team-calendars.ts',{'../runtime/store.ts':store,'../runtime/integrations.ts':integrations,'../runtime/errors.ts':errors});
  // The team's move update runs from a queue in production; here it runs on the test store and is awaited by settle().
+ // teamQueue:false drops it, as a process stopping before the queue runs would.
  const handover=await loadSource('server/shared/handover.ts',{'../runtime/store.ts':store,'../runtime/integrations.ts':integrations});
- const queued:Promise<any>[]=[];
- const handoverDeps={...handover,queueMoveNotice:(input:any)=>{const task=handover.notifyMove(f.service,{...input,send:integrations.sendEmail,lock:atomic});queued.push(task);return task;}};
+ const queued:Promise<any>[]=[];let queueOn=teamQueue;
+ const handoverDeps={...handover,queueMoveNotice:(input:any)=>{if(!queueOn)return Promise.resolve(null);const task=handover.notifyMove(f.service,{...input,send:integrations.sendEmail,lock:atomic});queued.push(task);return task;}};
  const move=await loadSource('server/shared/booking-move.ts',{'../runtime/store.ts':store,'../runtime/errors.ts':errors,'../runtime/integrations.ts':integrations,'./callback-calendar.ts':diary,'./calendar.ts':calendar,
   './callback-service.ts':service,'./callback-config.ts':config,'./team-calendars.ts':team,'./handover.ts':handoverDeps});
  const file='server/functions/manageInternalCalendar/entry.ts',deps:any={};
@@ -73,7 +74,8 @@ async function fixture({user={role:'user',email:'admin@example.com'} as any,seed
  const call=async(body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
  const row=(id:string)=>f.tables.CallbackRequest.find((r:any)=>r.id===id);
  const settle=async()=>{while(queued.length)await queued.shift();};
- return {...f,call,mails,row,d1,d2,move,lockNames,settle,failVisitorEmail:(on=true)=>{failVisitor=on;},setUser:(next:any)=>{user=next;}};
+ return {...f,call,mails,attempts,row,d1,d2,move,handover,atomic,lockNames,settle,failVisitorEmail:(on=true)=>{failVisitor=on;},failEmail:(to:string,on=true)=>{if(on)failing.add(to);else failing.delete(to);},
+  notifyMove:(input:any)=>handover.notifyMove(f.service,{send:integrations.sendEmail,lock:atomic,...input}),setUser:(next:any)=>{user=next;},setTeamQueue:(on:boolean)=>{queueOn=on;}};
 }
 const KEY='move-request-key-0001';
 
@@ -479,6 +481,9 @@ test('with no published calendar settings the visitor defaults apply; a team mem
  assert.equal(defaults.status,200,JSON.stringify(defaults.data));assert.equal(defaults.data.timezone,'Europe/London');assert.ok(defaults.data.times.length>0);
  const g=await fixture();
  g.tables.TeamPerson.push({id:'P1',workspace_id:'A',name:'Sam',active:true,timezone:'Europe/London',hours:['0:15:00-17:00','1:15:00-17:00','2:15:00-17:00','3:15:00-17:00','4:15:00-17:00','5:15:00-17:00','6:15:00-17:00']});
+ // Changed for the follow-up audit: a person's hours apply only while team calendars are switched on (as for a
+ // visitor routed to them), so this test switches them on. What it checks is unchanged.
+ g.tables.TeamRouting.push({id:'TR1',workspace_id:'A',enabled:true});
  g.row('R1').assigned_person_id='P1';
  const times=(await g.call({action:'moveTimes',bookingId:'R1',date:g.d2})).data.times.map((t:any)=>t.start);
  assert.ok(times.length>0);
@@ -494,4 +499,121 @@ test('the move carries the day the time was chosen on; a time from another day i
  assert.equal(f.row('R1').start,at(f.d1,'11:00'));assert.equal(f.mails.length,0);
  const right=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),date:f.d2,idempotencyKey:'move-request-key-0050'});
  assert.equal(right.status,200,JSON.stringify(right.data));assert.equal(f.row('R1').start,at(f.d2,'14:00'));
+});
+
+test('team calendars switched off: a booking still assigned to a person is offered the business hours (follow-up 5)',async()=>{
+ const f=await fixture();
+ f.tables.TeamPerson.push({id:'P1',workspace_id:'A',name:'Sam',active:true,timezone:'Europe/London',hours:['0:15:00-17:00','1:15:00-17:00','2:15:00-17:00','3:15:00-17:00','4:15:00-17:00','5:15:00-17:00','6:15:00-17:00']});
+ f.tables.TeamRouting.push({id:'TR1',workspace_id:'A',enabled:false});
+ f.row('R1').assigned_person_id='P1';
+ const times=(await f.call({action:'moveTimes',bookingId:'R1',date:f.d2})).data.times.map((t:any)=>t.start);
+ assert.ok(times.includes(at(f.d2,'11:00')),'the business hours apply: '+times.join(','));
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'11:00'),idempotencyKey:KEY})).status,200);
+});
+
+// A booking the team was emailed, already moved once, whose team update has not been sent.
+function movedOnce(f:any,move:any={count:1,state:'pending'}){
+ const r1=f.row('R1'),oldStart=r1.start,newStart=at(f.d2,'14:00'),long=new Date(Date.now()-10*60000).toISOString();
+ Object.assign(f.tables.Workspace[0],{handover_recipients:[{email:'team@examplebridal.example',state:'confirmed'},{email:'second@examplebridal.example',state:'confirmed'}]});
+ Object.assign(r1,{start:newStart,end:plus(newStart,30),reserved_end:plus(newStart,40),previous_start:oldStart,previous_end:plus(oldStart,30),previous_reserved_end:plus(oldStart,40),
+  move_count:1,moved_by:'admin@example.com',moved_at:long,move_notice_state:'sent',move_notice:{state:'sent',visitor:'sent',host:'sent',at:long},handover:{email:{state:'sent'},move},move_team_notice:move.state});
+ return r1;
+}
+const teamMails=(f:any,to='team@examplebridal.example')=>f.mails.filter((m:any)=>m.to===to&&m.log?.template==='booking_moved_team').length;
+
+test('G8: notifyMove called twice for the same move sends the team update once',async()=>{
+ const f=await fixture();
+ movedOnce(f);
+ const input={workspaceId:'A',id:'R1',newTime:'Friday 1 January 2027, 14:00 (UK time)',oldTime:'Thursday 31 December 2026, 11:00 (UK time)',visitor:'sent'};
+ const results=await Promise.all([f.notifyMove(input),f.notifyMove(input)]);
+ assert.equal(teamMails(f),1);assert.equal(teamMails(f,'second@examplebridal.example'),1);
+ assert.equal(results.filter((r:any)=>r.state==='sent').length,1,'one call sends, the other is skipped: '+JSON.stringify(results));
+ await f.notifyMove(input);
+ assert.equal(teamMails(f),1,'a third call later sends nothing either');
+ assert.equal(f.row('R1').handover.move.state,'sent');assert.equal(f.row('R1').move_team_notice,'sent');
+});
+
+test('follow-up 1: the team update is marked pending with the move, and the sweep sends one left pending, once per move',async()=>{
+ const f=await fixture({teamQueue:false});
+ Object.assign(f.tables.Workspace[0],{handover_recipients:[{email:'team@examplebridal.example',state:'confirmed'}]});
+ f.row('R1').handover={email:{state:'sent'}};
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ // The process stopped before the queued update ran: the update is still due.
+ assert.deepEqual(f.row('R1').handover.move,{count:1,state:'pending'});assert.equal(f.row('R1').move_team_notice,'pending');assert.equal(teamMails(f),0);
+ const workspace=f.tables.Workspace[0];f.setTeamQueue(true);
+ await f.move.settleInterruptedMoves(workspace);
+ assert.equal(teamMails(f),0,'not inside the first two minutes, while the queued update may still run');
+ const swept=await f.move.settleInterruptedMoves(workspace,{now:Date.now()+10*60000});
+ assert.equal(swept.team,1);assert.equal(teamMails(f),1);
+ const sent=f.mails.find((m:any)=>m.to==='team@examplebridal.example');
+ assert.match(sent.subject,/^Moved: Amelia Rose, appointment, now .*14:00 to 14:30 \(UK time\)/);assert.match(sent.body,/It was .*11:00 to 11:30 \(UK time\)\./);
+ assert.equal(f.row('R1').move_team_notice,'sent');
+ await f.move.settleInterruptedMoves(workspace,{now:Date.now()+20*60000});
+ assert.equal(teamMails(f),1,'sent once per move');
+ // A booking the team was never emailed is not marked.
+ const g=await fixture();
+ assert.equal((await g.call({action:'move',bookingId:'R1',start:at(g.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ assert.equal(g.row('R1').move_team_notice,undefined);assert.equal(g.row('R1').handover,undefined);
+});
+
+test('follow-up 1: a failed team update is sent again by the sweep only to the address that failed, and given up after three tries',async()=>{
+ const f=await fixture();
+ movedOnce(f);f.failEmail('second@examplebridal.example');
+ const workspace=f.tables.Workspace[0],later=(m:number)=>({now:Date.now()+m*60000});
+ await f.move.settleInterruptedMoves(workspace,later(10));
+ assert.equal(teamMails(f),1);assert.equal(f.row('R1').move_team_notice,'failed');assert.deepEqual(f.row('R1').handover.move.failed_to,['second@examplebridal.example']);
+ f.failEmail('second@examplebridal.example',false);
+ await f.move.settleInterruptedMoves(workspace,later(20));
+ assert.equal(teamMails(f),1,'the address already sent to is not emailed again');assert.equal(teamMails(f,'second@examplebridal.example'),1);
+ assert.equal(f.row('R1').move_team_notice,'sent');assert.deepEqual(f.row('R1').handover.move.sent_to.sort(),['second@examplebridal.example','team@examplebridal.example']);
+ // An address that keeps failing is tried three times in all, then left (the activity already says it failed).
+ const g=await fixture();
+ movedOnce(g);g.failEmail('team@examplebridal.example');g.failEmail('second@examplebridal.example');
+ for(let i=1;i<=6;i++)await g.move.settleInterruptedMoves(g.tables.Workspace[0],later(10*i));
+ assert.equal(g.attempts.filter(to=>to==='team@examplebridal.example').length,3);
+ assert.equal(g.row('R1').handover.move.tries,3);assert.equal(g.row('R1').move_team_notice,'');
+});
+
+test('follow-up 4: the person who made the move is not sent the team update, as with the owner email',async()=>{
+ const f=await fixture();
+ Object.assign(f.tables.Workspace[0],{handover_recipients:[{email:'team@examplebridal.example',state:'confirmed'},{email:'Admin@Example.com',state:'confirmed'}]});
+ f.row('R1').handover={email:{state:'sent'}};
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ await f.settle();
+ assert.equal(teamMails(f),1);
+ assert.equal(f.mails.filter((m:any)=>/^admin@example\.com$/i.test(m.to)).length,0,'the admin who moved it gets no email about it');
+ assert.deepEqual(f.row('R1').handover.move.sent_to,['team@examplebridal.example']);
+});
+
+test('G17: a stale revertMove does nothing to a newer move',async()=>{
+ const f=await fixture();
+ const {newStart}=interrupted(f);
+ const workspace=f.tables.Workspace[0],before=JSON.stringify(f.row('R1')),activity=f.tables.CallbackActivity.length;
+ // The newer move holds the claim with its own key: a revert carrying the earlier key is ignored.
+ assert.equal(await f.move.revertMove(workspace,'R1','move-request-key-older','Move not made: stale','x'),null);
+ assert.equal(JSON.stringify(f.row('R1')),before);assert.equal(f.tables.CallbackActivity.length,activity);
+ // The newer move has finished: a revert with its own key no longer applies either.
+ Object.assign(f.row('R1'),{move_state:'',move_until:'',move_undo:null,moved_at:new Date().toISOString(),move_count:1});
+ assert.equal(await f.move.revertMove(workspace,'R1',KEY,'Move not made: stale','x'),null);
+ assert.equal(f.row('R1').start,newStart);assert.equal(f.tables.CallbackActivity.length,activity);
+});
+
+test('follow-up 3: before going back to its old time, the diary is read once more; an event already at the new time finishes the move',async()=>{
+ let finds=0;const patches:any[]=[];
+ // Reads 1 and 2 (the sweep's own, and the one after the refused patch) see the old time; the third sees the new one.
+ const outlook={busy:async()=>[],find:async()=>{finds++;return finds<3?null:{id:'AAMk-event-1',start_utc:at(dayAhead(4),'14:00'),end_utc:at(dayAhead(4),'14:40')};},
+  move:async(request:any)=>{patches.push(request);throw Object.assign(Error('Gateway timeout'),{providerStatus:504});}};
+ const f=await fixture({outlook});
+ const {newStart}=interrupted(f,{outlook:true});
+ const swept=await f.move.settleInterruptedMoves(f.tables.Workspace[0]);
+ assert.equal(swept.finished,1);assert.equal(swept.reverted,0);assert.equal(patches.length,1);assert.equal(finds,3,'read once more before reverting');
+ const r1=f.row('R1');
+ assert.equal(r1.start,newStart);assert.equal(r1.move_state,'');assert.equal(r1.move_count,1);
+ assert.deepEqual(sideEffects(f),{lead:1,messages:1,visitor:1,moved:1});
+ assert.ok(!f.tables.CallbackActivity.some((a:any)=>/Move not made/.test(a.action)));
+ // The diary still shows the old time on the second read: the booking goes back, as before.
+ finds=0;
+ const g=await fixture({outlook:{...outlook,find:async()=>{finds++;return null;}}});
+ const {oldStart}=interrupted(g,{outlook:true});
+ assert.equal((await g.move.settleInterruptedMoves(g.tables.Workspace[0])).reverted,1);assert.equal(finds,3);assert.equal(g.row('R1').start,oldStart);
 });

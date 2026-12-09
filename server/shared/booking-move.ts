@@ -29,7 +29,7 @@ import {slotLabel,zoneParts} from './calendar.ts';
 import {timeFormat} from './tenant-preferences.mjs';
 import {activeHolds} from './callback-service.ts';
 import {callbackSnapshot} from './callback-config.ts';
-import {peopleFor} from './team-calendars.ts';
+import {peopleFor,teamCalendarsActive} from './team-calendars.ts';
 import {queueMoveNotice,moveNoticeRecipients} from './handover.ts';
 
 const DIARIES=['internal','outlook','google-calendar'];
@@ -70,13 +70,14 @@ export function moveRefusal(row:any,now=Date.now()){
 // The times rules for this booking: what a visitor would be offered now, with the booking's own length and buffer.
 // The business's calendar settings come from callbackSnapshot, as for visitors (the platform defaults when nothing has
 // been published). A booking assigned to a team member uses that person's current hours and time zone, as
-// routedCallbackConfig gives a visitor routed to them; the booking stays in the diary it was made in. A booking held
+// routedCallbackConfig gives a visitor routed to them, but only while team calendars are switched on (as
+// routedCallbackConfig checks teamCalendarsActive); the booking stays in the diary it was made in. A booking held
 // in another diary (one saved with its own settings) keeps the settings saved on it.
 async function rulesFor(workspace:any,row:any){
  const base:any=await callbackSnapshot(workspace.id);
  const baseHost=base?.provider==='internal'?'internal:'+workspace.id:String(base?.host_account_id||'');
  let source=base;
- const person=row.assigned_person_id?(await peopleFor(workspace.id)).find((p:any)=>p.id===row.assigned_person_id&&p.active!==false):null;
+ const person=row.assigned_person_id&&await teamCalendarsActive(workspace.id)?(await peopleFor(workspace.id)).find((p:any)=>p.id===row.assigned_person_id&&p.active!==false):null;
  if(person)source={...base,hours:person.hours?.length?person.hours:base.hours,timezone:person.timezone||base.timezone};
  else if(row.config&&row.host_account_id!==baseHost)source={...base,...row.config};
  if(!source?.hours||!source?.timezone)fail(409,'Publish your calendar settings before moving bookings.');
@@ -210,7 +211,8 @@ async function patchDiary(client:any,row:any){
 }
 
 // Puts a booking whose move did not happen back at its time. Only the move that claimed it (same key, still "moving").
-async function revertMove(workspace:any,id:string,key:string,action:string,detail='',failure=''){
+// Exported for the tests (a stale revert must leave a newer move alone).
+export async function revertMove(workspace:any,id:string,key:string,action:string,detail='',failure=''){
  return atomic(BOOKING_LOCK,async()=>{
   const fresh=await entity('CallbackRequest').get(id);
   if(fresh.move_state!=='moving'||fresh.move_key!==key)return null;
@@ -236,7 +238,12 @@ async function finishMove(workspace:any,id:string,key:string){
    return null;
   }
   const now=new Date().toISOString(),actor=String(fresh.move_by||'system'),was=labelOf(workspace,fresh,fresh.previous_start),label=labelOf(workspace,fresh,fresh.start);
-  const saved=await entity('CallbackRequest').update(id,{move_state:'',move_until:'',move_undo:null,moved_at:now,moved_by:actor,move_count:(Number(fresh.move_count)||0)+1,failure_reason:'',move_notice_state:'pending',move_notice:{state:'pending'}});
+  const count=(Number(fresh.move_count)||0)+1;
+  // The team's own move update (handover.ts) is marked due with the move itself, so a process that stops before it is
+  // sent leaves it "pending" for the maintenance sweep (settleInterruptedMoves) to send. Only when the team was emailed
+  // the booking.
+  const team=fresh.handover?.email?.state==='sent'?{handover:{...fresh.handover,move:{count,state:'pending'}},move_team_notice:'pending'}:{};
+  const saved=await entity('CallbackRequest').update(id,{move_state:'',move_until:'',move_undo:null,moved_at:now,moved_by:actor,move_count:count,failure_reason:'',move_notice_state:'pending',move_notice:{state:'pending'},...team});
   await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:id,action:movedAction(fresh),actor_id:actor,detail:'From '+was+' to '+label});
   if(fresh.lead_id){
    const lead=await entity('LeadRequest').get(String(fresh.lead_id)).catch(()=>null);
@@ -329,7 +336,7 @@ async function sendMoveNotices(workspace:any,id:string){
  const notice={...result,at:new Date().toISOString()};
  await entity('CallbackRequest').update(row.id,{move_notice_state:'sent',move_notice:notice});
  // Queued, not awaited: it runs outside the booking lock, like the cancellation update.
- if(team.length)void queueMoveNotice({workspaceId:workspace.id,id:row.id,newTime:when(row,row.start,row.end,hour12),oldTime:when(row,row.previous_start,row.previous_end,hour12),visitor:result.visitor});
+ if(team.length||row.move_team_notice==='pending')void queueMoveNotice({workspaceId:workspace.id,id:row.id,newTime:when(row,row.start,row.end,hour12),oldTime:when(row,row.previous_start,row.previous_end,hour12),visitor:result.visitor});
  return notice;
 }
 
@@ -359,10 +366,19 @@ export async function settleInterruptedMove(workspace:any,row:any,{now=Date.now(
    const key=claim.move_key,label=labelOf(workspace,claim,claim.start);
    // The caller that finishes the move sends its emails straight away, as moveBooking would have.
    const settle=async(done:Promise<any>)=>{if(await done)await sendMoveNotices(workspace,claim.id);};
-   const undo=async(action:string,stage:string,failure='')=>{logFailure(stage,claim.id,workspace.id);await revertMove(workspace,claim.id,key,action,'Asked for '+label,failure);};
+   let client:any=null;
+   // Before a booking goes back to its old time, the diary event is read once more: if it already shows the new time
+   // (the change landed late), the move is finished instead, so Engage and the diary never disagree.
+   const undo=async(action:string,stage:string,failure='')=>{
+    if(client){
+     let again:any;try{again=await client.find(claim);}catch{again=undefined;}
+     if(atNewTime(again,claim)){await settle(finishMove(workspace,claim.id,key));return;}
+    }
+    logFailure(stage,claim.id,workspace.id);await revertMove(workspace,claim.id,key,action,'Asked for '+label,failure);
+   };
    if(claim.provider==='internal'){await settle(finishMove(workspace,claim.id,key));}
    else{
-    let client:any=null,found:any;
+    let found:any;
     try{client=await clientFor(claim.config);found=await client.find(claim);}catch{found=undefined;}
     if(found===undefined){
      logFailure('settle_unreachable',claim.id,workspace.id);
@@ -392,10 +408,20 @@ export async function settleInterruptedMove(workspace:any,row:any,{now=Date.now(
  return row;
 }
 
+// The team's move update left "pending" (the process stopped before it was sent) or "failed" (a send was refused): sent
+// by the sweep once the booking's own emails are settled. notifyMove sends it once per move and gives up after a few
+// failed tries; the times are worded here, as sendMoveNotices words them.
+async function resendTeamNotice(workspace:any,row:any,now:number){
+ if(!['pending','failed'].includes(row.move_team_notice)||!['sent','unknown'].includes(row.move_notice_state))return null;
+ if(Date.parse(row.move_notice?.at||row.moved_at||'')>now-MOVING_MS)return null;
+ const hour12=timeFormat(workspace.time_format||row.config?.time_format)==='12';
+ return queueMoveNotice({workspaceId:workspace.id,id:row.id,newTime:when(row,row.start,row.end,hour12),oldTime:when(row,row.previous_start,row.previous_end,hour12),visitor:row.move_notice_state==='unknown'?'unknown':String(row.move_notice?.visitor||'')});
+}
+
 // The booking maintenance sweep (calendar-reconcile.ts, every two minutes in the worker): every interrupted move in
-// one workspace.
+// one workspace, and every team move update still to send.
 export async function settleInterruptedMoves(workspace:any,{now=Date.now()}:{now?:number}={}){
- const out={checked:0,finished:0,reverted:0,errors:0};
+ const out={checked:0,finished:0,reverted:0,errors:0,team:0};
  const rows=[...await entity('CallbackRequest').filter({workspace_id:workspace.id,move_state:'moving'},'created_date',200),...await entity('CallbackRequest').filter({workspace_id:workspace.id,move_notice_state:{$in:['pending','sending']}},'created_date',200)];
  for(const row of rows){
   out.checked++;
@@ -403,6 +429,9 @@ export async function settleInterruptedMoves(workspace:any,{now=Date.now()}:{now
    const after=await settleInterruptedMove(workspace,row,{now});
    if(row.move_state==='moving'&&after.move_state!=='moving')(same(after.start,row.start)?out.finished++:out.reverted++);
   }catch{out.errors++;logFailure('sweep',row.id,workspace.id);}
+ }
+ for(const row of await entity('CallbackRequest').filter({workspace_id:workspace.id,move_team_notice:{$in:['pending','failed']}},'created_date',200)){
+  try{if(await resendTeamNotice(workspace,row,now))out.team++;}catch{out.errors++;logFailure('sweep_team',row.id,workspace.id);}
  }
  return out;
 }

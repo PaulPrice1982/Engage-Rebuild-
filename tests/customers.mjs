@@ -36,6 +36,15 @@ check(!await guards.widgetAccess(client,ws,req({}),''),'Suspended assistant deni
 user={role:'user',email:ws.owner_email};check((await access.authorizeWorkspace(client,user,ws.id)).status===403,'Suspended customer cannot read or manage knowledge');
 check((await call(dataFn,{action:'workspaces'})).data.workspaces.length===0,'Suspended customer is omitted from customer portal');
 user={role:'admin',staff_role:'owner',email:'platform@example.com'};await call(manage,{action:'reactivate'});check(ws.customer_state==='active'&&ws.status==='active','Reactivation restores prior live assistant state');
+// Move booking follow-up: Detent staff listed only as a member of a customer's workspace open it in Portal as a
+// manager, but are marked staff:true so Move booking is hidden (the server refuses them); the owner is not marked.
+{const filter=client.asServiceRole.entities.Workspace.filter;client.asServiceRole.entities.Workspace.filter=async q=>q.owner_email===ws.owner_email||(q.member_emails?.$in||[]).some(e=>(ws.member_emails||[]).includes(e))?[ws]:[];
+ ws.member_emails=['platform@example.com'];
+ const staffEntry=(await call(dataFn,{action:'workspaces'})).data.workspaces[0];
+ check(staffEntry?.accessRole==='customer_admin'&&staffEntry.staff===true,'Detent staff opening a customer workspace in Portal are marked as staff');
+ user={role:'user',email:ws.owner_email};const ownerEntry=(await call(dataFn,{action:'workspaces'})).data.workspaces[0];
+ check(ownerEntry?.accessRole==='customer_admin'&&!('staff' in ownerEntry),'The workspace owner is not marked as staff');
+ ws.member_emails=[];client.asServiceRole.entities.Workspace.filter=filter;}
 check(ws.access_version===suspendedVersion,'Reactivation never restores old access epoch');
 user={role:'admin',staff_role:'administrator',email:'admin@example.com'};check((await call(manage,{action:'delete',confirmName:ws.business_name})).status===403&&ws.customer_state==='active','v0.7: only a platform owner can archive a customer');
 user={role:'admin',staff_role:'owner',email:'platform@example.com'};check((await call(manage,{action:'delete',confirmName:'Wrong customer'})).status===400&&ws.customer_state==='active','Deletion requires exact customer name');
