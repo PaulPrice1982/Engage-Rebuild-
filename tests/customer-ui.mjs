@@ -1043,6 +1043,8 @@ console.log('9 small talk staff rule checks passed.');
  cardCheck(select&&select.children.flat().length===2&&/Option for Stoneware mug/.test(select.props['aria-label']),'options to choose from, out of stock ones left out');
  const link=cNodes(card).find(n=>n.type==='a');
  cardCheck(link.props.rel==='noopener noreferrer'&&link.props.target==='_blank'&&cWords(link).includes('opens in a new tab'),'links open in a new tab, safely, and say so');
+ cardCheck(cWords(link).includes('View product')&&link.props.href==='https://www.shop.example/mug'&&cNodes(card).some(n=>n.type==='button'&&/Add to basket/.test(String(n.props['aria-label']))),'a product card links to the product page with View product, next to Add to basket');
+ cardCheck(!cNodes(cMount('src/components/widget/ChatCards.jsx','Card',{URL}).render({card:{...productCard,url:''}})).some(n=>n.type==='a'),'no product address, no link: the card is kept without one');
  const add=cNodes(card).find(n=>n.type==='button'&&/Add to basket/.test(String(n.props['aria-label'])));
  await add.props.onClick();
  cardCheck(toolCalls[0][0]==='basket_add'&&toolCalls[0][1].variant_id==='test-mug-blue'&&toolCalls[0][1].quantity===1&&!('price' in toolCalls[0][1]),'Add to basket sends only the item, never a price');

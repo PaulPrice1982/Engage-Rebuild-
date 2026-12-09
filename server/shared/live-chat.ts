@@ -407,7 +407,7 @@ export async function liveChatTurn(ctx:any){
  // Cards: built on the server from this workspace's own pages, catalogue and store, checked again, stored on the message.
  // With cards on, a web address in the reply that is not on the business's own domains is removed.
  const cardTurn=finishCardTurn(live,workspace);
- if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace,{storeHosts:live.storeHosts||[]});if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
+ if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace);if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace,...(cardTurn.cards.length?{cards:cardTurn.cards}:{})});
  const response={...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{}),conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),

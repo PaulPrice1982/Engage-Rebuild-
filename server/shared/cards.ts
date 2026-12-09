@@ -94,14 +94,15 @@ export async function pageCards(service:any,workspace:any,query:string,{search,l
 }
 
 // A product card from a store read (commerce/tools.ts productCard). With purchases off, or nothing purchasable, it is
-// view only. Prices and stock are the store's, read in this call.
-export function productCardFrom(p:any,{workspace,purchases,storeHosts=[],upsell=false}:{workspace:any,purchases:boolean,storeHosts?:string[],upsell?:boolean}){
+// view only. Prices and stock are the store's, read in this call. The "View product" link is the product's page on the
+// business's own website or on its connected store's domain (productHosts); anywhere else, the card has no link.
+export function productCardFrom(p:any,{workspace,purchases,storeHosts=[],productHosts=[],upsell=false}:{workspace:any,purchases:boolean,storeHosts?:string[],productHosts?:string[],upsell?:boolean}){
  const variants:CardVariant[]=(Array.isArray(p?.variants)?p.variants:[]).slice(0,12).map((v:any)=>({variant_id:String(v.variant_id),label:clean(v.variant_title,60)||'Standard',price:clean(v.price,20),available:typeof v.available==='number'?v.available:null,purchasable:v.purchasable!==false}));
  const prices=[...new Set(variants.map(v=>v.price).filter(Boolean))];
  const sellable=variants.some(v=>v.purchasable);
  const stock=!sellable?'Out of stock':variants.length===1&&variants[0].available!==null&&variants[0].available<=5?'Only '+variants[0].available+' left':'In stock';
  return {type:'product',id:String(p?.product_id||''),title:clean(p?.title,120),description:clean(p?.description,200),image_url:safeImage(p?.image_url,imageHosts(workspace,storeHosts)),
-  price:prices.length>1?'From '+prices[0]:prices[0]||'',facts:[{label:'Stock',value:stock}],url:safeLink(p?.url,[...tenantHosts(workspace),...storeHosts.map(bareHost)]),
+  price:prices.length>1?'From '+prices[0]:prices[0]||'',facts:[{label:'Stock',value:stock}],url:safeLink(p?.url,[...tenantHosts(workspace),...productHosts.map(bareHost)]),
   action:purchases&&sellable?'add':'view',variants,...(upsell?{upsell:true}:{})} as Card;
 }
 
@@ -115,14 +116,15 @@ export function listingCardFrom(item:any,workspace:any):Card|null{
 }
 
 // The last check before cards are stored or sent: shape, sizes, links and images re-validated against this workspace,
-// so no card that bypassed the builders above can show an outside link or image.
-export function checkedCards(cards:any[],workspace:any,{storeHosts=[]}:{storeHosts?:string[]}={}):Card[]{
- const links=[...tenantHosts(workspace),...storeHosts.map(bareHost)],images=imageHosts(workspace,storeHosts);
+// so no card that bypassed the builders above can show an outside link or image. The connected store's domain counts
+// as approved for product links only; page and listing links must be on the business's own domains.
+export function checkedCards(cards:any[],workspace:any,{storeHosts=[],productHosts=[]}:{storeHosts?:string[],productHosts?:string[]}={}):Card[]{
+ const links=tenantHosts(workspace),productLinks=[...links,...productHosts.map(bareHost)],images=imageHosts(workspace,storeHosts);
  const out:Card[]=[],seen=new Set<string>();
  for(const c of Array.isArray(cards)?cards:[]){
   if(!c||!['page','product','listing'].includes(c.type)||!clean(c.title))continue;
   const key=c.type+':'+(c.id||c.url||c.title);if(seen.has(key))continue;seen.add(key);
-  const url=c.url?safeLink(c.url,links):'';
+  const url=c.url?safeLink(c.url,c.type==='product'?productLinks:links):'';
   if(c.type==='page'&&!url)continue;
   out.push({type:c.type,id:clean(c.id,200),title:clean(c.title,120),description:clean(c.description,200),image_url:c.image_url?safeImage(c.image_url,images):'',price:clean(c.price,40),
    facts:(Array.isArray(c.facts)?c.facts:[]).slice(0,4).map((f:any)=>({label:clean(f?.label,30),value:clean(f?.value,60)})).filter((f:CardFact)=>f.label&&f.value),url,
@@ -160,9 +162,10 @@ export function checkedFilters(raw:any){
 }
 
 // With cards on, a reply never carries a web address the business has not approved: a link the model typed to any
-// other site is removed (a markdown link keeps its words). Addresses on the business's own domains stay.
-export function withoutOutsideLinks(text:string,workspace:any,{storeHosts=[]}:{storeHosts?:string[]}={}){
- const hosts=[...tenantHosts(workspace),...storeHosts.map(bareHost)];
+// other site is removed (a markdown link keeps its words). Addresses on the business's own domains stay; a product
+// page on the store's domain is linked from its card, never typed in the reply.
+export function withoutOutsideLinks(text:string,workspace:any){
+ const hosts=tenantHosts(workspace);
  const allowed=(raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts);
  let removed=0;
  const out=String(text||'')

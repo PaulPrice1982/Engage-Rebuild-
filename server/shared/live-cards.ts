@@ -47,7 +47,7 @@ export const useCardDeps=(deps:any)=>{testDeps=deps||null;};
 
 export async function registerCardTools(live:any,{service,workspace,conversation,channel,search,deps=testDeps||{}}:{service:any,workspace:any,conversation:any,channel:'text'|'voice',
  search?:(query:string,limit:number)=>Promise<any[]>|any[],deps?:{commerceEnv?:(service:any,workspaceId:string)=>Promise<any>,runTool?:(session:any,name:string,args:any)=>Promise<any>}}){
- live.cards=[];live.cardTools=[];live.commerce=null;live.commerceTouched=false;live.storeHosts=[];
+ live.cards=[];live.cardTools=[];live.commerce=null;live.commerceTouched=false;live.storeHosts=[];live.productHosts=[];
  if(!cardsEnabled(workspace))return live.cardTools;
  const shop=commerceAvailable(workspace);
  const listings=await catalogueAvailable(service,workspace.id).catch(()=>false);
@@ -88,7 +88,10 @@ export async function registerCardTools(live:any,{service,workspace,conversation
   const purchases=!!commerceEnvNow.settings?.purchases_enabled;
   if(result?.basket!==undefined){live.commerce={enabled:true,purchases_enabled:purchases,basket:result.basket};live.commerceTouched=true;}
   if(result?.ok&&(name==='search_products'||name==='get_product')){
-   const cards=(result.data?.products||[]).slice(0,limitOf(a)).map((p:any)=>productCardFrom(p,{workspace,purchases,storeHosts:live.storeHosts}));
+   // Where the store's product pages are (Shopify: its .myshopify.com and primary domains), read from the connector
+   // after the search, so it costs nothing extra (the shop details are already cached by the search).
+   if(!live.productHosts.length)live.productHosts=await Promise.resolve(commerceEnvNow.connectors?.store?.productHosts?.()).then((h:any)=>Array.isArray(h)?h.map(bareHost).filter(Boolean):[]).catch(()=>[]);
+   const cards=(result.data?.products||[]).slice(0,limitOf(a)).map((p:any)=>productCardFrom(p,{workspace,purchases,storeHosts:live.storeHosts,productHosts:live.productHosts}));
    add(cards);
    return {ok:true,products:(result.data?.products||[]).slice(0,limitOf(a)).map((p:any)=>({product_id:p.product_id,title:p.title,description:String(p.description||'').slice(0,160),
     variants:(p.variants||[]).map((v:any)=>({variant_id:v.variant_id,option:v.variant_title,price:v.price,in_stock:!!v.purchasable}))})),...(purchases?{}:{note:'Buying through the assistant is off: the visitor can view products but not add them.'}),instruction:onScreen(cards.length,cards.length===1?'product':'products')};
@@ -116,7 +119,7 @@ export const cardInstructions=(live:any)=>!live?.cardTools?.length?'':'\n\n'+CAR
 // The cards for this reply, checked once more against this workspace, and the basket when a commerce tool touched it.
 // Clears them so the next reply starts empty.
 export function finishCardTurn(live:any,workspace:any){
- const cards=live?.cards?.length?checkedCards(live.cards,workspace,{storeHosts:live.storeHosts||[]}):[];
+ const cards=live?.cards?.length?checkedCards(live.cards,workspace,{storeHosts:live.storeHosts||[],productHosts:live.productHosts||[]}):[];
  const commerce=live?.commerceTouched?live.commerce:null;
  if(live){live.cards=[];live.commerceTouched=false;}
  return {cards,commerce};

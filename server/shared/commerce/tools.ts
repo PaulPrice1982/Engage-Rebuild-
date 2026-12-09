@@ -50,8 +50,8 @@ export function validateCall(name:string,args:unknown,origin:'model'|'widget'):{
  if(!parsed.success)return {ok:false,code:'invalid_arguments',message:'That request was not understood.'};
  return {ok:true,name:name as ToolName,args:parsed.data};
 }
-const productCard=(p:Product)=>({product_id:p.product_id,title:p.title,description:p.description.slice(0,300),image_url:p.image_url,variants:p.variants.map(v=>({variant_id:v.variant_id,variant_title:v.variant_title,sku:v.sku,price:formatMoney(v.price_minor,v.currency),price_minor:v.price_minor,available:v.available,purchasable:v.purchasable,checked_at:v.checked_at}))});
-const remember=(p:Product)=>({product_id:p.product_id,title:p.title,variants:p.variants.map(v=>({variant_id:v.variant_id,variant_title:v.variant_title,purchasable:v.purchasable}))});
+const productCard=(p:Product)=>({product_id:p.product_id,title:p.title,description:p.description.slice(0,300),image_url:p.image_url,url:p.url||'',variants:p.variants.map(v=>({variant_id:v.variant_id,variant_title:v.variant_title,sku:v.sku,price:formatMoney(v.price_minor,v.currency),price_minor:v.price_minor,available:v.available,purchasable:v.purchasable,checked_at:v.checked_at}))});
+const remember=(p:Product)=>({product_id:p.product_id,title:p.title,url:p.url||'',variants:p.variants.map(v=>({variant_id:v.variant_id,variant_title:v.variant_title,purchasable:v.purchasable}))});
 
 export async function runTool(session:ToolSession,name:string,args:unknown):Promise<ToolResult>{
  const checked=validateCall(name,args,session.origin);
@@ -69,7 +69,7 @@ export async function runTool(session:ToolSession,name:string,args:unknown):Prom
     const basket=await basketFor(false);const known=(basket?.products_shown||[]).find((p:any)=>p.product_id===a.product_id);
     const variants=await store.getVariants(known?known.variants.map((v:any)=>v.variant_id):[]);
     if(!known||!variants.length)return {ok:false,tool,code:'not_found',message:'I could not find that product in the store.'};
-    return {ok:true,tool,data:{products:[productCard({product_id:known.product_id,title:known.title,description:'',image_url:'',variants})]}};}
+    return {ok:true,tool,data:{products:[productCard({product_id:known.product_id,title:known.title,description:'',image_url:'',url:known.url||'',variants})]}};}
    case 'get_basket':return {ok:true,tool,basket:basketView(await basketFor(false))};
    case 'basket_add':{
     const [variant]=await store.getVariants([a.variant_id]);

@@ -10,7 +10,8 @@ export type CapabilityManifest={
  webhooks:string[];idempotentCalls:boolean;sandbox:boolean;notes:string[];
 };
 export type Variant={variant_id:string;product_id:string;title:string;variant_title:string;sku:string;price_minor:number;currency:string;available:number|null;purchasable:boolean;checked_at:string};
-export type Product={product_id:string;title:string;description:string;image_url:string;variants:Variant[];related?:string[]};
+// url: the product's page on the retailer's own shop, when the store has one (Shopify: its online store address).
+export type Product={product_id:string;title:string;description:string;image_url:string;url?:string;variants:Variant[];related?:string[]};
 export type OrderLine={variant_id:string;product_id:string;sku:string;title:string;variant_title:string;quantity:number;unit_price_minor:number};
 export type Customer={name:string;email:string;phone?:string;address1:string;address2?:string;city:string;postcode:string;country:string};
 export type Totals={subtotal_minor:number;delivery_minor:number;tax_minor:number;tax_included:boolean;total_minor:number;currency:string;delivery_label:string};
@@ -30,6 +31,8 @@ export interface StoreConnector{
  getOrder(storeOrderId:string):Promise<StoreOrderStatus|null>;
  lookupOrder(orderNumber:string):Promise<StoreOrderStatus|null>;
  listOrders(sinceIso:string):Promise<StoreOrderStatus[]>;
+ // The hosts this store's product pages are on (product links in chat cards are allowed there and nowhere else).
+ productHosts?():Promise<string[]>;
 }
 export type PaymentSession={session_id:string;url?:string;client_secret?:string;publishable_key?:string;expires_at:string};
 export type PaymentStatus={session_id:string;status:'open'|'paid'|'unpaid'|'failed'|'expired';transaction_id:string;amount_minor:number;currency:string;engage_order_id:string};

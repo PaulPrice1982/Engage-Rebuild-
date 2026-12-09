@@ -117,6 +117,61 @@ test('an invented link is never shown: not as a card, not as a tool argument, no
  assert.equal(cleaned.removed,2);assert.ok(!cleaned.text.includes('evil.example'));assert.ok(cleaned.text.includes(OWN+'/delivery'));
 });
 
+// Product links (2026-12-09, second step): a product card links to the product's page. Shopify's own online store
+// address is used when it gives one, otherwise the shop's primary domain plus /products/<handle>. The store's domains
+// count as approved for product links only.
+test('a Shopify product with a handle gets its product page address, on the shop\'s primary domain',async()=>{
+ const {shopifyConnector}=await import('../../server/shared/commerce/connectors/shopify.ts');
+ const variant=(id:string)=>({id:'gid://shopify/ProductVariant/'+id,title:'Default Title',sku:'S'+id,price:'24.00',availableForSale:true,inventoryQuantity:5,inventoryPolicy:'DENY',product:{id:'p',title:'x'}});
+ const product=(id:string,extra:any)=>({id:'gid://shopify/Product/'+id,title:'Product '+id,description:'Synthetic.',status:'ACTIVE',featuredImage:{url:'https://cdn.shopify.com/s/files/'+id+'.jpg'},variants:{nodes:[variant(id)]},...extra});
+ const fetch=(async(_url:string,init:any)=>{const {query}=JSON.parse(init.body);
+  if(query.includes('shop {'))return Response.json({data:{shop:{currencyCode:'GBP',primaryDomain:{url:'https://www.gardens-shop.example'}}}});
+  if(query.includes('products(first'))return Response.json({data:{products:{nodes:[product('1',{handle:'linen-apron',onlineStoreUrl:null}),product('2',{handle:'oak-tray',onlineStoreUrl:'https://www.gardens-shop.example/products/oak-serving-tray'}),product('3',{handle:'',onlineStoreUrl:null})]}}});
+  return Response.json({errors:[{message:'unexpected'}]});}) as any;
+ const shopify=shopifyConnector({shop:'gardens.myshopify.com',token:'shpat_test0000000000',fetch});
+ const products=await shopify.searchProducts('apron',4);
+ assert.deepEqual(products.map(p=>p.url),['https://www.gardens-shop.example/products/linen-apron','https://www.gardens-shop.example/products/oak-serving-tray',''],
+  'The handle on the primary domain; Shopify\'s own online store address when it gives one; no handle, no address');
+ assert.deepEqual(await shopify.productHosts!(),['gardens.myshopify.com','www.gardens-shop.example']);
+ // Through the live card tool, with the real tool runner: the card carries the link; with no address, no link.
+ const f=memoryService({CommerceSettings:[shopSettings('A',{store_provider:'shopify',shopify_shop_domain:'gardens.myshopify.com'})]});
+ const settings=f.tables.CommerceSettings[0];
+ useCardDeps({commerceEnv:async()=>({service:f.service,lock:memoryLock(),settings,baseUrl:'https://engage.example.invalid',connectors:{store:shopify,payment:null}})});
+ try{
+  const {live}=await liveFor(f.service,WS('A',{capabilities:['commerce_v1']}));
+  const result=await live.run('search_products',{query:'apron',limit:3});
+  assert.equal(result.ok,true);assert.ok(!JSON.stringify(result).includes('/products/'),'Addresses go on the cards, not to the model');
+  const {cards:shown}=finishCardTurn(live,WS('A'));
+  assert.deepEqual(shown.map(c=>[c.id,c.url,c.image_url]),[
+   ['gid://shopify/Product/1','https://www.gardens-shop.example/products/linen-apron','https://cdn.shopify.com/s/files/1.jpg'],
+   ['gid://shopify/Product/2','https://www.gardens-shop.example/products/oak-serving-tray','https://cdn.shopify.com/s/files/2.jpg'],
+   ['gid://shopify/Product/3','','https://cdn.shopify.com/s/files/3.jpg']]);
+ }finally{useCardDeps(null);}
+ // The test store gives every product a fixed address on its own domain.
+ const {testConnectors}=await import('../../server/shared/commerce/connectors/test-store.ts');
+ const t=testConnectors({service:memoryService({}).service,workspaceId:'A'}).store;
+ assert.deepEqual((await t.searchProducts('teapot',2)).map(p=>p.url),['https://test-store.example/products/teapot']);
+});
+
+test('a product address on a foreign host is dropped, and the store\'s domain is approved for product links only',()=>{
+ const ws=WS('A'),productHosts=['gardens.myshopify.com','www.gardens-shop.example'];
+ const p=(url:string)=>({product_id:'p',title:'Linen apron',description:'',image_url:'',url,variants:[{variant_id:'v',variant_title:'',price:'£24.00',available:5,purchasable:true}]});
+ assert.equal(cards.productCardFrom(p('https://evil.example/products/linen-apron'),{workspace:ws,purchases:true,productHosts}).url,'','A foreign host is dropped');
+ assert.equal(cards.productCardFrom(p('javascript:alert(1)'),{workspace:ws,purchases:true,productHosts}).url,'');
+ const kept=cards.productCardFrom(p('https://www.gardens-shop.example/products/linen-apron'),{workspace:ws,purchases:true,productHosts});
+ assert.equal(kept.url,'https://www.gardens-shop.example/products/linen-apron');assert.equal(kept.action,'add','The link sits beside Add to basket');
+ assert.equal(cards.productCardFrom(p(OWN+'/shop/apron'),{workspace:ws,purchases:true}).url,OWN+'/shop/apron','The business\'s own site is fine without a store');
+ assert.equal(cards.productCardFrom(p('https://www.gardens-shop.example/products/linen-apron'),{workspace:ws,purchases:true}).url,'','Without the store\'s hosts, its domain is not approved');
+ const checked=cards.checkedCards([
+  {type:'product',id:'a',title:'Apron',url:'https://www.gardens-shop.example/products/linen-apron'},
+  {type:'product',id:'b',title:'Tray',url:'https://evil.example/products/tray'},
+  {type:'page',id:'c',title:'Store page',url:'https://www.gardens-shop.example/pages/about'},
+  {type:'listing',id:'d',title:'Store listing',url:'https://gardens.myshopify.com/homes/1'}],ws,{productHosts});
+ assert.deepEqual(checked.map(c=>[c.id,c.url]),[['a','https://www.gardens-shop.example/products/linen-apron'],['b',''],['d','']],
+  'Product links on the store\'s domain stay; a foreign one is removed; a page or listing on the store\'s domain is not approved');
+ assert.ok(cards.withoutOutsideLinks('See https://www.gardens-shop.example/products/linen-apron',ws).removed===1,'The store address is never typed into the reply');
+});
+
 test('search_catalogue: price and bedroom filters from the visitor\'s words, active rows only, one tenant only',async()=>{
  assert.deepEqual(cards.filtersFromText('3 bed house in Headingley under £400k'),{filters:{price_max:400000,attributes:{bedrooms:'3'}},query:'house in Headingley'});
  assert.deepEqual(cards.filtersFromText('between £300,000 and £1.2m').filters,{price_min:300000,price_max:1200000});

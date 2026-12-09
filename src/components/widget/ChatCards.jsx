@@ -6,7 +6,8 @@ import {useState} from 'react';
 
 const httpUrl=value=>{try{const url=new URL(String(value||''));return /^https?:$/.test(url.protocol)?url.href:'';}catch{return '';}};
 const httpsUrl=value=>{try{const url=new URL(String(value||''));return url.protocol==='https:'?url.href:'';}catch{return '';}};
-const LINK_LABEL={page:'Open page',listing:'View details',product:'View'};
+// A product card links to the product's page (on the business's site or its store), next to Add to basket.
+const LINK_LABEL={page:'Open page',listing:'View details',product:'View product'};
 
 function Card({card,disabled,onTool}){
  const variants=(card.variants||[]).filter(v=>v.purchasable!==false);
