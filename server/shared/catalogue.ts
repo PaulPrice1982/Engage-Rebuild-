@@ -94,7 +94,13 @@ export function readPrice(raw:unknown):{price:number|null,warning?:string}{
 // still listed but has a problem this time (applyImport).
 export type ItemCheck={item?:any,errors:string[],warnings:string[],ref?:{source_key:string,url:string}};
 // Checks one item from a CSV row, a feed entry or the manual form. Unknown fields become attributes.
-export function normaliseItem(input:Record<string,unknown>):ItemCheck{
+// The link and image are what a listing card in the conversation shows, on whatever https host the business uses (its
+// own site or a portal), so both must be https with no user name or password. A CSV row or feed item with a bad image
+// is kept without it (a note); in the item editor (imageRequiredValid) the person is asked to fix it instead.
+export const LINK_ERROR='The link must be a full address starting with https:// (not http://), with no spaces and no user name or password.';
+export const IMAGE_WARNING='The image was left out: its address must be a full address starting with https:// (not http://). The item is shown without a photo.';
+export const IMAGE_ERROR='The image address must be a full address starting with https:// (not http://), with no spaces and no user name or password, or leave it empty.';
+export function normaliseItem(input:Record<string,unknown>,{imageRequiredValid=false}:{imageRequiredValid?:boolean}={}):ItemCheck{
  const errors:string[]=[],warnings:string[]=[],fields:Record<string,unknown>={},attributes:Record<string,string>={};
  for(const [rawKey,value] of Object.entries(input||{})){
   const key=headerKey(rawKey);if(!key)continue;
@@ -105,9 +111,9 @@ export function normaliseItem(input:Record<string,unknown>):ItemCheck{
  const title=clean(fields.title,TITLE_MAX);if(!title)errors.push('The title is missing.');
  const rawUrl=clean(fields.url,URL_MAX+1),url=safeHttps(rawUrl);
  if(!rawUrl)errors.push('The link (url) is missing.');
- else if(!url)errors.push('The link must be a full address starting with https://.');
+ else if(!url)errors.push(LINK_ERROR);
  const rawImage=clean(fields.image_url,URL_MAX+1),image_url=safeHttps(rawImage);
- if(rawImage&&!image_url)warnings.push('The image was left out: its address must start with https://.');
+ if(rawImage&&!image_url){if(imageRequiredValid)errors.push(IMAGE_ERROR);else warnings.push(IMAGE_WARNING);}
  const priced=readPrice(fields.price);if(priced.warning)warnings.push(priced.warning);
  const currencyText=clean(fields.currency,10).toUpperCase(),currency=currencyText||'GBP';
  if(!/^[A-Z]{3}$/.test(currency))errors.push('The currency must be a three-letter code such as GBP.');

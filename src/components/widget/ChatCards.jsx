@@ -22,7 +22,9 @@ function Card({card,disabled,onTool}){
  };
  const canAdd=card.type==='product'&&card.action==='add'&&variants.length>0;
  return <li className="flex w-[min(15rem,70vw)] shrink-0 snap-start flex-col overflow-hidden rounded-md border border-border bg-background text-xs" data-card-type={card.type}>
-  {image&&<img src={image} alt={card.title} loading="lazy" referrerPolicy="no-referrer" onError={()=>setImageOk(false)} className="h-28 w-full object-cover"/>}
+  {/* A listing photo can be on any https host the business gave it. No referrer is sent, its size is fixed so a slow or
+      oversized image cannot push the card about, and a photo that fails to load is simply left out. */}
+  {image&&<img src={image} alt={card.title} width={240} height={112} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={()=>setImageOk(false)} className="h-28 w-full object-cover"/>}
   <div className="flex flex-1 flex-col gap-1 p-2.5">
    {card.upsell&&<p className="text-[11px] font-medium text-muted-foreground">You might also like</p>}
    <p className="text-sm font-medium leading-snug">{card.title}</p>
