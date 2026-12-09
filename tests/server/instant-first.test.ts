@@ -12,11 +12,12 @@ import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 import {useLiveTurn,useRetrySleep} from '../../server/shared/live-chat.ts';
 import {clearAnswerFirstCache,approvedTextFor,startInstantCheck,instantFit,voiceInstantReply,answersAssistantQuestion,closingQuestion,answerFirstCacheSize,liveApprovedTracker} from '../../server/shared/answer-first.ts';
 import {createLiveVoiceBrain} from '../../server/runtime/live-brain-voice.ts';
-import {voiceInstantHooks} from '../../server/runtime/live-voice.ts';
+import {voiceInstantHooks,voiceReplyRecord,discardVoiceTurn,voiceHeartbeatTick,VOICE_HEARTBEAT_MS} from '../../server/runtime/live-voice.ts';
 import {liveTools} from '../../server/shared/live-chat.ts';
 import {guardDecision} from '../../server/shared/visitor-guard.ts';
 import {recordFacts,readState} from '../../server/shared/conversation-state.ts';
 import {matchInstantReply,approvedAnswerSaid} from '../../server/shared/answer-first.ts';
+import {businessContext} from '../../server/shared/instant-match.ts';
 import {usageHits,usageKey,londonMonth,turnUses,instantReplyDigest} from '../../server/shared/usage-hits.ts';
 import {memoryService} from './helpers/memory-service.ts';
 import {messageSourceLabel} from '../../server/shared/message-source.mjs';
@@ -429,6 +430,10 @@ test('telemetry: the answering source and its time are on the responsiveness das
  assert.equal(row('text_instant').median_ms,120);assert.equal(row('text_instant').target_ms,1000);assert.equal(row('text_instant').within_rate,100);
  assert.equal(row('text_knowledge').target_ms,2000);assert.equal(row('text_knowledge').within_rate,60);
  assert.equal(row('voice_instant').samples,2);assert.equal(row('voice_knowledge').samples,1);
+ // Audit of ff3d0be: a spoken instant reply has no 1 second aim (its time includes transcription, not yet measured
+ // against the real provider), so its row shows no aim and no share within it; its times are still shown.
+ assert.equal(row('voice_instant').target_ms,null);assert.equal(row('voice_instant').within_rate,null);assert.equal(row('voice_instant').median_ms,null,'2 samples: not enough for a median');
+ assert.equal(row('voice_knowledge').target_ms,2000);
  // Voice instant replies now count against the simple-answer budget, not the grounded one.
  const budget=(key:string)=>report.budgets.rows.find((r:any)=>r.key===key);
  assert.ok(budget('voice_simple'));
@@ -547,7 +552,10 @@ async function tdr(modules:any){
 async function uses(ctx:any){const {service}=memoryService(structuredClone(ctx.tables));return usageHits(service,ctx.tables.Workspace[0],londonMonth());}
 const lastAgent=(ctx:any)=>ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1);
 
-for(const [asked,[question,answer]] of [['Are refreshments available during the visit?',REFRESHMENTS],['What sizes can I try on?',SIZES],['How many wedding dress sizes are in the shop?',SIZES]] as const){
+// "How many wedding dress sizes are in the shop?" was in this list until the audit of ff3d0be: it only matched because
+// "dress" was ignored as a bridal sector word, and "dress" is the product ("How much does a wedding cost?" is not "How
+// much does a dress cost?"). It is now answered from knowledge; see the safeguards test below.
+for(const [asked,[question,answer]] of [['Are refreshments available during the visit?',REFRESHMENTS],['What sizes can I try on?',SIZES]] as const){
  test('TDR: "'+asked+'" is answered by its Instant Reply, with no knowledge retrieval, labelled Instant Reply and counted once',()=>withLive(async()=>{
   const {calls,modules}=stubs();const ctx=await tdr(modules);throwingLive(calls);
   const result=await ask(ctx,asked);
@@ -600,11 +608,32 @@ test('TDR: CSV-imported reviewed replies are matchable, for their own workspace 
 });
 test('TDR paraphrases keep the safeguards: other products, references back, statements, fact words and negation never match',()=>{
  const workspace={id:'tdr',business_name:'TDR Bridal',sector:'bridal',instant_replies:[...tdrReplies(),{question:'Is there a fee for a try-on?',answer:'No fee is charged for a try-on.',status:'confirmed'}]};
- for(const ok of ['What sizes can I try on?','What dress sizes are available?','What sizes do you have?','How many wedding dress sizes are in the shop?'])assert.equal(matchInstantReply(workspace,ok)?.reply.question,SIZES[0],ok);
- for(const no of ['What sizes are your veils?','What sizes are bridesmaid dresses?','What sizes does it come in?','What sizes is it available in?','Which sizes are those available in?','Which sizes are available in ivory?','What sizes can I not try on?',
+ for(const ok of ['What sizes can I try on?','What sizes do you have?','What wedding sizes are available?','Which bride sizes are available?'])assert.equal(matchInstantReply(workspace,ok)?.reply.question,SIZES[0],ok);
+ // "dress" is the product, not a sector word, so these two (accepted before the audit of ff3d0be) no longer match.
+ for(const no of ['What dress sizes are available?','How many wedding dress sizes are in the shop?','What sizes are your veils?','What sizes are bridesmaid dresses?','What sizes does it come in?','What sizes is it available in?','Which sizes are those available in?','Which sizes are available in ivory?','What sizes can I not try on?',
   'Our refreshments are available during the visit.','How much does it cost?','What are your prices?','What sizes are available in May?','Which sizes are available for size 20?'])assert.equal(matchInstantReply(workspace,no),null,no);
  // Not a bridal business: its sector words are ordinary words and the strict match applies.
  assert.equal(matchInstantReply({id:'g',business_name:'Garden Rooms',instant_replies:[{question:'Which wedding venues do you cover?',answer:'Surrey venues.',status:'confirmed'}]},'Which venues do you cover?'),null);
+});
+test('Paraphrases never ignore words from the business name or the product: only the fixed sector words are ignored',()=>{
+ // Audit of ff3d0be: business-name words were ignored, so a name that lists the products let one product take
+ // another's reply.
+ const cases=[
+  ['Kitchens and Bathrooms Direct','','How much does a kitchen cost?','How much does a bathroom cost?'],
+  ['Smith Plumbing and Heating','','Do you repair plumbing?','Do you repair heating?'],
+  ['Garden Offices Surrey','','How much does a garden office cost?','How much does a garden cost?'],
+  ['Ivory and Lace Bridal','bridal','Do you sell lace veils?','Do you sell veils?'],
+  ['TDR Bridal','bridal','How much does a dress cost?','How much does a wedding cost?'],
+ ];
+ for(const [business_name,sector,question,asked] of cases){
+  clearAnswerFirstCache();
+  const workspace={id:'p-'+business_name,business_name,sector,instant_replies:[{question,answer:'Reviewed reply.',status:'confirmed'}]};
+  assert.equal(matchInstantReply(workspace,asked),null,business_name+': '+asked);
+  assert.equal(matchInstantReply(workspace,question)?.reply.question,question,'the reply itself still matches');
+ }
+ assert.deepEqual([...businessContext({business_name:'Kitchens and Bathrooms Direct'})],[]);
+ assert.deepEqual([...businessContext({business_name:'Ivory and Lace Bridal'})],['bridal']);
+ assert.deepEqual([...businessContext({business_name:'Harbour Gowns',sector:'Bridal'})],['bridal']);
 });
 test('TDR voice: the final transcript, not an interim one, is matched, and the reply counts exactly one use; a cancelled one counts none',async()=>{
  const tables:any={Message:[],Conversation:[{id:'conv-1',workspace_id:'tdr',message_count:0}]};
@@ -650,4 +679,106 @@ test('TDR voice: Live saying the reviewed reply itself is recognised word for wo
  const trace={engine:'live',channel:'voice',answer_source:'instant',instant_reply:instantReplyDigest('tdr',SIZES[0]),evidence:[]};
  assert.deepEqual([...turnUses({role:'agent',turn_trace:trace},{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant],[SIZES[0]]);
  assert.equal(turnUses({role:'agent',turn_trace:{...trace,answer_source:'knowledge'}},{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant.size,0);
+});
+
+// Audit of ff3d0be: a reply is the Instant Reply only when it IS the approved answer, or the approved answer and one
+// closing question; and never when the evidence check failed.
+test('Live\'s reply counts as the Instant Reply only when it is the approved answer, alone or with one closing question',()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const answer=REFRESHMENTS[1];
+ assert.equal(approvedAnswerSaid(answer,approved)?.question,REFRESHMENTS[0],'the answer itself');
+ assert.equal(approvedAnswerSaid('  '+answer.toUpperCase()+'  ',approved)?.question,REFRESHMENTS[0],'case and spacing aside');
+ assert.equal(approvedAnswerSaid(answer+' Would you like to book a visit?',approved)?.question,REFRESHMENTS[0],'and one closing question');
+ // The auditor's mislabel cases.
+ assert.equal(approvedAnswerSaid(answer+' Parking is free for every visitor.',approved),null,'an extra claim after it');
+ assert.equal(approvedAnswerSaid('Good question, and the answer is a happy one. '+answer,approved),null,'a preface before it');
+ assert.equal(approvedAnswerSaid(answer+' Would you like to book? Which day suits you?',approved),null,'two questions after it');
+ assert.equal(approvedAnswerSaid(answer+' Parking is free. Would you like to book?',approved),null,'a statement and a question after it');
+ assert.equal(approvedAnswerSaid('Would you like to book? '+answer,approved),null,'a question before it');
+ // The fifth case, a closing question carrying a figure nothing supports, fails the evidence check: see the next tests.
+ assert.ok(approvedAnswerSaid(SIZES[1]+' Would you like a fitting for £50?',approved),'the wording alone would pass');
+});
+test('typed chat: a reply that fails the evidence check is never the Instant Reply or grounded, even when its wording would be',()=>withLive(async()=>{
+ const {modules}=stubs();const ctx=await tdr(modules);
+ useLiveTurn(async()=>({reply:SIZES[1]+' Would you like a fitting for £50?',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our sizes are a question for later.');
+ const saved=lastAgent(ctx);
+ assert.equal(saved.turn_trace.audit.ok,false);assert.equal(saved.grounded,false);
+ assert.equal(saved.turn_trace.answer_source,'model');assert.equal(saved.turn_trace.instant_reply,undefined);
+ assert.notEqual(messageSourceLabel(saved),' · Instant Reply');
+ assert.equal((await uses(ctx)).hits.instant.size,0,'no use counted');
+ // The same reply without the unsupported figure is the Instant Reply.
+ useLiveTurn(async()=>({reply:SIZES[1]+' Would you like a fitting?',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our sizes are a question for later.');
+ assert.equal(lastAgent(ctx).grounded,true);assert.equal(lastAgent(ctx).turn_trace.answer_source,'instant');
+ assert.equal((await uses(ctx)).hits.instant.get(usageKey(SIZES[0])),1);
+}));
+test('voice: the recorded reply is grounded and the Instant Reply only when the evidence check passed; sources are this turn\'s only',()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const base={text:SIZES[1]+' Would you like a fitting?',interrupted:false,lookups:[] as string[],approved,workspaceId:'tdr'};
+ const live=()=>({turnSources:[] as string[],sources:new Set(['Earlier-in-the-call.pdf'])});
+ const said=voiceReplyRecord({...base,live:live(),audit:{ok:true}});
+ assert.equal(said.grounded,true,'Live saying the approved answer grounds the reply');assert.equal(said.saidApproved?.question,SIZES[0]);
+ assert.deepEqual(said.trace,{answer_source:'instant',instant_reply:instantReplyDigest('tdr',SIZES[0])});assert.deepEqual(said.sources,[]);
+ const failed=voiceReplyRecord({...base,live:live(),audit:{ok:false}});
+ assert.equal(failed.grounded,false);assert.equal(failed.saidApproved,null);assert.deepEqual(failed.trace,{});
+ for(const cut of [{interrupted:true},{formCut:true},{figureCut:true},{lookups:['{}']}])assert.equal(voiceReplyRecord({...base,live:live(),audit:{ok:true},...cut}).saidApproved,null,JSON.stringify(cut));
+ assert.equal(voiceReplyRecord({...base,text:'We do offer drinks while you visit.',live:live(),audit:{ok:true}}).grounded,false,'no lookup and not the approved answer');
+ // Per-turn sources: this turn's lookups, never every source looked up earlier in the call (live.sources).
+ const looked=voiceReplyRecord({...base,text:'Bridesmaid dresses come from the Maids collection.',live:{turnSources:['This-turn.pdf','This-turn.pdf'],sources:new Set(['Earlier-in-the-call.pdf','This-turn.pdf'])},lookups:['{}'],audit:{ok:true}});
+ assert.deepEqual(looked.sources,['This-turn.pdf']);assert.equal(looked.grounded,true);
+ assert.equal(voiceReplyRecord({...base,live:{turnSources:['This-turn.pdf'],sources:new Set(['This-turn.pdf'])},lookups:['{}'],audit:{ok:false}}).grounded,false);
+});
+test('voice: Live saying an approved answer with figures, with no lookup, passes the evidence check and is grounded as that Instant Reply',async()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const live:any={turnSources:[],sources:new Set(['Earlier-in-the-call.pdf']),evidence:new Set()};const records:any[]=[];
+ const brain=createLiveVoiceBrain({send:()=>{},tools:async()=>({results:[]}),saveVisitor:async(t:string)=>({id:'v',content:t}),onTurn:()=>{},
+  approved:()=>approved.map(a=>a.answer),
+  saveAgent:async(reply:any)=>{records.push(voiceReplyRecord({live,...reply,approved,workspaceId:'tdr'}));return {};}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Which sizes do you do?'});
+ await brain.handle({type:'response.created',response:{id:'live-1'}});
+ await brain.handle({type:'response.done',response:{id:'live-1',status:'completed',output:[spoken(SIZES[1])]}});
+ assert.equal(records.length,1);assert.equal(records[0].grounded,true,'sizes 2 and 34 are in the approved answer');
+ assert.equal(records[0].trace.answer_source,'instant');assert.deepEqual(records[0].sources,[]);
+});
+test('voice: a lookup whose reply was cut off before any words leaves no sources or grounding for the next turn',async()=>{
+ const live:any={turnSources:[],sources:new Set(),evidence:new Set()};const saved:any[]=[];let discarded=0;
+ const brain=createLiveVoiceBrain({send:()=>{},saveVisitor:async(t:string)=>({id:'v',content:t}),onTurn:()=>{},
+  tools:async(name:string)=>{if(name==='search_knowledge'){live.turnSources.push('Prices.pdf');live.sources.add('Prices.pdf');live.evidence.add('source-p');}return {results:[{content:'Fittings cost £50.'}]};},
+  onDiscard:()=>{discarded++;discardVoiceTurn(live);},
+  saveAgent:async(reply:any)=>{saved.push({reply,record:voiceReplyRecord({live,...reply,approved:[],workspaceId:'w'})});return {};}});
+ const turn=async(n:number,text:string)=>{await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+  await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:text});await brain.handle({type:'response.created',response:{id:'r'+n}});};
+ await turn(1,'How much is a fitting?');
+ await brain.handle({type:'response.done',response:{id:'r1',status:'completed',output:[{type:'function_call',name:'search_knowledge',call_id:'c1',arguments:'{"query":"fitting price"}'}]}});
+ // The continuation that would have used the lookup is cut off before any words.
+ await brain.handle({type:'response.created',response:{id:'r1b'}});
+ await brain.handle({type:'response.done',response:{id:'r1b',status:'cancelled',output:[]}});
+ assert.equal(saved.length,0,'nothing was said, so nothing is saved');assert.equal(discarded,1);
+ assert.deepEqual(live.turnSources,[]);assert.equal(live.evidence.size,0);
+ // The next turn looks nothing up: no inherited sources, not grounded by the earlier lookup.
+ await turn(2,'Thank you, that is all.');
+ await brain.handle({type:'response.done',response:{id:'r2',status:'completed',output:[spoken('Fittings cost £50.')]}});
+ assert.equal(saved.length,1);assert.deepEqual(saved[0].reply.lookups,[]);
+ assert.deepEqual(saved[0].record.sources,[]);assert.equal(saved[0].record.grounded,false);
+});
+test('voice: the 15 second heartbeat refreshes the approved answers, and ends the call when switched off or no longer valid',async()=>{
+ assert.equal(VOICE_HEARTBEAT_MS,15000);
+ clearAnswerFirstCache();
+ const service:any={knowledgeSourceRevision:async()=>'r1',entities:new Proxy({},{get:(_t,name:string)=>({filter:async(q:any)=>name==='KnowledgeSource'?[{id:'s',workspace_id:q.workspace_id,approved:true,status:'ready'}]:[{id:'k',workspace_id:q.workspace_id,source_id:'s',content:KNOWLEDGE,position:0}]})})};
+ const tracker=await liveApprovedTracker(service,{id:'ws-beat',...WORKSPACE});
+ assert.deepEqual(tracker.approved(),APPROVED);
+ const events:string[]=[];
+ const tick=(current:any,valid=true)=>voiceHeartbeatTick({access:async()=>current,valid:async()=>valid,switchedOff:()=>events.push('switched_off'),close:()=>events.push('closed'),refresh:tracker.refresh});
+ // The business withdraws the reply during the call: the next heartbeat applies it.
+ assert.equal(await tick({workspace:{id:'ws-beat',...WORKSPACE,instant_replies:[]}}),'refreshed');
+ assert.deepEqual(tracker.approved(),[]);assert.equal(voiceInstantReply({workspace:tracker.workspace(),approved:tracker.approved(),message:QUESTION}),null);
+ assert.deepEqual(events,[]);
+ assert.equal(await tick({switchedOff:true}),'switched_off');
+ assert.equal(await tick({workspace:{id:'ws-beat'}},false),'closed');
+ assert.equal(await tick({error:'gone'}),'closed');
+ assert.equal(await voiceHeartbeatTick({access:async()=>{throw Error('down');},valid:async()=>true,switchedOff:()=>{},close:()=>events.push('closed'),refresh:async()=>true}),'closed');
+ assert.deepEqual(events,['switched_off','closed','closed','closed']);
+ clearAnswerFirstCache();
 });

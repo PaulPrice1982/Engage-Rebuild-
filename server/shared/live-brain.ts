@@ -128,7 +128,7 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  if(goal==='answer_only')lines.push('THIS BUSINESS\'S GOAL: answer questions and respond to contact requests. Do not ask qualifying questions and do not offer a booking; if the visitor asks to be contacted or to book, call booking_options.');
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
- if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, say this answer word for word, before anything else and without looking it up):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
+ if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
  if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
  // v0.7 live END

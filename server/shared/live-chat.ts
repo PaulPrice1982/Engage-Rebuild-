@@ -374,11 +374,11 @@ export async function liveChatTurn(ctx:any){
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
- // TDR testing (2026.12.09): Live said an approved Instant Reply word for word without looking anything up. The reply is
- // that Instant Reply: it is grounded (the reply's figures were checked against approved knowledge when it was
- // approved), labelled Instant Reply in Conversations and counted once for that reply.
- const saidApproved=answerStatus==='answered'&&!injection&&!plan.repeat&&!(result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?approvedAnswerSaid(answer,approvedAnswers(workspace)):null;
- const grounded=((!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered')||!!saidApproved;
+ // TDR testing (2026.12.09): Live's whole reply was an approved Instant Reply (answer-first.ts approvedAnswerSaid) and it
+ // looked nothing up. The reply is that Instant Reply: grounded, labelled Instant Reply in Conversations and counted
+ // once for that reply. Audit of ff3d0be: only when the evidence check passed; a failed check is never overridden.
+ const saidApproved=audit.ok&&answerStatus==='answered'&&!injection&&!plan.repeat&&!(result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?approvedAnswerSaid(answer,approvedAnswers(workspace)):null;
+ const grounded=(!!result?.lookups?.length||!!core||!!saidApproved)&&audit.ok&&answerStatus==='answered';
  // RC2.1 H-REL-2: in hold mode (LIVE_UNSOURCED_FIGURES=hold; flag is the RC2.1 default) each sentence with an unsupported figure is removed before the reply is
  // shown, saved or released, and the visitor is told the figure will be checked with the team. The audit above is
  // unchanged and kept in the trace; figures_held and the removed sentences are recorded for staff. flag mode

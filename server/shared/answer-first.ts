@@ -111,19 +111,22 @@ export function matchInstantReply(workspace:any,message:string){
  return near?{reply:phrases.get(near.question),matched:near.question,how:'paraphrase'}:null;
 }
 
-// TDR testing (2026.12.09): Live (typed or spoken) is given the approved answers and told to say the one asked for word
-// for word. When it does, with no knowledge lookup, the reply is that Instant Reply: it is labelled and counted as one.
-// The approved answer must appear whole in the reply (case, punctuation and spacing aside); a reworded answer is not
-// counted. Returns the approved {question, answer} said, the longest when several are, or null.
+// TDR testing (2026.12.09): Live (typed or spoken) is given the approved answers. When its whole reply is one of them,
+// with no knowledge lookup, the reply is that Instant Reply: it is labelled and counted as one. Audit of ff3d0be: the
+// reply must BE the approved answer (case, punctuation and spacing aside), or the approved answer followed by a single
+// closing question and nothing else. A preface, an extra sentence, a second question or any reworded part means it is
+// Live's own reply, which is not labelled or counted as the Instant Reply. The caller still requires the evidence check
+// to pass. Returns the approved {question, answer} said, or null.
 const sayable=(text:any)=>' '+String(text||'').toLowerCase().replace(/[‐-―]/g,'-').replace(/['’`]/g,'').replace(/[^\p{L}\p{N}£$€%]+/gu,' ').trim()+' ';
 export function approvedAnswerSaid(reply:string,approved:{question:string,answer:string}[]){
- const said=sayable(reply);let best:any=null;
+ const text=String(reply||'').trim(),question=closingQuestion(text);
+ const whole=sayable(text),body=question?sayable(text.slice(0,text.length-question.length)):'';
  for(const item of Array.isArray(approved)?approved:[]){
   const answer=sayable(item?.answer);
-  if(answer.trim().split(' ').length<3||!said.includes(answer))continue;
-  if(!best||answer.length>sayable(best.answer).length)best={question:String(item.question),answer:String(item.answer)};
+  if(answer.trim().split(' ').length<3)continue;
+  if(whole===answer||(question&&body===answer))return {question:String(item.question),answer:String(item.answer)};
  }
- return best;
+ return null;
 }
 
 // The published flow step this reply leads into: the entry step linked to the reply's suggestion, or whose aliases

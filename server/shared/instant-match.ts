@@ -162,26 +162,27 @@ export function similarQuestion(message:string,candidates:string[],options:{thre
 
 // Clear paraphrases (TDR bridal testing, 2026.12.09). "What sizes can I try on?" did not match the reviewed reply
 // "Which bridal sizes are available?", because the business's own sector word (bridal) and "try on" made the word sets
-// differ. A second, still strict, tier compares the questions without the words that only name the business or its
-// sector (businessContext: the business name and, for a bridal shop, bridal, wedding, bride, dress and gown), and with
-// "try" and "try on" read as "available". Everything else is as above: the remaining content words must be identical and
-// at least one must be left; no digit or @; same negation; fact words agree (proper names that are the business's own
-// name excepted); questions only. It also never matches a message that points back to something said earlier (it,
-// that, this, these, those, them), which a sector word alone cannot resolve.
-const BRIDAL_CONTEXT=['bridal','wedding','dress'];
+// differ. A second, still strict, tier compares the questions without the words that only name the sector
+// (businessContext: for a bridal business, bridal, wedding and bride, which all mean the same there), and with "can I try
+// (on)" read as "available". Words from the business's name are NOT ignored (audit of ff3d0be): a name often lists the
+// products ("Kitchens and Bathrooms Direct", "Smith Plumbing and Heating", "Ivory and Lace Bridal"), so ignoring them
+// let "bathroom" take the kitchen answer. Product words (dress, gown, veil) are never ignored either: "How much does a
+// wedding cost?" is not "How much does a dress cost?". Everything else is as above: the remaining content words must be
+// identical and at least one must be left; no digit or @; same negation; fact words and proper names agree; questions
+// only. It also never matches a message that points back to something said earlier (it, that, this, these, those,
+// them), which a sector word alone cannot resolve.
+const BRIDAL_CONTEXT=['bridal'];
 // matchWords stems "wedding" to "wedd".
 const PARAPHRASE_SYNONYMS:Record<string,string>={wedd:'bridal',wedding:'bridal',bride:'bridal',bridalwear:'bridal'};
 // "try" is read as "available" only as a verb the visitor will do ("can I try on", "to try"): "a fee for a try-on" keeps it.
 const PARAPHRASE_FILLER=new Set(['try','tried','trying']);
 const TRY_VERB=/\b(?:(?:can|could|may|do|will)\s+(?:i|we|she|they)|to)\s+try\b/i;
 const BACK_REFERENCE=/\b(?:it|its|that|this|these|those|them)\b/i;
+// The sector is read from the workspace's sector, or a bridal word in its name; only the fixed sector list is used.
 export function businessContext(workspace:any){
  const name=String(workspace?.business_name||workspace?.name||'');
  const sector=String(workspace?.sector||workspace?.business_sector||'');
- const out=new Set<string>();
- for(const word of paraphraseWords(name,new Set()))if(!FACT_WORDS.has(word))out.add(word);
- if(/\b(?:bridal|bride|wedding)/i.test(name+' '+sector))for(const word of BRIDAL_CONTEXT)out.add(word);
- return out;
+ return new Set<string>(/\b(?:bridal|bride|wedding)/i.test(name+' '+sector)?BRIDAL_CONTEXT:[]);
 }
 function paraphraseWords(text:string,context:Set<string>){
  const out=new Set<string>(),tryVerb=TRY_VERB.test(String(text||''));
@@ -201,6 +202,7 @@ export function paraphraseQuestion(message:string,candidates:string[],context:Se
   const a=factWords(text),b=factWords(candidate);
   if(!sameSet(a.facts,b.facts))continue;
   const wordsA=lowerWords(text),wordsB=lowerWords(candidate);
+  // A sector word written with a capital ("Bridal") is not a proper name.
   if(![...a.names].every(n=>nameWords.has(n)||wordsB.has(n))||![...b.names].every(n=>nameWords.has(n)||wordsA.has(n)))continue;
   return {question:candidate,score:1};
  }

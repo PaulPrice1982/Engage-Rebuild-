@@ -100,10 +100,9 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
  };
  return Object.assign(memo,{clear:()=>kept.clear()});
 }
-// instant and saveInstant (instant first, 2026.12.09): Live is given the approved answers and told to say the one that
-// matches word for word, so in the usual case its own reply already is the approved answer and nothing is cancelled.
-// As a fallback, once the visitor's words are transcribed and pass the guards, an approved instant reply that fits the
-// conversation (answer-first.ts voiceInstantReply) is forced: Live's own reply and any knowledge lookup it asked for are
+// instant and saveInstant (instant first, 2026.12.09): Live is given the approved answers in its instructions, to give in
+// its own natural words keeping every figure exactly. Once the visitor's words are transcribed and pass the guards, an
+// approved instant reply that fits the conversation (answer-first.ts voiceInstantReply) is forced word for word: Live's own reply and any knowledge lookup it asked for are
 // cancelled, as for a guarded turn, and the approved wording is said and saved. It is forced only while Live has not
 // started speaking or finished its reply for this turn, and no earlier lookup or booking step is still running; otherwise
 // Live's own reply stands and the skip is recorded on it (instant_skipped: already_speaking or lookup_running).
@@ -114,14 +113,15 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
 // for the same turn, are left out at response.done; the next turn is handled normally whatever happens to its
 // transcript (a failed, empty or late transcription no longer drops it).
 export const FORCED_METADATA={engage:'forced'};
-export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant,onInstantCancelled}:{
+export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant,onInstantCancelled,approved,onDiscard}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
  figures?:{support:()=>string[],onCut:()=>void},
  formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,prefetch?:(name:string,args:any)=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>,
- instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>,onInstantCancelled?:(messageId:string)=>void}){
+ instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>,onInstantCancelled?:(messageId:string)=>void,
+ approved?:()=>string[],onDiscard?:()=>void}){
  const send=(event:any)=>{try{rawSend(event);return true;}catch{return false;}};
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,serverLookupMs:number|null=null;
  // This turn (from the visitor's speech stopping): whether Live has started speaking, whether its own reply has finished,
@@ -169,7 +169,8 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
    ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{}),answer_source:lookups.length?'knowledge':'model'};
   // The start of the answer itself (after any holding line), as for useful_samples.
   if(!interrupted&&speechStopped&&(lastAudio||firstAudio))keep(lookups.length?samples.knowledge:samples.model,(lastAudio||firstAudio)-speechStopped);
-  const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
+  // The approved answers count as support, as in typed chat (live-chat.ts), so an approved answer's figures pass.
+  const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question,approved:approved?approved():[]});
   const reply=await saveAgent({text,interrupted,timings,audit,lookups,...(cutKind==='form'?{formCut:true}:cutKind==='figure'?{figureCut:true}:{})}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
   earlier.push(...lookups);if(earlier.length>40)earlier.splice(0,earlier.length-40);lookups=[];
@@ -294,6 +295,10 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      if(said&&!interrupted&&speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);
      // H-REL-2: a reply the visitor talked over is saved without an unsupported figure it had begun to say.
      if(said)await finish(interrupted&&figures?(figureStop(said,true)?.kept??said):said,interrupted);
+     // Audit of ff3d0be: a lookup ran but the reply that should have used it was cut off before any words. Nothing is
+     // saved, and its lookups are dropped (here and, through onDiscard, the sources the session noted), so the next
+     // turn neither cites them nor counts as grounded by them.
+     else if(lookups.length||toolOut.length){lookups=[];toolOut=[];serverLookupMs=null;onDiscard?.();}
      break;
     }
    }

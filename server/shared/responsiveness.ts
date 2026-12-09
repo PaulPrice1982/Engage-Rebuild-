@@ -75,6 +75,10 @@ export type AnswerSource='instant'|'knowledge'|'model';
 export const ANSWER_SOURCES:AnswerSource[]=['instant','knowledge','model'];
 // The product owner's aims: an instant reply under 1 second, an answer that needs checking under 2 seconds.
 export const SOURCE_TARGETS:Record<AnswerSource,number>={instant:1000,knowledge:2000,model:2000};
+// Audit of ff3d0be: a spoken instant reply has no aim yet. Its time includes writing down what the visitor said and the
+// forced reply's own start, which have not been measured against the real voice provider, so a 1 second aim would not be
+// honest. The row shows its times with no aim (target_ms and within_rate null) until one is measured.
+export const VOICE_SOURCE_TARGETS:Record<AnswerSource,number|null>={instant:null,knowledge:2000,model:2000};
 export const SOURCE_LABELS:Record<AnswerSource,string>={instant:'Instant replies',knowledge:'Knowledge answers',model:'Other answers'};
 export function answerSource(trace:any):AnswerSource|''{
  if(!trace||typeof trace!=='object')return '';
@@ -98,8 +102,8 @@ export function sourceBreakdown({traces=[],sessions=[]}:{traces?:any[],sessions?
  }
  for(const row of sessions){const v=row?.voice_timing||{};for(const source of ANSWER_SOURCES)for(const value of Array.isArray(v[source+'_samples'])?v[source+'_samples']:[])add('voice_'+source,value);}
  return (['text','voice'] as const).flatMap(channel=>ANSWER_SOURCES.map(source=>{
-  const list=values[channel+'_'+source]||[],target=SOURCE_TARGETS[source];
-  return {key:channel+'_'+source,channel,source,label:SOURCE_LABELS[source],target_ms:target,...stats(list),within_rate:list.length?Math.round(list.filter(v=>v<=target).length/list.length*1000)/10:null};
+  const list=values[channel+'_'+source]||[],target=channel==='voice'?VOICE_SOURCE_TARGETS[source]:SOURCE_TARGETS[source];
+  return {key:channel+'_'+source,channel,source,label:SOURCE_LABELS[source],target_ms:target,...stats(list),within_rate:list.length&&target!==null?Math.round(list.filter(v=>v<=target).length/list.length*1000)/10:null};
  }));
 }
 

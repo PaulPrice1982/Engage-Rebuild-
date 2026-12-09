@@ -383,6 +383,31 @@ async function openLiveVoice(req,body,auth,conversation,dependencies:any,reserva
 // End-to-end tests (tests/server/e2e-voice.test.ts) put a simulated OpenAI Realtime call and side connection in place
 // of the real ones, so a whole call runs through the real API with no network. Never used in production.
 let liveTransport:any=null;
+// Audit of ff3d0be: what is recorded for a spoken Live reply. sources: this turn's lookups only (live.turnSources), never
+// every source looked up earlier in the call. Live's whole reply being an approved Instant Reply (answer-first.ts
+// approvedAnswerSaid), with no lookup and nothing cut, makes it that Instant Reply (labelled and counted once), but only
+// when the evidence check passed: grounded always needs audit.ok.
+export function voiceReplyRecord({live,text,interrupted,formCut,figureCut,lookups,audit,approved,workspaceId}:{live:any,text:string,interrupted:boolean,formCut?:boolean,
+ figureCut?:boolean,lookups:string[],audit:{ok:boolean},approved:{question:string,answer:string}[],workspaceId:string}){
+ const saidApproved=audit?.ok&&!interrupted&&!formCut&&!figureCut&&!lookups.length?approvedAnswerSaid(String(text||''),approved):null;
+ const grounded=(lookups.length>0||!!saidApproved)&&!!audit?.ok;
+ const sources=lookups.length?[...new Set<string>(live.turnSources||[])]:[];
+ return {saidApproved,grounded,sources,trace:saidApproved?{answer_source:'instant',instant_reply:instantReplyDigest(workspaceId,saidApproved.question)}:{}};
+}
+// A reply cut off before any words after its lookup ran (live-brain-voice.ts onDiscard): its sources and evidence are
+// dropped, so the next turn does not cite them.
+export function discardVoiceTurn(live:any){live.turnSources=[];live.evidence?.clear?.();}
+// The 15 second heartbeat of a Live voice call: the call ends when the assistant is switched off or the session is no
+// longer valid; otherwise the approved answers are refreshed, so a reply edited or withdrawn during the call applies.
+export const VOICE_HEARTBEAT_MS=15000;
+export async function voiceHeartbeatTick({access,valid,switchedOff,close,refresh}:{access:()=>Promise<any>,valid:(current:any)=>Promise<boolean>,
+ switchedOff:()=>void,close:()=>void,refresh:(workspace:any)=>Promise<any>}){
+ try{const current:any=await access();
+  if(current.switchedOff){switchedOff();return 'switched_off';}
+  if(current.error||!await valid(current)){close();return 'closed';}
+  await refresh(current.workspace).catch(()=>false);return 'refreshed';}
+ catch{close();return 'closed';}
+}
 // Instant first on a Live voice call (2026.12.09): the brain's instant and saveInstant (live-brain-voice.ts). An
 // approved instant reply that fits is said word for word before Live's own reply or any knowledge lookup
 // (answer-first.ts voiceInstantReply). Not while a form, or times to choose from, are on screen, and not when the words
@@ -532,6 +557,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // conversation's message count and anything this call has learned.
    ...voiceInstantHooks({workspace:instantWorkspace,approved:()=>approvedNow.approved(),lastReply:()=>lastAgentText,setLastReply:(said:string)=>{lastAgentText=said;},
     visitorAt:()=>Number(lastVisitor.at),guarded:()=>!!guardNote,entry,live,conversation}),
+   approved:()=>approvedNow.approved().map((a:any)=>String(a.answer||'')),onDiscard:()=>discardVoiceTurn(live),
    saveGuard:async({decision,message}:any)=>{if(!message)return null;lastAgentText=String(decision.reply||'');
     if(decision.kind==='scope'){
      // Booking without the form: the step whose line was just said is opened now, as booking_options would.
@@ -552,11 +578,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     live.apply((state:any)=>recordFacts(state,[{concept:'engagement.mode',value:'answer_only',inputSeq:Date.now(),reason:'guard_'+decision.category}],{messageId:message.id,channel:'voice'}).state);
     return {messageId:saved.messageId,answerStatus:saved.answerStatus,stopVoice:saved.stopVoice,offerPerson:saved.offerPerson};},
    saveAgent:async({text,interrupted,timings,audit,lookups,formCut,figureCut}:any)=>{if(!interrupted)lastAgentText=String(text||'');
-    // TDR testing (2026.12.09): Live said an approved Instant Reply word for word with no lookup, so the reply is that
-    // Instant Reply (labelled and counted once). Sources are this turn's lookups only, not every source looked up
-    // earlier in the call.
-    const saidApproved=!interrupted&&!formCut&&!figureCut&&!lookups.length?approvedAnswerSaid(String(text||''),approvedNow.approved()):null;
-    const grounded=(lookups.length>0&&audit.ok)||!!saidApproved,sources=lookups.length?[...new Set<string>(live.turnSources||[])]:[];
+    // TDR testing (2026.12.09), audit of ff3d0be: sources, grounded and the Instant Reply label (voiceReplyRecord).
+    const record=voiceReplyRecord({live,text:String(text||''),interrupted,formCut,figureCut,lookups,audit,approved:approvedNow.approved(),workspaceId:workspace.id});
+    const {grounded,sources}=record;
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
     // v0.7 threads: this turn's topic is recorded; Live voice makes its own one-sentence offer (from its instructions),
@@ -578,7 +602,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
-     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(saidApproved?{answer_source:'instant',instant_reply:instantReplyDigest(workspace.id,saidApproved.question)}:{}),...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
+     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...record.trace,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
@@ -627,8 +651,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // v0.7 limits END
    let checking=false;
    entry.heartbeat=setInterval(async()=>{if(checking||entry.closed)return;checking=true;void renewVoiceLease(id,workspace.id);
-    try{const client=createClientFromRequest(req),current:any=await voiceAccess(client,req,body);if(current.switchedOff)endSwitchedOff(entry);else if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();
-     else await refreshApproved(current.workspace).catch(()=>false);}catch{entry.close();}finally{checking=false;}},15000);entry.heartbeat.unref?.();
+    try{const client=createClientFromRequest(req);
+     await voiceHeartbeatTick({access:()=>voiceAccess(client,req,body),valid:(current:any)=>validVoiceSession(client,current.workspace,conversation.id,body.sessionToken),
+      switchedOff:()=>endSwitchedOff(entry),close:()=>entry.close(),refresh:refreshApproved});}catch{entry.close();}finally{checking=false;}},VOICE_HEARTBEAT_MS);entry.heartbeat.unref?.();
    return {id,secret,sdp:call.sdp,maxDurationMs:callLimitMs,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName,voice:realtimeVoiceFor(workspace)};
   }catch(error){entry.close();throw error;}
  });
