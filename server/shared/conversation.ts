@@ -60,6 +60,8 @@ export function plainConversationText(text){
 }
 
 export function conversationTimeFormat(text, format){
+ // 09/12 audit: an older saved '24h' or '12h' means the same as '24' or '12'.
+ format=String(format||'').trim().toLowerCase().replace(/h$/,'');
  if(format!=='24'&&format!=='12')return text;
  return String(text).split(/(https?:\/\/[^\s]+|[\w.+-]+@[\w.-]+\.[a-z]{2,})/gi).map((part,index)=>{
   if(index%2)return part;

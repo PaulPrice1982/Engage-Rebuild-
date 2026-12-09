@@ -4,6 +4,7 @@ import {AI_CATALOG,AI_DEFAULTS,openAI,anthropic} from '../../shared/ai.ts';
 import {elevenLabsEnabled,elevenCatalog,elevenSpeech,validateElevenVoice,recordElevenUsage} from '../../shared/elevenlabs.ts';
 import {openAIRequest} from '../../shared/voice.ts';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
+import {REALTIME_VOICES} from '../../shared/tenant-preferences.mjs';
 export default async function(req){
  try{
  const base44=createClientFromRequest(req),user=await requestUser(base44,req);
@@ -25,6 +26,6 @@ export default async function(req){
  const configured=!!process.env[provider==='anthropic'?'ANTHROPIC_API_KEY':'OPENAI_API_KEY'];
  let availableModels=null,tested=false;
  if(body.test===true&&configured){const response=await (provider==='anthropic'?anthropic('models?limit=1000'):openAI('models'));const result=await response.json();availableModels=(result.data||[]).map(item=>item.id).filter(id=>[...AI_CATALOG.answer_model,...AI_CATALOG.transcription_model,...AI_CATALOG.speech_model].includes(id));tested=true;}
- return Response.json({provider,providers:{openai:{configured:!!process.env.OPENAI_API_KEY},anthropic:{configured:!!process.env.ANTHROPIC_API_KEY},elevenlabs:{configured:elevenLabsEnabled()&&!!process.env.ELEVENLABS_API_KEY}},configured,tested,availableModels,catalog:AI_CATALOG,defaults:AI_DEFAULTS,liveEngine:liveEngineEnabled(),keyManagementAvailable:true});
+ return Response.json({provider,providers:{openai:{configured:!!process.env.OPENAI_API_KEY},anthropic:{configured:!!process.env.ANTHROPIC_API_KEY},elevenlabs:{configured:elevenLabsEnabled()&&!!process.env.ELEVENLABS_API_KEY}},configured,tested,availableModels,catalog:AI_CATALOG,realtimeVoices:REALTIME_VOICES,defaults:AI_DEFAULTS,liveEngine:liveEngineEnabled(),keyManagementAvailable:true});
  }catch(error){return Response.json({error:error.name==='TimeoutError'?'Provider connection timed out.':error.message||'Connection check failed.'},{status:502});}
 }

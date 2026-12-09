@@ -18,7 +18,7 @@ export default function TenantAISettings({workspace,onWorkspaceChange}){
  <label className="flex items-center gap-3 text-sm font-medium"><input type="checkbox" checked={form.voice_enabled} onChange={event=>change('voice_enabled',event.target.checked)}/>Enable voice conversations</label>
  {!live&&import.meta.env.VITE_DEPLOYMENT_ENV==='Dev'&&<p className="text-xs text-muted-foreground">Natural conversation uses the selection saved in Voice & region. The model and voice settings below apply to Standard voice.</p>}
  {!live&&<div className="grid gap-5 sm:grid-cols-2">{field('transcription_model','Speech recognition model',config.catalog.transcription_model)}{field('speech_model','Speech generation model',config.catalog.speech_model)}</div>}
- {field('voice_name','Assistant voice',config.catalog.voices[form.speech_model])}
+ {field('voice_name','Assistant voice',live&&Array.isArray(config.realtimeVoices)?config.catalog.voices[form.speech_model].filter(v=>config.realtimeVoices.includes(v)||v===form.voice_name):config.catalog.voices[form.speech_model])}
  <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">How voice works</summary><p className="mt-2">OpenAI handles speech input. The selected voice provider reads answers aloud. Answers use approved knowledge and the selected AI provider. Text transcripts are saved in this customer’s conversation history. Model availability depends on the provider account.</p></details>
  {error&&<p role="alert" className="text-sm text-rose-600">{error}</p>}{saved&&<p role="status" className="text-sm">AI and voice settings saved.</p>}<Button disabled={saving}>{saving?'Saving…':'Save AI & voice settings'}</Button></form>;
 }

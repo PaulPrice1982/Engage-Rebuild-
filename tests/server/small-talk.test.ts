@@ -199,19 +199,22 @@ async function settingsFixture(workspace:any,role='user'){
 test('the owner switches small talk on and off in agent settings; it defaults to off',()=>withCapabilities('small_talk_v1',async()=>{
  const f=await settingsFixture({capabilities:['small_talk_v1']});
  const before=await f.call({action:'get'});
- assert.deepEqual(before.data.smallTalk,{available:true,enabled:false,mode:'wider'});
+ // Changed 09/12/2026 (screen action audit): the reply also says whether the live assistant is running (liveEngine), so
+ // the console can hide this setting, which the live assistant does not use. The other fields are unchanged.
+ const {liveEngine:_le1,...beforeTalk}=before.data.smallTalk;assert.equal(typeof _le1,'boolean');
+ assert.deepEqual(beforeTalk,{available:true,enabled:false,mode:'wider'});
  assert.equal((await f.call({settings:{small_talk:'yes'}})).status,400);
  assert.equal(f.tables.Workspace[0].small_talk,undefined);
  const on=await f.call({settings:{small_talk:true}});
  assert.equal(on.status,200);
  assert.equal(f.tables.Workspace[0].small_talk,true);
- assert.deepEqual(on.data.smallTalk,{available:true,enabled:true,mode:'wider'});
+ const {liveEngine:_le2,...onTalk}=on.data.smallTalk;assert.deepEqual(onTalk,{available:true,enabled:true,mode:'wider'});
  await f.call({settings:{agent_name:'Helper'}});
  assert.equal(f.tables.Workspace[0].small_talk,true,'Other saves leave the setting alone');
  await f.call({settings:{small_talk:false}});
  assert.equal(f.tables.Workspace[0].small_talk,false);
  const unavailable=await settingsFixture({});
- assert.deepEqual((await unavailable.call({action:'get'})).data.smallTalk,{available:false,enabled:false,mode:'wider'});
+ const {liveEngine:_le3,...offTalk}=(await unavailable.call({action:'get'})).data.smallTalk;assert.deepEqual(offTalk,{available:false,enabled:false,mode:'wider'});
 }));
 
 test('the trigger rule defaults to wider; strict allows only turns classified outside the business',()=>{

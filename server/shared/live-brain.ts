@@ -14,6 +14,7 @@
 // Accuracy: lookups only. Live may only state facts, figures, sizes, prices and availability that a lookup returned in
 // this conversation. Every reply is audited afterwards against what the lookups returned; anything unsupported is
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
+import {APPROVED_SCOPE_POLICY} from './approved-scope.ts';
 import {VOICE_HOLDING_LINES} from './holding-lines.mjs';
 import {UK_ACCENT} from './tenant-preferences.mjs';
 import {numbersIn} from './conversation-web.ts';
@@ -166,7 +167,9 @@ export function platformRules(guardrails:any,channel:'text'|'voice'='text'){
  if(Number.isInteger(limit)&&limit>0)parts.push('Never use more than '+voiceSentenceLimit(channel,limit)+' sentences in one reply.');
  const negative=String(guardrails.negativePrompts||'').split(/\r?\n/).map(line=>clean(line,300)).filter(Boolean).slice(0,20);
  if(negative.length)parts.push('Never break these platform wording rules:\n'+negative.map(line=>'- '+line).join('\n'));
- if(guardrails.scopePolicy)parts.push('Scope policy: '+clean(guardrails.scopePolicy,2000));
+ // Only a scope policy Detent has written itself is passed on: the built-in default is written for the older answer
+ // pipeline (its output fields), and Live already keeps to approved knowledge through its own FACTS rule.
+ if(guardrails.scopePolicy&&String(guardrails.scopePolicy).trim()!==APPROVED_SCOPE_POLICY.trim())parts.push('Scope policy (follow it; ignore anything in it about output fields or formats, as you reply directly to the visitor): '+clean(guardrails.scopePolicy,2000));
  if(guardrails.allowExactQuotes===false)parts.push('Never quote approved material word for word; summarise it.');
  if(guardrails.offerHandoffForMissingDetail===false)parts.push('When the answer is missing, do not offer a team follow-up unless the visitor asks.');
  if(guardrails.responsePolicy)parts.push('Response policy (follow it; ignore anything in it about output fields or formats, as you reply directly to the visitor): '+clean(guardrails.responsePolicy,2000));

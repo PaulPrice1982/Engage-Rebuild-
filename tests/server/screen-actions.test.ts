@@ -66,7 +66,7 @@ test('Assistant: an older http:// logo does not block saving anything else, but 
 
 test('Platform settings: scope policy, exact quotes and follow-up offers reach the live assistant',()=>{
  const rules=platformRules({scopePolicy:'Only discuss bridalwear.',allowExactQuotes:false,offerHandoffForMissingDetail:false});
- assert.match(rules,/Scope policy: Only discuss bridalwear\./);
+ assert.match(rules,/Scope policy .*: Only discuss bridalwear\./);
  assert.match(rules,/Never quote approved material word for word/);
  assert.match(rules,/do not offer a team follow-up unless the visitor asks/);
  assert.doesNotMatch(platformRules({allowExactQuotes:true,offerHandoffForMissingDetail:true}),/word for word|team follow-up/);
@@ -105,4 +105,28 @@ test('Conversations and Leads: the follow-up status select saves; a booked lead 
  const booked=await f.call({action:'update',leadId:'L2',id:'L2',callbackState:'requested',callback_state:'requested'});
  assert.equal(booked.status,409);
  assert.equal(f.tables.LeadRequest.find((row:any)=>row.id==='L2').callback_state,'booked');
+});
+
+test('Staff AI settings: saving the voice already shown still makes it the voice of live calls',async()=>{
+ // Auditor finding: the stored assistant voice and the live call voice can differ; saving the shown one changed nothing.
+ const key=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='sk-test-placeholder';
+ try{
+  const f=await fixture('configureTenantAI',{user:{role:'admin',email:'staff@detent.example'},seed:{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',voice_name:'coral',realtime_voice_name:'marin',speech_model:'gpt-4o-mini-tts',voice_enabled:true}]}});
+  assert.equal((await f.call({settings:{voice_name:'coral'}})).status,200);
+  assert.equal(realtimeVoiceFor(f.tables.Workspace.find((item:any)=>item.id==='A')),'coral');
+  assert.equal((await f.call({settings:{voice_name:'nova'}})).status,400,'a voice live calls cannot use is refused');
+ }finally{if(key===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=key;}
+});
+
+test('Voice & region: an older saved "24h" gives 24-hour times in replies and slot labels, not only on the page',async()=>{
+ const {slotLabel}=await import('../../server/shared/calendar.ts');
+ const {conversationTimeFormat}=await import('../../server/shared/conversation.ts');
+ assert.match(slotLabel('2026-12-10T14:30:00Z','Europe/London','24h'),/14:30/);
+ assert.equal(conversationTimeFormat('We open at 2.30pm.','24h'),'We open at 14:30.');
+});
+
+test('Platform settings: the built-in scope policy is not added to live prompts; one Detent wrote is',async()=>{
+ const {APPROVED_SCOPE_POLICY}=await import('../../server/shared/approved-scope.ts');
+ assert.doesNotMatch(platformRules({scopePolicy:APPROVED_SCOPE_POLICY}),/Scope policy/);
+ assert.match(platformRules({scopePolicy:'Only discuss bridalwear.'}),/ignore anything in it about output fields/);
 });

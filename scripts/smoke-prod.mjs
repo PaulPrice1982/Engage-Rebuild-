@@ -249,7 +249,8 @@ export async function runSmoke(settings,{fetchImpl=fetch,log=console.log,sleep=m
    if(settings.skip.has('voice'))add({name:'settings: voice reaches calls',status:'SKIP',detail:'skipped by SMOKE_SKIP'});
    else{
     const prefs=await fn('configureTenantPreferences',{action:'get',workspaceId:ws},auth);
-    const before=String(prefs.data?.settings?.voice_name||'coral'),wanted=before==='sage'?'coral':'sage';
+    // shimmer and alloy are offered by every speech model and by live calls, so the save is never refused for the model.
+    const before=String(prefs.data?.settings?.voice_name||'coral'),beforeLive=String(prefs.data?.settings?.realtime_voice_name||''),wanted=before==='shimmer'?'alloy':'shimmer';
     const saved=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:wanted}},auth);
     try{
      if(saved.status!==200)add({name:'settings: voice reaches calls',status:'FAIL',ms:Math.round(saved.ms),detail:'save: '+reason(saved)});
@@ -262,7 +263,9 @@ export async function runSmoke(settings,{fetchImpl=fetch,log=console.log,sleep=m
      }
     }finally{
      if(saved.status===200){const back=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:before}},auth);
-      if(back.status!==200)add({name:'settings: voice put back',status:'FAIL',detail:reason(back)+'. SET THE VOICE BACK TO '+before.toUpperCase()+' in Command Centre'});}
+      // The live call voice is put back too, where it differed from the assistant voice.
+      const backLive=back.status===200&&beforeLive&&beforeLive!==before?await fn('configureTenantPreferences',{action:'save',workspaceId:ws,settings:{realtime_voice_name:beforeLive}},auth):back;
+      if(back.status!==200||backLive.status!==200)add({name:'settings: voice put back',status:'FAIL',detail:reason(back.status!==200?back:backLive)+'. SET THE VOICE BACK TO '+before.toUpperCase()+(beforeLive&&beforeLive!==before?' (live calls: '+beforeLive.toUpperCase()+')':'')+' in Command Centre'});}
     }
    }
    // Chat button colour: save a test colour, wait for the website's status check to report it, then put it back.

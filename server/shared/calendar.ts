@@ -67,7 +67,8 @@ export function slotLabel(iso, timeZone, timeFormat='12') {
   try {
     const date=new Date(iso);
     const day=new Intl.DateTimeFormat('en-GB',{timeZone,weekday:'long',day:'numeric',month:'long'}).format(date);
-    if(timeFormat==='24'){
+    // 09/12 audit: an older saved '24h' means the same as '24'.
+    if(/^24h?$/i.test(String(timeFormat||'').trim())){
       const time=new Intl.DateTimeFormat('en-GB',{timeZone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);
       return day+' at '+time;
     }
