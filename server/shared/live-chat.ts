@@ -37,6 +37,7 @@ import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,ret
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
+import {schedulingIntent} from './request-type.mjs';
 const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
 let turnImpl:any=null;
 export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
@@ -279,13 +280,24 @@ export function providerBusyTurn(live:any,conversation:any){
 }
 
 // Booking options (09/12/2026): the business's own booking link needs no model, so it is still offered when OpenAI cannot
-// answer. On a busy turn, a visitor who asked to book (the same word rules as the planner, bookingAsked: no model call)
-// gets the link whenever the deterministic choice for this step is Send my booking link (previewBooking, the settings
+// answer. On a busy turn, a visitor who asked for an appointment (linkBookingAsked: word rules only, no model call) gets
+// the link whenever the deterministic choice for this step is Send my booking link (previewBooking, the settings
 // booking_options uses). Nothing else changes: the enquiry form and diary keep the busy line and the form, a diary needs
 // the model and availability lookups, and nothing is ever said to be booked.
+// Audit of 2de7ff3: bookingAsked also covers contact requests ("contact me about my refund", "speak to someone about my
+// order"), which need the team, not a booking page. Only an appointment request (schedulingIntent) or an explicit book /
+// make a booking / appointment wording counts here; a refund, return, delivery, order, cancellation or change, or a
+// "don't want to book", keeps the busy line and the enquiry form.
+const LINK_BOOKING_ASK=/\b(?:book|make\s+an?\s+(?:booking|appointment)|(?:want|like|need|get|have|arrange|schedule|request)\s+an?\s+appointment)\b/i;
+const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?)\b|\b(?:don'?t|do not|not|never|no)\b[^.?!]{0,20}\bbook/i;
+export const linkBookingAsked=(text:any)=>{
+ const said=withoutNameIntro(text).replace(/[\u2018\u2019]/g,"'");
+ if(NOT_A_BOOKING.test(said))return false;
+ return schedulingIntent(said)==='appointment'||LINK_BOOKING_ASK.test(said);
+};
 export function providerBusyBooksByLink(live:any,conversation:any,text:string){
  if(live.form?.status==='sent'||minorVisitor(conversation)||conversation?.safeguarding||conversation?.visitor_control)return false;
- if(!bookingAsked(text)||nameIntroOnly(text)||informationOnly(text))return false;
+ if(!linkBookingAsked(text)||nameIntroOnly(text)||informationOnly(text))return false;
  return live.previewBooking(text)?.method==='booking_link';
 }
 

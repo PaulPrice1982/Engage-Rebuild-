@@ -13,7 +13,7 @@ import {loadSource} from './helpers/load-source.ts';
 import {bookingMethod,bookingLinkUrl,bookingLinkLabel,privateBookingHost,LINK_REPLY,VOICE_LINK_LINE,VOICE_LINK_RULE} from '../../server/shared/booking-method.ts';
 import {validate,schemas} from '../../server/runtime/schema.ts';
 import {bookingChoice,bookingSettings,appointmentHandling} from '../../server/shared/callback-schema.ts';
-import {liveTools,bookingLine,liveBd,useLiveTurn,useRetrySleep} from '../../server/shared/live-chat.ts';
+import {liveTools,bookingLine,liveBd,useLiveTurn,useRetrySleep,providerBusyBooksByLink,linkBookingAsked} from '../../server/shared/live-chat.ts';
 import {providerError,PROVIDER_BUSY_LINE} from '../../server/shared/provider-retry.ts';
 import {buildInstructions,ENQUIRY_ONLY_RULE} from '../../server/shared/live-brain.ts';
 import {digestToken} from '../../server/shared/guardrails.ts';
@@ -123,6 +123,7 @@ test('the real API and store, guided handoff on: each of the three options answe
     }
     out.modes[mode]=result;
    }
+   // Extended (09/12/2026): the outage branch is new behaviour, and this case proves its link state is saved through the actual store.
    // OpenAI refused on every try (as when the Realtime WebSocket is refused): the link is still offered and saved.
    const {useLiveTurn,useRetrySleep}=await import('${root}server/shared/live-chat.ts');const {providerError}=await import('${root}server/shared/provider-retry.ts');
    useRetrySleep(async()=>{});useLiveTurn(async()=>{throw providerError('Live connection refused',{status:429});});
@@ -181,6 +182,36 @@ test('provider down: Send my booking link is still offered to a visitor who asks
  const conversation=ctx.tables.Conversation.find((row:any)=>row.id===body.conversationId);
  assert.equal(conversation.bd_state,'link_offered');assert.ok(Number.isFinite(Date.parse(conversation.booking_link_offered_at)),'the offer time is saved');
 }));
+
+// Audit of 2de7ff3: a contact request that is not an appointment (a refund, a return, an order, a delivery, someone to
+// speak to) keeps the busy line and the enquiry form during an outage, even with Send my booking link chosen.
+test('provider down: a contact request that is not an appointment keeps the busy line and the form',async()=>{
+ for(const message of ['Please contact me about my refund','Can I arrange a return for my dress?','Can I speak to someone about my order?','Can I schedule a delivery for Friday?','I\'d like to arrange a refund']){
+  await withRefusedLive({workspaceExtra:{appointment_handling:linkChoice}},async(ctx)=>{
+   const {status,body}=await say(ctx,message);
+   assert.equal(status,200,message);assert.equal(body.answer,PROVIDER_BUSY_LINE,message);assert.equal(body.answerStatus,'provider_busy',message);
+   assert.equal(body.bd?.enquiryOnly,true,message+': the enquiry form');assert.equal(body.bd?.bookingLink,undefined,message);
+   assert.notEqual(ctx.tables.Conversation.find((row:any)=>row.id===body.conversationId)?.bd_state,'link_offered',message);
+  });
+ }
+ // The word rules on their own (no model call): appointment wording gives the link, everything else does not.
+ for(const text of ['Can I book a fitting please?','Book me in for Saturday','I would like an appointment','Can I make a booking?','Can I schedule a fitting?'])assert.equal(linkBookingAsked(text),true,text);
+ for(const text of ['Call me back please','Can I cancel my booking?','I don\u2019t want to book yet','Can I book a delivery slot?','Call me Jane'])assert.equal(linkBookingAsked(text),false,text);
+ const tools=live({workspace:{appointment_handling:linkChoice},text:'Please contact me about my refund'});
+ assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic'},'Please contact me about my refund'),false);
+ assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic'},'Can I book a fitting please?'),true);
+ assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic',safeguarding:{category:'minor'}},'Can I book a fitting please?'),false,'never for a visitor under 18');
+});
+
+test('provider down: under Book into our diary, a step set to Send my booking link still gives the saved link',async(t)=>{
+ const before=process.env.ENGAGE_CAPABILITIES;process.env.ENGAGE_CAPABILITIES=[before,'conversation_web_v1'].filter(Boolean).join(',');
+ t.after(()=>{if(before===undefined)delete process.env.ENGAGE_CAPABILITIES;else process.env.ENGAGE_CAPABILITIES=before;});
+ const graph={nodes:[{id:'link',purpose:'Send the link',outcome:'booking_link'},{id:'plain',purpose:'Book'}],edges:[],routes:[{id:'r-link',label:'Link',entry:'link'},{id:'r-plain',label:'Plain',entry:'plain'}]};
+ const diaryWithLink=choice('diary',{link_url:LINK,link_label:'Book a fitting'});
+ assert.equal(providerBusyBooksByLink(live({workspace:{appointment_handling:diaryWithLink},graph,node:'link'}),{id:'c-synthetic'},'Can I book a fitting please?'),true);
+ assert.equal(providerBusyBooksByLink(live({workspace:{appointment_handling:diaryWithLink},graph,node:'plain'}),{id:'c-synthetic'},'Can I book a fitting please?'),false,'other steps keep the form');
+ assert.equal(providerBusyBooksByLink(live({workspace:{appointment_handling:choice('enquiry',{link_url:LINK})},graph,node:'link'}),{id:'c-synthetic'},'Can I book a fitting please?'),false,'never under Enquiry form only');
+});
 
 test('provider down: Enquiry form only and Book into our diary keep the busy line and the form; a question keeps the busy line',async()=>{
  for(const appointment_handling of [choice('enquiry',{link_url:LINK}),choice('diary',{link_url:LINK})]){
@@ -389,7 +420,9 @@ test('help says how the three options work, in plain UK English',async()=>{
  for(const text of ['one setting with three options','collect details with a form (your team confirms)','Save booking link','must start https://','Nothing about the visitor is added to the address',VOICE_LINK_LINE,'never reads out the address','Booking link opened'])assert.ok(book.includes(text),text);
  assert.match(body('calendar-appointment-handling'),/Choose one of three options: Enquiry form only, Book into our Outlook diary or Send my booking link/);
  assert.match(body('conversations'),/Booking link sent/);
+ // Extended (09/12/2026): the outage branch is new behaviour, so the help must say the link is still offered then.
  assert.match(book,/still offered when the assistant is briefly unavailable/);
+ assert.match(book,/Under Book into our diary visitors get the enquiry form at those times, unless the step they are on is set to Send my booking link/);
  assert.match(body('flowchart-step-types'),/not offered while Enquiry form only is chosen, or while nothing has been chosen and an Outlook or Google diary is connected/);
  assert.match(book,/Until a diary is connected and published, this option says Not available yet and why\. Engage reads the diary when you choose the option/);
  assert.match(book,/a step set to Send my booking link gives the booking link you saved earlier\. While Book into our diary is chosen, that saved link is shown under the option, read only/);
