@@ -55,7 +55,8 @@ export default function TenantPreferences({workspace,onWorkspaceChange,adminMode
      {select('elevenlabs_model','Speech model',data.catalog.elevenlabs.models)}
      {withPreview(select('elevenlabs_voice_id','Voice',[{value:'',label:'Choose a voice'},...data.catalog.elevenlabs.voices]),{voice_provider:'elevenlabs',elevenlabs_model:form.elevenlabs_model,elevenlabs_voice_id:form.elevenlabs_voice_id},data.catalog.elevenlabs.voices.some(item=>item.value===form.elevenlabs_voice_id))}
     </>:<div className="grid gap-4 sm:grid-cols-2">
-     {select('live_voice_name','Natural voice',data.catalog.liveVoices)}
+     {/* 09/12 fix: this is the voice of every live call (Try assistant and the website); an older saved voice stays listed. */}
+     {select('live_voice_name','Natural voice (live calls and Try assistant)',data.catalog.liveVoices.includes(form.live_voice_name)?data.catalog.liveVoices:[form.live_voice_name,...data.catalog.liveVoices])}
      {select('speech_model','Speech model',data.catalog.speechModels)}
      {withPreview(select('voice_name','Standard voice',data.catalog.voices[form.speech_model]),{voice_provider:'openai',speech_model:form.speech_model,voice_name:form.voice_name},!!form.voice_name)}
      {select('transcription_model','Speech recognition',data.catalog.transcriptionModels)}

@@ -14,7 +14,9 @@ export default async function(req){try{
  const realtime=auth.workspace.embed_key===bridalDemoKey&&process.env.PUBLIC_ORIGIN==='https://engage-dev.mialab.co.uk';
  const regionalKeys=['regional_locale','display_timezone','date_format','time_format'];
  const regional=settings=>Object.fromEntries(regionalKeys.map(key=>[key,settings[key]]));
- const catalog={liveVoices:LIVE_VOICES,liveModels:['gpt-live-1'],speechModels:AI_CATALOG.speech_model,voices:AI_CATALOG.voices,transcriptionModels:AI_CATALOG.transcription_model};
+ // 09/12 fix: every live call (Try assistant and the website) speaks through the realtime engine, so staff are offered
+ // only natural voices it has.
+ const catalog={liveVoices:LIVE_VOICES.filter(value=>REALTIME_VOICES.includes(value)),liveModels:['gpt-live-1'],speechModels:AI_CATALOG.speech_model,voices:AI_CATALOG.voices,transcriptionModels:AI_CATALOG.transcription_model};
  const eleven={configured:elevenLabsEnabled()&&!!process.env.ELEVENLABS_API_KEY,models:[],voices:[],error:''};
  if(eleven.configured&&(staff||elevenSelected))try{Object.assign(eleven,await elevenCatalog(body.refresh===true));}catch{eleven.error='ElevenLabs voices could not be loaded. Retry after checking the connection.';}
  const voiceKey=elevenSelected?'elevenlabs_voice_id':'voice_name';
@@ -66,10 +68,27 @@ export default async function(req){try{
  let changes;try{
   const raw=body.settings||{};
   if(('realtime_voice_name' in raw||'bridal_voice_provider' in raw)&&!realtime)throw Error('Realtime voice unavailable.');
+  // 09/12 fix: the form sends every setting it shows. A saved value that is unchanged is not checked again, so one
+  // older or unrecognised value (such as a time format of 24h) cannot block every other change on the page.
+  const stored:any={...current,...tenantAI(auth.workspace),realtime_voice_name:realtimeVoiceFor(auth.workspace),live_voice_name:liveVoiceFor(auth.workspace)};
+  for(const key of Object.keys(raw))if(key!=='voice'&&raw[key]===stored[key]&&raw[key]===auth.workspace[key]&&(()=>{try{validatePreferences({[key]:raw[key]});return false;}catch{return true;}})())delete raw[key];
   if(staff){
    changes=validatePreferences(raw);
-   // Release audit 08/12: a staff voice change also reaches the engines it was not set for, unless set for them here.
-   if(changes.voice_name&&changes.voice_name!==tenantAI(auth.workspace).voice_name&&(changes.voice_provider||current.voice_provider)!=='elevenlabs')changes={...syncedVoices(changes.voice_name),...changes};
+   // 09/12 fix (replaces the 08/12 rule): staff choose a Natural voice and a Standard voice, but every live call speaks
+   // in the realtime voice. A changed Natural voice becomes the live call voice; a changed Standard voice alone becomes
+   // the voice everywhere. A realtime voice changed in the same save (bridal demo only) still wins for realtime.
+   if((changes.voice_provider||current.voice_provider)!=='elevenlabs'){
+    const ttsVoices=AI_CATALOG.voices[changes.speech_model||tenantAI(auth.workspace).speech_model]||[];
+    const liveChanged=changes.live_voice_name!==undefined&&changes.live_voice_name!==liveVoiceFor(auth.workspace);
+    const standardChanged=changes.voice_name!==undefined&&changes.voice_name!==tenantAI(auth.workspace).voice_name;
+    const realtimeChanged=changes.realtime_voice_name!==undefined&&changes.realtime_voice_name!==realtimeVoiceFor(auth.workspace);
+    if(liveChanged&&!REALTIME_VOICES.includes(changes.live_voice_name))throw Error('That natural voice cannot be used for live calls. Choose another.');
+    const lead=liveChanged?changes.live_voice_name:standardChanged?changes.voice_name:'';
+    if(lead){const chosen={voice_name:changes.voice_name,live_voice_name:changes.live_voice_name,realtime_voice_name:changes.realtime_voice_name};
+     Object.assign(changes,syncedVoices(lead,ttsVoices));
+     if(standardChanged)changes.voice_name=chosen.voice_name;if(liveChanged)changes.live_voice_name=chosen.live_voice_name;if(realtimeChanged)changes.realtime_voice_name=chosen.realtime_voice_name;}
+    else if(!realtimeChanged)delete changes.realtime_voice_name;
+   }
    validateAI({...auth.workspace,...changes});
    if(['voice_provider','elevenlabs_model','elevenlabs_voice_id'].some(key=>key in changes))await validateElevenVoice({...auth.workspace,...changes});
   }else{

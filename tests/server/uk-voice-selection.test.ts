@@ -116,3 +116,34 @@ test('a realtime voice changed on its own is kept and becomes the voice for the 
   assert.equal(after.realtime_voice_name,'ash');assert.equal(after.voice_name,'sage');
  }finally{if(origin===undefined)delete process.env.PUBLIC_ORIGIN;else process.env.PUBLIC_ORIGIN=origin;}
 });
+// 09/12 fix, reported on Dev: signed in as Detent staff, changing the voice and saving did not change Try assistant or
+// the website. Staff see Natural voice and Standard voice, but every live call speaks in the realtime voice, which
+// neither control changed. The voice a fresh session would use is checked here with realtimeVoiceFor, the function the
+// session itself calls (tests above prove the session sends it to OpenAI).
+test('a voice staff change and save is the voice of the next Try assistant and website call',async()=>{
+ const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',voice_provider:'openai',speech_model:'gpt-4o-mini-tts',voice_name:'coral',live_voice_name:'vesper',realtime_voice_name:'marin'}]});
+ f.setUser({role:'admin',email:'staff@detent.invalid'});
+ const shown=(await f.call({action:'get'})).data;
+ for(const voice of shown.catalog.liveVoices)assert.ok(REALTIME_VOICES.includes(voice),voice+' cannot be used for live calls');
+ let saved=await f.call({action:'save',settings:{...shown.settings,live_voice_name:'sage'}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ let row=f.tables.Workspace.find(item=>item.id==='A');
+ assert.equal(realtimeVoiceFor(row),'sage','Natural voice is the live call voice');assert.equal(row.voice_name,'sage');
+ const again=(await f.call({action:'get'})).data.settings;
+ saved=await f.call({action:'save',settings:{...again,voice_name:'echo'}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ row=f.tables.Workspace.find(item=>item.id==='A');
+ assert.equal(realtimeVoiceFor(row),'echo','a Standard voice change alone reaches live calls');assert.equal(liveVoiceFor(row),'echo');
+ const third=(await f.call({action:'get'})).data.settings;
+ assert.equal((await f.call({action:'save',settings:{...third,live_voice_name:'vesper'}})).status,400,'a natural voice live calls cannot use is refused with a reason');
+});
+test('an older saved region value does not block saving a new voice',async()=>{
+ const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',time_format:'24h'}]});
+ const shown=(await f.call({action:'get'})).data.settings;
+ assert.equal(shown.time_format,'24h');
+ const saved=await f.call({action:'save',settings:{...shown,voice:'sage'}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const row=f.tables.Workspace.find(item=>item.id==='A');
+ assert.equal(realtimeVoiceFor(row),'sage');assert.equal(row.time_format,'24h','the unchanged value is left as it is');
+ assert.equal((await f.call({action:'save',settings:{...shown,time_format:'25'}})).status,400,'a new invalid value is still refused');
+});
