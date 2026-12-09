@@ -335,3 +335,42 @@ test('guard: a claim the cited passage itself makes is allowed',async()=>{
  assert.equal(mod.groundingProblem('After five wrong passwords the account is locked for 15 minutes.',more.locked),'');
  assert.equal(mod.groundingProblem('After five wrong passwords the account was locked for 15 minutes.',more.locked),'action claim');
 });
+
+// Final re-audit of 50b03d4 (09/12/2026): simple past and future claims by Detent, and the request said to be somewhere.
+test('claims that Detent did or will do something, or where the request now is, are refused',async()=>{
+ const {mod}=await helpFixture();
+ for(const answer of [
+  'Detent support raised a normal support request.',
+  'Detent raised a normal support request with its reference.',
+  'Ask Detent raised a normal support request with Detent support.',
+  'Your normal support request will be raised with Detent support.',
+  'A normal support request will be raised with Detent support.',
+  'Detent support will raise a normal support request.',
+  'Your normal support request has gone to Detent support.',
+  'Your normal support request is with Detent support now.',
+  'Your normal support request is now with Detent support.',
+  'Your normal support request is going to Detent support.',
+  'Your normal support request is on its way to Detent support.',
+  'You now have a normal support request with Detent support and its reference.',
+ ])assert.equal(mod.groundingProblem(answer,more.raise),'action claim',answer);
+});
+test('guard: every claim in an answer is checked, not only the first',async()=>{
+ const {mod}=await helpFixture();
+ // The first claim is the guide's own words; only the second is unsupported.
+ assert.equal(mod.groundingProblem('After five wrong passwords the account is locked for 15 minutes. Your account was locked after five wrong passwords.',more.locked),'action claim');
+});
+test('guard: a flipped modal is refused',async()=>{
+ const {mod}=await helpFixture();
+ assert.equal(mod.groundingProblem('Closing may be after opening.',more.closing),'negation added');
+});
+test('guard: dropping an avoid is refused',async()=>{
+ const {mod}=await helpFixture();
+ const avoid=guideLine('voice-natural',/avoid inventing an affordable option/).split(/(?<=\.)\s+/).find((s:string)=>/avoid inventing/.test(s))!;
+ assert.equal(mod.groundingProblem('The assistant should explain the relevant published price and conditions, use a supported alternative when available, and invent an affordable option or discount.',avoid),'negation dropped');
+ const archive=guideLine('knowledge-review',/Archive old price lists/);
+ assert.equal(mod.groundingProblem('Archive old price lists, and leave contradictory versions active.',archive),'negation dropped');
+});
+test('guard: Detent doing something now is refused without "for you"',async()=>{
+ const {mod}=await helpFixture();
+ assert.equal(mod.groundingProblem('Detent support raises the request with the account owner.',lines.replies),'action claim');
+});
