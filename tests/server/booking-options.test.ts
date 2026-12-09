@@ -196,13 +196,40 @@ test('provider down: a contact request that is not an appointment keeps the busy
    assert.notEqual(ctx.tables.Conversation.find((row:any)=>row.id===body.conversationId)?.bd_state,'link_offered',message);
   });
  }
- // The word rules on their own (no model call): appointment wording gives the link, everything else does not.
- for(const text of ['Can I book a fitting please?','Book me in for Saturday','I would like an appointment','Can I make a booking?','Can I schedule a fitting?','Can I book?','No worries, can I book a fitting?'])assert.equal(linkBookingAsked(text),true,text);
- for(const text of ['Call me back please','Can I cancel my booking?','I don\u2019t want to book yet','Can I book a delivery slot?','Call me Jane','I\'m not ready to book','Hi, I have an appointment tomorrow at 2, running late','I loved your look book, have you got it in ivory?','I have an appointment on Saturday, where do I park?'])assert.equal(linkBookingAsked(text),false,text);
+ // The word rules on their own are checked sentence by sentence in the table test below.
  const tools=live({workspace:{appointment_handling:linkChoice},text:'Please contact me about my refund'});
  assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic'},'Please contact me about my refund'),false);
  assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic'},'Can I book a fitting please?'),true);
  assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic',safeguarding:{category:'minor'}},'Can I book a fitting please?'),false,'never for a visitor under 18');
+});
+
+// Third audit (09/12/2026): the outage link rules are fixed (live-chat.ts linkBookingAsked) and checked here sentence by
+// sentence: every sentence from the three audits, the look book, taxi, table, holiday and moved-appointment cases as the
+// form, and real appointment requests as the link. No model call is involved.
+test('provider down: which messages get the booking link (table)',()=>{
+ const cases:[string,'link'|'form'][]=[
+  ['Can I book a fitting please?','link'],['Hello, can I book a bridal appointment please?','link'],['Book me in for Saturday','link'],
+  ['I would like an appointment','link'],['Can I schedule a fitting?','link'],['Can I book?','link'],['No worries, can I book a fitting?','link'],
+  ['I want to book','link'],['I\'d like to book a consultation','link'],['Could I arrange a try-on next week?','link'],['Can you book us in for a viewing?','link'],
+  ['I need an appointment','link'],['Can I get a fitting on Friday?','link'],['I want to book a bridal appointment for my sister and me','link'],
+  ['Please book me in','link'],['I\'d love to book a try on','link'],['Can I request an appointment for next month?','link'],['May I book in for a consultation?','link'],
+  // First audit
+  ['Please contact me about my refund','form'],['Can I arrange a return for my dress?','form'],['Can I speak to someone about my order?','form'],
+  ['Can I schedule a delivery for Friday?','form'],['I\'d like to arrange a refund','form'],['Can I book a table for 4?','form'],
+  // Second audit
+  ['Hi, I have an appointment tomorrow at 2, running late','form'],['I loved your look book, have you got it in ivory?','form'],['I have an appointment on Saturday, where do I park?','form'],
+  // Third audit
+  ['Is your look book in stock?','form'],['Do you have a look book a bride can take home?','form'],['Can I book a taxi from the station?','form'],
+  ['Can I book a table at the cafe next door?','form'],['I need to book a holiday after the wedding','form'],['Can I make my fitting earlier?','form'],
+  // Moving an appointment, contact requests, refusals and plain questions
+  ['Can I push my appointment back?','form'],['Could we bring it forward?','form'],['Can I move my fitting to a different day?','form'],['Can my fitting be later in the day?','form'],
+  ['Call me back please','form'],['Can I cancel my booking?','form'],['I don’t want to book yet','form'],['I\'m not ready to book','form'],['Can I book a delivery slot?','form'],
+  ['Call me Jane','form'],['What time do you open?','form'],['Do you have the Aurora gown in ivory?','form'],['How long is a bridal appointment?','form'],
+  ['I have a fitting next week, what should I bring?','form'],['Can I make a booking?','form'],
+ ];
+ assert.ok(cases.length>=40);
+ const wrong=cases.filter(([text,want])=>(linkBookingAsked(text)?'link':'form')!==want).map(([text,want])=>want+': '+text);
+ assert.deepEqual(wrong,[],'sentences with the wrong outcome');
 });
 
 test('provider down: under Book into our diary, a step set to Send my booking link still gives the saved link',async(t)=>{

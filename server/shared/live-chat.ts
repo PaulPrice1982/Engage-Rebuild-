@@ -37,7 +37,6 @@ import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,ret
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
-import {schedulingIntent} from './request-type.mjs';
 const defaultTurn=()=>providerStubEnabled()?stubLiveTurn():liveTextTurn;
 let turnImpl:any=null;
 export const useLiveTurn=(fn:any)=>{turnImpl=fn||null;};
@@ -288,14 +287,23 @@ export function providerBusyTurn(live:any,conversation:any){
 // order"), which need the team, not a booking page. Only an appointment request (schedulingIntent) or an explicit book /
 // make a booking / appointment wording counts here; a refund, return, delivery, order, cancellation or change, or a
 // "don't want to book", keeps the busy line and the enquiry form.
-// Re-audit of 6736b72: "book" counts only with an ask around it ("can I book", "want to book", "book me in", "book a
-// fitting"), so "your look book" or "I have an appointment tomorrow" never gives the link; "have" is not an ask.
-const LINK_BOOKING_ASK=/\b(?:(?:can|could|may)\s+i\s+book|(?:want|like|love|need)\s+to\s+book|book\s+(?:me|us|in|a|an|my|one)|make\s+an?\s+(?:booking|appointment)|(?:want|like|need|get|arrange|schedule|request)\s+an?\s+appointment)\b/i;
-const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?)\b|\b(?:don'?t|do not|not)\s+(?:want|need|ready)\b[^.?!]{0,20}\bbook/i;
+// Third audit (09/12/2026): fixed rules instead of tuned patterns. The link is offered only for
+//  (a) book/make/get/arrange/schedule/request + (an|a|my|our)? + an appointment-type noun within a few words;
+//  (b) "book me in" / "book us in", or "can/could/may I book" / "want/like/love/need to book" followed by no noun
+//      (end, punctuation, or a word such as please, in, online, for, on) or by an appointment-type noun (as (a));
+//  (c) "I would like / want / need an appointment".
+// A bare "book" before any other noun (a taxi, a table, a holiday, a delivery slot) never counts, nor does "look book".
+// Moving an existing appointment (earlier, later, bring forward, push back, a different day) keeps the form.
+const APPOINTMENT_NOUN=String.raw`(?:bridal\s+)?(?:appointment|fitting|consultation|try-?\s?on|viewing|session|visit)s?`;
+const LINK_BOOKING_ASK=new RegExp(String.raw`(?<!look\s)\b(?:book|make|get|arrange|schedule|request)\s+(?:(?:an?|my|our)\s+)?(?:[a-z'-]+\s+){0,2}?${APPOINTMENT_NOUN}\b`
+ +String.raw`|(?<!look\s)\bbook\s+(?:me|us)\s+in\b`
+ +String.raw`|\b(?:(?:can|could|may)\s+i|(?:want|like|love|need)\s+to)\s+book(?=\s*(?:[.?!,;]|$)|\s+(?:please|in|online|here|now|today|tomorrow|for|on|with|this|next)\b)`
+ +String.raw`|\bi(?:'d|\s+would)?\s+(?:like|want|need)\s+an?\s+appointment\b`,'i');
+const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?|earlier|later)\b|\b(?:bring|push)\s+(?:it\s+)?(?:forward|back)\b|\bdifferent\s+(?:day|date|time)\b|\b(?:don'?t|do not|not)\s+(?:want|need|ready)\b[^.?!]{0,20}\bbook/i;
 export const linkBookingAsked=(text:any)=>{
  const said=withoutNameIntro(text).replace(/[\u2018\u2019]/g,"'");
  if(NOT_A_BOOKING.test(said))return false;
- return schedulingIntent(said)==='appointment'||LINK_BOOKING_ASK.test(said);
+ return LINK_BOOKING_ASK.test(said);
 };
 export function providerBusyBooksByLink(live:any,conversation:any,text:string){
  if(live.form?.status==='sent'||minorVisitor(conversation)||conversation?.safeguarding||conversation?.visitor_control)return false;
