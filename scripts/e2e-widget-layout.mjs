@@ -1,0 +1,239 @@
+// Visitor chat layout on first open, in a real browser: the panel must be laid out correctly the moment it opens, not
+// only after the first message (reported 9 December 2026 on every device: first message cut off at the top, the
+// question box in the middle and an empty white band at the bottom, until a text chat started).
+//
+//   node --import tsx scripts/e2e-widget-layout.mjs
+//
+// Cause: the chat kept its newest message in view with scrollIntoView, which scrolls every scrollable ancestor, across
+// the frame into the shop's page too, in Chromium, Firefox and WebKit alike. The launcher's panel was such an ancestor
+// (overflow:hidden is still scrollable, and the frame was an inline box on a text line, so the panel had room to
+// scroll), so the whole chat was pushed up and to the left inside it until the next message's scroll put it back.
+//
+// Seeds a throwaway SQLite database with the bridal workspace (scripts/e2e-booking-seed.ts), starts the API with the
+// provider stub (never a real model) and the Vite front end, and serves a long host page on another origin carrying the
+// real embed code from buildSnippet.js, plus a themed copy whose inherited typography reaches the launcher. Uses the
+// pre-installed Playwright: Chromium always, WebKit as well when it is installed (reported when it is not).
+// Sizes: desktop 1440x900 and 1280x720, iPad landscape and portrait, iPhone 13, iPhone SE and iPhone 13 landscape.
+// For each it checks first open (before any message), again a second later, after a reply and after close and reopen;
+// then rotating, the on-screen keyboard (emulated as a shorter visible area) and a returning visitor whose conversation
+// is restored:
+//  - the panel never scrolls while the chat opens, and nothing can scroll the chat within its panel, or the chat page
+//    inside the frame;
+//  - the chat fills the panel: header at the top left, chat form at the bottom (no empty band under it), the question
+//    box within the footer's height of the panel's bottom;
+//  - the first message's top is inside the message area (while the conversation fits) and the latest message is
+//    visible at the bottom of it.
+// Environment (all optional): E2E_API_PORT (3124), E2E_WEB_PORT (5224), E2E_HOST_PORT (5324), E2E_SHOTS (screenshot
+// folder). The exit code is the number of failed checks (capped at 100).
+import {spawn} from 'node:child_process';
+import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {createServer as httpServer} from 'node:http';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {buildSnippet} from '../src/components/embed/buildSnippet.js';
+
+const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
+const apiPort=Number(process.env.E2E_API_PORT||3124),webPort=Number(process.env.E2E_WEB_PORT||5224),hostPort=Number(process.env.E2E_HOST_PORT||5324);
+const dir=mkdtempSync(join(tmpdir(),'engage-layout-e2e-'));
+const shots=process.env.E2E_SHOTS||'';if(shots)mkdirSync(shots,{recursive:true});
+const origin='http://localhost:'+webPort,hostOrigin='http://127.0.0.1:'+hostPort;
+const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'uploads'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
+ PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:origin,HOST_ORIGIN:hostOrigin,ENGAGE_PROVIDER_STUB:'on',ENGAGE_ROLE:'all',OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:'',
+ ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',
+ TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),ENGAGE_INTERNAL_SECRET:randomBytes(24).toString('hex'),PROVIDER_STUB_FIRST_MS:'50',PROVIDER_STUB_ANSWER_MS:'50',ANSWER_CACHE:'off',ANSWER_WARM:'off'};
+const started=[];let failures=0,passes=0,engine='';
+const check=(ok,label,detail='')=>{label=engine+': '+label;if(ok){passes++;console.log('ok   '+label);}else{failures++;console.log('FAIL '+label+(detail?' ('+detail+')':''));}return ok;};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(test,ms,label){const end=Date.now()+ms;let last;while(Date.now()<end){try{const v=await test();if(v)return v;}catch(error){last=error;}await wait(200);}throw new Error('Timed out waiting for '+label+(last?': '+last.message:''));}
+function run(args,{wait:waitFor=false}={}){
+ const child=spawn(process.execPath,args,{cwd:root,env,stdio:['ignore','pipe','pipe']});
+ let out='';child.stdout.on('data',d=>{out+=d;});child.stderr.on('data',d=>{out+=d;});
+ if(!waitFor){started.push(child);return {child,output:()=>out};}
+ return new Promise((ok,fail)=>child.on('exit',code=>code===0?ok(out):fail(new Error('Exited '+code+': '+out.slice(-2000)))));
+}
+async function stopAll(){for(const child of started.reverse())if(child.exitCode===null){child.kill('SIGTERM');await new Promise(r=>{const t=setTimeout(()=>{child.kill('SIGKILL');r();},5000);child.on('exit',()=>{clearTimeout(t);r();});});}}
+const SEED=`
+import {seedBridalWorkspace} from './scripts/e2e-booking-seed.ts';
+import {closeDatabase} from './server/runtime/store.ts';
+const {workspace}=await seedBridalWorkspace({origin:process.env.HOST_ORIGIN});
+console.log(JSON.stringify({key:workspace.embed_key}));
+await closeDatabase();
+`;
+
+const TOLERANCE=3,BAND=24;
+const chatFrame=async page=>{const handle=await until(async()=>page.$('#detent-engage-widget >> iframe'),20000,'the chat frame');return handle.contentFrame();};
+const launcherButton=page=>page.getByRole('button',{name:/^(Chat with the AI assistant|Close chat)$/}).and(page.locator('[aria-controls="detent-engage-chat-panel"]'));
+async function openChat(page){
+ const launcher=launcherButton(page);
+ await launcher.waitFor({timeout:30000});
+ if(await launcher.getAttribute('aria-expanded')!=='true')await launcher.click();
+ const frame=await chatFrame(page);
+ try{await frame.locator('textarea[aria-label="Your question"]').waitFor({timeout:120000});}
+ catch(error){if(shots)await page.screenshot({path:join(shots,'open-failed.png')}).catch(()=>{});throw new Error(error.message.split('\n')[0]+' (chat frame: '+(await frame.evaluate(()=>document.body.innerText.slice(0,200)).catch(e=>e.message))+')');}
+ return frame;
+}
+async function closeChat(page){const launcher=launcherButton(page);if(await launcher.isVisible()&&await launcher.getAttribute('aria-expanded')==='true')await launcher.click();else await page.keyboard.press('Escape');await until(async()=>(await page.evaluate(()=>getComputedStyle(document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel')).display))==='none',5000,'the chat to close');}
+
+// Where everything is, in host page coordinates: the panel, and the chat's header, conversation, messages and form.
+async function measure(page,frame){
+ const host=await page.evaluate(()=>{const panel=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');const p=panel.getBoundingClientRect(),f=panel.querySelector('iframe').getBoundingClientRect();
+  return {panel:{top:p.top,bottom:p.bottom,left:p.left,right:p.right},frame:{top:f.top,left:f.left},scroll:{top:panel.scrollTop,left:panel.scrollLeft}};});
+ const inner=await frame.evaluate(()=>{const box=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right};};
+  const log=document.querySelector('[role="log"]'),items=log?[...log.children].filter(e=>e.getBoundingClientRect().height>0&&!e.matches('[data-holding]')&&e.textContent.trim()):[];
+  const form=document.querySelector('form.kb-chat-form'),input=document.querySelector('textarea[aria-label="Your question"]')?.parentElement;
+  return {header:box(document.querySelector('header')),log:box(log),first:box(items[0]),last:box(items[items.length-1]),count:items.length,form:box(form),input:box(input),
+   overflowing:log?log.scrollHeight>log.clientHeight+1:false,doc:{top:document.scrollingElement.scrollTop,left:document.scrollingElement.scrollLeft}};});
+ const shift=r=>r&&{top:r.top+host.frame.top,bottom:r.bottom+host.frame.top,left:r.left+host.frame.left,right:r.right+host.frame.left};
+ return {...host,header:shift(inner.header),log:shift(inner.log),first:shift(inner.first),last:shift(inner.last),form:shift(inner.form),input:shift(inner.input),count:inner.count,overflowing:inner.overflowing,doc:inner.doc};
+}
+function assertLayout(m,label,{firstMessage=true}={}){
+ const r=n=>Math.round(n);
+ check(m.scroll.top===0&&m.scroll.left===0&&m.doc.top===0&&m.doc.left===0,label+': neither the panel nor the chat page is scrolled','panel '+m.scroll.top+','+m.scroll.left+' chat '+m.doc.top+','+m.doc.left);
+ check(Math.abs(m.header.top-m.panel.top)<=TOLERANCE&&Math.abs(m.header.left-m.panel.left)<=TOLERANCE,label+': the header is at the top left of the panel','header '+r(m.header.top)+','+r(m.header.left)+' panel '+r(m.panel.top)+','+r(m.panel.left));
+ const band=m.panel.bottom-m.form.bottom;
+ check(Math.abs(band)<=TOLERANCE,label+': the chat form reaches the bottom of the panel, no empty band','gap '+r(band)+'px');
+ const footer=m.form.bottom-m.input.bottom;
+ check(m.input.bottom<=m.panel.bottom+TOLERANCE&&m.panel.bottom-footer-m.input.bottom<=TOLERANCE&&band<BAND,label+': the question box is at the bottom of the panel, above the footer','box bottom '+r(m.input.bottom)+', panel bottom '+r(m.panel.bottom)+', footer '+r(footer));
+ check(m.log.top>=m.header.bottom-TOLERANCE&&m.log.bottom<=m.form.top+TOLERANCE,label+': the conversation sits between the header and the form');
+ if(firstMessage&&!m.overflowing)check(m.first&&m.first.top>=m.log.top-1&&m.first.top<m.log.bottom,label+': the first message\'s top is inside the conversation',m.first?'message '+r(m.first.top)+', conversation '+r(m.log.top)+' to '+r(m.log.bottom):'no message');
+ check(m.last&&m.last.bottom<=m.log.bottom+1&&m.last.bottom>m.log.top,label+': the latest message is visible at the bottom of the conversation',m.last?'message bottom '+r(m.last.bottom)+', conversation '+r(m.log.top)+' to '+r(m.log.bottom):'no message');
+}
+// WebKit (every browser on iPad and iPhone) carries scrollIntoView and focus scrolling out of the chat frame into the
+// shop's page, where it scrolls any ancestor that can scroll, including an overflow:hidden panel. Chromium does not, so
+// this check asks the question directly: can anything scroll the panel, or the chat page inside the frame?
+async function assertUnscrollable(page,frame,label){
+ const panel=await page.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');e.scrollTop=1000;e.scrollLeft=1000;const moved=[e.scrollTop,e.scrollLeft];e.scrollTop=0;e.scrollLeft=0;return moved;});
+ const chat=await frame.evaluate(()=>{const d=document.scrollingElement;d.scrollTop=1000;d.scrollLeft=1000;const moved=[d.scrollTop,d.scrollLeft];d.scrollTop=0;d.scrollLeft=0;return moved;});
+ check(panel[0]===0&&panel[1]===0,label+': nothing can scroll the chat within its panel','panel scrolled to '+panel.join(','));
+ check(chat[0]===0&&chat[1]===0,label+': the chat page itself cannot scroll','chat page scrolled to '+chat.join(','));
+}
+// Records every scroll of the launcher's panel from now on (the panel exists once the launcher is drawn).
+async function watchPanel(page){await launcherButton(page).waitFor({timeout:30000});await page.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');window.__panelScrolls=[];e.addEventListener('scroll',()=>window.__panelScrolls.push(e.scrollTop+','+e.scrollLeft));});}
+const panelMoved=page=>page.evaluate(()=>(window.__panelScrolls||[]).filter(v=>v!=='0,0').join(' '));
+const shot=async(page,name)=>{if(shots)await page.screenshot({path:join(shots,engine+'-'+name+'.png')});};
+async function ask(frame,text){
+ const log=frame.locator('[role="log"]'),box=frame.locator('textarea[aria-label="Your question"]');
+ const before=await log.locator(':scope > div:not([data-holding])').count();
+ await until(async()=>await box.isEditable()&&!(await box.getAttribute('aria-disabled')),60000,'the question box');
+ await box.fill(text,{timeout:60000});await box.press('Enter');
+ await until(async()=>(await log.locator(':scope > div:not([data-holding])').count())>=before+2&&!(await box.getAttribute('aria-disabled')),60000,'the reply');
+ await wait(900);
+}
+
+let browser;
+try{
+ const seeded=JSON.parse((await run(['--import','tsx','--input-type=module','-e',SEED],{wait:true})).split('\n').find(line=>line.startsWith('{"key"')));
+ const api=run(['--import','tsx','server/index.ts']);
+ await until(async()=>(await fetch('http://127.0.0.1:'+apiPort+'/api/health/ready')).status===200,180000,'the API ('+api.output().slice(-500)+')');
+ const {createServer}=await import('vite');
+ const react=(await import('@vitejs/plugin-react')).default;
+ const vite=await createServer({root,configFile:false,logLevel:'error',plugins:[react()],resolve:{alias:{'@':join(root,'src')}},
+  server:{port:webPort,strictPort:true,host:'0.0.0.0',proxy:{'/api':'http://127.0.0.1:'+apiPort}}});
+ await vite.listen();
+ started.push({exitCode:null,kill:()=>{vite.close();},on:(_e,done)=>{vite.close().then(done);}});
+ // A long page, like a real shop's home page, so the host page itself can scroll.
+ const filler=Array.from({length:30},(_,i)=>`<p>Paragraph ${i+1} of the shop's home page.</p>`).join('');
+ const page=`<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic bridal shop</title><style>body{margin:0;font:18px/1.6 system-ui}main{padding:24px}p{margin:0 0 40px}</style></head><body><main><h1>Synthetic bridal shop</h1>${filler}</main>${buildSnippet(origin,seeded.key)}</body></html>`;
+ // A shop theme with generous inherited typography (it reaches into the launcher's shadow root): on f4ed707 it made the
+ // panel scrollable further, down and to the right, so the chat could be pushed further up and to the left.
+ const themed=page.replace('<style>','<style>body{font:20px/1.9 Georgia,serif;text-indent:16px;letter-spacing:.04em}');
+ const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:page);});
+ await new Promise(r=>host.listen(hostPort,'127.0.0.1',r));
+ started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
+
+ const pw=createRequire(import.meta.url)('playwright');
+ const {devices}=pw;
+ // Chromium always; WebKit (Safari's engine) too when it is installed. It is not on every machine, so a missing WebKit
+ // is reported, not failed.
+ for(const kind of ['chromium','webkit']){
+ engine=kind;
+ try{browser=await pw[kind].launch();}catch(error){if(kind==='chromium')throw error;console.log('note '+kind+' is not installed here, so it was not checked ('+String(error.message).split('\n')[0].slice(0,120)+')');continue;}
+ const only=process.env.E2E_ONLY||'';
+ const sizes=[
+  ['desktop 1440x900',{viewport:{width:1440,height:900}}],
+  ['desktop 1280x720',{viewport:{width:1280,height:720}}],
+  ['iPad landscape',devices['iPad Pro 11 landscape']],
+  ['iPad portrait',devices['iPad Pro 11']],
+  ['iPhone 13',devices['iPhone 13']],
+  ['iPhone SE',devices['iPhone SE']],
+  ['iPhone 13 landscape',devices['iPhone 13 landscape']],
+ ];
+ for(const [name,device] of sizes.filter(([n])=>!only||n===only)){
+  const slug=name.replace(/\s+/g,'-').toLowerCase();
+  const context=await browser.newContext({...device});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});
+  // First open, before any message: measured as soon as the question box exists, and again a second later.
+  await watchPanel(p);
+  const frame=await openChat(p);
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await assertUnscrollable(p,frame,name+', first open');
+  assertLayout(await measure(p,frame),name+', first open');await shot(p,slug+'-1-open');
+  await wait(1000);
+  assertLayout(await measure(p,frame),name+', one second after opening');
+  check(!(await panelMoved(p)),name+': the panel did not scroll at any moment while the chat opened',await panelMoved(p));await shot(p,slug+'-2-open-1s');
+  // After a reply.
+  await ask(frame,'What are your opening hours?');
+  assertLayout(await measure(p,frame),name+', after a reply',{firstMessage:false});await shot(p,slug+'-3-after-reply');
+  // Close and reopen.
+  await closeChat(p);await openChat(p);
+  assertLayout(await measure(p,frame),name+', after closing and reopening',{firstMessage:false});
+  await context.close();
+ }
+
+ // A shop theme whose inherited typography reaches the launcher: first open at a desktop and an iPad size.
+ for(const [name,device] of [['desktop 1280x720',{viewport:{width:1280,height:720}}],['iPad landscape',devices['iPad Pro 11 landscape']]]){
+  const context=await browser.newContext({...device});const p=await context.newPage();
+  await p.goto(hostOrigin+'/theme',{waitUntil:'domcontentloaded'});await watchPanel(p);
+  const frame=await openChat(p);
+  await assertUnscrollable(p,frame,name+' on a themed shop page, first open');
+  await wait(1000);
+  assertLayout(await measure(p,frame),name+' on a themed shop page, first open');await shot(p,'themed-'+name.replace(/\s+/g,'-').toLowerCase());
+  check(!(await panelMoved(p)),name+' on a themed shop page: the panel did not scroll while the chat opened',await panelMoved(p));
+  await context.close();
+ }
+
+ // Rotating an iPad with the chat open, both ways.
+ {const context=await browser.newContext({...devices['iPad Pro 11']});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);
+  const landscape=devices['iPad Pro 11 landscape'].viewport,portrait=devices['iPad Pro 11'].viewport;
+  await p.setViewportSize(landscape);await wait(400);
+  assertLayout(await measure(p,frame),'iPad rotated to landscape with the chat open');await shot(p,'rotate-to-landscape');
+  await p.setViewportSize(portrait);await wait(400);
+  assertLayout(await measure(p,frame),'iPad rotated back to portrait with the chat open');
+  await context.close();}
+
+ // Returning visitor: a conversation long enough to scroll, then a fresh page in the same tab restores it.
+ {const context=await browser.newContext({...devices['iPad Pro 11 landscape']});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);
+  for(const question of ['What are your opening hours?','Where are you based?','Do you have parking?','Can I bring my mother and sister?'])await ask(frame,question);
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});
+  await launcherButton(p).waitFor({timeout:30000});await wait(2500);
+  const again=await openChat(p);
+  await until(async()=>(await again.locator('[data-holding]').count())===0&&(await again.locator('[role="log"] > div').count())>4,30000,'the restored conversation');
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const restored=await measure(p,again);
+  check(restored.count>4,'returning visitor: the earlier conversation is restored',restored.count+' messages');
+  assertLayout(restored,'returning visitor, first open',{firstMessage:false});
+  await assertUnscrollable(p,again,'returning visitor');await shot(p,'returning-visitor');
+  await context.close();}
+
+ // On-screen keyboard (emulated): the visible area shrinks while the question box has focus, then grows back.
+ {const context=await browser.newContext({...devices['iPhone 13']});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);
+  const full=devices['iPhone 13'].viewport;
+  await frame.locator('textarea[aria-label="Your question"]').focus();
+  await p.setViewportSize({width:full.width,height:330});await wait(400);
+  await assertUnscrollable(p,frame,'iPhone with the on-screen keyboard open');
+  assertLayout(await measure(p,frame),'iPhone with the on-screen keyboard open');await shot(p,'iphone-keyboard');
+  await p.setViewportSize(full);await wait(400);
+  assertLayout(await measure(p,frame),'iPhone after the on-screen keyboard closes');
+  await context.close();}
+ await browser.close();browser=null;
+ }
+}catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}
+finally{await browser?.close().catch(()=>{});await stopAll();rmSync(dir,{recursive:true,force:true});}
+console.log(`\n${passes} passed, ${failures} failed`);
+process.exit(Math.min(failures,100));

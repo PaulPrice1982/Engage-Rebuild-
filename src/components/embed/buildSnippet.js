@@ -8,6 +8,10 @@ const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>lin
 // RC2 F5: {proactive:false} leaves the proactive runtime out entirely (a smaller embed and no dead code on the shop's
 // site) for a customer without Proactive messages. The product callers pass the customer's entitlement.
 // Notes on the snippet below (kept here, not in the snippet, so they are not sent to every website):
+// 9 Dec 2026 (iPad: chat shifted up and left inside its panel on first open): the frame is display:block, so no text
+// baseline makes the panel taller inside than out, and the panel clips (overflow:clip) instead of being a scroll box, so
+// nothing (WebKit's scrollIntoView or focus reaching out of the frame) can scroll the chat within it. Opening focuses
+// the frame without scrolling, and every layout() puts the panel back at its start (for browsers without clip).
 // v0.7 Proactive messages: started once, on the first draw (so never while the assistant is off). It shows nothing
 // until the chat frame sends this page view's configuration, which only happens while the assistant is on.
 // When the assistant is switched off: An open chat is told, so the visitor sees the switched-off line straight away (the chat checks it itself first).
@@ -64,16 +68,17 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   button.setAttribute('aria-expanded', String(value));
   button.setAttribute('aria-label', value ? 'Close chat' : 'Chat with the AI assistant');
   label.textContent = value ? 'Close' : 'Chat';
-  if(value&&!was){try{frame.focus();}catch(e){}post('detent:focus');}
+  if(value&&!was){try{frame.focus({preventScroll:true});}catch(e){}post('detent:focus');}
   if (!value && button.focus) button.focus();
   if (proactive) { try { if (value) proactive.opened(); else if (was) proactive.closed(); } catch (error) {} }
  }
- var PANEL='border-radius:16px;overflow:hidden;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);';
+ var PANEL='border-radius:16px;overflow:hidden;overflow:clip;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);';
  function layout(){
   if(!panel)return;
   var v=window.visualViewport,s=open&&window.innerHeight<500;
   panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)+'px;':FLOAT)+'display:'+(open?'block':'none');
   button.style.display=s?'none':'flex';
+  panel.scrollTop=0;panel.scrollLeft=0;
  }
  function draw() {
   if (host) return;
@@ -89,7 +94,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   frame.title = 'AI assistant';
   frame.referrerPolicy = 'origin';
   frame.allow = 'microphone; autoplay';
-  frame.style.cssText = 'width:100%;height:100%;border:0;';
+  frame.style.cssText = 'display:block;width:100%;height:100%;border:0;';
   frame.src = ORIGIN + '/widget?key=' + encodeURIComponent(KEY);
   panel.appendChild(frame);
   button = document.createElement('button');

@@ -78,7 +78,8 @@ export default function Widget() {
   }
 
   return (
-    <div className="kb-widget h-screen w-full">
+    // The chat fills its frame exactly and never scrolls as a page: only the conversation and the forms scroll inside it.
+    <div className="kb-widget h-screen w-full overflow-hidden">
       <WidgetChat config={config} workspaceKey={key} />
     </div>
   );
