@@ -2,7 +2,7 @@
 // favour guides for the screen the customer has open, to offer "Go to <screen>" beside a cited guide, and to name the
 // screen in a hand-off to Detent support. The labels match the customer menu (src/lib/workspaceNavigation.js).
 export const HELP_SCREENS:Record<string,string>={
- dashboard:'Dashboard',instant:'Instant replies',flows:'Conversation Web',knowledge:'Knowledge',live:'Live conversations',bd:'Enquiry setup',
+ dashboard:'Dashboard',instant:'Instant replies',flows:'Conversation Web',knowledge:'Knowledge',catalogue:'Catalogue',live:'Live conversations',bd:'Enquiry setup',
  seller:'Your best seller',proactive:'Proactive messages',leads:'Leads',calendar:'Calendar',team:'Team calendars',content:'Content',
  preferences:'Voice & region',agent:'Assistant',connections:'Connections',actions:'Detent Actions',shop:'Shop and payments',charges:'Charges',
  conversations:'Conversations',preview:'Try assistant',embed:'Add to website',support:'Support',help:'Ask Detent',
@@ -10,7 +10,8 @@ export const HELP_SCREENS:Record<string,string>={
 const GUIDES:Record<string,string[]>={
  dashboard:['customer-dashboard','usage-hits','pipeline-report','responsiveness'],
  knowledge:['knowledge-overview','knowledge-website','knowledge-documents','knowledge-text','knowledge-approval','knowledge-review','knowledge-improvements','knowledge-bulk-actions','knowledge-find-suggestions','troubleshoot-missing-answer'],
- agent:['assistant-settings','assistant-logo','assistant-access','assistant-fallback','agent-answer-sources','small-talk','how-the-assistant-replies','conversation-topics','safeguarding','talk-to-a-person'],
+ catalogue:['catalogue-overview','catalogue-csv-template','catalogue-feeds','catalogue-visitor-cards'],
+ agent:['assistant-settings','assistant-logo','assistant-access','assistant-fallback','agent-answer-sources','small-talk','how-the-assistant-replies','conversation-topics','safeguarding','talk-to-a-person','chat-cards'],
  instant:['instant-replies','instant-replies-import','suggested-quick-replies'],
  bd:['enquiry-overview','enquiry-contact','extra-question-editor','qualification-bank','qualification-fields','qualification-conditions','qualification-import','enquiry-wording','enquiry-draft-test','enquiry-publishing','team-handover-routing','question-bank-scope','upload-and-go','how-visitors-book','qualification-criteria'],
  flows:['conversation-web','design-your-conversations','suggested-flows','conversation-journeys','flowchart-instant-replies','flowchart-step-types'],

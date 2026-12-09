@@ -677,3 +677,41 @@ test('voice: a card tool result puts cards on screen with the spoken reply, and 
   assert.deepEqual(message.cards,turn.reply.cards);
  }finally{entry?.close?.();}
 });
+
+// Build two integration (catalogue and cards merged): the real listings catalogue (server/shared/catalogue.ts, not a
+// placeholder) behind a typed chat turn. A workspace with catalogue items and cards on asks "3 bed under £400k in Leeds";
+// the model's search_catalogue call reaches the real searchCatalogue and the reply carries listing cards for this
+// workspace's shown Leeds homes with three or more bedrooms within budget, stored on the message.
+test('end to end: a typed "3 bed under £400k in Leeds" gets listing cards from the real catalogue search',()=>withNonGuidedOrigin(async()=>{
+ assert.doesNotMatch(fs.readFileSync('server/shared/catalogue.ts','utf8'),/placeholder/i,'The real catalogue module is merged');
+ const home=(id:string,extra:any)=>({id,workspace_id:'ws-synthetic',url:OWN+'/homes/'+id,image_url:OWN+'/homes/'+id+'.jpg',currency:'GBP',summary:'A family home.',status:'active',source:'manual',updated_date:'2026-12-01T10:00:00.000Z',...extra});
+ const items=[
+  home('leeds-3',{title:'Three bedroom terrace, Leeds',price:350000,attributes:{bedrooms:'3',location:'Leeds, West Yorkshire'},updated_date:'2026-12-02T10:00:00.000Z'}),
+  home('leeds-4',{title:'Four bedroom semi, Leeds',price:395000,attributes:{bedrooms:'4',location:'Leeds'}}),
+  home('leeds-over',{title:'Three bedroom detached, Leeds',price:450000,attributes:{bedrooms:'3',location:'Leeds'}}),
+  home('leeds-2',{title:'Two bedroom flat, Leeds',price:250000,attributes:{bedrooms:'2',location:'Leeds'}}),
+  home('york-3',{title:'Three bedroom terrace, York',price:300000,attributes:{bedrooms:'3',location:'York'}}),
+  home('leeds-hidden',{title:'Three bedroom cottage, Leeds',price:320000,attributes:{bedrooms:'3',location:'Leeds'},status:'hidden'}),
+  home('leeds-noprice',{title:'Three bedroom house, Leeds',price:null,attributes:{bedrooms:'3',location:'Leeds'}}),
+  {...home('other-3',{title:'Three bedroom terrace, Leeds',price:300000,attributes:{bedrooms:'3',location:'Leeds'}}),workspace_id:'ws-other'},
+ ];
+ const ctx=await chatFixture({workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:true},
+  seed:{KnowledgeSource:[{id:'source-1',workspace_id:'ws-synthetic',title:'Services',approved:true,status:'ready'}],CatalogueItem:items}});
+ let seen:any=null,found:any=null;
+ try{
+  useLiveTurn(async(args:any)=>{seen=args;found=await args.tools('search_catalogue',{query:'3 bed under £400k in Leeds'});
+   return {reply:'Here are two homes in Leeds with three or more bedrooms under £400,000.',calls:[{name:'search_catalogue'}],lookups:[JSON.stringify(found)],timings:{first_text_ms:5,total_ms:9}};});
+  const res=await (await ctx.post(ctx.chat,{message:'3 bed under £400k in Leeds'})).json();
+  assert.ok(seen.toolDefinitions.some((t:any)=>t.name==='search_catalogue'),'A workspace with shown catalogue items is offered search_catalogue');
+  assert.equal(found.filters.price_max,400000);assert.equal(found.filters.attributes.bedrooms,'3');
+  const listings=(res.cards||[]).filter((c:any)=>c.type==='listing');
+  assert.deepEqual(listings.map((c:any)=>c.id).sort(),['leeds-3','leeds-4'],'Shown Leeds homes with 3+ bedrooms within budget, this workspace only');
+  const direct=await searchCatalogue(ctx.service,'ws-synthetic','3 bed under £400k in Leeds');
+  assert.deepEqual(direct.map(c=>c.id).sort(),['leeds-3','leeds-4'],'The catalogue reads the visitor\'s own words the same way');
+  const first=listings.find((c:any)=>c.id==='leeds-3');
+  assert.equal(first.price,'£350,000');assert.equal(first.url,OWN+'/homes/leeds-3');assert.equal(first.image_url,OWN+'/homes/leeds-3.jpg');assert.equal(first.action,'details');
+  assert.ok(first.facts.some((f:any)=>f.label==='Bedrooms'&&f.value==='3')&&first.facts.some((f:any)=>f.label==='Location'&&f.value==='Leeds, West Yorkshire'));
+  const stored=ctx.tables.Message.find((m:any)=>m.id===res.messageId);
+  assert.deepEqual(stored.cards,res.cards,'Listing cards are stored on the message');
+ }finally{useLiveTurn(null);}
+}));
