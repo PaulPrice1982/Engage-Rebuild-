@@ -457,7 +457,7 @@ export async function computeDays(service:any,workspaceId:string,from:string,to:
   {range:{start,end},pricingFor:context?.pricingFor||(()=>null),gapFor:context?.gapFor});
  for(const day of [...days.keys()])if(day<from||day>to)days.delete(day);
  for(const day of eachDay(from,to))if(!days.has(day))days.set(day,emptyDay(day));
- return {days,truncated:conversations.truncated||messages.truncated||usage.truncated};
+ return {days,truncated:conversations.truncated||earlier.truncated||messages.truncated||usage.truncated};
 }
 // Ensures a stored summary exists for every complete local day in [from, to] (to must be before today). A summary is
 // final once computed two days after its day ended (late call records are in by then); earlier ones are recomputed.

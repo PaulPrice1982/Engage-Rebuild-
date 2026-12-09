@@ -49,7 +49,11 @@ export default async function(req){
  if(body.action==='messages'){
  const conversation=await service.entities.Conversation.get(String(body.conversationId||'')).catch(()=>null);
  if(!conversation||conversation.workspace_id!==workspaceId)return Response.json({error:'Conversation not found.'},{status:404});
- return Response.json({items:list(await service.entities.Message.filter({workspace_id:workspaceId,conversation_id:conversation.id},'created_date',200))});
+ // Messages saved in the same millisecond keep a stable order: time, then the visitor's message before the reply (as the
+ // chat's own resume does), then id.
+ const turnOrder=(row:any)=>row.role==='visitor'?0:1;
+ const items=list(await service.entities.Message.filter({workspace_id:workspaceId,conversation_id:conversation.id},'created_date,id',200));
+ return Response.json({items:items.sort((a:any,b:any)=>String(a.created_date||'').localeCompare(String(b.created_date||''))||turnOrder(a)-turnOrder(b)||(String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0))});
  }
  if(body.action==='profile')return Response.json({sectors:sectorTemplates(),profile:effectiveProfile(auth.workspace,await adoptedGuidance(service,workspaceId))});
  return Response.json({error:'Unsupported request.'},{status:400});

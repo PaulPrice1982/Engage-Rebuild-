@@ -732,7 +732,9 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(nodes(view).some(n=>n.props.role==='status'&&words(n)==='Searching…')&&nodes(view).find(n=>n.type==='Button'&&n.props.type==='submit').props.disabled===true,'while a search runs it says Searching… and the search button is disabled');
  releaseSlow();view=await rerender();
  check(!nodes(view).some(n=>n.props.role==='status'&&words(n)==='Searching…')&&nodes(view).find(n=>n.type==='Button'&&n.props.type==='submit').props.disabled===false,'Searching… goes and the button comes back when the search finishes');
- check(words(view).includes("Only your most recent records were searched. Try the visitor's email address or phone number to find older conversations."),'a broad search says how to find older conversations');
+ // Re-audit 09/12/2026: the earlier text suggested an email or phone search would reach older conversations, which a
+ // capped search does not do; the test expected that wrong promise.
+ check(words(view).includes('Only your most recent conversations were searched.')&&!/email address or phone number to find older/.test(words(view)),'a broad search says only the most recent conversations were searched, and promises nothing more');
  // Delivery audit 09/12/2026: deleting every loaded conversation while more exist loads the next page, never No conversations yet.
  const pageCalls=[];
  const paged=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:()=>'',base44:{functions:{invoke:async(name,body)=>{pageCalls.push({name,body});

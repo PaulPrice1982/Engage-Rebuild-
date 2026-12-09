@@ -12,7 +12,8 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {loadSource} from './helpers/load-source.ts';
 import {memoryService} from './helpers/memory-service.ts';
-import {PAGE_SIZE,SEARCH_LIMITS,EVIDENCE_LIMIT,anonymisedConversation} from '../../server/shared/conversation-manage.ts';
+import {fixture as chatFixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {PAGE_SIZE,SEARCH_LIMITS,EVIDENCE_LIMIT,anonymisedConversation,deleteConversation} from '../../server/shared/conversation-manage.ts';
 import {classifyUsage,computeDays,totalDays} from '../../server/shared/billing.ts';
 
 const DAY=86400000;
@@ -88,7 +89,7 @@ async function fixture({user={role:'user',email:'owner@example.com'} as any,tabl
  const state={user};
  const handlers={data:await load('getWorkspaceData'),manage:await load('manageConversations')};
  const send=async(handler:any,body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
- return {...f,regexQueries,state,
+ return {...f,regexQueries,state,load,send,
   list:(body:any={})=>send(handlers.data,{action:'conversations',...body}),
   messages:(conversationId:string,body:any={})=>send(handlers.data,{action:'messages',conversationId,...body}),
   remove:(conversationId:string,body:any={})=>send(handlers.manage,{action:'delete',conversationId,confirm:true,...body})};
@@ -516,4 +517,93 @@ test('Search and the list check every row they read against the workspace and th
  assert.deepEqual(listed,['c-a1','c-a2'],'no conversation from workspace B, outside the window or anonymised');
  const found=ids((await f.list({query:'aurora'})).data.items);
  assert.deepEqual(found,['c-a1'],'B’s Aurora chat and the old one are not returned');
+});
+
+// ---------- Re-audit of 8bdb8bb (09/12/2026) ----------
+
+// A reply still being prepared when the business deletes the conversation must not write its turn, count or the facts
+// it heard onto the counts-only record (chatWithAgent supersede path and every commit after answer generation).
+test('Delete: a reply that finishes after the conversation was deleted writes nothing onto the counts-only record',()=>withNonGuidedOrigin(async()=>{
+ let deleteNow:any=null,atDeletion:any=null;
+ const ctx:any=await chatFixture({beforeAnswer:async()=>{if(deleteNow){const work=deleteNow;deleteNow=null;await work();}}});
+ const first=await ctx.post(ctx.chat,{message:'Do you build garden offices?'});
+ assert.equal(first.status,200);
+ const opened=await first.json();
+ const id=opened.conversationId;
+ // The next message is admitted, then the business deletes the conversation while the answer is being written.
+ deleteNow=async()=>{const workspace=ctx.tables.Workspace[0];assert.equal((await deleteConversation(ctx.service,workspace,id)).status,'deleted');atDeletion=structuredClone(ctx.tables.Conversation.find((row:any)=>row.id===id));};
+ const second=await ctx.post(ctx.chat,{message:'My email is emily@example.com and I want one for my office',conversationId:id,sessionToken:opened.sessionToken});
+ assert.equal(deleteNow,null,'the delete ran during the reply');
+ assert.equal(second.status,409);
+ const stub=ctx.tables.Conversation.find((row:any)=>row.id===id);
+ assert.equal(stub.anonymised,true);
+ for(const field of ['chat_turns','conversation_state','preview','input_revision','bd_state','bd_pending_question'])assert.equal(stub[field],undefined,field+' is not written back');
+ assert.deepEqual(stub,atDeletion,'the record is exactly as the deletion left it');
+ assert.equal(ctx.tables.Message.filter((row:any)=>row.conversation_id===id).length,0,'no reply or question is left behind');
+ assert.ok(!JSON.stringify(stub).includes('emily@example.com'));
+}));
+
+test('Billing: computeDays reports truncation when the earlier counts-only records hit their read cap',async()=>{
+ const stubs=(count:number)=>Array.from({length:count},(_,i)=>({id:'old-'+i,workspace_id:'A',anonymised:true,created_date:'2026-11-01T10:00:00.000Z',last_activity_at:'2026-12-02T10:00:00.000Z',billable_reply_at:[]}));
+ const few=memoryService({Conversation:stubs(10)});
+ assert.equal((await computeDays(few.service,'A','2026-12-03','2026-12-03','Europe/London',priced)).truncated,false);
+ // 5,000 is the cap for counts-only records that started before the window: reaching it means some may be missing.
+ const capped=memoryService({Conversation:stubs(5000)});
+ assert.equal((await computeDays(capped.service,'A','2026-12-03','2026-12-03','Europe/London',priced)).truncated,true);
+});
+
+test('Help: a broad search promises nothing about older conversations, and the deletion is in Detent’s audit log',()=>{
+ const article=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8')).find((a:any)=>a.key==='conversations-search-delete').body;
+ assert.ok(article.includes('A very broad search only looks through your most recent conversations and says so.'));
+ assert.doesNotMatch(article,/to find older conversations/);
+ assert.ok(article.includes('The deletion is recorded in Detent’s audit log'));
+ assert.doesNotMatch(article,/your account’s audit log/);
+ const panel=fs.readFileSync('src/components/conversations/ConversationsPanel.jsx','utf8');
+ assert.ok(panel.includes('Only your most recent conversations were searched.'));
+ assert.doesNotMatch(panel,/to find older conversations/);
+});
+
+// ---------- Browser QA of the feature branches (09/12/2026) ----------
+
+test('Lead detail says the transcript was deleted, rather than that no messages are attached',async()=>{
+ const f:any=await fixture();
+ const leads=await f.load('manageLeadRequest');
+ const detail=async()=>(await f.send(leads,{action:'detail',leadId:'lead-a1'})).data;
+ const before=await detail();
+ assert.ok(before.messages.length>0);
+ assert.equal(before.transcriptDeleted,false);
+ assert.equal((await f.remove('c-a1')).status,200);
+ const after=await detail();
+ assert.equal(after.messages.length,0);
+ assert.equal(after.transcriptDeleted,true,'the page is told the transcript was deleted by the business');
+ assert.equal(after.transcriptExpired,false);
+ assert.equal(after.lead.email,'emily@example.com','the lead itself is unchanged');
+ const page=fs.readFileSync('src/components/leads/LeadDetail.jsx','utf8');
+ assert.ok(page.includes('The transcript was deleted on the Conversations page.'));
+});
+
+test('Transcript order is stable when two messages share one millisecond: the visitor first, then by id',async()=>{
+ const tables:any=seed();
+ const at=ago(1,1000);
+ tables.Message=tables.Message.filter((row:any)=>row.conversation_id!=='c-a2');
+ tables.Message.push(
+  {id:'a-reply',workspace_id:'A',conversation_id:'c-a2',role:'agent',content:'We open at ten.',created_date:at},
+  {id:'z-question',workspace_id:'A',conversation_id:'c-a2',role:'visitor',content:'When do you open?',created_date:at},
+  {id:'b-question',workspace_id:'A',conversation_id:'c-a2',role:'agent',content:'Anything else?',created_date:at},
+  {id:'m-earlier',workspace_id:'A',conversation_id:'c-a2',role:'agent',content:'Hello.',created_date:ago(1,2000)},
+ );
+ const f=await fixture({tables});
+ for(let i=0;i<3;i++)assert.deepEqual(ids((await f.messages('c-a2')).data.items),['m-earlier','z-question','a-reply','b-question']);
+});
+
+test('QA: the Conversations page fits a phone, the dialog returns focus, and the handover badge is not inside a paragraph',()=>{
+ const panel=fs.readFileSync('src/components/conversations/ConversationsPanel.jsx','utf8');
+ assert.match(panel,/grid grid-cols-1 gap-6 lg:grid-cols-\[300px_minmax\(0,1fr\)\]/,'one shrinkable column on a phone');
+ assert.match(panel,/<div className="min-w-0">\r?\n\s*<h2 ref=\{listHeading\}/,'the list column may shrink below its content');
+ assert.match(panel,/<div className="min-w-0 rounded-sm border border-border">/,'the transcript column may shrink below its content');
+ assert.match(panel,/<Input className="min-w-0 flex-1"/,'the search box gives way to the search button');
+ assert.match(panel,/onCloseAutoFocus=\{focusAfterDialog\}/);
+ assert.match(panel,/<Button ref=\{deleteOpener\}/);
+ const handover=fs.readFileSync('src/components/handover/HandoverPanel.jsx','utf8');
+ assert.doesNotMatch(handover,/<p[^>]*>(?:(?!<\/p>).)*<Badge/s,'a Badge (a div) is never inside a <p>');
 });

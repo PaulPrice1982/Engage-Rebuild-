@@ -40,7 +40,7 @@ import {readAssistantBehaviour} from '../../shared/assistant-behaviour.mjs';
 import {bridalDemoKey} from '../../shared/speech-engine.ts';
 import {bridalExplorationQuestion} from '../../shared/bridal-exploration.ts';
 import {REPEAT_QUESTION_REQUEST,pendingQuestion,pendingRecord,repeatRecords,restoredQuestion} from '../../shared/pending-question.ts';
-import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision} from '../../shared/conversation-turns.ts';
+import {validTurnId,replayDecision,startTurn,finishTurn,isCurrentRevision,isAnonymised} from '../../shared/conversation-turns.ts';
 import {liveTurn,contentTurn} from '../../shared/handoff-turn.ts';
 import {buildTurnTrace,changedConcepts} from '../../shared/turn-trace.ts';
 import {webEnabled,validateGraph,selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntents,selectVariant,webPosition,setWebPosition,classifyIntent,guardPosition} from '../../shared/conversation-web.ts';
@@ -226,9 +226,10 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const reply=handled.reply?await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:handled.reply,sources:[],grounded:false,turn_trace:{version:2,engine:'handoff',channel,delivery:live?'live_handover':'content_email'}}):null;
     const response:any={conversationId:conversation.id,sessionToken:token,messageId:reply?.id||'',answer:handled.reply||'',grounded:false,sources:[],answerStatus:handled.silent?'person_in_control':live?'live_handover':'content_email',bd:null,silent:handled.silent===true,
      ...(live?{liveHandover:handled.state}:{contentEmail:handled.state}),answerVersion:'handoff-v1',responseClass:'handoff'};
-    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+    const recorded=await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+(reply?2:1),preview:visitorText.slice(0,160),...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply?.id||visitorMessage.id,response})});});
+    if(recorded===false){if(reply)await service.entities.Message.delete(reply.id).catch(()=>{});return Response.json({error:'This conversation has been deleted.',superseded:true,conversationId:conversation.id},{status:409});}
     return Response.json(response);
    }
    handoffPrefix=live?.prefix||'';contentSuffix=content?.suffix||'';contentRecord=content?.record||null;
@@ -251,7 +252,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
     response.messageId=reply.id;
     const committed=await conversationLock(async()=>{
-     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),commerce_active:true,
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
@@ -260,7 +261,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     });
     if(committed)return Response.json(response);
     await service.entities.Message.delete(reply.id).catch(()=>{});
-    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
      await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1});});
     return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
    }
@@ -290,7 +291,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     if(askedNew)applyState(s=>recordQuestion(s,{key:askedNew.key,concept:askedNew.concept,wording:askedNew.wording,messageId:reply.id,channel}).state,'question');
     // v0.7 live END
     const committed=await conversationLock(async()=>{
-     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+     const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
      if(!isCurrentRevision(fresh,inputRevision))return false;
      await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
@@ -301,7 +302,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     });
     if(committed)return Response.json(response);
     await service.entities.Message.delete(reply.id).catch(()=>{});
-    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);const facts=stateOps.filter(item=>item.kind==='fact');
+    await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;const facts=stateOps.filter(item=>item.kind==='fact');
      await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
       ...(facts.length?{conversation_state:facts.reduce((next,item)=>item.op(next),readState(fresh))}:{})});});
     return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
@@ -817,7 +818,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // The side question was answered (or could not be checked); the open request is still there.
   if(!bd&&sideTurn&&conversation.bd_state==='details_required')bd={state:'details_required',detailsRequired:true,qualifiedForHandoff:true,requestType:conversation.guided_request_type||'callback',calendar:{live:false},question:null,requestPreserved:true};
   if(!bd&&!guided&&handoffSourceId&&!outsideApprovedScope&&requestsHandoff){
-   await service.entities.Conversation.update(conversation.id,{bd_state:'details_required',bd_handoff:'accepted',bd_booking_requested:true});
+   // Not written onto a conversation that was deleted (or superseded) meanwhile.
+   await conversationLock(async()=>{if(await stillCurrent())await service.entities.Conversation.update(conversation.id,{bd_state:'details_required',bd_handoff:'accepted',bd_booking_requested:true});});
    bd={state:'details_required',detailsRequired:true,calendar:{live:false}};
   }
   if(bd?.detailsRequired&&(startBooking||schedulingIntent(pendingHandoff))&&bookingRedirect(answer)){
@@ -895,7 +897,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // A newer visitor input made this answer stale: keep the accepted facts, discard the reply and its question.
   const supersede=async()=>{
    await conversationLock(async()=>{
-    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
     const facts=stateOps.filter(item=>item.kind==='fact');
     await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
      ...(facts.length?{conversation_state:facts.reduce((next,item)=>item.op(next),readState(fresh))}:{})});
@@ -925,7 +927,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // Commit against the freshly read record: counts and state are applied to what is stored now, not to the
   // copy read when the turn began, and the turn's outcome is recorded for retries.
   const committed=await conversationLock(async()=>{
-   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
+   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
    if(!isCurrentRevision(fresh,inputRevision))return false;
    if(stateOps.length)questionState.conversation_state=stateOps.reduce((next,item)=>item.op(next),readState(fresh));
    await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,...(contentOffered&&contentRecord?contentRecord:{}),

@@ -40,6 +40,17 @@ export default function ConversationsPanel({ workspace, staff = false }) {
   const request = useRef(0);
   // Two fast clicks on Delete conversation send one request: state updates are not seen until the next render.
   const deletingNow = useRef(false);
+  // QA 09/12/2026: focus returns to the Delete button when the dialog closes, or after a delete to the conversation now
+  // selected (the list heading when none is left), never to the page body.
+  const deleteOpener = useRef(null);
+  const listHeading = useRef(null);
+  const justDeleted = useRef(false);
+  const focusAfterDialog = (event) => {
+    event.preventDefault();
+    const deleted = justDeleted.current; justDeleted.current = false;
+    const next = deleted && typeof document !== 'undefined' ? document.querySelector('[data-conversation-row][aria-current="true"]') : null;
+    (deleted ? next || listHeading.current : deleteOpener.current || listHeading.current)?.focus?.();
+  };
 
   // One page of the list or of a search. append keeps what is already shown (Load more); base is the list to add to
   // when the caller has just changed it (a delete), and select picks the first row of the result.
@@ -119,6 +130,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
       setActive(rest[Math.min(Math.max(index, 0), rest.length - 1)] || null);
       if (search) setSearch({ ...search, total: Math.max(0, search.total - 1) });
       setNotice(data.notice || 'Conversation deleted.');
+      justDeleted.current = true;
       setConfirmDelete(false);
       // Every loaded row is gone but there are more: fetch the next page rather than show an empty list.
       if (!rest.length && nextCursor) load({ query: search?.query || '', cursor: nextCursor, append: true, base: [], select: true });
@@ -159,12 +171,12 @@ export default function ConversationsPanel({ workspace, staff = false }) {
   const days = Math.min(30, Math.max(1, Number(workspace.conversation_retention_days) || 30));
 
   return (
-    <><LeadRequests workspace={workspace}/><div className="grid gap-6 lg:grid-cols-[300px_1fr]">
-      <div>
-        <h2 className="font-heading text-lg font-semibold tracking-tight">Visitor conversations</h2>
+    <><LeadRequests workspace={workspace}/><div className="grid grid-cols-1 gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+      <div className="min-w-0">
+        <h2 ref={listHeading} tabIndex={-1} className="font-heading text-lg font-semibold tracking-tight focus:outline-none">Visitor conversations</h2>
         <form role="search" aria-label="Search conversations" className="mt-3 flex gap-2" onSubmit={runSearch}>
-          <Input aria-label="Search conversations" value={queryText} maxLength={100} placeholder="Name, email, phone or words used" onChange={(event) => setQueryText(event.target.value)} />
-          <Button type="submit" variant="outline" size="sm" aria-label="Search" disabled={searching}><Search className="h-4 w-4" /></Button>
+          <Input className="min-w-0 flex-1" aria-label="Search conversations" value={queryText} maxLength={100} placeholder="Name, email, phone or words used" onChange={(event) => setQueryText(event.target.value)} />
+          <Button type="submit" variant="outline" size="sm" className="shrink-0" aria-label="Search" disabled={searching}><Search className="h-4 w-4" /></Button>
         </form>
         {searching && <p role="status" className="mt-2 text-xs text-muted-foreground">Searching…</p>}
         <p aria-live="polite" className="mt-2 text-xs text-muted-foreground">
@@ -173,7 +185,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
             : 'Showing ' + (nextCursor ? 'the latest ' : '') + conversations.length + (conversations.length === 1 ? ' conversation' : ' conversations') + ' from the last ' + days + (days === 1 ? ' day.' : ' days.')}
           {search && <> <button type="button" className="underline" onClick={clearSearch}>Clear search</button></>}
         </p>
-        {search?.limited && <p className="mt-1 text-xs text-muted-foreground">{"Only your most recent records were searched. Try the visitor's email address or phone number to find older conversations."}</p>}
+        {search?.limited && <p className="mt-1 text-xs text-muted-foreground">Only your most recent conversations were searched.</p>}
         {listError && <p role="alert" className="mt-2 text-sm text-destructive">{listError}</p>}
         {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
         {search && !conversations.length ? (
@@ -186,6 +198,8 @@ export default function ConversationsPanel({ workspace, staff = false }) {
             <li key={conversation.id}>
               <button
                 type="button"
+                data-conversation-row=""
+                aria-current={active?.id === conversation.id ? 'true' : undefined}
                 onClick={() => { setActive(conversation); setDeleteError(''); }}
                 className={cn(
                   'w-full px-1 py-3 text-left transition-colors',
@@ -209,9 +223,9 @@ export default function ConversationsPanel({ workspace, staff = false }) {
         )}
       </div>
 
-      <div className="rounded-sm border border-border">
+      <div className="min-w-0 rounded-sm border border-border">
         <div className="border-b border-border px-4 py-3">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="font-heading text-sm font-medium">Transcript</p>
               <p className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -220,7 +234,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
               </p>
             </div>
             {active && !staff && (
-              <Button type="button" variant="outline" size="sm" onClick={() => { setDeleteError(''); setConfirmDelete(true); }}>
+              <Button ref={deleteOpener} type="button" variant="outline" size="sm" className="shrink-0" onClick={() => { setDeleteError(''); setConfirmDelete(true); }}>
                 <Trash2 className="h-4 w-4" /> Delete conversation
               </Button>
             )}
@@ -263,13 +277,13 @@ export default function ConversationsPanel({ workspace, staff = false }) {
         </div>
       </div>
     </div>
-    <Dialog open={confirmDelete} onOpenChange={(open) => { if (!deleting) setConfirmDelete(open); }}><DialogContent>
+    <Dialog open={confirmDelete} onOpenChange={(open) => { if (!deleting) setConfirmDelete(open); }}><DialogContent className="max-w-[calc(100vw-2rem)] sm:max-w-lg" onCloseAutoFocus={focusAfterDialog}>
       <DialogHeader>
         <DialogTitle>Delete this conversation?</DialogTitle>
         <DialogDescription>This cannot be undone. The transcript is removed for good. If the visitor left their details or booked, the lead and any booking stay in Leads, but without the transcript.</DialogDescription>
       </DialogHeader>
       {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="outline" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</Button>
         <Button type="button" variant="destructive" disabled={deleting} onClick={removeActive}>{deleting ? 'Deleting…' : 'Delete conversation'}</Button>
       </div>

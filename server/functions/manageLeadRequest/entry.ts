@@ -178,9 +178,12 @@ export default async function (req) {
       const answers = list(await service.entities.LeadAnswer.filter({ workspace_id: workspace.id, lead_id: lead.id, superseded: { $ne: true } }, '-answered_at', 100));
       const conversationIds=[...new Set([lead.conversation_id,...(lead.conversation_ids||[])].filter(Boolean))].slice(-20);
       const messages=[];
+      // 09/12/2026: says why a lead has no transcript (deleted on the Conversations page, or past the history window).
+      let transcriptDeleted=false,transcriptExpired=false;
       for(const id of conversationIds) {
         const conversation=await service.entities.Conversation.get(id).catch(()=>null);
         if(conversation?.workspace_id!==workspace.id)continue;
+        if(conversation.anonymised===true){if(conversation.deleted_by_business_at)transcriptDeleted=true;else transcriptExpired=true;}
         messages.push(...list(await service.entities.Message.filter({workspace_id:workspace.id,conversation_id:id},'created_date',200)));
       }
       // Older answers may reference messages beyond the transcript page; fetch only authorized evidence.
@@ -197,7 +200,7 @@ export default async function (req) {
         confidence: answer.confidence, confirmed: answer.confirmed === true, at: answer.answered_at,
         quotes: (answer.evidence_message_ids || []).map((id) => messages.find((message) => message.id === id)?.content).filter(Boolean),
       }));
-      return Response.json({ lead, answers: evidence, messages, activity, approvedOwners:approvedOwners(workspace) });
+      return Response.json({ lead, answers: evidence, messages, activity, approvedOwners:approvedOwners(workspace), transcriptDeleted, transcriptExpired });
     }
 
     if (!lead || lead.workspace_id !== workspace.id) return Response.json({ error: 'Lead not found.' }, { status: 404 });
