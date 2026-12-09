@@ -596,6 +596,30 @@ test('Shopify: only an error naming a link field turns the link fields off; the 
  assert.equal(linkQueries(),2,'After six hours it tries once more');
 });
 
+test('a question is not a request to add, and a yes followed by a different question does not accept the extra',async()=>{
+ const {addIntent,acceptsOffer}=await import('../../server/shared/live-cards.ts');
+ for(const text of ['Add a blue mug please','I\'d like two blue mugs please','I will take the teapot','Can you add a blue mug?','I want the blue one','Put the teapot in my basket','Could I order two blue mugs?'])
+  assert.equal(addIntent(text),true,text);
+ for(const text of ['How much is the blue mug?','I want to know how much the blue mug is','I\'d like to know if it comes in green','Is the blue mug in stock?','What sizes does the teapot come in?','I would like more details on the tray?','How long does an order take?'])
+  assert.equal(addIntent(text),false,text);
+ for(const text of ['Yes please','Yes, two please','Go on then','Sure, why not'])assert.equal(acceptsOffer(text),true,text);
+ for(const text of ['Ok, and what time do you close?','Yes but is it in stock?','Sure, how much is delivery','Yes I want to know the price','No thanks'])assert.equal(acceptsOffer(text),false,text);
+ // Through the tool: neither adds anything.
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ useCardDeps({commerceEnv:envFor()});
+ try{
+  const {live}=await liveFor(f.service,WS('A',{capabilities:['commerce_v1']}),{conversation:{id:'conv-questions'}});
+  await live.run('search_products',{query:'mug'});
+  live.said={id:'v1',text:'I want to know how much the blue mug is'};
+  assert.equal((await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1})).code,'needs_visitor');
+  live.said={id:'v2',text:'Add a blue mug please'};
+  assert.equal((await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1})).ok,true);
+  live.said={id:'v3',text:'Ok, and what time do you close?'};
+  assert.equal((await live.run('basket_add',{variant_id:'test-coasters-natural',quantity:1,upsell:true})).code,'needs_visitor');
+  assert.equal(f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-questions').lines.length,1,'Only the mug the visitor asked for');
+ }finally{useCardDeps(null);}
+});
+
 test('commerce off: products are view only; no commerce capability, no shop tools; cards off, no tools and no rules',async()=>{
  const f=memoryService({CommerceSettings:[shopSettings('A',{purchases_enabled:false})],KnowledgeSource:PAGES('A')});
  useCardDeps({commerceEnv:envFor()});

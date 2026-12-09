@@ -43,10 +43,28 @@ export const BASKET_RULE='BASKET: add to the basket only when the visitor asks. 
 
 // Tools that change the basket or its summary. None of them runs once the turn that asked for it is no longer current.
 const WRITE_TOOLS=new Set(['basket_add','basket_update','basket_remove','get_quote','decline_offer']);
-// The visitor's own words must ask for the item: "How much is the blue mug?" never adds it.
-export const ADD_INTENT=/\b(?:add|buy|purchase|i'?ll (?:take|have|get)|i will (?:take|have|get)|i'?d like|i would like|want|order|put (?:it|them|that|this|one|two|three|a|an|the [a-z ]{1,30}) in|get me)\b/i;
-// A plain yes to the suggested extra ("yes please", "go on then").
-export const YES_TO_OFFER=/^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go on|go ahead|please do|why not|definitely|absolutely)\b/i;
+// The visitor's own words must ask for the item: "How much is the blue mug?" or "I'd like to know if it comes in green"
+// never adds it. A clear verb aimed at the item (add, buy, put it in, I'll take, order two) counts even in a question
+// ("Can you add a blue mug?"); a softer "I want" or "I'd like" counts only when the sentence is not a question.
+const ADD_VERB=/\b(?:add|buy|purchase|i'?ll (?:take|have|get)|i will (?:take|have|get)|get me|put (?:it|them|that|this|one|two|three|a|an|the [a-z ]{1,30}) in|(?:i(?:'d| would)? (?:like to )?|let me |can i |could i |i want to )order|order (?:a|an|one|two|three|four|five|\d+|the|it|them|this|that|some))\b/i;
+const SOFT_WISH=/\b(?:i(?:'d| would) like|i want|we want|i(?:'d| would) love)\b/i;
+const WANTS_TO_KNOW=/\b(?:want|like|love|wish|need|wanted) to (?:know|ask|check|see|find out|understand|hear)\b|\b(?:tell me|wondering|wonder)\b/i;
+const QUESTION=/\?|^\s*(?:how|what|which|when|where|why|who|is|are|does|do|did|can|could|would|will|has|have)\b/i;
+export function addIntent(text:string){
+ const said=String(text||'');
+ if(WANTS_TO_KNOW.test(said))return false;
+ if(ADD_VERB.test(said))return true;
+ return SOFT_WISH.test(said)&&!QUESTION.test(said);
+}
+// A clear yes to the suggested extra ("yes please", "go on then", "yes, two please"), not a yes followed by something
+// else ("Ok, and what time do you close?", "Yes but is it in stock?").
+const YES_START=/^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go on|go ahead|please do|why not|definitely|absolutely)\b/i;
+export function acceptsOffer(text:string){
+ const said=String(text||'');
+ if(!YES_START.test(said)||said.includes('?'))return false;
+ const rest=said.replace(YES_START,'').replace(/\bwhy not\b/gi,'');
+ return !/\b(?:but|however|instead|actually|what|when|where|how|why|which|who|is it|are they|does|do you|can you|could you|tell me)\b/i.test(rest)&&!WANTS_TO_KNOW.test(rest);
+}
 
 // Tests replace the store connection (the commerce environment) and the tool runner; production uses the real ones.
 let testDeps:any=null;
@@ -90,8 +108,8 @@ export async function registerCardTools(live:any,{service,workspace,conversation
   let args:any;
   const offer=a.upsell===true?(basket?.offers||[]).find((o:any)=>o.variant_id===a.variant_id):null;
   // The suggested extra: the visitor said yes to it, or named it while asking to add it.
-  if(offer&&!(YES_TO_OFFER.test(text)||(ADD_INTENT.test(text)&&nameScore(text,String(offer.title||''))>0)))return {refuse:'Do they want the '+String(offer.title||'suggested item').toLowerCase()+'?'};
-  if(!offer&&!ADD_INTENT.test(text))return {refuse:'Would they like it added to the basket?'};
+  if(offer&&!(acceptsOffer(text)||(addIntent(text)&&nameScore(text,String(offer.title||''))>0)))return {refuse:'Do they want the '+String(offer.title||'suggested item').toLowerCase()+'?'};
+  if(!offer&&!addIntent(text))return {refuse:'Would they like it added to the basket?'};
   if(offer){const q=quantityIn(text);if(q===null&&Number(a.quantity)!==1)return {refuse:'Ask how many they would like.'};args={variant_id:offer.variant_id,quantity:q??1,upsell:true};}
   else{const guarded:any=guardProposal({name:'basket_add',args:{variant_id:a.variant_id,quantity:a.quantity}},text,basket);
    if('clarify' in guarded)return {refuse:guarded.clarify};
