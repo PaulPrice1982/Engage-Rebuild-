@@ -46,8 +46,9 @@ export async function editHelp(service:any,user:any,body:any){
 // in its own words, but only from the help passages it was given. The model must cite the passages it used
 // (server-owned excerpt ids, checked by validateEvidence). groundedWording then compares the wording with the quotes
 // of the CITED passages only, never with other passages that were retrieved but not cited:
-// 1. it may not claim that it, Detent, support or anyone else has done or does something for the customer, in any
-//    form ("I raised", "Detent has updated", "was raised", "got updated", "is saved", "raises ... for you"),
+// 1. it may not claim that it, Detent, support or anyone else has done, does or will do something for the customer,
+//    in the usual forms ("I raised", "Detent has updated", "Detent raised", "will be raised", "got updated",
+//    "raises ... for you", "your request is with"),
 //    unless a cited quote contains exactly that phrase; this is broad on purpose, a false alarm only shows quotes;
 // 2. every web address, bare domain (name.tld) and email address must appear as a whole token in the cited quotes;
 // 3. every figure, with its £, $ or €, its % and its time or size unit as written, must appear as a whole token in
@@ -72,12 +73,17 @@ const ACTION_CLAIMS=[
  new RegExp('\\b(?:i|i\'ve|i have|i\'ll|i will|we|we have|we\'ve|we\'ll|we will)\\s+(?:now\\s+|just\\s+|already\\s+)?(?:raised|changed|updated|saved|sent|contacted|booked|checked your|looked at your|looked into your|fixed|deleted|created|switched|turned|enabled|disabled|added|removed|escalated|emailed|told|passed|forwarded|reset|unlocked|refunded)\\b','gi'),
  new RegExp('\\b(?:has|have)\\s+(?:now\\s+|just\\s+|already\\s+)?been\\s+'+VERB+'\\b','gi'),
  new RegExp('\\b(?:detent(?:\\s+support)?|the\\s+(?:detent\\s+)?(?:support\\s+)?team|support|someone|a\\s+person|your\\s+team)\\s+(?:has|have)\\s+(?:now\\s+|just\\s+|already\\s+)?'+VERB+'\\b','gi'),
- // Passive or impersonal: "was raised", "were updated", "got saved", "is now sent", "are booked".
- new RegExp('\\b(?:is|are|was|were|got|gets|been)\\s+(?:now\\s+|just\\s+|already\\s+|automatically\\s+)?'+VERB+'\\b','gi'),
+ // Passive or impersonal: "was raised", "were updated", "got saved", "is now sent", "will be raised".
+ new RegExp('\\b(?:is|are|was|were|got|gets|been|be)\\s+(?:now\\s+|just\\s+|already\\s+|automatically\\s+)?'+VERB+'\\b','gi'),
  // Something done "for you", with the words before it: "raises a normal support request for you".
  /\b(?:[a-z']+\s+){1,4}for\s+you\b/gi,
  // Detent, support, the team or Engage doing something now: "Detent support raises a request".
  new RegExp('\\b(?:detent(?:\\s+support)?|support|the\\s+(?:detent\\s+)?(?:support\\s+)?team|someone|a\\s+person|engage|ask\\s+detent)\\s+(?:now\\s+|just\\s+|already\\s+)?(?:raises|updates|saves|changes|sends|fixes|books|contacts|emails|resets|creates|deletes|checks|reviews|handles|escalates|forwards|unlocks|refunds|switches|turns|enables|disables|adds|removes)\\b','gi'),
+ // Detent, support, the team or Engage did or will do something: "Detent support raised", "Detent will raise".
+ /\b(?:detent(?:\s+support)?|support|the\s+(?:detent\s+)?(?:support\s+)?team|someone|a\s+person|engage|ask\s+detent)\s+(?:will\s+)?(?:raised|updated|saved|changed|sent|fixed|booked|contacted|emailed|created|reviewed|handled|escalated|forwarded|raise|update|save|change|send|fix|book|contact|email|create|review|handle|escalate|forward)\b/gi,
+ // The customer's request said to be somewhere or doing something: "your support request is with Detent", "has gone".
+ /\byour\s+(?:[a-z']+\s+){0,3}request\s+(?:is|has|will)\b/gi,
+ /\byou\s+now\s+have\s+(?:[a-z']+\s+){0,4}request\b/gi,
 ];
 const ADDRESS=/\bhttps?:\/\/[^\s)]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/[^\s)]*)?/gi;
 const UNITS:Record<string,string>={percent:'%',second:'second',sec:'second',minute:'minute',min:'minute',hour:'hour',hr:'hour',day:'day',week:'week',month:'month',year:'year',mb:'mb',gb:'gb',kb:'kb',am:'am',pm:'pm'};
