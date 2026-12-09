@@ -31,6 +31,9 @@ const QUESTION=/\?|^\s*(?:how|what|which|when|where|why|who|is|are|does|do|did|c
 // option and then turns something down ("Express please, not standard") is not a clear choice either: the visitor is
 // asked which option they want.
 const NEGATION=/\b(?:don'?t|do not|doesn'?t|does not|not|no|never|nope|nah|rather not|without|avoid|hate|dislike|forget it|no way|too (?:expensive|dear|pricey|slow|much))\b/i;
+// With a choosing verb, a later clause that starts with a refusal still takes the choice back: "Switch to express? No,
+// forget it", "I'll take express, no, actually not", "Change it to express. Actually no.", "Let's use express, no wait".
+const TAKEN_BACK=/^(?:no|nope|nah|actually no|actually not|forget it|no wait|never mind|nevermind)\b/;
 const NOT_NEGATION=/\b(?:no (?:problem|problems|worries|bother|rush)|not a problem|not bad|(?:i )?(?:don'?t|do not) mind|no reason not to)\b/gi;
 const NAME_SKIP=new Set(['delivery','shipping','postage','day','days','working','the','and']);
 function negatedOption(said:string,option:string,rest=false){
@@ -42,6 +45,7 @@ function negatedOption(said:string,option:string,rest=false){
    const after=lower.slice(m.index+m[0].length).split(/[.,;!?]|\bbut\b/)[0].trim().split(/\s+/).slice(0,4).join(' ');
    if(NEGATION.test(clause)||NEGATION.test(after))return true;
    if(rest&&NEGATION.test(lower.slice(m.index+m[0].length)))return true;
+   if(lower.slice(m.index+m[0].length).split(/[.,;!?]+/).slice(1).some(c=>TAKEN_BACK.test(c.trim())))return true;
   }
  }
  return false;

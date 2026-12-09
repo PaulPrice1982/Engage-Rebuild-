@@ -951,3 +951,17 @@ test('a reservation failure releases the store order through the same path, and 
  assert.equal(flagged.length,1,'A store order that could not be cancelled is flagged, not ignored');
  assert.match(flagged[0].detail,/if it is still a draft, delete it.*if a late payment has already completed it, it is a paid order/);
 });
+
+// Build four, last gap: with a choosing verb, a later clause that starts with a refusal takes the choice back.
+test('delivery choice: a refusal in a later clause takes back a choice made with a choosing verb',async()=>{
+ const {deliveryChoiceIntent,ruleProposals}=await import('../../server/shared/commerce/chat.ts');
+ const basket={quote:{totals:{delivery_option:'Standard delivery',delivery_options:[{title:'Standard delivery',delivery_minor:395},{title:'Express delivery',delivery_minor:795}]}},lines:[],products_shown:[]};
+ for(const text of ['Switch to express? No, forget it','I\'ll take express, no, actually not','Change it to express. Actually no.','Let\'s use express, no wait']){
+  assert.equal(deliveryChoiceIntent(text,'Express delivery'),false,text);
+  assert.ok(!ruleProposals(text,basket).some((p:any)=>p.name==='choose_delivery'),text);
+ }
+ for(const text of ['Switch to express please, no rush','I\'ll take express, no problem','Yes, switch it to express','No, express please']){
+  assert.equal(deliveryChoiceIntent(text,'Express delivery'),true,text);
+  assert.deepEqual(ruleProposals(text,basket).find((p:any)=>p.name==='choose_delivery')?.args,{option:'Express delivery'},text);
+ }
+});
