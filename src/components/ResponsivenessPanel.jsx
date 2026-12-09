@@ -56,6 +56,28 @@ export function LatencyBudgets({budgets}){
  </section>;
 }
 
+// Instant first (2026.12.09): answer time by source. Approved instant replies aim for under 1 second; answers that need
+// a knowledge check, and other answers, aim for under 2 seconds. Typed chat is server time to the answer; voice is from
+// the visitor stopping talking to the first words of the answer.
+export function AnswerSources({sources}){
+ if(!Array.isArray(sources)||!sources.length)return null;
+ return <section className="mt-6" aria-label="Speed by answer source">
+  <h4 className="text-sm font-semibold">Speed by answer source</h4>
+  <p className="mt-1 text-xs text-muted-foreground">Approved instant replies are used first, aiming for under 1 second. When the assistant needs to check something it uses your knowledge, aiming for under 2 seconds.</p>
+  <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[640px] text-sm">
+   <thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="py-2 pr-3 font-medium">Source</th><th className="py-2 pr-3 font-medium">Aim</th><th className="py-2 pr-3 font-medium">Typical (median)</th><th className="py-2 pr-3 font-medium">95% within</th><th className="py-2 pr-3 font-medium">Within the aim</th><th className="py-2 font-medium">Measured</th></tr></thead>
+   <tbody>{sources.map(row=><tr key={row.key} className="border-b last:border-0 align-top">
+    <td className="py-2 pr-3"><span className="font-medium">{row.label}</span><span className="block text-xs text-muted-foreground">{CHANNELS[row.channel]}</span></td>
+    <td className="py-2 pr-3 tabular-nums">{seconds(row.target_ms)}</td>
+    <td className="py-2 pr-3 tabular-nums">{row.median_ms===null?<span className="text-muted-foreground">Not enough data</span>:seconds(row.median_ms)}</td>
+    <td className="py-2 pr-3 tabular-nums">{row.p95_ms===null?<span className="text-muted-foreground">No data</span>:seconds(row.p95_ms)}</td>
+    <td className="py-2 pr-3 tabular-nums">{row.within_rate===null?<span className="text-muted-foreground">No data</span>:row.within_rate+'%'}</td>
+    <td className="py-2 tabular-nums">{row.samples.toLocaleString('en-GB')}</td>
+   </tr>)}</tbody>
+  </table></div>
+ </section>;
+}
+
 export default function ResponsivenessPanel({data,staff=false,onReferenceSaved}){
  if(!data)return null;
  const groups=Object.keys(CHANNELS).map(channel=>[channel,data.rows.filter(row=>row.channel===channel)]).filter(([,rows])=>rows.length);
@@ -73,6 +95,7 @@ export default function ResponsivenessPanel({data,staff=false,onReferenceSaved})
      <td className="py-2"><Comparison row={row}/></td></tr>)}</tbody>)}
   </table></div>
   <p className="mt-3 text-xs text-muted-foreground">{ref?<>ChatGPT reference measured {ref.measured_on||'(date not given)'} by {METHOD_LABELS[ref.method]||'other measurement'}{ref.notes?' · '+ref.notes:''}. 100% means as fast as ChatGPT. ChatGPT answers from general knowledge; Engage also checks every answer against your approved knowledge, which takes a little extra time.</>:'No ChatGPT reference has been entered yet, so the comparison column is empty.'} The typical figure needs at least {data.minimums.median} replies, and the 95% figure at least {data.minimums.p95}.</p>
+  <AnswerSources sources={data.sources}/>
   <LatencyBudgets budgets={data.budgets}/>
   {staff&&<ReferenceForm reference={ref} onSaved={onReferenceSaved}/>}
  </article>;

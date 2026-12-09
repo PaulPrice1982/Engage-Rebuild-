@@ -24,7 +24,7 @@ import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
-import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
+import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply} from '../../shared/answer-first.ts';
 import {instantFollowUp} from '../../shared/live-turn-plan.ts';
 import {instantReplyDigest} from '../../shared/usage-hits.ts';
 import {streamEvidence} from '../../shared/ai-stream.ts';
@@ -107,6 +107,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const internal=workspace.access_mode==='internal';
     return Response.json({error:internal?'Sign in with an authorised staff account to use this assistant.':'This website is not enabled for this assistant.',signInRequired:internal},{status:403});
   }
+  // Instant first (2026.12.09): a message that matches an approved instant reply starts loading the approved knowledge
+  // its evidence re-check needs now, alongside admission, so the instant reply is not kept waiting for it later.
+  if(!rehearsal&&!warm)startInstantCheck(base44.asServiceRole,workspace,visitorText);
   const review=await knowledgeReviewTurn(req,body,base44,workspace.id);
   if(review)return review;
   const testRequested=body.testHarness===true&&guidedHandoffEnabled()&&normaliseOrigin(req.headers.get('origin'))===normaliseOrigin(process.env.PUBLIC_ORIGIN);
@@ -265,8 +268,14 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     return Response.json({error:'A newer message in this conversation replaced this reply.',superseded:true,conversationId:conversation.id},{status:409});
    }
   }
-  if(answerFirstEnabled()&&!rehearsal&&!warm&&!answerFirstBlocked(conversation,body)){
+  // Instant first (2026.12.09): an approved reply is used only when it fits the conversation (instantFit): not while a
+  // form or booking step is open, and not when the visitor may be answering the assistant's last question. A match that
+  // does not fit is recorded on the turn (instant_skipped) so the dashboard can show why the normal path answered.
+  const instantSkipped=answerFirstEnabled()&&!rehearsal&&!warm?instantFit({conversation,body,message:visitorText,state:visitorState}):'';
+  let skippedMatch=instantSkipped&&matchInstantReply(workspace,visitorText)?instantSkipped:'';
+  if(answerFirstEnabled()&&!rehearsal&&!warm&&!instantSkipped){
    const instant=await instantAnswer(service,workspace,conversation,visitorText).catch(()=>null);
+   if(instant?.skipped)skippedMatch=String(instant.skipped);
    if(instant?.answer){
     // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
     // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
@@ -280,7 +289,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
      const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
      return setWebPosition(s,{version:instant.entry.version,route:instant.entry.route,node:instant.entry.node,stack:kept});},'route');
-    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
+    const turnTrace={version:2,engine:'instant',channel,delivery:'instant_reply',answer_source:'instant',match:instant.how,proposal_id:instant.proposal_id,instant_reply:instantReplyDigest(workspace.id,instant.question),evidence:(instant.evidence||[]).map((e:any)=>e.source_id),
      ...(instant.entry?{conversationWeb:{route:instant.entry.route,node:instant.entry.node}}:{}),factChanges:changedConcepts(initialState,visitorState),
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
@@ -320,7 +329,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
-    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,
+    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,
     // The index read at the start of this turn is used for every lookup in it, so no read runs between Live's rounds.
     search:async(query:string,limit:number)=>{const index=await livePrefetch.index;return index?.search?index.search(query,false,limit):[];}});
   }

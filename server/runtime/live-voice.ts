@@ -52,7 +52,8 @@ import {formInstructions,readLiveForm,withoutFormQuestions,formQuestionSoFar,onF
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
-import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
+import {liveApprovedAnswers,liveVoiceClass,voiceInstantReply} from '../shared/answer-first.ts';
+import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode} from './live-brain-voice.ts';
 import {handoffConfig} from '../shared/handoff.ts';
@@ -487,6 +488,22 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      answerStatus:category==='takeover'?'out_of_scope':'policy_refused',stopVoice:false,policy:null,route:'refuse',redactCard:false};
     if(decision&&guardNote!==GUARDED_VOICE_NOTE){guardNote=GUARDED_VOICE_NOTE;sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});}
     return decision;},
+   // Instant first (2026.12.09): an approved instant reply that fits is said word for word before Live's own reply or any
+   // knowledge lookup (answer-first.ts voiceInstantReply). Not while a form, or times to choose from, are on screen, and
+   // not when the words may answer the question the last reply asked. Recorded as a normal spoken turn: the visitor's
+   // words (saveVisitor), the reply with an instant turn trace (usage counts and the responsiveness dashboard), the
+   // conversation's message count and anything this call has learned.
+   instant:(text:string)=>voiceInstantReply({workspace,approved:liveApproved,message:text,lastReply:lastAgentText,
+    formOpen:!!entry.formActive||live.form?.status==='open'||!!live.formShown||['details_required','finding_time'].includes(String(live.bd?.state||live.keptBd?.state||'')),
+    answerOnly:!!guardNote||engagementMode(live.state)==='answer_only'}),
+   saveInstant:async({instant,text,message,timings}:any)=>{if(!message)return null;const said=String(instant.said||instant.answer);lastAgentText=said;
+    const gap=Number(lastVisitor.at)-Date.now();if(gap>=0&&gap<2000)await new Promise(resolve=>setTimeout(resolve,gap+2));
+    const reply=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:said,sources:[],grounded:true,answer_status:'answered',
+     turn_trace:{version:2,engine:'instant',channel:'voice',delivery:'instant_reply',answer_source:'instant',match:instant.how,...(instant.proposal_id?{proposal_id:instant.proposal_id}:{}),instant_reply:instantReplyDigest(workspace.id,instant.question),timings}});
+    await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);
+     await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(text||'').slice(0,160),...liveConversationPatch(fresh,live)});});
+    const bd=liveBd(live);live.ops.length=0;live.bd=null;live.formDirty=false;
+    return {messageId:reply.id,sources:[],grounded:true,bd,answer:said};},
    saveGuard:async({decision,message}:any)=>{if(!message)return null;lastAgentText=String(decision.reply||'');
     if(decision.kind==='scope'){
      // Booking without the form: the step whose line was just said is opened now, as booking_options would.

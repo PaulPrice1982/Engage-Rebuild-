@@ -100,13 +100,19 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
  };
  return Object.assign(memo,{clear:()=>kept.clear()});
 }
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures}:{
+// instant and saveInstant (instant first, 2026.12.09): once the visitor's words are transcribed and pass the guards, an
+// approved instant reply that fits the conversation (answer-first.ts voiceInstantReply) is said word for word straight
+// away: Live's own reply and any knowledge lookup it asked for are cancelled, exactly as for a guarded turn, and the
+// approved wording is what is saved. Speech end to the first audio of that reply is kept as an instant sample.
+export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
  figures?:{support:()=>string[],onCut:()=>void},
  formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,prefetch?:(name:string,args:any)=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
- classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>}){
+ classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>,
+ instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>}){
+ let instantAudio=false,instantStarted=0;
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false,serverLookupMs:number|null=null;
  const early=(name:any,args:any)=>{if(!prefetch||!PREFETCHABLE.has(String(name||'')))return;let parsed:any=args;if(typeof args==='string'){try{parsed=JSON.parse(args||'{}');}catch{return;}}try{prefetch(String(name),parsed);}catch{}};
  // v0.7 live (review F13): OpenAI transcribes the visitor's speech separately, so Live's reply (response.done) can arrive
@@ -117,7 +123,8 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  // Lookups from earlier in this call: a figure found then is not new when Live repeats it.
  const earlier:string[]=[];
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
- const samples={useful:[] as number[],holding:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
+ // Instant first: speech end to first audio by answer source (instant, knowledge, model), so the dashboard can show each.
+ const samples={useful:[] as number[],holding:[] as number[],instant:[] as number[],knowledge:[] as number[],model:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
  // The spoken transcript so far, per response, and the responses stopped by formCut (with the text kept).
  const spoken=new Map<string,string>(),cut=new Map<string,{kept:string,kind:'form'|'figure'}>();
  // H-REL-2: this turn's other lookup results, earlier ones in the call, and everything the visitor has said in the call.
@@ -129,7 +136,9 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
   // playing, so this delays nothing the visitor hears); history never shows an answer above its question.
   await visitorSaved;
   const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
-   ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{})};
+   ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{}),answer_source:lookups.length?'knowledge':'model'};
+  // The start of the answer itself (after any holding line), as for useful_samples.
+  if(!interrupted&&speechStopped&&(lastAudio||firstAudio))keep(lookups.length?samples.knowledge:samples.model,(lastAudio||firstAudio)-speechStopped);
   const audit=auditReply(text,{lookups:[...lookups,...earlier,core],visitor:question});
   const reply=await saveAgent({text,interrupted,timings,audit,lookups,...(cutKind==='form'?{formCut:true}:cutKind==='figure'?{figureCut:true}:{})}).catch(()=>null);
   onTurn({question,reply:{answer:text,...(reply||{})},interrupted});
@@ -150,6 +159,16 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      const text=redactCardNumbers(raw);
      question=text;visitorSaid.push(text);if(visitorSaid.length>40)visitorSaid.shift();visitorSaved=saveVisitor(text).catch(()=>null);
      const decision=screen?.(raw)||null;guarded=!!decision;
+     // Instant first: an approved reply that fits is said now, before Live's own reply or any lookup.
+     const hit=decision?null:instant?.(text)||null;
+     if(hit?.answer){
+      guarded=true;lookups=[];firstAudio=0;instantAudio=true;instantStarted=now();
+      send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
+      send({type:'response.create',response:{tool_choice:'none',instructions:'Say exactly the following, word for word, and nothing else: '+JSON.stringify(String(hit.said||hit.answer))}});
+      const saved=visitorSaved,timings={answer_ready_ms:speechStopped?Math.max(0,instantStarted-speechStopped):0,response_class:'instant',answer_source:'instant'};
+      void saved.then(async message=>{const reply=await (saveInstant?saveInstant({instant:hit,text,message,timings}):Promise.resolve(null)).catch(()=>null);
+       if(!closed)onTurn({question:text,reply:{answer:String(hit.said||hit.answer),grounded:true,sources:[],bd:null,responseClass:'instant',...(reply||{})},interrupted:false});});
+     }
      if(decision){
       lookups=[];
       send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
@@ -168,7 +187,9 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      if(stop||figure){cut.set(id,{kept:(stop||figure)!.kept,kind:stop?'form':'figure'});if(cut.size>8)cut.delete(cut.keys().next().value as string);send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});if(stop)onFormCut?.();else figures!.onCut();}
      break;}
     case 'response.function_call_arguments.done':early(event.name,event.arguments);break;
-    case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;onState('speaking');break;
+    case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;
+     if(instantAudio){instantAudio=false;if(speechStopped)keep(samples.instant,lastAudio-speechStopped);}
+     onState('speaking');break;
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
     case 'response.done':{
      const doneAt=now();
@@ -201,9 +222,13 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       // RC2.1 speed: a knowledge search does not use the saved visitor message, so with prefetch on it does not wait for
       // that save; every other lookup (details, guidance, booking) still does. The reply is still saved after it.
       if(!prefetch||!calls.every((call:any)=>PREFETCHABLE.has(String(call.name||''))))await visitorSaved;
-      for(const call of calls){
-       let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
-       const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
+      // Instant first (2026.12.09): several knowledge searches in one reply run together (read-only); results are still
+      // given to Live in the order it asked. Any other lookup runs on its own, in order.
+      const parsed=calls.map((call:any)=>{let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}return {call,args};});
+      const lookup=({call,args}:any)=>tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
+      const together=parsed.length>1&&parsed.every(({call}:any)=>call.name==='search_knowledge')?parsed.map(lookup):null;
+      for(const [index,{call,args}] of parsed.entries()){
+       const result=await (together?together[index]:lookup({call,args}));
        if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));else if(figures)toolOut.push(JSON.stringify(result));
        send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
       }
@@ -221,6 +246,9 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
    }
   },
   close(){closed=true;},
-  stats:()=>({useful_samples:[...samples.useful],holding_samples:[...samples.holding]}),
+  // simple_samples and grounded_samples feed the latency budgets (latency-budgets.ts): instant replies are simple,
+  // every other useful answer is grounded. instant/knowledge/model_samples are speech end to first audio by source.
+  stats:()=>({useful_samples:[...samples.useful],holding_samples:[...samples.holding],simple_samples:[...samples.instant],grounded_samples:[...samples.useful],
+   instant_samples:[...samples.instant],knowledge_samples:[...samples.knowledge],model_samples:[...samples.model]}),
  };
 }

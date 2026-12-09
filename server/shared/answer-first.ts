@@ -16,26 +16,50 @@
 // its first step, so the next turn continues the journey (FLOW-02, node entry by linked reply or alias).
 // ENGAGE_ANSWER_FIRST=off switches the whole path off (the full path then answers every turn).
 import {normaliseQuestion} from './answer-cache.ts';
-import {similarQuestion} from './instant-match.ts';
+import {similarQuestion,meaningWords} from './instant-match.ts';
 import {instantReplies,unsupportedFigures,removedQuestion} from './instant-replies.ts';
 import {UNCONFIRMED_CLAIM} from './transcript-import.ts';
+import {outstandingQuestion} from './live-turn-plan.ts';
+import {readState} from './conversation-state.ts';
 
 export const answerFirstEnabled=(env:any=process.env)=>String(env.ENGAGE_ANSWER_FIRST||'').toLowerCase()!=='off';
-const TEXT_TTL_MS=30_000;
+// Instant first (2026.12.09): the approved knowledge text is keyed on the knowledge revision (a fingerprint of every
+// approved source, so a withdrawn or changed source is seen on the very next turn), and is kept for REVISION_TTL_MS when
+// that revision is known, as the core pack is (live-core.ts). Without a revision it is kept for TEXT_TTL_MS, as before.
+// Reading every approved chunk again every 30 seconds put a full knowledge read in front of most instant replies.
+const TEXT_TTL_MS=30_000,REVISION_TTL_MS=2*60*1000;
 const textCache=new Map<string,{revision:string,text:string,at:number}>();
-export const clearAnswerFirstCache=()=>textCache.clear();
+// A read already under way for the same revision is shared, so the early start (startInstantCheck) and the check
+// itself never read the knowledge twice.
+const reading=new Map<string,Promise<string>>();
+export const clearAnswerFirstCache=()=>{textCache.clear();reading.clear();};
 
 export async function approvedTextFor(service:any,workspaceId:string,{now=Date.now()}:{now?:number}={}){
  const revision=typeof service?.knowledgeSourceRevision==='function'?String(await service.knowledgeSourceRevision(workspaceId).catch(()=>'')):'';
  const cached=textCache.get(workspaceId);
- if(cached&&cached.revision===revision&&now-cached.at<TEXT_TTL_MS)return cached.text;
- const {approvedWorkspaceSources,workspaceKnowledgeChunks}=await import('./knowledge-review.ts');
- const sources=await approvedWorkspaceSources(service,workspaceId);
- const chunks=await workspaceKnowledgeChunks(service,workspaceId,sources);
- const text=chunks.map((c:any)=>String(c?.content||'')).join('\n');
- textCache.set(workspaceId,{revision,text,at:now});
- if(textCache.size>2000)textCache.delete(textCache.keys().next().value!);
- return text;
+ if(cached&&cached.revision===revision&&now-cached.at<(revision?REVISION_TTL_MS:TEXT_TTL_MS))return cached.text;
+ const key=workspaceId+'|'+revision;
+ const pending=reading.get(key);
+ if(pending)return pending;
+ const read=(async()=>{
+  const {approvedWorkspaceSources,workspaceKnowledgeChunks}=await import('./knowledge-review.ts');
+  const sources=await approvedWorkspaceSources(service,workspaceId);
+  const chunks=await workspaceKnowledgeChunks(service,workspaceId,sources);
+  const text=chunks.map((c:any)=>String(c?.content||'')).join('\n');
+  textCache.set(workspaceId,{revision,text,at:now});
+  if(textCache.size>2000)textCache.delete(textCache.keys().next().value!);
+  return text;
+ })();
+ reading.set(key,read);
+ try{return await read;}finally{if(reading.get(key)===read)reading.delete(key);}
+}
+
+// Instant first: called as soon as the workspace is known, before the turn is admitted and recorded. When the message
+// matches an approved reply (a pure check, no I/O), the approved knowledge the evidence re-check needs starts loading
+// now, alongside admission, instead of after it. Nothing is decided here and nothing is released early.
+export function startInstantCheck(service:any,workspace:any,message:string){
+ if(!answerFirstEnabled()||!matchInstantReply(workspace,message))return;
+ void approvedTextFor(service,workspace.id).catch(()=>'');
 }
 
 export function supportedNow(answer:string,approvedText:string){
@@ -76,7 +100,37 @@ export function flowEntryFor(graph:any,reply:any){
 export function answerFirstBlocked(conversation:any,body:any){
  if(body?.formVersion!==undefined||body?.fieldEdits)return 'form';
  if(conversation?.voice_form?.active)return 'form';
+ // Instant first (2026.12.09): the form ChatGPT Live put on screen (live-form.ts) counts too, until it is sent.
+ if(conversation?.live_form?.status==='open'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length&&conversation?.bd_state!=='requested')return 'form';
  if(['details_required','finding_time','collecting_details'].includes(String(conversation?.bd_state||'')))return 'booking';
+ return '';
+}
+
+// Instant first (2026.12.09): whether the visitor's message may be their answer to the question the assistant last
+// asked. Any content word in common with that question counts ("When is the wedding?" then "Do you do wedding dresses
+// in lace?"), so this errs towards the normal path, which records the answer. An unrelated question ("What are your
+// opening hours?") is still answered instantly, and the outstanding question is asked again after it.
+export function answersAssistantQuestion(question:string,message:string){
+ const asked=meaningWords(String(question||''));
+ if(!asked.size)return false;
+ for(const word of meaningWords(String(message||'')))if(asked.has(word))return true;
+ return false;
+}
+// The question a reply ends with, or '' (voice keeps no outstanding-question record, so its last reply is used).
+export function closingQuestion(reply:string){
+ const text=String(reply||'').trim();
+ if(!/\?\s*["'”’)]?\s*$/.test(text))return '';
+ const parts=text.split(/(?<=[.!?])\s+/);
+ return parts[parts.length-1]||'';
+}
+// Why an instant reply would not fit this turn, or '' when it fits: the visitor is in a form or booking step, or may be
+// answering the assistant's own question. A message carrying details the approved answer does not cover (an extra
+// topic, a date, a number, a name, a negation) never matches in the first place (instant-match.ts).
+export function instantFit({conversation,body={},message,state,lastQuestion=''}:{conversation:any,body?:any,message:string,state?:any,lastQuestion?:string}){
+ const blocked=answerFirstBlocked(conversation,body);
+ if(blocked)return blocked;
+ const question=lastQuestion||outstandingQuestion(conversation,state||readState(conversation),[])?.wording||'';
+ if(question&&answersAssistantQuestion(question,message))return 'answering';
  return '';
 }
 
@@ -111,6 +165,31 @@ export async function liveApprovedAnswers(service:any,workspace:any){
  const approved=await approvedTextFor(service,workspace.id).catch(()=>null);
  if(approved===null)return [];
  return usable.filter(r=>supportedNow(r.answer,approved)).map(r=>({question:String(r.question),answer:String(r.answer)}));
+}
+
+// Instant first on Live voice (2026.12.09). The visitor's words, once transcribed, are checked against the accepted
+// replies before anything else is done with them. On a match that fits the conversation, the server stops Live's own
+// reply (and any knowledge lookup it was about to make) and has Live say the approved answer word for word, as it does
+// for a guarded turn (live-brain-voice.ts). Pure; no I/O:
+//  - approved: the replies re-checked against approved knowledge at call start (liveApprovedAnswers), so a reply whose
+//    figures or claim words are no longer in approved knowledge is never said;
+//  - blocked while a form or booking step is on screen (formOpen), or when the words may answer the question the last
+//    reply asked (the same guards as typed chat, instantFit);
+//  - the follow-up is the same as typed chat: an outstanding question is asked again after the answer, unless the
+//    visitor only wants answers.
+// Returns {answer, question, how, proposal_id, said} on a fitting match, {skipped:reason} when one matched but does not
+// fit, and null otherwise.
+export function voiceInstantReply({workspace,approved,message,formOpen=false,lastReply='',answerOnly=false}:{workspace:any,approved:{question:string,answer:string}[],message:string,formOpen?:boolean,lastReply?:string,answerOnly?:boolean}){
+ if(!answerFirstEnabled())return null;
+ const found=matchInstantReply(workspace,message);
+ if(!found)return null;
+ if(!(approved||[]).some(a=>a.question===found.reply.question&&a.answer===found.reply.answer))return {skipped:'evidence_changed'};
+ if(formOpen)return {skipped:'form'};
+ const asked=closingQuestion(lastReply);
+ if(asked&&answersAssistantQuestion(asked,message))return {skipped:'answering'};
+ const answer=String(found.reply.answer);
+ const follow=asked&&!answerOnly&&!/\?\s*["'”’)]?\s*$/.test(answer)?asked:'';
+ return {answer,said:follow?answer+' '+follow:answer,question:String(found.reply.question),how:found.how,proposal_id:String(found.reply.proposal_id||'')};
 }
 
 // Live voice turn class for timing records: instant when the question matched an accepted reply and Live answered it

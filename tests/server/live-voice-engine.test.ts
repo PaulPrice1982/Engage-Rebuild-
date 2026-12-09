@@ -36,7 +36,12 @@ test('a spoken turn: visitor saved, holding line, lookup, answer saved and shown
  await brain.handle(done([msg('Yes, the Aurora comes in sizes 8 to 16, so a 14 is fine.')]));
  assert.deepEqual(saved,[['visitor','Do you have the Aurora in a 14?'],['agent','Yes, the Aurora comes in sizes 8 to 16, so a 14 is fine.',true]]);
  assert.equal(turns[0].question,'Do you have the Aurora in a 14?');assert.equal(turns[0].reply.bd.state,'link_offered');assert.equal(turns[0].interrupted,false);
- assert.deepEqual(brain.stats(),{useful_samples:[1100],holding_samples:[400]},'Holding line at 0.4 s, answer at 1.1 s after the visitor stopped');
+ // Changed 2026.12.09 (instant first): the call's stats now also keep samples by answer source and the simple/grounded
+ // split for the latency budgets, so an exact match on the whole object was wrong; the two original samples are unchanged,
+ // and this looked-up answer is recorded as a knowledge (grounded) answer.
+ const {useful_samples,holding_samples,knowledge_samples,grounded_samples,instant_samples}=brain.stats();
+ assert.deepEqual({useful_samples,holding_samples},{useful_samples:[1100],holding_samples:[400]},'Holding line at 0.4 s, answer at 1.1 s after the visitor stopped');
+ assert.deepEqual({knowledge_samples,grounded_samples,instant_samples},{knowledge_samples:[1100],grounded_samples:[1100],instant_samples:[]});
  await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Actually, what about colours?'});
  await brain.handle(done([msg('We have ivory and')],'cancelled'));
  assert.equal(turns[1].interrupted,true,'Talked over: marked as interrupted');

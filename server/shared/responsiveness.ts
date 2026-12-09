@@ -67,6 +67,42 @@ export function compare(median:number|null,reference:number|undefined){
  return {reference_ms:reference,difference_ms:median-reference,speed_index:Math.min(200,Math.round(reference/Math.max(1,median)*100))};
 }
 
+// Instant first (2026.12.09): which source answered a turn. instant: an approved instant reply, said word for word;
+// knowledge: an answer looked up in approved knowledge this turn (or a kept answer that was); model: an answer written
+// from what the assistant was already given (core knowledge, approved answers, the conversation). Fixed wording (guards,
+// repeated questions, handover lines) is ''. Turns recorded before answer_source was kept are worked out from their trace.
+export type AnswerSource='instant'|'knowledge'|'model';
+export const ANSWER_SOURCES:AnswerSource[]=['instant','knowledge','model'];
+// The product owner's aims: an instant reply under 1 second, an answer that needs checking under 2 seconds.
+export const SOURCE_TARGETS:Record<AnswerSource,number>={instant:1000,knowledge:2000,model:2000};
+export const SOURCE_LABELS:Record<AnswerSource,string>={instant:'Instant replies',knowledge:'Knowledge answers',model:'Other answers'};
+export function answerSource(trace:any):AnswerSource|''{
+ if(!trace||typeof trace!=='object')return '';
+ if(ANSWER_SOURCES.includes(trace.answer_source))return trace.answer_source;
+ if(trace.engine==='instant'||trace.delivery==='instant_reply')return 'instant';
+ if(trace.delivery==='answer_cache'||trace.delivery==='instant_match')return 'knowledge';
+ if(trace.engine==='live'&&trace.answer_status==='answered'&&!trace.guard)return (Array.isArray(trace.lookups)&&trace.lookups.includes('search_knowledge'))||(trace.channel==='voice'&&Array.isArray(trace.evidence)&&trace.evidence.length)?'knowledge':'model';
+ if(trace.delivery==='generated')return (Array.isArray(trace.evidence)&&trace.evidence.length)||Number(trace.timings?.knowledge_fetch_ms)>0?'knowledge':'model';
+ return '';
+}
+// Answer time by source and channel. Typed chat: server time to the answer (answer_ready_ms); voice: from the visitor
+// stopping talking to the first audio of the answer, from the call's own samples (instant_samples, knowledge_samples,
+// model_samples). within_rate is the share of replies inside the aim.
+export function sourceBreakdown({traces=[],sessions=[]}:{traces?:any[],sessions?:any[]}){
+ const values:Record<string,number[]>={};
+ const add=(key:string,value:any)=>{const v=finite(value);if(v!==null)(values[key]||=[]).push(v);};
+ for(const trace of traces){
+  const source=answerSource(trace);if(!source)continue;
+  if(trace.channel==='voice')continue;
+  add('text_'+source,trace.timings?.answer_ready_ms);
+ }
+ for(const row of sessions){const v=row?.voice_timing||{};for(const source of ANSWER_SOURCES)for(const value of Array.isArray(v[source+'_samples'])?v[source+'_samples']:[])add('voice_'+source,value);}
+ return (['text','voice'] as const).flatMap(channel=>ANSWER_SOURCES.map(source=>{
+  const list=values[channel+'_'+source]||[],target=SOURCE_TARGETS[source];
+  return {key:channel+'_'+source,channel,source,label:SOURCE_LABELS[source],target_ms:target,...stats(list),within_rate:list.length?Math.round(list.filter(v=>v<=target).length/list.length*1000)/10:null};
+ }));
+}
+
 // testConversations: ids of Try assistant conversations, which are left out so tests never distort the figures.
 export function responsiveness({messages=[],usage=[],from,to,reference=null,testConversations=new Set<string>()}:{messages?:any[],usage?:any[],from:Date,to:Date,reference?:any,testConversations?:Set<string>}){
  const inWindow=(row:any)=>{const at=Date.parse(row?.created_date||'');return Number.isFinite(at)&&at>=from.getTime()&&at<to.getTime();};
@@ -100,5 +136,7 @@ export function responsiveness({messages=[],usage=[],from,to,reference=null,test
  return {rows,kept_answer_rate:kept+generated?Math.round(kept/(kept+generated)*100):null,turns:traces.length,voice_sessions:voiceSessions.length,
   reference:ref,minimums:{median:MIN_MEDIAN,p95:MIN_P95},
   // TECH-03: the Master Requirements p95 budgets, with misses listed (measurement only).
-  budgets:latencyBudgets({traces,sessions:voiceSessions})};
+  budgets:latencyBudgets({traces,sessions:voiceSessions}),
+  // Instant first (2026.12.09): answer time by source (instant reply, knowledge, other) against the 1 s and 2 s aims.
+  sources:sourceBreakdown({traces,sessions:voiceSessions})};
 }

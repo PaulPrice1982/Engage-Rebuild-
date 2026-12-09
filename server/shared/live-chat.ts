@@ -288,7 +288,9 @@ export async function liveChatTurn(ctx:any){
   return auditReply(text,{lookups:known,visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}).ok?text:nextHoldingLine([]);
  };
  let coreText='';
- const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
+ // Instant first (2026.12.09): when the first words (a holding line) reached the visitor, for the responsiveness dashboard.
+ let firstOutputMs=0;
+ const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);if(!firstOutputMs)firstOutputMs=Math.round(performance.now()-started);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
  const actionsReady=registerDetentActionTools(live,{service,workspace,conversation,channel:'text',onWaiting:holding,
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
@@ -378,13 +380,19 @@ export async function liveChatTurn(ctx:any){
  }
  // Detent Actions: the reply never claims success unless an action succeeded this turn.
  const actionTurn=finishDetentActionTurn(live,answer);answer=actionTurn.reply;
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
+ // Instant first (2026.12.09): which source answered. knowledge: Live looked the answer up in approved knowledge this
+ // turn; model: Live answered from what it was given (core pack, approved answers, the conversation). Fixed wording
+ // (a guard, a repeated question, the provider-busy line) has no source. instant_skipped: an approved instant reply
+ // matched the words but did not fit the conversation, and why (answer-first.ts instantFit).
+ const answerSource=answerStatus==='answered'&&!injection&&!plan.repeat?((result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?'knowledge':'model'):'';
+ const answerReadyMs=Math.round(performance.now()-started);
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(answerSource?{answer_source:answerSource}:{}),...(ctx.instantSkipped?{instant_skipped:String(ctx.instantSkipped)}:{}),...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
   // v0.7 provider busy: tries and failure kinds only (never provider text); a busy turn is delivered as provider_busy.
   ...(providerOutcome?.failures?.length?{provider:{attempts:providerOutcome.attempts,failures:providerOutcome.failures.map((f:any)=>f.kind),waited_ms:providerOutcome.waitedMs,recovered:answerStatus==='answered'}}:{}),...(answerStatus==='provider_busy'?{delivery:'provider_busy'}:{}),
   ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,...(figuresHeld?{figures_held:figuresHeld.count,figures_held_text:figuresHeld.removed}:{}),evidence:[...live.evidence].slice(0,20),
   ...(live.position.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),
   ...(actionTurn.trace?{detentActions:actionTurn.trace}:{}),
-  timings:{answer_ready_ms:Math.round(performance.now()-started),total_ms:Math.round(performance.now()-started),...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
+  timings:{answer_ready_ms:answerReadyMs,total_ms:answerReadyMs,first_output_ms:firstOutputMs&&firstOutputMs<answerReadyMs?firstOutputMs:answerReadyMs,...(result?.timings?{live_first_text_ms:result.timings.first_text_ms,live_total_ms:result.timings.total_ms}:{})}};
  // v0.7 live START: handover and content email on Live, as on the previous engine. When the visitor asked for a person
  // and nobody is available, that is said plainly first (ctx.handoffPrefix). A relevant content offer is added only
  // when the reply asks nothing else, and the offer is saved with the reply, never before it (content-send.ts).
