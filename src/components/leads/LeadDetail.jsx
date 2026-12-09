@@ -11,9 +11,13 @@ import { useToast } from '@/components/ui/use-toast';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import LeadAnswers from './LeadAnswers';
 import HandoverPanel from '@/components/handover/HandoverPanel';
+import MoveBookingDialog from '@/components/calendar/MoveBookingDialog';
 
 const STAGES = [['new', 'New'], ['qualifying', 'Qualifying'], ['qualified', 'Qualified'], ['follow_up', 'Follow up'], ['converted', 'Converted'], ['closed', 'Closed']];
 const CALLBACKS = [['none', 'No callback'], ['requested', 'Requested'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['cancelled', 'Cancelled'], ['completed', 'Completed'], ['no_show', 'No show']];
+// The lead's booked time, in the booking's own time zone.
+const bookedAt = (value, zone) => new Intl.DateTimeFormat('en-GB', { timeZone: zone || 'Europe/London', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+const movable = (booking) => booking?.status === 'Scheduled' && booking.reservation === 'reserved' && Date.parse(booking.start) > Date.now();
 const labelOf = (rows, value, fallback) => (rows.find(([key]) => key === value) || [null, fallback])[1];
 
 const Section = ({ title, children }) => (
@@ -32,6 +36,7 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
   const [note, setNote] = useState('');
   const [owner, setOwner] = useState({ email: '', name: '' });
   const [nextAction, setNextAction] = useState('');
+  const [moving, setMoving] = useState(false);
 
   const load = useCallback(async () => {
     setError('');
@@ -74,7 +79,7 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
   }
   if (!data) return <p className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading lead…</p>;
 
-  const { lead, answers, messages, activity } = data;
+  const { lead, answers, messages, activity, booking } = data;
   const callback=lead.request_type==='callback'||!(lead.appointment_request||lead.request_type==='enquiry'||lead.source==='enquiry');
   const inbound = messages.filter((message) => message.role === 'visitor').length;
 
@@ -139,6 +144,17 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
         </div>
 
         <div className="space-y-10">
+          {booking && (
+            <Section title="Booking">
+              <div className="space-y-3 rounded-sm border border-border p-5 text-sm">
+                <p>{booking.start ? bookedAt(booking.start, booking.timezone) + ' (' + (booking.timezone || 'Europe/London') + ')' : 'No time booked'}</p>
+                <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.status === 'Scheduled' && booking.reservation === 'reserved' ? 'Confirmed' : 'Awaiting confirmation'}{booking.movedFrom ? ' · moved from ' + bookedAt(booking.movedFrom, booking.timezone) : ''}</p>
+                {movable(booking) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : Date.parse(booking.start) > Date.now() ? 'This booking can be moved once the diary has confirmed it.' : 'This booking time has passed.'}</p>}
+              </div>
+              {moving && <MoveBookingDialog workspace={workspace} booking={{ id: booking.id, start: booking.start, timezone: booking.timezone, name: booking.name }} onClose={() => setMoving(false)} onMoved={async (_moved, message) => { setMoving(false); toast({ title: 'Booking moved', description: message }); await load(); }} />}
+            </Section>
+          )}
+
           <Section title="Stage and ownership">
             <div className="space-y-5 rounded-sm border border-border p-5">
               <div className="space-y-2">
