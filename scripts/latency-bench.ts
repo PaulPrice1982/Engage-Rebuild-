@@ -62,14 +62,18 @@ export const DEFAULT_PROFILE={
  live_voice:{vad_silence_ms:650,ttfa_ms:500,tool_call_ms:700,sideband_one_way_ms:40,playout_ms:60,holding_with_lookup:true,slow_first_ttfa_ms:2600},
  voice_pipeline:{stt_ms:350,tts_first_audio_ms:450,progress_delay_ms:800,holding_clip_ms:150},
 };
-export const TARGETS={instant:1000,checked:2000};
+// User targets set on 09/12/2026 (p95, first audible or visible reply): instant replies (known answers, no model call)
+// under 1 s; replies that need validation (own_question, the visitor's answer checked and saved) under 2 s; replies that
+// need larger checks first (slow_first) under 2.5 s, with something heard well before that. Plain and checked questions
+// keep the 2 s target of 08/12/2026. own_question was 1 s and slow_first 2 s before; both now follow the user's targets.
+export const TARGETS={instant:1000,checked:2000,validated:2000,larger:2500};
 export const CLASSES=['instant','own_question','plain','checked','slow_first'] as const;
 export const CLASS_LABEL:Record<string,string>={instant:'Instant (pre-answered)',own_question:'Reply to the assistant\'s question',plain:'Plain new question',checked:'Checked question (price, date, condition)',slow_first:'Slow first Live round (over 2 s)'};
 // Target clarified by the product owner (08/12/2026): the FIRST response counts. Instant replies: the answer itself
 // starts within 1 s (judged on the first useful answer). Replies to the assistant's own questions: a first response within
 // 1 s. Anything that needs a lookup or check: within 2 s the visitor sees or hears the start of the answer or a holding
 // line (judged on the first response); the full answer may then take 5 to 7.5 s.
-export const TARGET_FOR:Record<string,number>={instant:TARGETS.instant,own_question:TARGETS.instant,plain:TARGETS.checked,checked:TARGETS.checked,slow_first:TARGETS.checked};
+export const TARGET_FOR:Record<string,number>={instant:TARGETS.instant,own_question:TARGETS.validated,plain:TARGETS.checked,checked:TARGETS.checked,slow_first:TARGETS.larger};
 export const JUDGED_ON:Record<string,'first'|'useful'>={instant:'useful',own_question:'first',plain:'first',checked:'first',slow_first:'first'};
 // Reply types per path. The earlier engine (converse) has no Live round, so no slow-first-round case.
 export const PATH_CLASSES:Record<string,readonly string[]>={typed_browser:CLASSES,typed:CLASSES,converse:['instant','own_question','plain','checked'],live_voice:CLASSES,typed_browser_buffered:CLASSES};
@@ -189,7 +193,7 @@ function liveTextStub(profile:any){
 // so the turn-detection silence is included): first = the first thing seen or heard (a holding line or the answer),
 // useful = the start of the actual answer, full = the whole reply in place (typed only; null for voice).
 type Sample={path:string,cls:string,first:number,useful:number,full:number|null,holding:boolean,server_ms:number|null,delivery:string,engine:string,ok:boolean,error?:string,stages?:any,live_rounds?:number};
-const STAGES=['knowledge_fetch_ms','answer_generation_ms','answer_verification_ms','qualification_ms','live_first_text_ms','total_ms','server_tool_to_response_create_ms'];
+const STAGES=['knowledge_fetch_ms','answer_generation_ms','answer_verification_ms','qualification_ms','live_first_text_ms','total_ms','server_tool_to_response_create_ms','engage_release_ms','server_holding_sent_ms'];
 // Live model rounds in a typed turn: one when Live answered (or only saved a detail) in its first response, two when it
 // asked for a lookup first. Read from the turn trace's recorded tool calls; 0 when Live was not used.
 const liveRounds=(trace:any)=>trace?.engine!=='live'||trace?.delivery==='guard'||trace?.delivery==='repeat_question'?0:(Array.isArray(trace?.lookups)&&trace.lookups.some((n:string)=>n!=='record_details')?2:1);
@@ -216,8 +220,8 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
   const {useLiveTurn}=await import('../server/shared/live-chat.ts');useLiveTurn(liveTextStub(profile));
   const {useLiveVoiceTransport}=await import('../server/runtime/live-voice.ts');
   const sockets:FakeSocket[]=[];
-  class FakeSocket extends EventEmitter{readyState=1;sent:any[]=[];onSend:((event:any)=>void)|null=null;constructor(){super();sockets.push(this);queueMicrotask(()=>this.emit('open'));}
-   send(raw:string){const event=JSON.parse(raw);this.sent.push(event);this.onSend?.(event);}close(){if(this.readyState===3)return;this.readyState=3;this.emit('close');}terminate(){this.close();}}
+  class FakeSocket extends EventEmitter{readyState=1;sent:any[]=[];onSend:((event:any)=>void)|null=null;watch:((event:any)=>void)|null=null;constructor(){super();sockets.push(this);queueMicrotask(()=>this.emit('open'));}
+   send(raw:string){const event=JSON.parse(raw);this.sent.push(event);this.onSend?.(event);this.watch?.(event);}close(){if(this.readyState===3)return;this.readyState=3;this.emit('close');}terminate(){this.close();}}
   useLiveVoiceTransport({Socket:FakeSocket,openLiveCall:async()=>({sdp:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',url:'wss://realtime.invalid/x',hangup:async()=>{}})});
   const {createApp}=await import('../server/app.ts');
   const app=await createApp();const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
@@ -272,6 +276,8 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
   const converseTurn=async(message:string,conv:any)=>{
    const vp=profile.voice_pipeline;const started=performance.now();
    await sleep(jitter(vp.stt_ms));
+   // Engage's own time on a spoken turn: from the transcript reaching the handler to the answer released to speech.
+   const engageStart=performance.now();
    let released:number|null=null;
    const req=new Request(base+'/api/functions/converseWithAgent',{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN,'x-forwarded-for':conv.addr},
     body:JSON.stringify({key:tenant.key,hostOrigin:ORIGIN,message,turnId:'v'+Math.random().toString(36).slice(2),conversationId:conv.id,sessionToken:conv.token,visitorId:conv.visitorId,inputMode:'voice'})});
@@ -281,7 +287,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
    const useful=((released??done)-started)+jitter(vp.tts_first_audio_ms);
    const holdingAt=vp.progress_delay_ms+jitter(vp.holding_clip_ms);
    const first=(released??done)-started>vp.progress_delay_ms?Math.min(useful,holdingAt):useful;
-   return {first,useful,holding:first<useful,data,status:response.status};
+   return {first,useful,holding:first<useful,data,status:response.status,engage:(released??done)-engageStart};
   };
   const converseSample=async(cls:string,i:number):Promise<Sample>=>{
    const conv:any={visitorId:visitor(),addr:nextIp()};
@@ -290,7 +296,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
    const list=(QUESTIONS as any)[cls];const t=await converseTurn(list[i%list.length],conv);
    const trace=conv.id?await lastTrace(conv.id):{};
    if(!(t.status===200&&!!t.data?.answer))return fail('status '+t.status+' '+String(t.data?.error||'').slice(0,80));
-   return {path:'converse',cls,first:t.first,useful:t.useful,full:null,holding:t.holding,live_rounds:liveRounds(trace),stages:stagesOf(trace),server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok:true};
+   return {path:'converse',cls,first:t.first,useful:t.useful,full:null,holding:t.holding,live_rounds:liveRounds(trace),stages:{...stagesOf(trace),engage_release_ms:Math.round(t.engage)},server_ms:Number(trace?.timings?.answer_ready_ms)||null,delivery:String(trace.delivery||''),engine:String(trace.engine||''),ok:true};
   };
 
   // Typed in a real browser (Chromium through Playwright): the widget page served by Vite from src, as in
@@ -384,8 +390,10 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
   // included, as the visitor waits through it. Instant replies are given to Live in its instructions, so Live speaks them
   // with no lookup; an answer to Live's own question saves the detail and speaks the next question in one response; a
   // question gets a lookup, with a spoken holding line in the same first response when live_voice.holding_with_lookup
-  // (Live is given the short holding lines, 08/12/2026), then the answer after the lookup. Voice has no local holding
-  // line: when Live's first response is slow (slow_first), nothing is heard until it arrives.
+  // (Live is given the short holding lines, 08/12/2026), then the answer after the lookup. When Live has not begun its
+  // reply 700 ms after the speech stopped (slow_first), the server asks for a holding line from the rotation as an
+  // out-of-band response (live-brain-voice.ts, 09/12/2026); the fake model answers it after its own time to first audio,
+  // and the turn's first response is whichever is heard first. Nothing is heard sooner than that: there is no local clip.
   let starting:Promise<void>=Promise.resolve();
   const liveVoiceSample=async(cls:string,i:number):Promise<Sample>=>{
    const lv=profile.live_voice;const addr=nextIp();
@@ -397,30 +405,43 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
    const socket=sockets[before];release();
    if(start.status!==200||!socket)return fail('start '+start.status+' '+String(start.data?.error||'').slice(0,80));
    const emit=(event:any)=>socket.emit('message',Buffer.from(JSON.stringify(event)));
+   // The server's holding line on a slow turn (live-brain-voice.ts): an out-of-band response the model answers like any
+   // other, after its own time to first audio (live_voice.ttfa_ms). It is heard when its audio starts.
+   let speechEnd=0,holdingHeard=NaN,holdingN=0,transcriptAt=0,engageRelease=NaN;
+   // Engage's own time on a Live voice instant reply: from the visitor's transcript reaching Engage to Engage asking Live
+   // to say the approved reply word for word (the forced instant response.create). No provider time is in it.
+   socket.watch=(event:any)=>{if(event?.type==='response.create'&&event.response?.metadata?.kind==='instant'&&transcriptAt&&!Number.isFinite(engageRelease))engageRelease=performance.now()-transcriptAt;
+    if(event?.type!=='response.create'||event.response?.metadata?.kind!=='holding')return;const turnEnd=speechEnd,hid='h'+(++holdingN);
+    void (async()=>{emit({type:'response.created',response:{id:hid,status:'in_progress',metadata:event.response.metadata}});await sleep(jitter(lv.ttfa_ms));
+     if(turnEnd===speechEnd&&!Number.isFinite(holdingHeard))holdingHeard=performance.now()-turnEnd+jitter(lv.playout_ms);
+     emit({type:'output_audio_buffer.started',response_id:hid});
+     emit({type:'response.done',response:{id:hid,status:'completed',metadata:event.response.metadata,output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'One moment while I check.'}]}]}});
+     emit({type:'output_audio_buffer.stopped',response_id:hid});})();};
    const stop=()=>post('manageLiveVoice',{key:tenant.key,hostOrigin:ORIGIN,action:'stop',id:start.data.id,secret:start.data.secret,conversationId:start.data.conversationId,sessionToken:start.data.sessionToken},addr).catch(()=>null);
    const turn=async(text:string,kind:'speak'|'lookup'|'save',n:number)=>{
     // The visitor stops talking; turn detection waits for the silence, then commits the speech.
-    const speechEnd=performance.now();await sleep(jitter(lv.vad_silence_ms));
+    speechEnd=performance.now();holdingHeard=NaN;await sleep(jitter(lv.vad_silence_ms));
     emit({type:'input_audio_buffer.speech_stopped'});emit({type:'input_audio_buffer.committed'});
+    transcriptAt=performance.now();engageRelease=NaN;
     emit({type:'conversation.item.input_audio_transcription.completed',transcript:text});
     const id='r'+n,ttfa=SLOW_FIRST.has(text)?lv.slow_first_ttfa_ms:lv.ttfa_ms;
     const heard=()=>performance.now()-speechEnd+jitter(lv.playout_ms);
     if(kind==='speak'){
-     await sleep(jitter(ttfa));const first=heard();emit({type:'output_audio_buffer.started'});
+     await sleep(jitter(ttfa));const first=heard();emit({type:'output_audio_buffer.started',response_id:id});
      emit({type:'response.done',response:{id,status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Our showroom is open Monday to Saturday, 9am to 5pm.'}]}]}});
-     emit({type:'output_audio_buffer.stopped'});return {first,useful:first,rounds:1,tool:null as number|null};
+     emit({type:'output_audio_buffer.stopped'});return {first:Math.min(first,Number.isFinite(holdingHeard)?holdingHeard:Infinity),useful:first,rounds:1,tool:null as number|null};
     }
     const name=kind==='lookup'?'search_knowledge':'record_details';
     const args=kind==='lookup'?{query:text}:{details:text};
     const replied=new Promise<number>(resolve=>{socket.onSend=(event:any)=>{if(event.type==='response.create'&&!event.response){socket.onSend=null;resolve(performance.now());}};});
     // Saving a detail is said in the same response ("Lovely, and how soon...?"): its audio is the answer.
-    if(kind==='save'){await sleep(jitter(ttfa));const first=heard();emit({type:'output_audio_buffer.started'});
+    if(kind==='save'){await sleep(jitter(ttfa));const first=heard();emit({type:'output_audio_buffer.started',response_id:id});
      await sleep(jitter(Math.max(0,lv.tool_call_ms-lv.ttfa_ms)));
      emit({type:'response.done',response:{id,status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Lovely. How soon would you like it installed?'}]},{type:'function_call',name,call_id:'c'+n,arguments:JSON.stringify(args)}]}});
-     emit({type:'output_audio_buffer.stopped'});return {first,useful:first,rounds:1,tool:null as number|null};}
+     emit({type:'output_audio_buffer.stopped'});return {first:Math.min(first,Number.isFinite(holdingHeard)?holdingHeard:Infinity),useful:first,rounds:1,tool:null as number|null};}
     // A lookup: the holding line is spoken at the start of the first response, the function call ends it.
     let first=NaN;
-    if(lv.holding_with_lookup){await sleep(jitter(ttfa));first=heard();emit({type:'output_audio_buffer.started'});await sleep(jitter(Math.max(0,lv.tool_call_ms-lv.ttfa_ms)));}
+    if(lv.holding_with_lookup){await sleep(jitter(ttfa));first=heard();emit({type:'output_audio_buffer.started',response_id:id});await sleep(jitter(Math.max(0,lv.tool_call_ms-lv.ttfa_ms)));}
     else await sleep(jitter(ttfa-lv.ttfa_ms+lv.tool_call_ms));
     await sleep(jitter(lv.sideband_one_way_ms));
     // Server time on the Live voice path: from the tool call reaching Engage to Engage asking Live for the answer
@@ -431,10 +452,10 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
     const sent=await Promise.race([replied,sleep(15000).then(()=>NaN)]);
     if(!Number.isFinite(sent))return {first:NaN,useful:NaN,rounds:2,tool:null};
     await sleep(jitter(lv.sideband_one_way_ms));await sleep(jitter(lv.ttfa_ms));
-    const useful=heard();emit({type:'output_audio_buffer.started'});
+    const useful=heard();emit({type:'output_audio_buffer.started',response_id:id+'b'});
     emit({type:'response.done',response:{id:id+'b',status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_audio',transcript:'Here is what I found.'}]}]}});
     emit({type:'output_audio_buffer.stopped'});
-    return {first:Number.isFinite(first)?first:useful,useful,rounds:2,tool:sent-asked};
+    return {first:Math.min(Number.isFinite(first)?first:useful,Number.isFinite(holdingHeard)?holdingHeard:Infinity),useful,rounds:2,tool:sent-asked};
    };
    try{
     await sleep(50);
@@ -442,7 +463,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
     const list=(QUESTIONS as any)[cls];
     const t=await turn(list[i%list.length],cls==='instant'?'speak':cls==='own_question'?'save':'lookup',1);
     if(!Number.isFinite(t.useful))return fail('no response.create from the server');
-    return {path:'live_voice',cls,first:t.first,useful:t.useful,full:null,holding:t.first<t.useful,live_rounds:t.rounds,stages:t.tool===null?{}:{server_tool_to_response_create_ms:Math.round(t.tool)},server_ms:t.tool===null?null:Math.round(t.tool),delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:true};
+    return {path:'live_voice',cls,first:t.first,useful:t.useful,full:null,holding:t.first<t.useful,live_rounds:t.rounds,stages:{...(t.tool===null?{}:{server_tool_to_response_create_ms:Math.round(t.tool)}),...(Number.isFinite(engageRelease)?{engage_release_ms:Math.round(engageRelease)}:{})},server_ms:t.tool===null?null:Math.round(t.tool),delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:true};
    }finally{await sleep(20);await stop();}
   };
 
@@ -477,7 +498,7 @@ export function report(results:Sample[],profile:any,run:any){
   const judged=JUDGED_ON[cls],target=TARGET_FOR[cls],values=pick(judged),p95=percentile(values,95);
   const deliveries:Record<string,number>={};for(const r of set)deliveries[r.delivery||'none']=(deliveries[r.delivery||'none']||0)+1;
   const rounds:Record<string,number>={};for(const r of set)if(r.live_rounds!==undefined)rounds[String(r.live_rounds)]=(rounds[String(r.live_rounds)]||0)+1;
-  const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length)stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);}
+  const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length){stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);stages[key.replace(/_ms$/,'_p95_ms')]=percentile(v,95);if(key==='engage_release_ms')stages.engage_release_samples=v.length;}}
   const server=set.map(r=>r.server_ms).filter((v):v is number=>Number.isFinite(v as number));
   const stat=(key:'first'|'useful'|'full')=>{const v=pick(key);return {p50_ms:percentile(v,50),p95_ms:percentile(v,95)};};
   rows.push({path,cls,label:CLASS_LABEL[cls],samples:set.length,failed:set.length-good.length,judged_on:judged,target_ms:target,
