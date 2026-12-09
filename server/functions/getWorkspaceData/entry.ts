@@ -23,8 +23,10 @@ export default async function(req){
  service.entities.Workspace.filter({member_emails:{$in:[email]}},undefined,100)]);
  const seen=new Map();for(const item of groups.flatMap(list))seen.set(item.id,item);
  return Response.json({workspaces:[...seen.values()].filter(ws=>!ws.customer_state||ws.customer_state==='active').map(ws=>{
- const canManage=ws.owner_email?.toLowerCase()===email||(ws.admin_emails||[]).includes(email)||user.role==='admin';
- return canManage?{workspace:withEntitlements(ws),accessRole:'customer_admin'}:{workspace:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:'agent_user'};
+ const team=ws.owner_email?.toLowerCase()===email||(ws.admin_emails||[]).includes(email),canManage=team||user.role==='admin';
+ // Platform staff listed only as a member manage the workspace here, but are not the business: staff:true hides what
+ // only the business may do (moving a customer's booking, which the server refuses them too).
+ return canManage?{workspace:withEntitlements(ws),accessRole:'customer_admin',...(team?{}:{staff:true})}:{workspace:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:'agent_user'};
  })});
  }
  const auth=await authorizeWorkspace(base44,user,body.workspaceId);

@@ -515,7 +515,10 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  let sl=staffLeads.render({workspace,staff:true});await flush();sl=staffLeads.render({workspace,staff:true});nodes(sl).find(n=>n.type==='button'&&words(n)==='Alex').props.onClick();sl=staffLeads.render({workspace,staff:true});
  check(nodes(sl).find(n=>n.type==='CallbackCrm')?.props.staff===true,'Leads passes Detent staff mode on to the lead, so Move booking is hidden');
  const console=fs.readFileSync('src/components/WorkspaceConsole.jsx','utf8');
- check(console.includes('<LeadsInbox workspace={ws} staff={adminMode}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');}
+ // Changed for the Portal follow-up: staff mode is now adminMode or the staff flag Portal passes, so the source looked
+ // for changed; the behaviour checked (staff mode reaches Leads and Calendar) is the same.
+ check(console.includes('<LeadsInbox workspace={ws} staff={adminMode||staff}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode||staff}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');
+ check(fs.readFileSync('src/pages/Portal.jsx','utf8').includes('<WorkspaceConsole key={ws.id} workspace={ws} staff={entry.staff===true}/>'),'Portal passes staff mode for Detent staff opening a customer workspace, so Move booking is hidden');}
 // 09/12 move a booking ("you can't move a booking from the lead"): a lead with a confirmed future booking shows it with
 // Move booking, which opens the move window for that booking; after the move the lead reloads and says what happened.
 {const future=new Date(Date.now()+5*86400000).toISOString();let detailCalls=0;const toasts=[];
@@ -982,6 +985,9 @@ console.log('9 small talk staff rule checks passed.');
   ok(calWords(wt).includes('Checking the current time…')&&!calWords(wt).includes('Now booked for its current time'),'while loading, the window says it is checking the current time');
   await flush();wt=windowView.render(wp);await flush();wt=windowView.render(wp);
   ok(calls[0]?.name==='manageInternalCalendar'&&calls[0].action==='moveTimes'&&calls[0].bookingId==='b4'&&calls[0].date===''&&calNodes(wt).find(n=>n.type==='input'&&n.props.type==='date')?.props.value==='2030-01-07'&&calWords(wt).includes('Now booked for Monday 7 January at 11:00 UK time.'),'the move window loads the free times for the booking\'s own day in the calendar\'s zone');
+  // Follow-up (coordinator): the first answer sets the day the server chose, which must not ask for that day again.
+  await flush();wt=windowView.render(wp);await flush();
+  ok(calls.filter(c=>c.action==='moveTimes').length===1,'opening the move window asks for the free times exactly once');
   ok(calWords(wt).includes('The visitor is emailed the new time straight away. Agree it with them first if you can. A booking in a connected Outlook or Google diary is moved there too.'),'the window says the visitor is emailed straight away');
   // Changed (browser QA, item 7): the free times are a radio group (role radio, aria-checked) with one Tab stop and
   // arrow keys, instead of a toggle button (aria-pressed) per time.

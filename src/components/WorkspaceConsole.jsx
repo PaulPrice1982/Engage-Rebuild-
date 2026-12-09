@@ -52,7 +52,9 @@ import CustomerCarePanel from '@/components/care/CustomerCarePanel';
 // v0.7 seller: Your best seller (customer and staff)
 import BestSellerPanel from '@/components/seller/BestSellerPanel';
 
-export default function WorkspaceConsole({ workspace, adminMode = false, onWorkspaceChange = undefined }) {
+// staff: Detent staff opening a customer's workspace from Portal (a member, not its owner or an admin). They see the
+// workspace as in adminMode for booking actions: Move booking is hidden, as the server refuses it.
+export default function WorkspaceConsole({ workspace, adminMode = false, staff = false, onWorkspaceChange = undefined }) {
   const [ws, setWs] = useState(workspace);
   // Knowledge: Suggested improvements opens as a side panel from the Knowledge toolbar.
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -135,8 +137,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='seller'&&<div><BestSellerPanel key={ws.id} workspace={ws} adminMode={adminMode}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='proactive'&&inPlan&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
-        {section==='leads'&&<div><LeadsInbox workspace={ws} staff={adminMode}/></div>}
-        {section==='calendar'&&<div><CalendarPanel workspace={ws} staff={adminMode}/></div>}
+        {section==='leads'&&<div><LeadsInbox workspace={ws} staff={adminMode||staff}/></div>}
+        {section==='calendar'&&<div><CalendarPanel workspace={ws} staff={adminMode||staff}/></div>}
         {section==='live'&&inPlan&&<div><LiveConversations workspace={ws}/></div>}
         {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}
         {section==='content'&&<div><ContentLibrary workspace={ws}/></div>}

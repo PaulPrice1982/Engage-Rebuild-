@@ -749,17 +749,23 @@ export function queueCancellationNotice({workspaceId,id,by='shop'}:{workspaceId:
 // When a booked appointment or callback is moved to another time (booking-move.ts), the confirmed handover addresses
 // that were emailed the booking get one short update, like the cancellation update above: only when the team was
 // emailed the booking, only confirmed addresses, and once per move (the move number is kept with the state under the
-// handover lock). The times are passed in already worded in the calendar's time zone. Nothing personal is logged.
+// handover lock). The person who made the move is left out, as in the owner's email. finishMove marks the update
+// "pending" with the move; a "pending" or "failed" one is sent again by the booking sweep, a "failed" one only to the
+// addresses that failed and at most MOVE_NOTICE_TRIES times in all. One left "sending" by a stopped process is not
+// repeated (never doubled). The times are passed in already worded in the calendar's time zone. Nothing personal is
+// logged.
 export function moveNoticeRecipients(workspace:any,row:any){
  if(row?.handover?.email?.state!=='sent')return [];
- return [...new Set(confirmedRecipients(workspace).map((e:string)=>String(e||'').trim().toLowerCase()).filter(Boolean))];
+ const mover=String(row?.moved_by||'').trim().toLowerCase();
+ return [...new Set(confirmedRecipients(workspace).map((e:string)=>String(e||'').trim().toLowerCase()).filter(Boolean))].filter(email=>email!==mover);
 }
+export const MOVE_NOTICE_TRIES=3;
 export function moveEmail(ctx:any,{newTime,oldTime,visitor}:{newTime:string,oldTime:string,visitor:string}){
  const r=ctx.record,business=clean(ctx.workspace.business_name||'your website',80),ref=String(r.id).slice(-8).toUpperCase();
  const type=r.appointment_kind==='appointment'?'appointment':'callback';
  const name=clean(r.name,120)||'Visitor';
  const line='Moved: '+name+', '+type+', now '+clean(newTime,120);
- const told=visitor==='sent'?'The visitor has been emailed the new time.':'The visitor could not be emailed, so please tell them.';
+ const told=visitor==='sent'?'The visitor has been emailed the new time.':visitor==='unknown'?'The visitor may not have been emailed the new time, so please check with them.':'The visitor could not be emailed, so please tell them.';
  const link=recordLink(ctx.workspace.id,ctx.kind,r.id);
  const body=[line+'.','','It was '+clean(oldTime,120)+'.',told,'','Open it in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+business+'.'].join('\n');
  const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px;word-break:break-word;overflow-wrap:anywhere">'+
@@ -776,12 +782,17 @@ export async function notifyMove(service:any,{workspaceId,id,newTime,oldTime,vis
  const key='handover:CallbackRequest:'+id;
  const claim=await lock(key,async()=>{
   const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{},m=h.move||{},count=Number(fresh.move_count)||0;
-  if(fresh.status==='Cancelled'||!count)return {skip:'not_moved'};
-  if(m.count===count&&['sending','sent'].includes(m.state))return {skip:m.state};
-  const recipients=moveNoticeRecipients(workspace,fresh);
-  if(!recipients.length)return {skip:'no_recipient'};
-  await service.entities.CallbackRequest.update(id,{handover:{...h,move:{count,state:'sending',at:nowIso(),recipients}}});
-  return {recipients,count};
+  const stop=async(skip:string)=>{if(fresh.move_team_notice)await service.entities.CallbackRequest.update(id,{move_team_notice:''});return {skip};};
+  if(fresh.status==='Cancelled'||!count)return stop('not_moved');
+  const same=m.count===count,tries=same?Number(m.tries)||0:0;
+  if(same&&['sending','sent'].includes(m.state))return {skip:m.state};
+  if(same&&m.state==='failed'&&tries>=MOVE_NOTICE_TRIES)return stop('gave_up');
+  // A failed send goes again only to the addresses that failed, so nobody gets the update twice.
+  const confirmed=moveNoticeRecipients(workspace,fresh);
+  const recipients=same&&m.state==='failed'&&Array.isArray(m.failed_to)?confirmed.filter((e:string)=>m.failed_to.includes(e)):confirmed;
+  if(!recipients.length)return stop('no_recipient');
+  await service.entities.CallbackRequest.update(id,{move_team_notice:'sending',handover:{...h,move:{count,state:'sending',at:nowIso(),recipients,tries:tries+1,sent_to:same&&Array.isArray(m.sent_to)?m.sent_to:[]}}});
+  return {recipients,count,before:same&&Array.isArray(m.sent_to)?m.sent_to:[]};
  });
  if(claim.skip)return {skipped:claim.skip};
  const message=moveEmail(ctx,{newTime,oldTime,visitor});
@@ -790,7 +801,9 @@ export async function notifyMove(service:any,{workspaceId,id,newTime,oldTime,vis
  const state=failed.length?'failed':'sent';
  await lock(key,async()=>{
   const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{};
-  await service.entities.CallbackRequest.update(id,{handover:{...h,move:{...(h.move||{}),count:claim.count,state,sent_to:sent,...(state==='sent'?{sent_at:nowIso()}:{failed_to:failed})}}});
+  // A newer move has its own update: this result is not written over it.
+  if((Number(fresh.move_count)||0)!==claim.count)return;
+  await service.entities.CallbackRequest.update(id,{move_team_notice:state,handover:{...h,move:{...(h.move||{}),count:claim.count,state,sent_to:[...new Set([...claim.before,...sent])],...(state==='sent'?{sent_at:nowIso(),failed_to:[]}:{failed_to:failed})}}});
  });
  await service.entities.CallbackActivity.create({workspace_id:workspace.id,request_id:id,action:state==='sent'?'Move emailed to '+sent.join(', '):'Move email to the team failed',actor_id:'system',detail:''}).catch(()=>null);
  return {state,sent:sent.length};
