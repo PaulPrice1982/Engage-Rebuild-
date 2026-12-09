@@ -8,6 +8,7 @@ import {useToast} from '@/components/ui/use-toast';
 import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
 import QualificationCriteria from './QualificationCriteria';
+import QualificationQuestions from './QualificationQuestions';
 import {loadBackendCapabilities,workflowAvailable,readinessUnreachable,workspaceHas} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
@@ -47,7 +48,8 @@ export default function BdSetupPanel({workspace}){
    <div className="ep-card-actions"><p className="ep-card-actions-note">Covers the booking method, booking link and service name. How appointment requests are handled saves as soon as you choose.</p><Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save booking choices'}</Button></div>
   </form>
   <CallbackSettings workspace={workspace} step={2}/>
-  <QualificationCriteria workspace={workspace} step={3}/>
+  <QualificationQuestions workspace={workspace} step={3}/>
+  <QualificationCriteria workspace={workspace} step={4}/>
   <section className="ep-card md:p-6" aria-label="Team routing">
    {meta?<fieldset disabled={busy}><BdHandoffSettings part="routing" workspace={workspace} meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover},'Team routing saved')}/></fieldset>:loading||<p className="text-sm text-muted-foreground">Team routing is shown once enquiry setup has loaded.</p>}
   </section>

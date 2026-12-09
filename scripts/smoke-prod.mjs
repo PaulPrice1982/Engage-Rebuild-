@@ -250,8 +250,11 @@ export async function runSmoke(settings,{fetchImpl=fetch,log=console.log,sleep=m
    else{
     const prefs=await fn('configureTenantPreferences',{action:'get',workspaceId:ws},auth);
     // shimmer and alloy are offered by every speech model and by live calls, so the save is never refused for the model.
-    const before=String(prefs.data?.settings?.voice_name||'coral'),beforeLive=String(prefs.data?.settings?.realtime_voice_name||''),wanted=before==='shimmer'?'alloy':'shimmer';
-    const saved=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:wanted}},auth);
+    // The voice live calls use now is read from a first call, as it can differ from the stored assistant voice.
+    const probe=await fn('manageLiveVoice',{action:'start',key,hostOrigin:host,visitorId:'smoke'+randomUUID().slice(0,8),sdp:syntheticOffer(),device:{class:'desktop'}});
+    if(probe.status===200&&probe.data?.id)await fn('manageLiveVoice',{action:'stop',key,hostOrigin:host,id:probe.data.id,secret:probe.data.secret,conversationId:probe.data.conversationId,sessionToken:probe.data.sessionToken});
+    const before=String(prefs.data?.settings?.voice_name||'coral'),beforeLive=String(probe.data?.voice||''),wanted=[before,beforeLive].includes('shimmer')?'alloy':'shimmer';
+    const saved=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:wanted},voiceChanged:true},auth);
     try{
      if(saved.status!==200)add({name:'settings: voice reaches calls',status:'FAIL',ms:Math.round(saved.ms),detail:'save: '+reason(saved)});
      else{
@@ -262,7 +265,7 @@ export async function runSmoke(settings,{fetchImpl=fetch,log=console.log,sleep=m
       }else add({name:'settings: voice reaches calls',status:simulated&&v.status===503?'SKIP':'FAIL',ms:Math.round(v.ms),detail:reason(v)});
      }
     }finally{
-     if(saved.status===200){const back=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:before}},auth);
+     if(saved.status===200){const back=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:before},voiceChanged:true},auth);
       // The live call voice is put back too, where it differed from the assistant voice.
       const backLive=back.status===200&&beforeLive&&beforeLive!==before?await fn('configureTenantPreferences',{action:'save',workspaceId:ws,settings:{realtime_voice_name:beforeLive}},auth):back;
       if(back.status!==200||backLive.status!==200)add({name:'settings: voice put back',status:'FAIL',detail:reason(back.status!==200?back:backLive)+'. SET THE VOICE BACK TO '+before.toUpperCase()+(beforeLive&&beforeLive!==before?' (live calls: '+beforeLive.toUpperCase()+')':'')+' in Command Centre'});}

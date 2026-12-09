@@ -75,6 +75,13 @@ async function payloadFor(service, workspace, email) {
   };
 }
 
+// Screen audit 09/12: booking choices, service name and team routing are saved only by Save booking choices, which
+// publishes at once without touching the question draft. Publishing or rolling back questions keeps the live values.
+async function liveSettings(service, workspaceId) {
+  const live = await activeConfig(service, workspaceId);
+  return live?.meta ? Object.fromEntries(SETTINGS_KEYS.filter((key) => key in live.meta).map((key) => [key, live.meta[key]])) : {};
+}
+
 async function activate(service, workspace, email, { questions, meta, sourceVersion = 0, calendarReady = false, syncDraft = true }) {
   // Capture existing assistant behaviour before replacing an old published enquiry version.
   await materialiseAssistantBehaviour(service,workspace);
@@ -217,7 +224,7 @@ export default async function (req) {
       const questions = list(await service.entities.BDQuestion.filter({ workspace_id: workspace.id, config_version: 0, status: 'draft' }, 'order', 500));
       const current = list(await service.entities.BDConfigVersion.filter({ workspace_id: workspace.id, status: 'draft' }, '-created_date', 5))[0] || {};
       const readiness = await calendarReadiness(service, workspace.id);
-      const meta = metaFields({ ...current, ...(body.meta || {}) }, readiness.live);
+      const meta = metaFields({ ...current, ...(body.meta || {}), ...(await liveSettings(service, workspace.id)) }, readiness.live);
       const validation = validateBank(questions, meta);
       if (validation.errors.length) return Response.json({ error: 'Resolve these before publishing.', errors: validation.errors, warnings: validation.warnings }, { status: 400 });
       if (!questions.length) return Response.json({ error: 'There are no questions to publish yet.', errors: ['Add or restore at least one question.'] }, { status: 400 });
@@ -227,7 +234,8 @@ export default async function (req) {
 
     if (body.action === 'rollback') {
       const target = Number(body.version);
-      const meta = list(await service.entities.BDConfigVersion.filter({ workspace_id: workspace.id, version: target }, '-created_date', 5))[0];
+      const stored = list(await service.entities.BDConfigVersion.filter({ workspace_id: workspace.id, version: target }, '-created_date', 5))[0];
+      const meta = stored ? { ...stored, ...(await liveSettings(service, workspace.id)) } : null;
       const questions = meta ? list(await service.entities.BDQuestion.filter({ workspace_id: workspace.id, config_version: target }, 'order', 500)) : [];
       if (!meta || !questions.length) return Response.json({ error: 'That version can no longer be restored.' }, { status: 404 });
       const validation = validateBank(questions, meta);

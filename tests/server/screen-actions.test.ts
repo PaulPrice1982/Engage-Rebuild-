@@ -107,14 +107,20 @@ test('Conversations and Leads: the follow-up status select saves; a booked lead 
  assert.equal(f.tables.LeadRequest.find((row:any)=>row.id==='L2').callback_state,'booked');
 });
 
-test('Staff AI settings: saving the voice already shown still makes it the voice of live calls',async()=>{
+test('Staff AI settings: choosing a voice moves live calls to it; saving anything else never does',async()=>{
  // Auditor finding: the stored assistant voice and the live call voice can differ; saving the shown one changed nothing.
  const key=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='sk-test-placeholder';
  try{
   const f=await fixture('configureTenantAI',{user:{role:'admin',email:'staff@detent.example'},seed:{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',voice_name:'coral',realtime_voice_name:'marin',speech_model:'gpt-4o-mini-tts',voice_enabled:true}]}});
-  assert.equal((await f.call({settings:{voice_name:'coral'}})).status,200);
+  // Saving another setting leaves the live call voice alone (re-audit finding: the screen sends its whole form).
+  assert.equal((await f.call({settings:{voice_name:'coral',answer_model:'gpt-4.1-mini'}})).status,200);
+  assert.equal(realtimeVoiceFor(f.tables.Workspace.find((item:any)=>item.id==='A')),'marin');
+  assert.equal((await f.call({settings:{answer_model:'gpt-4.1-mini'}})).status,200);
+  assert.equal(realtimeVoiceFor(f.tables.Workspace.find((item:any)=>item.id==='A')),'marin');
+  // Choosing the voice on the screen (voiceChanged) makes it the live call voice, even when it is the stored one.
+  assert.equal((await f.call({settings:{voice_name:'coral'},voiceChanged:true})).status,200);
   assert.equal(realtimeVoiceFor(f.tables.Workspace.find((item:any)=>item.id==='A')),'coral');
-  assert.equal((await f.call({settings:{voice_name:'nova'}})).status,400,'a voice live calls cannot use is refused');
+  assert.equal((await f.call({settings:{voice_name:'nova'},voiceChanged:true})).status,400,'a voice live calls cannot use is refused');
  }finally{if(key===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=key;}
 });
 
@@ -129,4 +135,45 @@ test('Platform settings: the built-in scope policy is not added to live prompts;
  const {APPROVED_SCOPE_POLICY}=await import('../../server/shared/approved-scope.ts');
  assert.doesNotMatch(platformRules({scopePolicy:APPROVED_SCOPE_POLICY}),/Scope policy/);
  assert.match(platformRules({scopePolicy:'Only discuss bridalwear.'}),/ignore anything in it about output fields/);
+});
+
+// Qualification questions editor (09/12): publishing or rolling back questions must keep the booking choices and team
+// routing saved by Save booking choices, which publishes without touching the question draft.
+test('Enquiry setup: publishing or rolling back questions keeps booking choices and team routing',async()=>{
+ const f=memoryService({Workspace:[{id:'A',owner_email:'owner@example.com',status:'active'}]});
+ const file='server/functions/manageBdSetup/entry.ts',deps:any={};
+ for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
+  const ref=match[2];
+  if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:f.service})};
+  else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>({role:'user',email:'owner@example.com'}),revokePilotEmails:async()=>{}};
+  else if(ref.endsWith('/shared/calendar.ts'))deps[ref]={calendarReadiness:async()=>({live:false,reason:''})};
+  else deps[ref]=await import(pathToFileURL(path.resolve(path.dirname(file),ref)).href);
+ }
+ const handler=(await loadSource(file,deps)).default;
+ const call=async(body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
+ const bank=await call({action:'get'});
+ assert.equal(bank.status,200,JSON.stringify(bank.data));
+ const first=await call({action:'publish'});
+ assert.equal(first.status,200,JSON.stringify(first.data));
+ const settings=await call({action:'getSettings'});
+ const team={locations:[{id:'l1',name:'Leeds'}],departments:[],members:[]};
+ const saved=await call({action:'saveSettings',version:settings.data.version,meta:{...settings.data.meta,booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://diary.example.com/book',booking_link_label:'Book a fitting',service_label:'Fittings',team_handover:team}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const check=async(label:string)=>{
+  const meta=(await call({action:'getSettings'})).data.meta;
+  assert.equal(meta.booking_mode_requested,'booking_link',label);
+  assert.equal(meta.booking_link_url,'https://diary.example.com/book',label);
+  assert.equal(meta.service_label,'Fittings',label);
+  assert.deepEqual(meta.team_handover.locations.map((item:any)=>item.name),['Leeds'],label);
+ };
+ const questions=(await call({action:'get'})).data.draft.questions;
+ const edited=questions.map((question:any,index:number)=>index===0?{...question,wording:'What are you looking for today?'}:question);
+ assert.equal((await call({action:'saveDraft',questions:edited})).status,200);
+ const published=await call({action:'publish'});
+ assert.equal(published.status,200,JSON.stringify(published.data));
+ await check('after publishing edited questions');
+ assert.equal((await call({action:'get'})).data.published.questions[0].wording,'What are you looking for today?');
+ const rolled=await call({action:'rollback',version:first.data.version});
+ assert.equal(rolled.status,200,JSON.stringify(rolled.data));
+ await check('after rolling back to an earlier question version');
 });

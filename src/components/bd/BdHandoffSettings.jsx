@@ -60,7 +60,7 @@ export default function BdHandoffSettings({ workspace = null, meta, onChange, on
       <p className="ep-enq-aside">Free times come from your working hours, unavailable time and connected diary, set on the <Link to={{ search: '?section=calendar' }}>Calendar</Link> page. Visitors review their details and explicitly confirm. A scheduled callback is shown only after its calendar reservation is verified.</p>
     </div>
   );
-  const routing = <TeamHandoverEditor value={meta.team_handover} onChange={onSaveTeam || ((team_handover) => set({ team_handover }))} step={part === 'routing' ? 4 : undefined} />;
+  const routing = <TeamHandoverEditor value={meta.team_handover} onChange={onSaveTeam || ((team_handover) => set({ team_handover }))} step={part === 'routing' ? 5 : undefined} />;
   if (part === 'booking') return booking;
   if (part === 'routing') return routing;
   return <div className="space-y-3"><section className="ep-card">{booking}</section><section className="ep-card" aria-label="Team routing">{routing}</section></div>;

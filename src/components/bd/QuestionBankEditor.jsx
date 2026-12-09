@@ -58,7 +58,7 @@ export default function QuestionBankEditor({ questions, onChange, answerTypes, t
           {question.collect_in_form === true && <Badge variant="outline">Callback form</Badge>}
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          {String(question.answer_type || 'text').replace(/_/g, ' ')} · {requiredLabels[question.required_mode] || 'Optional'}
+          Key {question.key} · {String(question.answer_type || 'text').replace(/_/g, ' ')} · {requiredLabels[question.required_mode] || 'Optional'}
           {Number(question.priority) ? ' · priority ' + question.priority : ''}
           {weights[question.key] ? ' · ' + (Math.round(weights[question.key]*100)/100) + '% qualification' : ''}
         </p>

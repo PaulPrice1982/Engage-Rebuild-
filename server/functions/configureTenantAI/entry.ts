@@ -2,7 +2,7 @@ import {requestUser} from '../../shared/pilot.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {validateAI,tenantAI} from '../../shared/ai.ts';
 import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
-import {syncedVoices,REALTIME_VOICES,realtimeVoiceFor} from '../../shared/tenant-preferences.mjs';
+import {syncedVoices,REALTIME_VOICES} from '../../shared/tenant-preferences.mjs';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
 export default async function(req){
  try{
@@ -16,10 +16,11 @@ export default async function(req){
  if(changes.answer_provider==='anthropic'&&!process.env.ANTHROPIC_API_KEY)return Response.json({error:'Add an API key in Anthropic integration before activating Claude answers.'},{status:400});
  // Every live call speaks realtime_voice_name, so a changed assistant voice is carried to the live and natural voices too.
  const writes={...changes};
- if(changes.voice_name&&changes.voice_name!==workspace.voice_name&&liveEngineEnabled()&&!REALTIME_VOICES.includes(changes.voice_name))return Response.json({error:'That voice cannot be used for live calls. Choose another.'},{status:400});
- // Compared with the voice live calls use now, not the stored field: they can differ, and a save of the displayed voice
- // must still make it the voice of the next call.
- if(changes.voice_name&&(changes.voice_name!==workspace.voice_name||changes.voice_name!==realtimeVoiceFor(workspace))){const synced=syncedVoices(changes.voice_name,[changes.voice_name]);delete synced.voice_name;Object.assign(writes,synced);}
+ // The voice moves only when the person changed it: the screen says so with voiceChanged, and an older client that sends
+ // a different voice_name counts too. Saving any other setting never touches the voice of live calls.
+ const voiceChanged=typeof body.settings?.voice_name==='string'&&(body.voiceChanged===true||body.settings.voice_name!==workspace.voice_name);
+ if(voiceChanged&&liveEngineEnabled()&&!REALTIME_VOICES.includes(changes.voice_name))return Response.json({error:'That voice cannot be used for live calls. Choose another.'},{status:400});
+ if(voiceChanged){const synced=syncedVoices(changes.voice_name,[changes.voice_name]);delete synced.voice_name;Object.assign(writes,synced);}
  await base44.asServiceRole.entities.Workspace.update(workspace.id,writes);
  const diff=changedFields(tenantAI(workspace),changes,Object.keys(changes));
  if(diff.changed.length)await auditStaff(base44.asServiceRole,user,{workspaceId:workspace.id,action:'customer.ai_settings_saved',before:diff.before,after:diff.after});

@@ -33,6 +33,8 @@ function mount(file,name,globals){
 const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkles','UploadAndGoPanel','BookingLinkButton','Badge','Plus','FileText','Globe','AlignLeft','Archive','Eye','Undo2','Button','Dialog','DialogContent','DialogHeader','DialogTitle','DialogDescription','Checkbox','WebsiteManager','AddKnowledgeDialog','Input','Label','Tabs','TabsContent','TabsList','TabsTrigger','Textarea','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','Lightbulb','Sparkles','Pencil','Check','RefreshCw','SectorInsights',
  // Spec v3.1: KnowledgePanel and UploadAndGoPanel now render the UploadJobs progress panel; the harness stubs it like every other child.
  'UploadJobs',
+ // 09/12 screen audit: Enquiry setup now has a Qualification questions card; stubbed like every other child and checked below.
+ 'QualificationQuestions',
  // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
  'BookingHealthBanner',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
@@ -480,6 +482,20 @@ nodes(tree).find(n=>n.type==='Button').props.onClick();check(supplied==='Yes','c
 check(!nodes(instructions.render({...settingsProps,enquiry:false})).some(n=>n.type==='VoiceNoteButton'),'Language has no voice note');
 const setup=mount('src/components/bd/BdSetupPanel.jsx','BdSetupPanel',{...settingsGlobals,CallbackSettings:'CallbackSettings',AgentInstructionsPanel:'AgentInstructionsPanel',QuestionBankEditor:'QuestionBankEditor',BdHandoffSettings:'BdHandoffSettings',BdPublishPanel:'BdPublishPanel',BdDraftTest:'BdDraftTest',Save:'Save',ConversationWebPanel:'ConversationWebPanel',workflowAvailable,loadBackendCapabilities:async()=>new Set(),base44:{functions:{invoke:async()=>({data:{meta:{},version:0}})}}});
 tree=setup.render({workspace});await flush();tree=setup.render({workspace});check(!nodes(tree).some(n=>['AgentInstructionsPanel','BdPromptSettings'].includes(n.type))&&!words(tree).includes('Conversation guidance'),'BDE instructions and conversation guidance are absent from Enquiry setup');check(nodes(tree).some(n=>n.type==='form'&&n.props['aria-label']==='Enquiry setup')&&!nodes(tree).some(n=>n.type==='details'),'enquiry setup sections are always visible');check(!words(tree).includes('Question bank')&&!words(tree).includes('Save draft')&&!nodes(tree).some(n=>['BdPublishPanel','BdDraftTest'].includes(n.type)),'enquiry setup uses a single save and omits testing and history tabs');
+// 09/12 screen audit: the questions the assistant asks are editable in Enquiry setup (card 3), and the card saves a draft,
+// publishes (saving unsaved edits first) and shows errors from the server.
+check(nodes(tree).some(n=>n.type==='QualificationQuestions'&&n.props.step===3),'Enquiry setup shows the Qualification questions card as step 3');
+{const calls=[];const bank={draft:{questions:[{key:'service',wording:'What can we help with?'}],meta:{}},published:null,history:[],answerTypes:['text'],targetFields:[],draftChanged:true};
+ const invoke=async(_name,body)=>{calls.push(body.action);if(body.action==='publish'&&calls.filter(a=>a==='publish').length>1)throw {response:{data:{error:'Resolve these before publishing.',errors:['Add a question.']}}};return {data:bank};};
+ const card=mount('src/components/bd/QualificationQuestions.jsx','QualificationQuestions',{...components,Save:'Save',QuestionBankEditor:'QuestionBankEditor',BdPublishPanel:'BdPublishPanel',BdDraftTest:'BdDraftTest',base44:{functions:{invoke}}});
+ let view=card.render({workspace,step:3});await flush();view=card.render({workspace,step:3});
+ const editor=nodes(view).find(n=>n.type==='QuestionBankEditor');check(editor&&editor.props.questions[0].key==='service','the question card loads the draft questions');
+ editor.props.onChange([{key:'service',wording:'What are you looking for?'}]);view=card.render({workspace,step:3});
+ await nodes(view).find(n=>n.type==='BdPublishPanel').props.onPublish();view=card.render({workspace,step:3});
+ check(calls.join(',')==='get,saveDraft,publish','publishing saves unsaved question edits first, then publishes');
+ check(words(view).includes('Questions published.'),'a confirmed publish is shown');
+ await nodes(view).find(n=>n.type==='BdPublishPanel').props.onPublish();view=card.render({workspace,step:3});
+ check(words(view).includes('Resolve these before publishing. Add a question.'),'a refused publish shows the reasons');}
 // CH14: the Conversation Web appears only when the tenant has it and the backend reports both of its capabilities. First
 // look 08/12: it lives on its own page (ConversationFlowsPage), so Enquiry setup never shows it, only a link to that page.
 for(const [backend,shown] of [[[],false],[['conversation-web-v1'],false],[['conversation-web-v1','transcript-import-store-v1'],true]]){const gated=mount('src/components/bd/BdSetupPanel.jsx','ConversationFlowsPage',{...settingsGlobals,Set,ConversationWebPanel:'ConversationWebPanel',workflowAvailable,loadBackendCapabilities:async()=>new Set(backend)});const ws={...workspace,capabilities:['conversation_web_v1']};gated.render({workspace:ws});await flush();tree=gated.render({workspace:ws});check(nodes(tree).some(n=>n.type==='ConversationWebPanel')===shown,'Conversation Web '+(shown?'shown':'hidden')+' with backend capabilities ['+backend.join(', ')+']');
