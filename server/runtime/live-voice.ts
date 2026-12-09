@@ -57,7 +57,8 @@ import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-
 import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid} from '../shared/answer-first.ts';
 import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode} from './live-brain-voice.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs} from './live-brain-voice.ts';
+import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 import {handoffConfig} from '../shared/handoff.ts';
 import {applyDetentMemory} from '../shared/detent-memory.ts';
 import {adoptedGuidance} from '../shared/persona.ts';
@@ -529,7 +530,13 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const countSpokenTurn=()=>dbContext.run(undefined,async()=>{const verdict=await (dependencies.usageAdmission||spokenTurnUsage)(workspace);
    const fresh:any=await entity('Conversation').get(conversation.id).catch(()=>conversation);
    await recordUsageAlerts({service,workspace,usage:verdict.usage,conversation:fresh,conversationLength:(Number(fresh?.message_count)||0)+1,lock:(key:string,work:any)=>atomic(key,work)});}).catch(()=>{});
-  const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
+  // Holding line on slow turns (user targets set on 09/12/2026): the existing rotation of short spoken holding lines
+  // (holding-lines.mjs nextHoldingLine over VOICE_HOLDING_LINES), never one already said in this call until all have
+  // been used, and never two in a row starting with the same word. Said only when Live has not begun its own reply
+  // LIVE_VOICE_HOLDING_MS (700 ms) after the visitor stops speaking (live-brain-voice.ts).
+  const holdingUsed:string[]=[];
+  const holdingLine=()=>{const line=nextHoldingLine(holdingUsed,{lines:VOICE_HOLDING_LINES});holdingUsed.push(line);return line;};
+  const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,holdingLine,holdingMs:liveVoiceHoldingMs(),classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
    // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
    // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
    formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),

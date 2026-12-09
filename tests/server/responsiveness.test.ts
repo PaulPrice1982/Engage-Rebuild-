@@ -183,7 +183,8 @@ test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or c
  // early reply: the widget's own holding line is on screen, so no typed turn has nothing visible by 2 s.
  for(const path of ['typed_browser','typed_browser_buffered'])for(const r of result.rows.filter((x:any)=>x.path===path))
   assert.equal(r.nothing_by_2s,0,path+' '+r.cls+': nothing visible by 2 s in '+r.nothing_by_2s+' turns');
- // Voice has no local holding line: a slow first Live round is heard as silence. Reported, not asserted.
+ // Live voice has no local clip: on a slow first Live round the server asks Live for a holding line from the rotation
+ // after 700 ms (live-brain-voice.ts), so turns with nothing heard by 2 s are reported here and bounded below.
  const silent=result.rows.filter((r:any)=>r.nothing_by_2s>0).map((r:any)=>r.path+' '+r.cls+': '+r.nothing_by_2s+' of '+r.samples+' turns with nothing heard by 2 s');
  if(silent.length)t.diagnostic(silent.join('\n'));
  // THE THRESHOLDS. Reported unless LATENCY_GATE (or GATE_DEFAULT) switches them on.
@@ -193,4 +194,75 @@ test('RC2.1 speed gate: first response within 1 s (instant) and 2 s (lookup or c
  const misses=result.rows.filter((r:any)=>r.status!=='pass').map(miss);
  t.diagnostic(misses.length?'Over target ('+(enforced.length?'enforced for '+enforced.join(', '):'reported only')+'):\n'+misses.join('\n'):'Every reply type is within target.');
  assert.deepEqual(result.rows.filter((r:any)=>enforced.includes(r.path)&&r.status!=='pass').map(miss),[],'Replies over target at p95');
+});
+
+// User targets set on 09/12/2026: enforced here whatever LATENCY_GATE says, for spoken replies on Live voice and on the
+// earlier engine (converse), judged on p95 time to the first audible reply. Instant replies (known answers, no model
+// call) under 1000 ms; replies that need validation (own_question) under 2000 ms; replies that need larger checks first
+// (slow_first, Live voice only) under 2500 ms, with a spoken holding line from the rotation heard before the answer.
+// The 08/12/2026 figures (own_question 1 s, slow_first 2 s) are replaced by these. The bench replays every provider
+// call from its timing profile, so a pass here proves Engage's own share only; real-provider times are confirmed on Dev.
+const USER_TARGETS_MS={instant:1000,own_question:2000,slow_first:2500};
+test('user voice targets (09/12/2026): instant 1 s, validated 2 s, larger checks 2.5 s, on Live voice and converse',{timeout:900_000},async t=>{
+ const {execFile}=await import('node:child_process');const {promisify}=await import('node:util');
+ const {TARGET_FOR,table}=await import('../../scripts/latency-bench.ts');
+ for(const [cls,ms] of Object.entries(USER_TARGETS_MS))assert.equal(TARGET_FOR[cls],ms,'The bench judges '+cls+' against the user target');
+ const {stdout}=await promisify(execFile)(process.execPath,['--import','tsx','scripts/latency-bench.ts','--samples','20','--concurrency','20','--paths','converse,live_voice','--json'],{maxBuffer:16*1024*1024,timeout:880_000});
+ const result=JSON.parse(stdout.trim().split('\n').at(-1) as string);
+ t.diagnostic('\n'+table(result));
+ const misses:string[]=[];
+ for(const path of ['converse','live_voice'])for(const [cls,target] of Object.entries(USER_TARGETS_MS)){
+  const r=result.rows.find((x:any)=>x.path===path&&x.cls===cls);
+  if(!r){assert.ok(path==='converse'&&cls==='slow_first','Live voice and converse report '+cls);continue;}
+  assert.equal(r.samples,20,path+' '+cls);assert.equal(r.failed,0,path+' '+cls+': '+r.errors.join('; '));
+  if(!(r.p95_ms<=target))misses.push(path+' '+cls+': p95 '+r.p95_ms+' ms, target '+target+' ms');
+ }
+ // Larger checks on Live voice: a holding line is heard before the answer on every slow turn.
+ const slow=result.rows.find((x:any)=>x.path==='live_voice'&&x.cls==='slow_first');
+ assert.equal(slow.holding_rate,100,'Every slow Live voice turn hears a holding line before the answer');
+ assert.ok(slow.first.p95_ms<slow.useful.p50_ms,'The holding line comes well before the answer');
+ assert.deepEqual(misses,[],'Spoken replies over the user targets at p95');
+});
+
+// User targets set on 09/12/2026: on a slow Live voice turn a line from the existing holding rotation is said in Live's
+// own voice 700 ms after the speech stops, unless Live has begun its reply, the visitor speaks again or a reply is forced.
+test('Live voice holding line: the rotation is said on a slow turn only, never repeated, and never over a forced reply',async()=>{
+ const {createLiveVoiceBrain,HOLDING_AFTER_MS,liveVoiceHoldingMs}=await import('../../server/runtime/live-brain-voice.ts');
+ const {nextHoldingLine,VOICE_HOLDING_LINES}=await import('../../server/shared/holding-lines.mjs');
+ assert.equal(HOLDING_AFTER_MS,700);
+ const env=process.env.LIVE_VOICE_HOLDING_MS;
+ try{process.env.LIVE_VOICE_HOLDING_MS='off';assert.equal(liveVoiceHoldingMs(),0);delete process.env.LIVE_VOICE_HOLDING_MS;assert.equal(liveVoiceHoldingMs(),700);}
+ finally{if(env===undefined)delete process.env.LIVE_VOICE_HOLDING_MS;else process.env.LIVE_VOICE_HOLDING_MS=env;}
+ const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+ const make=(extra:any={})=>{const sent:any[]=[],used:string[]=[];
+  const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:()=>{},
+   holdingLine:()=>{const line=nextHoldingLine(used,{lines:VOICE_HOLDING_LINES});used.push(line);return line;},holdingMs:20,...extra});
+  const holds=()=>sent.filter(e=>e.type==='response.create'&&e.response?.metadata?.kind==='holding');return {brain,sent,used,holds};};
+ // Slow turn: nothing from Live, so a holding line is asked for, out of band, with no tools.
+ const slow=make();
+ await slow.brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);
+ assert.equal(slow.holds().length,1);const hold=slow.holds()[0].response;
+ assert.equal(hold.conversation,'none');assert.equal(hold.tool_choice,'none');assert.ok(VOICE_HOLDING_LINES.some((line:string)=>hold.instructions.includes(JSON.stringify(line))));
+ // Its audio is the holding sample, not the answer's first audio.
+ await slow.brain.handle({type:'response.created',response:{id:'h1',metadata:hold.metadata}});
+ await slow.brain.handle({type:'output_audio_buffer.started',response_id:'h1'});
+ assert.equal(slow.brain.stats().holding_samples.length,1);
+ // The next slow turn gets a different line from the rotation.
+ await slow.brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);
+ assert.equal(slow.holds().length,2);assert.notEqual(slow.used[0],slow.used[1],'The same line is not said twice in a row');
+ // Live began its reply in time: no holding line.
+ const quick=make();
+ await quick.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await quick.brain.handle({type:'response.output_audio_transcript.delta',response_id:'r1',delta:'Our showroom'});await wait(50);
+ assert.equal(quick.holds().length,0);
+ // The visitor carries on talking: no holding line.
+ const talking=make();
+ await talking.brain.handle({type:'input_audio_buffer.speech_stopped'});await talking.brain.handle({type:'input_audio_buffer.speech_started'});await wait(50);
+ assert.equal(talking.holds().length,0);
+ // A guarded turn (safeguarding, card details) is forced at once: its fixed wording is said and no holding line is added.
+ const guarded=make({screen:()=>({kind:'safeguarding',reply:'Approved safeguarding wording.'}),saveGuard:async()=>null});
+ await guarded.brain.handle({type:'input_audio_buffer.speech_stopped'});await guarded.brain.handle({type:'input_audio_buffer.committed'});
+ await guarded.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'I am 15'});await wait(50);
+ assert.equal(guarded.holds().length,0);
+ assert.ok(guarded.sent.some(e=>e.type==='response.create'&&e.response?.metadata?.kind==='guard'),'The guard wording is still forced');
 });
