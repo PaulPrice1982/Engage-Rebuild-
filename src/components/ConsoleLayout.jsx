@@ -7,6 +7,8 @@ import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code
 import {Activity,LifeBuoy,SlidersHorizontal} from 'lucide-react';
 // v0.7 seller: Your best seller
 import {Award} from 'lucide-react';
+// Listings catalogue
+import {LayoutGrid} from 'lucide-react';
 import {useAuth} from '@/lib/AuthContext';
 import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled} from '@/lib/workspaceNavigation';
@@ -14,6 +16,7 @@ import '@/styles/engage-portal.css';
 import {markScrollCue,showCurrentSection} from '@/lib/navScrollCue';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
 icons.Award=Award;// v0.7 seller
+icons.LayoutGrid=LayoutGrid;// listings catalogue
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
 export default function ConsoleLayout(){
  const {user,logout}=useAuth(),location=useLocation();

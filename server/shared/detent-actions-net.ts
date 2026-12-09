@@ -71,9 +71,11 @@ async function resolvePublic(host:string){
 export type SecureResponse={status:number,headers:Record<string,string>,body:string,bytes:number,url:string,redirects:number};
 
 // One request with all checks. headers must already hold any secret; they are never echoed or logged here.
-export async function secureRequest({url,method='GET',headers={},body,allowedHost,timeoutMs=DEFAULT_TIMEOUT_MS,maxBytes=DEFAULT_MAX_BYTES}:{url:string,method?:string,
- headers?:Record<string,string>,body?:string,allowedHost:string,timeoutMs?:number,maxBytes?:number}):Promise<SecureResponse>{
- const deadline=Date.now()+clampTimeout(timeoutMs),cap=clampBytes(maxBytes);
+// byteLimit raises the response ceiling for a caller that needs more than MAX_RESPONSE_BYTES (the listings catalogue
+// feed, shared/catalogue.ts, reads up to 1 MB); Detent Actions never pass it, so their 256 KB ceiling is unchanged.
+export async function secureRequest({url,method='GET',headers={},body,allowedHost,timeoutMs=DEFAULT_TIMEOUT_MS,maxBytes=DEFAULT_MAX_BYTES,byteLimit}:{url:string,method?:string,
+ headers?:Record<string,string>,body?:string,allowedHost:string,timeoutMs?:number,maxBytes?:number,byteLimit?:number}):Promise<SecureResponse>{
+ const deadline=Date.now()+clampTimeout(timeoutMs),cap=byteLimit?Math.min(byteLimit,Math.max(1024,Math.round(Number(maxBytes)||DEFAULT_MAX_BYTES))):clampBytes(maxBytes);
  let current=checkedUrl(url,allowedHost),verb=String(method||'GET').toUpperCase(),payload=body;
  for(let hop=0;;hop++){
   const target=await resolvePublic(current.hostname);

@@ -1,0 +1,86 @@
+{
+  "name": "CatalogueItem",
+  "type": "object",
+  "description": "Listings catalogue: one non-shop item (a property, vehicle, course, room or holiday) the assistant can show as a card. Customer's own data; never visitor data.",
+  "properties": {
+    "workspace_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string",
+      "description": "https only"
+    },
+    "image_url": {
+      "type": "string",
+      "description": "https only, or empty"
+    },
+    "price": {
+      "type": "number",
+      "description": "null when the item has no price"
+    },
+    "currency": {
+      "type": "string",
+      "default": "GBP"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "attributes": {
+      "type": "object",
+      "description": "Extra columns as string values, keyed by lower-case name"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "hidden"
+      ],
+      "default": "active"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "csv",
+        "feed",
+        "manual"
+      ]
+    },
+    "source_key": {
+      "type": "string",
+      "description": "Stable id from the import, used to update the same item on re-import"
+    },
+    "updated_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "workspace_id",
+    "title",
+    "url"
+  ],
+  "rls": {
+    "read": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "create": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "update": {
+      "user_condition": {
+        "role": "admin"
+      }
+    },
+    "delete": {
+      "user_condition": {
+        "role": "admin"
+      }
+    }
+  }
+}

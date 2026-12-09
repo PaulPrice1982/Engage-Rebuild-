@@ -1059,6 +1059,72 @@ console.log('9 small talk staff rule checks passed.');
  scheck(ui.words(tree).includes('Published on 07/12/2026')&&ui.words(tree).includes('Stop using this style'),'the published date is DD/MM/YYYY and it can be switched off');
  console.log(sellerChecks+' best seller page checks passed.');
 }
+// Listings catalogue page: loads this workspace's items with a count, searches them, offers the CSV template, previews
+// an upload with each skipped row and its reason before importing, adds and hides items, and saves a feed with its
+// schedule. Every action goes to manageCatalogue. ItemEditor and CsvPreview live in the same file and are rendered
+// by calling them with the props the page passes.
+{
+ const ui=await import('./helpers/ui-mount.mjs');
+ let catChecks=0;const ccheck=(value,label)=>{assert.ok(value,label);catChecks++;};
+ const items=[{id:'i1',title:'Two bedroom flat',url:'https://agent.example.invalid/i1',image_url:'',price:245000,currency:'GBP',summary:'Near the station.',attributes:{bedrooms:'2',location:'Leeds'},status:'active',source:'csv'},
+  {id:'i2',title:'Family house',url:'https://agent.example.invalid/i2',image_url:'',price:null,currency:'GBP',summary:'',attributes:{bedrooms:'3',location:'York'},status:'hidden',source:'manual'}];
+ const view={items,counts:{total:2,active:1,hidden:1},feed:null,limits:{items:1000,csvBytes:1000000,feedBytes:1000000,intervals:[6,12,24,168],defaultInterval:24},template:'source_key,title,url\r\n'};
+ const preview={rows:[{line:2,action:'add',title:'River flat',url:'https://agent.example.invalid/r',price:200000,currency:'GBP',attributes:{},errors:[],warnings:[]},{line:3,errors:['The title is missing.'],warnings:[]}],counts:{valid:1,errors:1,add:1,update:0,room:998},full:false};
+ const calls=[];
+ const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='previewCsv')return {data:preview};
+  if(body.action==='importCsv')return {data:{...view,message:'Import finished: 1 item added, 0 items updated, 1 row skipped.',result:{created:1,updated:0,errors:[{line:3,errors:['The title is missing.']}]}}};
+  if(body.action==='saveFeed')return {data:{...view,feed:{url:body.url,interval_hours:body.interval,last_run_at:'',next_run_at:'2026-12-09T10:00:00Z',last_status:'',last_error:'',last_counts:null},message:'Feed saved.'}};
+  return {data:view};};
+ const icons=Object.fromEntries(['Download','EyeOff','Eye','Loader2','Pencil','Plus','RefreshCw','Trash2','Upload'].map(name=>[name,name]));
+ const panel=ui.mount('src/components/catalogue/CatalogueManager.jsx','CatalogueManager',{...icons,Button:'Button',Textarea:'Textarea',base44:{functions:{invoke}},useRegionalFormat:()=>({formatDateTime:value=>formatDateTime(value)}),window:{confirm:()=>true,addEventListener(){},removeEventListener(){}}});
+ const props={workspace:{id:'tenant-a'}};
+ let tree=panel.render(props);
+ ccheck(ui.words(tree).includes('Loading your catalogue'),'the page shows it is loading');
+ await ui.flush();tree=panel.render(props);
+ ccheck(calls[0].name==='manageCatalogue'&&calls[0].body.action==='list'&&calls[0].body.workspaceId==='tenant-a','the catalogue is read for this workspace only');
+ let text=ui.words(tree);
+ ccheck(text.includes('2 items (1 shown to visitors, 1 hidden)'),'the count shows shown and hidden items');
+ ccheck(text.includes('Two bedroom flat')&&text.includes('£245,000')&&text.includes('bedrooms: 2')&&text.includes('No price'),'items show their price and details');
+ ccheck(text.includes('Hidden: the assistant does not show it.'),'a hidden item says so');
+ const template=ui.nodes(tree).find(n=>n.type==='a'&&n.props.download==='catalogue-template.csv');
+ ccheck(template&&decodeURIComponent(template.props.href).endsWith('source_key,title,url\r\n'),'the CSV template can be downloaded');
+ ui.nodes(tree).find(n=>n.props?.['aria-label']==='Search your catalogue').props.onChange({target:{value:'york'}});tree=panel.render(props);text=ui.words(tree);
+ ccheck(text.includes('1 item found of 2')&&text.includes('Family house')&&!text.includes('Two bedroom flat'),'the search box filters by title and details');
+ ui.nodes(tree).find(n=>n.props?.['aria-label']==='Search your catalogue').props.onChange({target:{value:''}});tree=panel.render(props);
+ await ui.nodes(tree).find(n=>n.props?.['aria-label']==='Hide Two bedroom flat').props.onClick();
+ ccheck(calls.at(-1).body.action==='setStatus'&&calls.at(-1).body.id==='i1'&&calls.at(-1).body.status==='hidden','an item can be hidden');
+ tree=panel.render(props);
+ await ui.nodes(tree).find(n=>n.type==='input'&&n.props.type==='file').props.onChange({target:{files:[{size:120,text:async()=>'title,url\r\nRiver flat,https://agent.example.invalid/r\r\n,https://agent.example.invalid/x'}]}});
+ ccheck(calls.at(-1).body.action==='previewCsv'&&calls.at(-1).body.csv.startsWith('title,url'),'choosing a file asks for a preview first');
+ tree=panel.render(props);
+ const previewNode=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='CsvPreview');
+ const previewTree=previewNode.type(previewNode.props),previewText=ui.words(previewTree);
+ ccheck(previewText.includes('1 new item to add')&&previewText.includes('Row 3: The title is missing.')&&previewText.includes('River flat'),'the preview lists what is added and each skipped row with its reason');
+ await ui.byText(previewTree,'Import 1 item').props.onClick();
+ ccheck(calls.at(-1).body.action==='importCsv'&&calls.at(-1).body.csv.startsWith('title,url'),'Import sends the same file');
+ tree=panel.render(props);text=ui.words(tree);
+ ccheck(text.includes('Import finished: 1 item added')&&ui.nodes(tree).some(n=>n.props?.['aria-label']==='Rows that were skipped')&&text.includes('Row 3: The title is missing.'),'after the import the skipped rows are listed');
+ await ui.nodes(tree).find(n=>n.type==='input'&&n.props.type==='file').props.onChange({target:{files:[{size:2000000,text:async()=>''}]}});
+ tree=panel.render(props);ccheck(ui.words(tree).includes('larger than 1 MB'),'a file over 1 MB is refused before upload');
+ ui.byText(tree,'Add item').props.onClick();tree=panel.render(props);
+ const editorNode=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='ItemEditor');
+ ccheck(editorNode&&editorNode.props.draft.currency==='GBP','Add item opens an empty form with GBP');
+ editorNode.props.setDraft({...editorNode.props.draft,title:'Studio',url:'https://agent.example.invalid/s',price:'150000',attributes:'Bedrooms: 1\nLocation: Leeds'});
+ tree=panel.render(props);const editor=ui.nodes(tree).find(n=>typeof n.type==='function'&&n.type.name==='ItemEditor');
+ await editor.props.onSave();
+ ccheck(calls.at(-1).body.action==='save'&&calls.at(-1).body.item.title==='Studio'&&calls.at(-1).body.item.attributes.Bedrooms==='1'&&calls.at(-1).body.item.attributes.Location==='Leeds','the form sends the item with its details');
+ tree=panel.render(props);
+ const feedInput=ui.nodes(tree).find(n=>n.type==='label'&&ui.words(n).startsWith('Feed address')).children.find(c=>c&&c.type==='input');
+ feedInput.props.onChange({target:{value:'https://feeds.example.invalid/list.csv'}});tree=panel.render(props);
+ const how=ui.nodes(tree).find(n=>n.type==='label'&&ui.words(n).startsWith('How often')).children.find(c=>c&&c.type==='select');
+ ccheck(ui.words(how).includes('Every 6 hours')&&ui.words(how).includes('Once a week')&&ui.words(how).includes('Only when I select Refresh now'),'the schedule choices are in plain words');
+ how.props.onChange({target:{value:'168'}});tree=panel.render(props);
+ await ui.byText(tree,'Save feed').props.onClick();
+ ccheck(calls.at(-1).body.action==='saveFeed'&&calls.at(-1).body.url==='https://feeds.example.invalid/list.csv'&&calls.at(-1).body.interval===168,'the feed is saved with its schedule');
+ tree=panel.render(props);
+ ccheck(ui.words(tree).includes('Not read yet.')&&!!ui.byText(tree,'Refresh now')&&!!ui.byText(tree,'Remove feed'),'a saved feed can be read now or removed');
+ console.log(catChecks+' catalogue page checks passed.');
+}
 // v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in
 // requests (/api/settings, then /api/auth/me) before it could ask for its configuration, adding round trips on a phone
 // connection and printing a 401 error in every visitor's browser console. The chat never uses a console sign-in.

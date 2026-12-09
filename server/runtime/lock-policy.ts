@@ -45,6 +45,9 @@ export const UNLOCKED=new Set([
  'manageHandover',
  // v0.7 limits: today's message usage for the Command Centre; reads only.
  'manageUsageLimits',
+ // Listings catalogue: Refresh now reads a feed over the network, so writes take their own short 'catalogue:<workspace>'
+ // lock (shared/catalogue.ts) instead of holding a transaction while the feed loads.
+ 'manageCatalogue',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={
