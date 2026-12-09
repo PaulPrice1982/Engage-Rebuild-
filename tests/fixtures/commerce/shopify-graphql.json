@@ -1,5 +1,6 @@
 {
   "_source": "Shapes from the Shopify Admin GraphQL API 2025-01 documentation (shop, products, nodes, draftOrderCalculate, draftOrders, draftOrderCreate, draftOrder, draftOrderComplete, orders). Not captured from a live store.",
+  "_note": "2026-12-09: the one-rate calculate answer used to report totalShippingPriceSet 0.00 while its own totalPriceSet was 52.95 (48.00 + 4.95), which is inconsistent. Its shipping is now 4.95 and it names the applied shippingLine, because the connector reads shipping and total from Shopify's answer with the chosen rate applied and refuses an answer with no shipping line. The tests serve it for both calculate calls.",
   "shop": {"data": {"shop": {"currencyCode": "GBP"}}},
   "products": {"data": {"products": {"nodes": [
     {"id": "gid://shopify/Product/8001", "title": "Linen apron", "description": "Washed linen apron with two pockets.", "status": "ACTIVE", "featuredImage": {"url": "https://cdn.shopify.com/s/files/apron.jpg"},

@@ -77,7 +77,8 @@ async function cancelWith(env:CommerceEnv,order:any,reason:string,detail:string,
 // storeOrder: the store's order (not its quote) came back with another total. If the store's quote still agrees with the
 // summary the visitor confirmed, asking again would only repeat the same mismatch, so that is allowed once: the second
 // time, the visitor is not asked to confirm again. The order is handed to the team (flagged for staff, and the visitor
-// told a member of the team will help), and the basket refuses consent until it changes.
+// told a member of the team will help), and the basket refuses consent (checkout_blocked) until its lines, address or
+// delivery option change: changeBasket then clears checkout_blocked and store_total_mismatches with the consent.
 const MAX_STORE_TOTAL_MISMATCHES=2;
 async function totalChanged(env:CommerceEnv,order:any,detail:string,{storeOrder=false}:{storeOrder?:boolean}={}){
  let note:any={};
@@ -209,7 +210,7 @@ async function startPayment(env:CommerceEnv,order:any,attempt:number){
  const {store,payments}=env.connectors;
  if(env.settings.payment_mode==='store_checkout'){
   const expiresAt=paymentAttemptExpiry({createdMs:nowOf(env),reservationExpiresAt:order.reservation_expires_at,timeoutMinutes:Number(env.settings.payment_timeout_minutes||30)});
-  if(!order.checkout_url){await store.cancelPendingOrder({key:'engage:'+order.id+':cancel-store',storeOrderId:order.store_order_id}).catch(()=>{});return cancelWith(env,order,'handover_unavailable','The store gave no checkout link.');}
+  if(!order.checkout_url){await releaseStoreOrder(env,order,order.store_order_id,'the store gave no checkout link');return cancelWith(env,order,'handover_unavailable','The store gave no checkout link.');}
   return (await annotate(env,order.id,{event:'checkout_handover',source:'system',key:'engage:'+order.id+':handover',detail:{expires_at:expiresAt},patch:{payment_status:'awaiting',payment_url:order.checkout_url,payment_expires_at:expiresAt,payment_attempts:1}})).order;
  }
  if(!payments)return cancelWith(env,order,'payment_not_configured','No payment provider is configured.');
@@ -253,7 +254,7 @@ async function startPayment(env:CommerceEnv,order:any,attempt:number){
   const next=(await annotate(env,order.id,{event:'payment_started',source:'payment:'+payments.manifest.provider,key,detail:{attempt,session:session.session_id},patch:{payment_status:'awaiting',payment_session_id:session.session_id,payment_url:session.url||'',payment_expires_at:session.expires_at||expiresAt,payment_attempts:attempt,payment_sessions:opened,return_token_digest:planned.return_token_digest||''}})).order;
   return Object.assign(next,{_client_secret:session.client_secret||'',_publishable_key:session.publishable_key||''});
  }catch(error){
-  await store.cancelPendingOrder({key:'engage:'+order.id+':cancel-store',storeOrderId:order.store_order_id}).catch(()=>{});
+  await releaseStoreOrder(env,order,order.store_order_id,'payment could not be started');
   return cancelWith(env,order,'payment_provider_unavailable','Payment start failed: '+failureNote(error),{note:{store_problem:'Payment could not be started just now.'},patch:{payment_sessions:[...others,{...planned,status:'not_started'}]}});
  }
 }
@@ -341,7 +342,7 @@ export async function cancelOrder(env:CommerceEnv,orderId:string,reason:string,s
   if(status.status==='paid')return paymentSucceeded(env,order.id,{session_id:status.session_id,transaction_id:status.transaction_id,amount_minor:status.amount_minor,currency:status.currency,source:'status-check',key:'status:'+status.session_id+':paid',paid_at:status.paid_at});
   if(status.status==='open')await env.connectors.payments.expire(order.payment_session_id).catch(()=>{});
  }
- if(order.store_order_id)await env.connectors.store.cancelPendingOrder({key:'engage:'+order.id+':cancel-store',storeOrderId:order.store_order_id}).catch(()=>{});
+ if(order.store_order_id)await releaseStoreOrder(env,order,order.store_order_id,'the order was cancelled');
  try{return await cancelWith(env,order,reason,'Cancelled by '+source);}catch(error){if(error instanceof TransitionError)return env.service.entities.CommerceOrder.get(orderId);throw error;}
 }
 export const expireOrder=(env:CommerceEnv,orderId:string)=>cancelOrder(env,orderId,'reservation_expired','system');

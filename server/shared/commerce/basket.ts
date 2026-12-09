@@ -24,13 +24,22 @@ export async function getBasket(ctx:CommerceContext,workspaceId:string,conversat
  });
 }
 // Applies `change` to the freshly read basket. `expectedVersion` (when given) must match, else BasketError 409.
+const lineKey=(lines:any)=>JSON.stringify((Array.isArray(lines)?lines:[]).map((l:any)=>[l.variant_id,Number(l.quantity)]).sort());
+const addressKey=(c:any)=>JSON.stringify(c?[c.address1||'',c.address2||'',c.city||'',String(c.postcode||'').toUpperCase().replace(/\s/g,''),String(c.country||'').toUpperCase()]:null);
+// Compared with keys taken before the change runs, since a change may edit the basket's own line objects in place.
+const basketKeys=(b:any)=>({lines:lineKey(b.lines),customer:addressKey(b.customer),option:String(b.delivery_option||'')});
+const basketChanged=(before:any,patch:any)=>('lines' in patch&&lineKey(patch.lines)!==before.lines)||('customer' in patch&&addressKey(patch.customer)!==before.customer)||('delivery_option' in patch&&String(patch.delivery_option||'')!==before.option);
 export async function changeBasket(ctx:CommerceContext,basketId:string,expectedVersion:number|undefined,change:(basket:any)=>any,{clearsConsent=true}={}){
  return ctx.lock('commerce-basket:'+basketId,async()=>{
   const basket=await ctx.service.entities.CommerceBasket.get(basketId);
   if(expectedVersion!==undefined&&expectedVersion!==null&&Number(expectedVersion)!==Number(basket.version))throw new BasketError('Your basket was changed in another part of the conversation. Here is the current basket.','stale',409);
   if(basket.status==='checkout'&&clearsConsent)throw new BasketError('Checkout has started for this basket. Cancel the payment first to change it.','locked',409);
+  const before=basketKeys(basket);
   const patch=change(basket)||{};
-  return ctx.service.entities.CommerceBasket.update(basket.id,{...(clearsConsent?{version:(Number(basket.version)||0)+1,quote:null,consent:null}:{}),...patch});
+  // A different basket (lines, address or delivery option) is a fresh start after a store total handover: the block and
+  // the mismatch count are cleared along with the consent. A re-quote of the same lines (new prices) is not a change.
+  const changed=clearsConsent&&(basket.checkout_blocked||basket.store_total_mismatches)&&basketChanged(before,patch);
+  return ctx.service.entities.CommerceBasket.update(basket.id,{...(clearsConsent?{version:(Number(basket.version)||0)+1,quote:null,consent:null}:{}),...(changed?{checkout_blocked:false,store_total_mismatches:0}:{}),...patch});
  });
 }
 const lineFrom=(v:Variant,quantity:number,upsell:boolean)=>({line_id:'l_'+randomBytes(5).toString('hex'),variant_id:v.variant_id,product_id:v.product_id,sku:v.sku,title:v.title,variant_title:v.variant_title,quantity,unit_price_minor:v.price_minor,currency:v.currency,price_checked_at:v.checked_at,upsell});

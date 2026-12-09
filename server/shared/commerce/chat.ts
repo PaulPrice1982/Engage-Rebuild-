@@ -23,9 +23,28 @@ import {shoppingIntent,orderStatusIntent,readConsent,containsCardNumber,redactCa
 const CHOICE_VERB=/\b(?:i'?ll (?:take|have|go for|go with|get)|i will (?:take|have|go for|go with|get)|go (?:for|with)|choose|chose|pick|select|switch(?: it| that| delivery)? to|change(?: it| that| delivery)? to|make it|use|send it|i(?:'d| would) like|i want|let'?s (?:do|have|go with|use))\b/i;
 const WANTS_TO_KNOW=/\b(?:want|like|love|wish|need|wanted) to (?:know|ask|check|see|find out|understand|hear)\b|\b(?:tell me|wondering|wonder)\b/i;
 const QUESTION=/\?|^\s*(?:how|what|which|when|where|why|who|is|are|does|do|did|can|could|would|will|has|have|should)\b/i;
-export function deliveryChoiceIntent(text:string){
+// A negation or dislike before the option's name in the same clause, or just after it, is never a choice: "Don't switch
+// to express", "I don't want express", "No express, thanks", "not express please", "express is too expensive".
+// "Express please, not standard" still chooses Express (the "not" belongs to the other option).
+const NEGATION=/\b(?:don'?t|do not|doesn'?t|does not|not|no|never|nope|rather not|without|avoid|hate|dislike|too (?:expensive|dear|pricey|slow|much))\b/i;
+const NAME_SKIP=new Set(['delivery','shipping','postage','day','days','working','the','and']);
+function negatedOption(said:string,option:string){
+ const lower=said.toLowerCase(),words=String(option||'').toLowerCase().replace(/[^a-z0-9 ]+/g,' ').split(/\s+/).filter(w=>w.length>2&&!NAME_SKIP.has(w));
+ for(const word of words){
+  const at=new RegExp('\\b'+word.replace(/[^a-z0-9]/g,'')+'\\b','g');let m:RegExpExecArray|null;
+  while((m=at.exec(lower))){
+   const before=lower.slice(0,m.index),clause=before.slice(Math.max(before.search(/[^.,;!?]*$/),before.lastIndexOf(' but ')+1));
+   const after=lower.slice(m.index+m[0].length).split(/[.,;!?]|\bbut\b/)[0].trim().split(/\s+/).slice(0,4).join(' ');
+   if(NEGATION.test(clause)||NEGATION.test(after))return true;
+  }
+ }
+ return false;
+}
+export function deliveryChoiceIntent(text:string,option=''){
  const said=String(text||'');
  if(WANTS_TO_KNOW.test(said))return false;
+ if(option&&negatedOption(said,option))return false;
+ if(!option&&NEGATION.test(said))return false;
  if(CHOICE_VERB.test(said))return true;
  return !QUESTION.test(said);
 }
@@ -50,7 +69,7 @@ export function ruleProposals(text:string,basket:any):Proposal[]{
  if(orderStatusIntent(text)&&orderNo&&email)return [{name:'order_status',args:{order_number:'#'+orderNo[1],email:email[0].replace(/[.,]$/,'')}}];
  if(basket?.offers?.length&&declinesOffer(text))return [{name:'decline_offer',args:{}}];
  const chosen=deliveryChoiceIn(text,basket?.quote?.totals?.delivery_options||[]);
- if(chosen&&chosen!==basket?.quote?.totals?.delivery_option&&deliveryChoiceIntent(text))return [{name:'choose_delivery',args:{option:chosen}}];
+ if(chosen&&chosen!==basket?.quote?.totals?.delivery_option&&deliveryChoiceIntent(text,chosen))return [{name:'choose_delivery',args:{option:chosen}}];
  const bestLine=()=>lines.length===1?lines[0]:lines.map((l:any)=>({l,s:nameScore(text,l.title+' '+l.variant_title)})).filter((x:any)=>x.s>0).sort((x:any,y:any)=>y.s-x.s)[0]?.l;
  if(/\b(?:remove|take (?:it|them|the [a-z ]+) out|delete|drop)\b/i.test(text)&&lines.length){const line=bestLine();return line?[{name:'basket_remove',args:{line_id:line.line_id}}]:[];}
  const change=/\b(?:change|make (?:it|that)|set|update)\b.*?\b(\d{1,2})\b/i.exec(text);
@@ -85,7 +104,7 @@ export function guardProposal(p:Proposal,text:string,basket:any):Proposal|{clari
  // A delivery change must be the option the visitor named (it changes the total, so it is never inferred).
  if(p.name==='choose_delivery'){const options=basket?.quote?.totals?.delivery_options||[];const named=deliveryChoiceIn(text,options);
   // A question about an option ("is express faster?") answers the question; it never changes the delivery.
-  if(named&&!deliveryChoiceIntent(text))return {clarify:'Would you like to change to '+named+'?'};
+  if(named&&!deliveryChoiceIntent(text,named))return {clarify:'Would you like to change to '+named+'?'};
   if(named&&String(p.args?.option||'').trim().toLowerCase()===named.toLowerCase())return {...p,args:{...p.args,option:named}};
   return {clarify:options.length>1?'Which delivery option would you like: '+options.map((o:any)=>o.title).join(' or ')+'?':'Check the total first to see the delivery options for your address.'};}
  if(p.name!=='basket_add')return p;

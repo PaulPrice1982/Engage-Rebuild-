@@ -874,3 +874,44 @@ test('delivery in the chat: a question about an option never changes it; a clear
  }
  await turn('Can you switch it to express?');assert.equal(await option(),'Express delivery');
 });
+
+// Final audit fixes (2026-12-09, build three).
+test('delivery choice: a negation or dislike never switches the option; a clear choice still does',async()=>{
+ const {deliveryChoiceIntent,ruleProposals}=await import('../../server/shared/commerce/chat.ts');
+ const basket={quote:{totals:{delivery_option:'Standard delivery',delivery_options:[{title:'Standard delivery',delivery_minor:395},{title:'Express delivery',delivery_minor:795}]}},lines:[],products_shown:[]};
+ for(const text of ['Don\'t switch to express','I don\'t want express','Please don\'t use express delivery','No express, thanks','not express please','express is too expensive']){
+  assert.equal(deliveryChoiceIntent(text,'Express delivery'),false,text);
+  assert.ok(!ruleProposals(text,basket).some((p:any)=>p.name==='choose_delivery'),text);
+ }
+ assert.equal(deliveryChoiceIntent('Express please, not standard','Express delivery'),true,'The "not" belongs to the other option');
+ for(const text of ['Yes, switch it to express','I\'ll go with express, thanks']){
+  assert.equal(deliveryChoiceIntent(text,'Express delivery'),true,text);
+  assert.deepEqual(ruleProposals(text,basket).find((p:any)=>p.name==='choose_delivery')?.args,{option:'Express delivery'},text);
+ }
+ // Through the chat, with a model that proposes Express anyway: nothing changes.
+ const s=await shop({delivery:DELIVERY});await quote(s);
+ const guess=async()=>({tool_calls:[{name:'choose_delivery',arguments_json:JSON.stringify({option:'Express delivery'})}],clarifying_question:''});
+ await commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text:'I don\'t want express',channel:'text',model:guess});
+ assert.equal((await E.CommerceBasket.filter({workspace_id:s.ws.id}))[0].quote.totals.delivery_option,'Standard delivery');
+});
+
+test('after a store total handover, changing the basket clears the block and consent works again',async()=>{
+ const state:{draftTotal?:string}={draftTotal:'52.95'};
+ const a=await shopifyShop(state);
+ const first=await a.tool('give_consent',{quote_hash:a.chosen.hash,confirm:true});assert.ok(first.ok,first.message);
+ const again=(await a.tool('get_basket',{})).basket;
+ const second=await a.tool('give_consent',{quote_hash:again.quote.hash,confirm:true});assert.ok(second.ok,second.message);
+ assert.equal((await order(second.order.id)).cancel_reason,'store_total_mismatch');
+ const blocked=await a.tool('get_quote',{});
+ assert.equal((await a.tool('give_consent',{quote_hash:blocked.basket.quote.hash,confirm:true})).code,'handover');
+ // A re-quote of the same basket does not lift the block; a different one does.
+ const row=async()=>(await E.CommerceBasket.filter({conversation_id:a.s.conversation.id}))[0];
+ assert.equal((await row()).checkout_blocked,true);
+ const line=(await a.tool('get_basket',{})).basket.lines[0];
+ const changed=await a.tool('basket_update',{line_id:line.line_id,quantity:1});assert.ok(changed.ok,changed.message);
+ assert.equal((await row()).checkout_blocked,false);assert.equal((await row()).store_total_mismatches,0);
+ delete state.draftTotal;
+ const fresh=await a.tool('get_quote',{});assert.ok(fresh.ok,fresh.message);
+ const placed=await a.tool('give_consent',{quote_hash:fresh.basket.quote.hash,confirm:true});
+ assert.ok(placed.ok,placed.message);assert.equal((await order(placed.order.id)).state,'reserved','Consent works again after the change');
+});
