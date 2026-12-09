@@ -12,7 +12,8 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {loadSource} from './helpers/load-source.ts';
 import {memoryService} from './helpers/memory-service.ts';
-import {PAGE_SIZE,SEARCH_LIMITS,anonymisedConversation} from '../../server/shared/conversation-manage.ts';
+import {PAGE_SIZE,SEARCH_LIMITS,EVIDENCE_LIMIT,anonymisedConversation} from '../../server/shared/conversation-manage.ts';
+import {classifyUsage,computeDays,totalDays} from '../../server/shared/billing.ts';
 
 const DAY=86400000;
 const ago=(days:number,ms=0)=>new Date(Date.now()-days*DAY-ms).toISOString();
@@ -72,8 +73,8 @@ function seed(){
  };
 }
 
-async function fixture({user={role:'user',email:'owner@example.com'} as any,tables=seed() as any}={}){
- const f=memoryService(tables),regexQueries:any[]=[],service=withSearch(f.service,regexQueries);
+async function fixture({user={role:'user',email:'owner@example.com'} as any,tables=seed() as any,wrap=(service:any)=>service}={}){
+ const f=memoryService(tables),regexQueries:any[]=[],service=wrap(withSearch(f.service,regexQueries));
  const load=async(name:string)=>{
   const file='server/functions/'+name+'/entry.ts',deps:any={};
   for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
@@ -279,4 +280,240 @@ test('Delete is refused while the account is on a legal hold',async()=>{
  assert.match(result.data.error,/legal hold/);
  assert.equal(f.tables.Message.filter((row:any)=>row.conversation_id==='c-a1').length,2);
  assert.equal(f.tables.ConversationArchive.length,1);
+});
+
+// Delivery audit, 09/12/2026: the search cursor was an offset, so deleting a result on page one made Load more skip one.
+test('Paging: deleting a search result on page one does not make the next search page skip one',async()=>{
+ const f=await fixture({tables:many(130)});
+ const first=await f.list({workspaceId:'P',query:'gown question'});
+ assert.equal(first.data.items.length,50);
+ assert.equal((await f.remove(first.data.items[0].id,{workspaceId:'P'})).status,200);
+ assert.equal((await f.remove(first.data.items[10].id,{workspaceId:'P'})).status,200);
+ const second=await f.list({workspaceId:'P',query:'gown question',cursor:first.data.nextCursor});
+ assert.equal(second.data.items.length,15,'all 15 older matches follow, none skipped');
+ assert.equal(second.data.nextCursor,null);
+ assert.equal(new Set([...ids(first.data.items),...ids(second.data.items)]).size,65);
+ assert.equal((await f.list({workspaceId:'P',query:'gown question',cursor:'bad'})).status,400);
+});
+
+test('Help: search and delete have their own customer article, and the Conversations article points to it',()=>{
+ const articles=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8'));
+ const article=articles.find((a:any)=>a.key==='conversations-search-delete');
+ assert.ok(article,'the article exists');
+ assert.equal(articles.at(-1).key,'conversations-search-delete','it is appended at the end of the library');
+ assert.equal(article.title,'Search for or delete a conversation');
+ assert.equal(article.category,'Conversations');
+ assert.equal(article.reviewed_at,'2026-12-09');
+ for(const text of ['Load more','Search conversations','Delete this conversation? This cannot be undone.','stay in Leads and Calendar, but without the transcript','owner or an admin'])assert.ok(article.body.includes(text),text);
+ assert.doesNotMatch(article.body,/Detent staff|super admin|subject request|staff console|\u2014/i,'no staff-only wording and no em dash');
+ const main=articles.find((a:any)=>a.key==='conversations');
+ assert.match(main.body,/see Search for or delete a conversation/);
+ assert.doesNotMatch(main.body,/Load more|Delete conversation/,'the search and delete paragraphs moved out of the Conversations article');
+ const raw=fs.readFileSync('server/content/engage-help.json','utf8');
+ assert.equal(raw,JSON.stringify(articles,null,2).split('\n').join('\r\n')+'\r\n','the help file keeps its CRLF format');
+});
+
+// ---------- Code audit of ba2f4f4 (09/12/2026): each fix below has a test, and each test fails with its guard removed ----------
+
+// HIGH: deleting must not change what the business is charged. Prices: 43p a reply, £1.71 a minute, £3.00 cap a
+// conversation, 30-minute resume gap. c-night runs across midnight (12 replies, 23:50 to 00:12, capped once); c-resume
+// has 10 replies, 45 minutes of silence, then 10 more (two capped segments).
+const PRICES={currency:'GBP',reply:0.43,minute:1.71,cap:3};
+const priced={pricingFor:()=>PRICES,gapFor:()=>30};
+function billingTables(){
+ const tables:any=seed();
+ const at=(start:string,minutes:number)=>new Date(Date.parse(start)+minutes*60000).toISOString();
+ const chat=(id:string,start:string,minutes:number[])=>{
+  tables.Conversation.push({id,workspace_id:'A',preview:'Question',created_date:start,updated_date:at(start,minutes.at(-1)!)});
+  minutes.forEach((minute,i)=>{
+   tables.Message.push({id:id+'-v'+i,workspace_id:'A',conversation_id:id,role:'visitor',content:'Question '+i,created_date:at(start,minute-0.5)});
+   tables.Message.push({id:id+'-r'+i,workspace_id:'A',conversation_id:id,role:'agent',content:'Answer '+i,grounded:true,created_date:at(start,minute)});
+  });
+  // A handover notice is never billed, before or after.
+  tables.Message.push({id:id+'-notice',workspace_id:'A',conversation_id:id,role:'agent',author_kind:'handover_notice',content:'A person will reply.',created_date:at(start,minutes.at(-1)!+0.1)});
+ };
+ chat('c-night','2026-11-30T23:50:00.000Z',Array.from({length:12},(_,i)=>i*2));
+ chat('c-resume','2026-12-01T10:00:00.000Z',[...Array.from({length:10},(_,i)=>i),...Array.from({length:10},(_,i)=>9+45+i)]);
+ // c-long: 4 replies late on 28/11, then 6 on 03/12. Used with a 5-day resume gap, so it is one segment.
+ chat('c-long','2026-11-28T23:00:00.000Z',[0,10,20,30,4*1440+600,4*1440+601,4*1440+602,4*1440+603,4*1440+604,4*1440+605]);
+ return tables;
+}
+const plain=(days:Map<string,any>)=>[...days.values()].sort((a,b)=>a.date<b.date?-1:1).map(day=>({...day,conversation_values:[...day.conversation_values].sort((a:any,b:any)=>a.started_at<b.started_at?-1:1)}));
+const charges=(tables:any,from:string,to:string)=>{
+ const range={start:new Date(from+'T00:00:00.000Z').toISOString(),end:new Date(Date.parse(to+'T00:00:00.000Z')+86400000).toISOString()};
+ const days=classifyUsage({conversations:tables.Conversation.filter((row:any)=>row.workspace_id==='A'),messages:tables.Message.filter((row:any)=>row.workspace_id==='A'),usage:tables.AgentUsage||[]},'Europe/London',{range,...priced});
+ return {days:plain(days),total:totalDays(days.values())};
+};
+
+test('Billing: charges for a range are identical before and after a delete, across midnight and after a resume',async()=>{
+ const f=await fixture({tables:billingTables()});
+ const ranges=[['2026-11-30','2026-11-30'],['2026-12-01','2026-12-01'],['2026-11-30','2026-12-01'],['2026-11-29','2026-12-02']];
+ const before=ranges.map(([from,to])=>charges(f.tables,from,to));
+ const stored=await Promise.all(ranges.map(async([from,to])=>plain((await computeDays(f.service,'A',from,to,'Europe/London',priced)).days)));
+ // The hand count: c-night has 12 replies (£5.16) capped at £3.00, split over two days; c-resume has two segments of
+ // 10 replies (£4.30 each), each capped at £3.00. £9.00 in all, three capped segments.
+ const whole=before[2].total;
+ assert.ok(Math.abs(whole.capped_value-9)<1e-9,'£9.00 in all: '+whole.capped_value);
+ assert.equal(whole.capped_conversations,3);
+ assert.equal(whole.raw_replies,32,'12 + 20 replies; handover notices are not billed');
+ // computeDays reads one day either side of the range. With a 5-day gap c-long is one segment that started before
+ // that window: before the delete only its 6 replies on 03/12 are walked, 6 x 43p = £2.58 charged.
+ const longGap={pricingFor:()=>PRICES,gapFor:()=>5*1440};
+ const longBefore=plain((await computeDays(f.service,'A','2026-12-03','2026-12-03','Europe/London',longGap)).days);
+ assert.ok(Math.abs(longBefore[0].capped_value-2.58)<1e-9,'£2.58 on 03/12: '+longBefore[0].capped_value);
+ assert.ok(before[0].total.raw_replies>0&&before[1].total.raw_replies>0,'c-night has billed replies on both sides of midnight');
+ for(const id of ['c-night','c-resume','c-long'])assert.equal((await f.remove(id)).status,200);
+ assert.equal(f.tables.Message.filter((row:any)=>['c-night','c-resume'].includes(row.conversation_id)).length,0,'the transcripts are gone');
+ const stub=f.tables.Conversation.find((row:any)=>row.id==='c-resume');
+ assert.equal(stub.billable_reply_at.length,20,'each billable reply’s time is kept, and no text');
+ ranges.forEach(([from,to],i)=>assert.deepEqual(charges(f.tables,from,to),before[i],'classifyUsage '+from+' to '+to));
+ // computeDays (what the charges page and the daily summaries use) also returns the same days after the delete.
+ for(const [i,[from,to]] of ranges.entries())assert.deepEqual(plain((await computeDays(f.service,'A',from,to,'Europe/London',priced)).days),stored[i],'computeDays '+from+' to '+to);
+ // c-long started before the window: its counts-only record is still read, and only its reply times inside the window
+ // are walked, so 03/12 is still £2.58 (not £1.28 after the four earlier replies, and not nothing).
+ assert.deepEqual(plain((await computeDays(f.service,'A','2026-12-03','2026-12-03','Europe/London',longGap)).days),longBefore,'computeDays with a long gap');
+ // Normal retention builds the same counts-only record (one shared builder), so it keeps the reply times too.
+ const retention=fs.readFileSync('server/shared/retention.ts','utf8');
+ assert.match(retention,/anonymisedConversation\(/);
+});
+
+// MEDIUM: records tied to the conversation that hold its content go; kept business records lose the transcript-based
+// brief; pipeline opens lose the browser key.
+function linkedTables(){
+ const tables:any=seed();
+ const brief={kind:'callback',urgent:null,brief:{text:'Emily asked about the Aurora gown in ivory.',version:2},brief_versions:[{text:'Emily asked about the Aurora gown.',version:1}]};
+ Object.assign(tables.LeadRequest[0],{handover:structuredClone(brief)});
+ Object.assign(tables.CallbackRequest[0],{handover:structuredClone(brief),phone:'07700 900123'});
+ for(const name of ['LiveHandover','ContentSend','CommerceBasket'])tables[name]=[
+  {id:name+'-a1',workspace_id:'A',conversation_id:'c-a1',note:'about the Aurora gown'},
+  {id:name+'-a2',workspace_id:'A',conversation_id:'c-a2'},
+  {id:name+'-b',workspace_id:'B',conversation_id:'c-a1'},
+ ];
+ tables.CommerceOrder=[{id:'order-a1',workspace_id:'A',conversation_id:'c-a1',total:120}];
+ tables.PipelineEvent=[
+  {id:'open-1',workspace_id:'A',kind:'open',visitor_key:'browser-1',day:'2026-12-08',page_url:'https://shop.example/gowns'},
+  {id:'open-2',workspace_id:'A',kind:'open',visitor_key:'browser-2',day:'2026-12-08'},
+  {id:'open-b',workspace_id:'B',kind:'open',visitor_key:'browser-1',day:'2026-12-08'},
+ ];
+ return tables;
+}
+
+test('Delete removes live handovers, content sends and baskets, the handover brief and the pipeline browser key, and nothing else',async()=>{
+ const f=await fixture({tables:linkedTables()});
+ const before=structuredClone(f.tables);
+ const result=await f.remove('c-a1');
+ assert.equal(result.status,200,JSON.stringify(result.data));
+ for(const name of ['LiveHandover','ContentSend','CommerceBasket']){
+  assert.deepEqual(f.tables[name].map((row:any)=>row.id),[name+'-a2',name+'-b'],name+': only this conversation’s row in this workspace goes');
+  assert.equal(result.data.removed[name],1,name);
+ }
+ const lead=f.tables.LeadRequest.find((row:any)=>row.id==='lead-a1'),oldLead=before.LeadRequest.find((row:any)=>row.id==='lead-a1');
+ assert.equal(lead.handover.brief,null);assert.deepEqual(lead.handover.brief_versions,[]);
+ assert.equal(lead.handover.kind,'callback','the rest of the handover record stays');
+ for(const field of ['name','email','phone','details','stage','conversation_id'])assert.deepEqual(lead[field],oldLead[field],'the lead keeps '+field);
+ const callback=f.tables.CallbackRequest[0];
+ assert.equal(callback.handover.brief,null);assert.deepEqual(callback.handover.brief_versions,[]);
+ assert.equal(callback.phone,'07700 900123');assert.equal(callback.contact_id,'contact-a1');assert.equal(callback.status,'pending');
+ assert.equal(result.data.removed.handover_briefs,2);
+ assert.deepEqual(f.tables.LeadAnswer,before.LeadAnswer,'the lead’s structured answers are kept');
+ for(const name of ['Booking','Contact','CommerceOrder','AgentUsage','ConversationAuditEvent'])assert.deepEqual(f.tables[name],before[name],name+' is kept');
+ const open=(id:string)=>f.tables.PipelineEvent.find((row:any)=>row.id===id);
+ assert.equal(open('open-1').visitor_key,'','the open keeps its day and page for the funnel, without the browser key');
+ assert.equal(open('open-1').day,'2026-12-08');assert.equal(open('open-1').page_url,'https://shop.example/gowns');
+ assert.equal(open('open-2').visitor_key,'browser-2','another visitor is untouched');
+ assert.equal(open('open-b').visitor_key,'browser-1','another workspace is untouched');
+ assert.equal(result.data.removed.pipeline_visitor_keys,1);
+ // The help article and the retention document list exactly these.
+ const article=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8')).find((a:any)=>a.key==='conversations-search-delete').body;
+ for(const text of ['live chat handover','content sent','shop basket','handover summary','browser identifier','shop orders','each billed reply'])assert.ok(article.toLowerCase().includes(text),'help: '+text);
+ const doc=fs.readFileSync('docs/DATA_RETENTION_AND_TELEMETRY.md','utf8');
+ const section=doc.slice(doc.indexOf('### A business deletes one conversation'),doc.indexOf('### Whole-customer erasure'));
+ for(const text of ['LiveHandover','ContentSend','CommerceBasket','brief_versions','PipelineEvent','billable_reply_at','CommerceOrder'])assert.ok(section.includes(text),'doc: '+text);
+});
+
+test('Delete removes a long question quoted as learning evidence, in full or cut to 240 characters',async()=>{
+ const tables:any=seed();
+ const long='Hello, my name is Emily Carter and   I am getting married next spring. '+'I would like to know about alterations, fittings and how long each one takes. '.repeat(4);
+ assert.ok(long.length>EVIDENCE_LIMIT);
+ tables.Message.push({id:'m-long',workspace_id:'A',conversation_id:'c-a2',role:'visitor',content:long,created_date:ago(2,3000)});
+ const cut=long.replace(/\s+/g,' ').trim().slice(0,240);// shared/learning.ts quotes it like this
+ tables.LearningInsight=[
+  {id:'insight-cut',workspace_id:'A',title:'Alterations',evidence:[cut,'Do you do alterations?'],created_date:ago(1)},
+  {id:'insight-full',workspace_id:'A',title:'Weddings',evidence:[long],created_date:ago(1)},
+  {id:'insight-b',workspace_id:'B',title:'Other',evidence:[cut],created_date:ago(1)},
+ ];
+ const f=await fixture({tables});
+ assert.equal((await f.remove('c-a2')).status,200);
+ const evidence=(id:string)=>f.tables.LearningInsight.find((row:any)=>row.id===id).evidence;
+ assert.deepEqual(evidence('insight-cut'),['Do you do alterations?'],'the 240-character quote that names Emily Carter is removed');
+ assert.deepEqual(evidence('insight-full'),[]);
+ assert.deepEqual(evidence('insight-b'),[cut],'another workspace’s suggestions are not touched');
+});
+
+test('Paging: 60 search matches, delete the first, and the next page shows the other 10 with no gap',async()=>{
+ const f=await fixture({tables:many(120)});
+ const first=await f.list({workspaceId:'P',query:'gown question'});
+ assert.equal(first.data.total,60);
+ assert.equal(first.data.items.length,50);
+ assert.equal((await f.remove(first.data.items[0].id,{workspaceId:'P'})).status,200);
+ const second=await f.list({workspaceId:'P',query:'gown question',cursor:first.data.nextCursor});
+ assert.equal(second.data.items.length,10,'match 51 is not skipped');
+ const fresh=await f.list({workspaceId:'P',query:'gown question'});
+ const all=[...ids(fresh.data.items),...ids((await f.list({workspaceId:'P',query:'gown question',cursor:fresh.data.nextCursor})).data.items)];
+ assert.equal(all.length,59);
+ assert.deepEqual([...ids(first.data.items).slice(1),...ids(second.data.items)],all,'page two starts right after page one’s last row');
+});
+
+test('Search escapes the text it sends to the store, so a backslash or bracket is matched as typed',async()=>{
+ const tables:any=seed();
+ tables.Message.push({id:'m-path',workspace_id:'A',conversation_id:'c-a2',role:'visitor',content:'My file is C:\\Users\\bride (v2).pdf',created_date:ago(2,2000)});
+ const f=await fixture({tables});
+ const found=await f.list({query:'C:\\Users\\bride (v2)'});
+ assert.deepEqual(ids(found.data.items),['c-a2']);
+ const sent=f.regexQueries.find((call:any)=>call.entity==='Message').query.content.$regex;
+ assert.equal(sent,'C:\\\\Users\\\\bride \\(v2\\)','the store receives the escaped text');
+});
+
+test('Delete: a user who passes the workspace check but is not the owner or an admin reaches the owner-or-admin refusal',async()=>{
+ const f=await fixture();
+ for(const user of [{role:'admin',email:'staff@detent.example'},{id:'pilot:1',role:'user',email:'owner@example.com',pilot_workspace_id:'A',pilot_role:'agent_user'}]){
+  f.state.user=user;
+  assert.equal((await f.list()).status,200,'the workspace check lets '+user.email+' read the list');
+  const refused=await f.remove('c-a1');
+  assert.equal(refused.status,403);
+  assert.equal(refused.data.error,'Only the business owner or an admin can delete conversations.');
+ }
+ assert.equal(f.tables.Message.filter((row:any)=>row.conversation_id==='c-a1').length,2);
+});
+
+test('Delete: when the audit write fails, the transaction rolls everything back',async()=>{
+ const failing=(service:any)=>({entities:new Proxy({},{get(_t,name:string){
+  const entity=service.entities[name];
+  return name==='StaffAuditEvent'?{...entity,create:async()=>{throw new Error('audit store unavailable');}}:entity;
+ }})});
+ const f=await fixture({tables:linkedTables(),wrap:failing});
+ const before=structuredClone(f.tables);
+ let response:any=null;
+ // As server/app.ts execute: the call runs in the workspace transaction, and a 500 throws so the transaction rolls back.
+ await assert.rejects(f.lock('workspace:A',async()=>{response=await f.remove('c-a1');if(response.status>=500)throw new Error('rolled back');return response;}),/rolled back/);
+ assert.equal(response.status,500);
+ assert.match(response.data.error,/Nothing was changed/);
+ assert.deepEqual(f.tables,before,'messages, linked rows, briefs, pipeline keys and the conversation are all as they were');
+});
+
+test('Search and the list check every row they read against the workspace and the window, even if the store returns more',async()=>{
+ // A store that ignores the workspace and date filters (as a wrong index or query plan would) returns every row.
+ const careless=(service:any)=>({entities:new Proxy({},{get(_t,name:string){
+  const entity=service.entities[name];
+  if(name!=='Conversation'&&name!=='Message')return entity;
+  return {...entity,filter:async(query:any,sort?:any,limit=100,skip=0)=>{
+   const {workspace_id:_w,updated_date:_u,anonymised:_a,...rest}=query||{};
+   return entity.filter(rest,sort,limit,skip);
+  }};
+ }})});
+ const f=await fixture({wrap:careless});
+ const listed=ids((await f.list()).data.items);
+ assert.deepEqual(listed,['c-a1','c-a2'],'no conversation from workspace B, outside the window or anonymised');
+ const found=ids((await f.list({query:'aurora'})).data.items);
+ assert.deepEqual(found,['c-a1'],'B’s Aurora chat and the old one are not returned');
 });

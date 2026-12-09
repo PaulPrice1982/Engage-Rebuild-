@@ -15,6 +15,10 @@ import {useRegionalFormat} from '@/lib/RegionalContext';
 // its history window only), and the business owner or an admin can delete a conversation after confirming. Deleting
 // removes the transcript; a lead or booking made from it stays in Leads (functions/manageConversations). Detent staff
 // (staff) do not see Delete: they use the subject request in the staff console.
+// A system line in the transcript (a callback or booking status, a handover notice or a person's message) is not an
+// answer from knowledge, so it is never labelled "not covered by knowledge".
+const systemLine = (message) => Boolean(message.callback_request_id || message.booking_id || message.live_notice === true || message.live_handover_id || ['person', 'handover_notice'].includes(String(message.author_kind || '')));
+
 export default function ConversationsPanel({ workspace, staff = false }) {
  const {formatDateTime}=useRegionalFormat();
   const [conversations, setConversations] = useState([]);
@@ -25,6 +29,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
   const [error, setError] = useState('');
   const [nextCursor, setNextCursor] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [queryText, setQueryText] = useState('');
   const [search, setSearch] = useState(null);
   const [listError, setListError] = useState('');
@@ -33,23 +38,28 @@ export default function ConversationsPanel({ workspace, staff = false }) {
   const [deleteError, setDeleteError] = useState('');
   const [notice, setNotice] = useState('');
   const request = useRef(0);
+  // Two fast clicks on Delete conversation send one request: state updates are not seen until the next render.
+  const deletingNow = useRef(false);
 
-  // One page of the list or of a search. append keeps what is already shown (Load more).
-  const load = async ({ query = '', cursor = null, append = false } = {}) => {
+  // One page of the list or of a search. append keeps what is already shown (Load more); base is the list to add to
+  // when the caller has just changed it (a delete), and select picks the first row of the result.
+  const load = async ({ query = '', cursor = null, append = false, base = null, select = !append } = {}) => {
     const ticket = ++request.current;
     setListError('');
     if (append) setLoadingMore(true);
+    else if (query) setSearching(true);
     try {
       const result = await base44.functions.invoke('getWorkspaceData', { workspaceId: workspace.id, action: 'conversations', ...(query ? { query } : {}), ...(cursor ? { cursor } : {}) });
       if (ticket !== request.current) return;
       const data = result.data || {};
       if (data.error) throw new Error(data.error);
       const page = data.items || [];
-      const list = append ? [...conversations, ...page.filter((row) => !conversations.some((seen) => seen.id === row.id))] : page;
+      const shown = base || conversations;
+      const list = append ? [...shown, ...page.filter((row) => !shown.some((seen) => seen.id === row.id))] : page;
       setConversations(list);
       setNextCursor(data.nextCursor || null);
       setSearch(query ? { query: data.query || query, total: Number(data.total) || 0, limited: data.limited === true } : null);
-      if (!append) setActive(list[0] || null);
+      if (select) setActive(list[0] || null);
     } catch (problem) {
       if (ticket !== request.current) return;
       const message = problem?.response?.data?.error || (problem?.message && !/status code|network/i.test(problem.message) ? problem.message : '');
@@ -57,7 +67,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
       else if (query) setListError(message || 'The search could not be completed. Please try again.');
       else setError('Conversations could not be loaded. Refresh to retry.');
     } finally {
-      if (ticket === request.current) { setLoading(false); setLoadingMore(false); }
+      if (ticket === request.current) { setLoading(false); setLoadingMore(false); setSearching(false); }
     }
   };
 
@@ -96,7 +106,8 @@ export default function ConversationsPanel({ workspace, staff = false }) {
   const loadMore = () => load({ query: search?.query || '', cursor: nextCursor, append: true });
 
   const removeActive = async () => {
-    if (!active || deleting) return;
+    if (!active || deletingNow.current) return;
+    deletingNow.current = true;
     setDeleting(true); setDeleteError('');
     try {
       const result = await base44.functions.invoke('manageConversations', { workspaceId: workspace.id, action: 'delete', conversationId: active.id, confirm: true });
@@ -109,10 +120,13 @@ export default function ConversationsPanel({ workspace, staff = false }) {
       if (search) setSearch({ ...search, total: Math.max(0, search.total - 1) });
       setNotice(data.notice || 'Conversation deleted.');
       setConfirmDelete(false);
+      // Every loaded row is gone but there are more: fetch the next page rather than show an empty list.
+      if (!rest.length && nextCursor) load({ query: search?.query || '', cursor: nextCursor, append: true, base: [], select: true });
     } catch (problem) {
       const message = problem?.response?.data?.error || (problem?.message && !/status code|network/i.test(problem.message) ? problem.message : '');
       setDeleteError(message || 'The conversation could not be deleted. Nothing was changed. Please try again.');
     } finally {
+      deletingNow.current = false;
       setDeleting(false);
     }
   };
@@ -127,7 +141,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
     );
   }
 
-  if (!conversations.length && !search) {
+  if (!conversations.length && !search && !nextCursor && !loadingMore) {
     return (
       <>
       {notice && <p role="status" className="mb-4 text-sm">{notice}</p>}
@@ -150,15 +164,16 @@ export default function ConversationsPanel({ workspace, staff = false }) {
         <h2 className="font-heading text-lg font-semibold tracking-tight">Visitor conversations</h2>
         <form role="search" aria-label="Search conversations" className="mt-3 flex gap-2" onSubmit={runSearch}>
           <Input aria-label="Search conversations" value={queryText} maxLength={100} placeholder="Name, email, phone or words used" onChange={(event) => setQueryText(event.target.value)} />
-          <Button type="submit" variant="outline" size="sm" aria-label="Search"><Search className="h-4 w-4" /></Button>
+          <Button type="submit" variant="outline" size="sm" aria-label="Search" disabled={searching}><Search className="h-4 w-4" /></Button>
         </form>
-        <p className="mt-2 text-xs text-muted-foreground">
+        {searching && <p role="status" className="mt-2 text-xs text-muted-foreground">Searching…</p>}
+        <p aria-live="polite" className="mt-2 text-xs text-muted-foreground">
           {search
             ? (search.total === 1 ? '1 conversation matches' : search.total + ' conversations match') + ' “' + search.query + '”.'
-            : 'Showing ' + conversations.length + (conversations.length === 1 ? ' conversation' : ' conversations') + ' from the last ' + days + (days === 1 ? ' day.' : ' days.')}
+            : 'Showing ' + (nextCursor ? 'the latest ' : '') + conversations.length + (conversations.length === 1 ? ' conversation' : ' conversations') + ' from the last ' + days + (days === 1 ? ' day.' : ' days.')}
           {search && <> <button type="button" className="underline" onClick={clearSearch}>Clear search</button></>}
         </p>
-        {search?.limited && <p className="mt-1 text-xs text-muted-foreground">Only the most recent records were searched. Add more words to narrow the search.</p>}
+        {search?.limited && <p className="mt-1 text-xs text-muted-foreground">{"Only your most recent records were searched. Try the visitor's email address or phone number to find older conversations."}</p>}
         {listError && <p role="alert" className="mt-2 text-sm text-destructive">{listError}</p>}
         {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
         {search && !conversations.length ? (
@@ -238,7 +253,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
                     {formatDateTime(message.created_date)}
                     {message.sources?.length ? ` · from ${message.sources.join(', ')}` : ''}
-                    {message.role === 'agent' && message.grounded === false ? ' · not covered by knowledge' : ''}
+                    {message.role === 'agent' && message.grounded === false && !systemLine(message) ? ' · not covered by knowledge' : ''}
                   </p>
                   {message.test_trace&&<details className="mt-2 rounded-md border bg-card p-3 text-xs"><summary className="cursor-pointer font-medium">Test audit · {Math.max(0,Math.round(Number(message.test_trace.timings?.totalMs)||0))} ms total</summary><div className="mt-3"><TestTraceDetails trace={message.test_trace}/></div></details>}
                 </div>

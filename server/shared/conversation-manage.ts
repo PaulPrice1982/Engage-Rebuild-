@@ -12,15 +12,19 @@
 //                       the readable transcript goes, a minimal counts-only record stays for billing and reporting, and
 //                       leads, bookings and callbacks made from it stay as separate business records. On top of what
 //                       retention removes, it also removes what one person's erasure (shared/subject-request.ts) removes
-//                       for a conversation and that is not a business record: encrypted archive copies and Detent Action
-//                       runs (which hold what the assistant said), and visitor questions quoted as learning evidence.
-//                       Kept, as erasure and retention keep them: the staff audit log (hash chained), the conversation's
-//                       redacted complaint audit events (REG-06), usage records for billing, shop orders, leads, lead
-//                       answers, bookings, callback requests and contacts. Refused while the account is on a legal hold.
+//                       for a conversation and that is not a business record: encrypted archive copies, Detent Action
+//                       runs, live handovers, content sends and shop baskets (DELETED_WITH_CONVERSATION), visitor
+//                       questions quoted as learning evidence, the handover brief (written from the transcript) on the
+//                       kept lead and callback request, and the browser key on that visitor's pipeline opens.
+//                       Kept: the staff audit log (hash chained), the conversation's redacted complaint audit events
+//                       (REG-06), usage records, shop orders, leads with their contact details and answers, lead
+//                       answers, bookings, callback requests and contacts. Billing is unchanged: the counts-only record
+//                       keeps each billable reply's time (billable_reply_at). Refused while the account is on a legal
+//                       hold. Details already carried into a later conversation by returning-visitor memory stay there.
 //
 // Nothing here logs a visitor's details or message text.
 import {allRows,DAY_MS} from './daily-maintenance.ts';
-import {billableReplyCount} from './billing.ts';
+import {billableReplyTimes} from './billing.ts';
 import {topicsSummary} from './conversation-threads.ts';
 
 const list=(value:any)=>Array.isArray(value)?value:value?.items||[];
@@ -39,8 +43,10 @@ export const retentionCutoff=(workspace:any,now=new Date())=>new Date(now.getTim
 // conversation nor reads a voice conversation as text.
 export function anonymisedConversation(current:any,messages:any[],usage:any[],now=new Date()){
  const visitors=messages.filter(row=>row.role==='visitor'),answers=messages.filter(row=>row.role==='agent'&&!row.clarification);
+ // billable_reply_at: the time of each billable reply (timestamps only), so billing after the messages go is unchanged.
+ const billed=billableReplyTimes(current,messages,usage);
  return {workspace_id:current.workspace_id,anonymised:true,last_activity_at:current.updated_date,message_count:messages.length,visitor_message_count:visitors.length,
-  agent_reply_count:answers.length,billable_reply_count:billableReplyCount(current,messages,usage),...(current.test_harness===true?{test_harness:true}:{}),
+  agent_reply_count:answers.length,billable_reply_count:billed.length,billable_reply_at:billed,...(current.test_harness===true?{test_harness:true}:{}),
   ...(current.voice_used===true?{voice_used:true}:{}),grounded_answer_count:answers.filter(row=>row.grounded===true).length,engaged:visitors.length>=2,expires_at:now.toISOString()};
 }
 
@@ -93,11 +99,13 @@ function digitsOf(value:any){
 }
 export const MATCH_LABELS:Record<string,string>={visitor:'Visitor details',topic:'Topics or first message',message:'Message text'};
 
-export function searchCursor(offset:number){return Buffer.from(JSON.stringify({o:offset})).toString('base64url');}
-export function readSearchCursor(value:any):number|'invalid'{
- if(value===undefined||value===null||value==='')return 0;
- try{const o=Number(JSON.parse(Buffer.from(String(value).slice(0,200),'base64url').toString('utf8'))?.o);return Number.isInteger(o)&&o>=0&&o<=SEARCH_LIMITS.conversations?o:'invalid';}catch{return 'invalid';}
-}
+// Search results are ranked newest activity first (updated_date, then id, both descending). The next page starts after
+// the last row shown, by that key, so a conversation deleted from an earlier page never makes the next page skip one
+// (an offset would). The same key format as the list cursor.
+export const searchCursor=listCursor;
+export const readSearchCursor=readListCursor;
+const newestFirst=(a:any,b:any)=>{const au=String(a.updated_date||''),bu=String(b.updated_date||'');if(au!==bu)return au<bu?1:-1;const ai=String(a.id),bi=String(b.id);return ai===bi?0:ai<bi?1:-1;};
+const after=(row:any,cursor:{u:string,i:string})=>{const u=String(row.updated_date||'');return u<cursor.u||(u===cursor.u&&String(row.id)<cursor.i);};
 
 async function bounded(entity:any,query:any,sort:string,cap:number){
  const out:any[]=[];let capped=false;
@@ -110,7 +118,7 @@ async function bounded(entity:any,query:any,sort:string,cap:number){
  return {rows:out,capped};
 }
 
-export async function searchConversations(service:any,workspace:any,term:string,{offset=0,now=new Date()}:{offset?:number,now?:Date}={}){
+export async function searchConversations(service:any,workspace:any,term:string,{cursor=null,now=new Date()}:{cursor?:{u:string,i:string}|null,now?:Date}={}){
  const e=service.entities,ws=String(workspace.id),since=retentionCutoff(workspace,now),needle=term.toLowerCase();
  const digits=/^[\d\s()+.-]+$/.test(term)?digitsOf(term):'';
  const has=(value:any)=>!!value&&String(value).toLowerCase().includes(needle);
@@ -147,15 +155,25 @@ export async function searchConversations(service:any,workspace:any,term:string,
  const messages=list(await e.Message.filter({workspace_id:ws,content:{$regex:escapeSearch(term)}},'-created_date',SEARCH_LIMITS.messages));
  if(messages.length>=SEARCH_LIMITS.messages)limited=true;
  for(const row of messages)if(row?.workspace_id===ws&&has(row.content))add(row.conversation_id,'message');
- // Newest activity first, the same order as the list.
- const matches=[...candidates.values()].filter(row=>found.has(String(row.id)));
- const page=matches.slice(offset,offset+PAGE_SIZE);
+ // Newest activity first, the same order as the list; the page starts after the cursor row.
+ const matches=[...candidates.values()].filter(row=>found.has(String(row.id))).sort(newestFirst);
+ const rest=cursor?matches.filter(row=>after(row,cursor)):matches;
+ const page=rest.slice(0,PAGE_SIZE);
  return {items:page.map(row=>({...shape(row),matched:[...found.get(String(row.id))!].sort().map(key=>MATCH_LABELS[key])})),
-  total:matches.length,nextCursor:offset+PAGE_SIZE<matches.length?searchCursor(offset+PAGE_SIZE):null,limited};
+  total:matches.length,nextCursor:rest.length>PAGE_SIZE?searchCursor(page[page.length-1]):null,limited};
 }
 
 // ---------- delete ----------
 const sameText=(value:any)=>String(value??'').replace(/\s+/g,' ').trim().toLowerCase();
+// shared/learning.ts quotes a visitor question whitespace-collapsed and cut to 240 characters, so both forms are matched.
+export const EVIDENCE_LIMIT=240;
+export function quoteKeys(content:any){
+ const collapsed=String(content??'').replace(/\s+/g,' ').trim();
+ return collapsed?[collapsed.toLowerCase(),collapsed.slice(0,EVIDENCE_LIMIT).toLowerCase()]:[];
+}
+// Records linked to the conversation that hold its content and are not business records: deleted, by workspace_id and
+// conversation_id, as subject-request.ts does for a person's conversations.
+export const DELETED_WITH_CONVERSATION=['ConversationArchive','DetentActionRun','LiveHandover','ContentSend','CommerceBasket'] as const;
 
 export async function deleteConversation(service:any,workspace:any,conversationId:string,{now=new Date()}:{now?:Date}={}){
  const e=service.entities,ws=String(workspace.id);
@@ -163,34 +181,52 @@ export async function deleteConversation(service:any,workspace:any,conversationI
  if(!current||current.workspace_id!==ws||current.anonymised===true)return {status:'not_found' as const};
  if(workspace.legal_hold===true)return {status:'legal_hold' as const};
  const mine=(row:any)=>row?.workspace_id===ws;
- const messages=(await allRows(e.Message,{workspace_id:ws,conversation_id:current.id})).filter(mine);
- const usage=e.AgentUsage?.filter?(await allRows(e.AgentUsage,{workspace_id:ws,conversation_id:current.id}).catch(()=>[])).filter(mine):[];
- // Derived records that hold conversation content and are not business records.
- const archives=(await allRows(e.ConversationArchive,{workspace_id:ws,conversation_id:current.id}).catch(()=>[])).filter(mine);
- const actionRuns=(await allRows(e.DetentActionRun,{workspace_id:ws,conversation_id:current.id}).catch(()=>[])).filter(mine);
- for(const row of archives)await e.ConversationArchive.delete(row.id);
- for(const row of actionRuns)await e.DetentActionRun.delete(row.id);
+ const byConversation={workspace_id:ws,conversation_id:current.id};
+ const messages=(await allRows(e.Message,byConversation)).filter(mine);
+ const usage=e.AgentUsage?.filter?(await allRows(e.AgentUsage,byConversation).catch(()=>[])).filter(mine):[];
+ const removed:Record<string,number>={messages:messages.length};
+ for(const name of DELETED_WITH_CONVERSATION){
+  let n=0;
+  if(e[name]?.filter)for(const row of (await allRows(e[name],byConversation)).filter(mine)){await e[name].delete(row.id);n++;}
+  removed[name]=n;
+ }
  // Learning suggestions quote visitor questions as evidence (without a conversation link): remove any quote that is
- // one of this conversation's visitor messages. The suggestion itself stays.
- const asked=new Set(messages.filter(row=>row.role==='visitor').map(row=>sameText(row.content)).filter(Boolean));
+ // one of this conversation's visitor messages, in full or as learning.ts cut it. The suggestion itself stays.
+ const asked=new Set(messages.filter(row=>row.role==='visitor').flatMap(row=>quoteKeys(row.content)));
  let evidence=0;
  if(asked.size&&e.LearningInsight?.filter){
-  for(const insight of list(await e.LearningInsight.filter({workspace_id:ws},'-created_date',200).catch(()=>[]))){
+  for(const insight of list(await e.LearningInsight.filter({workspace_id:ws},'-created_date',200))){
    if(!mine(insight)||!Array.isArray(insight.evidence))continue;
    const keep=insight.evidence.filter((item:any)=>!asked.has(sameText(item)));
    if(keep.length!==insight.evidence.length){evidence+=insight.evidence.length-keep.length;await e.LearningInsight.update(insight.id,{evidence:keep});}
   }
  }
- // Business records made from the conversation stay (counted for the audit and the screen).
- const count=async(entity:any,query:any)=>entity?.filter?list(await entity.filter(query,'id',500).catch(()=>[])).filter(mine).length:0;
- const leadQuery=current.lead_id?{workspace_id:ws,id:String(current.lead_id)}:null;
- const leadIds=new Set<string>();
- for(const row of list(await e.LeadRequest.filter({workspace_id:ws,conversation_id:current.id},'id',500).catch(()=>[])))if(mine(row))leadIds.add(String(row.id));
- if(leadQuery)for(const row of list(await e.LeadRequest.filter(leadQuery,'id',1).catch(()=>[])))if(mine(row))leadIds.add(String(row.id));
- const kept={leads:leadIds.size,bookings:await count(e.Booking,{workspace_id:ws,conversation_id:current.id}),callbacks:await count(e.CallbackRequest,{workspace_id:ws,conversation_id:current.id})};
+ removed.learning_quotes=evidence;
+ // Pipeline opens keep their day and page for the funnel counts, without the browser key that ties them to the visitor.
+ let pipeline=0;
+ if(current.visitor_id&&e.PipelineEvent?.filter){
+  for(const row of (await allRows(e.PipelineEvent,{workspace_id:ws,visitor_key:String(current.visitor_id)})).filter(mine)){await e.PipelineEvent.update(row.id,{visitor_key:''});pipeline++;}
+ }
+ removed.pipeline_visitor_keys=pipeline;
+ // Kept business records: the lead, callback request and booking made from the conversation, with their contact
+ // details and structured answers. The handover brief and its earlier versions are written from the transcript, so
+ // they are cleared on the kept lead and callback request.
+ const leads=new Map<string,any>();
+ for(const row of list(await e.LeadRequest.filter(byConversation,'id',500)))if(mine(row))leads.set(String(row.id),row);
+ if(current.lead_id){const row=await e.LeadRequest.get(String(current.lead_id)).catch(()=>null);if(mine(row))leads.set(String(row.id),row);}
+ const callbacks=list(await e.CallbackRequest.filter(byConversation,'id',500)).filter(mine);
+ let briefs=0;
+ for(const [name,rows] of [['LeadRequest',[...leads.values()]],['CallbackRequest',callbacks]] as const){
+  for(const row of rows as any[]){
+   const handover=row.handover&&typeof row.handover==='object'?row.handover:null;
+   if(handover&&(handover.brief||(Array.isArray(handover.brief_versions)&&handover.brief_versions.length))){await e[name].update(row.id,{handover:{...handover,brief:null,brief_versions:[]}});briefs++;}
+  }
+ }
+ removed.handover_briefs=briefs;
+ const bookings=list(await e.Booking.filter(byConversation,'id',500)).filter(mine).length;
+ const kept={leads:leads.size,bookings,callbacks:callbacks.length};
  // The same record normal retention leaves, marked as deleted by the business, then the transcript goes.
  await e.Conversation.replace(current.id,{...anonymisedConversation(current,messages,usage,now),deleted_by_business_at:now.toISOString()});
- await e.Message.deleteMany({workspace_id:ws,conversation_id:current.id});
- return {status:'deleted' as const,conversation:{id:String(current.id),created_date:String(current.created_date||''),last_activity_at:String(current.updated_date||'')},
-  removed:{messages:messages.length,archive_copies:archives.length,action_runs:actionRuns.length,learning_quotes:evidence},kept};
+ await e.Message.deleteMany(byConversation);
+ return {status:'deleted' as const,conversation:{id:String(current.id),created_date:String(current.created_date||''),last_activity_at:String(current.updated_date||'')},removed,kept};
 }

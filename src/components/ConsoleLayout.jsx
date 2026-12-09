@@ -1,5 +1,5 @@
 import ReleaseVersion from './ReleaseVersion';
-import {useCallback,useEffect,useMemo,useState} from 'react';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
 import {ArrowLeft,CircleHelp,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,LayoutDashboard,Lightbulb,ListChecks,Mail,MessageSquare,MessagesSquare,NotebookPen,Phone,Receipt,ScrollText,ShieldCheck,ShoppingBasket,UserRoundCog,Users,Zap} from 'lucide-react';
@@ -23,11 +23,15 @@ export default function ConsoleLayout(){
  // is never hidden from the menu.
  const [backend,setBackend]=useState(null);
  // L2: keep each section menu's edge fade in step with scrolling and the window size, after every navigation.
+ // The current section is brought into view once per page, so a re-render never undoes someone's own scrolling.
+ const shownFor=useRef('');
  useEffect(()=>{
   if(typeof document==='undefined')return undefined;
   const navs=[...document.querySelectorAll('nav.ep-nav')];
   const update=()=>navs.forEach(markScrollCue);
-  navs.forEach(nav=>{showCurrentSection(nav);nav.addEventListener('scroll',update,{passive:true});});
+  const page=location.pathname+location.search;
+  if(shownFor.current!==page&&navs.length&&navs.every(showCurrentSection))shownFor.current=page;
+  navs.forEach(nav=>nav.addEventListener('scroll',update,{passive:true}));
   window.addEventListener('resize',update);update();
   return ()=>{navs.forEach(nav=>nav.removeEventListener('scroll',update));window.removeEventListener('resize',update);};
  });

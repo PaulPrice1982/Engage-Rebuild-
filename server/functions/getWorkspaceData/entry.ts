@@ -40,8 +40,8 @@ export default async function(req){
  if(body.action==='conversations'){
   if(String(body.query??'').trim()){
    const search=searchTerm(body.query);if('error' in search)return Response.json({error:search.error},{status:400});
-   const offset=readSearchCursor(body.cursor);if(offset==='invalid')return Response.json({error:'This list is out of date. Refresh the page.'},{status:400});
-   return Response.json({...await searchConversations(service,auth.workspace,search.term,{offset}),query:search.term});
+   const cursor=readSearchCursor(body.cursor);if(cursor==='invalid')return Response.json({error:'This list is out of date. Refresh the page.'},{status:400});
+   return Response.json({...await searchConversations(service,auth.workspace,search.term,{cursor}),query:search.term});
   }
   const cursor=readListCursor(body.cursor);if(cursor==='invalid')return Response.json({error:'This list is out of date. Refresh the page.'},{status:400});
   return Response.json(await listConversations(service,auth.workspace,{cursor}));
