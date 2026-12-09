@@ -50,7 +50,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
  'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
  // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
- 'InstantReplyForm','InstantReplyImport'];
+ 'InstantReplyForm','InstantReplyImport',
+ // In-console help (09/12/2026): Ask Detent renders the Talk to a person form (HelpHandoff) and the header button renders the panel; stubbed like every other child (checked below).
+ 'HelpHandoff','AskDetentPanel','CircleHelp'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
@@ -718,6 +720,64 @@ let helpTree=help.render({workspaceId:'tenant-a'});await flush();helpTree=help.r
 nodes(helpTree).find(n=>n.props.id==='ask-detent-question').props.onChange({target:{value:'How do I set hours?'}});helpTree=help.render({workspaceId:'tenant-a'});await nodes(helpTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();helpTree=help.render({workspaceId:'tenant-a'});check(helpCalls.at(-1).workspaceId==='tenant-a'&&helpCalls.at(-1).action==='ask','help question carries the selected tenant for authorization');check(words(helpTree).includes('Read guide: Set callback hours'),'help answers expose their published source');
 nodes(helpTree).find(n=>n.type==='button'&&words(n).includes('Read guide:')).props.onClick();helpTree=help.render({workspaceId:'tenant-a'});check(nodes(helpTree).find(n=>n.type==='Dialog').props.open,'source button opens the full guide');
 console.log('5 Ask Detent customer help checks passed.');
+// In-console help (09/12/2026): the Ask Detent button on every customer console screen, screen-aware answers with
+// "Go to <screen>", "Did this help?", and Talk to a person raising one support request with the conversation.
+{
+ let inConsole=0;const hCheck=(value,label)=>{assert.ok(value,label);inConsole++;};
+ const SECTION_COPY={calendar:['Calendar',''],leads:['Leads',''],support:['Support','']};
+ const DialogPrimitive={Root:'Root',Trigger:'Trigger',Portal:'Portal',Overlay:'Overlay',Content:'Content',Title:'Title',Description:'Description',Close:'Close'};
+ const launcher=mount('src/components/help/HelpLauncher.jsx','HelpLauncher',{...components,DialogPrimitive,SECTION_COPY});
+ let lt=launcher.render({workspaceId:'tenant-a',section:'calendar'});
+ const trigger=nodes(lt).find(n=>n.type==='Trigger').children[0];
+ hCheck(trigger.type==='button'&&words(trigger)==='Ask Detent'&&trigger.props['aria-haspopup']==='dialog','the header button is a visible, named Ask Detent button that opens a dialog');
+ hCheck(nodes(lt).find(n=>n.type==='Root').props.open===false,'the help panel starts closed');
+ nodes(lt).find(n=>n.type==='Root').props.onOpenChange(true);lt=launcher.render({workspaceId:'tenant-a',section:'calendar'});
+ const panelNode=nodes(lt).find(n=>n.type==='AskDetentPanel');
+ hCheck(nodes(lt).find(n=>n.type==='Root').props.open===true&&panelNode.props.section==='calendar'&&panelNode.props.compact===true&&panelNode.props.workspaceId==='tenant-a','opening the panel shows Ask Detent for the screen the customer is on');
+ hCheck(words(nodes(lt).find(n=>n.type==='Title'))==='Ask Detent help'&&words(nodes(lt).find(n=>n.type==='Description')).includes('You are on Calendar')&&nodes(lt).find(n=>n.type==='Close').props['aria-label']==='Close help','the panel has a title, a description naming the screen and a labelled close button');
+ panelNode.props.conversation.setMessages([{role:'visitor',content:'Kept'}]);lt=launcher.render({workspaceId:'tenant-a',section:'calendar'});
+ hCheck(nodes(lt).find(n=>n.type==='AskDetentPanel').props.conversation.messages.length===1,'the conversation is kept by the launcher while the panel closes and reopens');
+ nodes(lt).find(n=>n.type==='AskDetentPanel').props.onNavigate();lt=launcher.render({workspaceId:'tenant-a',section:'calendar'});
+ hCheck(nodes(lt).find(n=>n.type==='Root').props.open===false,'following a Go to link closes the panel');
+ // The panel: section sent with the question, Go to <screen>, Did this help? and No offering a person.
+ const asks=[];let reply={answer:'Open Calendar and choose Callback availability.',grounded:true,sources:[{key:'leads-overview',title:'Use the combined Leads list',section:'leads'}]};
+ const panel=mount('src/components/help/AskDetentPanel.jsx','AskDetentPanel',{...components,VoiceNoteButton:'VoiceNoteButton',SECTION_COPY,base44:{functions:{invoke:async(name,body)=>{asks.push(body);return {data:body.action==='ask'?reply:{articles:[{key:'calendar-hours',section:'calendar',published:{title:'Set callback hours',category:'Calendar',body:'Open Calendar.'}},{key:'leads-overview',section:'leads',published:{title:'Use the combined Leads list',category:'Leads',body:'Open Leads.'}}]}};}}}});
+ const pprops={workspaceId:'tenant-a',section:'calendar',compact:true,showHeading:false};
+ let pt=panel.render(pprops);await flush();pt=panel.render(pprops);
+ hCheck(nodes(pt).some(n=>n.type==='Button'&&words(n)==='Talk to a person'),'Talk to a person is always visible in the help panel');
+ hCheck(words(pt).indexOf('Set callback hours')<words(pt).indexOf('Use the combined Leads list')&&words(pt).includes('this screen'),'guides for the open screen are listed first');
+ nodes(pt).find(n=>n.props.id==='ask-detent-drawer-question').props.onChange({target:{value:'How do I see new leads?'}});pt=panel.render(pprops);
+ await nodes(pt).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();pt=panel.render(pprops);
+ hCheck(asks.at(-1).action==='ask'&&asks.at(-1).section==='calendar','the question carries the screen the customer is on');
+ const goLink=nodes(pt).find(n=>n.type==='Link'&&words(n)==='Go to Leads');
+ hCheck(goLink&&goLink.props.to.search.includes('section=leads'),'a cited guide for another screen offers Go to <screen>');
+ hCheck(nodes(pt).some(n=>n.props['aria-label']==='Did this help?'),'a verified answer asks Did this help?');
+ hCheck(!nodes(pt).some(n=>n.type==='HelpHandoff'),'the hand-off form is not open until asked for');
+ nodes(nodes(pt).find(n=>n.props['aria-label']==='Did this help?')).find(n=>n.type==='Button'&&words(n)==='No').props.onClick();pt=panel.render(pprops);
+ hCheck(words(pt).includes('Sorry that did not help.'),'No offers a person');
+ nodes(pt).filter(n=>n.type==='Button'&&words(n)==='Talk to a person').at(0).props.onClick();pt=panel.render(pprops);
+ const handNode=nodes(pt).find(n=>n.type==='HelpHandoff');
+ hCheck(handNode&&handNode.props.section==='calendar'&&handNode.props.messages.length===2&&handNode.props.workspaceId==='tenant-a','No, then Talk to a person, opens the hand-off with the conversation and the screen');
+ reply={answer:'I could not find a verified answer.',grounded:false,handoff:true,sources:[]};
+ nodes(pt).find(n=>n.props.id==='ask-detent-drawer-question').props.onChange({target:{value:'Can Engage make coffee?'}});pt=panel.render(pprops);
+ await nodes(pt).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await flush();pt=panel.render(pprops);
+ hCheck(words(pt).includes('I could not answer that from the help guides.')&&!nodes(pt).some(n=>n.type==='HelpHandoff'),'an answer that could not be verified offers a person straight away (asking again closes an open form)');
+ // The hand-off form: one request, the conversation and the screen, the reference and the first reply time.
+ const raised=[];let release;const gate=new Promise(resolve=>{release=resolve;});
+ const handoff=mount('src/components/help/HelpHandoff.jsx','HelpHandoff',{...components,SECTION_COPY,FileReader:class{},formatDateTime:value=>value?'10/12/2026 11:00':'',crypto:{randomUUID:()=>'11111111-2222-4333-8444-555555555555'},base44:{functions:{invoke:async(name,body)=>{raised.push({name,body});await gate;return {data:{request:{reference:'SR-261209-ABC123',first_response_due_at:'2026-12-10T11:00:00.000Z'},sla:{severity:'P3',first_response_hours:8,clock:'business',first_response_due_at:'2026-12-10T11:00:00.000Z'}}};}}}});
+ const hprops={workspaceId:'tenant-a',section:'calendar',messages:[{role:'visitor',content:'How do I block a day off?'},{role:'assistant',content:'Open Calendar.'}]};
+ let ht=handoff.render(hprops);
+ hCheck(nodes(ht).find(n=>n.type==='input'&&n.props.maxLength===160).props.value==='How do I block a day off?'&&words(ht).includes('(Calendar)')&&words(ht).includes('The conversation that will be sent (2 messages)'),'the form is prefilled from the question and shows the screen and the conversation');
+ const form=nodes(ht).find(n=>n.type==='form');const first=form.props.onSubmit({preventDefault(){}}),second=form.props.onSubmit({preventDefault(){}});release();await first;await second;await flush();ht=handoff.render(hprops);
+ hCheck(raised.length===1&&raised[0].name==='manageSupportRequests'&&raised[0].body.action==='raise'&&raised[0].body.source==='ask_detent'&&raised[0].body.screen==='calendar'&&raised[0].body.transcript.length===2&&raised[0].body.handoffKey==='11111111-2222-4333-8444-555555555555'&&raised[0].body.category==='leads','a double press raises one support request with the conversation, the screen and one hand-off id');
+ hCheck(words(ht).includes('SR-261209-ABC123')&&words(ht).includes('within 8 business hours')&&words(ht).includes('10/12/2026 11:00'),'success shows the reference and the expected first reply from the SLA');
+ const follow=nodes(ht).find(n=>n.type==='Link'&&words(n)==='Follow replies in Support');
+ hCheck(follow&&follow.props.to.search.includes('section=support'),'success links to Support to follow replies');
+ const refused=mount('src/components/help/HelpHandoff.jsx','HelpHandoff',{...components,SECTION_COPY,FileReader:class{},formatDateTime:()=>'',crypto:{randomUUID:()=>'11111111-2222-4333-8444-555555555555'},base44:{functions:{invoke:async()=>{throw Error('not called');}}}});
+ const rt=refused.render({...hprops,canHandOff:false});
+ hCheck(words(rt).includes('Only the account owner or a customer administrator')&&!nodes(rt).some(n=>n.type==='form'),'a user who cannot raise requests is told who can');
+ console.log(inConsole+' in-console help checks passed.');
+}
 const smallTalkCalls=[];let smallTalkSaved=null,smallTalkEnvironment=false;
 const smallTalkStaff=mount('src/components/admin/SmallTalkStaffSettings.jsx','SmallTalkStaffSettings',{base44:{functions:{invoke:async(name,body)=>{smallTalkCalls.push({name,body});if(body.action==='get')return {data:{smallTalk:{environment:smallTalkEnvironment}}};return {data:{workspace:{id:'tenant-a',small_talk_mode:body.settings.small_talk_mode}}};}}}});
 const staffProps={workspace:{id:'tenant-a'},onChange:next=>{smallTalkSaved=next;}};

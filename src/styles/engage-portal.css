@@ -536,3 +536,8 @@ button.ep-cal-event:hover{filter:brightness(.97);box-shadow:var(--ep-shadow)}
 .ep-add-lead .ep-choice span{display:grid;gap:2px}
 .ep-add-lead .ep-choice small{color:#5b6b7c;font-size:12px}
 .ep-add-lead textarea.ep-field{resize:vertical}
+/* In-console help (09/12/2026): the Ask Detent button in the header of every customer console screen. */
+.ep-help-button{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--ep-amber);border-radius:9px;background:#fff8ee;color:var(--ep-ink);font-weight:650;padding:7px 13px;white-space:nowrap;box-shadow:var(--ep-shadow);cursor:pointer}
+.ep-help-button svg{width:17px;height:17px}
+.ep-help-button:hover{background:#ffefd6}
+.ep-help-button:focus-visible{outline:2px solid var(--ep-focus);outline-offset:2px}

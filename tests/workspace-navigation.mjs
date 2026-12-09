@@ -42,8 +42,9 @@ check(workspaceSections(true).every(item=>groupedIds.includes(item.id)),'all sta
 let location={pathname:'/portal',search:'?section=preview&keep=1'},user={role:'customer_admin',email:'synthetic@example.invalid'};
 // v0.7 staff2: Activity, LifeBuoy and SlidersHorizontal are the new Command Centre customer care icons.; NotebookPen and ScrollText are the staff console icons; Receipt is the billing icon; ShoppingBasket is the commerce icon; Award is the Your best seller icon (v0.7 seller).
 const iconNames=['Award','Activity','LifeBuoy','SlidersHorizontal','ArrowLeft','CircleHelp','AudioLines','BookOpen','Bot','Building2','CalendarDays','ChevronDown','Code2','GitBranch','History','LayoutDashboard','Lightbulb','ListChecks','LogOut','Mail','Menu','MessageSquare','MessagesSquare','NotebookPen','Phone','Receipt','ScrollText','ShieldCheck','ShoppingBasket','UserRoundCog','Users','Zap'];
+// In-console help (09/12/2026): ConsoleLayout renders the Ask Detent help button (HelpLauncher) in the customer header; stubbed like every other child (tested in customer-ui.mjs).
 const layout=mount('src/components/ConsoleLayout.jsx','ConsoleLayout',{
- deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
+ deploymentEnv:'Dev',...Object.fromEntries(iconNames.map(name=>[name,name])),Link:'Link',NavLink:'NavLink',Outlet:'Outlet',HelpLauncher:'HelpLauncher',BrandMark:'BrandMark',ReleaseVersion:'ReleaseVersion',
  useAuth:()=>({user,logout(){}}),useLocation:()=>location,ConsoleNavigationContext:{Provider:'Provider'},PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled,loadBackendCapabilities:async()=>new Set(),
 });
 let tree=layout.render();
@@ -72,6 +73,13 @@ const settingsToggle=nodes(tree).find(n=>n.type==='button'&&n.props['aria-contro
 check(settingsToggle?.props['aria-expanded']===true,'a Settings bookmark (Try assistant) opens Settings');
 check(nodes(tree).some(n=>n.type==='h1'&&words(n)==='Try assistant'),'the header shows the current page title');
 check(nodes(tree).some(n=>n.type==='button'&&words(n)==='Log out'),'the header has a visible Log out button');
+// In-console help (09/12/2026): every customer console screen has the Ask Detent button in its header, told which
+// screen is open, and Ask Detent has its own Help group in the menu instead of sitting inside the collapsed Settings group.
+{const launcher=nodes(tree).find(n=>n.type==='HelpLauncher');check(launcher&&launcher.props.workspaceId==='a'&&launcher.props.section==='preview','the customer header has the Ask Detent help button for the open screen');
+ const menu=nodes(tree).find(n=>n.props['aria-label']==='Workspace sections'),helpGroup=nodes(menu).find(n=>n.type==='div'&&n.children.some(c=>c?.type==='p'&&words(c)==='Help'));
+ check(helpGroup&&nodes(helpGroup).some(n=>n.type==='NavLink'&&n.props.to==='/ask-detent'),'Ask Detent has its own Help group in the customer menu');
+ check(!nodes(nodes(tree).find(n=>n.props.id==='ep-settings-links')).some(n=>n.props.to==='/ask-detent'),'Ask Detent is no longer hidden inside Settings');
+ const saved=location;location={pathname:'/ask-detent',search:''};const helpPage=layout.render();check(!nodes(helpPage).some(n=>n.type==='HelpLauncher'),'the Ask Detent page itself has no second help button');location=saved;tree=layout.render();}
 const nextCleanup=register({id:'b',name:'Customer B',adminMode:false});oldCleanup();tree=layout.render();
 check(nodes(tree).some(n=>n.props.title==='Customer B'),'old workspace cleanup cannot clear new workspace');
 location={pathname:'/admin/customers/b',search:'?section=ai'};user={role:'admin',staff_role:'owner'};tree=layout.render();
@@ -102,6 +110,7 @@ check(nodes(tree).some(n=>n.type==='button'&&n.props['aria-controls']==='ep-sett
 check(nodes(tree).some(n=>n.type==='h1'&&words(n)===STAFF_SECTION_COPY.ai[0]),'the header shows the staff section title');
 check(nodes(tree).some(n=>n.type==='strong'&&words(n)==='Customer B'),'the header shows the workspace name');
 check(nodes(tree).some(n=>n.type==='button'&&words(n)==='Sign out'),'staff header has a visible Sign out button');
+check(!nodes(tree).some(n=>n.type==='HelpLauncher'),'in-console help: staff in a customer workspace get no customer help button');
 check(words(tree).includes('Command centre'),'staff can see they are in the Command centre');
 {location={pathname:'/admin/customers/b',search:'?section=instant'};tree=layout.render();
  check(nodes(tree).filter(n=>n.type==='Link'&&n.props['aria-current']==='page').map(n=>n.props['aria-label']).join()==='Instant replies'&&nodes(tree).some(n=>n.type==='h1'&&words(n)==='Instant replies'),'staff see the customer page title for a customer section');}
@@ -120,6 +129,7 @@ check(nodes(tree).some(n=>n.type==='button'&&n.props['aria-controls']==='ep-gove
 {const app=fs.readFileSync('src/App.jsx','utf8');check(app.split(/\r?\n/).some(line=>line.includes('path="/admin/audit"')),'the Audit log page is routed');}
 check(!nodes(tree).some(n=>n.props['aria-label']==='Workspace sections'),'customer menu clears on a platform page');
 check(nodes(tree).some(n=>n.type==='button'&&words(n)==='Sign out'),'Command Centre pages have a visible Sign out button');
+check(!nodes(tree).some(n=>n.type==='HelpLauncher'),'in-console help: Command Centre platform pages have no customer help button');
 location={pathname:'/admin/customers',search:''};tree=layout.render();
 check(nodes(tree).some(n=>n.type==='button'&&n.props['aria-controls']==='ep-platform-links'&&n.props['aria-expanded']===false),'Platform settings stays closed on Customers');
 location={pathname:'/portal',search:'?section=users'};tree=layout.render();

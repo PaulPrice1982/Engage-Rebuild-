@@ -56,7 +56,8 @@ export const ADMIN_WORKSPACE_GROUPS=[
   {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','shop','orders','data','charges','billing','company','timeline','audit','care']},// v0.7 actions: actions; staff: company, timeline, audit; staff2: care; billing: charges, billing; commerce: shop, orders
 ];
 export function currentWorkspaceSection(value,adminMode){if(value==='crm')value='leads';return workspaceSections(adminMode).some(item=>item.id===value)?value:'dashboard';}
-// Customer portal layout (Engage v1.3 design): three groups, with Settings expandable. Conversations, Try assistant and
+// Customer portal layout (Engage v1.3 design): three groups, with Settings expandable, then a Help group with Ask Detent
+// (in-console help, 09/12/2026, rendered by ConsoleLayout). Conversations, Try assistant and
 // Add to website sit at the end of Settings; Ask Detent is its own page. Security & access, Data & integrations and About
 // are proposals in the design with no product route yet, so they are not shown to customers.
 export const PORTAL_GROUPS=[

@@ -12,6 +12,8 @@ import {ConsoleNavigationContext} from '@/lib/ConsoleNavigationContext';
 import {PORTAL_GROUPS,SECTION_COPY,STAFF_PORTAL_GROUP,STAFF_SECTION_COPY,currentWorkspaceSection,workspaceSections,sectionEntitled} from '@/lib/workspaceNavigation';
 import '@/styles/engage-portal.css';
 import {markScrollCue,showCurrentSection} from '@/lib/navScrollCue';
+// In-console help (09/12/2026): the Ask Detent button and side panel on every customer console screen.
+import HelpLauncher from '@/components/help/HelpLauncher';
 const icons={LayoutDashboard,AudioLines,BookOpen,Bot,Building2,CalendarDays,Code2,GitBranch,History,ListChecks,MessagesSquare,NotebookPen,Phone,Receipt,ShieldCheck,ShoppingBasket,UserRoundCog,Users,MessageSquare,Zap,CircleHelp};// v0.7 staff2: CircleHelp (Support); staff: Building2, NotebookPen; triggers: MessageSquare (Proactive messages); billing: Receipt; commerce: ShoppingBasket
 icons.Award=Award;// v0.7 seller
 const statusPill=shown=>shown?(shown.customerState==='deleted'?'Deleted':shown.customerState==='suspended'?'Suspended':shown.status!=='active'?'Switched off by Detent':shown.assistantOn===false?'Switched off':'Live'):'';
@@ -54,7 +56,7 @@ export default function ConsoleLayout(){
   const onHelp=location.pathname==='/ask-detent';
   const shown=visibleWorkspace||(onHelp&&lastWorkspace&&!lastWorkspace.adminMode?lastWorkspace:null);
   const sections=workspaceSections(false);
-  const inSettings=onHelp||PORTAL_GROUPS.find(group=>group.expandable).sections.includes(selected);
+  const inSettings=!onHelp&&PORTAL_GROUPS.find(group=>group.expandable).sections.includes(selected);
   const settingsOpen=settingsChoice===null?inSettings:settingsChoice;
   const copy=onHelp?SECTION_COPY.help:visibleWorkspace?SECTION_COPY[selected]:null;
   const pill=statusPill(shown);
@@ -64,9 +66,10 @@ export default function ConsoleLayout(){
     <Link to="/portal" className="ep-brand" aria-label="Detent Engage dashboard"><img src="/brand/engage/engage-lockup.png" alt="Detent Engage" width="185" height="38"/></Link>
     {shown&&<p className="ep-workspace" title={shown.name}>{shown.name}</p>}
     <nav aria-label="Workspace sections" className="ep-nav">
-     {shown?PORTAL_GROUPS.map(group=>{const links=group.sections.map(id=>sections.find(item=>item.id===id)).filter(Boolean).filter(item=>sectionEntitled(shown.entitlements,item.id)).map(portalLink);const help=group.expandable&&<NavLink key="help" to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink>;
-      return group.expandable?<div key={group.id} className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={settingsOpen} aria-controls="ep-settings-links" onClick={()=>setSettingsChoice(!settingsOpen)}>{group.label}<span aria-hidden="true">{settingsOpen?'−':'+'}</span></button><div id="ep-settings-links" hidden={!settingsOpen}>{links}{help}</div></div>
-      :<div key={group.id} className="ep-nav-group"><p className="ep-nav-label">{group.label}</p>{links}</div>;})
+     {/* In-console help (09/12/2026): Ask Detent is its own Help group, always visible, not inside the collapsed Settings group. */}
+     {shown?[...PORTAL_GROUPS.map(group=>{const links=group.sections.map(id=>sections.find(item=>item.id===id)).filter(Boolean).filter(item=>sectionEntitled(shown.entitlements,item.id)).map(portalLink);
+      return group.expandable?<div key={group.id} className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={settingsOpen} aria-controls="ep-settings-links" onClick={()=>setSettingsChoice(!settingsOpen)}>{group.label}<span aria-hidden="true">{settingsOpen?'−':'+'}</span></button><div id="ep-settings-links" hidden={!settingsOpen}>{links}</div></div>
+      :<div key={group.id} className="ep-nav-group"><p className="ep-nav-label">{group.label}</p>{links}</div>;}),<div key="help" className="ep-nav-group"><p className="ep-nav-label">Help</p><NavLink to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink></div>]
      :<div className="ep-nav-group"><NavLink to="/portal" aria-label="My workspace" title="My workspace" className="ep-nav-link"><MessageSquare aria-hidden="true" strokeWidth={1.75}/><span>My workspace</span></NavLink><NavLink to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink></div>}
     </nav>
     <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p></div>
@@ -75,7 +78,7 @@ export default function ConsoleLayout(){
    <main id="console-main" className="ep-main">
     <header className="ep-header">
      <div>{copy&&<><h1>{copy[0]}</h1><p>{copy[1]}</p></>}</div>
-     <div className="ep-status">{shown&&<strong>{shown.name}</strong>}{pill&&<span className={'ep-pill'+(pill==='Live'?' ep-pill-live':'')}>{pill}</span>}<button type="button" className="ep-logout" onClick={signOut} disabled={leaving}>{leaving?'Logging out…':'Log out'}</button></div>
+     <div className="ep-status">{shown&&!onHelp&&<HelpLauncher key={shown.id} workspaceId={shown.id} section={selected}/>}{shown&&<strong>{shown.name}</strong>}{pill&&<span className={'ep-pill'+(pill==='Live'?' ep-pill-live':'')}>{pill}</span>}<button type="button" className="ep-logout" onClick={signOut} disabled={leaving}>{leaving?'Logging out…':'Log out'}</button></div>
     </header>
     {logoutError&&<p role="alert" className="ep-alert">{logoutError}</p>}
     <Outlet/>
