@@ -4,7 +4,7 @@ import {ALL_HOLDING_LINES,nextHoldingLine} from '../../../server/shared/holding-
 const onScreenHolding=(line)=>String(line).replace(/[.!]$/,'')+'…';
 import ConversationForm from './ConversationForm';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Loader2, X, Mic, Square, Volume2 } from 'lucide-react';
+import { ArrowUp, Loader2, X, Mic, Square, Volume2, Maximize2, Minimize2 } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { cn } from '@/lib/utils';
 import { randomId } from '@/lib/randomId';
@@ -123,6 +123,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const [slot, setSlot] = useState(null);
   // v0.7 commerce: the conversation's shop state (products shown, basket, order), always as the server last reported it.
   const [commerce, setCommerce] = useState(null);
+  // Widget size (9 Dec 2026): the embed code says whether a larger panel is offered here (a wide screen, not the
+  // full-screen sheet) and whether it is in use. Older embed code never says so, and then there is no expand control.
+  const [size, setSize] = useState({available:false,expanded:false});
   const shopTurnRef = useRef(false);
   const [changing, setChanging] = useState(false);
   const [appointmentClosePending, setAppointmentClosePending] = useState(false);
@@ -437,6 +440,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         revealFocus();
         return;
       }
+      if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data?.type==='detent:size-state'){
+        setSize({available:event.data.available===true,expanded:event.data.available===true&&event.data.expanded===true});
+        return;
+      }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
         window.clearTimeout(appointmentCloseTimer.current);
         appointmentCloseTimer.current=0;
@@ -450,6 +457,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     // without scrolling in several places).
     const revealFocus=()=>{const field=document.activeElement,page=field?.closest?.('.kb-widget');if(!page)return;const below=field.getBoundingClientRect().bottom-page.getBoundingClientRect().bottom;if(below>0)page.scrollTop+=below+8;};
     window.addEventListener('message',pause);
+    // Ask the embed code for the panel size state now that this chat is listening (it is sent again on every change).
+    try{window.parent.postMessage('detent:size-ready',hostOrigin||window.location.origin);}catch{}
     window.addEventListener('resize',revealFocus);
     document.addEventListener('focusin',revealFocus);
     return ()=>{window.removeEventListener('message',pause);window.removeEventListener('resize',revealFocus);document.removeEventListener('focusin',revealFocus);};
@@ -590,6 +599,19 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             {privacyMemory('')}
           </div>
         </details>
+        {framed && !testHarness && size.available && (
+          <button
+            type="button"
+            aria-label={size.expanded?'Return to normal size':'Expand chat'}
+            aria-pressed={size.expanded}
+            title={size.expanded?'Return to normal size':'Expand chat'}
+            data-expand-chat=""
+            onClick={()=>window.parent.postMessage({type:'detent:size',expanded:!size.expanded},hostOrigin||window.location.origin)}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {size.expanded?<Minimize2 className="h-4 w-4" aria-hidden="true"/>:<Maximize2 className="h-4 w-4" aria-hidden="true"/>}
+          </button>
+        )}
         {framed && (
           <button
             type="button"
