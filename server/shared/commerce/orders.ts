@@ -102,7 +102,7 @@ async function totalChanged(env:CommerceEnv,order:any,detail:string,{storeOrder=
 async function releaseStoreOrder(env:CommerceEnv,order:any,storeOrderId:string,why:string){
  if(!storeOrderId)return;
  for(let attempt=0;attempt<2;attempt++){try{await env.connectors.store.cancelPendingOrder({key:'engage:'+order.id+':cancel-store',storeOrderId});return;}catch{/* tried again below */}}
- await flagException(env,{kind:'store_order_not_released',order,store_ref:storeOrderId,detail:'The store order '+storeOrderId+' could not be cancelled after '+why+'. Delete it in the store so its stock is not held.'});
+ await flagException(env,{kind:'store_order_not_released',order,store_ref:storeOrderId,detail:'The store order '+storeOrderId+' could not be cancelled after '+why+'. Check it in the store: if it is still a draft, delete it so its stock is not held; if a late payment has already completed it, it is a paid order, so refund or fulfil it.'});
 }
 const totalsNote=(t:any)=>t?[t.subtotal_minor,t.delivery_minor,t.tax_minor,t.total_minor,t.currency,t.delivery_option||''].join('/'):'none';
 
@@ -169,7 +169,7 @@ export async function advance(env:CommerceEnv,orderId:string,{claimed=false}={})
   if(order.state==='pending'){
    // Step 8: reservation with expiry.
    let held;try{held=await store.reserve({key:'engage:'+order.id+':reserve',storeOrderId:order.store_order_id,lines:order.lines,reserveUntil:order.requested_reserve_until||iso(nowOf(env)+Number(env.settings.reservation_minutes||15)*60000)});}
-   catch(error){await store.cancelPendingOrder({key:'engage:'+order.id+':cancel-store',storeOrderId:order.store_order_id}).catch(()=>{});
+   catch(error){await releaseStoreOrder(env,order,order.store_order_id,'the reservation failed');
     const next=await cancelWith(env,order,'reserve_failed','Reservation failed: '+failureNote(error),{note:{store_problem:error instanceof ConnectorError&&error.code==='out_of_stock'?error.message:'The store could not hold the items.'}});return {order:next,next:nextStep(env,next),basketChanged:true};}
    order=(await transition(env,order.id,'reserved',{event:'stock_reserved',source:'store:'+store.manifest.provider,key:'engage:'+order.id+':reserve',detail:{expires_at:held.expires_at},patch:{reservation_id:held.reservation_id,reservation_expires_at:held.expires_at}})).order;
   }

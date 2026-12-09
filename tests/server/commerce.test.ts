@@ -883,7 +883,9 @@ test('delivery choice: a negation or dislike never switches the option; a clear 
   assert.equal(deliveryChoiceIntent(text,'Express delivery'),false,text);
   assert.ok(!ruleProposals(text,basket).some((p:any)=>p.name==='choose_delivery'),text);
  }
- assert.equal(deliveryChoiceIntent('Express please, not standard','Express delivery'),true,'The "not" belongs to the other option');
+ // Changed for build four (the earlier expectation was wrong for the new rule): a message that names an option and then
+ // turns something down, with no choosing verb, is not a clear choice; the chat asks which option (test further down).
+ assert.equal(deliveryChoiceIntent('Express please, not standard','Express delivery'),false,'Not a clear choice: the visitor is asked');
  for(const text of ['Yes, switch it to express','I\'ll go with express, thanks']){
   assert.equal(deliveryChoiceIntent(text,'Express delivery'),true,text);
   assert.deepEqual(ruleProposals(text,basket).find((p:any)=>p.name==='choose_delivery')?.args,{option:'Express delivery'},text);
@@ -914,4 +916,38 @@ test('after a store total handover, changing the basket clears the block and con
  const fresh=await a.tool('get_quote',{});assert.ok(fresh.ok,fresh.message);
  const placed=await a.tool('give_consent',{quote_hash:fresh.basket.quote.hash,confirm:true});
  assert.ok(placed.ok,placed.message);assert.equal((await order(placed.order.id)).state,'reserved','Consent works again after the change');
+});
+
+// Build four (2026-12-09): a negation after the option, past a comma, full stop or "but", without a choosing verb.
+test('delivery choice: a refusal after the option name never switches it, friendly phrases still choose, and a mixed message asks which option',async()=>{
+ const {deliveryChoiceIntent,ruleProposals}=await import('../../server/shared/commerce/chat.ts');
+ const basket={quote:{totals:{delivery_option:'Standard delivery',delivery_options:[{title:'Standard delivery',delivery_minor:395},{title:'Express delivery',delivery_minor:795}]}},lines:[],products_shown:[]};
+ for(const text of ['Express, I\'m not paying that','Express. No.','Express, no way','express, forget it','Express. Not for me.','Express, that\'s too much','Express would be nice but not at that price','Express, nope','express... nah']){
+  assert.equal(deliveryChoiceIntent(text,'Express delivery'),false,text);
+  assert.ok(!ruleProposals(text,basket).some((p:any)=>p.name==='choose_delivery'),text);
+ }
+ for(const text of ['No, express please','I\'d rather not wait, express please','I don\'t mind, express is fine','Express, no problem']){
+  assert.equal(deliveryChoiceIntent(text,'Express delivery'),true,text);
+  assert.deepEqual(ruleProposals(text,basket).find((p:any)=>p.name==='choose_delivery')?.args,{option:'Express delivery'},text);
+ }
+ const s=await shop({delivery:DELIVERY});await quote(s);
+ const guess=async()=>({tool_calls:[{name:'choose_delivery',arguments_json:JSON.stringify({option:'Express delivery'})}],clarifying_question:''});
+ const mixed=await commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text:'Express please, not standard',channel:'text',model:guess});
+ assert.match(mixed!.answer,/Which delivery option would you like: Standard delivery or Express delivery\?|Would you like to change to Express delivery\?/);
+ assert.equal((await E.CommerceBasket.filter({workspace_id:s.ws.id}))[0].quote.totals.delivery_option,'Standard delivery','Nothing changed');
+ const refused=await commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text:'Express, no way',channel:'text',model:guess});
+ assert.ok(refused);assert.equal((await E.CommerceBasket.filter({workspace_id:s.ws.id}))[0].quote.totals.delivery_option,'Standard delivery');
+ const chosen=await commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text:'Express, no problem',channel:'text'});
+ assert.match(chosen!.answer,/Delivery changed to Express delivery\./);
+});
+
+test('a reservation failure releases the store order through the same path, and the staff note covers a completed draft',async()=>{
+ const s=await shop();
+ await s.env.connectors.test!.setFaults({reserve:'fail',cancel_order:'fail'});
+ const started=await place(s);
+ const o=await order(started.order.id);
+ assert.equal(o.cancel_reason,'reserve_failed');
+ const flagged=await E.CommerceException.filter({workspace_id:s.ws.id,kind:'store_order_not_released'});
+ assert.equal(flagged.length,1,'A store order that could not be cancelled is flagged, not ignored');
+ assert.match(flagged[0].detail,/if it is still a draft, delete it.*if a late payment has already completed it, it is a paid order/);
 });
