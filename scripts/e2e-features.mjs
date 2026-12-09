@@ -12,7 +12,8 @@
 // books an appointment through the chat. Every check reads both the screen and what the server stored.
 //
 // Environment (all optional): E2E_API_PORT (3127), E2E_WEB_PORT (5227), E2E_HOST_PORT (5327), E2E_SHOTS (screenshot
-// folder; screenshots are taken at deviceScaleFactor 1), E2E_KEEP=1 keeps the scratch folder. Sign-ins are generated per
+// folder; screenshots are taken at deviceScaleFactor 1), E2E_KEEP=1 keeps the scratch folder, E2E_PHASES (a regular
+// expression; only phases whose name matches run). Sign-ins are generated per
 // run, held in memory and never printed. The exit code is the number of failed checks (capped at 100).
 import {spawn} from 'node:child_process';
 import {mkdtempSync,mkdirSync,rmSync,readdirSync,readFileSync} from 'node:fs';
@@ -32,11 +33,13 @@ const origin='http://localhost:'+webPort,hostOrigin='http://127.0.0.1:'+hostPort
 // Local sign-ins, random per run. The owner's comes from the shared bridal seed (a fixed test-only value in that file).
 const admin={email:'admin@bridal-e2e.invalid',password:randomBytes(18).toString('base64url')};
 const member={email:'member@bridal-e2e.invalid',password:randomBytes(18).toString('base64url')};
+// A Detent staff owner (the Command Centre), to show the Ask Detent header button is for customers only.
+const staffOwner={email:'staff-owner@features-e2e.invalid',password:randomBytes(18).toString('base64url')};
 const env={...process.env,NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'uploads'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
  PORT:String(apiPort),HOST:'0.0.0.0',PUBLIC_ORIGIN:origin,HOST_ORIGIN:hostOrigin,ENGAGE_PROVIDER_STUB:'on',ENGAGE_ROLE:'all',OPENAI_API_KEY:'',ANTHROPIC_API_KEY:'',ELEVENLABS_API_KEY:'',
  ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',
  TOKEN_ENCRYPTION_KEY:randomBytes(32).toString('base64'),ENGAGE_INTERNAL_SECRET:randomBytes(24).toString('hex'),PROVIDER_STUB_FIRST_MS:'50',PROVIDER_STUB_ANSWER_MS:'50',ANSWER_CACHE:'off',ANSWER_WARM:'off'};
-const secrets=[admin.password,member.password];
+const secrets=[admin.password,member.password,staffOwner.password];
 const scrub=text=>{let out=String(text);for(const s of secrets)out=out.split(s).join('[password]');return out;};
 const started=[];const findings=[];let failures=0,passes=0;
 const check=(ok,label,detail='')=>{label=scrub(label);detail=scrub(detail);if(ok){passes++;console.log('ok   '+label);}else{failures++;findings.push(label+(detail?': '+detail:''));console.log('FAIL '+label+(detail?' ('+detail+')':''));}return ok;};
@@ -101,6 +104,8 @@ const ws=workspace.id;
 await entity('Workspace').update(ws,{admin_emails:['${admin.email}'],member_emails:['${member.email}']});
 for(const [email,password,full_name] of [['${admin.email}',process.env.E2E_ADMIN_PASSWORD,'Customer admin'],['${member.email}',process.env.E2E_MEMBER_PASSWORD,'Team member']])
  await entity('AuthAccount').create({email,password_hash:await passwordHash(password),role:'user',verified:true,session_version:secret(),full_name});
+// Detent staff (the same shape scripts/e2e-staff.mjs seeds).
+await entity('AuthAccount').create({email:'${staffOwner.email}',full_name:'Staff Owner',role:'admin',staff_role:'owner',verified:true,password_hash:await passwordHash(process.env.E2E_STAFF_PASSWORD),session_version:secret()});
 // A second workspace for the same owner, with no conversations (the empty state).
 const empty=await entity('Workspace').create({business_name:'Ivory Lane Outlet',owner_email:BRIDAL_OWNER,contact_email:BRIDAL_OWNER,status:'active',customer_state:'active',agent_name:'Ivy',
  embed_key:'ek_bridal_empty_'+secret().slice(0,12),onboarding:{status:'complete'},daily_message_limit:1000,access_mode:'public',allowed_origins:[process.env.HOST_ORIGIN],display_timezone:ZONE,time_format:'24'});
@@ -218,7 +223,7 @@ async function reachable(page,locator,label){
 
 // ---------------------------------------------------------------------------------------------------------------
 async function main(){
- const seeded=JSON.parse((await run(['--import','tsx','--input-type=module','-e',SEED],{wait:true,extra:{E2E_ADMIN_PASSWORD:admin.password,E2E_MEMBER_PASSWORD:member.password}})).split('\n').find(line=>line.startsWith('{"seed"')));
+ const seeded=JSON.parse((await run(['--import','tsx','--input-type=module','-e',SEED],{wait:true,extra:{E2E_ADMIN_PASSWORD:admin.password,E2E_MEMBER_PASSWORD:member.password,E2E_STAFF_PASSWORD:staffOwner.password}})).split('\n').find(line=>line.startsWith('{"seed"')));
  const owner={email:seeded.owner,password:seeded.password};secrets.push(seeded.password);
  const apiRun=run(['--import','tsx','server/index.ts']);
  await until(async()=>(await fetch('http://127.0.0.1:'+apiPort+'/api/health/ready')).status===200,180000/* a shared machine under load starts slowly */,'the API ('+apiRun.output().slice(-500)+')');
@@ -233,7 +238,10 @@ async function main(){
  const browser=await chromium.launch();
  const c={browser,seeded,owner,ws:seeded.workspaceId};
  try{
-  for(const phase of PHASES){
+  // E2E_PHASES (optional): a regular expression; only phases whose name matches run. The Ask Detent phases stand alone;
+  // the callback-lead move needs the visitor's chat booking phase before it.
+  const only=process.env.E2E_PHASES?new RegExp(process.env.E2E_PHASES,'i'):null;
+  for(const phase of PHASES.filter(p=>!only||only.test(p.name))){
    console.log('\n== '+phase.name);
    try{await phase.run(c);}catch(error){check(false,phase.name+' completed',String(error?.message||error).split('\n')[0].slice(0,600));}
   }
@@ -277,7 +285,24 @@ async function chooseDay(dialog,date){
  await answer;
  await until(async()=>!(await dialog.getByText('Checking free times…').count()),30000,'the free times for '+date);
 }
-const timeButtons=dialog=>dialog.locator('fieldset button');
+// The free times are one radio group (role radio, aria-checked, one Tab stop, arrow keys), as the move fixes made them.
+const timeButtons=dialog=>dialog.locator('[role=radiogroup] [role=radio]');
+// On opening, the first answer gives the booking's day and setting it loads the times again, so "Checking free times"
+// can go and come back. Wait for the times themselves (or the window's own message that there are none) and a quiet spell.
+async function firstTimes(dialog){
+ await until(async()=>!(await dialog.getByText('Checking free times…').count())&&((await timeButtons(dialog).count())>0||/no free times/i.test(await dialog.innerText())),20000,'the free times');
+ await settle(dialog.page());
+}
+// The confirm button reads "Move booking" until a time is chosen, then "Move to Tue 8 Jan, 14:00".
+const moveConfirm=dialog=>dialog.getByRole('button',{name:/^(Move to |Move booking$)/});
+// Ask Detent: the header button (customer screens), its panel, and asking a question and waiting for the answer.
+const helpButton=page=>page.locator('header').getByRole('button',{name:'Ask Detent'});
+const helpDialog=page=>page.getByRole('dialog',{name:'Ask Detent help'});
+async function askHelp(dialog,question){
+ const before=await dialog.locator('[role=log] > div').count();
+ const box=dialog.getByLabel('Your question');await box.fill(question);await box.press('Enter');
+ await until(async()=>(await dialog.locator('[role=log] > div').count())>=before+2&&!(await dialog.getByText('Checking the Engage help guides').count()),45000,'the help answer to "'+question+'"');
+}
 // Finds a booking on the Calendar page, moving week by week, and returns its button.
 async function calendarBooking(page,name){
  for(let i=0;i<5;i++){
@@ -301,7 +326,8 @@ const PHASES=[
   const first=await previews(page);
   check(first.length===50,'the first page shows 50 conversations',String(first.length));
   const summary=(await page.locator('[data-section="conversations"]').innerText()).replace(/\s+/g,' ');
-  check(/Showing 50 conversations from the last 30 days\./.test(summary),'the list says how many are shown and from how long',summary.match(/Showing[^.]*\./)?.[0]||'');
+  // Wording set by the delivery audit (09/12/2026): "latest" only while more can be loaded.
+  check(/Showing the latest 50 conversations from the last 30 days\./.test(summary),'with more to load, the list says it shows the latest 50 and from how long',summary.match(/Showing[^.]*\./)?.[0]||'');
   // Numbers 47 to 56 (seed rows 46 to 55) share one last-activity time, so among them the order is the server's (by id).
   const rank=p=>{const k=expected.indexOf(p);return k>=46&&k<=55?46:k;};
   const ordered=list=>list.every((p,i)=>i===0||rank(list[i-1])<=rank(p));
@@ -324,6 +350,8 @@ const PHASES=[
   check(!all.some(p=>/Old enquiry|Anonymised enquiry/.test(p)),'conversations outside the history window and anonymised ones are not listed');
   check(all.length===expected.length&&ordered(all),'the whole list keeps newest-first order across pages',all.length+' rows');
   check(!(await more.count()),'Load more goes once everything is shown');
+  const whole=(await page.locator('[data-section="conversations"]').innerText()).replace(/\s+/g,' ');
+  check(new RegExp('Showing '+all.length+' conversations from the last 30 days\\.').test(whole)&&!/Showing the latest/.test(whole),'with nothing more to load, the count drops "latest"',whole.match(/Showing[^.]*\./)?.[0]||'');
   // The server's own paging, cursor by cursor, gives the same 61 (one was deleted) once each.
   let cursor=null,ids=[];for(let i=0;i<5;i++){const r=await api(page,'getWorkspaceData',{workspaceId:c.ws,action:'conversations',...(cursor?{cursor}:{})});ids.push(...(r.data.items||[]).map(x=>x.id));cursor=r.data.nextCursor;if(!cursor)break;}
   const want=c.seeded.conversations.filter(x=>x.id!==gone.id).map(x=>x.id);
@@ -343,6 +371,7 @@ const PHASES=[
   let rows=await rowsFor();
   check(/1 conversation matches “Ivory SATIN bolero”/.test(text)&&rows.length===1&&/ivory satin bolero/.test(rows[0]),'search by message text, any letter case',text.slice(0,200));
   check(/Found in: [^.]*Message text/.test(text),'the row says where the words were found');
+  check(!/Only your most recent conversations were searched/.test(text),'a normal search shows no limited-search notice');
   await shot(page,'search-message-text');
   text=await search(page,'harriet.search@example.invalid');rows=await rowsFor();
   check(rows.length===1&&rows[0].startsWith('Enquiry 58')&&/Found in: Visitor details/.test(text),'search by the visitor\'s email finds a conversation on page 2',rows.join(' | '));
@@ -357,6 +386,15 @@ const PHASES=[
   text=await search(page,'zebra tulle unicorn');
   check(/0 conversations match/.test(text)&&/No conversations match “zebra tulle unicorn”/.test(text)&&!(await listRows(page).count()),'a search with no match says so and lists nothing',text.slice(0,200));
   await shot(page,'search-no-match');
+  // The limited-search notice: reaching the server's scan caps (2,000 records) is not practical to seed, so this one
+  // answer is passed through with limited set, as the server sends it when a cap is reached (conversation-manage.ts).
+  await page.route('**/api/functions/getWorkspaceData',async route=>{
+   if(!(route.request().postData()||'').includes('"query":"veil"'))return route.continue();
+   const real=await route.fetch();const body=await real.json();await route.fulfill({response:real,json:{...body,limited:true}});
+  });
+  text=await search(page,'veil');
+  check(/Only your most recent conversations were searched\./.test(text),'a search that reached the limit says only the most recent conversations were searched',text.slice(0,240));
+  await page.unroute('**/api/functions/getWorkspaceData');
   text=await search(page,'a');
   check(/Type at least 2 characters to search\./.test(text),'a one-letter search is explained, not run');
   await page.getByRole('button',{name:'Clear search'}).click().catch(()=>{});
@@ -483,12 +521,13 @@ const PHASES=[
   await openLead(page,c.ws,'Lily Lead');
   const opener=page.getByRole('button',{name:'Move booking'});
   await opener.waitFor({timeout:45000}).catch(async error=>{await shot(page,'move-lead-no-button');throw error;});
-  const booking=page.locator('[data-section="leads"]').getByText(/\(Europe\/London\)/).first();
-  check(/10:00/.test(await booking.innerText()),'the lead shows its booked time',await booking.innerText());
+  const booking=page.locator('[data-section="leads"]').getByText(/UK time/).first();
+  check(/10:00/.test(await booking.innerText().catch(()=>'')),'the lead shows its booked time in "UK time"',await booking.innerText().catch(()=>'not found'));
+  check(!/\(Europe\/London\)/.test(await page.locator('[data-section="leads"]').innerText()),'the lead does not show "(Europe/London)"');
   // Escape first: nothing changes, focus comes back.
   await opener.focus();await page.keyboard.press('Enter');
   const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
-  await until(async()=>!(await dialog.getByText('Checking free times…').count()),20000,'the free times');
+  await firstTimes(dialog);
   const intro=await dialog.innerText();
   check(/Now booked for/.test(intro)&&/Lily Lead/.test(intro),'Move booking names the booking and its current time',intro.replace(/\s+/g,' ').slice(0,160));
   check(await timeButtons(dialog).count()>0,'free times are offered for the booking\'s own day');
@@ -497,20 +536,28 @@ const PHASES=[
   await page.keyboard.press('Escape');await dialog.waitFor({state:'detached',timeout:5000}).catch(()=>{});
   check(!(await dialog.count()),'Escape closes Move booking');
   check(/Move booking/.test(await focusText(page)),'focus returns to Move booking after Escape',await focusText(page));
-  // Now by keyboard: open, choose a later day, Tab to a free time, Enter, Tab to Move booking, Enter.
+  // Now by keyboard: open, choose a later day, Tab into the free times (one stop), arrow keys, Tab to the confirm, Enter.
   await opener.focus();await page.keyboard.press('Enter');await dialog.waitFor({timeout:5000});
   const target=c.seeded.open[4];
   await chooseDay(dialog,target);
   const times=timeButtons(dialog);check(await times.count()>0,'free times are offered for the chosen day '+target);
+  const count=await times.count();
+  check(await dialog.getByRole('radiogroup').count()===1&&await dialog.locator('[role=radio][tabindex="0"]').count()===1,'the free times are one radio group with one Tab stop',count+' times');
+  const inGroup=()=>page.evaluate(()=>document.activeElement?.getAttribute('role')==='radio');
+  for(let i=0;i<10&&!(await inGroup());i++)await page.keyboard.press('Tab');
+  check(await times.first().evaluate(el=>el===document.activeElement),'Tab reaches the first free time');
+  await page.keyboard.press('ArrowRight');
+  check(count>1&&await times.nth(1).evaluate(el=>el===document.activeElement)&&await times.nth(1).getAttribute('aria-checked')==='true'&&await times.first().getAttribute('aria-checked')==='false','ArrowRight moves to the next time and chooses it (aria-checked)');
+  await page.keyboard.press('ArrowLeft');
+  check(await times.first().evaluate(el=>el===document.activeElement)&&await times.first().getAttribute('aria-checked')==='true','ArrowLeft moves back and chooses the first time');
   const label=(await times.first().innerText()).trim();
-  for(let i=0;i<10&&!(await times.first().evaluate(el=>el===document.activeElement));i++)await page.keyboard.press('Tab');
-  await page.keyboard.press('Enter');
-  check(await times.first().getAttribute('aria-pressed')==='true','Enter on a time chooses it (aria-pressed)');
-  const confirm=dialog.getByRole('button',{name:'Move booking'});
-  // Every free time is its own Tab stop, so reaching Move booking can take many presses.
-  let presses=0;for(;presses<60&&!(await confirm.evaluate(el=>el===document.activeElement));presses++)await page.keyboard.press('Tab');
-  check(await confirm.evaluate(el=>el===document.activeElement),'Tab reaches the Move booking button');
-  note('Keyboard: '+presses+' Tab presses from the chosen time to Move booking ('+await times.count()+' free times, each its own Tab stop).');
+  const confirm=moveConfirm(dialog);
+  const named=(await confirm.innerText()).trim();
+  const day=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',weekday:'short',day:'numeric',month:'short'}).format(new Date(target+'T12:00:00Z'));
+  check(named==='Move to '+day+', '+label,'the confirm button reads "Move to" the chosen day and time',named);
+  // One Tab stop for the group: leaving it takes one press, and the confirm is close behind.
+  let presses=0;for(;presses<6&&!(await confirm.evaluate(el=>el===document.activeElement));presses++)await page.keyboard.press('Tab');
+  check(await confirm.evaluate(el=>el===document.activeElement)&&presses<=3,'Tab leaves the times in one press and reaches the confirm button',presses+' presses');
   await page.keyboard.press('Enter');
   await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
   check(!(await dialog.count()),'the move is made and the window closes');
@@ -519,8 +566,9 @@ const PHASES=[
   check(londonClock(start)===label&&ukDate(start)===ukDate(target+'T12:00:00Z')&&!!moved.data.booking?.movedFrom&&Date.parse(moved.data.booking.movedFrom)===Date.parse(lily.start),'the server holds the new time and where it moved from',JSON.stringify(moved.data.booking||{}).slice(0,200));
   await until(async()=>/moved from/i.test(await page.locator('[data-section="leads"]').innerText()),15000,'the lead to show the move').catch(()=>{});
   const leadText=(await page.locator('[data-section="leads"]').innerText()).replace(/\s+/g,' ');
-  check(leadText.includes(label)&&/moved from/i.test(leadText),'the lead shows the new time and "Moved from"',leadText.match(/Booking [^·]*·[^.]{0,80}/)?.[0]||leadText.slice(0,200));
-  if(!/Moved from/.test(leadText)&&/moved from/.test(leadText))note('The lead says "moved from" in lower case after a middle dot; Calendar says "Moved from".');
+  check(leadText.includes(label),'the lead shows the new time',leadText.slice(0,200));
+  const movedLine=page.locator('[data-section="leads"] p').filter({hasText:/^\s*Moved from /});
+  check(await movedLine.count()===1&&/UK time/.test(await movedLine.innerText()),'the lead says "Moved from" the old time on its own line',await movedLine.first().innerText().catch(()=>'no line starting "Moved from"'));
   const focusAfter=await focusText(page);
   check(/Move booking/.test(focusAfter),'after the move, focus returns to Move booking on the lead',focusAfter);
   check(/Appointment moved/.test(JSON.stringify(moved.data.activity||[])),'the lead\'s activity records the move');
@@ -552,7 +600,7 @@ const PHASES=[
   const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
   await chooseDay(dialog,c.seeded.open[5]);
   const time=timeButtons(dialog).nth(1);const label=(await time.innerText()).trim();
-  await time.click();await dialog.getByRole('button',{name:'Move booking'}).click();
+  await time.click();await moveConfirm(dialog).click();
   await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
   const notice=(await page.locator('[data-section="leads"] [role=status]').allInnerTexts()).join(' ');
   check(/Booking moved to .*\. The visitor has been emailed the new time\./.test(notice),'the lead confirms the move and the email to the visitor',notice.slice(0,200));
@@ -597,7 +645,7 @@ const PHASES=[
   const slot=(other.data.times||[]).find(t=>londonClock(t.start)===label);
   const taken=slot&&await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'move',bookingId:oscar.id,start:slot.start,idempotencyKey:'other-window-'+Date.now().toString(36)+'-key'});
   check(taken?.status===200,'another window moves a different booking into '+label+' first',JSON.stringify(taken?.data||other.data).slice(0,160));
-  await dialog.getByRole('button',{name:'Move booking'}).click();
+  await moveConfirm(dialog).click();
   const alert=dialog.locator('[role=alert]');
   await alert.waitFor({timeout:15000}).catch(()=>{});
   const message=await alert.innerText().catch(()=>'');
@@ -608,12 +656,12 @@ const PHASES=[
   await until(async()=>!(await dialog.getByText('Checking free times…').count()),15000,'the times to reload').catch(()=>{});
   const now=(await timeButtons(dialog).allInnerTexts()).map(t=>t.trim());
   check(!now.includes(label),'the times reload without the taken time',now.join(', '));
-  check(!(await timeButtons(dialog).locator('[aria-pressed=true]').count())&&await dialog.getByRole('button',{name:'Move booking'}).isDisabled(),'no time is left chosen after the reload');
+  check(!(await dialog.locator('[role=radio][aria-checked=true]').count())&&await moveConfirm(dialog).isDisabled(),'no time is left chosen after the reload');
   await shot(page,'move-taken');
   const row=(await calendarItems(page,c.ws)).find(r=>r.id===rhea.id);
   check(Date.parse(row.start)===Date.parse(rhea.start)&&!row.movedFrom,'the refused booking keeps its time on the server');
   // A different time still works from the same window (a fresh request key).
-  await timeButtons(dialog).first().click();await dialog.getByRole('button',{name:'Move booking'}).click();
+  await timeButtons(dialog).first().click();await moveConfirm(dialog).click();
   await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
   check(!(await dialog.count()),'choosing another free time then moves it');
   consoleClean(watch,'Time taken',['409']);
@@ -629,7 +677,7 @@ const PHASES=[
    const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
    await chooseDay(dialog,c.seeded.open[7]);
    await timeButtons(dialog).nth(key==='dora'?0:2).click();
-   const button=dialog.getByRole('button',{name:'Move booking'});
+   const button=moveConfirm(dialog);
    if(key==='dora')await button.dblclick();else await button.evaluate(el=>{el.click();el.click();});
    await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
    await wait(1500);
@@ -685,7 +733,7 @@ const PHASES=[
   check(await opener.count()===1,'the Calendar booking offers Move booking');
   await opener.focus();await page.keyboard.press('Enter');
   const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
-  await until(async()=>!(await dialog.getByText('Checking free times…').count()),20000,'the free times');
+  await firstTimes(dialog);
   await dialogChecks(page,dialog,'Move booking dialog (Calendar)');
   await page.keyboard.press('Escape');await dialog.waitFor({state:'detached',timeout:5000}).catch(()=>{});
   const back=await focusText(page);
@@ -694,9 +742,9 @@ const PHASES=[
   await shot(page,'move-calendar-escape-focus');
   // Again, and move it this time, to the same day's second free time.
   await event.click();await detail.waitFor({timeout:10000});await detail.getByRole('button',{name:'Move booking'}).click();
-  await dialog.waitFor({timeout:10000});await until(async()=>!(await dialog.getByText('Checking free times…').count()),20000,'the free times');
+  await dialog.waitFor({timeout:10000});await firstTimes(dialog);
   const time=timeButtons(dialog).nth(1),label=(await time.innerText()).trim();
-  await time.click();await dialog.getByRole('button',{name:'Move booking'}).click();
+  await time.click();await moveConfirm(dialog).click();
   await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
   const notice=(await page.locator('[data-section="calendar"] [role=status]').allInnerTexts()).join(' ');
   check(/Booking moved to/.test(notice),'Calendar confirms the move',notice.slice(0,160));
@@ -722,6 +770,12 @@ const PHASES=[
  {name:'Move booking: changing the day while the first times are loading',run:async c=>{
   const {context,page}=await personPage(c.browser,c.owner);const watch=watchConsole(page,'day-race');
   const sam=c.seeded.bookings.sam,target=c.seeded.open[6];
+  // The server refuses a time that is not on the day the window says was chosen (409), and the booking keeps its time.
+  const other=c.seeded.open[5];
+  const offered=(await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'moveTimes',bookingId:sam.id,date:target})).data.times||[];
+  const wrong=offered[0]&&await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'move',bookingId:sam.id,start:offered[0].start,date:other,idempotencyKey:'wrong-day-'+Date.now().toString(36)+'-key'});
+  check(wrong?.status===409&&/not on the day you chose/.test(wrong.data?.error||''),'the server refuses a time not on the chosen day with 409',JSON.stringify(wrong||{}).slice(0,200));
+  check(Date.parse((await leadDetail(page,c.ws,sam.lead)).data.booking?.start)===Date.parse(sam.start),'the refused booking keeps its time');
   let held=false;
   await page.route('**/api/functions/manageInternalCalendar',async route=>{const body=route.request().postData()||'';if(!held&&/"moveTimes"/.test(body)&&!body.includes(target)){held=true;await wait(3000);}await route.continue();});
   await openLead(page,c.ws,'Sam Slow');
@@ -737,13 +791,13 @@ const PHASES=[
   check(!stale&&JSON.stringify(shown)===JSON.stringify(chosen),'the times shown are the chosen day\'s, not the booking\'s own day that answered late','shown '+shown.join(',')+'; chosen day '+chosen.join(',')+'; own day '+own.join(','));
   await shot(page,'move-day-race');
   if(shown.length){
-   await timeButtons(dialog).first().click();await dialog.getByRole('button',{name:'Move booking'}).click();
+   await timeButtons(dialog).first().click();await moveConfirm(dialog).click();
    await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
    const after=(await leadDetail(page,c.ws,sam.lead)).data.booking;
    check(ukDate(after.start)===ukDate(target+'T12:00:00Z'),'the booking moves to the day the Day field showed ('+ukDate(target+'T12:00:00Z')+')','moved to '+ukDate(after.start)+' '+londonClock(after.start));
   }
   await page.unroute('**/api/functions/manageInternalCalendar');
-  consoleClean(watch,'Day changed while loading');
+  consoleClean(watch,'Day changed while loading',['409']);
   await context.close();
  }},
  {name:'Phone width 390px: Conversations, Delete and Move booking',run:async c=>{
@@ -771,16 +825,165 @@ const PHASES=[
   await noHorizontalScroll(page,'Move booking dialog @390');
   const time=timeButtons(dialog).last();await reachable(page,time,'a free time @390');
   await time.dispatchEvent('click');
-  await reachable(page,dialog.getByRole('button',{name:'Move booking'}),'Move booking @390');
+  await reachable(page,moveConfirm(dialog),'Move booking @390');
   await reachable(page,dialog.getByRole('button',{name:'Keep current time'}),'Keep current time @390');
   await shot(page,'phone-move-dialog');
-  await dialog.getByRole('button',{name:'Move booking'}).dispatchEvent('click');
+  await moveConfirm(dialog).dispatchEvent('click');
   await dialog.waitFor({state:'detached',timeout:20000}).catch(()=>{});
   check(!(await dialog.count()),'a move can be made at phone width');
   await openCalendar(page,c.ws);
   await noHorizontalScroll(page,'Calendar @390');
   await shot(page,'phone-calendar');
   consoleClean(watch,'Phone width');
+  await context.close();
+ }}, // In-console help, Ask Detent (feat/help). The header button opens a side panel over the current screen; Talk to a
+ // person raises one support request (source ask_detent) with the conversation and the screen.
+ {name:'Ask Detent: the header button is on customer screens only',run:async c=>{
+  const {context,page}=await personPage(c.browser,c.owner);const watch=watchConsole(page,'help-placement');
+  for(const id of ['conversations','calendar','leads','support']){
+   await section(page,id,c.ws);await page.locator('[data-section="'+id+'"]').waitFor({timeout:30000}).catch(()=>{});
+   check(await helpButton(page).waitFor({timeout:15000}).then(()=>true,()=>false),'Ask Detent is in the header on '+id);
+  }
+  await page.goto(origin+'/ask-detent',{waitUntil:'domcontentloaded'});
+  await page.getByRole('heading',{name:'Ask Detent',level:1}).waitFor({timeout:30000});await settle(page);
+  check(!(await helpButton(page).count()),'the Ask Detent page itself has no header button (it is the help)');
+  consoleClean(watch,'Ask Detent placement');
+  await context.close();
+  // The visitor's chat on the business website never offers it.
+  const visitorContext=await c.browser.newContext({viewport:{width:1280,height:900},deviceScaleFactor:1,locale:'en-GB'});const visitor=await visitorContext.newPage();
+  await visitor.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});
+  await visitor.getByRole('button',{name:'Chat with the AI assistant'}).click();
+  const frame=visitor.frameLocator('iframe[title="AI assistant"]');await frame.locator('textarea[aria-label="Your question"]').waitFor({timeout:60000});
+  const inWidget=await frame.locator('button,a').filter({hasText:/Ask Detent/}).count()+await visitor.locator('button,a').filter({hasText:/Ask Detent/}).count();
+  check(inWidget===0,'the visitor widget has no Ask Detent button',String(inWidget));
+  await visitorContext.close();
+  // Detent staff in the Command Centre, including inside a customer's workspace, get no header button.
+  const staff=await personPage(c.browser,staffOwner);const staffWatch=watchConsole(staff.page,'help-staff');
+  for(const [path,label] of [['/admin','the Command Centre home'],['/admin/customers/'+encodeURIComponent(c.ws),'a customer workspace opened by staff']]){
+   await staff.page.goto(origin+path,{waitUntil:'domcontentloaded'});await staff.page.locator('header').first().waitFor({timeout:30000});await settle(staff.page);
+   check(new URL(staff.page.url()).pathname===path&&!(await helpButton(staff.page).count()),'staff: no Ask Detent header button on '+label,staff.page.url());
+  }
+  consoleClean(staffWatch,'Ask Detent placement (staff)');
+  await staff.context.close();
+ }},
+ {name:'Ask Detent: keyboard only, Escape and focus return',run:async c=>{
+  const {context,page}=await personPage(c.browser,c.owner);const watch=watchConsole(page,'help-keyboard');
+  await openCalendar(page,c.ws);
+  const opener=helpButton(page);
+  await opener.focus();await page.keyboard.press('Enter');
+  const dialog=helpDialog(page);
+  check(await dialog.waitFor({timeout:10000}).then(()=>true,()=>false),'Enter on Ask Detent opens the help panel');
+  check(await page.evaluate(()=>!!document.activeElement?.closest('[role=dialog]')),'focus moves into the panel');
+  check(/You are on Calendar/.test(await dialog.innerText()),'the panel says which screen the customer is on');
+  check(await page.locator('[data-section="calendar"]').count()===1,'the screen underneath stays open');
+  await dialogChecks(page,dialog,'Ask Detent help');
+  await page.keyboard.press('Escape');
+  check(await dialog.waitFor({state:'hidden',timeout:5000}).then(()=>true,()=>false),'Escape closes the panel');
+  const afterEscape=await focusText(page);
+  check(/^BUTTON:Ask Detent/.test(afterEscape),'after Escape, focus is back on Ask Detent',afterEscape);
+  await page.keyboard.press('Enter');await dialog.waitFor({timeout:10000});
+  await dialog.getByRole('button',{name:'Close help'}).focus();await page.keyboard.press('Enter');
+  await dialog.waitFor({state:'hidden',timeout:5000}).catch(()=>{});
+  const afterClose=await focusText(page);
+  check(/^BUTTON:Ask Detent/.test(afterClose),'after Close help, focus is back on Ask Detent',afterClose);
+  consoleClean(watch,'Ask Detent keyboard');
+  await context.close();
+ }},
+ {name:'Ask Detent: ask, No, Talk to a person, one request on a double click, Support shows it',run:async c=>{
+  const {context,page}=await personPage(c.browser,c.owner);const watch=watchConsole(page,'help-handoff');
+  const before=((await api(page,'manageSupportRequests',{action:'list',workspaceId:c.ws})).data.requests||[]).filter(r=>r.source==='ask_detent').length;
+  await openCalendar(page,c.ws);
+  await helpButton(page).click();const dialog=helpDialog(page);await dialog.waitFor({timeout:10000});
+  // The real path: with the provider stub there is no model, so the answer cannot be checked and a person is offered.
+  await askHelp(dialog,'How do I block a day off in the calendar?');
+  check(/A person at Detent support can look at it with you/.test(await dialog.innerText()),'an answer that could not be checked offers Talk to a person');
+  // "Did this help?" shows only under a checked (grounded) answer, which needs a real model. This one answer is replaced
+  // in the browser with a grounded one so the Yes/No controls can be tested; everything after it is the real server.
+  await page.route('**/api/functions/askDetent',async route=>{
+   if(!/"action":"ask"/.test(route.request().postData()||''))return route.continue();
+   await route.fulfill({json:{answer:'Open Calendar and choose Block time for the day you are closed.',sources:[],grounded:true,style:'written'}});
+  });
+  await dialog.getByRole('button',{name:'New conversation'}).click();
+  await askHelp(dialog,'How do I close the diary for a bank holiday?');
+  await page.unroute('**/api/functions/askDetent');
+  const rating=dialog.getByRole('group',{name:'Did this help?'});
+  check(await rating.count()===1,'a checked answer asks "Did this help?"');
+  await rating.getByRole('button',{name:'No'}).focus();await page.keyboard.press('Enter');
+  const offerFocus=await focusText(page);
+  check(/Sorry that did not help/.test(await dialog.innerText())&&/^P:Sorry that did not help/.test(offerFocus),'No offers a person and moves focus to the offer',offerFocus);
+  const talk=dialog.getByRole('log').getByRole('button',{name:'Talk to a person'});
+  check(await talk.count()===1,'the offer has a Talk to a person button');
+  await talk.focus();await page.keyboard.press('Enter');
+  const send=dialog.getByRole('button',{name:'Send to Detent support'});
+  check(await send.waitFor({timeout:5000}).then(()=>true,()=>false),'Talk to a person opens the hand-off form');
+  const formFocus=await focusText(page);
+  check(/^H3:Talk to a person/.test(formFocus),'focus moves into the hand-off form (its heading)',formFocus);
+  check(await dialog.getByLabel('Subject').inputValue()==='How do I close the diary for a bank holiday?','the subject is filled in from the question');
+  await shot(page,'help-handoff-form');
+  await send.dblclick();
+  const reference=await dialog.locator('[data-reference]').first().waitFor({timeout:20000}).then(()=>dialog.locator('[data-reference]').first().innerText(),()=>'');
+  check(/^SR-\d{6}-[0-9A-F]{6}$/.test(reference),'the request reference is shown',reference);
+  const doneText=await dialog.innerText();
+  check(/Detent aims to send a first reply within \d+ (business )?hours?/.test(doneText),'the first reply time from the SLA is shown',doneText.match(/Detent aims[^.]*\./)?.[0]||'');
+  const doneFocus=await focusText(page);
+  check(/^H3:Request sent to Detent support/.test(doneFocus),'focus moves to the success heading',doneFocus);
+  await wait(1500);// a second request from the double click would have landed by now
+  const mine=((await api(page,'manageSupportRequests',{action:'list',workspaceId:c.ws})).data.requests||[]).filter(r=>r.source==='ask_detent');
+  check(mine.length===before+1&&mine[0].reference===reference&&mine[0].help_screen==='calendar','a double click raises exactly one request, with the screen',mine.length+' (before '+before+')');
+  await shot(page,'help-handoff-sent');
+  textChecks('Ask Detent hand-off',doneText);
+  await dialog.getByRole('link',{name:'Follow replies in Support'}).click();
+  const card=page.locator('[data-request="'+reference+'"]');
+  check(await card.waitFor({timeout:20000}).then(()=>true,()=>false),'Follow replies in Support shows the request on the Support page');
+  check(/From Ask Detent · Calendar screen/.test(await card.innerText().catch(()=>'')),'the Support page marks it "From Ask Detent" with the screen',(await card.innerText().catch(()=>'')).slice(0,160));
+  await shot(page,'help-support-page');
+  consoleClean(watch,'Ask Detent hand-off');
+  await context.close();
+ }},
+ {name:'Ask Detent: a team member is told who can raise a request',run:async c=>{
+  const owner=await personPage(c.browser,c.owner);
+  const count=async()=>((await api(owner.page,'manageSupportRequests',{action:'list',workspaceId:c.ws})).data.requests||[]).length;
+  const before=await count();
+  const {context,page}=await personPage(c.browser,member);const watch=watchConsole(page,'help-member');
+  // A team member has assistant access only: the portal shows them no workspace screens, so there may be no header
+  // button. Ask Detent is in their menu either way; the header panel is used when it is there, else the Ask Detent page.
+  await page.goto(origin+'/portal',{waitUntil:'domcontentloaded'});await settle(page);
+  check(await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('link',{name:'Ask Detent'}).isVisible(),'a team member has Ask Detent in the menu');
+  let dialog;
+  if(await helpButton(page).count()){await helpButton(page).click();dialog=helpDialog(page);await dialog.waitFor({timeout:10000});}
+  else{note('A team member sees no workspace screens, so no Ask Detent header button; the Ask Detent page is used.');await page.goto(origin+'/ask-detent',{waitUntil:'domcontentloaded'});dialog=page.locator('main');await dialog.getByLabel('Your question').waitFor({timeout:30000});}
+  await askHelp(dialog,'How do I change the opening hours?');
+  await dialog.getByRole('log').getByRole('button',{name:'Talk to a person'}).first().click();
+  const send=dialog.getByRole('button',{name:'Send to Detent support'});
+  if(await send.waitFor({timeout:5000}).then(()=>true,()=>false))await send.click();
+  const who=/Only the account owner or a customer administrator can raise a support request with Detent/;
+  check(await until(async()=>who.test(await dialog.innerText()),15000,'the who-can message').then(()=>true,()=>false),'the team member sees who can raise a request');
+  await shot(page,'help-member');
+  check(await count()===before,'no request is raised for a team member');
+  consoleClean(watch,'Ask Detent (team member)',['403']);
+  await context.close();await owner.context.close();
+ }},
+ {name:'Ask Detent: phone width 390px',run:async c=>{
+  const {context,page}=await personPage(c.browser,c.owner,{width:390,height:844,mobile:true});const watch=watchConsole(page,'help-phone');
+  await openCalendar(page,c.ws);
+  const opener=helpButton(page);
+  if(!await reachable(page,opener,'Ask Detent @390'))await opener.dispatchEvent('click');else await opener.tap();
+  const dialog=helpDialog(page);await dialog.waitFor({timeout:10000});
+  await noHorizontalScroll(page,'Ask Detent panel @390');
+  await reachable(page,dialog.getByRole('button',{name:'Close help'}),'Close help @390');
+  // The send button is enabled only with a question typed, so it is measured before the question is sent.
+  await dialog.getByLabel('Your question').fill('How do I add a team member?');
+  await reachable(page,dialog.getByRole('button',{name:'Ask Detent',exact:true}),'Ask Detent (send question) @390');
+  await askHelp(dialog,'How do I add a team member?');
+  const talk=dialog.getByRole('log').getByRole('button',{name:'Talk to a person'}).first();
+  if(!await reachable(page,talk,'Talk to a person @390'))await talk.dispatchEvent('click');else await talk.tap();
+  const send=dialog.getByRole('button',{name:'Send to Detent support'});await send.waitFor({timeout:5000});
+  await noHorizontalScroll(page,'Ask Detent hand-off form @390');
+  await reachable(page,send,'Send to Detent support @390');
+  // exact: guide buttons in the library below have titles containing "cancel".
+  await reachable(page,dialog.getByRole('button',{name:'Cancel',exact:true}),'Cancel @390');
+  await shot(page,'help-phone');
+  consoleClean(watch,'Ask Detent at 390px');
   await context.close();
  }},
 ];
