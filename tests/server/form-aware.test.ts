@@ -162,7 +162,9 @@ test('help explains that the assistant does not ask for what the form collects',
  assert.match(book.body,/does not ask for anything the form collects/);
  assert.match(book.body,/never offers or talks about appointment times/);
  // First-look 08/12: the article was revised again (four Enquiry setup cards), so its review date moved on.
- assert.equal(book.reviewed_at,'2026-12-08');
+ // Screen audit 09/12: the test pinned one date, so every later revision of the article failed it. It now checks the
+ // date is no earlier than the 08/12 revision this test was written for.
+ assert.ok(book.reviewed_at>='2026-12-08',book.reviewed_at);
 });
 
 test('the form and booking-off rules sit above the business\'s Assistant settings block',async()=>{
