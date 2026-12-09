@@ -58,14 +58,15 @@ export function helpHandoff(raw:any,screenName:(id:string)=>string=()=>''){
  const key=String(raw?.handoffKey||'');
  if(!/^[A-Za-z0-9-]{16,80}$/.test(key))return {error:'Start the request again from Ask Detent.'};
  const screen=/^[a-z]{2,20}$/.test(String(raw?.screen||''))&&screenName(String(raw.screen))?String(raw.screen):'';
+ // The transcript comes from the customer's browser, not from a server record, so the request labels it that way.
  const transcript=(Array.isArray(raw?.transcript)?raw.transcript:[]).slice(-HANDOFF_TURNS).map((turn:any)=>({role:turn?.role==='assistant'?'assistant':'customer',text:clean(turn?.content??turn?.text,HANDOFF_TURN_CHARS)})).filter((turn:any)=>turn.text);
  if(!transcript.some((turn:any)=>turn.role==='customer'))return {error:'Ask your question in Ask Detent first, so Detent can see what you need.'};
  const extra=clean(raw?.extra,HANDOFF_EXTRA_CHARS);
  const head=['Raised from Ask Detent, the help assistant in the portal.',screen?'Screen: '+screenName(screen)+'.':'',extra?'\nMore detail from the customer:\n'+extra:''].filter(Boolean).join('\n');
  const lines=transcript.map((turn:any)=>(turn.role==='assistant'?'Ask Detent: ':'Customer: ')+turn.text);
  // Oldest turns go first when the description would pass 5,000 characters; the latest question always stays.
- while(lines.length>1&&(head+'\n\nAsk Detent conversation:\n'+lines.join('\n\n')).length>5000)lines.shift();
- const description=(head+'\n\nAsk Detent conversation:\n'+lines.join('\n\n')).slice(0,5000);
+ while(lines.length>1&&(head+'\n\nAsk Detent conversation (as shown in the customer\'s browser):\n'+lines.join('\n\n')).length>5000)lines.shift();
+ const description=(head+'\n\nAsk Detent conversation (as shown in the customer\'s browser):\n'+lines.join('\n\n')).slice(0,5000);
  // Severity is suggested from the customer's own words, never the help text Ask Detent quoted back.
  const customerWords=[extra,...transcript.filter((turn:any)=>turn.role==='customer').map((turn:any)=>turn.text)].join(' ');
  return {key,screen,transcript,description,customerWords};

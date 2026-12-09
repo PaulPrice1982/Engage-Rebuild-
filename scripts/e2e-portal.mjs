@@ -607,7 +607,7 @@ const PHASES=[
   check(/aims to send a first reply within/.test(await dialog.innerText()),'Help: the expected first reply time is shown');
   const ws=await workspaceOf(page);const listed=await api(page,'manageSupportRequests',{action:'list',workspaceId:ws.id});
   const mine=(listed.requests||[]).filter(r=>r.source==='ask_detent');
-  check(mine.length===1&&mine[0].reference===reference&&mine[0].help_screen==='calendar'&&/Ask Detent conversation:/.test(mine[0].description),'Help: one support request with the conversation and the page (a double click raised one)',String(mine.length));
+  check(mine.length===1&&mine[0].reference===reference&&mine[0].help_screen==='calendar'&&/Ask Detent conversation \(as shown in the customer's browser\):/.test(mine[0].description),'Help: one support request with the conversation and the page (a double click raised one)',String(mine.length));
   await dialog.getByRole('link',{name:'Follow replies in Support'}).click();
   check(await page.locator('[data-request="'+reference+'"]').waitFor({timeout:20000}).then(()=>true,()=>false),'Help: Follow replies in Support shows the request on the Support page');
   check(/From Ask Detent/.test(await page.locator('[data-request="'+reference+'"]').innerText()),'Help: the request is marked From Ask Detent');

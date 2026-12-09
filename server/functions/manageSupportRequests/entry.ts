@@ -48,8 +48,9 @@ export default async function(req:Request){
   const access=await authorizeWorkspace(base44,user,body.workspaceId);
   if(access.error){
    // A workspace member who may use Ask Detent but not raise requests is told who can (in-console help, 09/12/2026).
+   // A suspended or deleted customer's member gets the suspended message from authorizeWorkspace instead, as everyone does.
    if(access.status===403&&body.source==='ask_detent'){const ws=await service.entities.Workspace.get(String(body.workspaceId||'')).catch(()=>null),email=String(user.email||'').toLowerCase();
-    if(ws&&(!user.pilot_workspace_id||user.pilot_workspace_id===ws.id)&&(ws.member_emails||[]).some((v:any)=>String(v).toLowerCase()===email))return fail('Only the account owner or a customer administrator can raise a support request with Detent. Ask one of them to raise it from Support, and share what Ask Detent told you.',403);}
+    if(ws&&(!ws.customer_state||ws.customer_state==='active')&&(!user.pilot_workspace_id||user.pilot_workspace_id===ws.id)&&(ws.member_emails||[]).some((v:any)=>String(v).toLowerCase()===email))return fail('Only the account owner or a customer administrator can raise a support request with Detent. Ask one of them to raise it from Support, and share what Ask Detent told you.',403);}
    return fail(access.error,access.status);
   }
   const workspace=access.workspace,view=(row:any)=>staff?staffView(row,settings,now,{[workspace.id]:workspace.business_name}):customerView(row,settings,now);
@@ -63,11 +64,15 @@ export default async function(req:Request){
    // In-console help (09/12/2026): Ask Detent's "Talk to a person" raises through here with source 'ask_detent', the
    // help conversation and the screen (shared/support-requests.ts helpHandoff). One request per hand-off attempt.
    const fromHelp=body.source==='ask_detent';
+   // Ask Detent's hand-off is the customer's own conversation. Detent staff raise a normal request for a customer instead.
+   if(fromHelp&&staff)return fail('Detent staff raise requests for a customer from Support without Ask Detent. A hand-off from Ask Detent comes only from the customer.',403);
    const help:any=fromHelp?helpHandoff(body,screenLabel):null;if(help?.error)return fail(help.error);
    const input:any=requestInput(fromHelp?{subject:body.subject,category:body.category||'question',description:help.description}:body);if(input.error)return fail(input.error);
    const email=String(user.email||'').toLowerCase();
    const create=async()=>{
-    if(fromHelp){const earlier=list(await service.entities.SupportRequest.filter({workspace_id:workspace.id},'-created_date',50)).find((r:any)=>r.handoff_key===help.key&&r.raised_by===email);if(earlier)return {row:earlier,repeat:true};}
+    // The repeat is found by its hand-off id in the query itself (a JSON field the store filters on), so it is found
+    // however many other requests the workspace has raised since. It must be this workspace's and this person's.
+    if(fromHelp){const earlier=list(await service.entities.SupportRequest.filter({workspace_id:workspace.id,handoff_key:help.key},'-created_date',20)).find((r:any)=>r.raised_by===email);if(earlier)return {row:earlier,repeat:true};}
     let screenshot_key='';
     if(body.screenshot){const saved:any=await saveScreenshot(workspace.id,body.screenshot);if(saved.error)return {error:saved.error};screenshot_key=saved.key;}
     const severity=staff&&(SEVERITY_IDS as readonly string[]).includes(body.severity)?body.severity:classifySeverity(input.subject+' '+(fromHelp?help.customerWords:input.description),input.category);
@@ -82,6 +87,8 @@ export default async function(req:Request){
    const sla={severity,first_response_hours:target.first_response_hours,clock:target.clock,first_response_due_at:row.first_response_due_at};
    if(made.repeat)return Response.json({request:view(row),sla,repeat:true,notice:'Request '+row.reference+' was already sent. Detent support will reply on the Support page and by email.'});
    if(staff)await audit('raised',null,{request:row.reference,severity});
+   // staffNotifier catches each email's own failure (runtime/customer-care.ts), so a failed staff alert never fails or
+   // repeats the customer's request. The request is in the staff queue with its SLA timer either way.
    await staffNotifier(service,settings)((severity==='P1'?'P1 CRITICAL: ':'')+'Support request '+row.reference+' ('+severity+' '+SEVERITY_LABELS[severity].name+') from '+workspace.business_name+(fromHelp?' via Ask Detent':''),
     ['A customer support request is waiting: '+input.subject,...(fromHelp?['The customer asked for a person from Ask Detent'+(help.screen?' on the '+screenLabel(help.screen)+' screen':'')+'. The help conversation is in the request.']:[]),'First response is due by '+new Date(row.first_response_due_at).toLocaleString('en-GB',{timeZone:'Europe/London',dateStyle:'short',timeStyle:'short'})+' UK time.','Open Support in the Command Centre to read it and reply.'],row.id);
    return Response.json({request:view(row),sla,notice:'Request '+row.reference+' sent. Detent support will reply here and by email.'});
