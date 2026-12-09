@@ -199,7 +199,7 @@ export default async function (req) {
       }));
       // The lead's booking (made when the team confirmed a time), so the lead can show it and offer Move booking.
       const held = lead.appointment_id ? await service.entities.CallbackRequest.get(String(lead.appointment_id)).catch(() => null) : null;
-      const booking = held && held.workspace_id === workspace.id ? { id: held.id, start: held.start || '', end: held.end || '', timezone: held.timezone || '', status: held.status || '', reservation: held.reservation_state || '', provider: held.provider || '', kind: held.appointment_kind || 'callback', name: held.name || lead.name || '', movedFrom: held.moved_at ? held.previous_start || '' : '' } : null;
+      const booking = held && held.workspace_id === workspace.id ? { id: held.id, start: held.start || '', end: held.end || '', timezone: held.move_zone || held.config?.timezone || held.timezone || '', status: held.status || '', reservation: held.reservation_state || '', provider: held.provider || '', kind: held.appointment_kind || 'callback', name: held.name || lead.name || '', movedFrom: held.moved_at ? held.previous_start || '' : '' } : null;
       return Response.json({ lead, answers: evidence, messages, activity, booking, approvedOwners:approvedOwners(workspace) });
     }
 

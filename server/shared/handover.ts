@@ -744,6 +744,67 @@ export function queueCancellationNotice({workspaceId,id,by='shop'}:{workspaceId:
  return task;
 }
 
+// ---------------------------------------------------------------- move update (booking move audit)
+
+// When a booked appointment or callback is moved to another time (booking-move.ts), the confirmed handover addresses
+// that were emailed the booking get one short update, like the cancellation update above: only when the team was
+// emailed the booking, only confirmed addresses, and once per move (the move number is kept with the state under the
+// handover lock). The times are passed in already worded in the calendar's time zone. Nothing personal is logged.
+export function moveNoticeRecipients(workspace:any,row:any){
+ if(row?.handover?.email?.state!=='sent')return [];
+ return [...new Set(confirmedRecipients(workspace).map((e:string)=>String(e||'').trim().toLowerCase()).filter(Boolean))];
+}
+export function moveEmail(ctx:any,{newTime,oldTime,visitor}:{newTime:string,oldTime:string,visitor:string}){
+ const r=ctx.record,business=clean(ctx.workspace.business_name||'your website',80),ref=String(r.id).slice(-8).toUpperCase();
+ const type=r.appointment_kind==='appointment'?'appointment':'callback';
+ const name=clean(r.name,120)||'Visitor';
+ const line='Moved: '+name+', '+type+', now '+clean(newTime,120);
+ const told=visitor==='sent'?'The visitor has been emailed the new time.':'The visitor could not be emailed, so please tell them.';
+ const link=recordLink(ctx.workspace.id,ctx.kind,r.id);
+ const body=[line+'.','','It was '+clean(oldTime,120)+'.',told,'','Open it in the Command Centre (sign in required): '+link,'','Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+business+'.'].join('\n');
+ const html='<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2933;max-width:720px;word-break:break-word;overflow-wrap:anywhere">'+
+  '<p><strong>'+escapeHtml(line)+'.</strong></p><p>It was '+escapeHtml(clean(oldTime,120))+'. '+escapeHtml(told)+'</p>'+
+  '<p><a href="'+escapeHtml(link)+'">Open it in the Command Centre</a> (sign in required).</p>'+
+  '<p style="color:#52606d;font-size:12px">Sent by Detent Engage only to the handover addresses confirmed in the Command Centre for '+escapeHtml(business)+'.</p></div>';
+ return {subject:noDashes(line+' ('+business+', ref '+ref+')'),body:noDashes(body),html};
+}
+export async function notifyMove(service:any,{workspaceId,id,newTime,oldTime,visitor='sent',send=sendEmail,lock=atomic}:{workspaceId:string,id:string,newTime:string,oldTime:string,visitor?:string,send?:(m:any)=>Promise<any>,lock?:(k:string,w:()=>Promise<any>)=>Promise<any>}){
+ const workspace=await service.entities.Workspace.get(String(workspaceId)).catch(()=>null);
+ if(!workspace)return {skipped:'missing'};
+ const ctx=await gatherHandover(service,{workspace,kind:'CallbackRequest',id});
+ if(!ctx)return {skipped:'missing'};
+ const key='handover:CallbackRequest:'+id;
+ const claim=await lock(key,async()=>{
+  const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{},m=h.move||{},count=Number(fresh.move_count)||0;
+  if(fresh.status==='Cancelled'||!count)return {skip:'not_moved'};
+  if(m.count===count&&['sending','sent'].includes(m.state))return {skip:m.state};
+  const recipients=moveNoticeRecipients(workspace,fresh);
+  if(!recipients.length)return {skip:'no_recipient'};
+  await service.entities.CallbackRequest.update(id,{handover:{...h,move:{count,state:'sending',at:nowIso(),recipients}}});
+  return {recipients,count};
+ });
+ if(claim.skip)return {skipped:claim.skip};
+ const message=moveEmail(ctx,{newTime,oldTime,visitor});
+ const sent:string[]=[],failed:string[]=[];
+ for(const to of claim.recipients){try{await send({to,...message,log:{workspace_id:workspace.id,template:'booking_moved_team',category:'booking',related_id:id}});sent.push(to);}catch{failed.push(to);}}
+ const state=failed.length?'failed':'sent';
+ await lock(key,async()=>{
+  const fresh=await service.entities.CallbackRequest.get(id);const h=fresh.handover||{};
+  await service.entities.CallbackRequest.update(id,{handover:{...h,move:{...(h.move||{}),count:claim.count,state,sent_to:sent,...(state==='sent'?{sent_at:nowIso()}:{failed_to:failed})}}});
+ });
+ await service.entities.CallbackActivity.create({workspace_id:workspace.id,request_id:id,action:state==='sent'?'Move emailed to '+sent.join(', '):'Move email to the team failed',actor_id:'system',detail:''}).catch(()=>null);
+ return {state,sent:sent.length};
+}
+// Called (never awaited) once a move's own emails have gone. Runs outside the caller's transaction.
+export function queueMoveNotice(input:{workspaceId:string,id:string,newTime:string,oldTime:string,visitor?:string}){
+ const task=new Promise<any>(resolve=>dbContext.exit(()=>setImmediate(async()=>{
+  try{const {entity}=await import('../runtime/store.ts');const service={entities:new Proxy({},{get:(_t,name:string)=>entity(name)})};
+   resolve(await notifyMove(service,input));}catch{resolve(null);}
+ })));
+ running.add(task);task.finally(()=>running.delete(task));
+ return task;
+}
+
 // ---------------------------------------------------------------- Command Centre view
 
 export function handoverSummary(row:any){

@@ -26,22 +26,37 @@ const booking=(id:string,start:string,extra:any={})=>({id,workspace_id:'A',provi
 async function fixture({user={role:'user',email:'admin@example.com'} as any,seed={} as any,outlook=null as any}={}){
  const d1=dayAhead(3),d2=dayAhead(4);
  const f=memoryService({
-  Workspace:[{id:'A',owner_email:'owner@example.com',admin_emails:['admin@example.com'],status:'active',business_name:'Example Bridal',time_format:'24'},{id:'B',owner_email:'other@example.com',status:'active',business_name:'Other'}],
+  Workspace:[{id:'A',owner_email:'owner@example.com',admin_emails:['admin@example.com'],status:'active',business_name:'Example Bridal',time_format:'24',contact_phone:'020 7946 0000',contact_email:'hello@examplebridal.example'},{id:'B',owner_email:'other@example.com',status:'active',business_name:'Other'}],
   CallbackConfig:[{id:'cfg',workspace_id:'A',kind:'published',version:1,config:{provider:'internal',timezone:ZONE,hours:HOURS,duration:30,buffer:10,notice_hours:2,horizon_days:30}}],
-  CallbackRequest:[booking('R1',at(d1,'11:00'),{lead_id:'L1',conversation_id:'C1'}),booking('R2',at(d2,'10:00'),{name:'Other visitor',email:'other@example.com'}),booking('RB',at(d1,'12:00'),{workspace_id:'B',host_account_id:'internal:B'})],
+  CallbackRequest:[booking('R1',at(d1,'11:00'),{lead_id:'L1',conversation_id:'C1',source:'widget'}),booking('R2',at(d2,'10:00'),{name:'Other visitor',email:'other@example.com'}),booking('RB',at(d1,'12:00'),{workspace_id:'B',host_account_id:'internal:B'})],
   LeadRequest:[{id:'L1',workspace_id:'A',name:'Amelia Rose',appointment_request:true,appointment_id:'R1',callback_state:'confirmed'}],
   Conversation:[{id:'C1',workspace_id:'A',callback_request_ids:['R1']}],
-  CalendarException:[],CallbackActivity:[],LeadActivity:[],Message:[],AuthAccount:[{id:'host-1',email:'diary.owner@example.com'}],
+  CalendarException:[],CallbackActivity:[],LeadActivity:[],Message:[],TeamPerson:[],TeamRouting:[],CommunicationLog:[],AuthAccount:[{id:'host-1',email:'diary.owner@example.com'}],
   ...seed,
  });
- // The booking lock: serialised and re-entrant like sp_getapplock, and rolled back on error like a transaction.
- const context=new AsyncLocalStorage();let queue=Promise.resolve();
- const atomic=async(key:string,work:()=>Promise<any>)=>{if(context.getStore())return work();const previous=queue;let release:any;queue=new Promise<void>(resolve=>release=resolve);await previous;try{return await f.lock(key,()=>context.run(true,work));}finally{release();}};
+ // The locks: one queue per lock name, serialised and re-entrant like sp_getapplock, and rolled back on error like a
+ // transaction. Every name taken is recorded, so a test can prove which lock a step ran under.
+ const context=new AsyncLocalStorage<Set<string>>(),queues=new Map<string,Promise<void>>(),lockNames:string[]=[];
+ const atomic=async(key:string,work:()=>Promise<any>)=>{
+  lockNames.push(key);const held=context.getStore();if(held?.has(key))return work();
+  const previous=queues.get(key)||Promise.resolve();let release:any;queues.set(key,new Promise<void>(resolve=>release=resolve));await previous;
+  try{return await f.lock(key,()=>context.run(new Set([...(held||[]),key]),work));}finally{release();}
+ };
  const store={entity:(name:string)=>f.service.entities[name],atomic,dbContext:{run:(_v:any,fn:any)=>fn(),exit:(fn:any)=>fn()}};
  const mails:any[]=[];
  const adapter=await loadSource('server/shared/callback-calendar.ts',{'../runtime/store.ts':store,'../runtime/oauth.ts':{callbackCalendarToken:()=>assert.fail('No OAuth token is needed here')},'./calendar.ts':calendar,'./callback-schema.ts':schema,'../runtime/errors.ts':errors});
  const diary={...adapter,calendarClient:async(config:any,options:any)=>config?.provider==='outlook'?outlook:adapter.calendarClient(config,options)};
- const move=await loadSource('server/shared/booking-move.ts',{'../runtime/store.ts':store,'../runtime/errors.ts':errors,'../runtime/integrations.ts':{sendEmail:async(message:any)=>{mails.push(message);return {sent:true};}},'./callback-calendar.ts':diary,'./calendar.ts':calendar});
+ let failVisitor=false;
+ const integrations={sendEmail:async(message:any)=>{if(failVisitor&&message.to==='visitor@example.com')throw Error('SMTP refused');mails.push(message);return {sent:true};}};
+ const service=await loadSource('server/shared/callback-service.ts',{'../runtime/store.ts':store,'./callback-calendar.ts':diary,'../runtime/errors.ts':errors});
+ const config=await loadSource('server/shared/callback-config.ts',{'../runtime/store.ts':store});
+ const team=await loadSource('server/shared/team-calendars.ts',{'../runtime/store.ts':store,'../runtime/integrations.ts':integrations,'../runtime/errors.ts':errors});
+ // The team's move update runs from a queue in production; here it runs on the test store and is awaited by settle().
+ const handover=await loadSource('server/shared/handover.ts',{'../runtime/store.ts':store,'../runtime/integrations.ts':integrations});
+ const queued:Promise<any>[]=[];
+ const handoverDeps={...handover,queueMoveNotice:(input:any)=>{const task=handover.notifyMove(f.service,{...input,send:integrations.sendEmail,lock:atomic});queued.push(task);return task;}};
+ const move=await loadSource('server/shared/booking-move.ts',{'../runtime/store.ts':store,'../runtime/errors.ts':errors,'../runtime/integrations.ts':integrations,'./callback-calendar.ts':diary,'./calendar.ts':calendar,
+  './callback-service.ts':service,'./callback-config.ts':config,'./team-calendars.ts':team,'./handover.ts':handoverDeps});
  const file='server/functions/manageInternalCalendar/entry.ts',deps:any={};
  for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
   const ref=match[2];
@@ -57,7 +72,8 @@ async function fixture({user={role:'user',email:'admin@example.com'} as any,seed
  const handler=(await loadSource(file,deps)).default;
  const call=async(body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
  const row=(id:string)=>f.tables.CallbackRequest.find((r:any)=>r.id===id);
- return {...f,call,mails,row,d1,d2,move,setUser:(next:any)=>{user=next;}};
+ const settle=async()=>{while(queued.length)await queued.shift();};
+ return {...f,call,mails,row,d1,d2,move,lockNames,settle,failVisitorEmail:(on=true)=>{failVisitor=on;},setUser:(next:any)=>{user=next;}};
 }
 const KEY='move-request-key-0001';
 
@@ -146,8 +162,14 @@ test('a double click moves the booking once and tells everyone once',async()=>{
  const f=await fixture();
  const body={action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY};
  const [first,second]=await Promise.all([f.call(body),f.call(body)]);
- assert.deepEqual([first.status,second.status],[200,200]);
- assert.equal([first.data,second.data].filter(d=>d.duplicate).length,1,'the second request is recognised as the same move');
+ // Changed (booking move code audit, item 3): a second request that arrives while the first is still in progress is
+ // now refused with 409 "being moved" instead of being answered as a duplicate success, so nothing reports success
+ // before the move has finished. Which of the two wins depends on timing; exactly one moves the booking.
+ const statuses=[first.status,second.status].sort();
+ assert.ok(JSON.stringify(statuses)==='[200,200]'||JSON.stringify(statuses)==='[200,409]',JSON.stringify(statuses));
+ const loser=[first,second].find(r=>r.status===409);
+ if(loser)assert.equal(loser.data.error,'This booking is being moved. Try again in a moment.');
+ else assert.equal([first.data,second.data].filter(d=>d.duplicate).length,1,'the second request is recognised as the same move');
  assert.equal(f.row('R1').start,at(f.d2,'14:00'));assert.equal(f.row('R1').move_count,1);
  assert.equal(f.mails.filter(m=>m.to==='visitor@example.com').length,1);
  assert.equal(f.tables.LeadActivity.length,1);
@@ -266,7 +288,7 @@ test('recovery: an Engage calendar move cut short is finished when the booking i
  assert.equal(f.row('R1').move_state,'');assert.deepEqual(sideEffects(f),{lead:1,messages:1,visitor:1,moved:1});
  // Emails claimed by a process that stopped part way may have gone: they are not sent again, and the team is told.
  const g=await fixture();
- Object.assign(g.row('R1'),{moved_at:new Date(Date.now()-600000).toISOString(),move_notice_state:'sending',move_notice:{state:'sending',until:new Date(Date.now()-1000).toISOString()}});
+ Object.assign(g.row('R1'),{previous_start:at(g.d1,'10:00'),previous_end:at(g.d1,'10:30'),moved_at:new Date(Date.now()-600000).toISOString(),move_notice_state:'sending',move_notice:{state:'sending',until:new Date(Date.now()-1000).toISOString()}});
  await g.move.settleInterruptedMoves(g.tables.Workspace[0]);
  assert.equal(g.mails.length,0);assert.equal(g.row('R1').move_notice.state,'unknown');
  assert.ok(g.tables.CallbackActivity.some((a:any)=>/may not have been sent/.test(a.action)));
@@ -285,6 +307,182 @@ test('recovery: a move still inside its 2-minute claim is left alone',async()=>{
  assert.equal(swept.finished+swept.reverted,0);
  assert.deepEqual(f.row('R1'),before);
  const busy=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'15:00'),idempotencyKey:'move-request-key-0011'});
- assert.equal(busy.status,409);assert.match(busy.data.error,/already being moved/);
+ // Changed (booking move code audit, item 3): the in-progress refusal now has one wording everywhere.
+ assert.equal(busy.status,409);assert.equal(busy.data.error,'This booking is being moved. Try again in a moment.');
  assert.deepEqual(f.row('R1'),before);assert.deepEqual(sideEffects(f),{lead:0,messages:0,visitor:0,moved:0});
+});
+
+// ---------------------------------------------------------------- delivery and code audits of the booking move
+
+// The failure log lines written while `work` runs: one JSON line per failure, ids only.
+async function failureLines(work:()=>Promise<any>){
+ const lines:any[]=[],original=console.error;
+ console.error=(line:any)=>{try{const e=JSON.parse(String(line));if(e.event==='booking_move_failed')lines.push(e);}catch{/* not ours */}};
+ try{await work();}finally{console.error=original;}
+ return lines;
+}
+const outlookRow=(f:any,id='R1')=>Object.assign(f.row(id),{provider:'outlook',host_account_id:'host-1',internal_reserved:false,event_id:'AAMk-event-1',config:OUTLOOK_CONFIG});
+const until=async(check:()=>boolean)=>{for(let i=0;i<2000&&!check();i++)await new Promise(resolve=>setTimeout(resolve,5));assert.ok(check(),'timed out waiting');};
+
+test('the move emails: "An appointment" or "A callback", both times with the year in UK time, how to reach the business, reply-to, reference, logged',async()=>{
+ const f=await fixture();
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ const visitor=f.mails.find(m=>m.to==='visitor@example.com'),host=f.mails.find(m=>m.to==='owner@example.com');
+ assert.match(visitor.body,/New time: [A-Za-z]+day,? \d{1,2} [A-Za-z]+ 20\d\d,? (at )?14:00 to 14:30 \(UK time\)\./);
+ assert.match(visitor.body,/It was: [A-Za-z]+day,? \d{1,2} [A-Za-z]+ 20\d\d,? (at )?11:00 to 11:30 \(UK time\)\./,'the previous time is worded the same way as the new one');
+ assert.ok(visitor.body.includes('If the new time does not suit you, reply to this email or contact Example Bridal on 020 7946 0000.'));
+ assert.ok(visitor.body.includes('Reference: R1'));
+ assert.equal(visitor.replyTo,'hello@examplebridal.example','a reply reaches the business');
+ assert.deepEqual(visitor.log,{workspace_id:'A',template:'booking_moved_visitor',category:'booking',related_id:'R1'});
+ assert.deepEqual(host.log,{workspace_id:'A',template:'booking_moved_host',category:'booking',related_id:'R1'});
+ assert.ok(host.body.startsWith('Hello,\n\nAn appointment with Example Bridal has been moved by admin@example.com.'),host.body);
+ assert.ok(!/\bA appointment\b/.test(host.body));
+ assert.ok(host.body.includes('The visitor has been emailed the new time.'));
+ assert.match(host.body,/New time: .*14:00 to 14:30 \(UK time\)\./);
+ // A callback, and a visitor email that fails: the host is asked to tell the visitor, the logs carry ids only.
+ const g=await fixture();
+ Object.assign(g.row('R1'),{appointment_kind:'callback'});g.failVisitorEmail();
+ const lines=await failureLines(async()=>assert.equal((await g.call({action:'move',bookingId:'R1',start:at(g.d2,'14:00'),idempotencyKey:KEY})).status,200));
+ const callbackHost=g.mails.find(m=>m.to==='owner@example.com');
+ assert.ok(callbackHost.body.startsWith('Hello,\n\nA callback with Example Bridal has been moved'),callbackHost.body);
+ assert.ok(callbackHost.body.includes('The visitor could not be emailed, so please tell them.'));
+ assert.deepEqual(lines,[{event:'booking_move_failed',stage:'visitor_email',bookingId:'R1',workspaceId:'A'}]);
+ // Callbacks are logged as callbacks.
+ assert.ok(g.tables.CallbackActivity.some((a:any)=>a.action==='Callback moved'));
+ assert.ok(!g.tables.CallbackActivity.some((a:any)=>a.action==='Appointment moved'));
+ assert.equal(g.tables.LeadActivity[0].action,'Callback moved');
+ assert.match(g.tables.LeadRequest[0].delivery_status,/^Callback moved to /);
+});
+
+test('a booking marked Contacted or Needs follow-up that still holds its time can be moved; a completed one cannot',async()=>{
+ const f=await fixture();
+ f.row('R1').status='Contacted';f.row('R2').status='Needs follow-up';
+ f.tables.CallbackRequest.push(booking('RX',at(f.d1,'15:00'),{status:'Completed'}));
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ assert.equal((await f.call({action:'move',bookingId:'R2',start:at(f.d2,'16:00'),idempotencyKey:'move-request-key-0020'})).status,200);
+ const done=await f.call({action:'move',bookingId:'RX',start:at(f.d2,'11:00'),idempotencyKey:'move-request-key-0021'});
+ assert.equal(done.status,409);assert.equal(done.data.error,'Only a confirmed booking can be moved.');
+ assert.equal(f.row('R1').status,'Contacted','the status is kept');
+ assert.equal(f.move.moveRefusal({...booking('Z',at(f.d1,'15:00')),status:'Needs follow-up',reservation_state:'none'}),'Only a confirmed booking can be moved.','a booking that no longer holds its time cannot be moved');
+});
+
+test('the visitor chat gets the move only for a booking the visitor made there, and never an anonymised conversation',async()=>{
+ const f=await fixture();
+ f.tables.Conversation[0].anonymised=true;
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ assert.equal(f.tables.Message.length,0);assert.equal(f.tables.Conversation[0].callback_confirmation,undefined);
+ assert.equal(f.mails.filter(m=>m.to==='visitor@example.com').length,1,'the email is still the visitor\'s notice');
+ const g=await fixture();
+ g.row('R1').source='internal';
+ assert.equal((await g.call({action:'move',bookingId:'R1',start:at(g.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ assert.equal(g.tables.Message.length,0,'a staff-made booking is never posted into the visitor\'s old chat');
+ assert.equal(g.tables.Conversation[0].callback_confirmation,undefined);
+});
+
+test('times are worded in the calendar\'s time zone, also for a booking saved in the visitor\'s own zone',async()=>{
+ const f=await fixture();
+ f.row('R1').timezone='America/New_York';
+ const times=await f.call({action:'moveTimes',bookingId:'R1'});
+ assert.equal(times.status,200);assert.equal(times.data.timezone,'Europe/London');assert.equal(times.data.zone,'UK time');
+ assert.equal(times.data.date,f.d1,'with no day chosen, the booking\'s own day in the calendar\'s zone');assert.match(times.data.current.label,/11:00/);
+ const moved=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY});
+ assert.equal(moved.status,200);assert.match(moved.data.message,/14:00/);
+ for(const mail of f.mails){assert.ok(!/New York|America/.test(mail.subject+mail.body),mail.subject);}
+ const visitor=f.mails.find(m=>m.to==='visitor@example.com'),host=f.mails.find(m=>m.to==='owner@example.com');
+ assert.match(visitor.body,/New time: .*14:00 to 14:30 \(UK time\)\./);assert.match(visitor.body,/It was: .*11:00 to 11:30 \(UK time\)\./);
+ assert.match(host.subject,/now .*14:00$/);
+ assert.match(f.tables.Conversation[0].callback_confirmation,/14:00 UK time\.$/);
+ assert.match(f.tables.LeadActivity[0].detail,/^From .*11:00 to .*14:00$/);
+});
+
+test('the confirmed handover addresses that were emailed the booking get one move update, and nobody is emailed twice',async()=>{
+ const f=await fixture();
+ Object.assign(f.tables.Workspace[0],{handover_recipients:[{email:'team@examplebridal.example',state:'confirmed'},{email:'owner@example.com',state:'confirmed'},{email:'pending@examplebridal.example',state:'pending'}]});
+ f.row('R1').handover={email:{state:'sent'}};
+ assert.equal((await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY})).status,200);
+ await f.settle();
+ const team=f.mails.filter(m=>m.to==='team@examplebridal.example');
+ assert.equal(team.length,1);assert.match(team[0].subject,/^Moved: Amelia Rose, appointment, now .*14:00 to 14:30 \(UK time\) \(Example Bridal, ref R1\)$/);
+ assert.match(team[0].body,/It was .*11:00 to 11:30 \(UK time\)\./);assert.ok(team[0].body.includes('The visitor has been emailed the new time.'));
+ assert.equal(team[0].log.template,'booking_moved_team');
+ assert.equal(f.mails.filter(m=>m.to==='owner@example.com').length,1,'the owner is a handover address too, so gets the one update, not two emails');
+ assert.equal(f.mails.filter(m=>m.to==='pending@examplebridal.example').length,0,'an unconfirmed address gets nothing');
+ assert.equal(f.row('R1').handover.move.state,'sent');
+ await f.move.settleInterruptedMoves(f.tables.Workspace[0],{now:Date.now()+600000});await f.settle();
+ assert.equal(f.mails.filter(m=>m.to==='team@examplebridal.example').length,1,'sent once per move');
+ // The team was never emailed this booking: no update.
+ const g=await fixture();
+ Object.assign(g.tables.Workspace[0],{handover_recipients:[{email:'team@examplebridal.example',state:'confirmed'}]});
+ assert.equal((await g.call({action:'move',bookingId:'R1',start:at(g.d2,'14:00'),idempotencyKey:KEY})).status,200);await g.settle();
+ assert.equal(g.mails.filter(m=>m.to==='team@examplebridal.example').length,0);
+});
+
+test('nothing reports success while the diary update is still in progress; a booking cancelled meanwhile is not moved',async()=>{
+ let release:any=()=>{};const patches:any[]=[];
+ const outlook={busy:async()=>[],find:async()=>null,move:async(request:any)=>{patches.push(request);await new Promise(resolve=>release=resolve);return {id:request.event_id,start_utc:request.start,end_utc:request.reserved_end};}};
+ const f=await fixture({outlook});outlookRow(f);
+ const body={action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY};
+ const first=f.call(body);
+ await until(()=>patches.length===1);
+ for(const second of [body,{...body,idempotencyKey:'move-request-key-0030'},{...body,start:at(f.d2,'15:00'),idempotencyKey:'move-request-key-0031'}]){
+  const answer=await f.call(second);
+  assert.equal(answer.status,409,JSON.stringify(answer.data));assert.equal(answer.data.error,'This booking is being moved. Try again in a moment.');
+ }
+ assert.equal(f.mails.length,0);assert.equal(f.tables.LeadActivity.length,0);
+ release();
+ const done=await first;
+ assert.equal(done.status,200);assert.equal(patches.length,1);assert.equal(f.mails.filter(m=>m.to==='visitor@example.com').length,1);
+ // Cancelled while the diary update was held: nothing about a move is recorded or sent.
+ patches.length=0;
+ const g=await fixture({outlook});outlookRow(g);
+ const moving=g.call({action:'move',bookingId:'R1',start:at(g.d2,'14:00'),idempotencyKey:KEY});
+ await until(()=>patches.length===1);
+ Object.assign(g.row('R1'),{status:'Cancelled',reservation_state:'none'});
+ const lines=await failureLines(async()=>{release();const answer=await moving;assert.equal(answer.status,409);assert.match(answer.data.error,/cancelled while it was being moved/);});
+ assert.ok(lines.some(l=>l.stage==='cancelled_during_move'&&l.bookingId==='R1'));
+ assert.equal(g.mails.length,0);assert.ok(!g.tables.CallbackActivity.some((a:any)=>/moved/.test(a.action)));
+ assert.equal(g.tables.LeadActivity.length,0);assert.equal(g.tables.Message.length,0);assert.equal(g.row('R1').move_state,'');
+});
+
+test('two moves of one connected-diary booking at once: one moves it, the other is refused, under the booking lock',async()=>{
+ const patches:any[]=[];
+ const outlook={busy:async()=>[],find:async()=>null,move:async(request:any)=>{patches.push(request);await new Promise(resolve=>setTimeout(resolve,300));return {id:request.event_id,start_utc:request.start,end_utc:request.reserved_end};}};
+ const f=await fixture({outlook});outlookRow(f);
+ const [a,b]=await Promise.all([f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY}),f.call({action:'move',bookingId:'R1',start:at(f.d2,'15:00'),idempotencyKey:'move-request-key-0040'})]);
+ assert.deepEqual([a.status,b.status].sort(),[200,409]);
+ const won=a.status===200?at(f.d2,'14:00'):at(f.d2,'15:00');
+ assert.equal(patches.length,1,'the diary is changed once');assert.equal(patches[0].start,won);assert.equal(f.row('R1').start,won);
+ assert.equal(f.row('R1').move_count,1);assert.equal(f.mails.filter(m=>m.to==='visitor@example.com').length,1);
+ assert.equal(f.move.BOOKING_LOCK,'callback-create');
+ assert.ok(f.lockNames.filter((name:string)=>name==='callback-create').length>=3,'the claim, the finish and the emails each take the booking lock');
+ assert.ok(f.lockNames.every((name:string)=>name==='callback-create'),'the move uses no other lock: '+f.lockNames.join(','));
+});
+
+test('times offered: the booking\'s own diary event is not busy; holds on the same diary from another workspace are',async()=>{
+ const own={start:at(dayAhead(3),'11:00'),end:at(dayAhead(3),'11:40')};
+ const outlook={busy:async()=>[own],find:async()=>null,move:async()=>assert.fail('not moved here')};
+ const f=await fixture({outlook});outlookRow(f);
+ const d1=(await f.call({action:'moveTimes',bookingId:'R1',date:f.d1})).data.times.map((t:any)=>t.start);
+ assert.ok(d1.includes(at(f.d1,'11:30')),'a time overlapping only the booking\'s own event is free');
+ f.tables.CallbackRequest.push(booking('RO',at(f.d2,'14:00'),{workspace_id:'B',provider:'outlook',host_account_id:'host-1',internal_reserved:false}));
+ const d2=(await f.call({action:'moveTimes',bookingId:'R1',date:f.d2})).data.times.map((t:any)=>t.start);
+ assert.ok(!d2.includes(at(f.d2,'14:00'))&&!d2.includes(at(f.d2,'13:30')),'a hold on the same diary from another workspace counts');
+ assert.ok(d2.includes(at(f.d2,'15:00')));
+ const taken=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),idempotencyKey:KEY});
+ assert.equal(taken.status,409);assert.equal(taken.data.error,'That time has just been taken. Choose another time.');
+});
+
+test('with no published calendar settings the visitor defaults apply; a team member\'s booking uses that person\'s current hours',async()=>{
+ const f=await fixture();
+ f.tables.CallbackConfig.length=0;
+ const defaults=await f.call({action:'moveTimes',bookingId:'R1',date:f.d2});
+ assert.equal(defaults.status,200,JSON.stringify(defaults.data));assert.equal(defaults.data.timezone,'Europe/London');assert.ok(defaults.data.times.length>0);
+ const g=await fixture();
+ g.tables.TeamPerson.push({id:'P1',workspace_id:'A',name:'Sam',active:true,timezone:'Europe/London',hours:['0:15:00-17:00','1:15:00-17:00','2:15:00-17:00','3:15:00-17:00','4:15:00-17:00','5:15:00-17:00','6:15:00-17:00']});
+ g.row('R1').assigned_person_id='P1';
+ const times=(await g.call({action:'moveTimes',bookingId:'R1',date:g.d2})).data.times.map((t:any)=>t.start);
+ assert.ok(times.length>0);
+ assert.ok(times.every((s:string)=>Date.parse(s)>=Date.parse(at(g.d2,'15:00'))),'only the person\'s hours are offered: '+times.join(','));
+ const outside=await g.call({action:'move',bookingId:'R1',start:at(g.d2,'11:00'),idempotencyKey:KEY});
+ assert.equal(outside.status,409);assert.match(outside.data.error,/not one visitors can book/);
 });

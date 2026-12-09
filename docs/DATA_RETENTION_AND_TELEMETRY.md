@@ -8,6 +8,8 @@ Raw conversations are copied into ConversationArchive using AES-256-GCM with a k
 
 Normal history excludes expired/archived records. Super-admin archive access requires a purpose and writes ArchiveAccessAudit. Expired archives cannot be read through the API even before the next sweep. After 90 days, minimal session reporting records are also removed. Saved leads, bookings, approved business knowledge and adopted guidance are separate records with separate retention purposes. This release does not invent a lawful basis or a universal policy for those records.
 
+Moving a booking (booking-move.ts) adds a line with the new time to the visitor's conversation when the visitor booked that time in it through the assistant, which updates the conversation and so restarts its retention clock. A conversation that has already been anonymised gets no line, and a booking made or confirmed by staff never adds one.
+
 On contract-end purge, all entities with workspace_id are deleted together with the workspace, except the staff audit chain (below). Private files have durable cleanup jobs; paths are restricted to validated generated file keys inside STORAGE_PATH. Failed physical cleanup is retained for retry.
 
 ### Whole-customer erasure: what goes and what stays (audit #45)

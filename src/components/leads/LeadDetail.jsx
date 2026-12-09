@@ -15,9 +15,10 @@ import MoveBookingDialog from '@/components/calendar/MoveBookingDialog';
 
 const STAGES = [['new', 'New'], ['qualifying', 'Qualifying'], ['qualified', 'Qualified'], ['follow_up', 'Follow up'], ['converted', 'Converted'], ['closed', 'Closed']];
 const CALLBACKS = [['none', 'No callback'], ['requested', 'Requested'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['cancelled', 'Cancelled'], ['completed', 'Completed'], ['no_show', 'No show']];
-// The lead's booked time, in the booking's own time zone.
-const bookedAt = (value, zone) => new Intl.DateTimeFormat('en-GB', { timeZone: zone || 'Europe/London', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
-const movable = (booking) => booking?.status === 'Scheduled' && booking.reservation === 'reserved' && Date.parse(booking.start) > Date.now();
+// A booking that still holds its time (Scheduled, Contacted or Needs follow-up, and reserved) and has not started yet
+// can be moved. Detent staff (staff) do not see Move booking.
+const MOVABLE_STATUSES = ['Scheduled', 'Contacted', 'Needs follow-up'];
+const movable = (booking) => MOVABLE_STATUSES.includes(booking?.status) && booking.reservation === 'reserved' && Date.parse(booking.start) > Date.now();
 const labelOf = (rows, value, fallback) => (rows.find(([key]) => key === value) || [null, fallback])[1];
 
 const Section = ({ title, children }) => (
@@ -27,8 +28,10 @@ const Section = ({ title, children }) => (
   </section>
 );
 
-export default function LeadDetail({ workspace, leadId, onClose }) {
- const {formatDateTime}=useRegionalFormat();
+export default function LeadDetail({ workspace, leadId, onClose, staff = false }) {
+ const {formatDateTime,formatBookingTime}=useRegionalFormat();
+  // The lead's booked time in the calendar's time zone, 12 or 24 hour as the workspace chose, with "UK time" wording.
+  const bookedAt = (value, zone) => formatBookingTime(value, zone);
   const { toast } = useToast();
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -147,9 +150,9 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
           {booking && (
             <Section title="Booking">
               <div className="space-y-3 rounded-sm border border-border p-5 text-sm">
-                <p>{booking.start ? bookedAt(booking.start, booking.timezone) + ' (' + (booking.timezone || 'Europe/London') + ')' : 'No time booked'}</p>
-                <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.status === 'Scheduled' && booking.reservation === 'reserved' ? 'Confirmed' : 'Awaiting confirmation'}{booking.movedFrom ? ' · moved from ' + bookedAt(booking.movedFrom, booking.timezone) : ''}</p>
-                {movable(booking) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : Date.parse(booking.start) > Date.now() ? 'This booking can be moved once the diary has confirmed it.' : 'This booking time has passed.'}</p>}
+                <p>{booking.start ? bookedAt(booking.start, booking.timezone) : 'No time booked'}</p>
+                <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.reservation === 'reserved' ? 'Confirmed' + (booking.status !== 'Scheduled' ? ', ' + booking.status.toLowerCase() : '') : 'Awaiting confirmation'}{booking.movedFrom ? ' · moved from ' + bookedAt(booking.movedFrom, booking.timezone) : ''}</p>
+                {staff ? null : movable(booking) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : !(Date.parse(booking.start) > Date.now()) ? 'This booking time has passed.' : ['processing', 'unknown'].includes(booking.reservation) ? 'The diary has not confirmed this booking yet. Check it here first, then move it.' : 'This booking cannot be moved.'}</p>}
               </div>
               {moving && <MoveBookingDialog workspace={workspace} booking={{ id: booking.id, start: booking.start, timezone: booking.timezone, name: booking.name }} onClose={() => setMoving(false)} onMoved={async (_moved, message) => { setMoving(false); toast({ title: 'Booking moved', description: message }); await load(); }} />}
             </Section>

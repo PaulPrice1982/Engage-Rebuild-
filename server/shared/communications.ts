@@ -2,7 +2,8 @@
 // (alerts, invitations, sign-in codes, support replies, statements when billing sends them) with the recipient, the
 // template, the time and the delivery status the SMTP sender reported. The message body is never stored: invitations
 // and sign-in emails carry one-time links and codes, so only the template name and a short subject are kept.
-export const COMMUNICATION_CATEGORIES=['alert','invitation','account','support','statement','staff_alert','other'] as const;
+// 'booking': a booking's own emails to the visitor, the diary owner and the team (a moved booking, for example).
+export const COMMUNICATION_CATEGORIES=['alert','invitation','account','support','statement','staff_alert','booking','other'] as const;
 export type CommunicationMeta={workspace_id?:string,template:string,category?:string,related_id?:string};
 const list=(rows:any)=>Array.isArray(rows)?rows:rows?.items||[];
 const clean=(value:any,max:number)=>String(value??'').replace(/[\r\n\t]+/g,' ').trim().slice(0,max);
