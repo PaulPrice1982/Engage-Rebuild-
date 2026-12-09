@@ -78,7 +78,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  function layout(){
   if(!panel)return;
   var v=window.visualViewport,s=open&&window.innerHeight<500,z=host.currentCSSZoom||1;
-  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+'max-height:calc((100dvh - 120px)/'+z+');')+'display:'+(open?'block':'none');
+  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+'max-height:calc(100dvh/'+z+' - 120px);')+'display:'+(open?'block':'none');
   button.style.display=s?'none':'flex';
   panel.scrollTop=0;panel.scrollLeft=0;
  }

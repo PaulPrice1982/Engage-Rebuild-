@@ -144,9 +144,9 @@ try{
  // A shop theme with generous inherited typography (it reaches into the launcher's shadow root): on f4ed707 it made the
  // panel scrollable further, down and to the right, so the chat could be pushed further up and to the left.
  const themed=page.replace('<style>','<style>body{font:20px/1.9 Georgia,serif;text-indent:16px;letter-spacing:.04em}');
- // A page zoomed with CSS zoom: the panel must still fit on screen, header included.
- const zoomed=page.replace('<style>','<style>body{zoom:1.25}');
- const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:req.url.startsWith('/zoom')?zoomed:page);});
+ // A page zoomed with CSS zoom (125%, or 200% with ?2): the panel must still fit on screen, header included.
+ const zoomed=level=>page.replace('<style>','<style>body{zoom:'+(level==='2'?'2':'1.25')+'}');
+ const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:req.url.startsWith('/zoom')?zoomed(req.url.split('?')[1]):page);});
  await new Promise(r=>host.listen(hostPort,'127.0.0.1',r));
  started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
 
@@ -252,13 +252,19 @@ try{
   await context.close();
  }
 
- // CSS zoom on the shop's page: the panel's header stays on screen.
- {const viewport={width:1280,height:720};const context=await browser.newContext({viewport});const p=await context.newPage();
-  await p.goto(hostOrigin+'/zoom',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
-  const header=await frame.locator('header').boundingBox(),form=await frame.locator('form.kb-chat-form').boundingBox();
-  check(header&&header.y>=0&&form&&form.y+form.height<=viewport.height+1,'page zoomed 125%: the whole panel is on screen, header included',header&&form?'header top '+Math.round(header.y)+', form bottom '+Math.round(form.y+form.height)+' of '+viewport.height:'not found');
-  await shot(p,'zoom-125');
-  await context.close();}
+ // CSS zoom on the shop's page (125% and 200%): the whole panel stays on screen.
+ for(const zoom of ['1.25','2']){
+  const viewport={width:1280,height:720};const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+'/zoom?'+zoom,{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const panel=await p.locator('#detent-engage-chat-panel').boundingBox();
+  check(panel&&panel.y>=0&&panel.y+panel.height<=viewport.height+1,'page zoomed '+Math.round(Number(zoom)*100)+'%: the whole panel is on screen',panel?'panel '+Math.round(panel.y)+' to '+Math.round(panel.y+panel.height)+' of '+viewport.height:'not found');
+  if(zoom==='1.25'){const header=await frame.locator('header').boundingBox(),form=await frame.locator('form.kb-chat-form').boundingBox();
+   check(header&&header.y>=0&&form&&form.y+form.height<=viewport.height+1,'page zoomed 125%: header and question box both on screen',header&&form?'header top '+Math.round(header.y)+', form bottom '+Math.round(form.y+form.height)+' of '+viewport.height:'not found');}
+  // At 200% the panel is about 240 CSS px tall inside the frame, a short sheet: the chat scrolls and keeps the question box in view (as on the short sheets above), so only the box is required.
+  else{const box=await frame.getByRole('textbox').first().boundingBox();check(box&&panel&&box.y>=panel.y-1&&box.y+box.height<=panel.y+panel.height+1,'page zoomed 200%: the question box is inside the panel, on screen',box?'box '+Math.round(box.y)+' to '+Math.round(box.y+box.height):'not found');}
+  await shot(p,'zoom-'+Math.round(Number(zoom)*100));
+  await context.close();
+ }
 
  // The 9 December report, for a NEW visitor: force the chat frame to load while the panel is hidden in other ways than
  // display:none (laid out off screen, invisible at a small size, invisible with no width), with the fonts arriving
