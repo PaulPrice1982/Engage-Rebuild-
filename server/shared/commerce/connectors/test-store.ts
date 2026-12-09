@@ -77,7 +77,7 @@ export function testConnectors({service,workspaceId,now=()=>Date.now(),baseUrl='
    if(row.payload.paid)return status(row);
    await failIf('mark_paid');
    const updated=await rows.update(row.id,{payload:{...row.payload,paid:true,transaction_id:transactionId,paid_at:iso(now())}});return status(updated);},
-  async cancelPendingOrder({storeOrderId}){const row=await find('order',storeOrderId);if(row&&!row.payload.paid&&!row.payload.cancelled)await rows.update(row.id,{payload:{...row.payload,cancelled:true,reserved_until:''}});},
+  async cancelPendingOrder({storeOrderId}){await failIf('cancel_order');const row=await find('order',storeOrderId);if(row&&!row.payload.paid&&!row.payload.cancelled)await rows.update(row.id,{payload:{...row.payload,cancelled:true,reserved_until:''}});},
   async getOrder(id){const row=await find('order',id);return row?status(row):null;},
   async lookupOrder(number){const clean=String(number).replace(/^#/,'');const row=(await all('order')).find(r=>r.payload.paid&&r.payload.order_number==='#'+clean);return row?status(row):null;},
   async listOrders(since){return (await all('order')).filter(r=>r.created_date>=since).map(status);},

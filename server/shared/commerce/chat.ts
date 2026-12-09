@@ -25,17 +25,27 @@ const WANTS_TO_KNOW=/\b(?:want|like|love|wish|need|wanted) to (?:know|ask|check|
 const QUESTION=/\?|^\s*(?:how|what|which|when|where|why|who|is|are|does|do|did|can|could|would|will|has|have|should)\b/i;
 // A negation or dislike before the option's name in the same clause, or just after it, is never a choice: "Don't switch
 // to express", "I don't want express", "No express, thanks", "not express please", "express is too expensive".
-// "Express please, not standard" still chooses Express (the "not" belongs to the other option).
-const NEGATION=/\b(?:don'?t|do not|doesn'?t|does not|not|no|never|nope|rather not|without|avoid|hate|dislike|too (?:expensive|dear|pricey|slow|much))\b/i;
+// Without a choosing verb, a negation anywhere after the name counts too, across a comma, full stop or "but":
+// "Express, I'm not paying that", "Express. No.", "express... nah", "Express would be nice but not at that price".
+// Friendly phrases are not negations: "Express, no problem", "I don't mind, express is fine". A message that names an
+// option and then turns something down ("Express please, not standard") is not a clear choice either: the visitor is
+// asked which option they want.
+const NEGATION=/\b(?:don'?t|do not|doesn'?t|does not|not|no|never|nope|nah|rather not|without|avoid|hate|dislike|forget it|no way|too (?:expensive|dear|pricey|slow|much))\b/i;
+// With a choosing verb, a later clause that starts with a refusal still takes the choice back: "Switch to express? No,
+// forget it", "I'll take express, no, actually not", "Change it to express. Actually no.", "Let's use express, no wait".
+const TAKEN_BACK=/^(?:no|nope|nah|actually no|actually not|forget it|no wait|never mind|nevermind)\b/;
+const NOT_NEGATION=/\b(?:no (?:problem|problems|worries|bother|rush)|not a problem|not bad|(?:i )?(?:don'?t|do not) mind|no reason not to)\b/gi;
 const NAME_SKIP=new Set(['delivery','shipping','postage','day','days','working','the','and']);
-function negatedOption(said:string,option:string){
- const lower=said.toLowerCase(),words=String(option||'').toLowerCase().replace(/[^a-z0-9 ]+/g,' ').split(/\s+/).filter(w=>w.length>2&&!NAME_SKIP.has(w));
+function negatedOption(said:string,option:string,rest=false){
+ const lower=said.toLowerCase().replace(NOT_NEGATION,' '),words=String(option||'').toLowerCase().replace(/[^a-z0-9 ]+/g,' ').split(/\s+/).filter(w=>w.length>2&&!NAME_SKIP.has(w));
  for(const word of words){
   const at=new RegExp('\\b'+word.replace(/[^a-z0-9]/g,'')+'\\b','g');let m:RegExpExecArray|null;
   while((m=at.exec(lower))){
    const before=lower.slice(0,m.index),clause=before.slice(Math.max(before.search(/[^.,;!?]*$/),before.lastIndexOf(' but ')+1));
    const after=lower.slice(m.index+m[0].length).split(/[.,;!?]|\bbut\b/)[0].trim().split(/\s+/).slice(0,4).join(' ');
    if(NEGATION.test(clause)||NEGATION.test(after))return true;
+   if(rest&&NEGATION.test(lower.slice(m.index+m[0].length)))return true;
+   if(lower.slice(m.index+m[0].length).split(/[.,;!?]+/).slice(1).some(c=>TAKEN_BACK.test(c.trim())))return true;
   }
  }
  return false;
@@ -43,7 +53,7 @@ function negatedOption(said:string,option:string){
 export function deliveryChoiceIntent(text:string,option=''){
  const said=String(text||'');
  if(WANTS_TO_KNOW.test(said))return false;
- if(option&&negatedOption(said,option))return false;
+ if(option&&negatedOption(said,option,!CHOICE_VERB.test(said)))return false;
  if(!option&&NEGATION.test(said))return false;
  if(CHOICE_VERB.test(said))return true;
  return !QUESTION.test(said);
