@@ -408,4 +408,17 @@ test('Live voice holding line: a lookup does not stop it; Live\'s words do; a st
  await c.brain.handle({type:'response.created',response:{id:'new',metadata:second}});
  await c.brain.handle({type:'input_audio_buffer.speech_started'});
  assert.ok(c.cancelOf('new')>=0,'This turn\'s holding line is the one tracked');
+ // Stale holding response arriving after a safety reply was forced for the new turn: cancelled, never cleared, so the
+ // fixed safety wording is not cut (re-audit 09/12/2026).
+ const sent:any[]=[];
+ const g=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:()=>{},
+  holdingLine:()=>'One moment while I check.',holdingMs:20,screen:()=>({kind:'safeguarding',reply:'Approved safeguarding wording.'}),saveGuard:async()=>null});
+ await g.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);
+ const stale=sent.find(e=>e.type==='response.create'&&e.response?.metadata?.kind==='holding').response.metadata;
+ await g.handle({type:'input_audio_buffer.speech_started'});await g.handle({type:'input_audio_buffer.speech_stopped'});
+ await g.handle({type:'input_audio_buffer.committed'});await g.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'I am 15'});await wait(50);
+ const clearsBefore=sent.filter(e=>e.type==='output_audio_buffer.clear').length;
+ await g.handle({type:'response.created',response:{id:'old',metadata:stale}});
+ assert.ok(sent.some(e=>e.type==='response.cancel'&&e.response_id==='old'),'The stale holding response is cancelled');
+ assert.equal(sent.filter(e=>e.type==='output_audio_buffer.clear').length,clearsBefore,'and not cleared over the safety reply');
 });

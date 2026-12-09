@@ -236,7 +236,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
       // This turn's holding line, matched by its request; one from an earlier turn (the visitor spoke again before it
       // was created) is cancelled at once, and cleared too unless Live is already speaking this turn.
       if(holdingSent&&!holdingId&&(!from||from===holdingEvent)){holdingId=id;if(holdingWanted){holdingWanted=false;cancelHolding(false);}}
-      else if(id!==holdingId){send({type:'response.cancel',response_id:id,event_id:(from||'engage_holding_stale')+'_cancel'});if(!turnSpoke&&!instantAudio)send({type:'output_audio_buffer.clear',event_id:(from||'engage_holding_stale')+'_clear'});}}if(event.response.metadata?.kind==='instant'){if(instantAudio&&!instantResponse)instantResponse=id;if(pendingInstant&&!pendingInstant.id)pendingInstant.id=id;}}
+      else if(id!==holdingId){send({type:'response.cancel',response_id:id,event_id:(from||'engage_holding_stale')+'_cancel'});if(!turnSpoke&&!instantAudio&&!turnForced)send({type:'output_audio_buffer.clear',event_id:(from||'engage_holding_stale')+'_clear'});}}if(event.response.metadata?.kind==='instant'){if(instantAudio&&!instantResponse)instantResponse=id;if(pendingInstant&&!pendingInstant.id)pendingInstant.id=id;}}
      else if(turnForced){dropped.add(id);capped(dropped);}else{turnLive.push(id);if(turnLive.length>8)turnLive.shift();}
      break;}
     // A forced instant reply that could not be created is not timed. Our own cancel or clear with nothing to stop also
