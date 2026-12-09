@@ -52,8 +52,9 @@ import CustomerCarePanel from '@/components/care/CustomerCarePanel';
 // v0.7 seller: Your best seller (customer and staff)
 import BestSellerPanel from '@/components/seller/BestSellerPanel';
 
-// staff: Detent staff opening a customer's workspace from Portal (a member, not its owner or an admin). They see the
-// workspace as in adminMode for booking actions: Move booking is hidden, as the server refuses it.
+// staff: someone managing a customer's workspace from Portal who is not its owner or an admin (Detent staff listed as
+// a member, or a pilot share-link user). As in adminMode for booking actions: Move booking is hidden, as the server
+// refuses it.
 export default function WorkspaceConsole({ workspace, adminMode = false, staff = false, onWorkspaceChange = undefined }) {
   const [ws, setWs] = useState(workspace);
   // Knowledge: Suggested improvements opens as a side panel from the Knowledge toolbar.

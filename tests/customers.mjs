@@ -44,6 +44,19 @@ user={role:'admin',staff_role:'owner',email:'platform@example.com'};await call(m
  check(staffEntry?.accessRole==='customer_admin'&&staffEntry.staff===true,'Detent staff opening a customer workspace in Portal are marked as staff');
  user={role:'user',email:ws.owner_email};const ownerEntry=(await call(dataFn,{action:'workspaces'})).data.workspaces[0];
  check(ownerEntry?.accessRole==='customer_admin'&&!('staff' in ownerEntry),'The workspace owner is not marked as staff');
+ // A person in admin_emails is the business, never marked staff, even when also a platform admin and a member.
+ ws.admin_emails=['platform@example.com'];user={role:'admin',staff_role:'owner',email:'Platform@Example.com'};
+ const adminEntry=(await call(dataFn,{action:'workspaces'})).data.workspaces[0];
+ check(adminEntry?.accessRole==='customer_admin'&&!('staff' in adminEntry),'A workspace admin is never marked as staff');
+ user={role:'user',email:'platform@example.com'};check(!('staff' in (await call(dataFn,{action:'workspaces'})).data.workspaces[0]),'A workspace admin without a platform role is not marked as staff');
+ ws.admin_emails=[];
+ // A pilot share-link user who manages the workspace but is not its owner or an admin is marked staff, as the server
+ // refuses them a move; the owner signing in by share link is not.
+ user={role:'user',email:'pilot.guest@example.com',pilot_workspace_id:ws.id,pilot_role:'customer_admin'};
+ const pilotEntry=(await call(dataFn,{action:'workspaces'})).data.workspaces[0];
+ check(pilotEntry?.accessRole==='customer_admin'&&pilotEntry.staff===true,'A pilot share-link manager who is not the business is marked as staff');
+ user={role:'user',email:ws.owner_email,pilot_workspace_id:ws.id,pilot_role:'customer_admin'};
+ check(!('staff' in (await call(dataFn,{action:'workspaces'})).data.workspaces[0]),'The owner signing in by share link is not marked as staff');
  ws.member_emails=[];client.asServiceRole.entities.Workspace.filter=filter;}
 check(ws.access_version===suspendedVersion,'Reactivation never restores old access epoch');
 user={role:'admin',staff_role:'administrator',email:'admin@example.com'};check((await call(manage,{action:'delete',confirmName:ws.business_name})).status===403&&ws.customer_state==='active','v0.7: only a platform owner can archive a customer');

@@ -26,6 +26,9 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
  const generation=useRef(0);
  // The day whose times are shown. The first answer names the day the server chose; setting it must not ask again.
  const loadedDay=useRef('');
+ // The generation of the last answer applied, and the day chosen now: a reload is skipped only when nothing is in
+ // flight, and an answer for any other day than the one chosen now is dropped.
+ const applied=useRef(0),currentDay=useRef(date);currentDay.current=date;
  // Set as the click happens, before React re-renders, so a double click sends one request.
  const sending=useRef(false);
  const timeRefs=useRef([]);
@@ -37,12 +40,12 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
   const mine=++generation.current;setLoading(true);setChoice('');
   try{
    const {data:result}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'moveTimes',bookingId:booking.id,date:day});
-   if(mine!==generation.current||(day&&result?.date!==day))return;
-   setError('');setData(result);loadedDay.current=String(result?.date||day||'');if(!day&&result?.date)setDate(result.date);
+   if(mine!==generation.current||(day&&(result?.date!==day||currentDay.current!==day)))return;
+   applied.current=mine;setError('');setData(result);loadedDay.current=String(result?.date||day||'');if(!day&&result?.date)setDate(result.date);
   }catch(e){if(mine!==generation.current)return;setData(null);setError(e?.response?.data?.error||e?.message||'Free times could not be loaded. Please try again.');}
   finally{if(mine===generation.current)setLoading(false);}
  },[workspace.id,booking.id]);
- useEffect(()=>{if(date&&date===loadedDay.current)return;load(date);},[load,date]);
+ useEffect(()=>{if(date&&date===loadedDay.current&&applied.current===generation.current)return;load(date);},[load,date]);
  const submit=async()=>{
   if(!choice||sending.current)return;sending.current=true;setBusy(true);setError('');
   try{const {data:result}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'move',bookingId:booking.id,start:choice,date:data?.date||date,idempotencyKey:key.current});await onMoved(result.booking,result.message||'Booking moved.');}
