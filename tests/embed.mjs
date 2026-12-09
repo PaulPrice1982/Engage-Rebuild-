@@ -24,7 +24,9 @@ events.message({origin:'https://evil.example',source:iframe.contentWindow,data:'
 events.message({origin:'https://app.example.com',source:iframe.contentWindow,data:'detent:close'});assert.equal(panel.style.display,'none');
 vm.runInNewContext(js,context);await settle();assert.equal(nodes.filter(n=>n.tag==='iframe').length,1);
 assert.ok(mounted.style.cssText.includes('position:fixed')&&mounted.style.cssText.includes('right:20px')&&mounted.style.cssText.includes('bottom:20px'),'Launcher is fixed bottom-right');
-assert.ok(panel.style.cssText.includes('bottom:72px')&&panel.style.cssText.includes('max-width:calc(100vw - 40px)'),'Chat floats above launcher and fits mobile width');
+// Changed 10/12/2026 (zoom audit): the width cap is now divided by the page's CSS zoom like the height cap, so with no
+// zoom it reads calc(100vw/1 - 40px); it is the same width.
+assert.ok(panel.style.cssText.includes('bottom:72px')&&panel.style.cssText.includes('max-width:calc(100vw/1 - 40px)'),'Chat floats above launcher and fits mobile width');
 button.onclick();await settle();events.keydown({key:'Escape'});assert.equal(panel.style.display,'none');
 assert.equal(button.attrs['aria-controls'],'detent-engage-chat-panel');
 const hostile=buildSnippet('https://app.example.com','public-key','#0E1B2A','https://example.com/</script><script>alert(1)</script>');
@@ -79,6 +81,54 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  // that adds about 330 characters. The production build is minified, and the snippet's comments are not sent.
  // Product owner, 09/12: the snippet may be as large as its features need. This limit only catches accidental growth;
  // raise it, with the reason here, when a feature needs the room.
- assert.ok(html.length<24500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
+ // Changed 09/12/2026 (widget size): raised from 24,500 to 25,500 characters. The larger default panel, the expand
+ // request from the chat (checked for origin and frame) and the session-only memory of it add about 1,000 characters.
+ assert.ok(html.length<25500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
  console.log('9 proactive message embed checks passed.');
+}
+// Widget size (09/12/2026): from 700px wide the panel is 420x680, and the chat can ask (only from its own frame and the
+// Engage origin) for the expanded size, 640px wide and the full available height. Phones keep 380x600 and get no expand.
+// The choice is kept in sessionStorage for the visit and cleared when the chat is closed.
+{
+ const sizeNodes=[],on={};let host=null;
+ const store=new Map(),sessionStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
+ const make=tag=>{const e={tag,style:{},children:[],attrs:{},appendChild(c){this.children.push(c);},setAttribute(k,v){this.attrs[k]=v;},focus(){}};sizeNodes.push(e);return e;};
+ const doc={body:{appendChild:e=>{host=e;}},createElement:make,getElementById:()=>null,addEventListener:(n,f)=>{on['doc:'+n]=f;}};
+ const win={innerWidth:1280,innerHeight:720,sessionStorage,addEventListener:(n,f)=>{on[n]=f;}};
+ vm.runInNewContext(js,{document:doc,window:win,encodeURIComponent,setInterval:()=>0});
+ const frame=sizeNodes.find(n=>n.tag==='iframe'),panel=sizeNodes.find(n=>n.attrs.role==='dialog'),launcher=sizeNodes.find(n=>n.tag==='button');
+ const told=[];frame.contentWindow={postMessage:(m,origin)=>told.push({m,origin})};
+ const css=()=>panel.style.cssText,lastState=()=>told.filter(t=>t.m&&t.m.type==='detent:size-state').at(-1);
+ const from=(data,origin='https://app.example.com',source=frame.contentWindow)=>on.message({origin,source,data});
+ launcher.onclick();await settle();
+ assert.ok(css().includes('width:420px;height:680px;')&&css().includes('max-width:calc(100vw/1 - 40px)')&&css().includes('max-height:calc(100dvh/1 - 120px)'),'Desktop: 420x680 within the viewport caps ('+css()+')');
+ from('detent:size-ready');
+ assert.deepEqual(JSON.parse(JSON.stringify(lastState())),{m:{type:'detent:size-state',available:true,expanded:false},origin:'https://app.example.com'},'The chat is told, at the Engage origin only, that it can expand');
+ from({type:'detent:size',expanded:true},'https://evil.example');assert.ok(css().includes('width:420px'),'A size message from another origin is ignored');
+ from({type:'detent:size',expanded:true},'https://app.example.com',{postMessage(){}});assert.ok(css().includes('width:420px'),'A size message from another window is ignored');
+ from({type:'detent:size',expanded:'yes'});assert.ok(css().includes('width:420px'),'A size message without a true or false value is ignored');
+ from({type:'detent:size',expanded:true});
+ assert.ok(css().includes('width:640px;height:calc(100dvh/1 - 120px);')&&css().includes('max-width:calc(100vw/1 - 40px)'),'Expanded: 640px wide (capped) and the full available height ('+css()+')');
+ assert.equal(lastState().m.expanded,true,'The chat is told it is expanded');assert.equal(store.get('detent_size_public-demo-key'),'1','The choice is kept for the visit');
+ from({type:'detent:size',expanded:false});assert.ok(css().includes('width:420px;height:680px;'),'Return to normal size');assert.equal(store.has('detent_size_public-demo-key'),false);
+ from({type:'detent:size',expanded:true});from('detent:close');
+ assert.equal(store.has('detent_size_public-demo-key'),false,'Closing the chat resets the size');
+ launcher.onclick();await settle();assert.ok(css().includes('width:420px;height:680px;'),'Reopened at the default size');
+ // CSS zoom on the shop's page: the height cap is still divided by the zoom, expanded or not.
+ host.currentCSSZoom=1.25;from({type:'detent:size',expanded:true});
+ assert.ok(css().includes('height:calc(100dvh/1.25 - 120px);')&&css().includes('max-height:calc(100dvh/1.25 - 120px)'),'Zoomed page: the expanded height is divided by the zoom');
+ assert.ok(css().includes('max-width:calc(100vw/1.25 - 40px)'),'Zoomed page: the width cap is divided by the zoom too, so the panel cannot pass the left edge');
+ host.currentCSSZoom=1;from({type:'detent:size',expanded:false});
+ // A phone (390px wide): today's 380x600, no expand offered, and an expand request changes nothing.
+ win.innerWidth=390;win.innerHeight=844;on.resize();
+ assert.ok(css().includes('width:380px;height:600px;'),'Phone: 380x600 as before ('+css()+')');assert.equal(lastState().m.available,false,'Phone: no expand control is offered');
+ from({type:'detent:size',expanded:true});assert.ok(css().includes('width:380px;height:600px;'),'Phone: an expand request leaves the size unchanged');
+ assert.equal(store.has('detent_size_public-demo-key'),false,'Phone: an expand request is ignored, not stored');
+ win.innerWidth=1280;on.resize();assert.ok(css().includes('width:420px;height:680px;'),'Back on a wide screen the ignored request has not expanded the panel');
+ // A short screen: the full-height sheet as before, no expand offered.
+ win.innerWidth=1280;win.innerHeight=450;on.resize();
+ assert.ok(css().includes('position:fixed;left:8px;right:8px;')&&!css().includes('640px'),'Short screen: the full-height sheet, never expanded');assert.equal(lastState().m.available,false);
+ from({type:'detent:size',expanded:true});assert.equal(store.has('detent_size_public-demo-key'),false,'Short screen: an expand request is ignored, not stored');
+ win.innerHeight=720;on.resize();assert.ok(css().includes('width:420px;height:680px;'),'Leaving the short sheet, the ignored request has not expanded the panel');
+ console.log('24 widget size checks passed.');
 }

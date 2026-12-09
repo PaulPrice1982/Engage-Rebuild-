@@ -416,7 +416,10 @@ test('7. the widget voice button: shown and ready when voice is on; absent, and 
  assert.equal(refused.status,403);assert.match(refused.data.error,/Voice is not enabled/);assert.equal(calls.length,count);
  // WidgetChat.jsx renders the voice section only when config.voiceEnabled, and disables the button until voiceReady.
  const widget=readFileSync(new URL('../../src/components/widget/WidgetChat.jsx',import.meta.url),'utf8');
- assert.match(widget,/\{config\.voiceEnabled && !switchedOff && <section[^>]*aria-label="Voice conversation"/);
+ // Changed 09/12/2026 (folded footer): the separate voice section is gone. The microphone button beside Send, and the
+ // call's status and controls while a call is on, are each rendered only when config.voiceEnabled.
+ assert.match(widget,/\{config\.voiceEnabled && !switchedOff && !voiceActive && <button[^>]*data-voice-button/);
+ assert.match(widget,/\{config\.voiceEnabled && !switchedOff && voiceActive && <section[^>]*aria-label="Voice conversation"/);
  assert.match(widget,/disabled=\{busy \|\| !voiceReady\}/);assert.match(widget,/'Voice awaiting setup'/);
 });
 

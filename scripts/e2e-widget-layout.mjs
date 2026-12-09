@@ -17,6 +17,11 @@
 // real embed code from buildSnippet.js, plus a themed copy whose inherited typography reaches the launcher. Uses the
 // pre-installed Playwright: Chromium always, WebKit as well when it is installed (reported when it is not).
 // Sizes: desktop 1440x900 and 1280x720, iPad landscape and portrait, iPhone 13, iPhone SE and iPhone 13 landscape.
+// Widget size (9 December 2026): the 420x680 default and 640px expanded panel at desktop sizes, no expand button on a
+// 390px phone, the expanded panel on a 125% zoomed page, a size message from the shop page ignored, and a reply with
+// three cards drawn as one sideways row with its link and photo attributes unchanged.
+// Folded footer (9 December 2026): the conversation gains the height of the old voice row and footer lines, "AI
+// assistant" stays visible, the microphone sits beside Send and Privacy opens one panel with both privacy sections.
 // For each it checks first open (before any message), again a second later, after a reply and after close and reopen;
 // then rotating, the on-screen keyboard (emulated as a shorter visible area) and a returning visitor whose conversation
 // is restored:
@@ -144,8 +149,8 @@ try{
  // A shop theme with generous inherited typography (it reaches into the launcher's shadow root): on f4ed707 it made the
  // panel scrollable further, down and to the right, so the chat could be pushed further up and to the left.
  const themed=page.replace('<style>','<style>body{font:20px/1.9 Georgia,serif;text-indent:16px;letter-spacing:.04em}');
- // A page zoomed with CSS zoom (125%, or 200% with ?2): the panel must still fit on screen, header included.
- const zoomed=level=>page.replace('<style>','<style>body{zoom:'+(level==='2'?'2':'1.25')+'}');
+ // A page zoomed with CSS zoom (125%, 150% with ?1.5 or 200% with ?2): the panel must still fit on screen, header included.
+ const zoomed=level=>page.replace('<style>','<style>body{zoom:'+(level==='2'?'2':level==='1.5'?'1.5':'1.25')+'}');
  const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:req.url.startsWith('/zoom')?zoomed(req.url.split('?')[1]):page);});
  await new Promise(r=>host.listen(hostPort,'127.0.0.1',r));
  started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
@@ -331,6 +336,161 @@ try{
   assertLayout(await measure(p,frame),'iPhone with the on-screen keyboard open');await shot(p,'iphone-keyboard');
   await p.setViewportSize(full);await wait(400);
   assertLayout(await measure(p,frame),'iPhone after the on-screen keyboard closes');
+  await context.close();}
+ // Widget size (9 December 2026): from 700px wide the panel is 420x680 (within 100vw - 40px and 100dvh - 120px), and
+ // the chat's Expand chat button asks the embed code for 640px wide and the full available height. Phones keep 380x600
+ // with no expand button. A size message from any window but the chat frame is ignored.
+ const panelBox=p=>p.evaluate(()=>{const r=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel').getBoundingClientRect();return {width:Math.round(r.width),height:Math.round(r.height),top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};});
+ const expandButton=frame=>frame.locator('button[data-expand-chat]');
+ for(const viewport of [{width:1440,height:900},{width:1280,height:720}]){
+  const name='widget size '+viewport.width+'x'+viewport.height;
+  const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(300);
+  const height=Math.min(680,viewport.height-120);
+  let box=await panelBox(p);
+  check(box.width===420&&box.height===height,name+': the default panel is 420x'+height,box.width+'x'+box.height);
+  const expand=expandButton(frame);
+  await until(async()=>await expand.isVisible(),10000,'the expand button').catch(()=>{});
+  // Changed 10/12/2026 (audit): the button no longer has aria-pressed; its changing label alone gives the state.
+  check(await expand.isVisible()&&(await expand.getAttribute('aria-label'))==='Expand chat'&&(await expand.getAttribute('aria-pressed'))===null,name+': the header has an Expand chat button (label only, no aria-pressed)');
+  await shot(p,'size-'+viewport.width+'-default');
+  // The shop's own page (another window and another origin than the chat) cannot resize the chat.
+  await p.evaluate(()=>window.postMessage({type:'detent:size',expanded:true},'*'));await wait(300);
+  box=await panelBox(p);check(box.width===420,name+': a size message from the shop page is ignored',box.width+'px wide');
+  await expand.click();
+  await until(async()=>(await panelBox(p)).width===640,5000,'the expanded panel').catch(()=>{});
+  box=await panelBox(p);
+  check(box.width===640&&box.height===viewport.height-120&&box.top>=0&&box.left>=0,name+': expanded is 640px wide and the full available height ('+(viewport.height-120)+'px)',box.width+'x'+box.height+' at '+box.left+','+box.top);
+  check((await expand.getAttribute('aria-label'))==='Return to normal size'&&(await expand.getAttribute('aria-pressed'))===null,name+': the button reads Return to normal size');
+  assertLayout(await measure(p,frame),name+', expanded',{firstMessage:false});
+  await shot(p,'size-'+viewport.width+'-expanded');
+  // Kept while the chat is open (a reload of the page in the same tab), reset when the chat is closed.
+  await p.reload({waitUntil:'domcontentloaded'});const again=await openChat(p);await wait(500);
+  check((await panelBox(p)).width===640,name+': the expanded size is kept for the visit while the chat stays open');
+  await closeChat(p);await openChat(p);await wait(500);
+  box=await panelBox(p);check(box.width===420&&(await expandButton(again).getAttribute('aria-label'))==='Expand chat',name+': closing the chat resets it to the normal size',box.width+'px wide');
+  await context.close();
+ }
+ // Phone: no expand button, and the same 380x600 panel (capped at 100vw - 40px) as before.
+ {const context=await browser.newContext({...devices['iPhone 13']});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const box=await panelBox(p),{width:vw,height:vh}=devices['iPhone 13'].viewport,w=Math.min(380,vw-40),h=Math.min(600,vh-120);
+  check(box.width===w&&box.height===h,'iPhone 13 (390px): the panel is unchanged, '+w+'x'+h+' (380x600 within the same caps)',box.width+'x'+box.height);
+  check(await expandButton(frame).count()===0,'iPhone 13 (390px): there is no expand button');
+  await p.evaluate(()=>window.postMessage({type:'detent:size',expanded:true},'*'));await wait(300);
+  check((await panelBox(p)).width===box.width,'iPhone 13 (390px): a size message changes nothing');
+  await shot(p,'size-390');
+  await context.close();}
+ // CSS zoom 125% at 1280x720: default and expanded panels both stay on screen.
+ {const viewport={width:1280,height:720};const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+'/zoom?1.25',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  let panel=await p.locator('#detent-engage-chat-panel').boundingBox();
+  check(panel&&panel.y>=0&&panel.x>=0&&panel.y+panel.height<=viewport.height+1,'page zoomed 125%: the larger default panel is on screen',panel?Math.round(panel.x)+','+Math.round(panel.y)+' '+Math.round(panel.width)+'x'+Math.round(panel.height):'not found');
+  // Clicked from inside the chat: Playwright's pointer cannot hit an element inside a frame on a CSS-zoomed page (it
+  // waits for the element to be stable and in view, which its zoomed coordinates never satisfy).
+  check(await expandButton(frame).isVisible(),'page zoomed 125%: the Expand chat button is shown');
+  await expandButton(frame).evaluate(button=>button.click());await wait(500);
+  panel=await p.locator('#detent-engage-chat-panel').boundingBox();
+  check(panel&&panel.y>=0&&panel.x>=0&&panel.y+panel.height<=viewport.height+1&&panel.x+panel.width<=viewport.width+1,'page zoomed 125%: the expanded panel is on screen',panel?Math.round(panel.x)+','+Math.round(panel.y)+' '+Math.round(panel.width)+'x'+Math.round(panel.height):'not found');
+  await shot(p,'size-zoom-125-expanded');
+  await context.close();}
+ // A reply with three cards: one sideways row of 240px cards, links unchanged (new tab, no referrer), photos without
+ // a referrer, and keyboard focus reaching the links with a visible ring. The reply is supplied by the test.
+ {const viewport={width:1280,height:720};const context=await browser.newContext({viewport});const p=await context.newPage();
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300"><rect width="480" height="300" fill="#c9d6e3"/></svg>';
+  await context.route(url=>url.hostname==='cards.test',route=>route.fulfill({status:200,contentType:'image/svg+xml',body:svg}));
+  const cards=['Ivory lace gown','Silk slip dress','Tulle ball gown'].map((title,i)=>({type:'listing',id:'c'+i,title,description:'A sample description for the card row check, long enough to wrap onto more than two lines in the card.',image_url:'https://cards.test/'+i+'.svg',price:'£'+(1200+i*100),facts:[{label:'Size',value:String(8+i*2)}],url:'https://shop.example/dress-'+i,action:'details'}));
+  await context.route(url=>/\/api\/functions\/(chatWithAgent|converseWithAgent)$/.test(url.pathname),route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({answer:'Here are three dresses you might like.',sources:[],cards,conversationId:'e2e-cards',sessionToken:'e2e'})}));
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);
+  await ask(frame,'Show me some dresses');
+  const row=frame.locator('ul[data-chat-cards]').last();
+  const info=await row.evaluate(ul=>{const items=[...ul.children].map(li=>li.getBoundingClientRect());return {layout:ul.dataset.layout,count:items.length,tops:items.map(r=>Math.round(r.top)),widths:items.map(r=>Math.round(r.width)),scrolls:ul.scrollWidth>ul.clientWidth,snap:getComputedStyle(ul).scrollSnapType,
+   links:[...ul.querySelectorAll('a')].map(a=>[a.getAttribute('href'),a.getAttribute('target'),a.getAttribute('rel')]),imgs:[...ul.querySelectorAll('img')].map(i=>i.getAttribute('referrerpolicy'))};});
+  check(info.layout==='row'&&info.count===3&&new Set(info.tops).size===1&&info.scrolls,'three cards: one horizontal row that scrolls sideways',JSON.stringify(info.tops)+' scrolls '+info.scrolls);
+  check(info.widths.every(w=>w===240)&&/x/.test(info.snap)&&/mandatory/.test(info.snap),'three cards: each 240px wide, with scroll snapping',info.widths.join(',')+' '+info.snap);
+  check(info.links.length===3&&info.links.every(([href,target,rel],i)=>href==='https://shop.example/dress-'+i&&target==='_blank'&&rel==='noopener noreferrer'),'three cards: links keep their address, target=_blank and rel="noopener noreferrer"',JSON.stringify(info.links));
+  check(info.imgs.length===3&&info.imgs.every(v=>v==='no-referrer'),'three cards: photos load with referrerpolicy="no-referrer"',JSON.stringify(info.imgs));
+  await row.focus();await p.keyboard.press('Tab');
+  const focused=await frame.evaluate(()=>{const e=document.activeElement;return {tag:e?.tagName,inRow:!!e?.closest('ul[data-chat-cards]'),ring:getComputedStyle(e).boxShadow};});
+  check(focused.tag==='A'&&focused.inRow&&focused.ring&&focused.ring!=='none','three cards: Tab moves from the row to a card link, shown with a focus ring',JSON.stringify(focused));
+  assertLayout(await measure(p,frame),'three cards',{firstMessage:false});
+  await shot(p,'size-1280-three-cards');
+  await context.close();}
+ // Folded footer (9 December 2026): the voice row, Voice privacy, Privacy and memory and the two footer lines became a
+ // microphone beside Send and one line (AI assistant · Approved knowledge · Privacy · Powered by Detent). The heights
+ // the conversation had before, measured with this script's layout at afe6e89 in Chromium: 1280x720 242px, 1280x720
+ // expanded 242px, 1440x900 322px, iPhone 13 (390x664) 166px. On the short sheet (568x270) the conversation is at its
+ // 96px minimum before and after and the chat scrolls, so there the whole chat's height is compared: 286px before.
+ const BEFORE={'1280x720':242,'1280x720 expanded':242,'1440x900':322,'iPhone 13':166,'short 568x270':286};
+ const conversationHeight=async(p,frame)=>{const m=await measure(p,frame);return Math.round(m.log.bottom-m.log.top);};
+ for(const [name,device,extra] of [['1280x720',{viewport:{width:1280,height:720}},100],['1440x900',{viewport:{width:1440,height:900}},1],['iPhone 13',devices['iPhone 13'],1],['short 568x270',{viewport:{width:568,height:270},hasTouch:true},0]]){
+  const label='folded footer, '+name;
+  const context=await browser.newContext({...device});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(800);
+  const height=await conversationHeight(p,frame);
+  if(name==='short 568x270'){const content=await frame.evaluate(()=>document.querySelector('.kb-widget').scrollHeight);
+   check(height>=96&&content<BEFORE[name],label+': the conversation keeps its 96px and the chat is shorter than before, so less scrolling ('+BEFORE[name]+'px before, now '+content+'px)',height+'px, content '+content+'px');
+   console.log('note '+label+': whole chat '+BEFORE[name]+'px before, '+content+'px now; conversation '+height+'px');}
+  else{check(height>=BEFORE[name]+extra,label+': the conversation is '+(extra>1?'at least '+extra+'px ':'')+'taller than before ('+BEFORE[name]+'px, now '+height+'px)',height+'px');
+   console.log('note '+label+': conversation '+BEFORE[name]+'px before, '+height+'px now');}
+  const line=frame.locator('[data-footer-line]');
+  check(await line.getByText('AI assistant',{exact:true}).isVisible(),label+': "AI assistant" is visible under the question box');
+  check(await frame.locator('header').getByText(/AI assistant/).isVisible(),label+': the header still says AI assistant');
+  const mic=frame.locator('button[data-voice-button]');
+  check(await mic.count()===1&&(await mic.textContent()).trim()==='Voice awaiting setup'&&await mic.isDisabled(),label+': the microphone beside Send is named Voice awaiting setup and disabled (voice is not set up here)');
+  check(await frame.locator('section[aria-label="Voice conversation"]').count()===0,label+': there is no separate voice row');
+  const talk=frame.getByRole('button',{name:'Talk to a person'});
+  check(await talk.isVisible()&&await talk.isEnabled(),label+': Talk to a person is shown and enabled');
+  if(name!=='short 568x270')check(await frame.getByRole('button',{name:'Start a new conversation'}).isVisible(),label+': Start a new conversation is shown');
+  else{await frame.locator('summary',{hasText:'More'}).click();check(await frame.getByRole('button',{name:'Start a new conversation'}).isVisible(),label+': Start a new conversation is one click away under More');await frame.locator('summary',{hasText:'More'}).click();}
+  if(name!=='short 568x270')assertLayout(await measure(p,frame),label);
+  await shot(p,'fold-'+name.replace(/\W+/g,'-').toLowerCase());
+  // Privacy: one click opens one panel with both sections; Escape closes it and focus returns to Privacy.
+  const privacy=line.getByRole('button',{name:'Privacy'});
+  await privacy.click();
+  const panel=frame.locator('#kb-privacy-panel');
+  check(await panel.isVisible()&&await panel.getByRole('heading',{name:'Privacy and memory'}).isVisible()&&await panel.getByRole('heading',{name:'Voice privacy'}).isVisible()&&await panel.getByRole('checkbox',{name:'Remember this conversation on this device'}).count()===1,label+': Privacy opens one panel with Privacy and memory and Voice privacy');
+  const box=await panel.boundingBox(),frameBox=await (await p.$('#detent-engage-widget >> iframe')).boundingBox();
+  check(box&&frameBox&&box.y>=frameBox.y-1&&box.y+box.height<=frameBox.y+frameBox.height+1,label+': the Privacy panel fits inside the chat');
+  if(name==='1280x720')await shot(p,'fold-1280x720-privacy');
+  await p.keyboard.press('Escape');
+  check(!(await panel.isVisible())&&await frame.evaluate(()=>document.activeElement?.textContent==='Privacy'),label+': Escape closes the panel and returns focus to Privacy');
+  check(await p.locator('#detent-engage-chat-panel').isVisible(),label+': Escape in the Privacy panel does not close the chat');
+  if(name==='1280x720'){
+   await frame.locator('button[data-expand-chat]').click();await wait(600);
+   const expanded=await conversationHeight(p,frame);
+   check(expanded>=BEFORE['1280x720 expanded']+100,label+', expanded: the conversation is at least 100px taller than before ('+BEFORE['1280x720 expanded']+'px, now '+expanded+'px)');
+   console.log('note '+label+', expanded: conversation '+BEFORE['1280x720 expanded']+'px before, '+expanded+'px now');
+   await shot(p,'fold-1280x720-expanded');
+  }
+  await context.close();
+ }
+ // Audit, 10/12/2026: on a page zoomed with CSS zoom the panel must stay between the left and right edges. Before the
+ // fix only the height cap was divided by the zoom, so an expanded panel at 125% and 700px wide spanned -125 to 675,
+ // and the default panel at 390px overflowed at 125% and 150%. Default and expanded (where offered), 800px tall.
+ for(const zoom of ['1.25','1.5'])for(const width of [390,700,760,900]){
+  const viewport={width,height:800};const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+'/zoom?'+zoom,{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const label='page zoomed '+Math.round(Number(zoom)*100)+'% at '+width+'px';
+  const edges=async state=>{const b=await p.locator('#detent-engage-chat-panel').boundingBox();
+   check(b&&b.x>=0&&b.x+b.width<=width+0.5&&b.y>=0&&b.y+b.height<=viewport.height+0.5,label+', '+state+': the panel is within the left and right edges and on screen',b?'left '+Math.round(b.x)+', right '+Math.round(b.x+b.width)+', top '+Math.round(b.y)+', bottom '+Math.round(b.y+b.height)+' of '+width+'x'+viewport.height:'not found');};
+  await edges('default');
+  const expand=expandButton(frame);
+  if(width>=700){
+   check(await expand.isVisible(),label+': the Expand chat button is offered');
+   // Clicked from inside the chat (Playwright's pointer cannot hit an element inside a frame on a CSS-zoomed page).
+   await expand.evaluate(button=>button.click());await wait(500);
+   check((await expand.getAttribute('aria-label'))==='Return to normal size',label+': the panel is expanded');
+   await edges('expanded');
+   if(zoom==='1.25'&&width===700)await shot(p,'zoom-125-700-expanded');
+  }else check(await expand.count()===0,label+': no Expand chat button');
+  await context.close();
+ }
+ // The Expand chat button is a 44px touch target on a touch screen, like Close and Send.
+ {const context=await browser.newContext({...devices['iPad Pro 11 landscape']});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const b=await expandButton(frame).boundingBox();
+  check(b&&Math.round(b.width)===44&&Math.round(b.height)===44,'iPad landscape: the Expand chat button is 44x44 on a touch screen',b?Math.round(b.width)+'x'+Math.round(b.height):'not found');
   await context.close();}
  await browser.close();browser=null;
  }
