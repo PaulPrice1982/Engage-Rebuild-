@@ -42,14 +42,26 @@ const FACT_ORDER=['bedrooms','bathrooms','property_type','type','location','area
 
 // ---- Addresses ----
 
-// An https address without a user name or password, or '' when it is anything else (http, javascript:, data:, garbage).
+// An https address without a user name or password, on a public web name, or '' when it is anything else (http,
+// javascript:, data:, garbage, or a host that is not a public web name: see privateHost).
 export function safeHttps(raw:unknown){
  const text=String(raw??'').trim();
  if(!text||text.length>URL_MAX||/[\s<>"']/.test(text))return '';
  let url:URL;try{url=new URL(text);}catch{return '';}
- if(url.protocol!=='https:'||url.username||url.password||!url.hostname.includes('.'))return '';
+ if(url.protocol!=='https:'||url.username||url.password||privateHost(url.hostname))return '';
  return url.href;
 }
+// True for a host a card or feed must never use: an IP address (IPv4 in any form the URL parser accepts, which it
+// rewrites to dotted decimal, or bracketed IPv6), a single name with no dot, a name ending in a dot, localhost, or a
+// name under .localhost, .local or .internal.
+export function privateHost(rawHost:string){
+ const host=String(rawHost||'').toLowerCase();
+ if(!host||host.startsWith('[')||host.includes(':')||/^\d{1,3}(\.\d{1,3}){3}$/.test(host))return true;
+ if(host.endsWith('.')||!host.includes('.'))return true;
+ return host==='localhost'||/\.(localhost|local|internal)$/.test(host);
+}
+// Which of the two messages fits a refused address: the host one when it is otherwise a valid https address.
+const hostRefused=(raw:string)=>{try{const url=new URL(raw);return url.protocol==='https:'&&!url.username&&!url.password&&privateHost(url.hostname);}catch{return false;}};
 
 // ---- Normalising one item ----
 
@@ -99,6 +111,9 @@ export type ItemCheck={item?:any,errors:string[],warnings:string[],ref?:{source_
 // is kept without it (a note); in the item editor (imageRequiredValid) the person is asked to fix it instead.
 export const LINK_ERROR='The link must be a full address starting with https:// (not http://), with no spaces and no user name or password.';
 export const IMAGE_WARNING='The image was left out: its address must be a full address starting with https:// (not http://). The item is shown without a photo.';
+export const LINK_HOST_ERROR='The link must use a public web address such as https://www.example.co.uk/, not an IP address, localhost, a local or internal name, or a name without a dot.';
+export const IMAGE_HOST_ERROR='The image address must use a public web address such as https://www.example.co.uk/photo.jpg, not an IP address, localhost, a local or internal name, or a name without a dot.';
+export const IMAGE_HOST_WARNING='The image was left out: its address must use a public web address, not an IP address, localhost, a local or internal name, or a name without a dot. The item is shown without a photo.';
 export const IMAGE_ERROR='The image address must be a full address starting with https:// (not http://), with no spaces and no user name or password, or leave it empty.';
 export function normaliseItem(input:Record<string,unknown>,{imageRequiredValid=false}:{imageRequiredValid?:boolean}={}):ItemCheck{
  const errors:string[]=[],warnings:string[]=[],fields:Record<string,unknown>={},attributes:Record<string,string>={};
@@ -111,9 +126,9 @@ export function normaliseItem(input:Record<string,unknown>,{imageRequiredValid=f
  const title=clean(fields.title,TITLE_MAX);if(!title)errors.push('The title is missing.');
  const rawUrl=clean(fields.url,URL_MAX+1),url=safeHttps(rawUrl);
  if(!rawUrl)errors.push('The link (url) is missing.');
- else if(!url)errors.push(LINK_ERROR);
+ else if(!url)errors.push(hostRefused(rawUrl)?LINK_HOST_ERROR:LINK_ERROR);
  const rawImage=clean(fields.image_url,URL_MAX+1),image_url=safeHttps(rawImage);
- if(rawImage&&!image_url){if(imageRequiredValid)errors.push(IMAGE_ERROR);else warnings.push(IMAGE_WARNING);}
+ if(rawImage&&!image_url){const host=hostRefused(rawImage);if(imageRequiredValid)errors.push(host?IMAGE_HOST_ERROR:IMAGE_ERROR);else warnings.push(host?IMAGE_HOST_WARNING:IMAGE_WARNING);}
  const priced=readPrice(fields.price);if(priced.warning)warnings.push(priced.warning);
  const currencyText=clean(fields.currency,10).toUpperCase(),currency=currencyText||'GBP';
  if(!/^[A-Z]{3}$/.test(currency))errors.push('The currency must be a three-letter code such as GBP.');
@@ -240,12 +255,12 @@ export async function applyImport(service:any,workspaceId:string,rows:Array<{lin
 export function checkFeedUrl(raw:unknown){
  const text=String(raw??'').trim();
  if(!text)return {error:'Enter the address of your feed.'};
- const url=safeHttps(text);
- if(!url)return {error:'The feed address must be a full address starting with https://.'};
+ // 'feeds.example.co.uk.' and 'feeds.example.co.uk' are the same host: the final dot goes before the address is checked.
+ let given=text;try{const first=new URL(text);if(first.hostname.endsWith('.')){first.hostname=first.hostname.replace(/\.+$/,'');given=first.href;}}catch{}
+ const url=safeHttps(given);
+ if(!url)return {error:hostRefused(given)?'The feed address must use a public web address, not an IP address, localhost, a local or internal name, or a name without a dot.':'The feed address must be a full address starting with https://.'};
  const parsed=new URL(url);
  if(parsed.port&&parsed.port!=='443')return {error:'The feed address cannot use a custom port.'};
- // 'feeds.example.co.uk.' and 'feeds.example.co.uk' are the same host; the saved address never keeps the final dot.
- if(parsed.hostname.endsWith('.')){parsed.hostname=parsed.hostname.replace(/\.+$/,'');if(!parsed.hostname.includes('.'))return {error:'The feed address must be a full address starting with https://.'};}
  return {url:parsed.href};
 }
 export const feedInterval=(value:unknown)=>{const hours=Number(value);return FEED_INTERVALS.includes(hours)?hours:hours===0?0:DEFAULT_FEED_INTERVAL;};

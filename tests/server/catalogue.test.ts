@@ -665,3 +665,37 @@ test('link and image fields: any https host is accepted, http or a user name and
  assert.deepEqual(feed.rows.map(r=>[r.errors,r.item?.url||'',r.item?.image_url||'',r.warnings]),[
   [[],PORTAL,'https://media.portal-homes.example/f1.jpg',[]],[[catalogue.LINK_ERROR],'','',[]],[[],PORTAL,'',[catalogue.IMAGE_WARNING]]]);
 });
+
+// Audit of ac36517: a link or photo address must be on a public web name. IP addresses (IPv4 and IPv6, bracketed),
+// single names, names ending in a dot, localhost and names under .local, .internal and .localhost are refused on every
+// path, with a message that says why; the search and the card builder never use one already stored.
+test('link and image addresses: IP addresses, single names, a final dot and local or internal names are refused',async()=>{
+ const refused=['https://127.0.0.1/x.png','https://192.168.1.1/admin','https://localhost./x','https://[::1]/x','https://intranet/x',
+  'https://localhost/x','https://printer.local/x','https://db.internal/x','https://app.localhost/x','https://www.example.co.uk./x',
+  'https://[fe80::1]/x','https://0x7f.1/x','https://2130706433/x','https://10.0.0.5:443/x'];
+ for(const address of refused)assert.equal(catalogue.safeHttps(address),'',address+' is refused');
+ for(const address of ['https://www.portal-homes.example/property/1','https://media.example.co.uk/1.jpg','https://localhost.example.co.uk/x','https://internal.example.com/x','https://local.example.com/x'])
+  assert.equal(catalogue.safeHttps(address),address,address+' is a public web name');
+ const f=await fixture({seed:{CatalogueItem:[]}});
+ for(const address of ['https://127.0.0.1/x.png','https://192.168.1.1/admin','https://localhost./x','https://[::1]/x','https://intranet/x']){
+  const link=await f.call({action:'save',item:{title:'Refused link',url:address}});
+  assert.equal(link.status,400,address);assert.equal(link.data.error,catalogue.LINK_HOST_ERROR,address);
+  const image=await f.call({action:'save',item:{title:'Refused image',url:'https://www.portal-homes.example/1',image_url:address}});
+  assert.equal(image.status,400,address);assert.equal(image.data.error,catalogue.IMAGE_HOST_ERROR,address);
+  const [csvRow]=parseCatalogueCsv('title,url,image_url\r\nHome,'+address+',\r\n').rows;
+  assert.deepEqual(csvRow.errors,[catalogue.LINK_HOST_ERROR],'CSV link '+address);
+  const [feedRow]=catalogue.parseFeedBody(JSON.stringify([{title:'Home',url:'https://www.portal-homes.example/1',image:address}]),'application/json').rows;
+  assert.deepEqual([feedRow.errors,feedRow.item?.image_url,feedRow.warnings],[[],'',[catalogue.IMAGE_HOST_WARNING]],'feed photo '+address);
+  assert.match(String(catalogue.checkFeedUrl(address).error),/public web address/,'feed address '+address);
+ }
+ assert.ok(!f.tables.CatalogueItem.length,'nothing refused is saved');
+ assert.match(catalogue.LINK_HOST_ERROR,/not an IP address, localhost, a local or internal name, or a name without a dot/);
+ // A row already stored with such an address (written before this rule) is never offered, and its photo is never shown.
+ assert.equal(catalogue.toCard({id:'x',title:'Old',url:'https://192.168.1.1/admin'}),null);
+ assert.equal(catalogue.toCard({id:'y',title:'Old',url:'https://www.portal-homes.example/1',image_url:'https://127.0.0.1/x.png'})!.image_url,'');
+ // A feed address with a final dot on a public name is still read as the same host.
+ assert.equal(catalogue.checkFeedUrl('https://feeds.example.co.uk./x.csv').url,'https://feeds.example.co.uk/x.csv'); // The help tells the business what a photo on another site means for its visitors.
+ const help=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8'));
+ for(const key of ['catalogue-overview','catalogue-visitor-cards'])
+  assert.ok(help.find((a:any)=>a.key===key).body.includes("so that site can see the visitor's IP address and browser (Engage sends no page address with it). If you use photos from another site, mention it in your privacy notice."),key);
+});
