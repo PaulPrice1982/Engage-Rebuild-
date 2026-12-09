@@ -13,7 +13,8 @@
 // say), not only the website domains approved for the assistant. Addresses are still checked: the item's link must be
 // https, its image must be https or it is left out, and javascript: and data: addresses are never stored or shown.
 import {parseCsv} from './knowledge-files.ts';
-import {scanRows} from './scan-rows.ts';
+import {scanRows,forEachPage} from './scan-rows.ts';
+import {recordStaffAudit} from './staff-audit.ts';
 import {secureRequest} from './detent-actions-net.ts';
 
 export type CatalogueCard={type:'listing';id:string;title:string;url:string;image_url:string;price:number|null;currency:string;summary:string;facts:{label:string;value:string}[]};
@@ -55,17 +56,26 @@ export function safeHttps(raw:unknown){
 const clean=(value:unknown,max:number)=>String(value??'').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').replace(/\s+/g,' ').trim().slice(0,max);
 export const attributeKey=(raw:unknown)=>String(raw??'').normalize('NFKD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,ATTR_KEY_MAX);
 const headerKey=(raw:unknown)=>{const key=attributeKey(raw);return ALIASES[key]||key;};
-// '£350,000', '350000.00' and '1,250 pcm' are read as numbers; an empty price is null (no price).
-export function readPrice(raw:unknown):{price:number|null}|{error:string}{
+// Reads the first amount in a price as written in listings: '£350,000', '350000.00', '1,250 pcm', '245000 GBP',
+// 'Offers over £400,000', 'Guide price £350,000', '400k' and '1.5m' are all read. A pound sign that arrived as the
+// replacement character (a Windows-1252 file read as UTF-8, as Excel's UK CSV export is) is ignored like any other
+// symbol. A price with no amount ('POA', 'Price on application') or an amount that cannot be right is never an error:
+// the item is kept with no price and a warning, so one odd price never drops a listing (or, for a feed, deletes it).
+const PRICE_AMOUNT=/(\d+(?:\.\d+)?)\s*(k|m|mn|million|thousand)?(?![a-z0-9])/;
+export function readPrice(raw:unknown):{price:number|null,warning?:string}{
+ const noPrice=(text:string)=>({price:null,warning:'The price "'+clean(text,30)+'" has no amount Engage can read, so the item is shown without a price.'});
  if(raw===null||raw===undefined)return {price:null};
- if(typeof raw==='number')return Number.isFinite(raw)&&raw>=0?{price:Math.round(raw*100)/100}:{error:'The price must be a number of 0 or more.'};
+ if(typeof raw==='number')return Number.isFinite(raw)&&raw>=0&&raw<=1e12?{price:Math.round(raw*100)/100}:noPrice(String(raw));
  const text=String(raw).trim();if(!text)return {price:null};
- const digits=text.replace(/^[£$€]|^(gbp|eur|usd)\s*/i,'').replace(/\s*(pcm|pw|pa|per\s+\w+)$/i,'').replace(/,/g,'').trim();
- if(!/^\d+(\.\d+)?$/.test(digits))return {error:'The price "'+clean(text,30)+'" is not a number. Use digits only, for example 245000.'};
- const value=Number(digits);return value<=1e12?{price:Math.round(value*100)/100}:{error:'The price is too large.'};
+ const plain=text.toLowerCase().replace(/(?<=\d)[,\s](?=\d{3}(?!\d))/g,'');
+ const match=PRICE_AMOUNT.exec(plain);if(!match)return noPrice(text);
+ const unit=match[2]||'',value=Number(match[1])*(unit==='k'||unit==='thousand'?1e3:unit?1e6:1);
+ return Number.isFinite(value)&&value<=1e12?{price:Math.round(value*100)/100}:noPrice(text);
 }
 
-export type ItemCheck={item?:any,errors:string[],warnings:string[]};
+// ref holds the row's own reference and link even when the row has errors, so a feed never deletes an item that is
+// still listed but has a problem this time (applyImport).
+export type ItemCheck={item?:any,errors:string[],warnings:string[],ref?:{source_key:string,url:string}};
 // Checks one item from a CSV row, a feed entry or the manual form. Unknown fields become attributes.
 export function normaliseItem(input:Record<string,unknown>):ItemCheck{
  const errors:string[]=[],warnings:string[]=[],fields:Record<string,unknown>={},attributes:Record<string,string>={};
@@ -81,14 +91,15 @@ export function normaliseItem(input:Record<string,unknown>):ItemCheck{
  else if(!url)errors.push('The link must be a full address starting with https://.');
  const rawImage=clean(fields.image_url,URL_MAX+1),image_url=safeHttps(rawImage);
  if(rawImage&&!image_url)warnings.push('The image was left out: its address must start with https://.');
- const priced=readPrice(fields.price);if('error' in priced)errors.push(priced.error);
+ const priced=readPrice(fields.price);if(priced.warning)warnings.push(priced.warning);
  const currencyText=clean(fields.currency,10).toUpperCase(),currency=currencyText||'GBP';
  if(!/^[A-Z]{3}$/.test(currency))errors.push('The currency must be a three-letter code such as GBP.');
  const status=clean(fields.status,10).toLowerCase();
  if(status&&!['active','hidden'].includes(status))warnings.push('The status "'+status+'" was not recognised, so the item is shown.');
  if(Object.keys(attributes).length>MAX_ATTRIBUTES){warnings.push('Only the first '+MAX_ATTRIBUTES+' extra columns are kept.');for(const key of Object.keys(attributes).slice(MAX_ATTRIBUTES))delete attributes[key];}
- if(errors.length)return {errors,warnings};
- return {errors,warnings,item:{title,url,image_url,price:'price' in priced?priced.price:null,currency,summary:clean(fields.summary,SUMMARY_MAX),attributes,
+ const ref={source_key:clean(fields.source_key,120),url:url||rawUrl};
+ if(errors.length)return {errors,warnings,ref};
+ return {errors,warnings,ref,item:{title,url,image_url,price:priced.price,currency,summary:clean(fields.summary,SUMMARY_MAX),attributes,
   source_key:clean(fields.source_key,120),...(status==='hidden'||status==='active'?{status}:{})}};
 }
 function addAttribute(attributes:Record<string,string>,rawKey:string,value:unknown){
@@ -124,52 +135,77 @@ export function parseFeedBody(body:string,contentType=''):{rows:Array<{line:numb
 
 // ---- Saving ----
 
-const identity=(item:any)=>item.source_key?'key:'+String(item.source_key).toLowerCase():'url:'+String(item.url).toLowerCase();
+const lower=(value:unknown)=>String(value??'').toLowerCase();
+const identity=(item:any)=>item.source_key?'key:'+lower(item.source_key):'url:'+lower(item.url);
+export const FEED_OWNED_ERROR='This item comes from your feed, so the upload skipped it. Change it in the feed, or hide it here.';
+export const fullError=()=>'The catalogue is full ('+CATALOGUE_MAX_ITEMS.toLocaleString('en-GB')+' items). Delete items you no longer need, then import again.';
 export async function workspaceItems(service:any,workspaceId:string){
  return (await scanRows(service.entities.CatalogueItem,{workspace_id:workspaceId},{pageSize:500,cap:CATALOGUE_MAX_ITEMS+50})).filter((row:any)=>row?.workspace_id===workspaceId);
 }
+// Finds an existing item by its source_key, otherwise by its link. The index is kept current as rows are written.
+function itemIndex(rows:any[]){
+ const bySource=new Map<string,any>(),byUrl=new Map<string,any>();
+ const add=(row:any)=>{if(row.source_key)bySource.set(lower(row.source_key),row);byUrl.set(lower(row.url),row);};
+ const drop=(row:any)=>{if(row.source_key&&bySource.get(lower(row.source_key))?.id===row.id)bySource.delete(lower(row.source_key));if(byUrl.get(lower(row.url))?.id===row.id)byUrl.delete(lower(row.url));};
+ rows.forEach(add);
+ return {add,drop,find:(item:any)=>(item.source_key&&bySource.get(lower(item.source_key)))||byUrl.get(lower(item.url))};
+}
 export async function previewImport(service:any,workspaceId:string,rows:Array<{line:number}&ItemCheck>){
- const existing=await workspaceItems(service,workspaceId),bySource=new Map(),byUrl=new Map();
- for(const row of existing){if(row.source_key)bySource.set(String(row.source_key).toLowerCase(),row);byUrl.set(String(row.url).toLowerCase(),row);}
- let add=0,update=0;const seen=new Set<string>();
+ const existing=await workspaceItems(service,workspaceId),index=itemIndex(existing);
+ let add=0,update=0,skipped=0;const seen=new Set<string>();
  const out=rows.map(row=>{
   if(!row.item)return {line:row.line,errors:row.errors,warnings:row.warnings};
-  const match=(row.item.source_key&&bySource.get(String(row.item.source_key).toLowerCase()))||byUrl.get(String(row.item.url).toLowerCase());
+  const match=index.find(row.item);
+  if(match?.source==='feed'){skipped++;return {line:row.line,errors:[FEED_OWNED_ERROR],warnings:row.warnings};}
   const key=identity(row.item),repeat=seen.has(key);seen.add(key);
   const action=match||repeat?'update':'add';if(action==='add')add++;else update++;
   return {line:row.line,action,title:row.item.title,url:row.item.url,price:row.item.price,currency:row.item.currency,attributes:row.item.attributes,errors:[],warnings:[...row.warnings,...(repeat?['This item appears more than once; the last row is used.']:[])]};
  });
  const room=CATALOGUE_MAX_ITEMS-existing.length;
- return {rows:out,counts:{valid:add+update,errors:rows.filter(row=>!row.item).length,add,update,room},full:add>room};
+ return {rows:out,counts:{valid:add+update,errors:rows.filter(row=>!row.item).length+skipped,add,update,room},full:add>room};
 }
-// Adds or updates the valid rows: an item matches an existing one by its source_key, otherwise by its link. A matched
-// item keeps its hidden or shown state unless the import gives a status. For a feed, items that came from the feed
-// before and are missing now are removed (the feed is the full list); a CSV upload never removes anything.
+// Adds or updates the valid rows: an item matches an existing one by its source_key, otherwise by its link.
+//  - A CSV upload never removes anything, and skips a row that matches an item from the feed (the feed owns it; a
+//    later read would undo the change), saying why.
+//  - A feed is the full list. Items that came from the feed before and are missing now are removed FIRST, so a feed at
+//    the 1,000 item limit that replaces listings frees their places before the new ones are added. An item is kept
+//    when a row that failed its checks this time names its source_key or link (it is still listed, just with a
+//    problem), and nothing is removed unless the feed has at least one usable row.
+//  - A feed that lists an item you uploaded or added by hand updates it but does not take it over.
+//  - A matched item keeps its hidden or shown state. A CSV upload may set it with a status column; a feed never shows
+//    an item you hid.
 export async function applyImport(service:any,workspaceId:string,rows:Array<{line:number}&ItemCheck>,{source,actor='',now=new Date().toISOString()}:{source:'csv'|'feed',actor?:string,now?:string}){
- const entity=service.entities.CatalogueItem,existing=await workspaceItems(service,workspaceId);
- const bySource=new Map(),byUrl=new Map();
- for(const row of existing){if(row.source_key)bySource.set(String(row.source_key).toLowerCase(),row);byUrl.set(String(row.url).toLowerCase(),row);}
- let total=existing.length,created=0,updated=0,removed=0;const errors:Array<{line:number,errors:string[]}>=[],touched=new Set<string>();
+ const entity=service.entities.CatalogueItem,existing=await workspaceItems(service,workspaceId),index=itemIndex(existing);
+ let total=existing.length,created=0,updated=0,removed=0,full=0;const errors:Array<{line:number,errors:string[]}>=[];
+ const usable=rows.filter(row=>row.item);
+ if(source==='feed'&&usable.length){
+  const listed=new Set<string>();for(const row of usable){const match=index.find(row.item);if(match)listed.add(match.id);}
+  const stillNamed=new Set<string>();
+  for(const row of rows)if(!row.item&&row.ref){if(row.ref.source_key)stillNamed.add('key:'+lower(row.ref.source_key));if(row.ref.url)stillNamed.add('url:'+lower(row.ref.url));}
+  for(const row of existing){
+   if(row.source!=='feed'||listed.has(row.id))continue;
+   if((row.source_key&&stillNamed.has('key:'+lower(row.source_key)))||stillNamed.has('url:'+lower(row.url)))continue;
+   await entity.delete(row.id);index.drop(row);removed++;total--;
+  }
+ }
  for(const row of rows){
   if(!row.item){errors.push({line:row.line,errors:row.errors});continue;}
-  const item=row.item,match=(item.source_key&&bySource.get(String(item.source_key).toLowerCase()))||byUrl.get(String(item.url).toLowerCase());
-  const fields={title:item.title,url:item.url,image_url:item.image_url,price:item.price,currency:item.currency,summary:item.summary,attributes:item.attributes,source_key:item.source_key||'',source,updated_by:actor,...(item.status?{status:item.status}:{})};
+  const item=row.item,match=index.find(item);
+  if(match&&source==='csv'&&match.source==='feed'){errors.push({line:row.line,errors:[FEED_OWNED_ERROR]});continue;}
+  const fields:any={title:item.title,url:item.url,image_url:item.image_url,price:item.price,currency:item.currency,summary:item.summary,attributes:item.attributes,source_key:item.source_key||'',source,updated_by:actor,...(item.status?{status:item.status}:{})};
   if(match){
    if(!fields.source_key&&match.source_key)fields.source_key=match.source_key;
-   // A feed that lists an item you uploaded or added by hand updates it but does not take it over, so a later read
-   // without it never deletes it.
    if(source==='feed'&&match.source&&match.source!=='feed')fields.source=match.source;
-   await entity.update(match.id,fields);touched.add(match.id);updated++;
-   if(match.url!==item.url)byUrl.delete(String(match.url).toLowerCase());
-   const saved={...match,...fields};byUrl.set(String(item.url).toLowerCase(),saved);if(saved.source_key)bySource.set(String(saved.source_key).toLowerCase(),saved);
+   if(source==='feed'&&match.status==='hidden')delete fields.status;
+   await entity.update(match.id,fields);updated++;
+   index.drop(match);index.add({...match,...fields});
    continue;
   }
-  if(total>=CATALOGUE_MAX_ITEMS){errors.push({line:row.line,errors:['The catalogue is full ('+CATALOGUE_MAX_ITEMS.toLocaleString('en-GB')+' items). Delete items you no longer need, then import again.']});continue;}
-  const saved=await entity.create({workspace_id:workspaceId,status:'active',...fields});total++;created++;touched.add(saved.id);
-  byUrl.set(String(item.url).toLowerCase(),saved);if(saved.source_key)bySource.set(String(saved.source_key).toLowerCase(),saved);
+  if(total>=CATALOGUE_MAX_ITEMS){errors.push({line:row.line,errors:[fullError()]});full++;continue;}
+  const saved=await entity.create({workspace_id:workspaceId,status:'active',...fields});total++;created++;
+  index.add(saved);
  }
- if(source==='feed'&&touched.size)for(const row of existing)if(row.source==='feed'&&!touched.has(row.id)){await entity.delete(row.id);removed++;}
- return {created,updated,removed,errors,at:now};
+ return {created,updated,removed,errors,full,at:now};
 }
 
 // ---- Feeds ----
@@ -181,9 +217,12 @@ export function checkFeedUrl(raw:unknown){
  if(!url)return {error:'The feed address must be a full address starting with https://.'};
  const parsed=new URL(url);
  if(parsed.port&&parsed.port!=='443')return {error:'The feed address cannot use a custom port.'};
- return {url};
+ // 'feeds.example.co.uk.' and 'feeds.example.co.uk' are the same host; the saved address never keeps the final dot.
+ if(parsed.hostname.endsWith('.')){parsed.hostname=parsed.hostname.replace(/\.+$/,'');if(!parsed.hostname.includes('.'))return {error:'The feed address must be a full address starting with https://.'};}
+ return {url:parsed.href};
 }
 export const feedInterval=(value:unknown)=>{const hours=Number(value);return FEED_INTERVALS.includes(hours)?hours:hours===0?0:DEFAULT_FEED_INTERVAL;};
+export const REFRESH_COOLDOWN_MS=60_000;
 const FEED_ERRORS:Record<string,string>={
  https_only:'The feed address must start with https://.',
  host_not_allowed:'The feed address is not valid.',
@@ -193,14 +232,14 @@ const FEED_ERRORS:Record<string,string>={
  response_too_large:'The feed is larger than 1 MB. Split it or remove items you no longer list.',
  timeout:'The feed took longer than 15 seconds to load. Try again later, or ask whoever runs it to make it faster.',
  too_many_redirects:'The feed address redirects too many times. Use the final address.',
- redirect_blocked:'The feed address redirects to a different website, so it was refused. Use the final address.',
+ redirect_blocked:'The feed address redirects to a different website or port, so it was refused. Use the final address.',
  tls_failed:'The feed\'s secure connection could not be checked, so it was refused.',
  connection_failed:'The feed could not be reached. Try again later.',
 };
 // Fetches the feed through the same checked network layer as Detent Actions (shared/detent-actions-net.ts): https
 // only, every address the host resolves to must be public (private, loopback and link-local addresses are refused),
-// the connection is pinned to the checked address, redirects only to the same host, a time limit and a size limit.
-// The feed address and body are never logged.
+// the connection is pinned to the checked address, redirects only to the same host and port, a time limit and a size
+// limit (byteLimit raises that layer's ceiling to the feed's 1 MB). The feed address and body are never logged.
 export async function fetchFeed(rawUrl:string,{fetcher=secureRequest}:{fetcher?:typeof secureRequest}={}):Promise<{body:string,contentType:string}|{error:string}>{
  const checked=checkFeedUrl(rawUrl);if('error' in checked)return {error:String(checked.error)};
  const host=new URL(checked.url).hostname.toLowerCase();
@@ -211,38 +250,71 @@ export async function fetchFeed(rawUrl:string,{fetcher=secureRequest}:{fetcher?:
   return {body:String(response.body||''),contentType:String(response.headers?.['content-type']||'')};
  }catch(error:any){return {error:FEED_ERRORS[String(error?.code||'')]||FEED_ERRORS.connection_failed};}
 }
-// Reads the feed and imports it. The import runs inside lock(key, work); the network read happens before it, so no
-// transaction is held open while the feed loads. Returns the summary saved on the workspace as catalogue_feed.
-export async function refreshFeed(service:any,workspace:any,{lock=async(_key:string,work:()=>Promise<any>)=>work(),fetcher,now=new Date(),actor='catalogue-feed'}:{lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,fetcher?:typeof secureRequest,now?:Date,actor?:string}={}){
- const feed=workspace?.catalogue_feed||{};
- const interval=feedInterval(feed.interval_hours),nextRun=interval?new Date(now.getTime()+interval*3_600_000).toISOString():'';
- const finish=async(patch:any)=>{
-  const current=await service.entities.Workspace.get(workspace.id).catch(()=>workspace);
-  const next={...(current.catalogue_feed||feed),last_run_at:now.toISOString(),next_run_at:nextRun,...patch};
-  await service.entities.Workspace.update(workspace.id,{catalogue_feed:next});return next;
- };
- if(!feed.url)return {...feed,last_status:'failed',last_error:'No feed address is saved.'};
- const fetched=await fetchFeed(feed.url,{fetcher});
- if('error' in fetched)return finish({last_status:'failed',last_error:fetched.error});
- const parsed=parseFeedBody(fetched.body,fetched.contentType);
- if(parsed.error)return finish({last_status:'failed',last_error:parsed.error});
- if(!parsed.rows.some(row=>row.item))return finish({last_status:'failed',last_error:parsed.rows.length?'No item in the feed could be used, so your catalogue was left as it was. '+firstErrors(parsed.rows):'The feed has no items, so your catalogue was left as it was.'});
- const result=await lock('catalogue:'+workspace.id,()=>applyImport(service,workspace.id,parsed.rows,{source:'feed',actor,now:now.toISOString()}));
- return finish({last_status:result.errors.length?'partial':'ok',last_error:result.errors.length?result.errors.length+' item'+(result.errors.length===1?' was':'s were')+' skipped. '+firstErrors(parsed.rows):'',
-  last_counts:{created:result.created,updated:result.updated,removed:result.removed,skipped:result.errors.length}});
+const plural=(n:number,word:string)=>n.toLocaleString('en-GB')+' '+word+(n===1?'':'s');
+const listErrors=(errors:Array<{line:number,errors:string[]}>)=>errors.slice(0,3).map(row=>'Item '+row.line+': '+row.errors.join(' ')).join(' ');
+// The plain words saved as last_error after a read that skipped items: the reason the catalogue was full comes first.
+export function skippedMessage(result:{errors:Array<{line:number,errors:string[]}>,full:number}){
+ if(!result.errors.length)return '';
+ const full=fullError(),other=result.errors.filter(row=>!row.errors.includes(full));
+ return plural(result.errors.length,'item')+(result.errors.length===1?' was':' were')+' skipped.'+
+  (result.full?' '+plural(result.full,'new item')+(result.full===1?' was':' were')+' not added because your catalogue is full ('+CATALOGUE_MAX_ITEMS.toLocaleString('en-GB')+' items). Remove items you no longer list from the feed, or delete items you uploaded or added by hand.':'')+
+  (other.length?' '+listErrors(other):'');
 }
-const firstErrors=(rows:Array<{line:number}&ItemCheck>)=>rows.filter(row=>!row.item).slice(0,3).map(row=>'Item '+row.line+': '+row.errors.join(' ')).join(' ');
+type Lock=(key:string,work:()=>Promise<any>)=>Promise<any>;
+const noLock:Lock=async(_key,work)=>work();
+// Reads the feed and imports it. The network read happens first, outside any lock, so no transaction is held open
+// while the feed loads. Then, inside lock('catalogue:<workspace>'), the workspace is read again: if the feed address
+// was changed or removed meanwhile, nothing is imported or written (the new address keeps its own schedule). Otherwise
+// the import, the audit event (one per read, with counts and the feed's host only) and the feed status are written
+// under the same lock that saveFeed, removeFeed and the page's changes take. Returns the feed summary.
+export async function refreshFeed(service:any,workspace:any,{lock=noLock,fetcher,now=new Date(),actor='catalogue-feed'}:{lock?:Lock,fetcher?:typeof secureRequest,now?:Date,actor?:string}={}){
+ const feed=workspace?.catalogue_feed||{};
+ if(!feed.url)return {...feed,last_status:'failed',last_error:'No feed address is saved.'};
+ const interval=feedInterval(feed.interval_hours),nextRun=interval?new Date(now.getTime()+interval*3_600_000).toISOString():'';
+ const fetched=await fetchFeed(feed.url,{fetcher});
+ return lock('catalogue:'+workspace.id,async()=>{
+  const current=await service.entities.Workspace.get(workspace.id).catch(()=>null);
+  if(!current||current.catalogue_feed?.url!==feed.url)return {...(current?.catalogue_feed||{}),last_status:'replaced',last_error:'The feed address changed while it was being read, so this read was not used.'};
+  const finish=async(patch:any)=>{
+   const next={...current.catalogue_feed,last_run_at:now.toISOString(),next_run_at:nextRun,...patch};
+   await service.entities.Workspace.update(workspace.id,{catalogue_feed:next});return next;
+  };
+  if('error' in fetched)return finish({last_status:'failed',last_error:fetched.error});
+  const parsed=parseFeedBody(fetched.body,fetched.contentType);
+  if(parsed.error)return finish({last_status:'failed',last_error:parsed.error});
+  if(!parsed.rows.some(row=>row.item))return finish({last_status:'failed',last_error:parsed.rows.length?'No item in the feed could be used, so your catalogue was left as it was. '+listErrors(parsed.rows.filter(row=>!row.item)):'The feed has no items, so your catalogue was left as it was.'});
+  const result=await applyImport(service,workspace.id,parsed.rows,{source:'feed',actor,now:now.toISOString()});
+  const counts={created:result.created,updated:result.updated,removed:result.removed,skipped:result.errors.length};
+  await recordStaffAudit(service,{workspaceId:workspace.id,actor,action:'catalogue.feed_import',after:{host:feedHost(feed.url),...counts}}).catch(()=>{});
+  return finish({last_status:result.errors.length?'partial':'ok',last_error:skippedMessage(result),last_counts:counts});
+ });
+}
+export const feedHost=(url:string)=>{try{return new URL(url).hostname;}catch{return '';}};
 
-// The worker's periodic job: refreshes every feed that is due, at most `max` per run, oldest first.
-export async function refreshDueFeeds({service,lock,fetcher,now=new Date(),max=20}:{service:any,lock?:any,fetcher?:typeof secureRequest,now?:Date,max?:number}){
+// The worker's periodic job: refreshes every feed that is due, at most `max` per run, oldest first. Only the id, the
+// feed settings and the customer state of each workspace are read (one narrow column read per page with the real
+// store), not whole workspace records. A feed whose read throws is marked failed and tried again after its usual
+// interval (at least 6 hours), so a few broken feeds cannot take every place in each run.
+export async function refreshDueFeeds({service,lock,fetcher,now=new Date(),max=20}:{service:any,lock?:Lock,fetcher?:typeof secureRequest,now?:Date,max?:number}){
  const report={due:0,ok:0,failed:0};
- const workspaces=(await scanRows(service.entities.Workspace,{},{pageSize:500})).filter((ws:any)=>ws?.catalogue_feed?.url&&feedInterval(ws.catalogue_feed.interval_hours)>0
-  &&(!ws.customer_state||ws.customer_state==='active')&&(!ws.catalogue_feed.next_run_at||Date.parse(ws.catalogue_feed.next_run_at)<=now.getTime()))
-  .sort((a:any,b:any)=>String(a.catalogue_feed.next_run_at||'').localeCompare(String(b.catalogue_feed.next_run_at||''))).slice(0,max);
- for(const ws of workspaces){
+ const candidates:any[]=[];
+ await forEachPage(service.entities.Workspace,{},rows=>{for(const ws of rows){const feed=ws?.catalogue_feed;
+  if(feed?.url&&feedInterval(feed.interval_hours)>0&&(!ws.customer_state||ws.customer_state==='active')&&(!feed.next_run_at||Date.parse(feed.next_run_at)<=now.getTime()))candidates.push({id:ws.id,catalogue_feed:feed});}},
+  {fields:['catalogue_feed','customer_state'],pageSize:500});
+ const due=candidates.sort((a,b)=>String(a.catalogue_feed.next_run_at||'').localeCompare(String(b.catalogue_feed.next_run_at||''))).slice(0,max);
+ for(const ws of due){
   report.due++;
   try{const result=await refreshFeed(service,ws,{lock,fetcher,now});if(result.last_status==='failed')report.failed++;else report.ok++;}
-  catch{report.failed++;}
+  catch{
+   report.failed++;
+   const hours=Math.max(6,feedInterval(ws.catalogue_feed.interval_hours));
+   await (lock||noLock)('catalogue:'+ws.id,async()=>{
+    const current=await service.entities.Workspace.get(ws.id);
+    if(current?.catalogue_feed?.url!==ws.catalogue_feed.url)return;
+    await service.entities.Workspace.update(ws.id,{catalogue_feed:{...current.catalogue_feed,last_run_at:now.toISOString(),next_run_at:new Date(now.getTime()+hours*3_600_000).toISOString(),
+     last_status:'failed',last_error:'The feed could not be imported this time. Engage will try again at the next scheduled read.'}});
+   }).catch(()=>{});
+  }
  }
  return report;
 }
@@ -250,13 +322,18 @@ export async function refreshDueFeeds({service,lock,fetcher,now=new Date(),max=2
 // ---- Search ----
 
 const fold=(value:unknown)=>String(value??'').normalize('NFKD').replace(/[̀-ͯ]/g,'').toLowerCase();
-const STOP=new Set(['a','an','and','any','are','at','be','can','do','for','from','have','i','im','in','is','it','looking','me','my','near','of','on','or','please','show','some','that','the','there','to','want','we','what','with','you','your','got','like','would','need','find','under','over','around','about','between']);
+const STOP=new Set(['a','an','and','any','are','at','be','can','do','for','from','have','i','im','in','is','it','looking','me','my','near','of','on','or','please','show','some','that','the','there','to','want','we','what','with','you','your','got','like','would','need','find','under','over','around','about','between',
+ 'least','most','than','more','less','max','maximum','min','minimum','upto','below','above','budget','cheaper','price']);
+const NUMBER_WORDS:Record<string,string>={one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9',ten:'10',eleven:'11',twelve:'12'};
+const wordNumbers=(text:string)=>text.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g,word=>NUMBER_WORDS[word]);
 const terms=(query:string)=>[...new Set(fold(query).split(/[^a-z0-9]+/).filter(word=>word.length>=2&&!STOP.has(word)&&!/^\d+$/.test(word)).map(word=>word.length>3&&word.endsWith('s')&&!word.endsWith('ss')?word.slice(0,-1):word))].slice(0,12);
-const firstNumber=(value:unknown)=>{const match=/-?\d+(?:\.\d+)?/.exec(String(value??'').replace(/,/g,''));return match?Number(match[0]):NaN;};
+const firstNumber=(value:unknown)=>{const match=/-?\d+(?:\.\d+)?/.exec(wordNumbers(String(value??'')).replace(/,/g,''));return match?Number(match[0]):NaN;};
 const singular=(key:string)=>key.endsWith('s')&&!key.endsWith('ss')?key.slice(0,-1):key;
 // Attribute filter rule (tolerant matching):
 //  - keys match case-insensitively, treating spaces and punctuation as "_" and ignoring a final "s", so "Bedrooms",
 //    "bedroom" and "BEDROOMS" are the same key;
+//  - a wanted number may be written as digits or a word up to twelve, and may end with its unit: "3", "three", "3 bed",
+//    "3 bedrooms", "3+ beds" and "at least three" are all read as the number 3;
 //  - a count key (bedrooms, bathrooms, rooms, receptions, seats, doors, guests, sleeps, berths, spaces, people,
 //    capacity, or a key starting "number_of_" or "min_") with a whole-number value means AT LEAST that many: "3" finds
 //    3, 4 and 5 bedrooms; "3+" or "at least 3" means the same for any key;
@@ -265,6 +342,7 @@ const singular=(key:string)=>key.endsWith('s')&&!key.endsWith('ss')?key.slice(0,
 //    finds "Leeds, West Yorkshire");
 //  - an item without the attribute does not match. An empty wanted value is ignored.
 const COUNT_KEY=/(^|_)(bed|bath|bedroom|bathroom|room|reception|seat|door|guest|sleep|berth|space|parking_space|people|person|occupant|capacity|car_parking)s?$|^(number_of|num|min|minimum)_/;
+const UNIT=/\s*\b(?:bed|beds|bedroom|bedrooms|bed rooms|br|bath|baths|bathroom|bathrooms|room|rooms|reception|receptions|guest|guests|people|person|persons|seat|seats|door|doors|berth|berths|space|spaces|sleeps?)$/;
 export const isCountKey=(key:string)=>COUNT_KEY.test(attributeKey(key));
 export function attributeMatches(attributes:Record<string,unknown>,rawKey:string,rawWanted:unknown){
  const want=fold(rawWanted).trim();if(!want)return true;
@@ -272,28 +350,52 @@ export function attributeMatches(attributes:Record<string,unknown>,rawKey:string
  const found=Object.entries(attributes||{}).find(([name])=>singular(attributeKey(name))===key);
  if(!found)return false;
  const have=fold(found[1]).trim();
- const atLeast=/^(?:at\s+least\s+|min(?:imum)?\s+)?(\d+(?:\.\d+)?)\s*(\+|or more|plus)?$/.exec(want);
+ const numeric=wordNumbers(want).replace(UNIT,'').trim();
+ const atLeast=/^(?:at\s+least\s+|min(?:imum)?\s+)?(\d+(?:\.\d+)?)\s*(\+|or more|plus)?$/.exec(numeric);
  if(atLeast){
   const wanted=Number(atLeast[1]),value=firstNumber(have);
   if(!Number.isFinite(value))return false;
-  if(atLeast[2]||/^(at least|min)/.test(want)||(isCountKey(rawKey)&&Number.isInteger(wanted)))return value>=wanted;
+  if(atLeast[2]||/^(at least|min)/.test(numeric)||(isCountKey(rawKey)&&Number.isInteger(wanted)))return value>=wanted;
   return value===wanted;
  }
  if(have===want)return true;
  return (' '+have.replace(/[^a-z0-9]+/g,' ')+' ').includes(' '+want.replace(/[^a-z0-9]+/g,' ').trim()+' ');
 }
 // Keyword score: each query word found in the title scores 3, in an attribute value 2, in the summary 1; the whole
-// query found in the title scores 2 more. Words are matched case-insensitively from the start of a word, so "flat"
-// finds "flats" and "Flat". Common words (the, with, show, near ...) and bare numbers are ignored.
+// query found in the title scores 2 more. Words of three letters or more match from the start of a word, so "flat"
+// finds "flats" and "Flat"; a one or two letter word ("St", "NW") must be the whole word, so "St" never finds
+// "Studio". Common words (the, with, show, near ...) and bare numbers are ignored.
 export function keywordScore(row:any,words:string[],phrase=''){
  if(!words.length)return 0;
  const title=' '+fold(row.title).replace(/[^a-z0-9]+/g,' ')+' ',summary=' '+fold(row.summary).replace(/[^a-z0-9]+/g,' ')+' ';
  const values=' '+Object.values(row.attributes||{}).map(v=>fold(v).replace(/[^a-z0-9]+/g,' ')).join(' ')+' ';
  let score=0;
- for(const word of words){const needle=' '+word;if(title.includes(needle))score+=3;if(values.includes(needle))score+=2;if(summary.includes(needle))score+=1;}
+ for(const word of words){const needle=' '+word+(word.length<=2?' ':'');if(title.includes(needle))score+=3;if(values.includes(needle))score+=2;if(summary.includes(needle))score+=1;}
  const whole=fold(phrase).replace(/[^a-z0-9]+/g,' ').trim();
  if(score&&whole.length>=4&&title.includes(' '+whole))score+=2;
  return score;
+}
+// A visitor's own words, when the assistant passes no filters: "3 bed", "three bedrooms" or "at least 3 bedrooms"
+// becomes a bedrooms filter (at least that many), and "under £400k", "up to 400,000", "over £250,000" or "between
+// £300k and £400k" becomes a price range. A number is read as a price only with a pound sign, a k or m, or when it is
+// 1,000 or more. The words used are taken out of the keywords. A filter the assistant passes always wins.
+const AMOUNT='(£?\\s*\\d[\\d,]*(?:\\.\\d+)?\\s*(?:k|m|mn|million|thousand)?)(?![a-z0-9])';
+const looksLikePrice=(text:string)=>/£|\d\s*(k|m|mn|million|thousand)$/.test(text.trim())||firstNumber(text)>=1000;
+export function queryHints(query:string){
+ let text=wordNumbers(fold(query));const hints:{bedrooms?:number,price_min?:number,price_max?:number}={};
+ const take=(pattern:RegExp,use:(match:RegExpExecArray)=>boolean)=>{const match=pattern.exec(text);if(match&&use(match))text=text.slice(0,match.index)+' '+text.slice(match.index+match[0].length);};
+ take(new RegExp('\\bbetween\\s+'+AMOUNT+'\\s+(?:and|to|-)\\s+'+AMOUNT),m=>{if(!looksLikePrice(m[1])&&!looksLikePrice(m[2]))return false;const a=readPrice(m[1]).price,b=readPrice(m[2]).price;if(a===null||b===null)return false;hints.price_min=Math.min(a,b);hints.price_max=Math.max(a,b);return true;});
+ take(new RegExp('\\b(?:under|below|less than|up to|upto|max(?:imum)?|no more than|at most|cheaper than|within)\\s+'+AMOUNT),m=>{const p=readPrice(m[1]).price;if(!looksLikePrice(m[1])||p===null)return false;hints.price_max=p;return true;});
+ take(new RegExp('\\b(?:over|above|more than|at least|from|min(?:imum)?|starting at)\\s+'+AMOUNT),m=>{const p=readPrice(m[1]).price;if(!looksLikePrice(m[1])||p===null)return false;hints.price_min=p;return true;});
+ take(/\b(?:at least\s+|min(?:imum)?\s+)?(\d{1,2})\s*(?:\+|plus)?\s*(?:or more\s+)?(?:-\s*)?(?:bed|beds|bedroom|bedrooms|bedroomed|br)\b/,m=>{hints.bedrooms=Number(m[1]);return true;});
+ return {hints,rest:text};
+}
+// The number of bedrooms of an item: its bedrooms detail, otherwise "3 bedroom" or "three bed" in its title or summary.
+function itemBedrooms(row:any){
+ const found=Object.entries(row.attributes||{}).find(([name])=>['bedroom','bed'].includes(singular(attributeKey(name))));
+ if(found){const value=firstNumber(found[1]);if(Number.isFinite(value))return value;}
+ const match=/\b(\d{1,2})\s*(?:-\s*)?(?:bed|beds|bedroom|bedrooms|bedroomed)\b/.exec(wordNumbers(fold(row.title+' '+(row.summary||''))));
+ return match?Number(match[1]):NaN;
 }
 const humanise=(key:string)=>{const text=String(key).replace(/_/g,' ').trim();return text?text[0].toUpperCase()+text.slice(1):'';};
 export function cardFacts(attributes:Record<string,unknown>){
@@ -309,22 +411,32 @@ export function toCard(row:any):CatalogueCard|null{
   summary:summary.length>CARD_SUMMARY_MAX?summary.slice(0,CARD_SUMMARY_MAX-1).replace(/\s+\S*$/,'')+'…':summary,facts:cardFacts(row.attributes||{})};
 }
 
-// Search rules: only this workspace's active items; price_min and price_max keep items whose price is within the
-// range (an item with no price is left out once a price filter is given); attribute filters use attributeMatches;
-// keywords use keywordScore, and when the query has keywords only items that score are returned. Results are sorted by
-// score, then most recently updated. limit is 1 to 10 (default 5).
+// Search rules: only this workspace's active items (checked again on every row read, whatever the store returns);
+// price_min and price_max keep items whose price is within the range, and are read like a listing price ('400k',
+// '£400,000'); a price filter that cannot be read returns no items rather than being ignored; an item with no price is
+// left out once a price filter is given. Attribute filters use attributeMatches. Without filters, a bedroom count or a
+// price range in the visitor's words (queryHints) is applied the same way. Keywords use keywordScore, and when the
+// query has keywords only items that score are returned. Results are sorted by score, then most recently updated.
+// limit is 1 to 10 (default 5).
 export async function searchCatalogue(service:any,workspaceId:string,query:string,filters?:CatalogueFilters,limit?:number):Promise<CatalogueCard[]>{
  const id=String(workspaceId||'');if(!id)return [];
+ const given=(value:unknown)=>value!==undefined&&value!==null&&String(value).trim()!=='';
+ const bound=(value:unknown)=>{if(!given(value))return {set:false,value:NaN};const read=readPrice(value);return {set:true,value:read.price===null||read.warning?NaN:read.price};};
+ let min=bound(filters?.price_min),max=bound(filters?.price_max);
+ if((min.set&&!Number.isFinite(min.value))||(max.set&&!Number.isFinite(max.value)))return [];
+ const wanted=Object.entries(filters?.attributes||{}).filter(([key,value])=>attributeKey(key)&&String(value??'').trim());
+ const {hints,rest}=queryHints(String(query||''));
+ if(!min.set&&!max.set){if(hints.price_min!==undefined)min={set:true,value:hints.price_min};if(hints.price_max!==undefined)max={set:true,value:hints.price_max};}
+ const bedrooms=hints.bedrooms!==undefined&&!wanted.some(([key])=>['bedroom','bed'].includes(singular(attributeKey(key))))?hints.bedrooms:undefined;
+ const words=terms(rest);
  const rows=await service.entities.CatalogueItem.filter({workspace_id:id,status:'active'},'-updated_date',SEARCH_SCAN_CAP);
  const list=(Array.isArray(rows)?rows:rows?.items||[]).filter((row:any)=>row?.workspace_id===id&&row?.status==='active');
- const min=Number(filters?.price_min),max=Number(filters?.price_max),hasMin=filters?.price_min!==undefined&&filters?.price_min!==null&&Number.isFinite(min),hasMax=filters?.price_max!==undefined&&filters?.price_max!==null&&Number.isFinite(max);
- const wanted=Object.entries(filters?.attributes||{}).filter(([key,value])=>attributeKey(key)&&String(value??'').trim());
- const words=terms(String(query||''));
  const scored:Array<{row:any,score:number}>=[];
  for(const row of list){
-  if(hasMin||hasMax){const price=typeof row.price==='number'?row.price:NaN;if(!Number.isFinite(price)||(hasMin&&price<min)||(hasMax&&price>max))continue;}
+  if(min.set||max.set){const price=typeof row.price==='number'?row.price:NaN;if(!Number.isFinite(price)||(min.set&&price<min.value)||(max.set&&price>max.value))continue;}
   if(!wanted.every(([key,value])=>attributeMatches(row.attributes||{},key,value)))continue;
-  const score=keywordScore(row,words,query);
+  if(bedrooms!==undefined&&!(itemBedrooms(row)>=bedrooms))continue;
+  const score=keywordScore(row,words,rest);
   if(words.length&&!score)continue;
   scored.push({row,score});
  }

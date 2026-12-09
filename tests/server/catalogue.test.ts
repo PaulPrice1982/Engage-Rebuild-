@@ -2,8 +2,10 @@
 // cards. This gate covers the fixed search interface (keywords, price, attribute filters, "at least" counts, workspace
 // isolation, hidden items and unsafe addresses), the CSV preview and import with per-row errors and upserts, the feed
 // refresh with its network safety, the manual add, edit, hide and delete, who may use the page, the audit, the customer
-// data export and the whole-customer erasure. The last test runs search and import on the real store (SQLite).
-// Synthetic data only.
+// data export and the whole-customer erasure. The real store test runs search and import on SQLite. The tests after
+// it answer the audit of 02b5103: the feed at the item limit, listing prices, search hints and filters, a feed address
+// changed during a read, the worker's narrow read, back-off, audit and lock, and the page's lock, cooldown and feed
+// address rules. Each was checked to fail with its guard removed. Synthetic data only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,6 +13,8 @@ import path from 'node:path';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
+import https from 'node:https';
+import {execFileSync} from 'node:child_process';
 
 const dir=mkdtempSync(path.join(tmpdir(),'engage-catalogue-'));
 Object.assign(process.env,{DB_ENGINE:'sqlite',SQLITE_PATH:path.join(dir,'engage.sqlite'),STORAGE_PATH:path.join(dir,'storage'),ENGAGE_LOCAL_TEST:'true',LOCAL_DATA_DIR:path.join(dir,'local')});
@@ -117,16 +121,18 @@ test('CSV: preview reports each row\'s problem and saves nothing; import adds th
   'F1,River flat,https://agent.example.co.uk/f1,https://img.example.co.uk/f1.jpg,"£245,000",GBP,Near the station,2,Leeds',
   'F2,,https://agent.example.co.uk/f2,,100,GBP,,1,Leeds',
   'F3,No link,,,100,GBP,,1,Leeds',
-  'F4,Bad price,https://agent.example.co.uk/f4,,about 300k,GBP,,3,York',
+  'F4,Price on application,https://agent.example.co.uk/f4,,POA,GBP,,3,York',
   'F5,Plain web link,http://agent.example.co.uk/f5,,100,GBP,,3,York',
   'F6,Insecure image,https://agent.example.co.uk/f6,http://img.example.co.uk/f6.jpg,,,,4,York'].join('\r\n');
  const preview=await f.call({action:'previewCsv',csv});
  assert.equal(preview.status,200,JSON.stringify(preview.data));
- assert.deepEqual(preview.data.counts,{valid:2,errors:4,add:2,update:0,room:1000});
+ // Changed on purpose (audit item 2): a price with no amount, such as POA, no longer makes the row fail; the item is
+ // kept with no price and a warning. Row F4 was "about 300k", which is now read as 300000, so it became POA.
+ assert.deepEqual(preview.data.counts,{valid:3,errors:3,add:3,update:0,room:1000});
  const byLine=Object.fromEntries(preview.data.rows.map((row:any)=>[row.line,row]));
  assert.match(byLine[3].errors.join(' '),/title is missing/);
  assert.match(byLine[4].errors.join(' '),/link \(url\) is missing/);
- assert.match(byLine[5].errors.join(' '),/price "about 300k" is not a number/);
+ assert.deepEqual(byLine[5].errors,[]);assert.equal(byLine[5].price,null);assert.match(byLine[5].warnings.join(' '),/price "POA" has no amount Engage can read, so the item is shown without a price/);
  assert.match(byLine[6].errors.join(' '),/starting with https:\/\//);
  assert.match(byLine[7].warnings.join(' '),/image was left out/);
  assert.deepEqual(byLine[2].attributes,{bedrooms:'2',location:'Leeds'},'extra columns become details');
@@ -134,9 +140,9 @@ test('CSV: preview reports each row\'s problem and saves nothing; import adds th
  assert.equal(f.tables.CatalogueItem.length,0,'a preview saves nothing');
  const imported=await f.call({action:'importCsv',csv});
  assert.equal(imported.status,200);
- assert.equal(imported.data.result.created,2);assert.equal(imported.data.result.errors.length,4);
- assert.match(imported.data.message,/2 items added, 0 items updated, 4 rows skipped/);
- assert.equal(f.tables.CatalogueItem.length,2);
+ assert.equal(imported.data.result.created,3);assert.equal(imported.data.result.errors.length,3);
+ assert.match(imported.data.message,/3 items added, 0 items updated, 3 rows skipped/);
+ assert.equal(f.tables.CatalogueItem.length,3);
  for(const row of f.tables.CatalogueItem)assert.doesNotThrow(()=>validate('CatalogueItem',row),'every saved item fits the table');
  const f6=f.tables.CatalogueItem.find((row:any)=>row.source_key==='F6');
  assert.equal(f6.image_url,'');assert.equal(f6.currency,'GBP');assert.equal(f6.price,null);assert.equal(f6.source,'csv');assert.equal(f6.status,'active');
@@ -147,7 +153,7 @@ test('CSV: preview reports each row\'s problem and saves nothing; import adds th
  assert.deepEqual([second.data.counts.add,second.data.counts.update],[1,2],'the preview says which rows update existing items');
  const done=await f.call({action:'importCsv',csv:again});
  assert.deepEqual([done.data.result.created,done.data.result.updated],[1,2]);
- assert.equal(f.tables.CatalogueItem.length,3,'no duplicates');
+ assert.equal(f.tables.CatalogueItem.length,4,'no duplicates');
  const f1=f.tables.CatalogueItem.find((row:any)=>row.source_key==='F1');
  assert.equal(f1.title,'River flat (reduced)');assert.equal(f1.url,'https://agent.example.co.uk/f1-new');assert.equal(f1.price,235000);
  const renamed=f.tables.CatalogueItem.find((row:any)=>row.id===f6.id);
@@ -225,7 +231,8 @@ test('feed: the real checked request refuses a private network address and an ht
 test('manual: add, edit, hide, show and delete one item; another customer\'s item cannot be touched',async()=>{
  const f=await fixture();
  const bad=await f.call({action:'save',item:{title:'',url:'javascript:alert(1)',price:'lots'}});
- assert.equal(bad.status,400);assert.match(bad.data.error,/title is missing.*https:\/\/.*not a number/);
+ // Changed on purpose (audit item 2): a price with no amount is a warning, not an error, so only the title and link fail.
+ assert.equal(bad.status,400);assert.match(bad.data.error,/title is missing.*https:\/\//);assert.doesNotMatch(bad.data.error,/price/);
  const added=await f.call({action:'save',item:{title:'Studio flat',url:'https://agent.example.co.uk/studio',price:'150000',currency:'gbp',summary:'Compact studio.',attributes:{Bedrooms:'1','Property type':'Studio'},status:'hidden',source:'feed'}});
  assert.equal(added.status,200,JSON.stringify(added.data));
  const studio=f.tables.CatalogueItem.find((row:any)=>row.title==='Studio flat');
@@ -292,4 +299,229 @@ test('real store (SQLite): items save, search filters on workspace and status, a
  assert.equal(card.title,'Garden house (reduced)');assert.equal(card.price,340000);
  assert.equal(await catalogueAvailable(service,a.id),true);
  assert.equal((await store.entity('CatalogueItem').filter({workspace_id:a.id})).length,3);
+});
+
+// ---- Audit follow-up (NO-GO on 02b5103): each test below fails on that commit or when the guard it names is removed ----
+
+const feedWorkspace=(extra:any={})=>({id:'A',owner_email:'owner@example.com',catalogue_feed:{url:'https://feeds.example.co.uk/listings.json',interval_hours:24},...extra});
+const jsonFetcher=(get:()=>any):any=>async(request:any)=>{const body=JSON.stringify(get());return {status:200,headers:{'content-type':'application/json'},body,bytes:Buffer.byteLength(body),url:request.url,redirects:0};};
+const listing=(key:string,extra:any={})=>({id:key,title:'Listing '+key,url:'https://agent.example.co.uk/'+key,price:200000,...extra});
+
+test('feed at the 1,000 item limit: listings it replaces are removed first, so the new ones fit; a full catalogue says why in plain words',async()=>{
+ const manual=Array.from({length:400},(_,i)=>item('m'+i,{title:'Hand '+i,url:'https://agent.example.co.uk/hand/'+i}));
+ const fromFeed=Array.from({length:600},(_,i)=>item('f'+i,{title:'Old '+i,url:'https://agent.example.co.uk/old/'+i,source:'feed',source_key:'OLD-'+i}));
+ const {service,tables}=memoryService({Workspace:[feedWorkspace()],CatalogueItem:[...manual,...fromFeed]});
+ // The feed re-keys every listing (new references and links): sold listings must go and the new ones must arrive.
+ let feed=Array.from({length:600},(_,i)=>listing('NEW-'+i));
+ const fetcher=jsonFetcher(()=>feed);
+ const first=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-09T10:00:00Z')});
+ assert.equal(first.last_status,'ok',first.last_error);
+ assert.deepEqual(first.last_counts,{created:600,updated:0,removed:600,skipped:0});
+ assert.equal(tables.CatalogueItem.length,1000);
+ assert.ok(!tables.CatalogueItem.some((row:any)=>String(row.source_key).startsWith('OLD-')),'no sold listing stays live');
+ // At exactly 1,000 items, one listing replaced by another arrives in the same read, not a cycle later.
+ feed=[...feed.slice(1),listing('NEW-600')];
+ const swap=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-10T10:00:00Z')});
+ assert.equal(swap.last_status,'ok',swap.last_error);assert.deepEqual(swap.last_counts,{created:1,updated:599,removed:1,skipped:0});
+ // Five more listings than there is room for: the reason is in last_error, not just a count.
+ feed=[...feed,...Array.from({length:5},(_,i)=>listing('EXTRA-'+i))];
+ const over=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-11T10:00:00Z')});
+ assert.equal(over.last_status,'partial');assert.equal(over.last_counts.skipped,5);
+ assert.match(over.last_error,/^5 items were skipped\. 5 new items were not added because your catalogue is full \(1,000 items\)\./);
+ assert.equal(tables.CatalogueItem.length,1000);
+});
+
+test('prices as listings write them: words, k and m, a trailing currency and a mangled pound sign are read; no amount means no price, never a failed row or a deleted listing',async()=>{
+ const {readPrice}=catalogue;
+ const cases:Array<[unknown,number|null]>=[['POA',null],['Price on application',null],['Offers over £400,000',400000],['Guide price £350,000',350000],['1.5m',1500000],['£1.2 million',1200000],
+  ['245000 GBP',245000],['�245,000',245000],['£1,250 pcm',1250],['400k',400000],['350000.00',350000],[275000,275000],['',null]];
+ for(const [raw,want] of cases)assert.equal(readPrice(raw).price,want,String(raw));
+ assert.match(String(readPrice('POA').warning),/no amount Engage can read/);
+ assert.equal(readPrice('£245,000').warning,undefined);
+ // A feed item whose price becomes "POA" is kept and updated; an item whose row failed its checks this time (no title)
+ // is still named by the feed, so it is kept too. Only the listing the feed no longer names is removed.
+ const {service,tables}=memoryService({Workspace:[feedWorkspace()],CatalogueItem:[]});
+ let feed:any[]=[listing('L1'),listing('L2'),listing('L3')];
+ const fetcher=jsonFetcher(()=>feed);
+ await refreshFeed(service,tables.Workspace[0],{fetcher});
+ assert.equal(tables.CatalogueItem.length,3);
+ feed=[listing('L1',{price:'POA'}),{id:'L2',url:'https://agent.example.co.uk/L2',title:''},{url:'https://agent.example.co.uk/L4',title:'',price:'x'}];
+ const result=await refreshFeed(service,tables.Workspace[0],{fetcher});
+ assert.deepEqual(result.last_counts,{created:0,updated:1,removed:1,skipped:2});
+ assert.deepEqual(tables.CatalogueItem.map((row:any)=>row.source_key).sort(),['L1','L2'],'L3 is gone; L2 stays because a row still names it');
+ assert.equal(tables.CatalogueItem.find((row:any)=>row.source_key==='L1').price,null,'POA is stored as no price');
+ // The same protection works by link when the failed row has no reference.
+ feed=[listing('L1'),{url:'https://agent.example.co.uk/L2'}];
+ await refreshFeed(service,tables.Workspace[0],{fetcher});
+ assert.ok(tables.CatalogueItem.some((row:any)=>row.source_key==='L2'),'kept: its link is named by a row that failed');
+});
+
+test('search: a price filter is read like a listing price and an unreadable one returns nothing; "3 bed" and "three" are counts; two-letter words are whole words; the visitor\'s own words filter when no filters are given',async()=>{
+ const seed=[...structuredClone(SEED),
+  item('leeds3',{title:'Three bedroom terrace',url:'https://agent.example.co.uk/leeds3',price:350000,attributes:{bedrooms:'3',property_type:'House',location:'Leeds'}}),
+  item('studio',{title:'Studio flat',url:'https://agent.example.co.uk/studio',price:150000,attributes:{location:'York'}}),
+  item('parkst',{title:'Flat on Park St',url:'https://agent.example.co.uk/parkst',price:160000,attributes:{location:'York'}}),
+  item('titlebeds',{title:'Three bed semi',url:'https://agent.example.co.uk/semi',price:300000,attributes:{location:'Leeds'},updated_date:'2026-11-01T10:00:00.000Z'})];
+ const {service}=memoryService({CatalogueItem:seed});
+ const filters=(value:any)=>({price_max:value} as any);
+ assert.deepEqual(ids(await searchCatalogue(service,'A','house',filters('400k'))),ids(await searchCatalogue(service,'A','house',{price_max:400000})),'"400k" is 400,000');
+ assert.ok((await searchCatalogue(service,'A','house',filters('400k'))).length>0);
+ assert.deepEqual(await searchCatalogue(service,'A','house',filters('lots')),[],'an unreadable price filter means no results, not no filter');
+ assert.deepEqual(await searchCatalogue(service,'A','house',{price_min:'cheap'} as any),[]);
+ for(const wanted of ['3','3 bed','3 beds','3 bedrooms','three','three bedrooms','3+ bed','at least three'])
+  assert.ok(catalogue.attributeMatches({bedrooms:'4'},'bedrooms',wanted)&&!catalogue.attributeMatches({bedrooms:'2'},'bedrooms',wanted),wanted+' means at least 3');
+ assert.ok(catalogue.attributeMatches({bedrooms:'Three'},'bedrooms','3'),'a count written as a word is read');
+ assert.deepEqual(ids(await searchCatalogue(service,'A','St',undefined,10)),['parkst'],'"St" does not find "Studio"');
+ assert.deepEqual(ids(await searchCatalogue(service,'A','studio',undefined,10)),['studio']);
+ const leeds=ids(await searchCatalogue(service,'A','3 bed under £400k in Leeds',undefined,10));
+ assert.equal(leeds[0],'leeds3','the three bedroom Leeds home under £400k comes first');
+ assert.ok(!leeds.includes('flat')&&!leeds.includes('big'),'neither the two bedroom flat nor the £695,000 house is offered');
+ assert.ok(leeds.includes('titlebeds'),'a bedroom count in the title is used when the item has no bedrooms detail');
+ assert.deepEqual(ids(await searchCatalogue(service,'A','house between £300k and £400k',undefined,10)).sort(),['house','leeds3'].sort());
+ const given=ids(await searchCatalogue(service,'A','3 bed under £400k',{price_max:700000},10));
+ assert.ok(given.includes('big')&&!given.includes('flat'),'a given price filter wins over "under £400k", but the bedroom words still apply');
+ assert.ok(ids(await searchCatalogue(service,'A','under £400k',{attributes:{bedrooms:'5'}},10)).length===0,'a given bedrooms filter wins; the price words still apply');
+ assert.deepEqual(catalogue.queryHints('at least 3 bedrooms').hints,{bedrooms:3},'"at least 3" is a bedroom count here, not a price');
+});
+
+test('search: every row is checked again for this workspace and active status, whatever the store returns',async()=>{
+ const everything={entities:{CatalogueItem:{filter:async()=>structuredClone(SEED)}}};
+ const cards=await searchCatalogue(everything,'A','house',undefined,10);
+ assert.ok(cards.length>0);
+ assert.ok(!ids(cards).includes('other')&&!ids(cards).includes('hidden'),'another customer\'s item and a hidden item are dropped even when the read returns them');
+ assert.equal(await catalogueAvailable({entities:{CatalogueItem:{filter:async()=>[item('x',{workspace_id:'B',title:'x',url:'https://x.example.com/'})]}}},'A'),false);
+});
+
+test('feed: a read that finishes after the address was changed writes nothing, and keeps the new address\'s own schedule',async()=>{
+ const {service,tables}=memoryService({Workspace:[feedWorkspace()],CatalogueItem:[]});
+ const replaced={url:'https://feeds.example.co.uk/new.json',interval_hours:6,next_run_at:'2026-12-09T10:05:00.000Z',last_status:'',last_error:'',last_counts:null,last_run_at:''};
+ const fetcher:any=async(request:any)=>{tables.Workspace[0].catalogue_feed=structuredClone(replaced);const body=JSON.stringify([listing('OLD')]);return {status:200,headers:{},body,bytes:body.length,url:request.url,redirects:0};};
+ const result=await refreshFeed(service,structuredClone(tables.Workspace[0]),{fetcher,now:new Date('2026-12-09T10:00:00Z')});
+ assert.equal(result.last_status,'replaced');
+ assert.deepEqual(tables.Workspace[0].catalogue_feed,replaced,'the new feed does not inherit the old read\'s status or schedule');
+ assert.equal(tables.CatalogueItem.length,0,'the old address\'s items are not imported');
+});
+
+test('worker: only feed settings are read, a feed that throws backs off instead of taking a place every run, and each import is audited inside the lock',async()=>{
+ const f=memoryService({Workspace:[feedWorkspace({id:'boom'}),feedWorkspace()],CatalogueItem:[],StaffAuditEvent:[]});
+ let held=0;const lock=async(key:string,work:()=>Promise<any>)=>{held++;try{return await work();}finally{held--;}};
+ const outside:string[]=[];
+ const base=withAudit(f.service);
+ const service={entities:new Proxy(base.entities,{get(target,name:string){
+  const entity=target[name];
+  if(name==='Workspace')return {...entity,filter:async()=>{throw new Error('whole workspace rows were read');},
+   select:async(where:any,fields:string[],sort:string,limit:number)=>{assert.deepEqual(fields,['catalogue_feed','customer_state']);const rows=(await entity.filter(where&&Object.keys(where).length?where:{},sort,limit)).map((row:any)=>({id:row.id,created_date:row.created_date,catalogue_feed:row.catalogue_feed,customer_state:row.customer_state}));return rows;}};
+  if(name==='CatalogueItem')return {...entity,filter:async(q:any,...rest:any[])=>{if(q?.workspace_id==='boom')throw new Error('store failure');return entity.filter(q,...rest);},
+   create:async(row:any)=>{if(!held)outside.push('create');return entity.create(row);},delete:async(id:string)=>{if(!held)outside.push('delete');return entity.delete(id);}};
+  if(name==='StaffAuditEvent')return {...entity,create:async(row:any)=>{if(!held)outside.push('audit');return entity.create(row);}};
+  return entity;}})};
+ const now=new Date('2026-12-09T10:00:00Z'),fetcher=jsonFetcher(()=>[listing('W1')]);
+ const report=await refreshDueFeeds({service,lock,fetcher,now});
+ assert.deepEqual(report,{due:2,ok:1,failed:1});
+ assert.deepEqual(outside,[],'the import and its audit event are written inside the lock');
+ const boom=f.tables.Workspace.find((row:any)=>row.id==='boom').catalogue_feed;
+ assert.equal(boom.last_status,'failed');assert.ok(Date.parse(boom.next_run_at)>=now.getTime()+6*3_600_000,'tried again after its interval, not on the next run');
+ const audit=f.tables.StaffAuditEvent.find((row:any)=>row.action==='catalogue.feed_import');
+ assert.ok(audit&&audit.workspace_id==='A'&&audit.detail.includes('"created":1')&&audit.detail.includes('feeds.example.co.uk')&&!audit.detail.includes('listings.json'),'one audit event per import, with counts and the host only');
+ const again=await refreshDueFeeds({service,lock,fetcher,now:new Date(now.getTime()+10*60_000)});
+ assert.deepEqual(again,{due:0,ok:0,failed:0},'neither the failing feed nor the one just read is due ten minutes later');
+});
+
+test('worker schedule: the job passes the store\'s lock to the feed import',async(t)=>{
+ const marker=async(_key:string,work:()=>Promise<any>)=>work();let seen:any=null;
+ const file='server/runtime/catalogue-schedule.ts';
+ const mod=await loadSource(file,{'./store.ts':{entities:()=>({}),atomic:marker},'./coordination.ts':{onlyOne:async(_name:string,_ms:number,fn:()=>Promise<any>)=>({ran:true,result:await fn()})},
+  '../shared/catalogue.ts':{refreshDueFeeds:async(args:any)=>{seen=args;return {due:0};}}});
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const stop=mod.startCatalogueFeeds();
+ try{t.mock.timers.tick(90_000);for(let i=0;i<5;i++)await Promise.resolve();}finally{stop();t.mock.timers.reset();}
+ assert.ok(seen,'the job ran');assert.equal(seen.lock,marker,'the import runs under the store lock');
+});
+
+test('import guards: a feed with no usable row removes nothing; a CSV upload skips a feed item with a reason; a feed never shows an item you hid',async()=>{
+ const {service,tables}=memoryService({CatalogueItem:[item('f1',{title:'From feed',url:'https://agent.example.co.uk/f1',source:'feed',source_key:'F1'}),item('f2',{title:'Hidden by you',url:'https://agent.example.co.uk/f2',source:'feed',source_key:'F2',status:'hidden'})]});
+ const broken=catalogue.parseFeedBody(JSON.stringify([{title:'',url:'https://agent.example.co.uk/other'}]));
+ const none=await applyImport(service,'A',broken.rows,{source:'feed'});
+ assert.equal(none.removed,0);assert.equal(tables.CatalogueItem.length,2,'nothing is removed when the feed has no usable row');
+ const csv=parseCatalogueCsv('source_key,title,url\nF1,Changed by upload,https://agent.example.co.uk/f1\nN1,New,https://agent.example.co.uk/n1');
+ const preview=await catalogue.previewImport(service,'A',csv.rows);
+ assert.deepEqual([preview.counts.add,preview.counts.errors],[1,1]);assert.equal(preview.rows[0].errors[0],catalogue.FEED_OWNED_ERROR);
+ const uploaded=await applyImport(service,'A',csv.rows,{source:'csv'});
+ assert.deepEqual([uploaded.created,uploaded.updated,uploaded.errors.length],[1,0,1]);
+ const f1=tables.CatalogueItem.find((row:any)=>row.id==='f1');assert.deepEqual([f1.title,f1.source],['From feed','feed'],'the upload did not take over the feed item');
+ const feed=catalogue.parseFeedBody(JSON.stringify([{id:'F1',title:'From feed',url:'https://agent.example.co.uk/f1'},{id:'F2',title:'Hidden by you',url:'https://agent.example.co.uk/f2',status:'active'}]));
+ await applyImport(service,'A',feed.rows,{source:'feed'});
+ assert.equal(tables.CatalogueItem.find((row:any)=>row.id==='f2').status,'hidden','hiding survives a refresh');
+});
+
+test('page: every change takes the catalogue lock, so two adds at 999 items cannot pass 1,000; Refresh now waits a minute between reads; feed host loses its final dot',async()=>{
+ const many=Array.from({length:999},(_,i)=>item('n'+i,{title:'Item '+i,url:'https://agent.example.co.uk/n/'+i}));
+ const f=await fixture({seed:{CatalogueItem:many}});
+ // A lock that really serialises, with a slow read, as the real store's transaction lock does.
+ const keys:string[]=[];let tail:Promise<any>=Promise.resolve();
+ let held=0;const auditsOutside:string[]=[];
+ const serial=(key:string,work:()=>Promise<any>)=>{keys.push(key);const inside=async()=>{held++;try{return await work();}finally{held--;}};const run=tail.then(inside,inside);tail=run.catch(()=>{});return run;};
+ const entities=f.service.entities;
+ const slowService={...f.service,entities:new Proxy(entities,{get(target,name:string){const entity=target[name];if(name==='StaffAuditEvent')return {...entity,create:async(row:any)=>{if(!held)auditsOutside.push(row.action);return entity.create(row);}};
+  return name==='CatalogueItem'?{...entity,filter:async(...args:any[])=>{await new Promise(r=>setTimeout(r,5));return entity.filter(...args);}}:entity;}})};
+ const file='server/functions/manageCatalogue/entry.ts',deps:any={};
+ for(const match of fs.readFileSync(file,'utf8').matchAll(/import\s+([^;]+?)\s+from\s+['"]([^'"]+)['"]/g)){
+  const ref=match[2];
+  if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:slowService})};
+  else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>OWNER};
+  else if(ref.endsWith('/runtime/store.ts'))deps[ref]={atomic:serial};
+  else deps[ref]=await import(pathToFileURL(path.resolve(path.dirname(file),ref)).href);
+ }
+ const handler=(await loadSource(file,deps)).default;
+ const call=async(body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/functions/manageCatalogue',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
+ const both=await Promise.all([call({action:'save',item:{title:'One',url:'https://agent.example.co.uk/one'}}),call({action:'save',item:{title:'Two',url:'https://agent.example.co.uk/two'}})]);
+ assert.deepEqual(both.map(r=>r.status).sort(),[200,400],'only one of two simultaneous adds fits');
+ assert.equal(f.tables.CatalogueItem.filter((row:any)=>row.workspace_id==='A').length,1000);
+ const id=f.tables.CatalogueItem.find((row:any)=>row.workspace_id==='A').id;
+ keys.length=0;
+ await call({action:'importCsv',csv:'title,url\nX,https://agent.example.co.uk/x'});
+ await call({action:'setStatus',id,status:'hidden'});
+ await call({action:'delete',id});
+ const saved=await call({action:'saveFeed',url:'https://feeds.example.co.uk./listings.csv',interval:24});
+ assert.equal(saved.data.feed.url,'https://feeds.example.co.uk/listings.csv','the final dot of the host is not kept');
+ assert.equal(catalogue.checkFeedUrl('https://feeds.example.co.uk./x.csv').url,'https://feeds.example.co.uk/x.csv');
+ net.useDetentActionNetwork({lookup:async()=>[{address:'10.1.2.3',family:4}]});
+ try{
+  const first=await call({action:'refreshFeed'});assert.equal(first.status,200);
+  const second=await call({action:'refreshFeed'});
+  assert.equal(second.status,429);assert.match(second.data.error,/less than a minute ago/);
+ }finally{net.useDetentActionNetwork(null);}
+ await call({action:'removeFeed'});
+ assert.deepEqual(keys,['catalogue:A','catalogue:A','catalogue:A','catalogue:A','catalogue:A','catalogue:A'],'upload, hide, delete, save feed, refresh and remove feed each take the lock');
+ assert.deepEqual(auditsOutside,[],'every audit event, the CSV import\'s included, is written inside the lock');
+});
+
+test('feed over the real checked request: byteLimit lets a feed past the 256 KB action ceiling, up to 1 MB and no more; a redirect may not change port',async()=>{
+ execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',path.join(dir,'key.pem'),'-out',path.join(dir,'cert.pem'),'-days','1','-subj','/CN=feeds.catalogue.test',
+  '-addext','subjectAltName=DNS:feeds.catalogue.test'],{stdio:'ignore'});
+ const cert=fs.readFileSync(path.join(dir,'cert.pem')),key=fs.readFileSync(path.join(dir,'key.pem'));
+ const rows=(count:number)=>'title,url\n'+Array.from({length:count},(_,i)=>'Listing number '+i+' '+'x'.repeat(200)+',https://agent.example.co.uk/l/'+i).join('\n');
+ const medium=rows(1300),large=rows(4600);
+ assert.ok(Buffer.byteLength(medium)>net.MAX_RESPONSE_BYTES&&Buffer.byteLength(medium)<FEED_MAX_BYTES&&Buffer.byteLength(large)>FEED_MAX_BYTES);
+ let port=0;
+ const server=https.createServer({cert,key},(req,res)=>{
+  if(req.url==='/medium.csv'){res.writeHead(200,{'content-type':'text/csv'});return res.end(medium);}
+  if(req.url==='/large.csv'){res.writeHead(200,{'content-type':'text/csv'});return res.end(large);}
+  if(req.url==='/moved.csv'){res.writeHead(302,{location:'/medium.csv'});return res.end();}
+  if(req.url==='/other-port.csv'){res.writeHead(302,{location:'https://feeds.catalogue.test:'+(port+1)+'/medium.csv'});return res.end();}
+  res.writeHead(404);res.end();
+ });
+ await new Promise<void>(r=>server.listen(0,'127.0.0.1',()=>r()));port=(server.address() as any).port;
+ net.useDetentActionNetwork({ca:cert,lookup:async()=>[{address:'127.0.0.1',family:4}],isBlocked:(address:string)=>address==='127.0.0.1'?false:net.blockedAddress(address)});
+ // The saved address cannot carry a port, so the test reaches its local server by adding the port to the request.
+ const local:any=(request:any)=>net.secureRequest({...request,url:request.url.replace('feeds.catalogue.test/','feeds.catalogue.test:'+port+'/')});
+ try{
+  const ok=await catalogue.fetchFeed('https://feeds.catalogue.test/medium.csv',{fetcher:local});
+  assert.ok('body' in ok&&ok.body.length===medium.length,'a feed over 256 KB and under 1 MB is read whole');
+  const big=await catalogue.fetchFeed('https://feeds.catalogue.test/large.csv',{fetcher:local});
+  assert.match(String((big as any).error),/larger than 1 MB/,'a feed over 1 MB is cut off by the network layer');
+  assert.ok('body' in await catalogue.fetchFeed('https://feeds.catalogue.test/moved.csv',{fetcher:local}),'a redirect on the same host and port is followed');
+  const moved=await catalogue.fetchFeed('https://feeds.catalogue.test/other-port.csv',{fetcher:local});
+  assert.match(String((moved as any).error),/redirects to a different website or port/,'a redirect to another port on the same host is refused');
+ }finally{net.useDetentActionNetwork(null);server.close();}
 });

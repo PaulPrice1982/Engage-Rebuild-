@@ -27,6 +27,13 @@ export function parseAttributes(text) {
   for (const line of String(text || '').split('\n')) { const at = line.indexOf(':'); if (at < 1) continue; const key = line.slice(0, at).trim(), value = line.slice(at + 1).trim(); if (key && value) out[key] = value; }
   return out;
 }
+// Reads a chosen CSV file as text. A file saved as UTF-8 is read as it is; one that is not valid UTF-8 is read as
+// Windows-1252, the encoding Excel's UK "CSV (Comma delimited)" export uses, so a pound sign arrives as a pound sign.
+export const readCsvFile = async (file) => {
+  if (typeof file?.arrayBuffer !== 'function' || typeof TextDecoder === 'undefined') return file.text();
+  const bytes = await file.arrayBuffer();
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return new TextDecoder('windows-1252').decode(bytes); }
+};
 export function matchesSearch(item, query) {
   const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
@@ -121,7 +128,7 @@ export default function CatalogueManager({ workspace }) {
     if (!file) return;
     setError(''); setNotice(''); setErrors([]); setPreview(null);
     if (file.size > (state?.limits?.csvBytes || 1000000)) { setError('The file is larger than 1 MB. Split it into smaller files.'); return; }
-    const text = await file.text();
+    const text = await readCsvFile(file);
     setCsv(text);
     setBusy(true);
     try { setPreview(await call('previewCsv', { csv: text })); } catch (err) { setError(readError(err)); } finally { setBusy(false); }

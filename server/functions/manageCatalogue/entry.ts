@@ -10,23 +10,23 @@
 //   setStatus  { id, status }     'hidden' keeps the item but stops the assistant showing it; 'active' shows it again
 //   delete     { id }
 //   saveFeed   { url, interval }  saves a feed address and how often to refresh it (hours: 6, 12, 24, 168, or 0 for never)
-//   refreshFeed                   reads the feed now
+//   refreshFeed                   reads the feed now (at most once a minute per workspace)
 //   removeFeed                    forgets the feed address (its items stay until deleted)
-// The function is unlocked (runtime/lock-policy.ts): reading a feed is a network call, so writes take their own short
-// 'catalogue:<workspace>' lock instead of holding a transaction while the feed loads.
+// The function is unlocked (runtime/lock-policy.ts): reading a feed is a network call, so every write takes its own
+// short 'catalogue:<workspace>' lock instead of holding a transaction while the feed loads, and the audit event of a
+// CSV upload is written inside that lock. The worker's feed reads take the same lock (shared/catalogue.ts refreshFeed).
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {atomic} from '../../runtime/store.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
 import {CATALOGUE_MAX_ITEMS,CATALOGUE_TEMPLATE,FEED_INTERVALS,DEFAULT_FEED_INTERVAL,FEED_MAX_BYTES,CSV_MAX_BYTES,
- normaliseItem,parseCatalogueCsv,previewImport,applyImport,workspaceItems,checkFeedUrl,feedInterval,refreshFeed} from '../../shared/catalogue.ts';
+ normaliseItem,parseCatalogueCsv,previewImport,applyImport,workspaceItems,checkFeedUrl,feedInterval,refreshFeed,feedHost,REFRESH_COOLDOWN_MS} from '../../shared/catalogue.ts';
 
 const fail=(error:string,status:number,extra:any={})=>Response.json({error,...extra},{status});
 const plural=(n:number,word:string)=>n.toLocaleString('en-GB')+' '+word+(n===1?'':'s');
 const feedView=(feed:any)=>feed?.url?{url:String(feed.url),interval_hours:feedInterval(feed.interval_hours),next_run_at:feed.next_run_at||'',last_run_at:feed.last_run_at||'',
  last_status:feed.last_status||'',last_error:feed.last_error||'',last_counts:feed.last_counts||null}:null;
-const feedHost=(url:string)=>{try{return new URL(url).hostname;}catch{return '';}};
 const publicItem=(row:any)=>({id:row.id,title:row.title,url:row.url,image_url:row.image_url||'',price:typeof row.price==='number'?row.price:null,currency:row.currency||'GBP',summary:row.summary||'',
  attributes:row.attributes||{},status:row.status==='hidden'?'hidden':'active',source:row.source||'manual',source_key:row.source_key||'',updated_date:row.updated_date||''});
 
@@ -53,8 +53,11 @@ export default async function(req:Request){
    const parsed=parseCatalogueCsv(String(body.csv||''));
    if(parsed.error)return fail(parsed.error,400);
    if(body.action==='previewCsv')return Response.json(await previewImport(service,workspace.id,parsed.rows));
-   const result=await lock(()=>applyImport(service,workspace.id,parsed.rows,{source:'csv',actor}));
-   await audit('catalogue.import',{source:'csv',created:result.created,updated:result.updated,skipped:result.errors.length});
+   const result=await lock(async()=>{
+    const done=await applyImport(service,workspace.id,parsed.rows,{source:'csv',actor});
+    await audit('catalogue.import',{source:'csv',created:done.created,updated:done.updated,skipped:done.errors.length});
+    return done;
+   });
    const message='Import finished: '+plural(result.created,'item')+' added, '+plural(result.updated,'item')+' updated'+(result.errors.length?', '+plural(result.errors.length,'row')+' skipped.':'.');
    return state({message,result});
   }
@@ -98,26 +101,36 @@ export default async function(req:Request){
    const checked=checkFeedUrl(body.url);
    if('error' in checked)return fail(String(checked.error),400);
    const interval=feedInterval(body.interval);
-   const before=feedView(workspace.catalogue_feed);
-   const feed={...(workspace.catalogue_feed||{}),url:checked.url,interval_hours:interval,next_run_at:interval?now.toISOString():''};
-   if(before?.url!==checked.url)Object.assign(feed,{last_status:'',last_error:'',last_counts:null,last_run_at:''});
-   await service.entities.Workspace.update(workspace.id,{catalogue_feed:feed});
-   await audit('catalogue.feed_saved',{host:feedHost(checked.url),interval_hours:interval},before?{host:feedHost(before.url),interval_hours:before.interval_hours}:null);
+   await lock(async()=>{
+    const current=await service.entities.Workspace.get(workspace.id);
+    const before=feedView(current.catalogue_feed);
+    const feed={...(current.catalogue_feed||{}),url:checked.url,interval_hours:interval,next_run_at:interval?now.toISOString():''};
+    if(before?.url!==checked.url)Object.assign(feed,{last_status:'',last_error:'',last_counts:null,last_run_at:''});
+    await service.entities.Workspace.update(workspace.id,{catalogue_feed:feed});
+    await audit('catalogue.feed_saved',{host:feedHost(checked.url),interval_hours:interval},before?{host:feedHost(before.url),interval_hours:before.interval_hours}:null);
+   });
    return state({message:interval?'Feed saved. It is read within the next 15 minutes, then '+(interval===168?'once a week':interval===24?'once a day':'every '+interval+' hours')+'. Use Refresh now to read it straight away.':'Feed saved. It is only read when you select Refresh now.'});
   }
   if(body.action==='refreshFeed'){
    const current=await service.entities.Workspace.get(workspace.id);
    if(!current.catalogue_feed?.url)return fail('Save a feed address first.',400);
-   const result=await refreshFeed(service,current,{lock:(key,work)=>atomic(key,work),actor});
-   await audit('catalogue.feed_refreshed',{host:feedHost(current.catalogue_feed.url),status:result.last_status,...(result.last_counts||{})});
+   const last=Date.parse(current.catalogue_feed.last_run_at||'');
+   if(Number.isFinite(last)&&now.getTime()-last<REFRESH_COOLDOWN_MS&&now.getTime()>=last)return fail('The feed was read less than a minute ago. Wait a minute, then select Refresh now again.',429);
+   const result=await refreshFeed(service,current,{lock:(key,work)=>atomic(key,work),actor,now});
+   if(result.last_status==='replaced')return state({message:'The feed address changed while it was being read. Select Refresh now to read the new address.'});
    return state({message:result.last_status==='failed'?'The feed could not be imported: '+result.last_error:'Feed read: '+plural(result.last_counts?.created||0,'item')+' added, '+plural(result.last_counts?.updated||0,'item')+' updated, '+plural(result.last_counts?.removed||0,'item')+' removed.',
     feedFailed:result.last_status==='failed'});
   }
   if(body.action==='removeFeed'){
-   const before=feedView(workspace.catalogue_feed);
-   if(!before)return state({message:'No feed is saved.'});
-   await service.entities.Workspace.update(workspace.id,{catalogue_feed:{}});
-   await audit('catalogue.feed_removed',null,{host:feedHost(before.url)});
+   const removed=await lock(async()=>{
+    const current=await service.entities.Workspace.get(workspace.id);
+    const before=feedView(current.catalogue_feed);
+    if(!before)return false;
+    await service.entities.Workspace.update(workspace.id,{catalogue_feed:{}});
+    await audit('catalogue.feed_removed',null,{host:feedHost(before.url)});
+    return true;
+   });
+   if(!removed)return state({message:'No feed is saved.'});
    return state({message:'Feed removed. Items it added stay in your catalogue until you delete them.'});
   }
   return fail('Unknown action.',400);
