@@ -56,7 +56,7 @@ function proposalPrompt(text:string,basket:any){
 // Model proposals, with a guard that a basket change names exactly what the visitor said (no purchase from ambiguous
 // speech): the variant must be the only option or be named in the visitor's words, and a quantity other than one must
 // have been said.
-function guardProposal(p:Proposal,text:string,basket:any):Proposal|{clarify:string}{
+export function guardProposal(p:Proposal,text:string,basket:any):Proposal|{clarify:string}{
  if(p.name!=='basket_add')return p;
  const product=(basket?.products_shown||[]).find((x:any)=>x.variants.some((v:any)=>v.variant_id===p.args?.variant_id));
  if(!product)return {clarify:'Which item would you like? I can show you what the store has.'};
@@ -108,7 +108,7 @@ function render(results:ToolResult[],channel:'text'|'voice'):string{
 }
 const timeOf=(iso:string)=>{try{return new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso));}catch{return '';}};
 
-export type ChatTurnInput={env:CommerceEnv;workspace:any;conversation:any;text:string;channel:'text'|'voice';model?:(request:any)=>Promise<any>;stillCurrent?:()=>Promise<boolean>;redactMessage?:(content:string)=>Promise<unknown>};
+export type ChatTurnInput={env:CommerceEnv;workspace:any;conversation:any;text:string;channel:'text'|'voice';model?:(request:any)=>Promise<any>;stillCurrent?:()=>Promise<boolean>;redactMessage?:(content:string)=>Promise<unknown>;consentOnly?:boolean};
 export type ChatTurnResult={answer:string;commerce:any;tools:string[];active:boolean}|null;
 
 export async function commerceChatTurn(input:ChatTurnInput):Promise<ChatTurnResult>{
@@ -138,7 +138,12 @@ export async function commerceChatTurn(input:ChatTurnInput):Promise<ChatTurnResu
   if(reading==='ambiguous'){const q=basketView(basket)!.quote!;return {answer:'Just to be sure: the total is '+q.total+'. To buy, please say "place the order", or press Place order on screen.',commerce:await snapshot(),tools:[],active:true};}
   if(reading==='declined')return {answer:'No problem, nothing has been ordered. Your basket is still here if you change your mind.',commerce:await snapshot(),tools:[],active:true};
  }
- const {calls,clarify}=await propose(text,basket,input.model);
+ // Cards on with Live: product search and basket changes are Live's own tools (server/shared/live-cards.ts). Live has no
+ // order lookup, so an order status question still runs here, limited to order_status (nothing else is proposed).
+ const orderOnly=!!input.consentOnly&&orderStatusIntent(text);
+ if(input.consentOnly&&!orderOnly)return null;
+ const proposed=await propose(text,basket,input.model);
+ const calls=orderOnly?proposed.calls.filter(c=>c.name==='order_status'):proposed.calls,clarify=proposed.clarify;
  const guarded=calls.map(c=>guardProposal(c,text,basket));
  const clarification=guarded.find((g:any)=>'clarify' in g) as {clarify:string}|undefined;
  const valid=guarded.filter((g:any)=>!('clarify' in g)) as Proposal[];

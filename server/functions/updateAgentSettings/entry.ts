@@ -9,6 +9,7 @@ import {SMALL_TALK_MODES,smallTalkMode} from '../../shared/small-talk.ts';
 import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 import {applySectorPreset} from '../../shared/sector-preset.ts';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
+import {bareHost} from '../../shared/cards.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
@@ -65,6 +66,14 @@ export default async function(req) {
    }
   }
   if(typeof values.auto_approve_sources==='boolean')changes.auto_approve_sources=values.auto_approve_sources;
+  // Product and page cards (2026-12-09): the switch, and up to ten extra hosts card images may come from (an image CDN).
+  if('cards_enabled' in values){if(typeof values.cards_enabled!=='boolean')return Response.json({error:'Choose On or Off for product and page cards.'},{status:400});changes.cards_enabled=values.cards_enabled;}
+  if('card_image_hosts' in values){
+   const raw=Array.isArray(values.card_image_hosts)?values.card_image_hosts:String(values.card_image_hosts||'').split(/[\s,]+/);
+   const hosts=raw.map(h=>bareHost(h)).filter(Boolean),given=raw.map(h=>String(h||'').trim()).filter(Boolean);
+   if(hosts.length!==given.length||hosts.length>10)return Response.json({error:'Enter up to 10 image host names, such as images.example.com.'},{status:400});
+   changes.card_image_hosts=[...new Set(hosts)];
+  }
   if('small_talk' in values){if(typeof values.small_talk!=='boolean')return Response.json({error:'Choose On or Off for small talk.'},{status:400});changes.small_talk=values.small_talk;}
   // The trigger rule is a Detent decision, not an owner setting.
   if('small_talk_mode' in values){if(user.role!=='admin')return Response.json({error:'The small talk rule is managed by Detent.'},{status:403});if(!(SMALL_TALK_MODES as readonly string[]).includes(values.small_talk_mode))return Response.json({error:'Choose wider or strict.'},{status:400});changes.small_talk_mode=values.small_talk_mode;}

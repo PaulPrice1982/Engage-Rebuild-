@@ -3,7 +3,7 @@
 // the same session to run the lookups against this business's data, to save both sides of the conversation, and to
 // show the visitor any booking button or form. The visitor can talk over Live at any time: Live stops and listens.
 // Nothing else speaks: there is no separate text-to-speech voice, pre-recorded clip or second engine.
-import {liveModel,auditReply,messageText,TOOLS} from '../shared/live-brain.ts';
+import {liveModel,auditReply,messageText,TOOLS,FIGURE_LOOKUPS} from '../shared/live-brain.ts';
 import {redactCardNumbers} from '../shared/card-data.ts';
 import {numbersIn} from '../shared/conversation-web.ts';
 import {logOpenAIResponse,logOpenAIException} from '../shared/openai-log.ts';
@@ -204,7 +204,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       for(const call of calls){
        let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
        const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
-       if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));else if(figures)toolOut.push(JSON.stringify(result));
+       if(call.name==='search_knowledge'||FIGURE_LOOKUPS.has(String(call.name)))lookups.push(JSON.stringify(result));else if(figures)toolOut.push(JSON.stringify(result));
        send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
       }
       // Saving details only: what Live already said is the reply; no second response.

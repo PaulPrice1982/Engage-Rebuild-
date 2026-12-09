@@ -17,6 +17,8 @@ const EMPTY = {
   placeholder: '',
   assistant_behaviour: assistantBehaviour(),
   business_context: '',
+  cards_enabled: false,
+  card_image_hosts: '',
 };
 
 // Spec v3.2 E2: logo upload. PNG, JPEG, SVG or WebP up to 1 MB. Raster images are resized here to 256 by 256 (the
@@ -75,6 +77,8 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
       placeholder: workspace.placeholder || 'Ask a question…',
       assistant_behaviour: assistantBehaviour(workspace),
       business_context: workspace.business_context || '',
+      cards_enabled: workspace.cards_enabled === true,
+      card_image_hosts: (Array.isArray(workspace.card_image_hosts) ? workspace.card_image_hosts : []).join(', '),
     });
   }, [workspace]);
 
@@ -178,6 +182,20 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
             <p className="text-sm text-muted-foreground">Reply briefly and warmly to greetings, thanks, compliments and light chat, then steer back to how the assistant can help. It never gives facts, advice or prices in small talk. Off by default.</p>
           </div>
         </div>}
+
+        {/* Product and page cards (2026-12-09): off by default. Cards are built only from this business's own pages, catalogue and store. */}
+        <div className="flex items-start gap-3 rounded-md border p-3">
+          <Checkbox id="cards_enabled" checked={form.cards_enabled===true} disabled={saving} onCheckedChange={(checked)=>setForm(prev=>({...prev,cards_enabled:checked===true}))}/>
+          <div className="space-y-2">
+            <Label htmlFor="cards_enabled">Product and page cards</Label>
+            <p className="text-sm text-muted-foreground">Show visitors cards for matching pages on your website, your listings and, when your shop is connected, your products with Add to basket. Cards only use your own website, catalogue and store, never other sites. In a voice call the assistant gives a short summary and the cards appear on screen. Off by default.</p>
+            {form.cards_enabled&&<div className="space-y-1">
+              <Label htmlFor="card_image_hosts">Extra image addresses (optional)</Label>
+              <Input id="card_image_hosts" value={form.card_image_hosts||''} disabled={saving} onChange={setField('card_image_hosts')} placeholder="images.example.com"/>
+              <p className="text-xs text-muted-foreground">Images on your own website already show. Add up to 10 other host names your images are served from, separated by commas. Images must use https.</p>
+            </div>}
+          </div>
+        </div>
 
         <div className="space-y-2">
           <Label htmlFor="placeholder">Question box hint</Label>

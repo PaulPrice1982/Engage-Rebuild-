@@ -4,6 +4,7 @@ import { createClientFromRequest } from '../../runtime/client.ts';
 import { authorizeWorkspace } from '../../shared/access.ts';
 import {fetchWebsite} from '../../shared/website.ts';
 import { stripHtml, indexKnowledge, isPublicHttpUrl } from '../../shared/knowledge.ts';
+import { pageMeta } from '../../shared/cards.ts';
 import {speakabilityIssues} from '../../shared/speakability.ts';
 import {idempotentSave} from '../../shared/idempotent-save.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
@@ -22,11 +23,11 @@ export default async function (req) {
     if (auth.error) return Response.json({error:auth.error},{status:auth.status});
     const supplied = String(body.content || '').trim();
     if(supplied.length > 400000)return Response.json({error:'Keep pasted content under 400,000 characters.'},{status:400});
-    let readable;
+    let readable, html = '';
     if(supplied){
-      readable=/<(html|body|p|div|h[1-6])\b/i.test(supplied)?stripHtml(supplied,url):{title:'',text:supplied};
+      if(/<(html|body|p|div|h[1-6])\b/i.test(supplied)){html=supplied;readable=stripHtml(supplied,url);}else readable={title:'',text:supplied};
     }else{
-      try{const page=await fetchWebsite(url);url=page.url;readable=stripHtml(page.html,url);}
+      try{const page=await fetchWebsite(url);url=page.url;html=page.html;readable=stripHtml(page.html,url);}
       catch(error){
         const reason=String(error.message||'');
         const safe=/^(Website extraction|The public-page extraction service|This page|Private or reserved|Use a public|Enter a valid|The website returned no|The extraction service returned)/.test(reason)?reason:'Could not read this public page. Try again or use the optional pasted-text fallback.';
@@ -49,6 +50,8 @@ export default async function (req) {
         sourceUrl: url,
         pageUrls: [url],
       });
+      // Page cards (2026-12-09): the page's title, description, image and canonical address.
+      if(html)await base44.asServiceRole.entities.KnowledgeSource.update(source.id,{page_meta:pageMeta(html,url)}).catch(()=>{});
       return {
         source: {
           id: source.id,

@@ -17,6 +17,9 @@ export const TEST_CATALOGUE:Item[]=[
  {product_id:'test-coasters',title:'Cork coasters (set of 4)',description:'Natural cork coasters, 10 cm, set of four.',variants:[{variant_id:'test-coasters-natural',variant_title:'Natural',sku:'CST-004',price:900,stock:40}]},
  {product_id:'test-tray',title:'Oak serving tray',description:'Solid oak serving tray, 45 by 30 cm.',variants:[{variant_id:'test-tray-oak',variant_title:'Oak',sku:'TRY-001',price:4500,stock:1}]},
 ];
+// The test store's own (reserved, example) web address: product links are deterministic and never leave it.
+export const TEST_STORE_ORIGIN='https://test-store.example';
+export const testProductUrl=(productId:string)=>TEST_STORE_ORIGIN+'/products/'+encodeURIComponent(String(productId).replace(/^test-/,''));
 export const TEST_DELIVERY_MINOR=395,TEST_FREE_DELIVERY_FROM=5000;
 const NO_DELIVERY=/^(?:BT|GY|JE|IM)\d/i;
 
@@ -33,7 +36,7 @@ export function testConnectors({service,workspaceId,now=()=>Date.now(),baseUrl='
   return counts;};
  const variantsOf=async(item:Item):Promise<Variant[]>=>{const f=await faults();const counts=await held();
   return item.variants.map(v=>{const stock=(f.stock?.[v.sku]??v.stock)-(counts[v.variant_id]||0);return {variant_id:v.variant_id,product_id:item.product_id,title:item.title,variant_title:v.variant_title,sku:v.sku,price_minor:f.price?.[v.sku]??v.price,currency:'GBP',available:Math.max(0,stock),purchasable:stock>0,checked_at:iso(now())};});};
- const product=async(item:Item):Promise<Product>=>({product_id:item.product_id,title:item.title,description:item.description,image_url:'',variants:await variantsOf(item),related:item.related||[]});
+ const product=async(item:Item):Promise<Product>=>({product_id:item.product_id,title:item.title,description:item.description,image_url:'',url:testProductUrl(item.product_id),variants:await variantsOf(item),related:item.related||[]});
  const totals=(lines:OrderLine[]):Totals=>{const subtotal=lines.reduce((sum,l)=>sum+l.unit_price_minor*l.quantity,0);const delivery=subtotal>=TEST_FREE_DELIVERY_FROM||!subtotal?0:TEST_DELIVERY_MINOR;const total=subtotal+delivery;
   return {subtotal_minor:subtotal,delivery_minor:delivery,tax_minor:Math.round(total-total/1.2),tax_included:true,total_minor:total,currency:'GBP',delivery_label:delivery?'Standard delivery (2 to 4 working days)':'Free standard delivery (2 to 4 working days)'};};
  const status=(row:any):StoreOrderStatus=>({store_order_id:row.ref,order_number:row.payload.paid?row.payload.order_number:row.payload.pending_number,confirmed:!!row.payload.paid,paid:!!row.payload.paid,cancelled:!!row.payload.cancelled,financial_status:row.payload.paid?'PAID':row.payload.cancelled?'VOIDED':'PENDING',fulfilment_status:row.payload.fulfilment||'UNFULFILLED',tracking:row.payload.tracking||[],email:row.payload.email,total_minor:row.payload.total_minor,currency:'GBP',engage_order_id:row.payload.engage_order_id,created_at:row.created_date});
@@ -69,6 +72,7 @@ export function testConnectors({service,workspaceId,now=()=>Date.now(),baseUrl='
   async getOrder(id){const row=await find('order',id);return row?status(row):null;},
   async lookupOrder(number){const clean=String(number).replace(/^#/,'');const row=(await all('order')).find(r=>r.payload.paid&&r.payload.order_number==='#'+clean);return row?status(row):null;},
   async listOrders(since){return (await all('order')).filter(r=>r.created_date>=since).map(status);},
+  async productHosts(){return [new URL(TEST_STORE_ORIGIN).hostname];},
  };
  const paymentStatus=(row:any):PaymentStatus=>({session_id:row.ref,status:row.payload.status,transaction_id:row.payload.transaction_id||'',amount_minor:row.payload.amount_minor,currency:row.payload.currency,engage_order_id:row.payload.engage_order_id});
  const payments:PaymentConnector={
