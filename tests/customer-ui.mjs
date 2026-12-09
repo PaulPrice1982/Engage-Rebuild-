@@ -1073,6 +1073,8 @@ console.log('9 small talk staff rule checks passed.');
  const calls=[];
  const invoke=async(name,body)=>{calls.push({name,body});if(body.action==='previewCsv')return {data:preview};
   if(body.action==='importCsv')return {data:{...view,message:'Import finished: 1 item added, 0 items updated, 1 row skipped.',result:{created:1,updated:0,errors:[{line:3,errors:['The title is missing.']}]}}};
+  if(body.action==='refreshFeed')return {data:{...view,feed:{url:'https://feeds.example.invalid/list.csv',interval_hours:168,last_run_at:'2026-12-09T10:00:00Z',next_run_at:'2026-12-16T10:00:00Z',last_status:'partial',
+   last_error:'This read would have removed 11 items of the 20 items that came from your feed, more than half, so they were kept in case the feed is broken or cut short.',last_counts:{created:0,updated:9,removed:0,skipped:0,held:11}},message:'Feed read.'}};
   if(body.action==='saveFeed')return {data:{...view,feed:{url:body.url,interval_hours:body.interval,last_run_at:'',next_run_at:'2026-12-09T10:00:00Z',last_status:'',last_error:'',last_counts:null},message:'Feed saved.'}};
   return {data:view};};
  const icons=Object.fromEntries(['Download','EyeOff','Eye','Loader2','Pencil','Plus','RefreshCw','Trash2','Upload'].map(name=>[name,name]));
@@ -1127,6 +1129,10 @@ console.log('9 small talk staff rule checks passed.');
  ccheck(calls.at(-1).body.action==='saveFeed'&&calls.at(-1).body.url==='https://feeds.example.invalid/list.csv'&&calls.at(-1).body.interval===168,'the feed is saved with its schedule');
  tree=panel.render(props);
  ccheck(ui.words(tree).includes('Not read yet.')&&!!ui.byText(tree,'Refresh now')&&!!ui.byText(tree,'Remove feed'),'a saved feed can be read now or removed');
+ await ui.byText(tree,'Refresh now').props.onClick();tree=panel.render(props);
+ ccheck(ui.words(tree).includes('more than half, so they were kept'),'a read that held items back says why');
+ await ui.byText(tree,'Read the feed and remove the missing items').props.onClick();
+ ccheck(calls.at(-1).body.action==='refreshFeed'&&calls.at(-1).body.confirmRemoval===true,'the owner can confirm the removal');
  console.log(catChecks+' catalogue page checks passed.');
 }
 // v0.7 widget e2e (real browser run, iPhone 14, iPad, desktop): the visitor chat at /widget made two console sign-in

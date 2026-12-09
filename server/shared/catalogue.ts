@@ -18,7 +18,7 @@ import {recordStaffAudit} from './staff-audit.ts';
 import {secureRequest} from './detent-actions-net.ts';
 
 export type CatalogueCard={type:'listing';id:string;title:string;url:string;image_url:string;price:number|null;currency:string;summary:string;facts:{label:string;value:string}[]};
-export type CatalogueFilters={price_min?:number;price_max?:number;attributes?:Record<string,string>};
+export type CatalogueFilters={price_min?:number|string;price_max?:number|string;attributes?:Record<string,string>};
 
 export const CATALOGUE_MAX_ITEMS=1000;
 export const SEARCH_SCAN_CAP=1000;
@@ -56,20 +56,37 @@ export function safeHttps(raw:unknown){
 const clean=(value:unknown,max:number)=>String(value??'').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,'').replace(/\s+/g,' ').trim().slice(0,max);
 export const attributeKey=(raw:unknown)=>String(raw??'').normalize('NFKD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,ATTR_KEY_MAX);
 const headerKey=(raw:unknown)=>{const key=attributeKey(raw);return ALIASES[key]||key;};
-// Reads the first amount in a price as written in listings: '£350,000', '350000.00', '1,250 pcm', '245000 GBP',
-// 'Offers over £400,000', 'Guide price £350,000', '400k' and '1.5m' are all read. A pound sign that arrived as the
-// replacement character (a Windows-1252 file read as UTF-8, as Excel's UK CSV export is) is ignored like any other
-// symbol. A price with no amount ('POA', 'Price on application') or an amount that cannot be right is never an error:
-// the item is kept with no price and a warning, so one odd price never drops a listing (or, for a feed, deletes it).
-const PRICE_AMOUNT=/(\d+(?:\.\d+)?)\s*(k|m|mn|million|thousand)?(?![a-z0-9])/;
+// Reads the price from text as written in listings: '£350,000', '350000.00', '1,250 pcm', '245000 GBP', 'Offers over
+// £400,000', 'Guide price £350,000', '400k' and '1.5m' are all read. A pound sign that arrived as the replacement
+// character (a Windows-1252 file read as UTF-8, as Excel's UK CSV export is) counts as a currency sign. Rules:
+//  - a percentage is never a price ('Reduced 10% £300,000' is 300,000);
+//  - when amounts carry a currency sign (£ $ € or the replacement character), only those are candidates: the one after
+//    "now" if there is one ('Was £350,000 now £300,000'), the last one when the text says was, reduced from or
+//    previously, otherwise the first ('Sleeps 6, £900 pw' is 900, '12 months £500' is 500);
+//  - with no currency sign, a single amount is the price; several amounts with none marked as the price are not
+//    guessed;
+//  - a negative amount is not a price.
+// A price Engage cannot read is never an error: the item is kept with no price and a warning, so one odd price never
+// drops a listing (or, for a feed, deletes it).
+const PRICE_AMOUNTS=/(-\s*)?([£$€�]\s*)?(\d+(?:\.\d+)?)\s*(k|m|mn|million|thousand|%|per\s*cent|percent)?(?![a-z0-9])/g;
 export function readPrice(raw:unknown):{price:number|null,warning?:string}{
- const noPrice=(text:string)=>({price:null,warning:'The price "'+clean(text,30)+'" has no amount Engage can read, so the item is shown without a price.'});
+ const noPrice=(text:string,why='has no amount Engage can read')=>({price:null,warning:'The price "'+clean(text,30)+'" '+why+', so the item is shown without a price.'});
  if(raw===null||raw===undefined)return {price:null};
  if(typeof raw==='number')return Number.isFinite(raw)&&raw>=0&&raw<=1e12?{price:Math.round(raw*100)/100}:noPrice(String(raw));
  const text=String(raw).trim();if(!text)return {price:null};
  const plain=text.toLowerCase().replace(/(?<=\d)[,\s](?=\d{3}(?!\d))/g,'');
- const match=PRICE_AMOUNT.exec(plain);if(!match)return noPrice(text);
- const unit=match[2]||'',value=Number(match[1])*(unit==='k'||unit==='thousand'?1e3:unit?1e6:1);
+ const amounts=[...plain.matchAll(PRICE_AMOUNTS)].map(m=>({index:m.index||0,negative:!!m[1],marked:!!m[2],number:Number(m[3]),unit:(m[4]||'').replace(/\s+/g,'')}))
+  .filter(a=>a.unit!=='%'&&a.unit!=='percent');
+ if(!amounts.length)return noPrice(text);
+ const marked=amounts.filter(a=>a.marked);
+ let pick;
+ if(marked.length){
+  const now=/\bnow\b/.exec(plain);
+  pick=(now&&marked.find(a=>a.index>now.index))||(/\b(was|reduced from|previously)\b/.test(plain)?marked[marked.length-1]:marked[0]);
+ }else if(amounts.length===1)pick=amounts[0];
+ else return noPrice(text,'has more than one amount and none is marked with a currency sign');
+ if(pick.negative)return noPrice(text,'is below zero');
+ const value=pick.number*(pick.unit==='k'||pick.unit==='thousand'?1e3:pick.unit?1e6:1);
  return Number.isFinite(value)&&value<=1e12?{price:Math.round(value*100)/100}:noPrice(text);
 }
 
@@ -171,22 +188,26 @@ export async function previewImport(service:any,workspaceId:string,rows:Array<{l
 //    the 1,000 item limit that replaces listings frees their places before the new ones are added. An item is kept
 //    when a row that failed its checks this time names its source_key or link (it is still listed, just with a
 //    problem), and nothing is removed unless the feed has at least one usable row.
+//  - Mass-removal guard: when one read would remove more than half of the items that came from the feed, and more
+//    than MASS_REMOVAL_MIN of them, they are kept (counted as `held`) and the read is marked partial, because a feed
+//    that suddenly lists far fewer items is more often broken or cut short than really emptied. The owner confirms with
+//    "Read the feed and remove the missing items" on the page (allowMassRemoval).
 //  - A feed that lists an item you uploaded or added by hand updates it but does not take it over.
 //  - A matched item keeps its hidden or shown state. A CSV upload may set it with a status column; a feed never shows
 //    an item you hid.
-export async function applyImport(service:any,workspaceId:string,rows:Array<{line:number}&ItemCheck>,{source,actor='',now=new Date().toISOString()}:{source:'csv'|'feed',actor?:string,now?:string}){
+export const MASS_REMOVAL_MIN=10;
+export async function applyImport(service:any,workspaceId:string,rows:Array<{line:number}&ItemCheck>,{source,actor='',now=new Date().toISOString(),allowMassRemoval=false}:{source:'csv'|'feed',actor?:string,now?:string,allowMassRemoval?:boolean}){
  const entity=service.entities.CatalogueItem,existing=await workspaceItems(service,workspaceId),index=itemIndex(existing);
- let total=existing.length,created=0,updated=0,removed=0,full=0;const errors:Array<{line:number,errors:string[]}>=[];
+ let total=existing.length,created=0,updated=0,removed=0,full=0,held=0,feedItems=0;const errors:Array<{line:number,errors:string[]}>=[];
  const usable=rows.filter(row=>row.item);
  if(source==='feed'&&usable.length){
   const listed=new Set<string>();for(const row of usable){const match=index.find(row.item);if(match)listed.add(match.id);}
   const stillNamed=new Set<string>();
   for(const row of rows)if(!row.item&&row.ref){if(row.ref.source_key)stillNamed.add('key:'+lower(row.ref.source_key));if(row.ref.url)stillNamed.add('url:'+lower(row.ref.url));}
-  for(const row of existing){
-   if(row.source!=='feed'||listed.has(row.id))continue;
-   if((row.source_key&&stillNamed.has('key:'+lower(row.source_key)))||stillNamed.has('url:'+lower(row.url)))continue;
-   await entity.delete(row.id);index.drop(row);removed++;total--;
-  }
+  const fromFeed=existing.filter((row:any)=>row.source==='feed');feedItems=fromFeed.length;
+  const stale=fromFeed.filter((row:any)=>!listed.has(row.id)&&!((row.source_key&&stillNamed.has('key:'+lower(row.source_key)))||stillNamed.has('url:'+lower(row.url))));
+  if(!allowMassRemoval&&stale.length>MASS_REMOVAL_MIN&&stale.length*2>fromFeed.length)held=stale.length;
+  else for(const row of stale){await entity.delete(row.id);index.drop(row);removed++;total--;}
  }
  for(const row of rows){
   if(!row.item){errors.push({line:row.line,errors:row.errors});continue;}
@@ -205,7 +226,7 @@ export async function applyImport(service:any,workspaceId:string,rows:Array<{lin
   const saved=await entity.create({workspace_id:workspaceId,status:'active',...fields});total++;created++;
   index.add(saved);
  }
- return {created,updated,removed,errors,full,at:now};
+ return {created,updated,removed,errors,full,held,feedItems,at:now};
 }
 
 // ---- Feeds ----
@@ -253,6 +274,9 @@ export async function fetchFeed(rawUrl:string,{fetcher=secureRequest}:{fetcher?:
 const plural=(n:number,word:string)=>n.toLocaleString('en-GB')+' '+word+(n===1?'':'s');
 const listErrors=(errors:Array<{line:number,errors:string[]}>)=>errors.slice(0,3).map(row=>'Item '+row.line+': '+row.errors.join(' ')).join(' ');
 // The plain words saved as last_error after a read that skipped items: the reason the catalogue was full comes first.
+export function heldMessage(held:number,total:number){
+ return 'This read would have removed '+plural(held,'item')+' of the '+plural(total,'item')+' that came from your feed, more than half, so they were kept in case the feed is broken or cut short. If the feed really is shorter now, select Read the feed and remove the missing items.';
+}
 export function skippedMessage(result:{errors:Array<{line:number,errors:string[]}>,full:number}){
  if(!result.errors.length)return '';
  const full=fullError(),other=result.errors.filter(row=>!row.errors.includes(full));
@@ -265,28 +289,32 @@ const noLock:Lock=async(_key,work)=>work();
 // Reads the feed and imports it. The network read happens first, outside any lock, so no transaction is held open
 // while the feed loads. Then, inside lock('catalogue:<workspace>'), the workspace is read again: if the feed address
 // was changed or removed meanwhile, nothing is imported or written (the new address keeps its own schedule). Otherwise
-// the import, the audit event (one per read, with counts and the feed's host only) and the feed status are written
-// under the same lock that saveFeed, removeFeed and the page's changes take. Returns the feed summary.
-export async function refreshFeed(service:any,workspace:any,{lock=noLock,fetcher,now=new Date(),actor='catalogue-feed'}:{lock?:Lock,fetcher?:typeof secureRequest,now?:Date,actor?:string}={}){
+// the import, the feed status (next read worked out from the interval saved now, not when the read began) and one
+// audit event per read, failed reads included (counts or the reason, and the feed's host only), are written under the
+// same lock that saveFeed, removeFeed and the page's changes take. Returns the feed summary.
+export async function refreshFeed(service:any,workspace:any,{lock=noLock,fetcher,now=new Date(),actor='catalogue-feed',allowMassRemoval=false}:{lock?:Lock,fetcher?:typeof secureRequest,now?:Date,actor?:string,allowMassRemoval?:boolean}={}){
  const feed=workspace?.catalogue_feed||{};
  if(!feed.url)return {...feed,last_status:'failed',last_error:'No feed address is saved.'};
- const interval=feedInterval(feed.interval_hours),nextRun=interval?new Date(now.getTime()+interval*3_600_000).toISOString():'';
  const fetched=await fetchFeed(feed.url,{fetcher});
  return lock('catalogue:'+workspace.id,async()=>{
   const current=await service.entities.Workspace.get(workspace.id).catch(()=>null);
   if(!current||current.catalogue_feed?.url!==feed.url)return {...(current?.catalogue_feed||{}),last_status:'replaced',last_error:'The feed address changed while it was being read, so this read was not used.'};
+  const interval=feedInterval(current.catalogue_feed.interval_hours),nextRun=interval?new Date(now.getTime()+interval*3_600_000).toISOString():'';
   const finish=async(patch:any)=>{
-   const next={...current.catalogue_feed,last_run_at:now.toISOString(),next_run_at:nextRun,...patch};
-   await service.entities.Workspace.update(workspace.id,{catalogue_feed:next});return next;
+   const next={...current.catalogue_feed,last_run_at:now.toISOString(),next_run_at:nextRun,refresh_started_at:'',...patch};
+   await service.entities.Workspace.update(workspace.id,{catalogue_feed:next});
+   await recordStaffAudit(service,{workspaceId:workspace.id,actor,action:'catalogue.feed_import',after:{host:feedHost(feed.url),status:next.last_status,...(patch.last_counts||{}),
+    ...(next.last_status==='failed'?{reason:String(next.last_error||'').slice(0,300)}:{})}}).catch(()=>{});
+   return next;
   };
   if('error' in fetched)return finish({last_status:'failed',last_error:fetched.error});
   const parsed=parseFeedBody(fetched.body,fetched.contentType);
   if(parsed.error)return finish({last_status:'failed',last_error:parsed.error});
   if(!parsed.rows.some(row=>row.item))return finish({last_status:'failed',last_error:parsed.rows.length?'No item in the feed could be used, so your catalogue was left as it was. '+listErrors(parsed.rows.filter(row=>!row.item)):'The feed has no items, so your catalogue was left as it was.'});
-  const result=await applyImport(service,workspace.id,parsed.rows,{source:'feed',actor,now:now.toISOString()});
-  const counts={created:result.created,updated:result.updated,removed:result.removed,skipped:result.errors.length};
-  await recordStaffAudit(service,{workspaceId:workspace.id,actor,action:'catalogue.feed_import',after:{host:feedHost(feed.url),...counts}}).catch(()=>{});
-  return finish({last_status:result.errors.length?'partial':'ok',last_error:skippedMessage(result),last_counts:counts});
+  const result=await applyImport(service,workspace.id,parsed.rows,{source:'feed',actor,now:now.toISOString(),allowMassRemoval});
+  const counts={created:result.created,updated:result.updated,removed:result.removed,skipped:result.errors.length,held:result.held};
+  const message=[result.held?heldMessage(result.held,result.feedItems):'',skippedMessage(result)].filter(Boolean).join(' ');
+  return finish({last_status:result.errors.length||result.held?'partial':'ok',last_error:message,last_counts:counts});
  });
 }
 export const feedHost=(url:string)=>{try{return new URL(url).hostname;}catch{return '';}};
@@ -326,7 +354,7 @@ const STOP=new Set(['a','an','and','any','are','at','be','can','do','for','from'
  'least','most','than','more','less','max','maximum','min','minimum','upto','below','above','budget','cheaper','price']);
 const NUMBER_WORDS:Record<string,string>={one:'1',two:'2',three:'3',four:'4',five:'5',six:'6',seven:'7',eight:'8',nine:'9',ten:'10',eleven:'11',twelve:'12'};
 const wordNumbers=(text:string)=>text.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g,word=>NUMBER_WORDS[word]);
-const terms=(query:string)=>[...new Set(fold(query).split(/[^a-z0-9]+/).filter(word=>word.length>=2&&!STOP.has(word)&&!/^\d+$/.test(word)).map(word=>word.length>3&&word.endsWith('s')&&!word.endsWith('ss')?word.slice(0,-1):word))].slice(0,12);
+const terms=(query:string)=>[...new Set(fold(query).split(/[^a-z0-9]+/).filter(word=>word.length>=2&&!STOP.has(word)&&!/^\d+(?:k|m|mn)?$/.test(word)).map(word=>word.length>3&&word.endsWith('s')&&!word.endsWith('ss')?word.slice(0,-1):word))].slice(0,12);
 const firstNumber=(value:unknown)=>{const match=/-?\d+(?:\.\d+)?/.exec(wordNumbers(String(value??'')).replace(/,/g,''));return match?Number(match[0]):NaN;};
 const singular=(key:string)=>key.endsWith('s')&&!key.endsWith('ss')?key.slice(0,-1):key;
 // Attribute filter rule (tolerant matching):
@@ -375,19 +403,35 @@ export function keywordScore(row:any,words:string[],phrase=''){
  if(score&&whole.length>=4&&title.includes(' '+whole))score+=2;
  return score;
 }
-// A visitor's own words, when the assistant passes no filters: "3 bed", "three bedrooms" or "at least 3 bedrooms"
-// becomes a bedrooms filter (at least that many), and "under £400k", "up to 400,000", "over £250,000" or "between
-// £300k and £400k" becomes a price range. A number is read as a price only with a pound sign, a k or m, or when it is
-// 1,000 or more. The words used are taken out of the keywords. A filter the assistant passes always wins.
+// A visitor's own words, when the assistant passes no filters: "3 bed", "3-4 bed", "three bedrooms" or "at least 3
+// bedrooms" becomes a bedrooms filter (at least the lower number), and "under £400k", "up to 400,000", "budget
+// £400k", "£400k max", "over £250,000", "£250k+" or "between £300k and £400k" becomes a price range. Each phrase is
+// tried at every place it occurs until one is a price, so "up to 4 guests under £500" reads 500. A number is a price
+// only with a pound sign, a k or m, or when it is 1,000 or more; never when a unit follows it ("1500 sq ft", "5 miles",
+// "4 guests"), and a bare year after "from" ("from 2015") is a year. The words used are taken out of the keywords. A
+// filter the assistant passes always wins.
 const AMOUNT='(£?\\s*\\d[\\d,]*(?:\\.\\d+)?\\s*(?:k|m|mn|million|thousand)?)(?![a-z0-9])';
+const NOT_MONEY=/^\s*(?:sq\b|sq\.|square|ft\b|feet|foot|m2|sqm|acres?|hectares?|miles?|mi\b|mins?|minutes?|km|kilomet|metres?|meters?|years?|yrs?|guests?|people|persons?|adults?|children|beds?\b|bedrooms?|baths?|bathrooms?|rooms?|nights?|weeks?|months?|days?|hours?|seats?|doors?|berths?)/;
 const looksLikePrice=(text:string)=>/£|\d\s*(k|m|mn|million|thousand)$/.test(text.trim())||firstNumber(text)>=1000;
+const isBareYear=(text:string)=>/^\s*(19|20)\d\d\s*$/.test(text);
 export function queryHints(query:string){
  let text=wordNumbers(fold(query));const hints:{bedrooms?:number,price_min?:number,price_max?:number}={};
- const take=(pattern:RegExp,use:(match:RegExpExecArray)=>boolean)=>{const match=pattern.exec(text);if(match&&use(match))text=text.slice(0,match.index)+' '+text.slice(match.index+match[0].length);};
- take(new RegExp('\\bbetween\\s+'+AMOUNT+'\\s+(?:and|to|-)\\s+'+AMOUNT),m=>{if(!looksLikePrice(m[1])&&!looksLikePrice(m[2]))return false;const a=readPrice(m[1]).price,b=readPrice(m[2]).price;if(a===null||b===null)return false;hints.price_min=Math.min(a,b);hints.price_max=Math.max(a,b);return true;});
- take(new RegExp('\\b(?:under|below|less than|up to|upto|max(?:imum)?|no more than|at most|cheaper than|within)\\s+'+AMOUNT),m=>{const p=readPrice(m[1]).price;if(!looksLikePrice(m[1])||p===null)return false;hints.price_max=p;return true;});
- take(new RegExp('\\b(?:over|above|more than|at least|from|min(?:imum)?|starting at)\\s+'+AMOUNT),m=>{const p=readPrice(m[1]).price;if(!looksLikePrice(m[1])||p===null)return false;hints.price_min=p;return true;});
- take(/\b(?:at least\s+|min(?:imum)?\s+)?(\d{1,2})\s*(?:\+|plus)?\s*(?:or more\s+)?(?:-\s*)?(?:bed|beds|bedroom|bedrooms|bedroomed|br)\b/,m=>{hints.bedrooms=Number(m[1]);return true;});
+ // Tries every match of the pattern in turn; the first one `use` accepts is taken out of the text.
+ const take=(pattern:string,use:(match:RegExpExecArray,after:string)=>boolean)=>{
+  const all=new RegExp(pattern,'g');let match:RegExpExecArray|null;
+  while((match=all.exec(text))){
+   if(use(match,text.slice(match.index+match[0].length))){text=text.slice(0,match.index)+' '+text.slice(match.index+match[0].length);return;}
+   if(!match[0])all.lastIndex++;
+  }
+ };
+ const price=(amount:string,after:string)=>looksLikePrice(amount)&&!NOT_MONEY.test(after)?readPrice(amount).price:null;
+ take('\\bbetween\\s+'+AMOUNT+'\\s+(?:and|to|-)\\s+'+AMOUNT,(m,after)=>{if(!looksLikePrice(m[1])&&!looksLikePrice(m[2]))return false;if(NOT_MONEY.test(after))return false;
+  const a=readPrice(m[1]).price,b=readPrice(m[2]).price;if(a===null||b===null)return false;hints.price_min=Math.min(a,b);hints.price_max=Math.max(a,b);return true;});
+ take('\\b(?:under|below|less than|up to|upto|max(?:imum)?|no more than|at most|cheaper than|within|budget(?:\\s+(?:of|is|around|about))?)\\s+'+AMOUNT,(m,after)=>{const p=price(m[1],after);if(p===null)return false;hints.price_max=p;return true;});
+ take('(?<![\\d.,£])'+AMOUNT+'\\s*(?:max(?:imum)?|or less|or under|tops|at most)(?![a-z0-9])',(m)=>{if(hints.price_max!==undefined)return false;const p=price(m[1],'');if(p===null)return false;hints.price_max=p;return true;});
+ take('\\b(over|above|more than|at least|from|min(?:imum)?|starting at)\\s+'+AMOUNT,(m,after)=>{if(m[1]==='from'&&isBareYear(m[2]))return false;const p=price(m[2],after);if(p===null)return false;hints.price_min=p;return true;});
+ take('(?<![\\d.,£])'+AMOUNT+'\\s*(?:\\+|or more|plus|upwards)(?![a-z0-9])',(m,after)=>{if(hints.price_min!==undefined)return false;const p=price(m[1],after);if(p===null)return false;hints.price_min=p;return true;});
+ take('\\b(?:at least\\s+|min(?:imum)?\\s+)?(\\d{1,2})(?:\\s*(?:-|to)\\s*\\d{1,2})?\\s*(?:\\+|plus)?\\s*(?:or more\\s+)?(?:-\\s*)?(?:bed|beds|bedroom|bedrooms|bedroomed|br)\\b',m=>{hints.bedrooms=Number(m[1]);return true;});
  return {hints,rest:text};
 }
 // The number of bedrooms of an item: its bedrooms detail, otherwise "3 bedroom" or "three bed" in its title or summary.

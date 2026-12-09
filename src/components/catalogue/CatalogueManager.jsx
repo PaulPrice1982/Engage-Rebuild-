@@ -182,6 +182,7 @@ export default function CatalogueManager({ workspace }) {
         {feed && <p className="ep-small" aria-label="Feed status">{feed.last_run_at
           ? 'Last read ' + formatDateTime(feed.last_run_at) + ': ' + (feed.last_status === 'failed' ? 'not imported. ' + feed.last_error : plural(feed.last_counts?.created || 0, 'item') + ' added, ' + plural(feed.last_counts?.updated || 0, 'item') + ' updated, ' + plural(feed.last_counts?.removed || 0, 'item') + ' removed.' + (feed.last_error ? ' ' + feed.last_error : ''))
           : 'Not read yet.'}{feed.next_run_at && feed.interval_hours ? ' Next read after ' + formatDateTime(feed.next_run_at) + '.' : ''}</p>}
+        {feed?.last_counts?.held > 0 && <Button variant="outline" disabled={busy} onClick={() => run('refreshFeed', { confirmRemoval: true })}>Read the feed and remove the missing items</Button>}
       </section>
 
       <section className="space-y-2" aria-label="Your items">

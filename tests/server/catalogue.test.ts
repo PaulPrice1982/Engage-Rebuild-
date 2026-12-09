@@ -48,7 +48,7 @@ const workspaces=[{id:'A',owner_email:'owner@example.com',admin_emails:['admin@e
 function withAudit(service:any){
  return {...service,entities:new Proxy(service.entities,{get(target,name:string){const entity=target[name];return name==='StaffAuditEvent'?{...entity,list:(sort:string,limit:number)=>entity.filter({},sort,limit)}:entity;}})};
 }
-async function fixture({user=OWNER as any,seed={} as any}={}){
+async function fixture({user=OWNER as any,seed={} as any,lock=null as any}={}){
  const f=memoryService({Workspace:structuredClone(workspaces),CatalogueItem:structuredClone(SEED),StaffAuditEvent:[],...seed});
  const service=withAudit(f.service);
  const file='server/functions/manageCatalogue/entry.ts',deps:any={};
@@ -56,7 +56,7 @@ async function fixture({user=OWNER as any,seed={} as any}={}){
   const ref=match[2];
   if(ref.endsWith('/runtime/client.ts'))deps[ref]={createClientFromRequest:()=>({asServiceRole:service})};
   else if(ref.endsWith('/shared/pilot.ts'))deps[ref]={requestUser:async()=>user};
-  else if(ref.endsWith('/runtime/store.ts'))deps[ref]={atomic:f.lock};
+  else if(ref.endsWith('/runtime/store.ts'))deps[ref]={atomic:lock||f.lock};
   else deps[ref]=await import(pathToFileURL(path.resolve(path.dirname(file),ref)).href);
  }
  const handler=(await loadSource(file,deps)).default;
@@ -171,7 +171,7 @@ test('feed: a stubbed fetch imports a JSON feed, a later read removes items no l
  const fetcher:any=async(request:any)=>{requests.push(request);return {status:200,headers:{'content-type':'application/json'},body,bytes:Buffer.byteLength(body),url:request.url,redirects:0};};
  const now=new Date('2026-12-09T10:00:00Z');
  const first=await refreshFeed(service,tables.Workspace[0],{fetcher,now});
- assert.equal(first.last_status,'partial');assert.deepEqual(first.last_counts,{created:2,updated:1,removed:0,skipped:1});
+ assert.equal(first.last_status,'partial');assert.deepEqual(first.last_counts,{created:2,updated:1,removed:0,skipped:1,held:0});
  assert.deepEqual([tables.CatalogueItem.find((row:any)=>row.id==='mine').price,tables.CatalogueItem.find((row:any)=>row.id==='mine').source],[99,'manual'],'the feed updates a hand-added item with the same link but does not take it over');
  assert.equal(requests[0].allowedHost,'feeds.example.co.uk','only the feed\'s own host may be reached');
  assert.ok(requests[0].timeoutMs<=15000&&requests[0].maxBytes<=FEED_MAX_BYTES&&requests[0].byteLimit===FEED_MAX_BYTES,'time and size limits are passed to the checked request');
@@ -180,7 +180,7 @@ test('feed: a stubbed fetch imports a JSON feed, a later read removes items no l
  assert.deepEqual([l1.title,l1.source,l1.attributes],['Flat one','feed',{bedrooms:'2',town:'Leeds'}]);
  body=JSON.stringify([{id:'L1',title:'Flat one',url:'https://agent.example.co.uk/l1',price:195000}]);
  const second=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-10T10:00:00Z')});
- assert.deepEqual(second.last_counts,{created:0,updated:1,removed:1,skipped:0});
+ assert.deepEqual(second.last_counts,{created:0,updated:1,removed:1,skipped:0,held:0});
  assert.deepEqual(tables.CatalogueItem.map((row:any)=>row.title).sort(),['Added by hand','Flat one'],'the item dropped from the feed is removed; the hand-added item stays even though the feed no longer lists it');
  body='[]';
  const empty=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-11T10:00:00Z')});
@@ -314,15 +314,21 @@ test('feed at the 1,000 item limit: listings it replaces are removed first, so t
  // The feed re-keys every listing (new references and links): sold listings must go and the new ones must arrive.
  let feed=Array.from({length:600},(_,i)=>listing('NEW-'+i));
  const fetcher=jsonFetcher(()=>feed);
- const first=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-09T10:00:00Z')});
+ // Removing all 600 at once trips the mass-removal guard first (more than half of the feed's items): nothing is
+ // removed until the owner confirms, which the page sends as allowMassRemoval.
+ const guarded=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-09T09:00:00Z')});
+ assert.equal(guarded.last_status,'partial');assert.equal(guarded.last_counts.held,600);
+ assert.match(guarded.last_error,/^This read would have removed 600 items of the 600 items that came from your feed, more than half, so they were kept/);
+ assert.ok(tables.CatalogueItem.filter((row:any)=>String(row.source_key).startsWith('OLD-')).length===600,'nothing removed without confirmation');
+ const first=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-09T10:00:00Z'),allowMassRemoval:true});
  assert.equal(first.last_status,'ok',first.last_error);
- assert.deepEqual(first.last_counts,{created:600,updated:0,removed:600,skipped:0});
+ assert.deepEqual(first.last_counts,{created:600,updated:0,removed:600,skipped:0,held:0});
  assert.equal(tables.CatalogueItem.length,1000);
  assert.ok(!tables.CatalogueItem.some((row:any)=>String(row.source_key).startsWith('OLD-')),'no sold listing stays live');
  // At exactly 1,000 items, one listing replaced by another arrives in the same read, not a cycle later.
  feed=[...feed.slice(1),listing('NEW-600')];
  const swap=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-10T10:00:00Z')});
- assert.equal(swap.last_status,'ok',swap.last_error);assert.deepEqual(swap.last_counts,{created:1,updated:599,removed:1,skipped:0});
+ assert.equal(swap.last_status,'ok',swap.last_error);assert.deepEqual(swap.last_counts,{created:1,updated:599,removed:1,skipped:0,held:0});
  // Five more listings than there is room for: the reason is in last_error, not just a count.
  feed=[...feed,...Array.from({length:5},(_,i)=>listing('EXTRA-'+i))];
  const over=await refreshFeed(service,tables.Workspace[0],{fetcher,now:new Date('2026-12-11T10:00:00Z')});
@@ -347,7 +353,7 @@ test('prices as listings write them: words, k and m, a trailing currency and a m
  assert.equal(tables.CatalogueItem.length,3);
  feed=[listing('L1',{price:'POA'}),{id:'L2',url:'https://agent.example.co.uk/L2',title:''},{url:'https://agent.example.co.uk/L4',title:'',price:'x'}];
  const result=await refreshFeed(service,tables.Workspace[0],{fetcher});
- assert.deepEqual(result.last_counts,{created:0,updated:1,removed:1,skipped:2});
+ assert.deepEqual(result.last_counts,{created:0,updated:1,removed:1,skipped:2,held:0});
  assert.deepEqual(tables.CatalogueItem.map((row:any)=>row.source_key).sort(),['L1','L2'],'L3 is gone; L2 stays because a row still names it');
  assert.equal(tables.CatalogueItem.find((row:any)=>row.source_key==='L1').price,null,'POA is stored as no price');
  // The same protection works by link when the failed row has no reference.
@@ -492,7 +498,7 @@ test('page: every change takes the catalogue lock, so two adds at 999 items cann
   assert.equal(second.status,429);assert.match(second.data.error,/less than a minute ago/);
  }finally{net.useDetentActionNetwork(null);}
  await call({action:'removeFeed'});
- assert.deepEqual(keys,['catalogue:A','catalogue:A','catalogue:A','catalogue:A','catalogue:A','catalogue:A'],'upload, hide, delete, save feed, refresh and remove feed each take the lock');
+ assert.deepEqual(keys,Array(8).fill('catalogue:A'),'upload, hide, delete, save feed, each Refresh now claim (two), the read\'s import and remove feed each take the lock');
  assert.deepEqual(auditsOutside,[],'every audit event, the CSV import\'s included, is written inside the lock');
 });
 
@@ -524,4 +530,91 @@ test('feed over the real checked request: byteLimit lets a feed past the 256 KB 
   const moved=await catalogue.fetchFeed('https://feeds.catalogue.test/other-port.csv',{fetcher:local});
   assert.match(String((moved as any).error),/redirects to a different website or port/,'a redirect to another port on the same host is refused');
  }finally{net.useDetentActionNetwork(null);server.close();}
+});
+
+// ---- Second audit follow-up (GO on d5b3842, fixes before release): each test fails on d5b3842 ----
+
+test('prices: percentages are never prices, a currency sign marks the price, "now" wins over "was", several unmarked amounts and negatives give no price',async()=>{
+ const {readPrice}=catalogue;
+ const cases:Array<[unknown,number|null]>=[['Reduced 10% £300,000',300000],['Sleeps 6, £900 pw',900],['12 months £500',500],['Was £350,000 now £300,000',300000],
+  ['Reduced from £400,000 to £375,000',375000],['Now £300,000, was £350,000',300000],['Reduced 10%',null],['10 per cent off £200',200],['£300,000 - £350,000',300000],['-5',null],['-£5',null],['Sleeps 6, 900 pw',null],[-1,null],['�1,250 pcm',1250]];
+ for(const [raw,want] of cases)assert.equal(readPrice(raw).price,want,String(raw));
+ assert.match(String(readPrice('Sleeps 6, 900 pw').warning),/more than one amount and none is marked with a currency sign/);
+ assert.match(String(readPrice('-5').warning),/below zero/);
+});
+
+test('visitor\'s words: every phrase is tried until one is a price; ranges, years, areas, budgets and "max" are read as people write them',async()=>{
+ const {queryHints}=catalogue;
+ assert.deepEqual(queryHints('up to 4 guests under £500').hints,{price_max:500});
+ const miles=queryHints('under 5 miles from the station under £300k');
+ assert.deepEqual(miles.hints,{price_max:300000});assert.ok(!miles.rest.includes('300k'),'the price is not left as a keyword');
+ assert.deepEqual(queryHints('3-4 bed in Leeds').hints,{bedrooms:3},'"3-4 bed" means at least 3');
+ assert.deepEqual(queryHints('cars from 2015').hints,{},'a year after "from" is not a price');
+ assert.deepEqual(queryHints('cars from £2015').hints,{price_min:2015});
+ assert.deepEqual(queryHints('over 1500 sq ft').hints,{},'an area is not a price');
+ assert.deepEqual(queryHints('budget £400k').hints,{price_max:400000});
+ assert.deepEqual(queryHints('£400k max').hints,{price_max:400000});
+ assert.deepEqual(queryHints('£250k+ house').hints,{price_min:250000});
+ const {service}=memoryService({CatalogueItem:structuredClone(SEED)});
+ assert.deepEqual(ids(await searchCatalogue(service,'A','house budget £400k',undefined,10)),['house'],'budget is a price limit and not a keyword');
+});
+
+test('feed: the next read is worked out from the interval saved when the read finishes, and a failed read is audited with the host only',async()=>{
+ const f=memoryService({Workspace:[feedWorkspace()],CatalogueItem:[],StaffAuditEvent:[]});
+ const service=withAudit(f.service);
+ const now=new Date('2026-12-09T10:00:00Z');
+ const fetcher:any=async(request:any)=>{f.tables.Workspace[0].catalogue_feed.interval_hours=6;const body=JSON.stringify([listing('N1')]);return {status:200,headers:{},body,bytes:body.length,url:request.url,redirects:0};};
+ await refreshFeed(service,structuredClone(f.tables.Workspace[0]),{fetcher,now});
+ assert.equal(f.tables.Workspace[0].catalogue_feed.next_run_at,'2026-12-09T16:00:00.000Z','six hours, the interval saved during the read');
+ const down:any=async()=>({status:503,headers:{},body:'',bytes:0,url:'',redirects:0});
+ const failed=await refreshFeed(service,f.tables.Workspace[0],{fetcher:down,now:new Date('2026-12-09T17:00:00Z')});
+ assert.equal(failed.last_status,'failed');
+ const events=f.tables.StaffAuditEvent.filter((row:any)=>row.action==='catalogue.feed_import');
+ assert.equal(events.length,2,'the successful read and the failed read are both audited');
+ const last=JSON.parse(events[1].detail).after;
+ assert.equal(last.status,'failed');assert.equal(last.host,'feeds.example.co.uk');assert.match(last.reason,/HTTP 503/);
+ assert.ok(!events[1].detail.includes('listings.json'),'never the full address');
+});
+
+test('feed: the mass-removal guard keeps the items when a read would remove more than half (and more than 10), until the owner confirms',async()=>{
+ const seedFeed=(count:number)=>Array.from({length:count},(_,i)=>item('g'+i,{title:'Feed '+i,url:'https://agent.example.co.uk/g/'+i,source:'feed',source_key:'G'+i}));
+ // 10 of 15 missing: not more than 10, so they go.
+ let m=memoryService({Workspace:[feedWorkspace()],CatalogueItem:seedFeed(15)});
+ let r=await refreshFeed(m.service,m.tables.Workspace[0],{fetcher:jsonFetcher(()=>Array.from({length:5},(_,i)=>listing('G'+i,{url:'https://agent.example.co.uk/g/'+i})))});
+ assert.deepEqual([r.last_status,r.last_counts.removed,r.last_counts.held],['ok',10,0]);
+ // 11 of 30 missing: not more than half, so they go.
+ m=memoryService({Workspace:[feedWorkspace()],CatalogueItem:seedFeed(30)});
+ r=await refreshFeed(m.service,m.tables.Workspace[0],{fetcher:jsonFetcher(()=>Array.from({length:19},(_,i)=>listing('G'+i,{url:'https://agent.example.co.uk/g/'+i})))});
+ assert.deepEqual([r.last_status,r.last_counts.removed,r.last_counts.held],['ok',11,0]);
+ // 11 of 20 missing: more than half and more than 10, so they are kept and the read is partial.
+ m=memoryService({Workspace:[feedWorkspace()],CatalogueItem:seedFeed(20)});
+ const nine=jsonFetcher(()=>Array.from({length:9},(_,i)=>listing('G'+i,{url:'https://agent.example.co.uk/g/'+i})));
+ r=await refreshFeed(m.service,m.tables.Workspace[0],{fetcher:nine});
+ assert.deepEqual([r.last_status,r.last_counts.removed,r.last_counts.held],['partial',0,11]);
+ assert.match(r.last_error,/would have removed 11 items of the 20 items that came from your feed, more than half, so they were kept.*Read the feed and remove the missing items/);
+ assert.equal(m.tables.CatalogueItem.length,20);
+ r=await refreshFeed(m.service,m.tables.Workspace[0],{fetcher:nine,allowMassRemoval:true});
+ assert.deepEqual([r.last_status,r.last_counts.removed],['ok',11]);assert.equal(m.tables.CatalogueItem.length,9);
+});
+
+test('page: Refresh now claims the read inside the lock, so two at once cannot both read; confirming a large removal may follow at once',async()=>{
+ // A lock that really serialises, as the real store's transaction lock does.
+ let tail:Promise<any>=Promise.resolve();
+ const serial=(_key:string,work:()=>Promise<any>)=>{const run=tail.then(work,work);tail=run.catch(()=>{});return run;};
+ const f=await fixture({lock:serial,seed:{CatalogueItem:Array.from({length:20},(_,i)=>item('g'+i,{title:'Feed '+i,url:'https://agent.example.co.uk/g/'+i,source:'feed',source_key:'G'+i})),
+  Workspace:[{...workspaces[0],catalogue_feed:{url:'https://feeds.example.co.uk/listings.json',interval_hours:24}},workspaces[1]]}});
+ let fetches=0;
+ net.useDetentActionNetwork({lookup:async()=>{fetches++;await new Promise(r=>setTimeout(r,30));return [{address:'10.1.2.3',family:4}];}});
+ try{
+  const both=await Promise.all([f.call({action:'refreshFeed'}),f.call({action:'refreshFeed'})]);
+  assert.deepEqual(both.map(r=>r.status).sort(),[200,429],'only one of two simultaneous Refresh now reads runs');
+  assert.equal(fetches,1,'the feed was fetched once');
+  assert.match(both.find(r=>r.status===429)!.data.error,/being read now|less than a minute ago/);
+  assert.equal(f.tables.Workspace[0].catalogue_feed.refresh_started_at,'','the claim is cleared when the read finishes');
+ }finally{net.useDetentActionNetwork(null);}
+ // A read held back 11 of 20 items; "Read the feed and remove the missing items" may run straight away.
+ Object.assign(f.tables.Workspace[0].catalogue_feed,{last_run_at:new Date().toISOString(),last_counts:{held:11}});
+ const confirmed=await f.call({action:'refreshFeed',confirmRemoval:true});
+ assert.equal(confirmed.status,200,'confirming is not held back by the one-minute wait');
+ assert.equal((await f.call({action:'refreshFeed'})).status,429,'a plain Refresh now still is');
 });

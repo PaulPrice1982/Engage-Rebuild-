@@ -10,7 +10,8 @@
 //   setStatus  { id, status }     'hidden' keeps the item but stops the assistant showing it; 'active' shows it again
 //   delete     { id }
 //   saveFeed   { url, interval }  saves a feed address and how often to refresh it (hours: 6, 12, 24, 168, or 0 for never)
-//   refreshFeed                   reads the feed now (at most once a minute per workspace)
+//   refreshFeed { confirmRemoval? } reads the feed now (at most once a minute per workspace); confirmRemoval lets a
+//                                 read remove more than half of the feed's items (shared/catalogue.ts applyImport)
 //   removeFeed                    forgets the feed address (its items stay until deleted)
 // The function is unlocked (runtime/lock-policy.ts): reading a feed is a network call, so every write takes its own
 // short 'catalogue:<workspace>' lock instead of holding a transaction while the feed loads, and the audit event of a
@@ -112,13 +113,25 @@ export default async function(req:Request){
    return state({message:interval?'Feed saved. It is read within the next 15 minutes, then '+(interval===168?'once a week':interval===24?'once a day':'every '+interval+' hours')+'. Use Refresh now to read it straight away.':'Feed saved. It is only read when you select Refresh now.'});
   }
   if(body.action==='refreshFeed'){
-   const current=await service.entities.Workspace.get(workspace.id);
-   if(!current.catalogue_feed?.url)return fail('Save a feed address first.',400);
-   const last=Date.parse(current.catalogue_feed.last_run_at||'');
-   if(Number.isFinite(last)&&now.getTime()-last<REFRESH_COOLDOWN_MS&&now.getTime()>=last)return fail('The feed was read less than a minute ago. Wait a minute, then select Refresh now again.',429);
-   const result=await refreshFeed(service,current,{lock:(key,work)=>atomic(key,work),actor,now});
+   // The claim is made inside the catalogue lock before the feed is fetched: a second Refresh now within a minute, or
+   // while a read is under way, is refused even when both arrive at once. "Read the feed and remove the missing items"
+   // (confirmRemoval) may follow a read straight away, but not overlap one.
+   const confirm=body.confirmRemoval===true;
+   const claim:any=await lock(async()=>{
+    const current=await service.entities.Workspace.get(workspace.id);
+    const feed=current.catalogue_feed;
+    if(!feed?.url)return {error:'Save a feed address first.',status:400};
+    const recent=(value:unknown)=>{const at=Date.parse(String(value||''));return Number.isFinite(at)&&now.getTime()>=at&&now.getTime()-at<REFRESH_COOLDOWN_MS;};
+    if(recent(feed.refresh_started_at))return {error:'The feed is being read now. Wait a minute, then select Refresh now again.',status:429};
+    if(!confirm&&recent(feed.last_run_at))return {error:'The feed was read less than a minute ago. Wait a minute, then select Refresh now again.',status:429};
+    const claimed={...feed,refresh_started_at:now.toISOString()};
+    await service.entities.Workspace.update(workspace.id,{catalogue_feed:claimed});
+    return {workspace:{...current,catalogue_feed:claimed}};
+   });
+   if(claim.error)return fail(claim.error,claim.status);
+   const result=await refreshFeed(service,claim.workspace,{lock:(key,work)=>atomic(key,work),actor,now,allowMassRemoval:confirm});
    if(result.last_status==='replaced')return state({message:'The feed address changed while it was being read. Select Refresh now to read the new address.'});
-   return state({message:result.last_status==='failed'?'The feed could not be imported: '+result.last_error:'Feed read: '+plural(result.last_counts?.created||0,'item')+' added, '+plural(result.last_counts?.updated||0,'item')+' updated, '+plural(result.last_counts?.removed||0,'item')+' removed.',
+   return state({message:result.last_status==='failed'?'The feed could not be imported: '+result.last_error:'Feed read: '+plural(result.last_counts?.created||0,'item')+' added, '+plural(result.last_counts?.updated||0,'item')+' updated, '+plural(result.last_counts?.removed||0,'item')+' removed.'+(result.last_counts?.held?' '+result.last_error:''),
     feedFailed:result.last_status==='failed'});
   }
   if(body.action==='removeFeed'){
