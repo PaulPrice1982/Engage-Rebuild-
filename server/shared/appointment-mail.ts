@@ -1,3 +1,4 @@
+import {timeFormat} from './tenant-preferences.mjs';
 import {entity,atomic} from '../runtime/store.ts';
 import {sendEmail} from '../runtime/integrations.ts';
 import {randomBytes} from 'node:crypto';
@@ -12,8 +13,10 @@ export async function sendAppointmentConfirmation(requestId:string){
  let sent=false;
  try{
   const workspace=await entity('Workspace').get(claim.workspace_id);
-  const when=new Intl.DateTimeFormat('en-GB',{timeZone:claim.timezone,dateStyle:'full',timeStyle:'short'}).format(new Date(claim.start));
-  const end=new Intl.DateTimeFormat('en-GB',{timeZone:claim.timezone,timeStyle:'short'}).format(new Date(claim.end));
+  // 09/12 audit: the confirmation uses the business's time format (Voice & region), as the assistant does.
+  const hour12=timeFormat(workspace?.time_format)==='12';
+  const when=new Intl.DateTimeFormat('en-GB',{timeZone:claim.timezone,weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'numeric',minute:'2-digit',hour12}).format(new Date(claim.start));
+  const end=new Intl.DateTimeFormat('en-GB',{timeZone:claim.timezone,hour:'numeric',minute:'2-digit',hour12}).format(new Date(claim.end));
   const kind=claim.appointment_kind==='appointment'?'appointment':'callback';
   await sendEmail({to:claim.email,subject:'Your '+kind+' with '+workspace.business_name+' is confirmed',body:'Hi '+claim.name+',\n\nYour '+kind+' with '+workspace.business_name+' is confirmed.\n\n'+when+' – '+end+' ('+claim.timezone+').\n\nReference: '+claim.id+'\n\nPlease contact the business if you need to change this booking.'});sent=true;
  }catch{/* Do not expose provider credentials or SMTP errors to a customer. */}

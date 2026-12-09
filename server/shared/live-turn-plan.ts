@@ -14,6 +14,7 @@
 //    it (claim gating); a question about a settled detail is removed; the question Live asked is recorded as the
 //    outstanding question with its concept and delivered wording (CH02), so repeats, resume and suppression work.
 import {readState,recordFacts,recordQuestion,setQuestionStatus,nonAnswer,conceptFor,settledConcepts,knownWithConcepts} from './conversation-state.ts';
+import {proactiveRouteEntry} from './proactive.ts';
 import {selectRoute,advance,allowedFollowUps,suspendRoute,resumeRoute,finished,applyMemory,classifyIntent,classifyIntents,setWebPosition,guardPosition,noteVisitorAsked} from './conversation-web.ts';
 import {REPEAT_QUESTION_REQUEST,pendingRecord,repeatRecords} from './pending-question.ts';
 import {applicableQuestions} from './bd.ts';
@@ -69,8 +70,8 @@ export function questionConcept(sentence:string,questions:any[]=[]){
 
 // The plan for this turn. ops change the conversation record when the turn is saved; factOps are the visitor's own
 // answers (kept even if a newer message replaces the reply), turnOps are route and question records (not kept then).
-export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
- text:string,channel?:'text'|'voice'}){
+export function liveTurnPlan({conversation,engagement,graph,state,position,text,channel='text',deferTopics=false,proactive=null}:{conversation:any,engagement:any,graph:any,state:any,position:any,deferTopics?:boolean,
+ text:string,channel?:'text'|'voice',proactive?:any}){
  const questions=Array.isArray(engagement?.questions)?engagement.questions:[];
  const factOps:any[]=[],turnOps:any[]=[];let working=readState({conversation_state:state});
  const fact=(op:any)=>{working=op(working);factOps.push(op);},turn=(op:any)=>{working=op(working);turnOps.push(op);};
@@ -87,7 +88,8 @@ export function liveTurnPlan({conversation,engagement,graph,state,position,text,
  let guidance:any=null,askNext:string[]=[],route='',node='',resumed='',suspended='';
  if(graph&&Array.isArray(graph.nodes)&&Array.isArray(graph.routes)&&Array.isArray(graph.edges)){
   const where=guardPosition(graph,position||{route:'',node:'',stack:[]});
-  const entered=selectRoute(graph,{message:text,intent:classifyIntent(text),intents:classifyIntents(text),state:working});
+  // A proactive message linked to a journey starts that route on the visitor's first turn, unless their own words chose one.
+  const entered=selectRoute(graph,{message:text,intent:classifyIntent(text),intents:classifyIntents(text),state:working})||proactiveRouteEntry(graph,proactive,where);
   let stack=Array.isArray(where.stack)?where.stack:[];route=where.route;node=where.node;
   if(!entered&&route&&node&&stack.length&&finished(graph,node)){const back=resumeRoute(stack);if(back.resume){route=back.resume.route;node=back.resume.node;stack=back.stack;resumed=route;}}
   if(entered&&entered.id!==route){if(route&&node){stack=suspendRoute(stack,{route,node});suspended=route;}route=entered.id;node=entered.entry;}

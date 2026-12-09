@@ -12,6 +12,8 @@
 //   5. callback slots  the visitor's "Talk to a person" route, the callback form and the list of open times
 //   6. callback        a callback request is saved (clearly marked as a smoke test)
 //   7. Outlook         "Outlook configured: yes/no" from the server's existing configured flag (no value shown)
+//   9. settings     a voice saved by Detent staff is the voice of the next live call, and a saved chat button
+//                      colour reaches the website (both put back afterwards; test workspace and staff sign-in only)
 //   8. kill switch     Detent's switch for the test workspace off: the widget reports "off" and a chat turn is
 //                      refused; then back on (always switched back on, even when a step fails)
 // Each line prints PASS, FAIL, WARN or SKIP with its timing, against the responsiveness budgets in the code
@@ -27,7 +29,7 @@
 //   SMOKE_QUESTION          the typed question (default "What are your opening hours?")
 //   SMOKE_EXPECT            text the answer must contain, for example "9" (optional)
 //   SMOKE_CONTACT_EMAIL     email on the smoke callback request (default smoke-test@detent.invalid)
-//   SMOKE_SKIP              comma list of checks to skip: voice,callback,outlook,killswitch
+//   SMOKE_SKIP              comma list of checks to skip: voice,callback,outlook,killswitch,settings
 //   SMOKE_ALLOW_ANY_WORKSPACE=yes   allow the callback and kill switch checks on a workspace whose name does not
 //                           contain "Detent test". Do not use this on a customer's workspace.
 //   SMOKE_VOICE_SDP_FILE    a real browser WebRTC offer to send instead of the built-in one (optional)
@@ -233,6 +235,53 @@ export async function runSmoke(settings,{fetchImpl=fetch,log=console.log,sleep=m
     }
    }
   }
+ }
+ // 8. Saved settings reach the assistant (screen action audit, 09/12/2026): a voice saved by Detent staff is the voice
+ // of the next live call, and a saved chat button colour reaches the website. Each value is put back afterwards.
+ if(settings.skip.has('settings'))add({name:'settings reach assistant',status:'SKIP',detail:'skipped by SMOKE_SKIP'});
+ else if(!canSignIn)add({name:'settings reach assistant',status:'SKIP',detail:'set SMOKE_ADMIN_EMAIL, SMOKE_ADMIN_PASSWORD and SMOKE_WORKSPACE_ID to test it'});
+ else if(!testWorkspace)add({name:'settings reach assistant',status:'SKIP',detail:'refused: workspace name does not contain "Detent test"'});
+ else{
+  const staff=await signIn();
+  if(staff?.staff){
+   const auth={authorization:'Bearer '+staff.token},ws=settings.workspaceId;
+   // Voice: save a different voice, start a call, read the voice the call was opened with, then put the old one back.
+   if(settings.skip.has('voice'))add({name:'settings: voice reaches calls',status:'SKIP',detail:'skipped by SMOKE_SKIP'});
+   else{
+    const prefs=await fn('configureTenantPreferences',{action:'get',workspaceId:ws},auth);
+    const before=String(prefs.data?.settings?.voice_name||'coral'),wanted=before==='sage'?'coral':'sage';
+    const saved=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:wanted}},auth);
+    try{
+     if(saved.status!==200)add({name:'settings: voice reaches calls',status:'FAIL',ms:Math.round(saved.ms),detail:'save: '+reason(saved)});
+     else{
+      const v=await fn('manageLiveVoice',{action:'start',key,hostOrigin:host,visitorId:'smoke'+randomUUID().slice(0,8),sdp:syntheticOffer(),device:{class:'desktop'}});
+      if(v.status===200&&v.data?.id){
+       add({name:'settings: voice reaches calls',status:v.data.voice===wanted?'PASS':'FAIL',ms:Math.round(v.ms),detail:'saved '+wanted+', call opened with '+(v.data.voice||'an unreported voice')});
+       await fn('manageLiveVoice',{action:'stop',key,hostOrigin:host,id:v.data.id,secret:v.data.secret,conversationId:v.data.conversationId,sessionToken:v.data.sessionToken});
+      }else add({name:'settings: voice reaches calls',status:simulated&&v.status===503?'SKIP':'FAIL',ms:Math.round(v.ms),detail:reason(v)});
+     }
+    }finally{
+     if(saved.status===200){const back=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:before}},auth);
+      if(back.status!==200)add({name:'settings: voice put back',status:'FAIL',detail:reason(back)+'. SET THE VOICE BACK TO '+before.toUpperCase()+' in Command Centre'});}
+    }
+   }
+   // Chat button colour: save a test colour, wait for the website's status check to report it, then put it back.
+   const widget=async()=>(await call('/api/widget-config?fresh=1&key='+encodeURIComponent(key),{method:'GET'})).data||{};
+   const was=String((await widget()).accentColour||'');
+   if(!/^#[0-9a-f]{6}$/i.test(was))add({name:'settings: colour reaches website',status:'SKIP',detail:'the status check reports no colour to restore afterwards'});
+   else{
+    const test=was.toLowerCase()==='#123456'?'#654321':'#123456';
+    const saved=await fn('updateAgentSettings',{workspaceId:ws,settings:{accent_colour:test}},auth);
+    try{
+     if(saved.status!==200)add({name:'settings: colour reaches website',status:'FAIL',ms:Math.round(saved.ms),detail:'save: '+reason(saved)});
+     else{const t=performance.now();let seen=NaN;while(performance.now()-t<SWITCH_BUDGET_MS){if(String((await widget()).accentColour||'').toLowerCase()===test){seen=performance.now()-t;break;}await sleep(1000);}
+      add(timing('settings: colour reaches website',seen,SWITCH_BUDGET_MS,{note:'chat button colour'}));}
+    }finally{
+     if(saved.status===200){const back=await fn('updateAgentSettings',{workspaceId:ws,settings:{accent_colour:was}},auth);
+      if(back.status!==200)add({name:'settings: colour put back',status:'FAIL',detail:reason(back)+'. SET THE COLOUR BACK TO '+was+' in Command Centre'});}
+    }
+   }
+  }else if(staff)add({name:'settings reach assistant',status:'SKIP',detail:'needs a Detent staff sign-in'});
  }
  if(login?.token)await call('/api/auth/logout',{body:{},headers:{authorization:'Bearer '+login.token}}).catch(()=>{});
 

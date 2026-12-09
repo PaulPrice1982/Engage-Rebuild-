@@ -40,7 +40,8 @@
       "type": "string",
       "enum": [
         "callback_request",
-        "calendar"
+        "calendar",
+        "booking_link"
       ],
       "default": "callback_request"
     },

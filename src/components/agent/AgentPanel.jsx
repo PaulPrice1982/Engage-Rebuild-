@@ -54,7 +54,7 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
   const [loadingBehaviour,setLoadingBehaviour]=useState(false);
   const [editedBehaviour,setEditedBehaviour]=useState({});
   // Next 4: small talk is shown only where Detent has enabled it for this workspace, and is off until the owner switches it on.
-  const [smallTalk,setSmallTalk]=useState({available:false,enabled:false,edited:false});
+  const [smallTalk,setSmallTalk]=useState({available:false,enabled:false,edited:false,liveEngine:false});
   // A chosen logo is previewed here and only uploaded when the assistant is saved; Remove logo also waits for Save.
   const [logo,setLogo]=useState({pending:null,remove:false,error:''});
   const logoInput=useRef(null);
@@ -93,10 +93,10 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
 
   useEffect(()=>{
     let current=true;
-    setSmallTalk({available:false,enabled:workspace.small_talk===true,edited:false});
+    setSmallTalk({available:false,enabled:workspace.small_talk===true,edited:false,liveEngine:false});
     base44.functions.invoke('updateAgentSettings',{action:'get',workspaceId:workspace.id}).then((response)=>{
       const data=response?.data??response;
-      if(current&&data?.smallTalk)setSmallTalk(previous=>({...previous,available:data.smallTalk.available===true,...(previous.edited?{}:{enabled:data.smallTalk.enabled===true})}));
+      if(current&&data?.smallTalk)setSmallTalk(previous=>({...previous,available:data.smallTalk.available===true,liveEngine:data.smallTalk.liveEngine===true,...(previous.edited?{}:{enabled:data.smallTalk.enabled===true})}));
     }).catch(()=>{});
     return ()=>{current=false;};
   },[workspace.id]);
@@ -169,8 +169,9 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
           setEditedBehaviour(prev=>({...prev,[key]:true}));
         }} workspaceId={workspace.id} busy={saving}/>}
 
-        {!smallTalk.available&&<p className="rounded-md border p-3 text-sm text-muted-foreground">Friendly small talk (short, warm replies to greetings and thanks) is not switched on for your account. Ask Detent if you would like it.</p>}
-        {smallTalk.available&&<div className="flex items-start gap-3 rounded-md border p-3">
+        {/* The live assistant handles greetings and thanks itself; the switch only affects the previous engine, so it is hidden then. */}
+        {!smallTalk.liveEngine&&!smallTalk.available&&<p className="rounded-md border p-3 text-sm text-muted-foreground">Friendly small talk (short, warm replies to greetings and thanks) is not switched on for your account. Ask Detent if you would like it.</p>}
+        {!smallTalk.liveEngine&&smallTalk.available&&<div className="flex items-start gap-3 rounded-md border p-3">
           <Checkbox id="small_talk" checked={smallTalk.enabled} disabled={saving} onCheckedChange={(checked)=>setSmallTalk(previous=>({...previous,enabled:checked===true,edited:true}))}/>
           <div className="space-y-1">
             <Label htmlFor="small_talk">Friendly small talk</Label>
@@ -184,7 +185,7 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="business_context">Agent instructions</Label>
+          <Label htmlFor="business_context">Team notes (not used by the assistant)</Label>
           <div className="flex items-start gap-2"><Textarea
             id="business_context"
             rows={3}

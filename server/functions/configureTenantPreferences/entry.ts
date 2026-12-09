@@ -7,6 +7,7 @@ import {AI_CATALOG,tenantAI,validateAI} from '../../shared/ai.ts';
 import {elevenLabsEnabled,elevenCatalog,validateElevenVoice} from '../../shared/elevenlabs.ts';
 import {reserveVoiceUse} from '../../shared/voice.ts';
 import {renderAgentSpeech,VOICE_SAMPLE} from '../../shared/agent-speech.ts';
+import {liveEngineEnabled} from '../../shared/live-switch.ts';
 export default async function(req){try{
  const client=createClientFromRequest(req),user=await requestUser(client,req);if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)return Response.json({error:auth.error},{status:auth.status});
@@ -27,7 +28,10 @@ export default async function(req){try{
   const settings=preferences(workspace);
   const realtimeSettings=realtime?{bridal_voice_provider:bridalLiveProvider(workspace,{key:bridalDemoKey,hostOrigin:process.env.PUBLIC_ORIGIN}),realtime_voice_name:realtimeVoiceFor(workspace)}:{};
   const realtimeCatalog=realtime?{realtimeVoices:REALTIME_VOICES}:{};
-  return staff?{settings:{...settings,...realtimeSettings},catalog:{...catalog,elevenlabs:eleven,...realtimeCatalog}}:{settings:{...regional(settings),voice:selectedVoice(workspace),...realtimeSettings},catalog:{voiceChoices:voices,...realtimeCatalog}};
+  // ElevenLabs is offered only where it can run (Dev) and only while the live engine is off: live calls always speak
+  // through the realtime engine, so the option would save and do nothing.
+  const offerEleven=elevenLabsEnabled()&&!liveEngineEnabled();
+  return staff?{settings:{...settings,...realtimeSettings},liveEngine:liveEngineEnabled(),catalog:{...catalog,...(offerEleven?{elevenlabs:eleven}:{}),...realtimeCatalog}}:{settings:{...regional(settings),voice:selectedVoice(workspace),...realtimeSettings},catalog:{voiceChoices:voices,...realtimeCatalog}};
  };
  if(body.action==='get')return Response.json(payload(auth.workspace));
  if(body.action==='preview'){

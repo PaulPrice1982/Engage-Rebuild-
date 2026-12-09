@@ -41,8 +41,15 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   try {
    fetch(ORIGIN + '/api/widget-config?key=' + encodeURIComponent(KEY) + (fresh ? '&fresh=1' : ''), {credentials: 'omit', cache: fresh ? 'no-store' : 'default'})
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (d) { done(d && (d.status === 'on' || d.status === 'off') ? d.status : null); }, function () { done(null); });
+    .then(function (d) { if (d && d.status === 'on') look(d); done(d && (d.status === 'on' || d.status === 'off') ? d.status : null); }, function () { done(null); });
   } catch (e) { done(null); }
+ }
+ // 09/12 audit: the colour and logo saved in the Command Centre win over the ones in the copied code, so changing them
+ // does not need the code to be copied again.
+ var liveColour = null, liveLogo = null;
+ function look(d) {
+  if (d.accentColour && /^#[a-f0-9]{6}$/i.test(d.accentColour)) { liveColour = d.accentColour; if (button) button.style.background = liveColour; }
+  if (typeof d.logoUrl === 'string' && d.logoUrl.indexOf('https://') === 0 && d.logoUrl !== liveLogo) { liveLogo = d.logoUrl; if (button) { var img = button.querySelector('img'); if (img) img.src = liveLogo; } }
  }
  function remove() {
   if (host && host.parentNode) host.parentNode.removeChild(host);
@@ -89,14 +96,14 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   button = document.createElement('button');
   button.type = 'button';
   var mark = document.createElement('span'); mark.style.cssText = 'display:inline-flex;align-items:center;margin-right:8px;';
-  var logo = ${safeLogo}, MARK = ${markJSON};
+  var logo = liveLogo || ${safeLogo}, MARK = ${markJSON};
   if (logo) { var image = document.createElement('img'); image.alt = ''; image.width = 20; image.height = 20; image.style.cssText = 'width:20px;height:20px;object-fit:contain;'; image.onerror = function () { mark.innerHTML = MARK; }; image.src = logo; mark.appendChild(image); }
   else { mark.innerHTML = MARK; }
   label = document.createElement('span'); label.textContent = 'Chat'; button.appendChild(mark); button.appendChild(label);
   button.setAttribute('aria-label','Chat with the AI assistant');
   button.setAttribute('aria-expanded','false');
   button.setAttribute('aria-controls',panel.id);
-  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + ${safeColour} + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:' + SHADOW + ';';
+  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + (liveColour || ${safeColour}) + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:' + SHADOW + ';';
   layout();
   button.onclick = function () {
    if (open) { setOpen(false); return; }

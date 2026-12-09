@@ -73,14 +73,14 @@ export default function AdminProviderCosts(){
    </div>
    <div className="overflow-x-auto rounded-lg border bg-card">
     <table className="w-full text-sm"><caption className="p-2 text-left font-semibold">Estimated cost by customer</caption>
-     <thead><tr className="border-b text-left"><th className="p-2">Customer</th><th className="p-2 text-right">Estimated</th><th className="p-2 text-right">Voice</th><th className="p-2 text-right">Text</th><th className="p-2 text-right">Unpriced</th><th className="p-2 text-right">OpenAI actual</th><th className="p-2">Own OpenAI project</th></tr></thead>
+     <thead><tr className="border-b text-left"><th className="p-2">Customer</th><th className="p-2 text-right">Estimated</th><th className="p-2 text-right">Voice</th><th className="p-2 text-right">Text</th><th className="p-2 text-right">Unpriced</th><th className="p-2 text-right">OpenAI actual</th><th className="p-2">OpenAI project for imported cost</th></tr></thead>
      <tbody>{data.customers.map(row=><tr key={row.id} className="border-b align-top">
       <td className="p-2">{row.name}</td><td className="p-2 text-right tabular-nums">{money(row.total)}</td><td className="p-2 text-right tabular-nums">{money(row.voice)}</td><td className="p-2 text-right tabular-nums">{money(row.text)}</td><td className="p-2 text-right tabular-nums">{row.unpricedCount}</td>
       <td className="p-2 text-right tabular-nums">{row.actual===null?'Estimate only':money(row.actual)}</td>
       <td className="p-2"><div className="flex gap-1"><label className="sr-only" htmlFor={'project-'+row.id}>OpenAI project for {row.name}</label><input id={'project-'+row.id} className="w-44 rounded-md border bg-background px-2 py-1" placeholder="proj_…" value={projects[row.id]??''} disabled={busy} onChange={event=>{const value=event.target.value;setProjects(current=>({...current,[row.id]:value}));}}/><Button type="button" size="sm" variant="outline" disabled={busy||(projects[row.id]??'')===(row.openaiProjectId||'')} onClick={()=>saveProject(row)}>Save</Button></div></td>
      </tr>)}</tbody>
     </table>
-    <p className="p-2 text-xs text-muted-foreground">Each customer’s month follows its own time zone. OpenAI actual is shown only for a customer on its own OpenAI project; otherwise its cost is the estimate.{data.totals.unattributedActual>0&&' '+money(data.totals.unattributedActual)+' of actual cost had no project.'}</p>
+    <p className="p-2 text-xs text-muted-foreground">Each customer’s month follows its own time zone. OpenAI actual is shown only for a customer given its own OpenAI project here, which attributes imported cost to it; all live traffic still runs on the platform key. Otherwise its cost is the estimate.{data.totals.unattributedActual>0&&' '+money(data.totals.unattributedActual)+' of actual cost had no project.'}</p>
    </div>
   </>}
  </div>;

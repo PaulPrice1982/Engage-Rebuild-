@@ -12,7 +12,7 @@ export const digest=(value:any)=>createHash('sha256').update(JSON.stringify(valu
 // Plain-language reasons that stop publication.
 export function publicationBlockers({graph,sourceIds,imports=[],published,separation=false,approval=null,revision=0,editor='',publisher='',replies=null}:any){
  const blockers:string[]=[];
- if(!published)blockers.push('Publish your enquiry setup first. The Conversation Web is published together with it.');
+ if(!published)blockers.push('Save booking choices in Enquiry setup first. The Conversation Web is published together with them.');
  if(!graph)blockers.push('There is no draft Conversation Web to publish yet.');
  else{
   blockers.push(...validateGraph(graph,{sourceIds}).errors);
@@ -34,7 +34,7 @@ export function publicationBlockers({graph,sourceIds,imports=[],published,separa
 // Copy the live version and add (or remove) the Conversation Web snapshot as a new published version.
 export async function publishVersion(service:any,workspace:any,email:string,{graph,publication}:any){
  const live=list(await service.entities.BDConfigVersion.filter({workspace_id:workspace.id,status:'published'},'-version',1))[0];
- if(!live)throw Object.assign(Error('Publish your enquiry setup first.'),{status:409});
+ if(!live)throw Object.assign(Error('Save booking choices in Enquiry setup first.'),{status:409});
  const versions=list(await service.entities.BDConfigVersion.filter({workspace_id:workspace.id},'-version',500));
  const version=versions.reduce((max:number,item:any)=>Math.max(max,Number(item.version)||0),0)+1;
  const questions=list(await service.entities.BDQuestion.filter({workspace_id:workspace.id,config_version:live.version,status:{$in:['published','retired']}},'order',500));

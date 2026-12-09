@@ -49,17 +49,19 @@ export default function TenantPreferences({workspace,onWorkspaceChange,adminMode
    {data.catalog.realtimeVoices&&select('bridal_voice_provider','Live conversation provider',[{value:'openai-realtime',label:'OpenAI GPT-Realtime-2'},{value:'elevenlabs-speech-engine',label:'ElevenLabs Speech Engine'}])}
    {data.catalog.realtimeVoices&&withPreview(select('realtime_voice_name','GPT-Realtime-2 voice',data.catalog.realtimeVoices),{realtime_voice_name:form.realtime_voice_name},!!form.realtime_voice_name)}
    {detailed?<>
-    {select('voice_provider','Speech provider',[{value:'openai',label:'OpenAI'},{value:'elevenlabs',label:'ElevenLabs'}])}
-    {form.voice_provider==='elevenlabs'?<>
+    {/* ElevenLabs is offered only where the server says it can run (Dev, live engine off). */}
+    {data.catalog.elevenlabs&&select('voice_provider','Speech provider',[{value:'openai',label:'OpenAI'},{value:'elevenlabs',label:'ElevenLabs'}])}
+    {data.catalog.elevenlabs&&form.voice_provider==='elevenlabs'?<>
      {data.catalog.elevenlabs.error&&<p role="status">{data.catalog.elevenlabs.error}</p>}
      {select('elevenlabs_model','Speech model',data.catalog.elevenlabs.models)}
      {withPreview(select('elevenlabs_voice_id','Voice',[{value:'',label:'Choose a voice'},...data.catalog.elevenlabs.voices]),{voice_provider:'elevenlabs',elevenlabs_model:form.elevenlabs_model,elevenlabs_voice_id:form.elevenlabs_voice_id},data.catalog.elevenlabs.voices.some(item=>item.value===form.elevenlabs_voice_id))}
     </>:<div className="grid gap-4 sm:grid-cols-2">
      {/* 09/12 fix: this is the voice of every live call (Try assistant and the website); an older saved voice stays listed. */}
      {select('live_voice_name','Natural voice (live calls and Try assistant)',data.catalog.liveVoices.includes(form.live_voice_name)?data.catalog.liveVoices:[form.live_voice_name,...data.catalog.liveVoices])}
-     {select('speech_model','Speech model',data.catalog.speechModels)}
+     {/* Under the live engine every call uses the live model and the natural voice, so these are not offered. */}
+     {!data.liveEngine&&<>{select('speech_model','Speech model',data.catalog.speechModels)}
      {withPreview(select('voice_name','Standard voice',data.catalog.voices[form.speech_model]),{voice_provider:'openai',speech_model:form.speech_model,voice_name:form.voice_name},!!form.voice_name)}
-     {select('transcription_model','Speech recognition',data.catalog.transcriptionModels)}
+     {select('transcription_model','Speech recognition',data.catalog.transcriptionModels)}</>}
     </div>}
    </>:<>{withPreview(select('voice','Assistant voice',voiceOptions),{voice:form.voice},voices.some(item=>item.value===form.voice))}{!voices.length&&<p role="status" className="text-sm text-muted-foreground">No alternative voices are available right now.</p>}</>}
    <p className="text-xs text-muted-foreground">Start a new voice session after changing the voice.</p>
@@ -72,7 +74,7 @@ export default function TenantPreferences({workspace,onWorkspaceChange,adminMode
     {select('date_format','Date format',[{value:'day_month_year',label:'Day / month / year'},{value:'month_day_year',label:'Month / day / year'},{value:'year_month_day',label:'Year / month / day'}])}
     {select('time_format','Time format',[{value:'12',label:'12 hour · 2.30pm'},{value:'24',label:'24 hour · 14:30'}])}
    </div>
-   <p className="text-xs text-muted-foreground">The assistant uses this time format for new bookings. Times use the timezone set on Calendar.</p>
+   <p className="text-xs text-muted-foreground">Regional locale and date format change how numbers and dates appear in this Command Centre. The time format is also used by the assistant and in booking confirmation emails. Display timezone sets the days used in reports and charges; booking times use the timezone set on Calendar. The assistant always speaks with a British accent.</p>
   </section>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {saved&&<p role="status" className="text-sm">Settings saved.</p>}

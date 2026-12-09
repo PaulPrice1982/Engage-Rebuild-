@@ -64,7 +64,7 @@ export const NOTICE_LINE='A new enquiry is waiting in your Command Centre. Set u
 // the address. The link needs sign in.
 export function handoverNotice(workspace:any,kind:string,id:string){
  const business=clean(workspace?.business_name||'your business',120),link=recordLink(workspace.id,kind,id);
- const settings=(process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspace.id)+'&section=settings';
+ const settings=(process.env.PUBLIC_ORIGIN||'')+'/portal?workspace='+encodeURIComponent(workspace.id)+'&section=connections';
  const body=[NOTICE_FIRST,'',NOTICE_LINE,'','Open it in the Command Centre (sign in required): '+link,'',
   'To set up the address: Settings, Connections, Handover email addresses. Add the address, then click the link in the confirmation email it receives. Future handovers then arrive in full.','',
   'Sent by Detent Engage to the account owner of '+business+', because no handover address is confirmed yet.'].join('\n');
@@ -756,7 +756,7 @@ export async function handoverView(service:any,workspace:any,{source,id}:{source
  if(!ctx)return null;
  const h=ctx.record.handover||{},email=h.email||{};
  const {recipients,fallback,noticeTo}=handoverRecipients(workspace,ctx.record);
- return {source,id:ctx.record.id,kind:ctx.type,label:KIND_LABELS[ctx.type],subject:handoverSubject(ctx),safeguarding:ctx.safeguarding?SAFEGUARDING_LABELS[ctx.safeguarding]||'safeguarding signal':'',
+ return {source,id:ctx.record.id,followup:ctx.record.followup_state==='closed'?'closed':'open',kind:ctx.type,label:KIND_LABELS[ctx.type],subject:handoverSubject(ctx),safeguarding:ctx.safeguarding?SAFEGUARDING_LABELS[ctx.safeguarding]||'safeguarding signal':'',
   brief:h.brief?{text:h.brief.text,source:h.brief.source,version:h.brief.version||1,generated_at:h.brief.generated_at||''}:null,versions:(h.brief_versions||[]).length+(h.brief?1:0),
   glance:(({lines,urgent,status,contact})=>({lines,urgent,status,contact}))(atAGlance(ctx)),
   details:prospectDetails(ctx).map(([label,value])=>({label,value})),earlier:(ctx.earlier||[]).map((e:any)=>({date:e.date,type:e.type,ref:e.ref,text:e.text,lead:e.link.split('&lead=')[1]?decodeURIComponent(e.link.split('&lead=')[1]):''})),transcript:transcriptLines(ctx),conversation_id:ctx.record.conversation_id||'',

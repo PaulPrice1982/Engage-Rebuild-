@@ -293,7 +293,7 @@ export async function liveChatTurn(ctx:any){
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
- const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true});
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];

@@ -5,6 +5,9 @@
 import 'dotenv/config';
 import {closeDatabase} from './runtime/store.ts';
 import {reportRequiredSettings} from './runtime/startup-check.ts';
+import {openAiKeySettings} from './runtime/openai-key.ts';
+import {anthropicKeySettings} from './runtime/anthropic-key.ts';
+import {elevenLabsKeySettings} from './runtime/elevenlabs-key.ts';
 import {startDailyMaintenance} from './runtime/daily-maintenance.ts';
 import {startMemoryAndWarm} from './runtime/memory-and-warm.ts';
 import {startJobRunner} from './runtime/job-runner.ts';
@@ -16,6 +19,10 @@ import {startBookingMaintenance} from './runtime/booking-maintenance.ts';// v0.7
 import {PROCESS_ID} from './runtime/coordination.ts';
 // Go-live rehearsal R4: name each missing required setting (never its value); stop only where Engage cannot work.
 if(reportRequiredSettings('worker').fatal)process.exit(1);
+// Saved provider keys live in the database; the worker's jobs (crawls, analysis, imports) need them as the API process does.
+try{await elevenLabsKeySettings.initialize();}catch{console.error('Saved ElevenLabs key could not be loaded. Re-enter it in ElevenLabs integration.');}
+try{await anthropicKeySettings.initialize();}catch{console.error('Saved Anthropic key could not be loaded. Re-enter it in Anthropic integration.');}
+try{await openAiKeySettings.initialize();}catch{console.error('Saved OpenAI key could not be loaded. Re-enter it in OpenAI integration.');}
 const stopJobs=startJobRunner();
 // The runner's poll timers do not hold the process open (so the API process can exit cleanly); the worker has nothing
 // else to do, so it holds itself open until it is told to stop.

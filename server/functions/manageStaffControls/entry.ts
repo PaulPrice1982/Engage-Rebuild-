@@ -26,6 +26,7 @@ const ENTITLEMENT_ONLY=(ENTITLED_FEATURES as readonly string[]).filter(key=>!(EN
 import {admissionCeilings,admissionLimits,DEFAULT_DAILY_LIMIT,DEFAULT_MINUTE_LIMIT,DEFAULT_CONVERSATION_LIMIT,DEFAULT_VISITOR_MINUTE_LIMIT,CONVERSATION_LIMIT_BOUNDS,VISITOR_LIMIT_BOUNDS} from '../../shared/chat-admission.ts';
 import {messageUsage,messageAlertFlags} from '../../shared/usage-limits.ts';
 import {counterValue} from '../../runtime/coordination.ts';
+import {liveEngineEnabled} from '../../shared/live-switch.ts';
 
 // Features a customer can be given, what each needs, and what it does, in plain words for the screen.
 export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
@@ -94,7 +95,9 @@ export function staffChanges(workspace:any,values:any,env:any=process.env){
  const limits:any=limitsFor(env);
  for(const key of Object.keys(limits)){
   if(!(key in values))continue;
-  const n=clampInt(values[key],limits[key]);
+  // A blank box means the default, not the minimum.
+  const blank=values[key]===''||values[key]===null;
+  const n=blank?limits[key][2]:clampInt(values[key],limits[key]);
   if(n===null)return {error:'Enter a number for '+key.replaceAll('_',' ')+'.'};
   changes[key]=n;
  }
@@ -114,6 +117,8 @@ export function workspaceControls(workspace:any,env:any=process.env){
    conversation_message_alert:message.conversation,visitor_minute_limit:message.visitor,voice_call_minutes:voiceCallLimitMs(workspace,env)/60_000,
    price_max_age_days:clampInt(workspace?.price_max_age_days??0,LIMITS.price_max_age_days),credit_tokens:clampInt(workspace?.credit_tokens??0,LIMITS.credit_tokens),
    voice_tuning:workspace?.voice_tuning||null,conversation_web_separation:workspace?.conversation_web_separation===true,small_talk_mode:workspace?.small_talk_mode==='strict'?'strict':'wider'},
+  // Under the live engine, controls only the previous engine reads are hidden on the screen.
+  liveEngine:liveEngineEnabled(env),
   options:{voices:REALTIME_VOICES,tuning_limits:TUNING_LIMITS,eagerness:EAGERNESS,device_classes:DEVICE_CLASSES.filter(cls=>cls!=='default'),limits:limitsFor(env)},
  };
 }
@@ -150,7 +155,7 @@ export default async function(req:Request){
   if(body.action==='requests'){
    const rows=list(await service.entities.CommercialRequest.filter({},'-created_date',200));
    const workspaces=new Map(list(await service.entities.Workspace.filter({},'-created_date',1000)).map((ws:any)=>[ws.id,ws.business_name]));
-   return Response.json({requests:rows.map((row:any)=>({id:row.id,workspace_id:row.workspace_id,business_name:workspaces.get(row.workspace_id)||'',kind:row.kind,status:row.status||'open',created_date:row.created_date,requested_by:row.requested_by||row.owner_email||''}))});
+   return Response.json({requests:rows.map((row:any)=>({id:row.id,workspace_id:row.workspace_id,business_name:workspaces.get(row.workspace_id)||'',kind:row.kind,status:row.status||'open',created_date:row.created_date,requested_by:row.requested_by||row.submitted_by||row.owner_email||''}))});
   }
   const workspace=await service.entities.Workspace.get(String(body.workspaceId||'')).catch(()=>null);
   if(!workspace)return Response.json({error:'Customer not found.'},{status:404});

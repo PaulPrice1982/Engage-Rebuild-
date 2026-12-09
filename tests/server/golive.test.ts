@@ -41,20 +41,20 @@ test('a timing passes within its budget and fails above it or when missing',()=>
 
 // A small fake Engage server for the smoke run: records every call, answers like the real endpoints.
 function fakeEngage({businessName='Detent test',outlook=true,commerce=null}:{businessName?:string,outlook?:boolean,commerce?:any}={}){
- const calls:string[]=[];let on=true;
+ const calls:string[]=[];let on=true,voice='coral',accent='#0e1b2a';
  const json=(status:number,data:any)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
  const fetchImpl=async(url:string,init:any={})=>{
   const path=new URL(url).pathname,body=init.body?JSON.parse(init.body):{};calls.push(path+(body.action?':'+body.action:''));
   if(path==='/api/health/live')return json(200,{status:'ok'});
   if(path==='/api/health/ready')return json(200,{status:'ready',capabilities:['callbacks-v1']});
-  if(path==='/api/widget-config')return json(200,{status:on?'on':'off'});
+  if(path==='/api/widget-config')return json(200,{status:on?'on':'off',accentColour:accent});
   if(path==='/api/oauth/outlook/start')return json(outlook?401:503,{error:outlook?'Sign in to continue.':'Microsoft calendar connection is not configured.'});
   if(path==='/api/auth/login')return json(200,{access_token:'a'.repeat(64),user:{role:'admin'}});
   if(path==='/api/auth/logout')return json(200,{ok:true});
   const name=path.split('/').pop();
   if(name==='getWidgetConfig')return json(200,{status:'on',config:{businessName,voiceEnabled:true,voiceReady:true,commerce,proactive:null}});
   if(name==='chatWithAgent')return on?json(200,{answer:'We open at 9am.',conversationId:'c1',sessionToken:'s1',responseClass:'verified'}):json(403,{error:'Sorry, this chat has been switched off.'});
-  if(name==='manageLiveVoice')return body.action==='start'?json(200,{id:'v1',secret:'x'.repeat(20),sdp:'v=0\r\n',conversationId:'c2',sessionToken:'s2',voiceProvider:'openai-realtime'}):json(200,{closed:true});
+  if(name==='manageLiveVoice')return body.action==='start'?json(200,{id:'v1',secret:'x'.repeat(20),sdp:'v=0\r\n',conversationId:'c2',sessionToken:'s2',voiceProvider:'openai-realtime',voice}):json(200,{closed:true});
   if(name==='manageCallbacks'){
    if(body.action==='start')return json(200,{conversationId:'c3',sessionToken:'s3'});
    if(body.action==='personRequest')return json(200,{route:'callback_or_booking'});
@@ -64,9 +64,13 @@ function fakeEngage({businessName='Detent test',outlook=true,commerce=null}:{bus
    if(body.action==='getConfig')return json(200,{connections:[{provider:'outlook',connected:false,configured:outlook}]});
   }
   if(name==='manageAssistantSwitch'){on=body.on;return json(200,{switches:{on}});}
+  // Screen action audit 09/12: the saved-settings checks (voice of the next call, chat button colour).
+  if(name==='configureTenantPreferences')return json(200,{settings:{voice_name:voice}});
+  if(name==='configureTenantAI'){voice=body.settings.voice_name;return json(200,{workspace:{voice_name:voice}});}
+  if(name==='updateAgentSettings'){accent=body.settings.accent_colour;return json(200,{workspace:{accent_colour:accent}});}
   return json(404,{error:'Unknown'});
  };
- return {fetchImpl,calls,isOn:()=>on};
+ return {fetchImpl,calls,isOn:()=>on,voice:()=>voice,accent:()=>accent};
 }
 const settingsFor=(extra:any={})=>readSettings({SMOKE_BASE_URL:'https://engage.test',SMOKE_WORKSPACE_KEY:'ek_test_key_123',SMOKE_HOST_ORIGIN:'https://site.test',SMOKE_WORKSPACE_ID:'w1',
  SMOKE_ADMIN_EMAIL:'staff@detent.invalid',SMOKE_ADMIN_PASSWORD:'not-printed-password',SMOKE_EXPECT:'9am',...extra}).settings;
@@ -79,6 +83,10 @@ test('a full smoke run passes, reports Outlook and switches the test workspace b
  assert.match(text,/Outlook configured: yes/);assert.match(text,/callback: request saved/);assert.match(text,/kill switch: chat refused/);
  for(const secret of ['not-printed-password','a'.repeat(64),'x'.repeat(20),'ek_test_key_123','s1','s2','s3'])assert.ok(!text.includes(secret),secret);
  assert.ok(fake.calls.includes('/api/functions/manageLiveVoice:stop'));assert.ok(fake.calls.includes('/api/auth/logout'));
+ // The saved-settings checks pass and put the voice and colour back as they were.
+ assert.equal(report.results.find((r:any)=>r.name==='settings: voice reaches calls')?.status,'PASS');
+ assert.equal(report.results.find((r:any)=>r.name==='settings: colour reaches website')?.status,'PASS');
+ assert.equal(fake.voice(),'coral');assert.equal(fake.accent(),'#0e1b2a');
 });
 
 test('Outlook not configured is reported as no, with or without a staff sign-in',async()=>{

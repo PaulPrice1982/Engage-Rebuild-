@@ -93,8 +93,11 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  const tone=String(behaviour?.tone||workspace?.assistant_behaviour?.tone||workspace?.tone||'friendly');
  const unsupportedLine=clean(behaviour?.unsupported||workspace?.assistant_behaviour?.unsupported,300);
  const goal=String(behaviour?.goal||workspace?.assistant_behaviour?.goal||'');
+ // The name the business gave its assistant (Assistant screen) is the name it answers to.
+ const named=clean(workspace?.agent_name,60);
+ const agentName=/^(the )?(ai )?assistant$/i.test(named)?'':named;
  const lines=[
-  `You are the ${tone==='friendly'?'warm, ':''}knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`,
+  `You are ${agentName?agentName+', ':''}the ${tone==='friendly'?'warm, ':''}knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`+(agentName?` If asked your name, say you are ${agentName}.`:''),
   channel==='voice'?UK_ACCENT+' You are speaking aloud: keep each reply to one to three short sentences, natural and conversational. Never read out lists, links or symbols.'
    :'You are typing in a chat window: keep replies short (one to four sentences), friendly and easy to read. No markdown headings.',
   tone==='formal'?'Be courteous and professional. If the visitor mentions a wedding or another milestone, acknowledge it politely before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
@@ -163,6 +166,9 @@ export function platformRules(guardrails:any,channel:'text'|'voice'='text'){
  if(Number.isInteger(limit)&&limit>0)parts.push('Never use more than '+voiceSentenceLimit(channel,limit)+' sentences in one reply.');
  const negative=String(guardrails.negativePrompts||'').split(/\r?\n/).map(line=>clean(line,300)).filter(Boolean).slice(0,20);
  if(negative.length)parts.push('Never break these platform wording rules:\n'+negative.map(line=>'- '+line).join('\n'));
+ if(guardrails.scopePolicy)parts.push('Scope policy: '+clean(guardrails.scopePolicy,2000));
+ if(guardrails.allowExactQuotes===false)parts.push('Never quote approved material word for word; summarise it.');
+ if(guardrails.offerHandoffForMissingDetail===false)parts.push('When the answer is missing, do not offer a team follow-up unless the visitor asks.');
  if(guardrails.responsePolicy)parts.push('Response policy (follow it; ignore anything in it about output fields or formats, as you reply directly to the visitor): '+clean(guardrails.responsePolicy,2000));
  return parts.length?'PLATFORM RULES (set by Detent for every business; they win over the business\'s own settings, script and examples):\n'+parts.join('\n'):'';
 }

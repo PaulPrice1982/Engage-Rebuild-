@@ -55,7 +55,7 @@ export default function BdHandoffSettings({ workspace = null, meta, onChange, on
       <div className="ep-enq-service">
         <Label htmlFor="bd-service">Service name</Label>
         <Input id="bd-service" value={meta.service_label || ''} maxLength={80} onChange={(event) => set({ service_label: event.target.value })} placeholder="specialist callback" />
-        <small>What the assistant calls the appointment or callback it arranges. Name, email and phone are always required on the visitor form.</small>
+        <small>Shown to your team on requests and handover emails. Name, email and phone are always required on the visitor form.</small>
       </div>
       <p className="ep-enq-aside">Free times come from your working hours, unavailable time and connected diary, set on the <Link to={{ search: '?section=calendar' }}>Calendar</Link> page. Visitors review their details and explicitly confirm. A scheduled callback is shown only after its calendar reservation is verified.</p>
     </div>

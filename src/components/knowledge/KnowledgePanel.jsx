@@ -49,7 +49,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   try{
    const r=await base44.functions.invoke('manageKnowledgeSource',{sourceId:source.id,action:type}),data=r.data??r;
    if(type==='review')setReview(data);
-   else {setReview(null);await load();}
+   else {setReview(null);await load();if(type==='restore')setNotice('Restored. It needs approving again before the assistant uses it.');}
   }catch(e){setError(e?.response?.data?.error||'The source could not be updated.');}
   finally{setBusy(false);}
  };
@@ -73,7 +73,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   try{
    const {data}=await base44.functions.invoke('manageKnowledgeSource',{workspaceId:workspace.id,action:operation.action,sourceIds:targets.map(source=>source.id),...(operation.action==='deleteMany'?{confirmed:true}:{})});
    const count=data.updated??data.approved??0;
-   setNotice(count+' '+(count===1?'source':'sources')+' '+operation.verb+(data.skipped?'. '+data.skipped+' skipped.':'.'));
+   setNotice(count+' '+(count===1?'source':'sources')+' '+operation.verb+(data.skipped?'. '+data.skipped+' skipped.':'.')+(operation.action==='restoreMany'?' Restored sources need approving again before the assistant uses them.':''));
    if(data.failed)setError(data.failed+' failed. Failed sources remain available to retry.');
    else if(targets===selectedSources)setSelected([]);else setSelected(previous=>previous.filter(id=>!targets.some(source=>source.id===id)));
    setConfirmDelete(false);setDeleteOne(null);

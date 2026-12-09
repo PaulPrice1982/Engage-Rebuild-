@@ -23,6 +23,7 @@ const MESSAGES:Record<string,string>={
  tls_failed:'The endpoint’s security certificate could not be verified.',secret_unavailable:'The saved secret could not be used. Enter it again.',
  mcp_invalid_reply:'The MCP server did not reply in the expected format.',mcp_error:'The MCP server returned an error.',server_unavailable:'The MCP server for this action is no longer connected.',
  invalid_url:'The address is not valid.',
+ no_lead:'Add a tag needs a lead; it works in a real conversation.',
 };
 const explain=(code:string)=>MESSAGES[code]||(/^mcp_http_\d+$/.test(code)?'The MCP server answered with HTTP status '+code.slice(9)+'.':/^http_\d+$/.test(code)?'The endpoint answered with HTTP status '+code.slice(5)+'.':code?'The action did not complete.':'');
 const json=(body:any,status=200)=>Response.json(body,{status});

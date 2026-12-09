@@ -2,6 +2,8 @@ import {requestUser} from '../../shared/pilot.ts';
 import {createClientFromRequest} from '../../runtime/client.ts';
 import {validateAI,tenantAI} from '../../shared/ai.ts';
 import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
+import {syncedVoices,REALTIME_VOICES} from '../../shared/tenant-preferences.mjs';
+import {liveEngineEnabled} from '../../shared/live-switch.ts';
 export default async function(req){
  try{
  const base44=createClientFromRequest(req),user=await requestUser(base44,req);
@@ -12,9 +14,13 @@ export default async function(req){
  let changes;try{changes=validateAI({...tenantAI(workspace),...body.settings});}catch(error){return Response.json({error:error.message},{status:400});}
  if(changes.answer_provider==='openai'&&!process.env.OPENAI_API_KEY)return Response.json({error:'Add OPENAI_API_KEY to the API service environment before activating OpenAI answers.'},{status:400});
  if(changes.answer_provider==='anthropic'&&!process.env.ANTHROPIC_API_KEY)return Response.json({error:'Add an API key in Anthropic integration before activating Claude answers.'},{status:400});
- await base44.asServiceRole.entities.Workspace.update(workspace.id,changes);
+ // Every live call speaks realtime_voice_name, so a changed assistant voice is carried to the live and natural voices too.
+ const writes={...changes};
+ if(changes.voice_name&&changes.voice_name!==workspace.voice_name&&liveEngineEnabled()&&!REALTIME_VOICES.includes(changes.voice_name))return Response.json({error:'That voice cannot be used for live calls. Choose another.'},{status:400});
+ if(changes.voice_name&&changes.voice_name!==workspace.voice_name){const synced=syncedVoices(changes.voice_name,[changes.voice_name]);delete synced.voice_name;Object.assign(writes,synced);}
+ await base44.asServiceRole.entities.Workspace.update(workspace.id,writes);
  const diff=changedFields(tenantAI(workspace),changes,Object.keys(changes));
  if(diff.changed.length)await auditStaff(base44.asServiceRole,user,{workspaceId:workspace.id,action:'customer.ai_settings_saved',before:diff.before,after:diff.after});
- return Response.json({workspace:{...workspace,...changes}});
+ return Response.json({workspace:{...workspace,...writes}});
  }catch{return Response.json({error:'AI settings could not be saved.'},{status:500});}
 }

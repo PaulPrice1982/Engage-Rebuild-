@@ -1,6 +1,7 @@
 import {reconcileErasureLedger} from './runtime/retention.ts';
 import {ensureFeatureSchema} from './runtime/feature-schema.ts';
 import express from 'express';
+import {effectiveLogoUrl} from './shared/logo-url.mjs';
 import {randomUUID} from 'node:crypto';
 import {sharedRateLimit} from './runtime/shared-rate-limit.ts';
 import {releaseCommit} from './runtime/release.ts';// RC2: the release on /api/health/ready gates the website publish
@@ -100,7 +101,7 @@ export async function createApp(){
  // mail scanner that opens links never confirms an address); the button's POST confirms it.
  app.get('/api/handover-confirm',handoverConfirmPage);app.post('/api/handover-confirm',express.urlencoded({extended:false,limit:'4kb'}),handoverConfirmPost);
  app.get('/api/widget-config',async(req,res)=>{const fresh=req.query.fresh==='1';res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Cache-Control',fresh?'no-store':'public, max-age='+WIDGET_CONFIG_MAX_AGE_S);res.setHeader('Vary','Origin');
-  try{const ws=await workspaceByKey(String(req.query.key||''));/* v0.7 scale: fresh=1 is served from the configuration cache, which is revalidated against the shared epoch at least once a second */res.json({status:await assistantOffReason(killService,ws,{fresh:fresh&&!configCacheEnabled()})?'off':'on'});}catch{res.setHeader('Cache-Control','no-store');res.status(503).json({status:'unknown'});}});
+  try{const ws=await workspaceByKey(String(req.query.key||''));/* v0.7 scale: fresh=1 is served from the configuration cache, which is revalidated against the shared epoch at least once a second *//* 09/12 audit: the chat button's colour and logo come from here too, so a change in the Command Centre reaches websites without the code being copied again. */const state=await assistantOffReason(killService,ws,{fresh:fresh&&!configCacheEnabled()})?'off':'on';const look:any={};if(state==='on'&&ws){if(/^#[a-f0-9]{6}$/i.test(String(ws.accent_colour||'')))look.accentColour=ws.accent_colour;const logo=effectiveLogoUrl(ws,process.env.PUBLIC_ORIGIN||'');if(/^https:\/\//.test(String(logo||'')))look.logoUrl=logo;}res.json({status:state,...look});}catch{res.setHeader('Cache-Control','no-store');res.status(503).json({status:'unknown'});}});
  app.use('/api',(req,res,next)=>{const origin=req.get('origin');if(origin&&origin!==process.env.PUBLIC_ORIGIN&&!(process.env.NODE_ENV!=='production'&&/^http:\/\/(localhost|127\.0\.0\.1):5173$/.test(origin)))return res.status(403).json({error:'Cross-origin API requests are denied. Embed the widget iframe instead.'});next();});
  // Raw bytes preserve multipart boundaries and uploaded audio/documents for Web Request handlers.
  // Knowledge uploads may be a zip of up to 60 MB; every other route keeps the 24 MB limit.

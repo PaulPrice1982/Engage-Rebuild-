@@ -579,7 +579,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    let checking=false;
    entry.heartbeat=setInterval(async()=>{if(checking||entry.closed)return;checking=true;void renewVoiceLease(id,workspace.id);
     try{const client=createClientFromRequest(req),current:any=await voiceAccess(client,req,body);if(current.switchedOff)endSwitchedOff(entry);else if(current.error||!await validVoiceSession(client,current.workspace,conversation.id,body.sessionToken))entry.close();}catch{entry.close();}finally{checking=false;}},15000);entry.heartbeat.unref?.();
-   return {id,secret,sdp:call.sdp,maxDurationMs:callLimitMs,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName};
+   return {id,secret,sdp:call.sdp,maxDurationMs:callLimitMs,voiceProvider:LIVE_VOICE_PROVIDER,liveEngine:true,deviceClass:deviceClassName,voice:realtimeVoiceFor(workspace)};
   }catch(error){entry.close();throw error;}
  });
 }

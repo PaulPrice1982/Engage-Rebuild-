@@ -45,7 +45,8 @@ export default async function(req) {
    if(origins.some(o=>!o) || origins.length>20)return Response.json({error:'Enter valid website origins, such as https://example.com.'},{status:400});
    changes.allowed_origins=[...new Set(origins)];
   }
-  if(changes.logo_url && !/^https:\/\//i.test(changes.logo_url))return Response.json({error:'Logo URL must use HTTPS.'},{status:400});
+  // Only a changed logo is checked, so an older saved http:// value never blocks saving anything else on the screen.
+  if(changes.logo_url && changes.logo_url!==auth.workspace.logo_url && !/^https:\/\//i.test(changes.logo_url))return Response.json({error:'Logo URL must use HTTPS.'},{status:400});
   if(values.sector !== undefined) {
    const sector=String(values.sector||'').trim();
    if(sector && !SECTOR_KEYS.includes(sector))return Response.json({error:'Choose a supported business sector.'},{status:400});

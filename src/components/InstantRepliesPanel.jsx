@@ -42,7 +42,7 @@ function sourceOf(item, reply) {
   if (item.status === 'edited' && item.source === 'import') return 'Imported from your CSV file' + (by(item) ? ', ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
   if (item.status === 'edited') return 'Your own wording' + (by(item) ? ', saved ' + by(item) : '') + '. Every price or figure in it must be in your approved knowledge.';
   if (item.status === 'confirmed') return 'Prepared by your assistant from your approved knowledge and marked as reviewed' + (by(item) ? ' ' + by(item) : '') + '.';
-  return reply ? 'Prepared by your assistant from your approved knowledge. It is used word for word while that knowledge stays the same.'
+  return reply ? 'Prepared by your assistant from your approved knowledge. The assistant answers in its own words until you mark it as reviewed. Mark as reviewed to use it word for word.'
     : 'No instant reply is ready yet, so this question is answered in the normal way from your approved knowledge.';
 }
 

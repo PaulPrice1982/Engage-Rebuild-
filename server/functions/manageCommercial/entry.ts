@@ -2,12 +2,13 @@ import {createClientFromRequest} from '../../runtime/client.ts';
 import {requestUser} from '../../shared/pilot.ts';
 import {authorizeWorkspace} from '../../shared/access.ts';
 import {auditStaff,changedFields,requireStaffRole} from '../../shared/staff-governance.ts';
+import {retentionMissing} from '../../runtime/retention.ts';
 export default async function(req){try{
  const client=createClientFromRequest(req),user=await requestUser(client,req);if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),service=client.asServiceRole;
  if(body.action==='platformRequests'){if(user.role!=='admin')return Response.json({error:'Super admin access required.'},{status:403});return Response.json({requests:await service.entities.CommercialRequest.filter({},'-created_date',200)});}
  const auth=await authorizeWorkspace(client,user,body.workspaceId);if(auth.error)return Response.json({error:auth.error},{status:auth.status});const ws=auth.workspace;
- if(body.action==='get')return Response.json({workspace:ws,requests:await service.entities.CommercialRequest.filter({workspace_id:ws.id},'-created_date',50),alerts:user.role==='admin'?await service.entities.UsageAlert.filter({workspace_id:ws.id},'-created_date',50):[],canClearHold:user.role==='admin'&&!requireStaffRole(user,'owner')});
+ if(body.action==='get')return Response.json({workspace:ws,requests:await service.entities.CommercialRequest.filter({workspace_id:ws.id},'-created_date',50),alerts:user.role==='admin'?await service.entities.UsageAlert.filter({workspace_id:ws.id},'-created_date',50):[],retentionOff:user.role==='admin'?retentionMissing():[],canClearHold:user.role==='admin'&&!requireStaffRole(user,'owner')});
  if(body.action==='request'){
   if(!['upgrade','credits'].includes(body.kind))return Response.json({error:'Choose an upgrade or credits.'},{status:400});
   const open=await service.entities.CommercialRequest.filter({workspace_id:ws.id,kind:body.kind,status:'new'},'id',1);if(open.length)return Response.json({item:open[0],existing:true});
@@ -24,7 +25,7 @@ export default async function(req){try{
  if(body.action==='save'){
   const raw=body.settings||{},allowance=Number(raw.monthly_token_allowance||0),days=Number(raw.conversation_retention_days||30);
   if(!Number.isSafeInteger(allowance)||allowance<0||!Number.isInteger(days)||days<1||days>30)return Response.json({error:'Use a non-negative token allowance and retention between 1 and 30 days.'},{status:400});
-  const changes:any={monthly_token_allowance:allowance,usage_alerts_enabled:raw.usage_alerts_enabled===true,conversation_retention_days:days,retention_enabled:typeof raw.retention_enabled==='boolean'?raw.retention_enabled:ws.retention_enabled!==false,legal_hold:raw.legal_hold===true,legal_hold_reason:String(raw.legal_hold_reason||'').trim().slice(0,1000)};
+  const changes:any={monthly_token_allowance:allowance,conversation_retention_days:days,retention_enabled:typeof raw.retention_enabled==='boolean'?raw.retention_enabled:ws.retention_enabled!==false,legal_hold:raw.legal_hold===true,legal_hold_reason:String(raw.legal_hold_reason||'').trim().slice(0,1000)};
   if(changes.legal_hold&&!changes.legal_hold_reason)return Response.json({error:'Record a reason for the legal hold.'},{status:400});
   // v0.7 fix-staff (review finding 11): lifting a legal hold lets the purge erase an archived customer, which is an
   // owner-only outcome, so only a platform owner can lift one, with a reason, and it is audited on its own.

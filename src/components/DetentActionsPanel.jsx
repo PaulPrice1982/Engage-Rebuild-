@@ -189,7 +189,7 @@ export default function DetentActionsPanel({ workspace, adminMode = false }) {
 
       {testing && <section className="ep-card" aria-label="Test panel">
         <h3 className="font-semibold">Test {testing.name}</h3>
-        <p className="text-sm">Runs the action now with sample details, even while it is off, and shows the exact request and response. Secrets are masked.</p>
+        <p className="text-sm">Runs the action now with sample details, even while it is off, and shows the exact request and response. Secrets are masked. This is a real run: a lead action creates a real lead and an email action sends a real email.</p>
         {(testing.inputs || []).map((input) => <Field key={input.key} label={input.label + (input.required ? '' : ' (optional)')}>
           <Input value={sample[input.key] || ''} onChange={(e) => setSample({ ...sample, [input.key]: e.target.value })} />
         </Field>)}

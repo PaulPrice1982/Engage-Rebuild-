@@ -48,6 +48,12 @@ export default async function(req:Request){try{
  const view=await handoverView(service,workspace,{source,id});
  if(!view)return fail('Handover not found.',404);
  if(action==='record')return Response.json({handover:view});
+ // 09/12 audit: a visitor who asked for a person can be marked as dealt with, so the lead stops counting as to follow up.
+ if((action==='close'||action==='reopen')&&source==='handover'){
+  await service.entities.LiveHandover.update(id,{followup_state:action==='close'?'closed':'open',followup_by:email,followup_at:new Date().toISOString()});
+  if(staff)await audit('handover.'+action,null,{source,id});
+  return Response.json({handover:await handoverView(service,workspace,{source,id}),notice:action==='close'?'Marked as dealt with.':'Opened again.'});
+ }
  if(action==='resend'||action==='regenerate'){
   const resend=action==='resend';
   if(resend&&!view.would_send_to.length)return fail('There is no address to send this handover to. Add a handover email address in Settings, Connections.');

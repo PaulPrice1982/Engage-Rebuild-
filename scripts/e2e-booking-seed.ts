@@ -20,7 +20,7 @@ export const BRIDAL_TYPES=[{label:'Bridal try-on',duration:90},{label:'Fitting',
 export async function seedBridalWorkspace({origin,embedKey='ek_bridal_e2e_'+secret().slice(0,12),duration=90,owner=BRIDAL_OWNER,calendar=true,types}:{origin:string,embedKey?:string,duration?:number,owner?:string,calendar?:boolean,types?:{label:string,duration:number}[]}){
  const workspace=await entity('Workspace').create({business_name:'Ivory Lane Bridal',owner_email:owner,contact_email:owner,status:'active',customer_state:'active',agent_name:'Ivy',
   embed_key:embedKey,onboarding:{status:'complete'},daily_message_limit:1000,access_mode:'public',allowed_origins:[origin],access_version:'',
-  voice_enabled:true,voice_provider:'openai',display_timezone:'Europe/London',time_format:'24h',
+  voice_enabled:true,voice_provider:'openai',display_timezone:'Europe/London',time_format:'24',
   assistant_behaviour:{goal:'qualify_and_book',requestType:'appointment',opening:'Hello, welcome to Ivory Lane Bridal. How can I help?'}});
  await entity('BDConfigVersion').create({workspace_id:workspace.id,owner_email:owner,version:1,status:'published',goal:'qualify_and_book',booking_mode:'callback_request',published_at:new Date().toISOString()});
  for(const question of defaultBank())await entity('BDQuestion').create(rowFor(workspace,question,1,'published',owner));

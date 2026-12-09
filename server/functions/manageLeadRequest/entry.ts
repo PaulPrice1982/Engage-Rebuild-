@@ -211,11 +211,18 @@ export default async function (req) {
         if(body.ownerHost.trim()&&!approvedOwners(workspace).includes(body.ownerHost.trim().toLowerCase()))return Response.json({error:'Choose an approved member of this customer workspace as the callback owner.'},{status:400});
         changes.owner_host = clean(body.ownerHost, 200).toLowerCase(); changes.owner_host_name = clean(body.ownerHostName, 120); notes.push('Callback owner set to ' + (clean(body.ownerHostName, 120) || clean(body.ownerHost, 200) || 'nobody')); }
       if (typeof body.nextAction === 'string') { changes.next_action = clean(body.nextAction, 200); notes.push('Next action updated'); }
-      if (!Object.keys(changes).length) return Response.json({ error: 'Choose a valid stage, callback state, owner or next action.' }, { status: 400 });
+      // 09/12 audit: a follow-up status on its own (the Conversations screen sends only that) is handled further down;
+      // it used to be refused here, so that select never saved.
+      if (!Object.keys(changes).length && body.status === undefined) return Response.json({ error: 'Choose a valid stage, callback state, owner or next action.' }, { status: 400 });
       if (changes.callback_state === 'confirmed') return Response.json({ error: 'A calendar appointment can only be confirmed by a successful provider booking.' }, { status: 400 });
-      await service.entities.LeadRequest.update(lead.id, { ...changes, last_activity_at: new Date().toISOString(), updated_by: user.email });
-      await log(service, { workspace, leadId: lead.id, actor: user.email, action: 'Lead updated', detail: notes.join('; ') });
-      return Response.json({ ok: true, lead: await service.entities.LeadRequest.get(lead.id) });
+      // 09/12 audit: a booked lead's callback state follows its booking. Changing it here left the booking, and the slot,
+      // in place, so the change is refused with the place to make it.
+      if (changes.callback_state && lead.appointment_id) return Response.json({ error: 'This lead has a booking. Cancel or change it in Calendar.' }, { status: 409 });
+      if (Object.keys(changes).length) {
+        await service.entities.LeadRequest.update(lead.id, { ...changes, last_activity_at: new Date().toISOString(), updated_by: user.email });
+        await log(service, { workspace, leadId: lead.id, actor: user.email, action: 'Lead updated', detail: notes.join('; ') });
+        return Response.json({ ok: true, lead: await service.entities.LeadRequest.get(lead.id) });
+      }
     }
 
     if (body.action === 'note') {

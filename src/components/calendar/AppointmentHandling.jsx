@@ -24,9 +24,11 @@ export function handlingSummary(handling){
 
 // First look 08/12: set in Enquiry setup (How visitors book, embedded) and shown read-only to Detent staff. The Calendar
 // page no longer repeats it; it links to Enquiry setup. onChange tells the parent the new choice once it is saved.
-export default function AppointmentHandling({workspace,refresh=0,readOnly=false,embedded=false,onChange=undefined}){
+export default function AppointmentHandling({workspace,refresh=0,readOnly:readOnlyProp=false,embedded=false,onChange=undefined}){
+ // The choice is the customer's: wherever it appears, Detent staff see it read-only (the server refuses a change).
+ const [staffView,setStaffView]=useState(false);const readOnly=readOnlyProp||staffView;
  const [handling,setHandling]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const load=useCallback(async()=>{try{const {data}=await base44.functions.invoke('manageCallbacks',{workspaceId:workspace.id,action:'handling'});setHandling(data.handling);}catch(e){setError(e?.response?.data?.error||'How appointment requests are handled could not be loaded.');}},[workspace.id]);
+ const load=useCallback(async()=>{try{const {data}=await base44.functions.invoke('manageCallbacks',{workspaceId:workspace.id,action:'handling'});setHandling(data.handling);setStaffView(data.staffView===true);}catch(e){setError(e?.response?.data?.error||'How appointment requests are handled could not be loaded.');}},[workspace.id]);
  useEffect(()=>{load();},[load,refresh]);
  const choose=async value=>{setBusy(true);setError('');setNotice('');try{const {data}=await base44.functions.invoke('manageCallbacks',{workspaceId:workspace.id,action:'setHandling',value});setHandling(data.handling);onChange?.(data.handling);setNotice(value==='diary'?'Saved. Engage read your diary successfully, so visitors can now choose a free time.':'Saved. Visitors now get the enquiry form and no times are offered.');}catch(e){setError(e?.response?.data?.error||'The change could not be saved. Please retry.');}finally{setBusy(false);}};
  if(!handling)return <p role="status" className="text-sm text-muted-foreground">{error||'Loading how appointment requests are handled…'}</p>;

@@ -72,7 +72,7 @@ export default function SectorLearningPanel() {
             {busy === 'generate' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             Draft from participation
           </Button>
-          {selected && selected.participating < 3 && <span className="text-xs text-muted-foreground">Needs at least 3 participating clients with this sector selected.</span>}
+          {selected && selected.participating < 1 && <span className="text-xs text-muted-foreground">No participating clients have this sector selected yet.</span>}
         </div>
       </div>
 
