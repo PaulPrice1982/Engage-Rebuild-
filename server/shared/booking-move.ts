@@ -96,9 +96,13 @@ async function bookingFor(workspace:any,id:any){
  return row;
 }
 
+
+// The time as staff, the visitor and the host read it: the booking's own time zone and the business's time format.
+const labelOf=(workspace:any,row:any,start:any)=>slotLabel(start,row.timezone||'Europe/London',workspace.time_format||row.config?.time_format);
+
 // The free times on one day (in the booking's time zone) the booking can move to.
 export async function moveTimes(workspace:any,body:any){
- const row=await bookingFor(workspace,body.bookingId);
+ const row=await settleInterruptedMove(workspace,await bookingFor(workspace,body.bookingId));
  const refusal=moveRefusal(row);if(refusal)fail(409,refusal);
  const rules=await rulesFor(workspace,row),zone=rules.timezone;
  const day=DAY.test(String(body.date||''))?String(body.date):zoneParts(new Date(row.start),zone).date;
@@ -112,11 +116,17 @@ export async function moveTimes(workspace:any,body:any){
 }
 
 // Moves the booking. Returns {row, message} for staff; a repeated request returns the same booking with duplicate:true.
+// The move runs in stages, each recorded on the booking, so a process that stops part way is finished or undone by
+// settleInterruptedMove (from the booking maintenance sweep, or the next time the booking is opened for a move):
+//  1 claim    the new time is held under the booking lock and move_state is "moving" (undo values kept in move_undo);
+//  2 diary    for a connected diary, its event is moved (PATCH) and checked;
+//  3 finish   "moving" becomes settled under the lock, with the activity, lead and conversation records, exactly once;
+//  4 notices  the emails are claimed ("pending" to "sending") under the lock, then sent, at most once.
 export async function moveBooking(workspace:any,body:any,actor:string){
  if(!KEY.test(String(body.idempotencyKey||'')))fail(400,'Refresh the page and try again.');
  const target=new Date(String(body.start||''));if(!Number.isFinite(target.getTime()))fail(400,'Choose a new time.');
  const start=target.toISOString(),key=String(body.idempotencyKey);
- const row=await bookingFor(workspace,body.bookingId);
+ const row=await settleInterruptedMove(workspace,await bookingFor(workspace,body.bookingId));
  if(row.move_key===key&&same(row.start,start))return {row,duplicate:true,message:'This booking has already been moved to that time.'};
  const refusal=moveRefusal(row);if(refusal)fail(409,refusal);
  if(same(row.start,start))return {row,unchanged:true,message:'The booking is already at that time.'};
@@ -130,55 +140,79 @@ export async function moveBooking(workspace:any,body:any,actor:string){
   const fresh=await entity('CallbackRequest').get(row.id);
   if(fresh.move_key===key&&same(fresh.start,start))return {duplicate:fresh};
   const again=moveRefusal(fresh);if(again)fail(409,again);
-  if(fresh.move_state==='moving'&&Date.parse(fresh.move_until||'')>Date.now())fail(409,'This booking is already being moved. Wait a moment, then refresh.');
+  if(fresh.move_state==='moving')fail(409,'This booking is already being moved. Wait a moment, then refresh.');
   if(!same(fresh.start,row.start))fail(409,'This booking has just changed. Refresh and try again.');
   if(!freeOf(slot,[...await blockedTimes(workspace.id),...await holdsFor(fresh)]))fail(409,MOVE_TAKEN);
-  const updated=await entity('CallbackRequest').update(fresh.id,{start:slot.start,end:slot.end,reserved_end:slot.reserved_end,previous_start:fresh.start,previous_end:fresh.end,previous_reserved_end:fresh.reserved_end||fresh.end,move_key:key,move_state:client?'moving':'',move_until:client?new Date(Date.now()+MOVING_MS).toISOString():''});
-  return {row:updated,before:fresh};
+  const updated=await entity('CallbackRequest').update(fresh.id,{start:slot.start,end:slot.end,reserved_end:slot.reserved_end,previous_start:fresh.start,previous_end:fresh.end,previous_reserved_end:fresh.reserved_end||fresh.end,
+   move_key:key,move_by:actor,move_state:'moving',move_until:new Date(Date.now()+MOVING_MS).toISOString(),move_retried:false,move_attempts:0,
+   move_undo:{previous_start:fresh.previous_start||'',previous_end:fresh.previous_end||'',previous_reserved_end:fresh.previous_reserved_end||'',move_key:fresh.move_key||''}});
+  return {row:updated};
  });
  if(claimed.duplicate)return {row:claimed.duplicate,duplicate:true,message:'This booking has already been moved to that time.'};
- const before=claimed.before,label=slotLabel(start,rules.timezone,rules.time_format),was=slotLabel(before.start,rules.timezone,rules.time_format);
+ const was=labelOf(workspace,row,row.start),label=labelOf(workspace,row,start);
  if(client){
-  // The diary event moves too. A lost answer is checked once by looking for the event at its new time.
-  let moved:any=null,status=0;
-  try{moved=await client.move(claimed.row);}catch(error:any){status=Number(error?.providerStatus)||0;moved=await client.find(claimed.row).catch(()=>null);}
-  if(!moved||moved.cancelled||!same(moved.start_utc,claimed.row.start)||!same(moved.end_utc,claimed.row.reserved_end)){
-   await atomic('callback-create',async()=>{
-    await entity('CallbackRequest').update(row.id,{start:before.start,end:before.end,reserved_end:before.reserved_end,previous_start:before.previous_start||'',previous_end:before.previous_end||'',previous_reserved_end:before.previous_reserved_end||'',move_key:before.move_key||'',move_state:'',move_until:''});
-    await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:row.id,action:'Move not made: '+diaryName(row.provider)+' did not accept it',actor_id:actor,detail:'Asked for '+label});
-   });
-   if([404,410].includes(status))fail(409,'The '+diaryName(row.provider)+' event for this booking could not be found, so it was not moved. It is still booked for '+was+'. Check the diary, then cancel it and add a new booking if needed.');
+  const result=await patchDiary(client,claimed.row);
+  if(!result.ok){
+   await revertMove(workspace,row.id,key,'Move not made: '+diaryName(row.provider)+' did not accept it','Asked for '+label);
+   if([404,410].includes(result.status))fail(409,'The '+diaryName(row.provider)+' event for this booking could not be found, so it was not moved. It is still booked for '+was+'. Check the diary, then cancel it and add a new booking if needed.');
    fail(409,diaryName(row.provider)+' did not accept the change, so the booking is still at '+was+'. Try again in a few minutes, or reconnect the diary under Calendar connections.');
   }
  }
- const done=await finishMove(workspace,claimed.row,before,{actor,label,was,zone:zoneLabel(rules.timezone)});
- const notices=await sendMoveNotices(workspace,done,{actor,label,was,timeFormat:rules.time_format});
+ if(!await finishMove(workspace,row.id,key)){
+  // The sweep settled this move first (only if this request ran past its 2-minute claim). Report what is true now.
+  const now=await entity('CallbackRequest').get(row.id);
+  if(!same(now.start,start))fail(409,'The booking could not be moved in time, so it is still at '+labelOf(workspace,now,now.start)+'. Check the diary and try again.');
+ }
+ const notices=await sendMoveNotices(workspace,row.id);
  const parts=['Booking moved to '+label+'.'];
  if(client)parts.push(diaryName(row.provider)+' has been updated.');
- parts.push(notices.visitor==='sent'?'The visitor has been emailed the new time.':notices.visitor==='failed'?'The email to the visitor could not be sent, so let them know the new time.':'There is no email address for the visitor, so let them know the new time.');
+ parts.push(notices?.visitor==='sent'?'The visitor has been emailed the new time.':notices?.visitor==='failed'?'The email to the visitor could not be sent, so let them know the new time.':'There is no email address for the visitor, so let them know the new time.');
  return {row:await entity('CallbackRequest').get(row.id),message:parts.join(' ')};
 }
 
-// Records the move everywhere it shows: the booking's own activity, the linked lead's activity, and the visitor's
-// conversation, so the assistant and the visitor's chat give the new time.
-async function finishMove(workspace:any,row:any,before:any,{actor,label,was,zone}:{actor:string,label:string,was:string,zone:string}){
+// Moves the diary event to the booking's new time. A lost answer is checked once by looking for the event there.
+async function patchDiary(client:any,row:any){
+ let moved:any=null,status=0;
+ try{moved=await client.move(row);}catch(error:any){status=Number(error?.providerStatus)||0;moved=await client.find(row).catch(()=>null);}
+ return {ok:!!moved&&!moved.cancelled&&same(moved.start_utc,row.start)&&same(moved.end_utc,row.reserved_end),status};
+}
+
+// Puts a booking whose move did not happen back at its time. Only the move that claimed it (same key, still "moving").
+async function revertMove(workspace:any,id:string,key:string,action:string,detail='',failure=''){
  return atomic('callback-create',async()=>{
-  const now=new Date().toISOString();
-  const saved=await entity('CallbackRequest').update(row.id,{move_state:'',move_until:'',moved_at:now,moved_by:actor,move_count:(Number(before.move_count)||0)+1,failure_reason:''});
-  await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:row.id,action:'Appointment moved',actor_id:actor,detail:'From '+was+' to '+label});
-  if(row.lead_id){
-   const lead=await entity('LeadRequest').get(String(row.lead_id)).catch(()=>null);
+  const fresh=await entity('CallbackRequest').get(id);
+  if(fresh.move_state!=='moving'||fresh.move_key!==key)return null;
+  const undo=fresh.move_undo||{};
+  const saved=await entity('CallbackRequest').update(id,{start:fresh.previous_start,end:fresh.previous_end,reserved_end:fresh.previous_reserved_end,previous_start:undo.previous_start||'',previous_end:undo.previous_end||'',previous_reserved_end:undo.previous_reserved_end||'',
+   move_key:undo.move_key||'',move_state:'',move_until:'',move_undo:null,...(failure?{failure_reason:failure}:{})});
+  await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:id,action,actor_id:fresh.move_by||'system',detail});
+  return saved;
+ });
+}
+
+// Settles the move: records it everywhere it shows (the booking's own activity, the linked lead's activity, and the
+// visitor's conversation, so the assistant and the visitor's chat give the new time). Runs once per move: only the
+// caller that turns "moving" into settled writes anything.
+async function finishMove(workspace:any,id:string,key:string){
+ return atomic('callback-create',async()=>{
+  const fresh=await entity('CallbackRequest').get(id);
+  if(fresh.move_state!=='moving'||fresh.move_key!==key)return null;
+  const now=new Date().toISOString(),actor=String(fresh.move_by||'system'),was=labelOf(workspace,fresh,fresh.previous_start),label=labelOf(workspace,fresh,fresh.start);
+  const saved=await entity('CallbackRequest').update(id,{move_state:'',move_until:'',move_undo:null,moved_at:now,moved_by:actor,move_count:(Number(fresh.move_count)||0)+1,failure_reason:'',move_notice_state:'pending',move_notice:{state:'pending'}});
+  await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:id,action:'Appointment moved',actor_id:actor,detail:'From '+was+' to '+label});
+  if(fresh.lead_id){
+   const lead=await entity('LeadRequest').get(String(fresh.lead_id)).catch(()=>null);
    if(lead&&lead.workspace_id===workspace.id){
     await entity('LeadActivity').create({workspace_id:workspace.id,owner_email:workspace.owner_email,lead_id:lead.id,actor,action:'Appointment moved',detail:'From '+was+' to '+label,at:now});
     await entity('LeadRequest').update(lead.id,{delivery_status:'Appointment moved to '+label+'.',last_activity_at:now,updated_by:actor});
    }
   }
-  if(row.conversation_id){
-   const conversation=await entity('Conversation').get(String(row.conversation_id)).catch(()=>null);
+  if(fresh.conversation_id){
+   const conversation=await entity('Conversation').get(String(fresh.conversation_id)).catch(()=>null);
    if(conversation&&conversation.workspace_id===workspace.id){
-    const line='Your '+kindOf(row)+' has been moved to '+label+' '+zone+'.';
+    const line='Your '+kindOf(fresh)+' has been moved to '+label+' '+zoneLabel(fresh.timezone)+'.';
     await entity('Conversation').update(conversation.id,{callback_confirmation:line});
-    await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:line,sources:[],grounded:false,callback_request_id:row.id});
+    await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:line,sources:[],grounded:false,callback_request_id:id});
    }
   }
   return saved;
@@ -201,9 +235,18 @@ function when(row:any,hour12:boolean){
  return day+' to '+end+' ('+(row.timezone||'Europe/London')+')';
 }
 
-async function sendMoveNotices(workspace:any,row:any,{actor,label,was,timeFormat:format}:{actor:string,label:string,was:string,timeFormat:any}){
- const business=String(workspace.business_name||'the business').slice(0,120),kind=kindOf(row),hour12=timeFormat(format)==='12';
- const result:any={visitor:'no_email',host:'none',host_to:[] as string[]};
+// The move emails, sent at most once: claimed "pending" to "sending" under the lock, so a second caller (a double
+// click, or the sweep) sends nothing. A send cut short by a stopped process is not repeated (see settleInterruptedMove).
+async function sendMoveNotices(workspace:any,id:string){
+ const row:any=await atomic('callback-create',async()=>{
+  const fresh=await entity('CallbackRequest').get(id);
+  if(fresh.move_notice?.state!=='pending')return null;
+  return entity('CallbackRequest').update(id,{move_notice_state:'sending',move_notice:{state:'sending',until:new Date(Date.now()+MOVING_MS).toISOString()}});
+ });
+ if(!row)return (await entity('CallbackRequest').get(id)).move_notice||null;
+ const business=String(workspace.business_name||'the business').slice(0,120),kind=kindOf(row),hour12=timeFormat(workspace.time_format||row.config?.time_format)==='12';
+ const actor=String(row.moved_by||''),label=labelOf(workspace,row,row.start),was=labelOf(workspace,row,row.previous_start);
+ const result:any={state:'sent',visitor:'no_email',host:'none'};
  if(row.email){
   try{
    await sendEmail({to:row.email,subject:'Your '+kind+' with '+business+' has moved',body:'Hi '+(row.name||'there')+',\n\nYour '+kind+' with '+business+' has been moved to a new time.\n\nNew time: '+when(row,hour12)+'.\nIt was: '+was+'.\n\nReference: '+row.id+'\n\nPlease contact the business if the new time does not suit you.'});
@@ -215,11 +258,81 @@ async function sendMoveNotices(workspace:any,row:any,{actor,label,was,timeFormat
  if(hosts.length){
   const sent:string[]=[];
   for(const to of hosts){
-   try{await sendEmail({to,subject:'Booking moved: '+String(row.name||'Website visitor').slice(0,100)+', now '+label,body:'Hello,\n\nA '+kind+' with '+business+' has been moved by '+actor+'.\n\nNew time: '+when(row,hour12)+'.\nIt was: '+was+'.\nName: '+String(row.name||'')+'\n\nReference: '+row.id+(row.provider==='internal'?'\n\nThe Engage calendar shows the new time.':'\n\nThe '+diaryName(row.provider)+' event has been moved to the new time.')});sent.push(to);}catch{/* recorded below */}
+   try{await sendEmail({to,subject:'Booking moved: '+String(row.name||'Website visitor').slice(0,100)+', now '+label,body:'Hello,\n\nA '+kind+' with '+business+' has been moved by '+(actor||'your team')+'.\n\nNew time: '+when(row,hour12)+'.\nIt was: '+was+'.\nName: '+String(row.name||'')+'\n\nReference: '+row.id+(row.provider==='internal'?'\n\nThe Engage calendar shows the new time.':'\n\nThe '+diaryName(row.provider)+' event has been moved to the new time.')});sent.push(to);}catch{/* recorded below */}
   }
-  result.host=sent.length===hosts.length?'sent':'failed';result.host_to=sent;
+  result.host=sent.length===hosts.length?'sent':'failed';
   await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:row.id,action:sent.length?'Move emailed to '+sent.join(', '):'Move email to the diary owner failed',actor_id:'system'});
  }else result.host='made_by_host';
- await entity('CallbackRequest').update(row.id,{move_notice:{visitor:result.visitor,host:result.host,at:new Date().toISOString()}});
- return result;
+ const notice={...result,at:new Date().toISOString()};
+ await entity('CallbackRequest').update(row.id,{move_notice_state:'sent',move_notice:notice});
+ return notice;
+}
+
+// ---------------------------------------------------------------- interrupted moves
+
+export const MOVE_SETTLE_ATTEMPTS=3;
+// Finishes or undoes a move whose process stopped part way. Does nothing for a move still inside its 2-minute claim,
+// or for a booking with nothing outstanding. Safe to call from several places at once: each step is claimed under
+// the booking lock, and finishMove, revertMove and sendMoveNotices act only on the state they expect.
+//  - Engage calendar: the claimed time is the booking, so the move is finished.
+//  - Connected diary: the event is looked for at the new time. There: finished. Not there: the PATCH is tried once
+//    more, then the booking goes back to its old time. Diary unreachable: tried again on later sweeps, and after
+//    MOVE_SETTLE_ATTEMPTS the booking goes back to its old time with a note to check the diary.
+//  - Emails left "pending" are sent; emails left "sending" may already have gone, so they are not sent again (never
+//    doubled): the booking's activity asks the team to check with the visitor.
+export async function settleInterruptedMove(workspace:any,row:any,{now=Date.now(),clientFor=(config:any)=>calendarClient(config||{},{staff:true})}:{now?:number,clientFor?:(config:any)=>Promise<any>}={}){
+ if(!row||row.workspace_id!==workspace.id)return row;
+ if(row.move_state==='moving'&&!(Date.parse(row.move_until||'')>now)){
+  const claim=await atomic('callback-create',async()=>{
+   const fresh=await entity('CallbackRequest').get(row.id);
+   if(fresh.move_state!=='moving'||Date.parse(fresh.move_until||'')>now)return null;
+   return entity('CallbackRequest').update(fresh.id,{move_until:new Date(now+MOVING_MS).toISOString(),move_attempts:(Number(fresh.move_attempts)||0)+1});
+  });
+  if(claim){
+   const key=claim.move_key,label=labelOf(workspace,claim,claim.start);
+   // The caller that finishes the move sends its emails straight away, as moveBooking would have.
+   const settle=async(done:Promise<any>)=>{if(await done)await sendMoveNotices(workspace,claim.id);};
+   if(claim.provider==='internal'){await settle(finishMove(workspace,claim.id,key));}
+   else{
+    let client:any=null,found:any;
+    try{client=await clientFor(claim.config);found=await client.find(claim);}catch{found=undefined;}
+    if(found===undefined){
+     if((Number(claim.move_attempts)||0)>=MOVE_SETTLE_ATTEMPTS)await revertMove(workspace,claim.id,key,'Move not finished: '+diaryName(claim.provider)+' could not be reached','Asked for '+label,'Engage could not confirm moving this booking to '+label+', so it is back at its old time. Check the '+diaryName(claim.provider)+' event is at that time too.');
+    }else if(found&&!found.cancelled&&same(found.start_utc,claim.start)&&same(found.end_utc,claim.reserved_end))await settle(finishMove(workspace,claim.id,key));
+    else if(!claim.move_retried&&client){
+     await entity('CallbackRequest').update(claim.id,{move_retried:true});
+     if((await patchDiary(client,claim)).ok)await settle(finishMove(workspace,claim.id,key));
+     else await revertMove(workspace,claim.id,key,'Move not made: '+diaryName(claim.provider)+' did not accept it','Asked for '+label);
+    }else await revertMove(workspace,claim.id,key,'Move not made: '+diaryName(claim.provider)+' did not accept it','Asked for '+label);
+   }
+  }
+  row=await entity('CallbackRequest').get(row.id);
+ }
+ const notice=row.move_notice?.state;
+ if(notice==='pending'&&!(Date.parse(row.moved_at||'')>now-MOVING_MS)){await sendMoveNotices(workspace,row.id);row=await entity('CallbackRequest').get(row.id);}
+ else if(notice==='sending'&&!(Date.parse(row.move_notice?.until||'')>now)){
+  const stopped=await atomic('callback-create',async()=>{
+   const fresh=await entity('CallbackRequest').get(row.id);
+   if(fresh.move_notice?.state!=='sending'||Date.parse(fresh.move_notice?.until||'')>now)return null;
+   await entity('CallbackActivity').create({workspace_id:workspace.id,request_id:fresh.id,action:'The move emails may not have been sent: let the visitor know the new time',actor_id:'system'});
+   return entity('CallbackRequest').update(fresh.id,{move_notice_state:'unknown',move_notice:{...fresh.move_notice,state:'unknown'}});
+  });
+  if(stopped)row=stopped;
+ }
+ return row;
+}
+
+// The booking maintenance sweep (calendar-reconcile.ts, every two minutes in the worker): every interrupted move in
+// one workspace.
+export async function settleInterruptedMoves(workspace:any,{now=Date.now()}:{now?:number}={}){
+ const out={checked:0,finished:0,reverted:0,errors:0};
+ const rows=[...await entity('CallbackRequest').filter({workspace_id:workspace.id,move_state:'moving'},'created_date',200),...await entity('CallbackRequest').filter({workspace_id:workspace.id,move_notice_state:{$in:['pending','sending']}},'created_date',200)];
+ for(const row of rows){
+  out.checked++;
+  try{
+   const after=await settleInterruptedMove(workspace,row,{now});
+   if(row.move_state==='moving'&&after.move_state!=='moving')(same(after.start,row.start)?out.finished++:out.reverted++);
+  }catch{out.errors++;}
+ }
+ return out;
 }

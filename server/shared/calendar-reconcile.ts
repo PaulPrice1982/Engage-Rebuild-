@@ -6,6 +6,8 @@
 //      When the attempts run out, or the time passes first, the business is emailed once and the request stays in
 //      Leads as "Needs follow-up" for the team to check with the visitor. A time that has passed is never booked.
 //  H2  Each connected diary is checked (shared/calendar-health.ts).
+//  M8  A booking move whose process stopped part way (claimed but not settled) is finished or undone, and its emails
+//      are sent if they never started (shared/booking-move.ts settleInterruptedMoves).
 //  M6  A handover email that never went out is sent: one never queued, or whose job was lost, or stuck "sending" after
 //      a restart, or waiting on a retry that never ran. A recipient left "sending" by a stopped attempt is sent again
 //      (a possible duplicate is better than a lead the team never hears about). Once the handover's own retries are
@@ -142,7 +144,9 @@ export async function sweepHandovers(workspace:any,{now=Date.now(),queue=queueHa
 // ---------------------------------------------------------------- one run over every active workspace
 
 export async function bookingMaintenance({now=Date.now(),send=sendEmail,probe=true}:{now?:number,send?:(m:any)=>Promise<any>,probe?:boolean}={}){
- const total={workspaces:0,reconcile:{checked:0,reserved:0,released:0,still_unknown:0,alerted:0,errors:0},handovers:{requeued:0,stalled:0,extra_rounds:0,alerted:0},calendars:{reconnect_needed:0},errors:0};
+ const total={workspaces:0,reconcile:{checked:0,reserved:0,released:0,still_unknown:0,alerted:0,errors:0},handovers:{requeued:0,stalled:0,extra_rounds:0,alerted:0},calendars:{reconnect_needed:0},moves:{checked:0,finished:0,reverted:0,errors:0},errors:0};
+ // Interrupted booking moves (shared/booking-move.ts), loaded on use so this module keeps its imports.
+ const {settleInterruptedMoves}=await import('./booking-move.ts');
  const workspaces=await dbContext.exit(()=>entity('Workspace').filter({status:'active'},'created_date',2000));
  for(const workspace of workspaces){
   if(workspace.customer_state&&!['active','onboarding'].includes(workspace.customer_state))continue;
@@ -150,6 +154,7 @@ export async function bookingMaintenance({now=Date.now(),send=sendEmail,probe=tr
   try{
    const r=await reconcileWorkspace(workspace,{now,send});for(const k of Object.keys(r))(total.reconcile as any)[k]+=(r as any)[k];
    const h=await sweepHandovers(workspace,{now,send});for(const k of Object.keys(h))(total.handovers as any)[k]+=(h as any)[k];
+   const m=await settleInterruptedMoves(workspace,{now});for(const k of Object.keys(m))(total.moves as any)[k]+=(m as any)[k];
    const c=await checkCalendarHealth(workspace,{probe,now,send});if(c?.state==='reconnect_needed')total.calendars.reconnect_needed++;
   }catch{total.errors++;}
  }

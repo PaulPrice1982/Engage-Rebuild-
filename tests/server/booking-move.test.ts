@@ -57,7 +57,7 @@ async function fixture({user={role:'user',email:'admin@example.com'} as any,seed
  const handler=(await loadSource(file,deps)).default;
  const call=async(body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
  const row=(id:string)=>f.tables.CallbackRequest.find((r:any)=>r.id===id);
- return {...f,call,mails,row,d1,d2,setUser:(next:any)=>{user=next;}};
+ return {...f,call,mails,row,d1,d2,move,setUser:(next:any)=>{user=next;}};
 }
 const KEY='move-request-key-0001';
 
@@ -197,4 +197,94 @@ test('the lead shows its booking, and its callback status still points to the bo
  assert.deepEqual({id:detail.data.booking.id,start:detail.data.booking.start,status:detail.data.booking.status,reservation:detail.data.booking.reservation,movedFrom:detail.data.booking.movedFrom},{id:'R1',start:'2030-01-07T11:00:00.000Z',status:'Scheduled',reservation:'reserved',movedFrom:'2030-01-06T11:00:00.000Z'});
  const refused=await call({action:'update',callbackState:'cancelled'});
  assert.equal(refused.status,409);assert.match(refused.data.error,/Use Move booking on this lead/);
+});
+
+// Interrupted moves: the process stopped after the new time was claimed and before the move was settled. The state is
+// written as moveBooking's claim leaves it; recovery runs from the maintenance sweep and when the booking is next opened.
+const OUTLOOK_CONFIG={provider:'outlook',host_account_id:'host-1',host_workspace_id:'A',timezone:ZONE,hours:HOURS,notice_hours:2,horizon_days:30};
+function interrupted(f:any,{outlook=false,until=Date.now()-1000}={}){
+ const r1=f.row('R1'),oldStart=r1.start,newStart=at(f.d2,'14:00');
+ Object.assign(r1,{start:newStart,end:plus(newStart,30),reserved_end:plus(newStart,40),previous_start:oldStart,previous_end:plus(oldStart,30),previous_reserved_end:plus(oldStart,40),
+  move_key:KEY,move_by:'admin@example.com',move_state:'moving',move_until:new Date(until).toISOString(),move_retried:false,move_attempts:0,move_undo:{previous_start:'',previous_end:'',previous_reserved_end:'',move_key:''},
+  ...(outlook?{provider:'outlook',host_account_id:'host-1',internal_reserved:false,event_id:'AAMk-event-1',config:OUTLOOK_CONFIG}:{})});
+ return {oldStart,newStart};
+}
+const sideEffects=(f:any)=>({lead:f.tables.LeadActivity.length,messages:f.tables.Message.length,visitor:f.mails.filter((m:any)=>m.to==='visitor@example.com').length,moved:f.tables.CallbackActivity.filter((a:any)=>a.action==='Appointment moved').length});
+
+test('recovery: the diary event reached the new time, so the move is finished once, by the sweep or when the booking is opened',async()=>{
+ const patches:any[]=[];
+ const outlook={busy:async()=>[],find:async(request:any)=>({id:'AAMk-event-1',start_utc:at(dayAhead(4),'14:00'),end_utc:at(dayAhead(4),'14:40'),request}),move:async(request:any)=>{patches.push(request);return {id:request.event_id,start_utc:request.start,end_utc:request.reserved_end};}};
+ const f=await fixture({outlook});
+ const {newStart}=interrupted(f,{outlook:true});
+ const workspace=f.tables.Workspace[0];
+ const [a,b]=await Promise.all([f.move.settleInterruptedMoves(workspace),f.move.settleInterruptedMoves(workspace)]);
+ assert.equal(a.finished+b.finished,1,'two sweeps at once finish the move once');
+ const r1=f.row('R1');
+ assert.equal(r1.start,newStart);assert.equal(r1.move_state,'');assert.equal(r1.moved_by,'admin@example.com');assert.equal(r1.move_count,1);assert.equal(r1.move_notice.state,'sent');
+ assert.equal(patches.length,0,'an event already at the new time is not patched again');
+ assert.deepEqual(sideEffects(f),{lead:1,messages:1,visitor:1,moved:1});
+ assert.ok(f.mails.some((m:any)=>m.to==='diary.owner@example.com'),'the diary owner is told');
+ assert.match(f.tables.Conversation[0].callback_confirmation,/14:00 UK time/);
+ // Later sweeps, opening the booking and repeating the original request change and send nothing more.
+ await f.move.settleInterruptedMoves(workspace,{now:Date.now()+10*60000});
+ assert.equal((await f.call({action:'moveTimes',bookingId:'R1',date:f.d2})).status,200);
+ const repeat=await f.call({action:'move',bookingId:'R1',start:newStart,idempotencyKey:KEY});
+ assert.equal(repeat.status,200);assert.equal(repeat.data.duplicate,true);
+ assert.deepEqual(sideEffects(f),{lead:1,messages:1,visitor:1,moved:1},'side effects are never doubled');
+});
+
+test('recovery: the diary event is still at the old time, so the patch is tried once more, then the booking goes back',async()=>{
+ let accept=true;const patches:any[]=[];
+ const outlook={busy:async()=>[],find:async()=>null,move:async(request:any)=>{patches.push(request);if(!accept)throw Object.assign(Error('Calendar provider request failed.'),{providerStatus:400});return {id:request.event_id,start_utc:request.start,end_utc:request.reserved_end};}};
+ // The retry works: the move is finished.
+ const f=await fixture({outlook});
+ const {newStart}=interrupted(f,{outlook:true});
+ await f.call({action:'moveTimes',bookingId:'R1',date:f.d2});
+ assert.equal(patches.length,1,'the patch is retried once');assert.equal(f.row('R1').start,newStart);assert.equal(f.row('R1').move_state,'');
+ assert.deepEqual(sideEffects(f),{lead:1,messages:1,visitor:1,moved:1});
+ // The retry fails: the booking goes back to its old time and nobody is told about a move that did not happen.
+ accept=false;patches.length=0;
+ const g=await fixture({outlook});
+ const {oldStart}=interrupted(g,{outlook:true});
+ const swept=await g.move.settleInterruptedMoves(g.tables.Workspace[0]);
+ assert.equal(swept.reverted,1);assert.equal(patches.length,1);
+ const r1=g.row('R1');
+ assert.equal(r1.start,oldStart);assert.equal(r1.end,plus(oldStart,30));assert.equal(r1.reserved_end,plus(oldStart,40));assert.equal(r1.move_state,'');assert.equal(r1.move_key,'');assert.equal(r1.previous_start,'');
+ assert.deepEqual(sideEffects(g),{lead:0,messages:0,visitor:0,moved:0});
+ assert.ok(g.tables.CallbackActivity.some((a:any)=>a.request_id==='R1'&&/Move not made/.test(a.action)));
+ await g.move.settleInterruptedMoves(g.tables.Workspace[0]);assert.equal(patches.length,1,'a settled move is not retried again');
+ // The booking can then be moved normally.
+ accept=true;
+ assert.equal((await g.call({action:'move',bookingId:'R1',start:at(g.d2,'15:00'),idempotencyKey:'move-request-key-0010'})).status,200);
+});
+
+test('recovery: an Engage calendar move cut short is finished when the booking is next opened; a stopped email send is not repeated',async()=>{
+ const f=await fixture();
+ const {newStart}=interrupted(f);
+ const times=await f.call({action:'moveTimes',bookingId:'R1',date:f.d2});
+ assert.equal(times.status,200);assert.equal(times.data.current.start,newStart);
+ assert.equal(f.row('R1').move_state,'');assert.deepEqual(sideEffects(f),{lead:1,messages:1,visitor:1,moved:1});
+ // Emails claimed by a process that stopped part way may have gone: they are not sent again, and the team is told.
+ const g=await fixture();
+ Object.assign(g.row('R1'),{moved_at:new Date(Date.now()-600000).toISOString(),move_notice_state:'sending',move_notice:{state:'sending',until:new Date(Date.now()-1000).toISOString()}});
+ await g.move.settleInterruptedMoves(g.tables.Workspace[0]);
+ assert.equal(g.mails.length,0);assert.equal(g.row('R1').move_notice.state,'unknown');
+ assert.ok(g.tables.CallbackActivity.some((a:any)=>/may not have been sent/.test(a.action)));
+ // Emails never started are sent once.
+ Object.assign(g.row('R1'),{move_notice_state:'pending',move_notice:{state:'pending'}});
+ await Promise.all([g.move.settleInterruptedMoves(g.tables.Workspace[0]),g.move.settleInterruptedMoves(g.tables.Workspace[0])]);
+ assert.equal(g.mails.filter((m:any)=>m.to==='visitor@example.com').length,1);
+});
+
+test('recovery: a move still inside its 2-minute claim is left alone',async()=>{
+ const outlook={busy:async()=>[],find:async()=>assert.fail('a recent move must not be checked'),move:async()=>assert.fail('a recent move must not be patched')};
+ const f=await fixture({outlook});
+ interrupted(f,{outlook:true,until:Date.now()+90000});
+ const before=structuredClone(f.row('R1'));
+ const swept=await f.move.settleInterruptedMoves(f.tables.Workspace[0]);
+ assert.equal(swept.finished+swept.reverted,0);
+ assert.deepEqual(f.row('R1'),before);
+ const busy=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'15:00'),idempotencyKey:'move-request-key-0011'});
+ assert.equal(busy.status,409);assert.match(busy.data.error,/already being moved/);
+ assert.deepEqual(f.row('R1'),before);assert.deepEqual(sideEffects(f),{lead:0,messages:0,visitor:0,moved:0});
 });
