@@ -352,6 +352,12 @@ test('claims that Detent did or will do something, or where the request now is, 
   'Your normal support request is going to Detent support.',
   'Your normal support request is on its way to Detent support.',
   'You now have a normal support request with Detent support and its reference.',
+  // Optional patterns from the final audit: received, got, on its way, sits with, will see.
+  'A normal support request is on its way to Detent support.',
+  'Detent support received a normal support request with its reference.',
+  'Detent support got your normal support request.',
+  'Detent support will see its reference.',
+  'Your normal support request sits with Detent support.',
  ])assert.equal(mod.groundingProblem(answer,more.raise),'action claim',answer);
 });
 test('guard: every claim in an answer is checked, not only the first',async()=>{

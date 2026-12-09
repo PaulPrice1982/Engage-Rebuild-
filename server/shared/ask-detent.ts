@@ -80,9 +80,11 @@ const ACTION_CLAIMS=[
  // Detent, support, the team or Engage doing something now: "Detent support raises a request".
  new RegExp('\\b(?:detent(?:\\s+support)?|support|the\\s+(?:detent\\s+)?(?:support\\s+)?team|someone|a\\s+person|engage|ask\\s+detent)\\s+(?:now\\s+|just\\s+|already\\s+)?(?:raises|updates|saves|changes|sends|fixes|books|contacts|emails|resets|creates|deletes|checks|reviews|handles|escalates|forwards|unlocks|refunds|switches|turns|enables|disables|adds|removes)\\b','gi'),
  // Detent, support, the team or Engage did or will do something: "Detent support raised", "Detent will raise".
- /\b(?:detent(?:\s+support)?|support|the\s+(?:detent\s+)?(?:support\s+)?team|someone|a\s+person|engage|ask\s+detent)\s+(?:will\s+)?(?:raised|updated|saved|changed|sent|fixed|booked|contacted|emailed|created|reviewed|handled|escalated|forwarded|raise|update|save|change|send|fix|book|contact|email|create|review|handle|escalate|forward)\b/gi,
+ /\b(?:detent(?:\s+support)?|support|the\s+(?:detent\s+)?(?:support\s+)?team|someone|a\s+person|engage|ask\s+detent)\s+(?:will\s+)?(?:raised|updated|saved|changed|sent|fixed|booked|contacted|emailed|created|reviewed|handled|escalated|forwarded|raise|update|save|change|send|fix|book|contact|email|create|review|handle|escalate|forward|received|got|receive|get|saw|see)\b/gi,
  // The customer's request said to be somewhere or doing something: "your support request is with Detent", "has gone".
- /\byour\s+(?:[a-z']+\s+){0,3}request\s+(?:is|has|will)\b/gi,
+ /\byour\s+(?:[a-z']+\s+){0,3}request\s+(?:is|has|will|sits|gets|got)\b/gi,
+ // Where a request now is: "on its way to Detent", "sits with Detent support".
+ /\b(?:on\s+its\s+way|sits\s+with|is\s+sitting\s+with)\b/gi,
  /\byou\s+now\s+have\s+(?:[a-z']+\s+){0,4}request\b/gi,
 ];
 const ADDRESS=/\bhttps?:\/\/[^\s)]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/[^\s)]*)?/gi;
