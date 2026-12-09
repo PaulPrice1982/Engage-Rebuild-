@@ -353,9 +353,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if (!notice?.text || noticesRef.current.has(notice.id || notice.text)) return;
     noticesRef.current.add(notice.id || notice.text);
     setMessages(prev => [...prev, { role: 'agent', content: notice.text }]);
-    if (notice.kind === 'time_up') { setDetailsOffer(true); setError(''); try { questionRef.current?.focus(); } catch { /* focus is optional */ } }
+    if (notice.kind === 'time_up') { setDetailsOffer(true); setError(''); try { questionRef.current?.focus({ preventScroll: true }); } catch { /* focus is optional */ } }
   };
-  const voiceBusy = message => { setError(''); setMessages(prev => [...prev, { role: 'agent', content: message }]); try { questionRef.current?.focus(); } catch { /* focus is optional */ } };
+  const voiceBusy = message => { setError(''); setMessages(prev => [...prev, { role: 'agent', content: message }]); try { questionRef.current?.focus({ preventScroll: true }); } catch { /* focus is optional */ } };
   const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:showError,onNotice:voiceNotice,callMinutes:config.voiceCallMinutes});
   // CH06: after a handover the transcript and request state come from the server, including any reply to the
   // last spoken turn that finished while switching.
