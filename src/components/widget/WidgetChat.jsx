@@ -126,6 +126,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // Widget size (9 Dec 2026): the embed code says whether a larger panel is offered here (a wide screen, not the
   // full-screen sheet) and whether it is in use. Older embed code never says so, and then there is no expand control.
   const [size, setSize] = useState({available:false,expanded:false});
+  // Folded footer (9 Dec 2026): one Privacy panel holds Privacy and memory and Voice privacy. 'voice' is the first
+  // press of the microphone in this browser session: the voice privacy notice is shown, and audio starts only when the
+  // visitor chooses Continue and start voice.
+  const [privacyOpen, setPrivacyOpen] = useState(''); // '', 'open' or 'voice'
+  const privacyButtonRef = useRef(null), micButtonRef = useRef(null), privacyHeadingRef = useRef(null);
+  useEffect(()=>{if(privacyOpen)privacyHeadingRef.current?.focus?.({preventScroll:true});},[privacyOpen]);
   const shopTurnRef = useRef(false);
   const [changing, setChanging] = useState(false);
   const [appointmentClosePending, setAppointmentClosePending] = useState(false);
@@ -571,12 +577,37 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
   // Start a new conversation and Privacy and memory: shown under the chat, or in "More" on short screens (H4).
   const newConversation=extra=><button type="button" disabled={busy || voiceActive} className={cn('min-h-[24px] text-left text-xs text-muted-foreground underline disabled:opacity-50',extra)} onClick={()=>{cancelAppointmentClose();conversationRef.current=null;tokenRef.current='';try{sessionStorage.removeItem('detent_session_'+workspaceKey);}catch{}setMessages(opening());setBd(null);setCommerce(null);setLive(null);setOfferActions(null);liveAfterRef.current='';setSlot(null);setChanging(false);setPersonOpen(false);setError('');onNewConversation?.();}}>Start a new conversation</button>;
-  const privacyMemory=extra=>!testHarness && <details className={cn('text-xs text-muted-foreground',extra)}><summary className="cursor-pointer py-1">Privacy and memory</summary>
+  const privacyMemoryBody=<>
           <label className="mt-1 flex min-h-[24px] items-start gap-2"><input type="checkbox" checked={remember} onChange={toggleRemember} className="mt-0.5 h-4 w-4 shrink-0"/><span>Remember this conversation on this device</span></label>
           <p className="mt-1 text-sm">Off unless you tick it. When on, a random key is saved in this browser so a later conversation can recall what you asked about and your preferred time and meeting format. Contact details and budgets are never recalled, except your first name, which this business’s welcome messages may use. Memory ends when this business’s retention period for the earlier conversation ends, or when you choose Forget me or type “forget me”.</p>
           {remember && <button type="button" className="mt-1 min-h-[24px] underline" onClick={()=>{void forgetMe();}}>Forget me</button>}
           {memoryNote && <p role="status" className="mt-1">{memoryNote}</p>}
+        </>;
+  const privacyMemory=extra=>!testHarness && <details className={cn('text-xs text-muted-foreground',extra)}><summary className="cursor-pointer py-1">Privacy and memory</summary>
+          {privacyMemoryBody}
         </details>;
+  const voicePrivacyText=<>{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</>;
+  const VOICE_NOTICE_KEY='detent_voice_notice_'+workspaceKey;
+  const voiceNoticeSeen=()=>{try{return sessionStorage.getItem(VOICE_NOTICE_KEY)==='1';}catch{return false;}};
+  const startVoice=async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();};
+  // The microphone button: on an insecure page nothing can start; the first time in this session the voice privacy
+  // notice opens instead (the microphone is not requested); after that it starts voice straight away.
+  const pressMic=async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}if(!voiceNoticeSeen()){setPrivacyOpen('voice');return;}await startVoice();};
+  const continueVoice=async()=>{try{sessionStorage.setItem(VOICE_NOTICE_KEY,'1');}catch{}setPrivacyOpen('');await startVoice();};
+  const closePrivacy=()=>{const back=privacyOpen==='voice'?micButtonRef.current:privacyButtonRef.current;setPrivacyOpen('');try{back?.focus?.({preventScroll:true});}catch{}};
+  const hasPrivacy=!testHarness||(config.voiceEnabled&&!switchedOff);
+  const voicePrivacySection=<section aria-labelledby="kb-voice-privacy-title" className="text-xs text-muted-foreground"><h3 id="kb-voice-privacy-title" className="py-1 font-medium text-foreground">Voice privacy</h3><p className="mt-1">{voicePrivacyText}</p></section>;
+  const privacyPanel=privacyOpen&&hasPrivacy&&<div id="kb-privacy-panel" role="dialog" aria-modal="false" aria-labelledby="kb-privacy-title" data-privacy-panel={privacyOpen==='voice'?'voice':'open'}
+    onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();closePrivacy();}}}
+    className="kb-privacy absolute inset-x-2 bottom-full z-30 mb-1 max-h-[min(70vh,30rem)] space-y-3 overflow-y-auto overscroll-contain rounded-md border border-border bg-background p-3 shadow-md">
+    <div className="flex items-start justify-between gap-2"><h2 id="kb-privacy-title" ref={privacyHeadingRef} tabIndex={-1} className="text-sm font-semibold outline-none">{privacyOpen==='voice'?'Before you start voice':'Privacy'}</h2>
+      <button type="button" aria-label="Close privacy" onClick={closePrivacy} className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"><X className="h-4 w-4" aria-hidden="true"/></button></div>
+    {privacyOpen==='voice'&&config.voiceEnabled&&<div data-voice-notice="" className="space-y-2">{voicePrivacySection}
+      <div className="flex flex-wrap items-center gap-3"><button type="button" disabled={busy || !voiceReady} onClick={()=>{void continueVoice();}} className="flex min-h-[32px] items-center gap-2 rounded-sm bg-primary px-3 py-1.5 text-xs text-primary-foreground disabled:opacity-50"><Mic className="h-4 w-4" aria-hidden="true"/>Continue and start voice</button>
+      <button type="button" onClick={closePrivacy} className="min-h-[24px] text-xs underline">Not now</button></div></div>}
+    {!testHarness&&<section aria-labelledby="kb-privacy-memory-title" className="text-xs text-muted-foreground"><h3 id="kb-privacy-memory-title" className="py-1 font-medium text-foreground">Privacy and memory</h3>{privacyMemoryBody}</section>}
+    {privacyOpen!=='voice'&&config.voiceEnabled&&!switchedOff&&voicePrivacySection}
+  </div>;
 
   return (
     <div className="flex h-full flex-col bg-background">
@@ -673,9 +704,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
       {offerActions?.length>0&&!busy&&<div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2 px-4 pb-2">{offerActions.map(action=><button key={action} type="button" disabled={voiceActive} className="rounded-full border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={()=>{setOfferActions(null);ask(action).catch(()=>{});}}>{action}</button>)}</div>}
-      {newConversation('kb-short-hide mx-4 mb-1 self-start')}
       {commerce?.enabled && <ShopPanel commerce={commerce} workspaceKey={workspaceKey} hostOrigin={hostOrigin} inputMode={voiceActive?'voice':'text'} disabled={busy} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onChange={setCommerce} onMessage={content=>setMessages(prev=>prev[prev.length-1]?.content===content?prev:[...prev,{role:'agent',content}])}/>}
-      <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="mx-4 mb-2 self-start rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
+      {/* Folded footer: Talk to a person and Start a new conversation share one row. */}
+      <div className="kb-actions mx-4 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1" data-chat-actions="">
+      <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
+      {newConversation('kb-short-hide')}
+      </div>
       {/* v0.7 polish D9: request and booking forms scroll inside at most 45% of the screen, so on a 390x844 phone the
           chat history above them keeps its height instead of collapsing under the header. */}
       <div className="max-h-[45vh] min-h-0 shrink overflow-y-auto overscroll-contain" data-testid="chat-forms">
@@ -700,19 +734,20 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             : <BdPrompt bd={bd} busy={busy||voiceActive} onAnswer={text=>{setBd(null);ask(text).catch(()=>{});}}/>}
         </>}
       </div>
-      {config.voiceEnabled && !switchedOff && <section className="kb-voice border-t border-border bg-muted/40 px-4 py-3" aria-label="Voice conversation">
-        {voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
-        {!voiceActive ? <button type="button" className="flex items-center gap-2 rounded-sm bg-primary px-3 py-2 text-xs text-primary-foreground disabled:opacity-50" disabled={busy || !voiceReady} onClick={async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();}}><Mic className="h-4 w-4"/>{voiceReady?'Start voice conversation':'Voice awaiting setup'}</button> :
-        <div><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="mt-2 flex gap-3">
+      <form onSubmit={send} className="kb-chat-form relative border-t border-border px-4 py-3">
+        {privacyPanel}
+        {error && <p role="alert" className="mb-2 text-xs text-rose-600">{error}</p>}
+        {/* Voice (folded footer, 9 Dec 2026): the microphone is a button beside Send; while a call is on, its status and
+            controls show here, above the question box. */}
+        {config.voiceEnabled && !switchedOff && voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
+        {config.voiceEnabled && !switchedOff && voiceActive && <section className="kb-voice mb-2 rounded-sm bg-muted/40 px-3 py-2" aria-label="Voice conversation">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="flex gap-3">
           {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
           {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
           <button type="button" className="flex items-center gap-1 text-xs underline" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-3 w-3"/>End voice</button>
-        </div></div>}
-        <details className="mt-2 text-xs text-muted-foreground"><summary className="cursor-pointer py-1">Voice privacy</summary><p className="mt-1">{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</p></details>
+        </div></div>
         {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
-      </section>}
-      <form onSubmit={send} className="kb-chat-form border-t border-border px-4 py-3">
-        {error && <p role="alert" className="mb-2 text-xs text-rose-600">{error}</p>}
+        </section>}
         {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
         <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[#0E1B2A]">
           {/* The message wraps onto new lines and the box grows upwards as you type (up to about six lines, then it
@@ -732,6 +767,15 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             maxLength={1200}
             className="kb-question max-h-36 min-h-[20px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-sm leading-5 outline-none placeholder:text-muted-foreground"
           />
+          {config.voiceEnabled && !switchedOff && !voiceActive && <button
+            type="button"
+            ref={micButtonRef}
+            title={voiceReady?'Start voice conversation':'Voice awaiting setup'}
+            data-voice-button=""
+            className="kb-send -my-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+            disabled={busy || !voiceReady}
+            onClick={pressMic}
+          ><Mic className="h-4 w-4" aria-hidden="true"/><span className="sr-only">{voiceReady?'Start voice conversation':'Voice awaiting setup'}</span></button>}
           <button
             type="submit"
             disabled={busy || voiceActive || switchedOff || input.trim().length < (bd?.voiceForm?.active?1:2)}
@@ -741,8 +785,13 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             <ArrowUp className="h-3.5 w-3.5" />
           </button>
         </div>
-        {privacyMemory('kb-short-hide mt-2')}
-        <p className="kb-short-hide mt-2 text-center text-xs text-muted-foreground">AI assistant · Answers from approved knowledge</p><img src="/brand/powered-by-detent-light.svg" alt="Powered by Detent" className="kb-short-hide mx-auto mt-2 h-3"/>
+        {/* One line under the question box (folded footer, 9 Dec 2026). "AI assistant" is always shown, on every screen
+            size, as well as in the header. Privacy opens the panel holding Privacy and memory and Voice privacy. */}
+        <div className="kb-footline mt-2 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-xs leading-4 text-muted-foreground" data-footer-line="">
+          <span>AI assistant</span><span aria-hidden="true">·</span><span>Approved knowledge</span>
+          {hasPrivacy&&<><span aria-hidden="true">·</span><button type="button" ref={privacyButtonRef} aria-expanded={!!privacyOpen} aria-controls="kb-privacy-panel" onClick={()=>privacyOpen?closePrivacy():setPrivacyOpen('open')} className="min-h-[20px] rounded-sm underline hover:text-foreground">Privacy</button></>}
+          <span aria-hidden="true">·</span><img src="/brand/powered-by-detent-light.svg" alt="Powered by Detent" className="inline-block h-3"/>
+        </div>
       </form>
     </div>
   );

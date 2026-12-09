@@ -177,8 +177,8 @@ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;
 /* v0.7 accessibility (M2): on touch screens the chat's Send and Close buttons are 44 by 44. */
 @media (pointer:coarse){.kb-widget .kb-send,.kb-widget .kb-close{width:44px;height:44px}}
 /* v0.7 accessibility (H4): on a short screen (phone landscape, on-screen keyboard open, 200% zoom) the chat keeps its
-   conversation and question box in view: the voice section is one row, the extra links move into "More" in the header
-   and the footer line is dropped (the header already says "AI assistant"). */
+   conversation and question box in view: a voice call's controls are one row and the extra links move into "More" in
+   the header. Since the folded footer (9 Dec 2026) the one footer line, with "AI assistant" and Privacy, stays shown. */
 .kb-short-only{display:none}
 @media (max-height:480px){
  .kb-short-hide{display:none!important}
@@ -187,4 +187,10 @@ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;
  .kb-voice>details{margin-top:0}
  .kb-chat-form{padding-top:8px;padding-bottom:8px}
  .kb-head{padding-top:6px;padding-bottom:6px}
+ /* The Privacy panel covers the whole short sheet (it would otherwise rise above the chat's top edge). */
+ .kb-privacy{position:fixed;inset:8px;max-height:none;margin:0}
+ /* Folded footer: the action row and the footer line sit closer, so the sheet scrolls less than before. */
+ .kb-actions{margin-bottom:4px!important}
+ .kb-actions>button{min-height:24px;padding-top:2px!important;padding-bottom:2px!important}
+ .kb-footline{margin-top:4px!important}
 }

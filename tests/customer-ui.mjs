@@ -151,7 +151,31 @@ tree=chat.render(chatProps);
 check(!words(tree).includes('Request a callback')&&!words(tree).includes('Contact the team'),'initial chat has no static callback or contact shortcuts');
 check(nodes(tree).some(n=>n.type==='input'&&n.props.type==='checkbox'&&n.props.checked===false)&&words(tree).includes('Remember this conversation on this device'),'visitor memory is offered unticked by default');
 check(!nodes(tree).some(n=>n.props['aria-label']==='Voice mode')&&!words(tree).includes('Speak naturally'),'voice selector and speak-naturally guidance are removed');
-nodes(tree).find(n=>n.type==='button'&&words(n)==='Start voice conversation').props.onClick();
+// Changed 09/12/2026 (folded footer): the first press of the microphone now shows the voice privacy notice and starts
+// nothing; voice starts from the notice's Continue and start voice. Before, the notice was only a collapsed disclosure.
+{const mic=nodes(tree).find(n=>n.type==='button'&&words(n)==='Start voice conversation');
+ check(mic&&mic.props['data-voice-button']!==undefined&&mic.props.disabled===false&&mic.props.title==='Start voice conversation','folded footer: the microphone beside Send is named Start voice conversation and is enabled when voice is ready');
+ await mic.props.onClick();tree=chat.render(chatProps);
+ const notice=nodes(tree).find(n=>n.props?.['data-voice-notice']!==undefined);
+ check(notice&&words(notice).includes('Voice privacy')&&words(notice).includes('OpenAI processes speech input and generates the spoken voice.')&&liveStarts===0&&standardStarts===0&&unlocks===0,'folded footer: the first microphone press shows the voice privacy notice before the microphone is requested');
+ nodes(tree).find(n=>n.type==='button'&&words(n)==='Continue and start voice').props.onClick();tree=chat.render(chatProps);}
+// Folded footer: one line under the question box keeps "AI assistant" visible; Privacy opens one panel with both
+// privacy sections, wording and controls unchanged; Talk to a person and Start a new conversation share one row.
+{const footer=nodes(tree).find(n=>n.props?.['data-footer-line']!==undefined);
+ check(footer&&words(footer).startsWith('AI assistant·Approved knowledge·Privacy')&&nodes(footer).some(n=>n.type==='img'&&n.props.alt==='Powered by Detent'),'folded footer: one line reads AI assistant · Approved knowledge · Privacy · Powered by Detent');
+ check(nodes(tree).some(n=>n.type==='p'&&words(n).includes('· AI assistant')),'folded footer: the header subtitle still says AI assistant');
+ const row=nodes(tree).find(n=>n.props?.['data-chat-actions']!==undefined);
+ check(row&&nodes(row).some(n=>n.type==='button'&&words(n)==='Talk to a person')&&nodes(row).some(n=>n.type==='button'&&words(n)==='Start a new conversation'),'folded footer: Talk to a person and Start a new conversation are on one row');
+ check(!nodes(tree).some(n=>n.type==='summary'&&words(n)==='Voice privacy'),'folded footer: there is no separate voice row any more');
+ nodes(footer).find(n=>n.type==='button'&&words(n)==='Privacy').props.onClick();tree=chat.render(chatProps);
+ const panel=nodes(tree).find(n=>n.props?.['data-privacy-panel']==='open');
+ check(panel&&nodes(panel).some(n=>n.type==='h3'&&words(n)==='Privacy and memory')&&nodes(panel).some(n=>n.type==='h3'&&words(n)==='Voice privacy')&&nodes(panel).some(n=>n.type==='input'&&n.props.type==='checkbox')&&words(panel).includes('Remember this conversation on this device')&&words(panel).includes('Sessions last up to fifteen minutes.'),'folded footer: Privacy opens one panel with Privacy and memory and Voice privacy');
+ nodes(tree).find(n=>n.type==='button'&&n.props['aria-label']==='Close privacy').props.onClick();tree=chat.render(chatProps);
+ check(!nodes(tree).some(n=>n.props?.['data-privacy-panel']),'folded footer: Close privacy closes the panel');}
+{const pending=mount('src/components/widget/WidgetChat.jsx','WidgetChat',{...components,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'f'.repeat(64),clearMemoryToken(){},window:win,localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>win.location.origin,cn:()=>'',useVoiceConversation:()=>({phase:'idle',start(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
+ const pendingTree=pending.render({config:{greeting:'Hello',voiceEnabled:true,voiceReady:false},workspaceKey:'demo-key'});
+ const mic=nodes(pendingTree).find(n=>n.props?.['data-voice-button']!==undefined);
+ check(mic&&words(mic)==='Voice awaiting setup'&&mic.props.disabled===true,'folded footer: before voice is set up the microphone is named Voice awaiting setup and is disabled');}
 // Auditor R1: inside a plain http:// retailer page the chat's frame is not a secure context and the browser blocks the
 // microphone. Start voice shows one plain line in the chat (not an error, not a blank) and starts nothing.
 {const insecureWin={...win,isSecureContext:false};let insecureStarts=0;

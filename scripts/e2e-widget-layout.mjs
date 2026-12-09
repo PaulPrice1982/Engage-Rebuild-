@@ -20,6 +20,8 @@
 // Widget size (9 December 2026): the 420x680 default and 640px expanded panel at desktop sizes, no expand button on a
 // 390px phone, the expanded panel on a 125% zoomed page, a size message from the shop page ignored, and a reply with
 // three cards drawn as one sideways row with its link and photo attributes unchanged.
+// Folded footer (9 December 2026): the conversation gains the height of the old voice row and footer lines, "AI
+// assistant" stays visible, the microphone sits beside Send and Privacy opens one panel with both privacy sections.
 // For each it checks first open (before any message), again a second later, after a reply and after close and reopen;
 // then rotating, the on-screen keyboard (emulated as a shorter visible area) and a returning visitor whose conversation
 // is restored:
@@ -413,6 +415,55 @@ try{
   assertLayout(await measure(p,frame),'three cards',{firstMessage:false});
   await shot(p,'size-1280-three-cards');
   await context.close();}
+ // Folded footer (9 December 2026): the voice row, Voice privacy, Privacy and memory and the two footer lines became a
+ // microphone beside Send and one line (AI assistant · Approved knowledge · Privacy · Powered by Detent). The heights
+ // the conversation had before, measured with this script's layout at afe6e89 in Chromium: 1280x720 242px, 1280x720
+ // expanded 242px, 1440x900 322px, iPhone 13 (390x664) 166px. On the short sheet (568x270) the conversation is at its
+ // 96px minimum before and after and the chat scrolls, so there the whole chat's height is compared: 286px before.
+ const BEFORE={'1280x720':242,'1280x720 expanded':242,'1440x900':322,'iPhone 13':166,'short 568x270':286};
+ const conversationHeight=async(p,frame)=>{const m=await measure(p,frame);return Math.round(m.log.bottom-m.log.top);};
+ for(const [name,device,extra] of [['1280x720',{viewport:{width:1280,height:720}},100],['1440x900',{viewport:{width:1440,height:900}},1],['iPhone 13',devices['iPhone 13'],1],['short 568x270',{viewport:{width:568,height:270},hasTouch:true},0]]){
+  const label='folded footer, '+name;
+  const context=await browser.newContext({...device});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(800);
+  const height=await conversationHeight(p,frame);
+  if(name==='short 568x270'){const content=await frame.evaluate(()=>document.querySelector('.kb-widget').scrollHeight);
+   check(height>=96&&content<BEFORE[name],label+': the conversation keeps its 96px and the chat is shorter than before, so less scrolling ('+BEFORE[name]+'px before, now '+content+'px)',height+'px, content '+content+'px');
+   console.log('note '+label+': whole chat '+BEFORE[name]+'px before, '+content+'px now; conversation '+height+'px');}
+  else{check(height>=BEFORE[name]+extra,label+': the conversation is '+(extra>1?'at least '+extra+'px ':'')+'taller than before ('+BEFORE[name]+'px, now '+height+'px)',height+'px');
+   console.log('note '+label+': conversation '+BEFORE[name]+'px before, '+height+'px now');}
+  const line=frame.locator('[data-footer-line]');
+  check(await line.getByText('AI assistant',{exact:true}).isVisible(),label+': "AI assistant" is visible under the question box');
+  check(await frame.locator('header').getByText(/AI assistant/).isVisible(),label+': the header still says AI assistant');
+  const mic=frame.locator('button[data-voice-button]');
+  check(await mic.count()===1&&(await mic.textContent()).trim()==='Voice awaiting setup'&&await mic.isDisabled(),label+': the microphone beside Send is named Voice awaiting setup and disabled (voice is not set up here)');
+  check(await frame.locator('section[aria-label="Voice conversation"]').count()===0,label+': there is no separate voice row');
+  const talk=frame.getByRole('button',{name:'Talk to a person'});
+  check(await talk.isVisible()&&await talk.isEnabled(),label+': Talk to a person is shown and enabled');
+  if(name!=='short 568x270')check(await frame.getByRole('button',{name:'Start a new conversation'}).isVisible(),label+': Start a new conversation is shown');
+  else{await frame.locator('summary',{hasText:'More'}).click();check(await frame.getByRole('button',{name:'Start a new conversation'}).isVisible(),label+': Start a new conversation is one click away under More');await frame.locator('summary',{hasText:'More'}).click();}
+  if(name!=='short 568x270')assertLayout(await measure(p,frame),label);
+  await shot(p,'fold-'+name.replace(/\W+/g,'-').toLowerCase());
+  // Privacy: one click opens one panel with both sections; Escape closes it and focus returns to Privacy.
+  const privacy=line.getByRole('button',{name:'Privacy'});
+  await privacy.click();
+  const panel=frame.locator('#kb-privacy-panel');
+  check(await panel.isVisible()&&await panel.getByRole('heading',{name:'Privacy and memory'}).isVisible()&&await panel.getByRole('heading',{name:'Voice privacy'}).isVisible()&&await panel.getByRole('checkbox',{name:'Remember this conversation on this device'}).count()===1,label+': Privacy opens one panel with Privacy and memory and Voice privacy');
+  const box=await panel.boundingBox(),frameBox=await (await p.$('#detent-engage-widget >> iframe')).boundingBox();
+  check(box&&frameBox&&box.y>=frameBox.y-1&&box.y+box.height<=frameBox.y+frameBox.height+1,label+': the Privacy panel fits inside the chat');
+  if(name==='1280x720')await shot(p,'fold-1280x720-privacy');
+  await p.keyboard.press('Escape');
+  check(!(await panel.isVisible())&&await frame.evaluate(()=>document.activeElement?.textContent==='Privacy'),label+': Escape closes the panel and returns focus to Privacy');
+  check(await p.locator('#detent-engage-chat-panel').isVisible(),label+': Escape in the Privacy panel does not close the chat');
+  if(name==='1280x720'){
+   await frame.locator('button[data-expand-chat]').click();await wait(600);
+   const expanded=await conversationHeight(p,frame);
+   check(expanded>=BEFORE['1280x720 expanded']+100,label+', expanded: the conversation is at least 100px taller than before ('+BEFORE['1280x720 expanded']+'px, now '+expanded+'px)');
+   console.log('note '+label+', expanded: conversation '+BEFORE['1280x720 expanded']+'px before, '+expanded+'px now');
+   await shot(p,'fold-1280x720-expanded');
+  }
+  await context.close();
+ }
  await browser.close();browser=null;
  }
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}

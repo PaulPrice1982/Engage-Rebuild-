@@ -62,6 +62,9 @@ try{
   // Open the chat and start a voice call.
   await launcher.click();
   await frame.getByRole('button',{name:'Start voice conversation'}).click({timeout:30_000});
+  // Changed 09/12/2026 (folded footer): the first press in a session shows the voice privacy notice; voice starts from
+  // its Continue and start voice button. Later presses in the same session start voice straight away.
+  await frame.getByRole('button',{name:'Continue and start voice'}).click({timeout:5_000}).catch(()=>{});
   await frame.getByText('Listening').first().waitFor({timeout:15_000});
   check(true,label+': a voice call is open');
   // Switch off. The open call ends within 5 seconds with one line, written in the chat.
