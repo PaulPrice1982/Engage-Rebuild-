@@ -27,15 +27,39 @@ export const answerFirstEnabled=(env:any=process.env)=>String(env.ENGAGE_ANSWER_
 // approved source, so a withdrawn or changed source is seen on the very next turn), and is kept for REVISION_TTL_MS when
 // that revision is known, as the core pack is (live-core.ts). Without a revision it is kept for TEXT_TTL_MS, as before.
 // Reading every approved chunk again every 30 seconds put a full knowledge read in front of most instant replies.
-const TEXT_TTL_MS=30_000,REVISION_TTL_MS=2*60*1000;
+// The cache is capped by its total size (TEXT_CACHE_CHARS), not only by its number of customers, so a few very large
+// knowledge bases cannot hold an unbounded amount of memory; the oldest entries go first.
+const TEXT_TTL_MS=30_000,REVISION_TTL_MS=2*60*1000,TEXT_CACHE_ENTRIES=2000,TEXT_CACHE_CHARS=32_000_000;
 const textCache=new Map<string,{revision:string,text:string,at:number}>();
-// A read already under way for the same revision is shared, so the early start (startInstantCheck) and the check
-// itself never read the knowledge twice.
+let cachedChars=0;
+const forget=(workspaceId:string)=>{const old=textCache.get(workspaceId);if(old){cachedChars-=old.text.length;textCache.delete(workspaceId);}};
+const remember=(workspaceId:string,entry:{revision:string,text:string,at:number})=>{
+ forget(workspaceId);
+ if(entry.text.length>TEXT_CACHE_CHARS)return;
+ textCache.set(workspaceId,entry);cachedChars+=entry.text.length;
+ while(textCache.size>TEXT_CACHE_ENTRIES||cachedChars>TEXT_CACHE_CHARS)forget(textCache.keys().next().value!);
+};
+export const answerFirstCacheSize=()=>({entries:textCache.size,chars:cachedChars});
+// A read already under way for the same customer and revision is shared, so the early start (startInstantCheck) and
+// the check itself never read the knowledge twice.
 const reading=new Map<string,Promise<string>>();
-export const clearAnswerFirstCache=()=>{textCache.clear();reading.clear();};
+// The knowledge revision is one database read; it is kept for REVISION_MEMO_MS per customer, so the early start and
+// the check in the same turn ask for it once.
+const REVISION_MEMO_MS=1000;
+const revisions=new Map<string,{service:any,at:number,value:Promise<string>}>();
+function knowledgeRevision(service:any,workspaceId:string,now:number){
+ if(typeof service?.knowledgeSourceRevision!=='function')return Promise.resolve('');
+ const hit=revisions.get(workspaceId);
+ if(hit&&hit.service===service&&now>=hit.at&&now-hit.at<REVISION_MEMO_MS)return hit.value;
+ const value=Promise.resolve().then(()=>service.knowledgeSourceRevision(workspaceId)).then((r:any)=>String(r||''),()=>'');
+ revisions.delete(workspaceId);revisions.set(workspaceId,{service,at:now,value});
+ while(revisions.size>TEXT_CACHE_ENTRIES)revisions.delete(revisions.keys().next().value!);
+ return value;
+}
+export const clearAnswerFirstCache=()=>{textCache.clear();cachedChars=0;reading.clear();revisions.clear();};
 
 export async function approvedTextFor(service:any,workspaceId:string,{now=Date.now()}:{now?:number}={}){
- const revision=typeof service?.knowledgeSourceRevision==='function'?String(await service.knowledgeSourceRevision(workspaceId).catch(()=>'')):'';
+ const revision=await knowledgeRevision(service,workspaceId,now);
  const cached=textCache.get(workspaceId);
  if(cached&&cached.revision===revision&&now-cached.at<(revision?REVISION_TTL_MS:TEXT_TTL_MS))return cached.text;
  const key=workspaceId+'|'+revision;
@@ -46,8 +70,7 @@ export async function approvedTextFor(service:any,workspaceId:string,{now=Date.n
   const sources=await approvedWorkspaceSources(service,workspaceId);
   const chunks=await workspaceKnowledgeChunks(service,workspaceId,sources);
   const text=chunks.map((c:any)=>String(c?.content||'')).join('\n');
-  textCache.set(workspaceId,{revision,text,at:now});
-  if(textCache.size>2000)textCache.delete(textCache.keys().next().value!);
+  remember(workspaceId,{revision,text,at:now});
   return text;
  })();
  reading.set(key,read);
@@ -117,11 +140,19 @@ export function answersAssistantQuestion(question:string,message:string){
  return false;
 }
 // The question a reply ends with, or '' (voice keeps no outstanding-question record, so its last reply is used).
+// A full stop after a common abbreviation (St., Dr., Mr., Mrs., Ms., e.g., i.e., etc.) does not end the sentence, so
+// "Is that St. Mary's?" stays one question.
+const ABBREVIATION_END=/(?:^|[\s(])(?:st|dr|mr|mrs|ms|e\.g|i\.e|etc)\.$/i;
 export function closingQuestion(reply:string){
  const text=String(reply||'').trim();
  if(!/\?\s*["'”’)]?\s*$/.test(text))return '';
- const parts=text.split(/(?<=[.!?])\s+/);
- return parts[parts.length-1]||'';
+ let start=0;
+ for(const match of text.matchAll(/[.!?]["'”’)]?\s+/g)){
+  const at=match.index||0;
+  if(text[at]==='.'&&ABBREVIATION_END.test(text.slice(0,at+1)))continue;
+  start=at+match[0].length;
+ }
+ return text.slice(start).trim();
 }
 // Why an instant reply would not fit this turn, or '' when it fits: the visitor is in a form or booking step, or may be
 // answering the assistant's own question. A message carrying details the approved answer does not cover (an extra
@@ -165,6 +196,33 @@ export async function liveApprovedAnswers(service:any,workspace:any){
  const approved=await approvedTextFor(service,workspace.id).catch(()=>null);
  if(approved===null)return [];
  return usable.filter(r=>supportedNow(r.answer,approved)).map(r=>({question:String(r.question),answer:String(r.answer)}));
+}
+
+// Instant first (2026.12.09): the approved answers for one Live voice call, kept up to date while it lasts. refresh()
+// (after each thing the visitor says, and on the call's 15 second heartbeat with the workspace as read then) checks the
+// knowledge revision and the accepted instant replies; when either has changed, the answers are checked again against
+// approved knowledge and onChange is called (Live's instructions are updated), so an edited or withdrawn reply applies
+// part-way through the call. A failed check keeps the answers as they were.
+export async function liveApprovedTracker(service:any,workspace:any,onChange:()=>void=()=>{}){
+ const repliesKey=(ws:any)=>JSON.stringify(Array.isArray(ws?.instant_replies)?ws.instant_replies:[]);
+ const revisionNow=()=>typeof service?.knowledgeSourceRevision==='function'?Promise.resolve().then(()=>service.knowledgeSourceRevision(workspace.id)).then((r:any)=>String(r||''),()=>null):Promise.resolve('');
+ let current=workspace,approved:{question:string,answer:string}[]=await liveApprovedAnswers(service,workspace).catch(()=>[]);
+ let seen={revision:await revisionNow(),replies:repliesKey(workspace)};
+ let running:Promise<boolean>|null=null;
+ const check=async(fresh?:any)=>{
+  const replies=fresh&&Array.isArray(fresh.instant_replies)?repliesKey(fresh):seen.replies,revision=await revisionNow();
+  if(revision===null||(revision===seen.revision&&replies===seen.replies))return false;
+  const next={...current,instant_replies:JSON.parse(replies)};
+  const answers=await liveApprovedAnswers(service,next).catch(()=>null);
+  if(answers===null)return false;
+  seen={revision,replies};current=next;approved=answers;
+  try{onChange();}catch{}
+  return true;
+ };
+ return {
+  approved:()=>approved,workspace:()=>current,
+  refresh:(fresh?:any)=>{if(running)return running.then(()=>check(fresh));const run=check(fresh).finally(()=>{if(running===run)running=null;});running=run;return run;},
+ };
 }
 
 // Instant first on Live voice (2026.12.09). The visitor's words, once transcribed, are checked against the accepted

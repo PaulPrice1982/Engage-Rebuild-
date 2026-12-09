@@ -117,7 +117,11 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  };
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
-  search:async(query:string,limit:number)=>{const chunks=await search(query,limit);for(const chunk of chunks||[]){if(chunk?.source_title){self.sources.add(String(chunk.source_title));if(self.turnSources.length<20)self.turnSources.push(String(chunk.source_title));}if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}return chunks;},
+  // Searches run together (live-brain.ts runTurn) are recorded in the order they were asked for, not the order they
+  // finish, so sources and evidence read the same however long each search took.
+  search:(query:string,limit:number)=>{const found=Promise.resolve().then(()=>search(query,limit));
+   const recorded=self.searchOrder=(self.searchOrder||Promise.resolve()).then(()=>found.then((chunks:any)=>{for(const chunk of chunks||[]){if(chunk?.source_title){self.sources.add(String(chunk.source_title));if(self.turnSources.length<20)self.turnSources.push(String(chunk.source_title));}if(chunk?.source_id)self.evidence.add(String(chunk.source_id));}},()=>{}));
+   return found.then(async(chunks:any)=>{await recorded;return chunks;});},
   guidance:(message:string)=>{
    if(!graph)return null;
    // v0.7 live START: on typed turns the server has already decided the step (live-turn-plan.ts); Live is told it.

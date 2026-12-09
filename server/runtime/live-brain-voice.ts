@@ -100,11 +100,21 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
  };
  return Object.assign(memo,{clear:()=>kept.clear()});
 }
-// instant and saveInstant (instant first, 2026.12.09): once the visitor's words are transcribed and pass the guards, an
-// approved instant reply that fits the conversation (answer-first.ts voiceInstantReply) is said word for word straight
-// away: Live's own reply and any knowledge lookup it asked for are cancelled, exactly as for a guarded turn, and the
-// approved wording is what is saved. Speech end to the first audio of that reply is kept as an instant sample.
-export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant}:{
+// instant and saveInstant (instant first, 2026.12.09): Live is given the approved answers and told to say the one that
+// matches word for word, so in the usual case its own reply already is the approved answer and nothing is cancelled.
+// As a fallback, once the visitor's words are transcribed and pass the guards, an approved instant reply that fits the
+// conversation (answer-first.ts voiceInstantReply) is forced: Live's own reply and any knowledge lookup it asked for are
+// cancelled, as for a guarded turn, and the approved wording is said and saved. It is forced only while Live has not
+// started speaking or finished its reply for this turn, and no earlier lookup or booking step is still running; otherwise
+// Live's own reply stands and the skip is recorded on it (instant_skipped: already_speaking or lookup_running).
+// Speech end to the first audio of a forced reply is kept as an instant sample. On voice that time is the transcription
+// time plus the forced reply's time to first audio; it has not been measured against the real provider.
+//
+// A forced reply (instant or guarded) is tagged response.metadata.engage='forced'. Only that reply, and Live's own reply
+// for the same turn, are left out at response.done; the next turn is handled normally whatever happens to its
+// transcript (a failed, empty or late transcription no longer drops it).
+export const FORCED_METADATA={engage:'forced'};
+export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
  figures?:{support:()=>string[],onCut:()=>void},
@@ -112,8 +122,23 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>,
  instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>}){
- let instantAudio=false,instantStarted=0;
- let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,guarded=false,serverLookupMs:number|null=null;
+ const send=(event:any)=>{try{rawSend(event);return true;}catch{return false;}};
+ let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,serverLookupMs:number|null=null;
+ // This turn (from the visitor's speech stopping): whether Live has started speaking, whether its own reply has finished,
+ // and whether a forced reply replaced Live's own. A forced reply's id (from response.created) and the instant reply
+ // whose first audio is still to be timed. toolsRunning: lookups or booking steps of an earlier reply still running.
+ let turnSpoke=false,turnAnswered=false,turnForced=false,toolsRunning=0,instantAudio=false,instantStarted=0,instantResponse='',instantSkipped='';
+ // Live's own replies this turn (ids from response.created), and those replaced by a forced reply.
+ // older: Live's replies from earlier turns, whose late audio or end says nothing about this turn.
+ const forcedIds=new Set<string>(),dropped=new Set<string>(),older=new Set<string>();let turnLive:string[]=[];
+ const thisTurn=(id:string)=>!id||!older.has(id);
+ const capped=(set:Set<string>)=>{while(set.size>16)set.delete(set.values().next().value as string);};
+ const isForced=(response:any)=>response?.metadata?.engage===FORCED_METADATA.engage||forcedIds.has(String(response?.id||''));
+ const force=(instructions:string,kind:'instant'|'guard')=>{
+  for(const id of turnLive)dropped.add(id);capped(dropped);
+  send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
+  return send({type:'response.create',response:{tool_choice:'none',metadata:{...FORCED_METADATA,kind},instructions:'Say exactly the following, word for word, and nothing else: '+JSON.stringify(instructions)}});
+ };
  const early=(name:any,args:any)=>{if(!prefetch||!PREFETCHABLE.has(String(name||'')))return;let parsed:any=args;if(typeof args==='string'){try{parsed=JSON.parse(args||'{}');}catch{return;}}try{prefetch(String(name),parsed);}catch{}};
  // v0.7 live (review F13): OpenAI transcribes the visitor's speech separately, so Live's reply (response.done) can arrive
  // before the transcript. Once the speech is committed, a reply waits for its transcript (at most TRANSCRIPT_WAIT_MS)
@@ -135,7 +160,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
   // L-RC21-3: the reply is saved only after the visitor's words, however slow that save is (the audio is already
   // playing, so this delays nothing the visitor hears); history never shows an answer above its question.
   await visitorSaved;
-  const timings={...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
+  const timings={...(instantSkipped?{instant_skipped:instantSkipped}:{}),...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
    ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{}),answer_source:lookups.length?'knowledge':'model'};
   // The start of the answer itself (after any holding line), as for useful_samples.
   if(!interrupted&&speechStopped&&(lastAudio||firstAudio))keep(lookups.length?samples.knowledge:samples.model,(lastAudio||firstAudio)-speechStopped);
@@ -150,7 +175,15 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
    if(closed||!event?.type)return;
    switch(event.type){
     case 'input_audio_buffer.speech_started':onState('listening');break;
-    case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;onState('thinking');break;
+    case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;turnSpoke=false;turnAnswered=false;turnForced=false;instantSkipped='';instantAudio=false;
+     for(const id of turnLive)older.add(id);while(older.size>32)older.delete(older.values().next().value as string);turnLive=[];onState('thinking');break;
+    case 'response.created':{const id=String(event.response?.id||'');if(!id)break;
+     if(isForced(event.response)){forcedIds.add(id);capped(forcedIds);if(event.response.metadata?.kind==='instant'&&instantAudio&&!instantResponse)instantResponse=id;}
+     else if(turnForced){dropped.add(id);capped(dropped);}else{turnLive.push(id);if(turnLive.length>8)turnLive.shift();}
+     break;}
+    // A forced instant reply that could not be created is not timed. Our own cancel or clear with nothing to stop also
+    // reports an error, which changes nothing.
+    case 'error':if(instantAudio&&!instantResponse&&!/cancel|clear/i.test(String(event.error?.code||'')+' '+String(event.error?.message||'')))instantAudio=false;break;
     case 'input_audio_buffer.committed':transcript=new Promise<void>(resolve=>{transcribed=resolve;});break;
     case 'conversation.item.input_audio_transcription.failed':heard();break;
     case 'conversation.item.input_audio_transcription.completed':{
@@ -158,21 +191,22 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      // The raw words are only read here, in memory, by the guard; a card number is never saved, shown or sent on.
      const text=redactCardNumbers(raw);
      question=text;visitorSaid.push(text);if(visitorSaid.length>40)visitorSaid.shift();visitorSaved=saveVisitor(text).catch(()=>null);
-     const decision=screen?.(raw)||null;guarded=!!decision;
-     // Instant first: an approved reply that fits is said now, before Live's own reply or any lookup.
-     const hit=decision?null:instant?.(text)||null;
+     const decision=screen?.(raw)||null;
+     // Instant first: an approved reply that fits is said now, before Live's own reply or any lookup, unless Live has
+     // already started speaking or finished its reply this turn, or an earlier lookup is still running.
+     let hit=decision?null:instant?.(text)||null;
+     if(hit?.answer){const skip=turnSpoke||turnAnswered?'already_speaking':toolsRunning>0?'lookup_running':'';if(skip){instantSkipped=skip;hit=null;}}
+     else if(hit?.skipped)instantSkipped=String(hit.skipped);
      if(hit?.answer){
-      guarded=true;lookups=[];firstAudio=0;instantAudio=true;instantStarted=now();
-      send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
-      send({type:'response.create',response:{tool_choice:'none',instructions:'Say exactly the following, word for word, and nothing else: '+JSON.stringify(String(hit.said||hit.answer))}});
+      turnForced=true;lookups=[];firstAudio=0;instantAudio=true;instantResponse='';instantStarted=now();
+      if(!force(String(hit.said||hit.answer),'instant'))instantAudio=false;
       const saved=visitorSaved,timings={answer_ready_ms:speechStopped?Math.max(0,instantStarted-speechStopped):0,response_class:'instant',answer_source:'instant'};
       void saved.then(async message=>{const reply=await (saveInstant?saveInstant({instant:hit,text,message,timings}):Promise.resolve(null)).catch(()=>null);
        if(!closed)onTurn({question:text,reply:{answer:String(hit.said||hit.answer),grounded:true,sources:[],bd:null,responseClass:'instant',...(reply||{})},interrupted:false});});
      }
      if(decision){
-      lookups=[];
-      send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});
-      send({type:'response.create',response:{tool_choice:'none',instructions:'Say exactly the following, word for word, and nothing else: '+JSON.stringify(String(decision.reply||''))}});
+      turnForced=true;lookups=[];
+      force(String(decision.reply||''),'guard');
       const saved=visitorSaved;
       void saved.then(async message=>{const reply=await (saveGuard?saveGuard({decision,text,message}):Promise.resolve(null)).catch(()=>null);
        if(!closed)onTurn({question:text,reply:{answer:decision.reply,grounded:false,sources:[],bd:null,...(reply||{})},interrupted:false});});
@@ -180,24 +214,33 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      heard();
      break;}
     case 'response.output_audio_transcript.delta':case 'response.audio_transcript.delta':{
-     if((!formCut&&!figures)||guarded)break;
-     const id=String(event.response_id||'');if(cut.has(id))break;
+     if((!formCut&&!figures)||turnForced)break;
+     const id=String(event.response_id||'');if(cut.has(id)||forcedIds.has(id))break;
      const text=(spoken.get(id)||'')+String(event.delta||'');spoken.set(id,text);if(spoken.size>8)spoken.delete(spoken.keys().next().value as string);
      const stop=formCut?.(text)||null,figure=stop?null:figureStop(text);
      if(stop||figure){cut.set(id,{kept:(stop||figure)!.kept,kind:stop?'form':'figure'});if(cut.size>8)cut.delete(cut.keys().next().value as string);send({type:'response.cancel'});send({type:'output_audio_buffer.clear'});if(stop)onFormCut?.();else figures!.onCut();}
      break;}
     case 'response.function_call_arguments.done':early(event.name,event.arguments);break;
-    case 'output_audio_buffer.started':lastAudio=now();if(!firstAudio)firstAudio=lastAudio;
-     if(instantAudio){instantAudio=false;if(speechStopped)keep(samples.instant,lastAudio-speechStopped);}
-     onState('speaking');break;
+    case 'output_audio_buffer.started':{
+     // The instant sample is taken from the forced reply's own audio (matched by response id when the event has one).
+     const id=String(event.response_id||'');
+     if(instantAudio&&(!id||id===instantResponse)){instantAudio=false;const at=now();if(speechStopped)keep(samples.instant,at-speechStopped);lastAudio=at;if(!firstAudio)firstAudio=at;}
+     else if(!id||!forcedIds.has(id)){lastAudio=now();if(!firstAudio)firstAudio=lastAudio;if(!turnForced&&thisTurn(id))turnSpoke=true;}
+     onState('speaking');break;}
     case 'output_audio_buffer.stopped':case 'output_audio_buffer.cleared':onState('listening');break;
     case 'response.done':{
      const doneAt=now();
+     // A forced reply (instant or guarded) was saved when it was forced: it is never run or saved again.
+     if(isForced(event.response)){if(instantAudio&&String(event.response?.id||'')===instantResponse&&event.response?.status!=='completed')instantAudio=false;break;}
+     // Live's own reply that a forced reply replaced: left out, even when it ends after the visitor's next words.
+     if(dropped.has(String(event.response?.id||''))){dropped.delete(String(event.response.id));break;}
+     if(!turnForced&&thisTurn(String(event.response?.id||'')))turnAnswered=true;
+     const turn=speechStopped;
      if(event.response?.status!=='cancelled')for(const item of Array.isArray(event.response?.output)?event.response.output:[])if(item?.type==='function_call')early(item.name,item.arguments);
      if(transcript){const waiting=transcript;await Promise.race([waiting,new Promise(resolve=>setTimeout(resolve,TRANSCRIPT_WAIT_MS))]);if(transcript===waiting){transcript=null;transcribed=null;}}
-     // A guarded turn: Live's own reply (and any lookups it asked for) and the fixed line it was told to say are
-     // neither run nor saved; the guard already saved and showed the approved wording.
-     if(guarded){lookups=[];firstAudio=0;break;}
+     // Live's own reply for a turn whose reply was forced (guarded or instant): neither it nor any lookup it asked for
+     // is run or saved; the forced wording was saved and shown instead. Only that turn: a later turn is handled normally.
+     if(turnForced&&turn===speechStopped){lookups=[];firstAudio=0;break;}
      const output=Array.isArray(event.response?.output)?event.response.output:[];
      const responseId=String(event.response?.id||'');spoken.delete(responseId);
      // RC2.1 item 2: a reply stopped as it began to ask for a form field. Details it was saving are kept; nothing else
@@ -217,7 +260,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
      // from a cancelled reply is run.
      if(calls.length&&interrupted){await visitorSaved;
       for(const call of calls.filter((item:any)=>item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}}
-     if(calls.length&&!interrupted){
+     if(calls.length&&!interrupted){toolsRunning++;try{
       if(said&&speechStopped&&firstAudio&&!onlySaving)keep(samples.holding,firstAudio-speechStopped);
       // RC2.1 speed: a knowledge search does not use the saved visitor message, so with prefetch on it does not wait for
       // that save; every other lookup (details, guidance, booking) still does. The reply is still saved after it.
@@ -236,6 +279,7 @@ export function createLiveVoiceBrain({send,tools,saveVisitor,saveAgent,onTurn,on
       if(onlySaving){if(speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);await finish(said,false);break;}
       serverLookupMs=(serverLookupMs||0)+Math.max(0,now()-doneAt);
       send({type:'response.create'});
+      }finally{toolsRunning--;}
       break;
      }
      if(said&&!interrupted&&speechStopped&&lastAudio)keep(samples.useful,lastAudio-speechStopped);
