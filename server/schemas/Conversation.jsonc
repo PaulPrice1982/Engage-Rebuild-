@@ -61,10 +61,19 @@
         "review",
         "booking_pending",
         "booked",
-        "requested"
+        "requested",
+        "link_offered"
       ],
       "default": "answering",
-      "description": "Qualification and booking state for the BD journey"
+      "description": "Qualification and booking state for the BD journey (link_offered: the business's own booking link was given)"
+    },
+    "booking_link_offered_at": {
+      "type": "string",
+      "description": "When the assistant first gave the visitor the business's own booking link (ISO time)"
+    },
+    "booking_link_clicked_at": {
+      "type": "string",
+      "description": "When the visitor first opened the business's own booking link from the chat (ISO time)"
     },
     "bd_version": {
       "type": "number",

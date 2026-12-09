@@ -18,7 +18,7 @@ import {calendarHealthView} from './calendar-health.ts';
 
 const DIARIES=['internal','outlook','google-calendar'];
 export const diaryName=(provider:any)=>provider==='google-calendar'?'Google Calendar':provider==='internal'?'Engage calendar':'Outlook';
-export const LINK_NOT_READY='Enter your booking page address in full, starting https://, then choose Send my booking link again.';
+export const LINK_NOT_READY='Enter your public booking page address in full, starting https://, then choose Save booking link. Addresses on your own network or an IP address cannot be used.';
 export const DIARY_NOT_READY='Connect your Outlook diary under Calendar connections, choose it in the calendar settings below and publish them. Engage then checks it can read the diary before this can be chosen.';
 
 // What the Command Centre and the Detent staff console show: the choice, what visitors get now, and why.

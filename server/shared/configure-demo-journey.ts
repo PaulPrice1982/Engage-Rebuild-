@@ -1,7 +1,7 @@
 import {activeConfig,rowFor,validateBank} from './bd.ts';
 import {readAssistantBehaviour} from './assistant-behaviour.mjs';
 const SOURCE='user-approved-service-need-60-appointment-v1';
-const metadata=raw=>Object.fromEntries(['workspace_id','owner_email','question_bank_source','team_handover','host_name','host_email','service_label','call_minutes','booking_mode','calendar_ready'].filter(key=>raw?.[key]!==undefined).map(key=>[key,raw[key]]));
+const metadata=raw=>Object.fromEntries(['workspace_id','owner_email','question_bank_source','team_handover','host_name','host_email','service_label','call_minutes','booking_mode','booking_mode_requested','booking_link_url','booking_link_label','calendar_ready'].filter(key=>raw?.[key]!==undefined).map(key=>[key,raw[key]]));
 export async function configureTaylorRoseJourney(service,workspace,lock){
  if(workspace?.status!=='active'||(workspace.customer_state&&workspace.customer_state!=='active')||workspace?.id!=='e9de96330d85f02c2ef30f76'||workspace.embed_key!=='kb_97ef6b0242b499b61c44133e0c11a71b'||!/taylor rose/i.test(workspace.business_name||''))throw Error('Expected the authorised Taylor Rose Dev demo workspace.');
  return lock(workspace.id,async()=>{

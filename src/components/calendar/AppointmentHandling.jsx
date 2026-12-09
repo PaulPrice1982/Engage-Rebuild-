@@ -15,8 +15,15 @@ export const HANDLING_OPTIONS=[
  {value:'link',label:'Send my booking link',help:'Send your booking link. After your questions, the assistant gives a Book button that opens your own booking page in a new tab. Nothing about the visitor is added to the address, and each click is shown on the conversation.'},
 ];
 export const whenText=value=>{const date=new Date(value);if(!Number.isFinite(date.getTime()))return '';return date.toLocaleDateString('en-GB',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Europe/London'})+' '+date.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/London'});};
-// The same check the server makes (server/shared/booking-method.ts bookingLinkUrl): a full https address.
-export const secureLink=value=>{try{const url=new URL(String(value||'').trim());return url.protocol==='https:'&&!url.username&&!url.password&&url.hostname.includes('.');}catch{return false;}};
+// The same check the server makes (server/shared/booking-method.ts bookingLinkUrl and privateBookingHost): a full https
+// address on a public name, never an IP address, localhost or a name used only inside a private network.
+const PRIVATE_SUFFIXES=['.local','.internal','.localhost','.lan','.home.arpa'];
+const NUMERIC_LABEL=/^(0x[0-9a-f]*|[0-9]+)$/i;
+export const privateLinkHost=hostname=>{const host=String(hostname||'').trim().toLowerCase();if(!host||host.endsWith('.')||host.startsWith('[')||host.includes(':'))return true;const labels=host.split('.');if(labels.length<2||labels.some(label=>!label)||NUMERIC_LABEL.test(labels[labels.length-1])||labels.every(label=>NUMERIC_LABEL.test(label)))return true;return host==='localhost'||PRIVATE_SUFFIXES.some(suffix=>host.endsWith(suffix));};
+export const LINK_NOT_SECURE='Use the full secure address, starting https://';
+export const LINK_NOT_PUBLIC='Use your public booking page address. An IP address, localhost or an address on your own network (such as .local, .internal or .lan) cannot be used.';
+export const linkProblem=value=>{let url;try{url=new URL(String(value||'').trim());}catch{return LINK_NOT_SECURE;}if(url.protocol!=='https:'||url.username||url.password)return LINK_NOT_SECURE;return privateLinkHost(url.hostname)?LINK_NOT_PUBLIC:'';};
+export const secureLink=value=>!linkProblem(value);
 
 // The plain summary of the choice, shared with the Detent staff console (read-only there).
 // The diary option names the connected diary: Outlook (the default wording), Google or Engage's own calendar.
@@ -51,7 +58,7 @@ export default function AppointmentHandling({workspace,refresh=0,readOnly:readOn
  if(!handling)return <p role="status" className="text-sm text-muted-foreground">{error||'Loading how appointment requests are handled…'}</p>;
  const diaryReady=!!handling.provider;
  const selected=linkPicked?'link':choiceOf(handling);
- const linkBad=!!linkUrl&&!secureLink(linkUrl);
+ const linkError=linkUrl?linkProblem(linkUrl):'',linkBad=!!linkError;
  const fieldId='appointment-link-'+workspace.id;
  return <fieldset className={embedded?'ep-enq-handling space-y-3':'ep-card space-y-3 md:p-6'} aria-label="How appointment requests are handled">
   <legend className={embedded?'font-semibold':'font-display text-2xl'}>How appointment requests are handled</legend>
@@ -68,9 +75,10 @@ export default function AppointmentHandling({workspace,refresh=0,readOnly:readOn
      <input id={fieldId} className="block w-full rounded-md border px-3 py-2" type="url" inputMode="url" placeholder="https://" value={linkUrl} maxLength={500} disabled={busy} onChange={event=>setLinkUrl(event.target.value)}/></label>
     <label className="space-y-1 text-sm" htmlFor={fieldId+'-label'}><span className="font-medium">Button wording</span>
      <input id={fieldId+'-label'} className="block w-full rounded-md border px-3 py-2" placeholder="Book your appointment" value={linkLabel} maxLength={60} disabled={busy} onChange={event=>setLinkLabel(event.target.value)}/></label>
-    {linkBad&&<p role="alert" className="text-xs text-destructive sm:col-span-2">Use the full secure address, starting https://</p>}
+    {linkBad&&<p role="alert" className="text-xs text-destructive sm:col-span-2">{linkError}</p>}
     <div className="sm:col-span-2"><button type="button" className="rounded-md border px-3 py-1.5 text-sm font-medium" disabled={busy||!linkUrl||linkBad} onClick={()=>save('link',{url:linkUrl.trim(),label:linkLabel})}>Save booking link</button></div>
    </div>)}
+  {selected==='diary'&&handling.link?.url&&<p className="text-sm" data-diary-saved-link="">Saved booking link (read only): <span className="break-all">{handling.link.url}</span> (button: {handling.link.label||'Book your appointment'}). Steps in your conversation flow set to Send booking link still use it; every other step books into your diary. To change it, choose Send my booking link and save a new address.</p>}
   <p className="text-sm">{handlingSummary(handling)}</p>
   {handling.changed_at&&<p className="text-xs text-muted-foreground">Last changed {whenText(handling.changed_at)}{handling.changed_by?' by '+handling.changed_by:''}.</p>}
   {notice&&<p role="status" className="text-sm">{notice}</p>}{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}

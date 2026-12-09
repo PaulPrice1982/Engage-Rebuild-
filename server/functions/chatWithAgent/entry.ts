@@ -22,6 +22,7 @@ import {similarQuestions,warmCandidates} from '../../shared/instant-match.ts';
 import {removedQuestion} from '../../shared/instant-replies.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from '../../shared/booking-method.ts';
+import * as linkRule from '../../shared/callback-schema.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
 import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply} from '../../shared/answer-first.ts';
@@ -766,11 +767,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      const calendar=await calendarReadiness(service,workspace.id);
      // v0.10: how this visitor books: the business's chosen method, or the current step's own outcome in its flow.
      // Under "Enquiry form only" the business's own booking link is not offered (shared/callback-schema.ts).
-     const linkRule=await import('../../shared/callback-schema.ts').catch(()=>null);
      // Booking options (09/12/2026): the one booking choice and the link saved with it (bookingSettings). Times are offered
      // only while the diary is the choice, or while nothing is chosen and no diary is published (as Live does).
-     const bookingMeta=linkRule?linkRule.bookingSettings(workspace,config.meta,conversation?.callback_config):config.meta;
-     const timesAllowed=!linkRule||linkRule.appointmentHandling(workspace,conversation?.callback_config)==='diary'||!(linkRule.chosenHandling(workspace)||conversation?.callback_config?.provider);
+     // Imported statically, so a failed import can no longer fall back to the raw settings and their saved link.
+     const bookingMeta=linkRule.bookingSettings(workspace,config.meta,conversation?.callback_config);
+     const timesAllowed=linkRule.appointmentHandling(workspace,conversation?.callback_config)==='diary'||!(linkRule.chosenHandling(workspace)||conversation?.callback_config?.provider);
      const booking=bookingMethod(bookingMeta,{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'&&timesAllowed});
      const calendarLive=booking.method==='calendar';
      let question=null,state='answering',detailsRequired=false;

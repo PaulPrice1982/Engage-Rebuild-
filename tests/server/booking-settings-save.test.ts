@@ -1,6 +1,10 @@
 // "How visitors book" must survive a save and a reload through the real Enquiry setup handler (saveSettings).
 // Regression: before this fix only team_handover and service_label were kept from the edit, so the chosen method,
 // the booking link and its button wording were silently rebuilt from the old record.
+// Changed 09/12/2026 (Booking options): the booking method, link and button wording are now set only through How
+// appointment requests are handled (appointment_handling, audited; tests/server/booking-options.test.ts). The earlier
+// cases here asserted that saveSettings saved them, which is no longer the intended behaviour, so they now assert that
+// saveSettings ignores them and keeps the values already saved, while the team and service name still save.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,50 +28,44 @@ async function fixture({calendarLive=false}={}){
  return {...f,call};
 }
 
-test('a booking link, its button wording and the chosen method save and reload',async()=>{
+test('saveSettings saves the service name and keeps the saved booking method and link, whatever an older page sends',async()=>{
  const f=await fixture();
  const before=await f.call({action:'getSettings'});
  assert.equal(before.status,200);
- const meta={...before.data.meta,booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://diary.example.com/book',booking_link_label:'Book a fitting'};
- const saved=await f.call({action:'saveSettings',meta,version:before.data.version});
+ const saved=await f.call({action:'saveSettings',meta:{...before.data.meta,service_label:'bridal fitting',booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://diary.example.com/book',booking_link_label:'Book a fitting'},version:before.data.version});
  assert.equal(saved.status,200,JSON.stringify(saved.data));
  const reload=await f.call({action:'getSettings'});
- assert.equal(reload.data.meta.booking_mode,'booking_link');
- assert.equal(reload.data.meta.booking_mode_requested,'booking_link');
- assert.equal(reload.data.meta.booking_link_url,'https://diary.example.com/book');
- assert.equal(reload.data.meta.booking_link_label,'Book a fitting');
- // Switching back to the callback form is saved as well, and the link is kept for later.
- const back=await f.call({action:'saveSettings',meta:{...reload.data.meta,booking_mode:'callback_request',booking_mode_requested:'callback_request'},version:reload.data.version});
- assert.equal(back.status,200,JSON.stringify(back.data));
- const again=await f.call({action:'getSettings'});
- assert.equal(again.data.meta.booking_mode,'callback_request');
- assert.equal(again.data.meta.booking_mode_requested,'callback_request');
- assert.equal(again.data.meta.booking_link_url,'https://diary.example.com/book');
+ assert.equal(reload.data.meta.service_label,'bridal fitting');
+ assert.equal(reload.data.meta.booking_mode,'callback_request');
+ assert.equal(reload.data.meta.booking_link_url,'');
+ // A link saved the old way stays, and the next save does not clear or change it.
+ const live=f.tables.BDConfigVersion.find((row:any)=>row.status==='published'&&row.version===reload.data.version);
+ assert.ok(live,'a live version was written');
+ Object.assign(live,{booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://diary.example.com/book',booking_link_label:'Book a fitting'});
+ const again=await f.call({action:'saveSettings',meta:{service_label:'fitting',booking_mode:'callback_request',booking_link_url:'https://elsewhere.example.com/x'},version:reload.data.version});
+ assert.equal(again.status,200,JSON.stringify(again.data));
+ const kept=(await f.call({action:'getSettings'})).data.meta;
+ assert.equal(kept.service_label,'fitting');
+ assert.equal(kept.booking_mode,'booking_link');
+ assert.equal(kept.booking_link_url,'https://diary.example.com/book');
+ assert.equal(kept.booking_link_label,'Book a fitting');
 });
 
-test('a non-https booking link is refused rather than silently dropped',async()=>{
+test('an http booking link sent to saveSettings is ignored, not saved',async()=>{
  const f=await fixture();
  const before=await f.call({action:'getSettings'});
  const saved=await f.call({action:'saveSettings',meta:{booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'http://diary.example.com/book'},version:before.data.version});
- assert.equal(saved.status,400);
- assert.match(saved.data.errors.join(' '),/https:\/\//);
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
  const reload=await f.call({action:'getSettings'});
  assert.notEqual(reload.data.meta.booking_mode,'booking_link');
+ assert.equal(reload.data.meta.booking_link_url,'');
 });
 
-test('calendar mode waits for a live calendar but the choice is kept',async()=>{
- const offline=await fixture({calendarLive:false});
- const before=await offline.call({action:'getSettings'});
- const saved=await offline.call({action:'saveSettings',meta:{booking_mode:'calendar',booking_mode_requested:'calendar'},version:before.data.version});
- assert.equal(saved.status,200,JSON.stringify(saved.data));
- const reload=await offline.call({action:'getSettings'});
- assert.equal(reload.data.meta.booking_mode,'callback_request');
- assert.equal(reload.data.meta.booking_mode_requested,'calendar');
-
+test('calendar mode sent to saveSettings is ignored; the diary is chosen through How appointment requests are handled',async()=>{
  const live=await fixture({calendarLive:true});
  const first=await live.call({action:'getSettings'});
- assert.equal((await live.call({action:'saveSettings',meta:{booking_mode:'calendar'},version:first.data.version})).status,200);
- const liveReload=await live.call({action:'getSettings'});
- assert.equal(liveReload.data.meta.booking_mode,'calendar');
- assert.equal(liveReload.data.meta.booking_mode_requested,'calendar');
+ assert.equal((await live.call({action:'saveSettings',meta:{booking_mode:'calendar',booking_mode_requested:'calendar'},version:first.data.version})).status,200);
+ const reload=await live.call({action:'getSettings'});
+ assert.equal(reload.data.meta.booking_mode,'callback_request');
+ assert.equal(reload.data.meta.booking_mode_requested,'callback_request');
 });

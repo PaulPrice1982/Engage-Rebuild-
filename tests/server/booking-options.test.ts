@@ -7,9 +7,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
 import {loadSource} from './helpers/load-source.ts';
-import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE,VOICE_LINK_RULE} from '../../server/shared/booking-method.ts';
+import {bookingMethod,bookingLinkUrl,bookingLinkLabel,privateBookingHost,LINK_REPLY,VOICE_LINK_LINE,VOICE_LINK_RULE} from '../../server/shared/booking-method.ts';
+import {validate,schemas} from '../../server/runtime/schema.ts';
 import {bookingChoice,bookingSettings,appointmentHandling} from '../../server/shared/callback-schema.ts';
 import {liveTools,bookingLine,liveBd} from '../../server/shared/live-chat.ts';
 import {buildInstructions,ENQUIRY_ONLY_RULE} from '../../server/shared/live-brain.ts';
@@ -87,6 +89,76 @@ function conversationOutcome(){
  return new Function('return '+line![1])() as (conversation:any)=>string;
 }
 
+// Regression (09/12/2026, cloud browser check of build two): with Send my booking link saved, every booking request to
+// converseWithAgent returned 502. The real store validates each Conversation write against its schema, and bd_state
+// had no "link_offered", so recording the offer threw; the in-memory stores the other cases use skip that check. This
+// case runs the whole turn on the real API and a real SQLite store, with guided handoff on, for all three options. It
+// runs in a child process because the store chooses its database when it is first loaded.
+test('the real API and store, guided handoff on: each of the three options answers a booking request (no 502)',async()=>{
+ const root=pathToFileURL(process.cwd()+'/').href;
+ const child=`
+  const {mkdtempSync,rmSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {randomUUID}=await import('node:crypto');
+  const dir=mkdtempSync(join(tmpdir(),'engage-booking-options-'));const ORIGIN='https://bridal-e2e.example.invalid';
+  Object.assign(process.env,{NODE_ENV:'development',DB_ENGINE:'sqlite',SQLITE_PATH:join(dir,'engage.sqlite'),STORAGE_PATH:join(dir,'storage'),LOCAL_DATA_DIR:dir,ENGAGE_LOCAL_TEST:'true',
+   PUBLIC_ORIGIN:ORIGIN,ENGAGE_PROVIDER_STUB:'on',OPENAI_API_KEY:'sk-stub-not-a-key',PROVIDER_STUB_FIRST_MS:'5',PROVIDER_STUB_ANSWER_MS:'5',ANSWER_CACHE:'off',ANSWER_WARM:'off',
+   ENGAGE_CAPABILITIES:'guided_handoff,voice_forms,live_voice,elevenlabs,conversation_examples,conversation_web_v1,platform_guardrails',ENGAGE_INTERNAL_SECRET:'e'.repeat(48),
+   TOKEN_ENCRYPTION_KEY:Buffer.alloc(32,7).toString('base64')});
+  const store=await import('${root}server/runtime/store.ts');const {createApp}=await import('${root}server/app.ts');
+  const {guidedHandoffEnabled}=await import('${root}server/shared/handoff.ts');const {seedBridalWorkspace}=await import('${root}scripts/e2e-booking-seed.ts');
+  const app=await createApp();const server=app.listen(0,'0.0.0.0');await new Promise(resolve=>server.once('listening',resolve));
+  const API='http://127.0.0.1:'+server.address().port,out={guided:guidedHandoffEnabled(),modes:{}};
+  const post=async(name,body)=>{const response=await fetch(API+'/api/functions/'+name,{method:'POST',headers:{'content-type':'application/json',origin:ORIGIN},body:JSON.stringify(body)});return {status:response.status,data:await response.json().catch(()=>({}))};};
+  try{
+   const {workspace}=await seedBridalWorkspace({origin:ORIGIN,embedKey:'ek_booking_options_0001'});
+   for(const mode of ['enquiry','diary','link']){
+    await store.entity('Workspace').update(workspace.id,{appointment_handling:{schema:2,mode,link_url:'${LINK}',link_label:'Book a fitting',changed_at:new Date().toISOString(),changed_by:'owner@example.invalid'}});
+    const turn=await post('converseWithAgent',{key:'ek_booking_options_0001',hostOrigin:ORIGIN,message:'Hello, can I book a bridal appointment please?',turnId:randomUUID(),inputMode:'text'});
+    const bd=turn.data.bd||{},row=turn.data.conversationId?await store.entity('Conversation').get(turn.data.conversationId):{};
+    const result={status:turn.status,error:turn.data.error||'',state:bd.state,bookingLink:bd.bookingLink||null,enquiryOnly:bd.enquiryOnly===true,bookable:bd.bookable===true,
+     stored:row.bd_state,offeredAt:row.booking_link_offered_at||'',answer:String(turn.data.answer||'')};
+    if(mode==='link'){
+     const click=await post('recordBookingLinkClick',{key:'ek_booking_options_0001',conversationId:turn.data.conversationId,sessionToken:turn.data.sessionToken});
+     result.click=click.data;result.clickedAt=(await store.entity('Conversation').get(turn.data.conversationId)).booking_link_clicked_at||'';
+    }
+    out.modes[mode]=result;
+   }
+  }finally{await new Promise(resolve=>server.close(resolve));await store.closeDatabase().catch(()=>{});rmSync(dir,{recursive:true,force:true});}
+  process.stdout.write('BOOKING-OPTIONS '+JSON.stringify(out)+'\\n');process.exit(0);`;
+ const {spawnSync}=await import('node:child_process');
+ const run=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',child],{cwd:process.cwd(),encoding:'utf8',timeout:120000,env:{...process.env,PORT:''}});
+ const line=String(run.stdout).split('\n').find(text=>text.startsWith('BOOKING-OPTIONS '));
+ assert.ok(line,'the child run finished: '+String(run.stderr).slice(-2000));
+ const {guided,modes}=JSON.parse(line!.slice('BOOKING-OPTIONS '.length));
+ assert.equal(guided,true,'guided handoff is on');
+ for(const mode of ['enquiry','diary','link'])assert.equal(modes[mode].status,200,mode+': '+modes[mode].error);
+ assert.equal(modes.enquiry.state,'details_required');assert.equal(modes.enquiry.enquiryOnly,true);assert.equal(modes.enquiry.bookingLink,null);assert.equal(modes.enquiry.bookable,false);
+ assert.equal(modes.diary.state,'details_required');assert.equal(modes.diary.bookable,true);assert.equal(modes.diary.bookingLink,null);
+ assert.equal(modes.link.state,'link_offered');assert.deepEqual(modes.link.bookingLink,{url:LINK,label:'Book a fitting'});
+ assert.equal(modes.link.stored,'link_offered','the offer is saved on the real store');assert.ok(Number.isFinite(Date.parse(modes.link.offeredAt)));
+ assert.ok(!modes.link.answer.includes(LINK),'the address is never in the reply text');
+ assert.deepEqual(modes.link.click,{ok:true,recorded:true});assert.ok(Number.isFinite(Date.parse(modes.link.clickedAt)),'the click is saved on the real store');
+});
+
+// The same writes checked against the schema directly, so a new state or field the real store would refuse fails here
+// even where the in-memory store is used.
+test('every Conversation write in a link-offer turn passes the store schema check',()=>withNonGuidedOrigin(async()=>{
+ const replies=[{intent:'need_stated',answers:[]},{intent:'handoff_yes',answers:[{key:'handoff_interest',value:'yes',confidence:1}]}];let call=0;
+ const ctx=await fixture({workspaceExtra:{appointment_handling:linkChoice},dynamicImports:true,extract:()=>replies[Math.min(call++,replies.length-1)]});
+ // The in-memory store builds each table's methods when asked, so the check wraps the table lookup itself.
+ const entities=ctx.service.entities,writes:any[]=[];
+ (ctx.service as any).entities=new Proxy({},{get(_target,name:string){const table=entities[name];if(name!=='Conversation')return table;
+  return {...table,create:async(value:any)=>{validate('Conversation',value);writes.push(value);return table.create(value);},update:async(id:string,patch:any)=>{validate('Conversation',patch);writes.push(patch);return table.update(id,patch);}};}});
+ const first=await (await ctx.post(ctx.chat,{message:'Do you install garden offices?'})).json();
+ const conversation=ctx.tables.Conversation.find((row:any)=>row.id===first.conversationId);
+ conversation.bd_pending_question={key:'handoff_interest',wording:'Would you like to book?',message_id:'m-offer'};conversation.bd_handoff='offered';
+ const reply=await (await ctx.post(ctx.chat,{message:'Yes please',conversationId:first.conversationId,sessionToken:first.sessionToken})).json();
+ assert.deepEqual(reply.bd?.bookingLink,{url:LINK,label:'Book a fitting'},JSON.stringify(reply));
+ assert.ok(writes.some(patch=>patch.bd_state==='link_offered'),'the link offer was written through the checked store');
+ assert.doesNotThrow(()=>validate('Conversation',{bd_state:'link_offered',booking_link_offered_at:new Date().toISOString(),booking_link_clicked_at:new Date().toISOString()}));
+ assert.throws(()=>validate('Conversation',{bd_state:'not_a_state'}),/Invalid value for bd_state/,'the check is real');
+ for(const state of ['link_offered','details_required','requested'])assert.ok(schemas.Conversation.properties.bd_state.enum.includes(state),state);
+}));
+
 test('voice: the link goes in the chat as a button and the address is never said',async()=>{
  const call=live({workspace:{appointment_handling:linkChoice},channel:'voice'});
  assert.equal(call.previewBooking('Can I book a fitting please?').method,'booking_link','Live voice knows its line before the step is saved');
@@ -117,6 +189,10 @@ test('fallbacks: a visitor always has a way to book',async()=>{
  const noLink=live({workspace:{appointment_handling:choice('link')}});const result=await noLink.run('booking_options',{});
  assert.equal(result.method,'callback_request');assert.equal(noLink.bd.enquiryOnly,true);assert.notEqual(noLink.bd.bookable,true);
  assert.equal(bookingMethod(bookingSettings({appointment_handling:choice('link',{link_url:'http://bookings.example.invalid/x'})},{},INTERNAL)).method,'callback_request','a stored http address is never used');
+ // Send my booking link with an Outlook diary connected, and while that diary needs reconnecting: still the link
+ // (callback-schema.ts bookingLinkAllowed: a chosen link does not depend on the diary).
+ assert.equal(bookingMethod(bookingSettings({appointment_handling:linkChoice},{},{provider:'outlook',version:1})).method,'booking_link');
+ assert.equal(bookingMethod(bookingSettings({appointment_handling:linkChoice,calendar_health:{state:'reconnect_needed'}},{},{provider:'outlook',version:1})).method,'booking_link');
  // Book into our diary while the diary needs reconnecting: the enquiry form; the choice is kept.
  const fallen={appointment_handling:choice('diary'),calendar_health:{state:'reconnect_needed'}};
  assert.equal(appointmentHandling(fallen,{provider:'outlook',version:1}),'enquiry');assert.equal(bookingChoice(fallen,{},{provider:'outlook'}),'diary');
@@ -136,6 +212,24 @@ test('an http, invalid or missing booking link is refused and nothing is saved',
  for(const url of ['http://bookings.example.invalid/x','javascript:alert(1)','https://user:pass@bookings.example.invalid/x','bookings.example.invalid','https://localhost/x']){
   await assert.rejects(set({},'link',{link:{url,label:'Book'}}),(error:any)=>error.status===400&&/starting https:\/\//.test(error.message),url);
  }
+ // A booking page must be public: an IP address in any notation, localhost, a name ending in a dot, a single-label name
+ // or a private-network name is refused, on the server and on the screen alike, with a clear message.
+ const PRIVATE=['https://127.0.0.1/book','https://2130706433/book','https://0x7f.1/book','https://10.0.0.8/book','https://[::1]/book','https://[fe80::1]/book','https://localhost/book','https://localhost./book',
+  'https://bookings.example.com./book','https://bookings/book','https://salon.local/book','https://diary.internal/book','https://app.localhost/book','https://router.lan/book'];
+ for(const url of PRIVATE){
+  assert.equal(bookingLinkUrl(url),'',url);
+  await assert.rejects(set({},'link',{link:{url,label:'Book'}}),(error:any)=>error.status===400&&/public booking page address/.test(error.message)&&/IP address/.test(error.message),url);
+ }
+ for(const host of ['127.0.0.1','[::1]','localhost','localhost.','bookings','salon.local','x.internal','x.localhost','x.lan','1.2.3.4'])assert.equal(privateBookingHost(host),true,host);
+ for(const host of ['bookings.example.com','cal.com','123.example.co.uk'])assert.equal(privateBookingHost(host),false,host);
+ assert.equal(bookingLinkUrl('https://book.example.co.uk/fittings?type=bridal'),'https://book.example.co.uk/fittings?type=bridal');
+ // The screen check mirrors the server's (read from the component source, as the gate cannot render JSX).
+ const source=fs.readFileSync('src/components/calendar/AppointmentHandling.jsx','utf8');
+ const pick=(name:string)=>{const found=source.match(new RegExp('^(?:export )?const '+name+'=([^\\r\\n]+);\\r?$','m'));assert.ok(found,name);return found![1];};
+ const linkProblem=new Function(`const PRIVATE_SUFFIXES=${pick('PRIVATE_SUFFIXES')};const NUMERIC_LABEL=${pick('NUMERIC_LABEL')};const privateLinkHost=${pick('privateLinkHost')};
+  const LINK_NOT_SECURE=${pick('LINK_NOT_SECURE')};const LINK_NOT_PUBLIC=${pick('LINK_NOT_PUBLIC')};return ${pick('linkProblem')};`)() as (value:string)=>string;
+ for(const url of PRIVATE)assert.match(linkProblem(url),/public booking page address/,url);
+ assert.equal(linkProblem('http://bookings.example.com/x'),'Use the full secure address, starting https://');assert.equal(linkProblem(LINK),'');
  await assert.rejects(set({},'link'),(error:any)=>error.status===400,'no address at all');
  await assert.rejects(set({},'enquiry',{link:{url:'http://bookings.example.invalid/x'}}),(error:any)=>error.status===400,'an http address is refused with any choice');
  assert.equal(saved.length,0);assert.equal(audits.length,0);
@@ -144,6 +238,10 @@ test('an http, invalid or missing booking link is refused and nothing is saved',
 
 test('the choice is saved per workspace, with who and when, and audited',async()=>{
  const {set,saved,audits}=await handlingModule();
+ // The button wording is kept to 60 characters on the server, and the screen field allows no more.
+ assert.equal(bookingLinkLabel('B'.repeat(80)).length,60);assert.equal(bookingLinkLabel('  '),'Book your appointment');
+ assert.match(fs.readFileSync('src/components/calendar/AppointmentHandling.jsx','utf8'),/placeholder="Book your appointment" value=\{linkLabel\} maxLength=\{60\}/);
+ assert.equal((await set({},'link',{link:{url:LINK,label:'W'.repeat(75)}})).link.label.length,60);saved.length=0;audits.length=0;
  const status=await set({},'link',{link:{url:LINK+'  ',label:'  Book a   fitting '}});
  assert.deepEqual({...saved[0].appointment_handling,changed_at:'t'},{schema:2,mode:'link',link_url:LINK,link_label:'Book a fitting',changed_at:'t',changed_by:'owner@example.invalid'});
  assert.ok(Number.isFinite(Date.parse(saved[0].appointment_handling.changed_at)),'when it was changed');
@@ -159,6 +257,8 @@ test('the choice is saved per workspace, with who and when, and audited',async()
  const screen=fs.readFileSync('src/components/calendar/AppointmentHandling.jsx','utf8');
  for(const text of ['Enquiry form only','Collect details with a form (your team confirms)','Book into our Outlook diary','Send my booking link','Send your booking link','Booking page address','Button wording','Not available yet','Use the full secure address, starting https://'])assert.ok(screen.includes(text),text);
  assert.doesNotMatch(screen,/—/);
+ assert.match(screen,/selected==='diary'&&handling\.link\?\.url&&<p[^>]*data-diary-saved-link[^>]*>Saved booking link \(read only\)/,'under Book into our diary the saved link is shown, read only');
+ assert.match(screen,/Steps in your conversation flow set to Send booking link still use it/);
  const card=fs.readFileSync('src/components/bd/BdHandoffSettings.jsx','utf8');
  assert.ok(card.includes('<AppointmentHandling')&&!card.includes('name="booking-method"'),'How visitors book shows the one setting, not a second method choice');
 });
@@ -183,6 +283,8 @@ test('the per-step override offers the same three, within the business-wide choi
  assert.equal((await at(diaryWithLink,'plain')).tools.bd.bookable,true);
  assert.equal((await at(diaryWithLink,'collect')).tools.bd.enquiryOnly,true);
  assert.equal((await at(choice('diary'),'link')).result.method,'callback_request','a link step with no saved link gives the form');
+ // Live voice's early look at the step (previewBooking, live-chat.ts) agrees: a link step under Enquiry form only gives the form.
+ assert.equal(live({workspace:{appointment_handling:choice('enquiry',{link_url:LINK})},graph,node:'link'}).previewBooking('Can I book a fitting please?').method,'callback_request');
  // Enquiry form only: every step gives the form, no times and no link.
  for(const node of ['collect','times','link','plain']){const {tools,result}=await at(choice('enquiry',{link_url:LINK}),node);assert.equal(result.method,'callback_request',node);assert.equal(tools.bd.enquiryOnly,true,node);assert.equal(tools.bd.bookingLink,undefined,node);}
  // The step editor offers the same three, named as the business-wide setting names them.
@@ -222,7 +324,11 @@ test('help says how the three options work, in plain UK English',async()=>{
  for(const text of ['one setting with three options','collect details with a form (your team confirms)','Save booking link','must start https://','Nothing about the visitor is added to the address',VOICE_LINK_LINE,'never reads out the address','Booking link opened'])assert.ok(book.includes(text),text);
  assert.match(body('calendar-appointment-handling'),/Choose one of three options: Enquiry form only, Book into our Outlook diary or Send my booking link/);
  assert.match(body('conversations'),/Booking link sent/);
- assert.match(body('flowchart-step-types'),/not offered while Enquiry form only is chosen/);
+ assert.match(body('flowchart-step-types'),/not offered while Enquiry form only is chosen, or while nothing has been chosen and an Outlook or Google diary is connected/);
+ assert.match(book,/Until a diary is connected and published, this option says Not available yet and why\. Engage reads the diary when you choose the option/);
+ assert.match(book,/a step set to Send my booking link gives the booking link you saved earlier\. While Book into our diary is chosen, that saved link is shown under the option, read only/);
+ assert.match(book,/an IP address, localhost or an address only used on your own network/);
+ assert.match(body('calendar-appointment-handling'),/shown under that option, read only: conversation flow steps set to Send my booking link still give it/);
  for(const key of ['how-visitors-book','calendar-appointment-handling','conversations','flowchart-step-types','design-your-conversations','enquiry-publishing','troubleshoot-missing-times']){
   const text=body(key);assert.doesNotMatch(text,/—/,key);
   assert.doesNotMatch(text,/\b(?:delve|leverage|robust|seamless|pivotal|crucial|comprehensive|empower|solutions|reach out)\b/i,key);

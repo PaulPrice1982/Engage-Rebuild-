@@ -17,7 +17,12 @@ import {schedulePrewarm} from '../../shared/speech-prewarm.ts';
 
 import {bookingLinkUrl,bookingLinkLabel} from '../../shared/booking-method.ts';
 // Settings a business edits on the Enquiry setup page (saveSettings). Anything else is kept from the live record.
-const SETTINGS_KEYS=['team_handover','service_label','booking_mode','booking_mode_requested','booking_link_url','booking_link_label'];
+// Booking options (09/12/2026): the booking choice and the business's own booking link are set only through How
+// appointment requests are handled (shared/appointment-handling.ts), which audits every change. Saving Enquiry setup
+// ignores them; values already saved are kept and carried into each publish (liveSettings).
+const SETTINGS_KEYS=['team_handover','service_label'];
+const BOOKING_KEYS=['booking_mode','booking_mode_requested','booking_link_url','booking_link_label'];
+const withoutBookingKeys=(meta:any)=>Object.fromEntries(Object.entries(meta||{}).filter(([key])=>!BOOKING_KEYS.includes(key)));
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 
 // calendarReady is derived from the connected and tested host calendars, never taken from the client:
@@ -79,7 +84,7 @@ async function payloadFor(service, workspace, email) {
 // publishes at once without touching the question draft. Publishing or rolling back questions keeps the live values.
 async function liveSettings(service, workspaceId) {
   const live = await activeConfig(service, workspaceId);
-  return live?.meta ? Object.fromEntries(SETTINGS_KEYS.filter((key) => key in live.meta).map((key) => [key, live.meta[key]])) : {};
+  return live?.meta ? Object.fromEntries([...SETTINGS_KEYS,...BOOKING_KEYS].filter((key) => key in live.meta).map((key) => [key, live.meta[key]])) : {};
 }
 
 async function activate(service, workspace, email, { questions, meta, sourceVersion = 0, calendarReady = false, syncDraft = true }) {
@@ -130,15 +135,11 @@ export default async function (req) {
       if(body.action==='getSettings')return Response.json({meta:enquiryRecord(source),version:live?.version||0});
       if(Number(body.version)!==(live?.version||0))return Response.json({error:'Enquiry setup changed in another window. Reload it before saving.'},{status:409});
       const input=body.meta||{};
-      // v0.13 fix: "How visitors book" is edited here too. Before, only the team and service name were kept, so the
-      // chosen method, link and button wording were rebuilt from the old record and never saved. metaFields still
-      // validates them: an https link only, and calendar mode only while the calendar is live (the choice itself is
-      // kept as booking_mode_requested, so it takes effect once the calendar is connected).
+      // Only the team and the service name are edited here. The booking method, link and button wording sent by an
+      // older page are ignored and the saved ones kept (Booking options, 09/12/2026: set through the audited
+      // appointment_handling instead).
       const editable:any=Object.fromEntries(SETTINGS_KEYS.filter(key=>key in input).map(key=>[key,input[key]]));
-      if('booking_mode' in editable&&!('booking_mode_requested' in editable))editable.booking_mode_requested=editable.booking_mode;
       const meta=metaFields({...source,...editable},calendar.live);
-      if(meta.booking_mode_requested==='booking_link'&&String(input.booking_link_url??'').trim()&&!meta.booking_link_url)
-        return Response.json({error:'Check your enquiry settings.',errors:['Use the full secure booking page address, starting https://']},{status:400});
       const questions=live?.questions||(draft?list(await service.entities.BDQuestion.filter({workspace_id:workspace.id,config_version:0,status:'draft'},'order',500)):defaultQuestionCollection(workspace.sector||workspace.business_sector));
       const validation=validateBank(questions,meta);
       if(validation.errors.length)return Response.json({error:'Check your enquiry settings.',errors:validation.errors},{status:400});
@@ -203,7 +204,7 @@ export default async function (req) {
       const current = list(await service.entities.BDConfigVersion.filter({ workspace_id: workspace.id, status: 'draft' }, '-created_date', 5));
       // Merge over the stored draft so wording the client did not resend is never wiped.
       const readiness = await calendarReadiness(service, workspace.id);
-      const fields = metaFields({ ...(current[0] || {}), ...(body.meta || {}) }, readiness.live);
+      const fields = metaFields({ ...(current[0] || {}), ...withoutBookingKeys(body.meta) }, readiness.live);
       await service.entities.BDQuestion.deleteMany({ workspace_id: workspace.id, config_version: 0, status: 'draft' });
       if (questions.length) await service.entities.BDQuestion.bulkCreate(questions);
       if (current[0]) await service.entities.BDConfigVersion.update(current[0].id, fields);
@@ -224,7 +225,7 @@ export default async function (req) {
       const questions = list(await service.entities.BDQuestion.filter({ workspace_id: workspace.id, config_version: 0, status: 'draft' }, 'order', 500));
       const current = list(await service.entities.BDConfigVersion.filter({ workspace_id: workspace.id, status: 'draft' }, '-created_date', 5))[0] || {};
       const readiness = await calendarReadiness(service, workspace.id);
-      const meta = metaFields({ ...current, ...(body.meta || {}), ...(await liveSettings(service, workspace.id)) }, readiness.live);
+      const meta = metaFields({ ...current, ...withoutBookingKeys(body.meta), ...(await liveSettings(service, workspace.id)) }, readiness.live);
       const validation = validateBank(questions, meta);
       if (validation.errors.length) return Response.json({ error: 'Resolve these before publishing.', errors: validation.errors, warnings: validation.warnings }, { status: 400 });
       if (!questions.length) return Response.json({ error: 'There are no questions to publish yet.', errors: ['Add or restore at least one question.'] }, { status: 400 });

@@ -303,7 +303,16 @@ export async function conversationTurn(req:Request,control:any={}){
   const message=prior||await entity('Message').create({workspace_id:workspace.id,conversation_id:conversation.id,role:'agent',content:answer||formQuestion(form),sources:[],grounded:false});
   // P2-04: a submission reply says so, so a voice session that cut it off can still tell the visitor the outcome.
   return Response.json({...responseFor(form,answer||formQuestion(form),conversation,body.sessionToken,message.id),...(effect==='submit'?{actionResult:{status:form.phase==='complete'?'succeeded':'unresolved'}}:{})});
- }catch(error){const status=error instanceof HttpError?error.status:502;return Response.json({error:status<500?error.message:'The assistant could not complete this request turn. Please repeat or type your answer.',...(status===400&&error.fields?{fields:error.fields}:{})},{status});}
+ }catch(error){const status=error instanceof HttpError?error.status:502;
+  // Booking options fix (09/12/2026): a failed turn was answered 502 and never logged. The server log gets the error's
+  // class, message and stack only: never the visitor's words, the request body or the conversation.
+  if(status>=500)logTurnFailure(error);
+  return Response.json({error:status<500?error.message:'The assistant could not complete this request turn. Please repeat or type your answer.',...(status===400&&error.fields?{fields:error.fields}:{})},{status});}
+}
+// The server-side record of a failed turn: error class, message and stack. Nothing the visitor said is included.
+export function logTurnFailure(error:any){
+ const name=String(error?.constructor?.name||error?.name||'Error'),message=String(error?.message??error).slice(0,500),stack=String(error?.stack||'').slice(0,4000);
+ console.error(JSON.stringify({event:'converse_turn_failed',name,message,stack}));
 }
 // v0.7 billing: usage records written during the turn carry the conversation id (server/shared/usage.ts).
 export default function converseWithAgent(req:Request,control:any={}){return withUsageContext({},()=>conversationTurn(req,control));}

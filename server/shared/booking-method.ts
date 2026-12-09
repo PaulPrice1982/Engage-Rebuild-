@@ -7,10 +7,25 @@
 export const BOOKING_METHODS=['calendar','callback_request','booking_link'] as const;
 export const DEFAULT_LINK_LABEL='Book your appointment';
 
+// Booking options (09/12/2026): a host that cannot be a public booking page. Equivalent to the catalogue's privateHost:
+// an IPv4 or IPv6 literal in any notation (2130706433 and 0x7f.1 both mean 127.0.0.1), localhost, a name ending in a
+// dot, a single-label name, or a name only used inside a private network (.local, .internal, .localhost, .lan).
+// The browser check in src/components/calendar/AppointmentHandling.jsx (linkProblem) mirrors it.
+const PRIVATE_SUFFIXES=['.local','.internal','.localhost','.lan','.home.arpa'];
+export function privateBookingHost(hostname:any){
+ const host=String(hostname??'').trim().toLowerCase();
+ if(!host||host.endsWith('.'))return true;
+ if(host.startsWith('[')||host.includes(':'))return true;
+ const labels=host.split('.');
+ if(labels.length<2||labels.some(label=>!label))return true;
+ if(/^(0x[0-9a-f]*|[0-9]+)$/i.test(labels[labels.length-1]))return true;
+ if(labels.every(label=>/^(0x[0-9a-f]*|[0-9]+)$/i.test(label)))return true;
+ return host==='localhost'||PRIVATE_SUFFIXES.some(suffix=>host.endsWith(suffix));
+}
 export function bookingLinkUrl(value:any){
  const text=String(value??'').trim();
  if(!text||text.length>500)return '';
- try{const url=new URL(text);return url.protocol==='https:'&&!url.username&&!url.password&&url.hostname.includes('.')?url.toString():'';}catch{return '';}
+ try{const url=new URL(text);return url.protocol==='https:'&&!url.username&&!url.password&&!privateBookingHost(url.hostname)?url.toString():'';}catch{return '';}
 }
 export const bookingLinkLabel=(value:any)=>String(value??'').replace(/\s+/g,' ').trim().slice(0,60)||DEFAULT_LINK_LABEL;
 

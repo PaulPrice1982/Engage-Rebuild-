@@ -7,7 +7,7 @@ export async function replaceQuestionCollection(service,workspace,lock){return l
  if(versions.some(row=>row.question_bank_source===COLLECTION_SOURCE))return {version:published?.version||0,unchanged:true};
  let version=versions.reduce((max,row)=>Math.max(max,Number(row.version)||0),0);
  await materialiseAssistantBehaviour(service,workspace);
- const cleanMeta=raw=>Object.fromEntries(['question_bank_source','team_handover','host_name','host_email','service_label','call_minutes','booking_mode','calendar_ready'].filter(key=>raw?.[key]!==undefined).map(key=>[key,raw[key]]));
+ const cleanMeta=raw=>Object.fromEntries(['question_bank_source','team_handover','host_name','host_email','service_label','call_minutes','booking_mode','booking_mode_requested','booking_link_url','booking_link_label','calendar_ready'].filter(key=>raw?.[key]!==undefined).map(key=>[key,raw[key]]));
  // Keep the superseded draft as a restorable version as well as retaining all live history.
  const previous=await service.entities.BDQuestion.filter({workspace_id:workspace.id,config_version:0,status:'draft'},'order',500);
  if(draft&&previous.length){version++;await service.entities.BDConfigVersion.create({...cleanMeta(draft),workspace_id:workspace.id,version,status:'retired'});await service.entities.BDQuestion.bulkCreate(previous.map(q=>rowFor(workspace,q,version,'retired','dev-bank-import')));}
