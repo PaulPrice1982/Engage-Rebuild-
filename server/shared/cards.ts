@@ -53,7 +53,8 @@ export function pageMeta(html:any,pageUrl:string){
  const attr=(tag:string,name:string)=>{const m=new RegExp('\\b'+name+'\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')','i').exec(tag);return m?decode(m[1]??m[2]??''):'';};
  const metas=[...text.matchAll(/<meta\b[^>]*>/gi)].map(m=>m[0]);
  const meta=(...keys:string[])=>{for(const key of keys){const tag=metas.find(t=>[attr(t,'name'),attr(t,'property')].some(v=>v.toLowerCase()===key));if(tag){const value=attr(tag,'content').trim();if(value)return value;}}return '';};
- const resolve=(value:string)=>{if(!value)return '';try{return new URL(value,pageUrl).href;}catch{return '';}};
+ // Only an http(s) address of at most 600 characters is kept (never data:, javascript: or similar).
+ const resolve=(value:string)=>{if(!value)return '';try{const url=new URL(value,pageUrl);return /^https?:$/.test(url.protocol)&&url.href.length<=600?url.href:'';}catch{return '';}};
  const canonicalTag=[...text.matchAll(/<link\b[^>]*>/gi)].map(m=>m[0]).find(t=>/\bcanonical\b/i.test(attr(t,'rel')));
  const titleTag=/<title[^>]*>([\s\S]*?)<\/title>/i.exec(text);
  let image=meta('og:image','og:image:secure_url','twitter:image');
@@ -161,16 +162,22 @@ export function checkedFilters(raw:any){
  return out;
 }
 
-// With cards on, a reply never carries a web address the business has not approved: a link the model typed to any
-// other site is removed (a markdown link keeps its words). Addresses on the business's own domains stay; a product
-// page on the store's domain is linked from its card, never typed in the reply.
+// With cards on, a typed reply never carries a web address the business has not approved: a link the model typed to
+// any other site is removed. A markdown link keeps its words whatever its target (javascript:, //host, another site).
+// Addresses on the business's own domains stay; a product page on the store's domain is linked from its card, never
+// typed in the reply. What removal leaves behind is tidied: a dangling "at" or "here", a doubled word, empty brackets.
 export function withoutOutsideLinks(text:string,workspace:any){
  const hosts=tenantHosts(workspace);
  const allowed=(raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts);
- let removed=0;
+ let removed=0;const GAP='\u0000';
  const out=String(text||'')
-  .replace(/\[([^\]]{1,200})\]\((https?:\/\/[^\s)]+)\)/gi,(whole,words,url)=>allowed(url)?whole:(removed++,words))
-  .replace(/(?:https?:\/\/|www\.)[^\s<>"']+/gi,url=>allowed(/^www\./i.test(url)?'https://'+url:url)?url:(removed++,''))
-  .replace(/[ \t]{2,}/g,' ').replace(/\s+([.,;:!?])/g,'$1').trim();
+  .replace(/\[([^\]]{1,200})\]\(\s*<?((?:[^\s()<>]|\([^\s()]*\))*)>?(?:\s+"[^"]*")?\s*\)/g,(whole,words,url)=>/^https?:\/\//i.test(url)&&allowed(url)?whole:(removed++,words))
+  .replace(/(?:https?:\/\/|www\.)[^\s<>"']+/gi,match=>{const url=match.replace(/[.,;:!?)]+$/,''),trail=match.slice(url.length);return allowed(/^www\./i.test(url)?'https://'+url:url)?match:(removed++,GAP+trail);})
+  .replace(/<\u0000>|\(\s*\u0000\s*\)/g,GAP)
+  .replace(/\s+(?:at|on|here|via|from|visit|see|or|and)\s*\u0000(?=\s*(?:[.,;:!?]|$))/gi,'')
+  .replace(/\b(\w+)\s+\u0000\s*\1\b/gi,'$1')
+  .replace(/\u0000/g,'')
+  .replace(/\b(\w+)\s+\1\b/gi,(whole,word)=>removed&&!/^(?:that|had|is)$/i.test(word)?word:whole)
+  .replace(/[ \t]{2,}/g,' ').replace(/\s+([.,;:!?])/g,'$1').replace(/([,;:])(?=[.,;:!?])/g,'').replace(/\(\s*\)/g,'').replace(/[ \t]{2,}/g,' ').trim();
  return {text:out,removed};
 }

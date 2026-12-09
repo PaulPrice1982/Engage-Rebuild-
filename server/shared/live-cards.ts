@@ -14,7 +14,7 @@
 // (the definitions below are constants) and, only when the catalogue or store is used, the reads that tool needs.
 import {cardsEnabled,pageCards,productCardFrom,listingCardFrom,checkedCards,filtersFromText,checkedFilters,DEFAULT_CARDS,MAX_CARDS,bareHost} from './cards.ts';
 import {searchCatalogue,catalogueAvailable} from './catalogue.ts';
-import {commerceAvailable} from './commerce/settings.ts';
+import {commerceAvailable,readSettings} from './commerce/settings.ts';
 
 const COMMERCE_TOOL_NAMES=['search_products','get_product','basket_add','basket_update','basket_remove','get_basket','get_quote','decline_offer'];
 export const CARD_TOOL_NAMES=new Set(['show_pages','search_catalogue',...COMMERCE_TOOL_NAMES]);
@@ -45,21 +45,51 @@ export const BASKET_RULE='BASKET: add to the basket only when the visitor asks. 
 let testDeps:any=null;
 export const useCardDeps=(deps:any)=>{testDeps=deps||null;};
 
-export async function registerCardTools(live:any,{service,workspace,conversation,channel,search,deps=testDeps||{}}:{service:any,workspace:any,conversation:any,channel:'text'|'voice',
- search?:(query:string,limit:number)=>Promise<any[]>|any[],deps?:{commerceEnv?:(service:any,workspaceId:string)=>Promise<any>,runTool?:(session:any,name:string,args:any)=>Promise<any>}}){
+// visitor: the visitor's latest words (typed chat: this turn's message; voice: the last thing they said), so a basket
+// change names exactly what they asked for. stillCurrent: false once a newer message has replaced this turn.
+export async function registerCardTools(live:any,{service,workspace,conversation,channel,search,visitor,stillCurrent,deps=testDeps||{}}:{service:any,workspace:any,conversation:any,channel:'text'|'voice',
+ search?:(query:string,limit:number)=>Promise<any[]>|any[],visitor?:()=>{id?:string,text?:string},stillCurrent?:()=>Promise<boolean>,
+ deps?:{commerceEnv?:(service:any,workspaceId:string)=>Promise<any>,runTool?:(session:any,name:string,args:any)=>Promise<any>}}){
  live.cards=[];live.cardTools=[];live.commerce=null;live.commerceTouched=false;live.storeHosts=[];live.productHosts=[];
  if(!cardsEnabled(workspace))return live.cardTools;
  const shop=commerceAvailable(workspace);
  const listings=await catalogueAvailable(service,workspace.id).catch(()=>false);
  live.cardTools=[PAGE_TOOL,...(listings?[CATALOGUE_TOOL]:[]),...(shop?COMMERCE_TOOLS:[])];
- // The store is reached only when a commerce tool is called, so a page or listing question never pays for it.
- let envPromise:Promise<any>|null=null;
- const env=()=>envPromise||(envPromise=(async()=>{
-  const make=deps.commerceEnv||(await import('./commerce/env.ts')).commerceEnv;
-  const built=await make(service,workspace.id);
-  live.storeHosts=built?.settings?.store_provider==='shopify'?['cdn.shopify.com',bareHost(built.settings.shopify_shop_domain)].filter(Boolean):[];
-  return built;})());
- const run=async(name:string,args:any)=>(deps.runTool||(await import('./commerce/tools.ts')).runTool)({env:await env(),workspaceId:workspace.id,conversationId:conversation.id,channel,origin:'model'},name,args);
+ // The store is reached only when a commerce tool is called, so a page or listing question never pays for it. The
+ // settings are read again on every tool call (one row), so switching purchases off, or changing the store, takes effect
+ // at once even in a long voice call; the connection is rebuilt when they change, and a failed build is not kept.
+ let cached:{key:string,promise:Promise<any>}|null=null;
+ const env=async()=>{
+  const settings=await readSettings(service,workspace.id);
+  const key=JSON.stringify([settings.purchases_enabled===true,settings.store_provider,settings.shopify_shop_domain||'',settings.payment_mode,settings.updated_at||'']);
+  if(!cached||cached.key!==key){
+   const make=deps.commerceEnv||(await import('./commerce/env.ts')).commerceEnv;
+   const entry={key,promise:Promise.resolve(make(service,workspace.id)).then((built:any)=>{
+    live.storeHosts=built?.settings?.store_provider==='shopify'?['cdn.shopify.com',bareHost(built.settings.shopify_shop_domain)].filter(Boolean):[];
+    live.productHosts=[];return built;})};
+   cached=entry;entry.promise.catch(()=>{if(cached===entry)cached=null;});
+  }
+  return cached.promise;
+ };
+ const run=async(builtEnv:any,name:string,args:any)=>(deps.runTool||(await import('./commerce/tools.ts')).runTool)({env:builtEnv,workspaceId:workspace.id,conversationId:conversation.id,channel,origin:'model'},name,args);
+ // basket_add from the model passes the same guard as the shop's own chat path (commerce/chat.ts guardProposal): the item
+ // must have been shown in this conversation, an option must be named when there are several, and the quantity comes
+ // from the visitor's words. A suggested extra (upsell) must be the one on offer now. Nothing runs once the turn is stale.
+ const guardAdd=async(builtEnv:any,a:any,said:{id?:string,text?:string}):Promise<{args:any}|{refuse:string}>=>{
+  const text=String(said.text||'');
+  // Loaded only when the model adds to the basket, like the rest of the shop code.
+  const [{guardProposal},{getBasket},{quantityIn}]=await Promise.all([import('./commerce/chat.ts'),import('./commerce/basket.ts'),import('./commerce/intent.ts')]);
+  const basket=await getBasket(builtEnv,workspace.id,conversation.id).catch(()=>null);
+  let args:any;
+  const offer=a.upsell===true?(basket?.offers||[]).find((o:any)=>o.variant_id===a.variant_id):null;
+  if(offer){const q=quantityIn(text);if(q===null&&Number(a.quantity)!==1)return {refuse:'Ask how many they would like.'};args={variant_id:offer.variant_id,quantity:q??1,upsell:true};}
+  else{const guarded:any=guardProposal({name:'basket_add',args:{variant_id:a.variant_id,quantity:a.quantity}},text,basket);
+   if('clarify' in guarded)return {refuse:guarded.clarify};
+   args={variant_id:guarded.args.variant_id,quantity:guarded.args.quantity};}
+  if(stillCurrent&&!await stillCurrent().catch(()=>false))return {refuse:'stale'};
+  if(said.id&&visitor&&visitor()?.id!==said.id)return {refuse:'stale'};
+  return {args};
+ };
  const add=(cards:any[])=>{for(const c of cards)if(c&&live.cards.length<MAX_CARDS)live.cards.push(c);};
  const limitOf=(a:any)=>Math.max(1,Math.min(MAX_CARDS,Number(a?.limit)||DEFAULT_CARDS));
  const onScreen=(n:number,what:string)=>n?(channel==='voice'?'Say in one short sentence that '+n+' '+what+(n===1?' is':' are')+' on their screen.':n+' '+what+' shown as cards under your reply; do not repeat links.'):'Nothing matched. Say so and ask one short question to narrow it down, or offer the team.';
@@ -67,6 +97,7 @@ export async function registerCardTools(live:any,{service,workspace,conversation
  live.run=async(name:string,args:any)=>{
   if(!CARD_TOOL_NAMES.has(String(name))||!live.cardTools.some((t:any)=>t.name===name))return base(name,args);
   const a=args&&typeof args==='object'?args:{};
+  const heard={...(visitor?.()||{})};// what the visitor had said when the model called the tool
   if(name==='show_pages'){
    const cards=await pageCards(service,workspace,String(a.query||'').slice(0,200),{search,limit:limitOf(a)}).catch(()=>[]);
    add(cards);
@@ -84,7 +115,14 @@ export async function registerCardTools(live:any,{service,workspace,conversation
   // Commerce: the same validated runner the shop panel uses (origin 'model', so consent and checkout are never reachable).
   const commerceEnvNow=await env().catch(()=>null);
   if(!commerceEnvNow)return {ok:false,message:'The shop cannot be reached just now. Do not guess prices or stock.'};
-  const result=await run(name,name==='search_products'?{query:String(a.query||'').slice(0,80),limit:limitOf(a)}:a).catch(()=>({ok:false,message:'That could not be completed just now.'}));
+  let callArgs:any=name==='search_products'?{query:String(a.query||'').slice(0,80),limit:limitOf(a)}:a;
+  if(name==='basket_add'){
+   const checked=await guardAdd(commerceEnvNow,a,heard);
+   if('refuse' in checked)return checked.refuse==='stale'?{ok:false,code:'superseded',message:'The visitor has said something newer. Nothing was added; answer their latest message.'}
+    :{ok:false,code:'needs_visitor',message:'Nothing was added. Ask the visitor: '+checked.refuse};
+   callArgs=checked.args;
+  }
+  const result=await run(commerceEnvNow,name,callArgs).catch(()=>({ok:false,message:'That could not be completed just now.'}));
   const purchases=!!commerceEnvNow.settings?.purchases_enabled;
   if(result?.basket!==undefined){live.commerce={enabled:true,purchases_enabled:purchases,basket:result.basket};live.commerceTouched=true;}
   if(result?.ok&&(name==='search_products'||name==='get_product')){

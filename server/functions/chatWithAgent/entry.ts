@@ -55,7 +55,7 @@ import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import {commerceTurnApplies} from '../../shared/commerce/gate.ts';
-import {containsCardNumber} from '../../shared/commerce/intent.ts';
+import {containsCardNumber,orderStatusIntent} from '../../shared/commerce/intent.ts';
 import {cardsEnabled} from '../../shared/cards.ts';
 import {redactCardNumbers} from '../../shared/card-data.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
@@ -242,9 +242,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // without any database or model call, so ordinary replies are not slowed; a turn the shop tools do not handle continues.
   // 2026-12-09 cards: with Live on and cards switched on, Live's own shop tools answer shopping turns (typed and spoken,
   // same basket). This path then only handles a card number typed into the chat and the visitor's consent to an order
-  // summary, which never go to the model.
+  // summary, which never go to the model, and an order status question (Live has no order lookup; only order_status runs).
   const liveShops=!!livePrefetch&&cardsEnabled(workspace);
-  if(!rehearsal&&!warm&&commerceTurnApplies(workspace,conversation,visitorText)&&(!liveShops||containsCardNumber(visitorText)||conversation?.commerce_active===true)){
+  if(!rehearsal&&!warm&&commerceTurnApplies(workspace,conversation,visitorText)&&(!liveShops||containsCardNumber(visitorText)||orderStatusIntent(visitorText)||conversation?.commerce_active===true)){
    const shopStarted=performance.now();
    // The shop tools are loaded only for a shopping turn, so other turns never pay for them.
    const [{commerceChatTurn},{commerceEnv}]=await Promise.all([import('../../shared/commerce/chat.ts'),import('../../shared/commerce/env.ts')]);

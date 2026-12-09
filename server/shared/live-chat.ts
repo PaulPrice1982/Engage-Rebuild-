@@ -294,7 +294,8 @@ export async function liveChatTurn(ctx:any){
  const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
  const actionsReady=registerDetentActionTools(live,{service,workspace,conversation,channel:'text',onWaiting:holding,
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
- const cardsReady=registerCardTools(live,{service,workspace,conversation,channel:'text',search}).catch(()=>[]);
+ const cardsReady=registerCardTools(live,{service,workspace,conversation,channel:'text',search,visitor:()=>({id:visitorMessage.id,text:visitorText}),
+  stillCurrent:async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision)}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
  const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null});

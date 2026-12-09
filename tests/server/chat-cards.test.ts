@@ -71,10 +71,12 @@ const memoryLock=()=>{let chain=Promise.resolve();return (_key:string,work:()=>P
 const envFor=(lock=memoryLock())=>(service:any,workspaceId:string)=>commerceEnv(service,workspaceId,{lock,baseUrl:'https://engage.example.invalid'});
 const shopSettings=(workspace_id:string,extra:any={})=>({id:'cs-'+workspace_id,workspace_id,purchases_enabled:true,store_provider:'test',payment_mode:'test_payment',reservation_minutes:15,payment_timeout_minutes:30,upsell_enabled:true,...extra});
 
-// A Live tool set as liveChatTurn makes it, with the card tools registered.
+// A Live tool set as liveChatTurn makes it, with the card tools registered. live.said is the visitor's latest message
+// (set it before a basket change: basket_add must match the visitor's own words); live.current can be set to false to
+// make the turn stale.
 async function liveFor(service:any,workspace:any,{conversation={id:'conv-'+workspace.id,workspace_id:workspace.id} as any,channel='text' as 'text'|'voice',search=undefined as any}={}){
- const live:any={run:async(name:string)=>({base:name})};
- const defs=await registerCardTools(live,{service,workspace,conversation,channel,search});
+ const live:any={run:async(name:string)=>({base:name}),said:{id:'v0',text:''},current:true};
+ const defs=await registerCardTools(live,{service,workspace,conversation,channel,search,visitor:()=>live.said,stillCurrent:async()=>live.current});
  return {live,defs,names:defs.map((d:any)=>d.name)};
 }
 
@@ -207,7 +209,8 @@ test('cross-tenant isolation: pages, catalogue and basket are each bound to one 
  useCardDeps({commerceEnv:envFor()});
  try{
   const a=await liveFor(f.service,WS('A',{capabilities:['commerce_v1']}),{conversation:{id:'conv-a'}});
-  await a.live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  await a.live.run('search_products',{query:'mug'});a.live.said={id:'v1',text:'Add a blue mug'};
+  assert.equal((await a.live.run('basket_add',{variant_id:'test-mug-blue',quantity:1})).ok,true);
   const other=await liveFor(f.service,b,{conversation:{id:'conv-a'}});
   const basket=await other.live.run('get_basket',{});
   assert.equal(basket.basket?.items||0,0,'B\'s basket for the same conversation id is B\'s own, empty');
@@ -260,23 +263,176 @@ test('an upsell is offered once, as one card with Add, and never again after the
  useCardDeps({commerceEnv:envFor()});
  try{
   const ws=WS('A',{capabilities:['commerce_v1']});
+  // Changed with the basket_add guard (2026-12-09 audit): this test used to add test-mug-blue to a conversation that had
+  // never shown it. The model may now only add an item shown in this conversation, so each item is shown first and the
+  // visitor's words are set. The upsell behaviour checked below is unchanged.
   const {live}=await liveFor(f.service,ws,{conversation:{id:'conv-up'}});
+  await live.run('search_products',{query:'mug'});live.cards=[];
+  live.said={id:'v1',text:'Add a blue mug please'};
   const added=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.equal(added.suggested_extra?.title,'Cork coasters (set of 4)',JSON.stringify(added));
   assert.equal(added.suggested_extra.title,'Cork coasters (set of 4)');
   const offer=finishCardTurn(live,ws).cards;
   assert.equal(offer.length,1);assert.deepEqual([offer[0].upsell,offer[0].action,offer[0].variants[0].variant_id],[true,'add','test-coasters-natural']);
   // Offered once: another item with the same related product does not bring it back.
+  await live.run('search_products',{query:'teapot'});live.cards=[];live.said={id:'v2',text:'And the teapot'};
   const again=await live.run('basket_add',{variant_id:'test-teapot-white',quantity:1});
   assert.equal(again.suggested_extra,undefined,'Not repeated');
   // After a decline, nothing more is suggested in this conversation.
   const other=await liveFor(f.service,ws,{conversation:{id:'conv-decline'}});
-  await other.live.run('basket_add',{variant_id:'test-teapot-white',quantity:1});
+  await other.live.run('search_products',{query:'teapot'});
+  other.live.said={id:'v1',text:'I will take the teapot'};
+  assert.equal((await other.live.run('basket_add',{variant_id:'test-teapot-white',quantity:1})).ok,true);
   await other.live.run('decline_offer',{});
-  other.live.cards=[];
+  await other.live.run('search_products',{query:'mug'});other.live.cards=[];other.live.said={id:'v2',text:'Add a blue mug'};
   const after=await other.live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
   assert.equal(after.suggested_extra,undefined);assert.equal(other.live.cards.length,0);
   assert.equal(f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-decline').offers_declined,true);
+  // A decline before anything was offered (nothing in offered_variants) still stops every suggestion: offers_declined
+  // alone is enough.
+  const early=await liveFor(f.service,ws,{conversation:{id:'conv-early-decline'}});
+  await early.live.run('search_products',{query:'mug'});
+  await early.live.run('decline_offer',{});
+  assert.equal((f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-early-decline').offered_variants||[]).length,0);
+  early.live.cards=[];early.live.said={id:'v1',text:'Add a blue mug'};
+  const quiet=await early.live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.equal(quiet.ok,true);assert.equal(quiet.suggested_extra,undefined,'No suggestion after an early decline');assert.equal(early.live.cards.length,0);
  }finally{useCardDeps(null);}
+});
+
+// 2026-12-09 audit fixes. Each test below fails if the line it names is removed (checked by removing it).
+test('basket_add from the model passes the shop guard: shown items only, an option named, the visitor\'s own quantity, current turn only',async()=>{
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ useCardDeps({commerceEnv:envFor()});
+ try{
+  const ws=WS('A',{capabilities:['commerce_v1']});
+  const {live}=await liveFor(f.service,ws,{conversation:{id:'conv-guard'}});
+  await live.run('search_products',{query:'mug'});
+  live.said={id:'v1',text:'Add the oak tray'};
+  const unshown=await live.run('basket_add',{variant_id:'test-tray-oak',quantity:1});
+  assert.equal(unshown.ok,false);assert.equal(unshown.code,'needs_visitor','An item never shown in this conversation is refused');
+  live.said={id:'v2',text:'Add the blue mug'};
+  const invented=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:5});
+  assert.equal(invented.ok,false);assert.match(invented.message,/How many/,'A quantity the visitor never said is refused');
+  live.said={id:'v3',text:'Two blue mugs please'};
+  const corrected=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:5});
+  assert.equal(corrected.ok,true);assert.equal(corrected.basket.lines[0].quantity,2,'The visitor\'s own number, not the model\'s');
+  // Several options and none named: ask which (the green mug is back in stock for this check).
+  const g=memoryService({CommerceSettings:[shopSettings('G')],CommerceTestRecord:[{id:'faults',workspace_id:'G',kind:'faults',ref:'faults',payload:{stock:{'MUG-GRN':5}}}]});
+  const two=await liveFor(g.service,WS('G',{capabilities:['commerce_v1']}),{conversation:{id:'conv-opt'}});
+  await two.live.run('search_products',{query:'mug'});two.live.said={id:'v1',text:'Add a mug'};
+  const which=await two.live.run('basket_add',{variant_id:'test-mug-green',quantity:1});
+  assert.equal(which.ok,false);assert.match(which.message,/Which option/);
+  // A stale turn (a newer message arrived, or in voice the visitor spoke again) changes nothing.
+  live.said={id:'v4',text:'Add a blue mug'};live.current=false;
+  const stale=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.equal(stale.code,'superseded');live.current=true;
+  const voice=await liveFor(f.service,ws,{conversation:{id:'conv-guard'},channel:'voice'});
+  voice.live.said={id:'s1',text:'Add a blue mug'};
+  const realRun=voice.live.run;voice.live.run=async(name:string,args:any)=>{const out=realRun(name,args);voice.live.said={id:'s2',text:'Actually wait'};return out;};
+  assert.equal((await voice.live.run('basket_add',{variant_id:'test-mug-blue',quantity:1})).code,'superseded');
+  assert.equal(f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-guard').lines[0].quantity,2,'Nothing more was added');
+ }finally{useCardDeps(null);}
+});
+
+test('order status with cards and Live on: typed, and with commerce_active set, the shop path answers it (Live has no order lookup)',()=>withNonGuidedOrigin(async()=>{
+ useCardDeps({commerceEnv:envFor()});
+ const ctx=await chatFixture({workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:true,capabilities:['commerce_v1']},
+  seed:{KnowledgeSource:[{id:'source-1',workspace_id:'ws-synthetic',title:'Services',approved:true,status:'ready'}],CommerceSettings:[shopSettings('ws-synthetic')]}});
+ let liveCalls=0;
+ try{
+  useLiveTurn(async()=>{liveCalls++;return {reply:'I cannot look up orders.',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:9}};});
+  const first=await (await ctx.post(ctx.chat,{message:'Where is my order #1234, a@b.com'})).json();
+  assert.match(first.answer,/could not find an order matching/,JSON.stringify(first));assert.equal(liveCalls,0);
+  const conv=ctx.tables.Conversation.find((c:any)=>c.id===first.conversationId);
+  conv.commerce_active=true;
+  const again=await (await ctx.post(ctx.chat,{message:'What is my order status? Order 5678, a@b.com',conversationId:first.conversationId,sessionToken:first.sessionToken})).json();
+  assert.match(again.answer,/could not find an order matching/);assert.equal(liveCalls,0);
+ }finally{useLiveTurn(null);useCardDeps(null);}
+}));
+
+test('consentOnly: with cards on, the shop path handles only consent and order status; everything else goes to Live',async()=>{
+ const {commerceChatTurn}=await import('../../server/shared/commerce/chat.ts');
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ const env=await envFor()(f.service,'A');
+ const base={env,workspace:WS('A',{capabilities:['commerce_v1']}),conversation:{id:'conv-consent'},channel:'text' as const};
+ assert.equal(await commerceChatTurn({...base,text:'Do you sell mugs?',consentOnly:true}),null,'A product question is left to Live');
+ assert.ok((await commerceChatTurn({...base,text:'Do you sell mugs?'}))?.answer.includes('Stoneware mug'),'Without consentOnly the shop path answers it');
+ const order=await commerceChatTurn({...base,text:'Where is my order #1234, a@b.com',consentOnly:true});
+ assert.deepEqual(order?.tools,['order_status']);
+});
+
+test('a refresh with changed text leaves the approved page\'s metadata alone; the new metadata waits on the replacement',async()=>{
+ const html=(title:string,words:string)=>'<html><head><title>'+title+'</title><meta property="og:image" content="data:image/png;base64,AAAA"></head><body><p>'+words.repeat(4)+'</p></body></html>';
+ assert.equal(cards.pageMeta(html('X','y'),OWN+'/').image_url,'','A data: og:image is dropped');
+ assert.equal(cards.pageMeta('<link rel="canonical" href="javascript:alert(1)">',OWN+'/').canonical_url,'');
+ assert.equal(cards.pageMeta('<meta property="og:image" content="https://www.gardens.example/'+'a'.repeat(700)+'.jpg">',OWN+'/').image_url,'','Over 600 characters is dropped');
+ const site='https://www.example.com/delivery',oldText=stripHtml(html('Old','We deliver garden rooms across Surrey. '),site).text.trim();
+ const approvedMeta={title:'Old',description:'',image_url:'',canonical_url:''};
+ const f=memoryService({KnowledgeSource:[{id:'old',workspace_id:'A',type:'website',title:'Old',source_url:site,approved:true,status:'ready',content_hash:await contentHash(oldText),page_meta:approvedMeta}],KnowledgeChunk:[]});
+ const response=await storeWebsitePage({asServiceRole:f.service},{id:'A',owner_email:'owner@example.com'},f.tables.KnowledgeSource[0],{url:site,html:html('New offer','We now deliver garden rooms across all of Kent too. ')});
+ const body=await response.json();
+ assert.equal(body.status,'changed');
+ assert.deepEqual(f.tables.KnowledgeSource.find((s:any)=>s.id==='old').page_meta,approvedMeta,'The approved source keeps what was approved');
+ const replacement=f.tables.KnowledgeSource.find((s:any)=>s.replaces_source_id==='old');
+ assert.equal(replacement.approved,false);assert.equal(replacement.page_meta.title,'New offer');
+});
+
+test('voice: commerce settings are read on every tool call, so purchases switched off mid-call stop basket tools; a failed connection is not kept',async()=>{
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ let builds=0,fail=true;
+ const real=envFor();
+ useCardDeps({commerceEnv:async(service:any,id:string)=>{builds++;if(fail){fail=false;throw new Error('store down');}return real(service,id);}});
+ try{
+  const {live}=await liveFor(f.service,WS('A',{capabilities:['commerce_v1']}),{conversation:{id:'conv-voice-off'},channel:'voice'});
+  const down=await live.run('search_products',{query:'mug'});
+  assert.equal(down.ok,false);
+  assert.equal((await live.run('search_products',{query:'mug'})).ok,true,'The next call builds the connection again');
+  live.said={id:'s1',text:'Add a blue mug'};
+  assert.equal((await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1})).ok,true);
+  f.tables.CommerceSettings[0].purchases_enabled=false;
+  live.said={id:'s2',text:'And another blue mug'};
+  const off=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.equal(off.ok,false);assert.equal(off.code,'purchases_off','Switched off mid-call: refused at once');
+  assert.ok(builds>=3);
+ }finally{useCardDeps(null);}
+});
+
+test('link checks hold: subdomains only, no credentials, markdown links of any target, one workspace\'s pages',async()=>{
+ assert.equal(cards.hostAllowed('evil-example.com',['example.com']),false);assert.equal(cards.hostAllowed('notexample.com',['example.com']),false);
+ assert.equal(cards.hostAllowed('shop.example.com',['example.com']),true);
+ assert.equal(cards.safeLink('https://user:pw@www.gardens.example/delivery',['gardens.example']),'','An address with credentials is refused');
+ assert.equal(cards.safeLink('https://www.gardens.example/delivery',['gardens.example']),'https://www.gardens.example/delivery');
+ const ws=WS('A');
+ const md=cards.withoutOutsideLinks('See [our deals](https://evil.example/deal), [this](javascript:alert(1)) and [that](//evil.example/x).',ws);
+ assert.equal(md.text,'See our deals, this and that.');assert.equal(md.removed,3);
+ assert.equal(cards.withoutOutsideLinks('Book at https://evil.example/book.',ws).text,'Book.');
+ assert.equal(cards.withoutOutsideLinks('Read [delivery]('+OWN+'/delivery).',ws).text,'Read [delivery]('+OWN+'/delivery).');
+ // Another workspace's approved page on this workspace's own domain: refused by workspace_id, not by the domain.
+ const f=memoryService({KnowledgeSource:PAGES('B')});
+ assert.deepEqual(await cards.pageCards(f.service,ws,'delivery',{sources:PAGES('B')}),[]);
+ assert.ok((await cards.pageCards(f.service,WS('B'),'delivery',{sources:PAGES('B')})).some(c=>c.id==='p-delivery'),'The same pages are shown to their own workspace');
+});
+
+test('Shopify: a token or API version that rejects the link fields still searches, without links, and stops asking',async()=>{
+ const {shopifyConnector}=await import('../../server/shared/commerce/connectors/shopify.ts');
+ const queries:string[]=[];
+ const node={id:'gid://shopify/Product/1',title:'Linen apron',description:'',status:'ACTIVE',featuredImage:null,variants:{nodes:[{id:'gid://shopify/ProductVariant/1',title:'Default Title',sku:'A',price:'24.00',availableForSale:true,inventoryQuantity:5,inventoryPolicy:'DENY'}]}};
+ const fetch=(async(_url:string,init:any)=>{const {query}=JSON.parse(init.body);queries.push(query);
+  if(/handle|onlineStoreUrl|primaryDomain/.test(query))return Response.json({errors:[{message:"Field 'onlineStoreUrl' doesn't exist on type 'Product'"},{message:"Field 'primaryDomain' doesn't exist on type 'Shop'"}]});
+  if(query.includes('shop {'))return Response.json({data:{shop:{currencyCode:'GBP'}}});
+  if(query.includes('products(first'))return Response.json({data:{products:{nodes:[node]}}});
+  return Response.json({errors:[{message:'unexpected'}]});}) as any;
+ const shopify=shopifyConnector({shop:'gardens.myshopify.com',token:'shpat_test0000000000',fetch});
+ const first=await shopify.searchProducts('apron',2);
+ assert.equal(first.length,1);assert.equal(first[0].url,'');
+ const before=queries.length;
+ await shopify.searchProducts('apron',2);
+ assert.ok(queries.slice(before).every(q=>!/handle|onlineStoreUrl|primaryDomain/.test(q)),'Remembered for the connection');
+ assert.equal(queries.filter(q=>/handle|onlineStoreUrl|primaryDomain/.test(q)).length,1,'Tried once');
+ // Any other error still fails as before.
+ const broken=shopifyConnector({shop:'gardens.myshopify.com',token:'shpat_test0000000000',fetch:(async()=>Response.json({errors:[{message:'Throttled'}]})) as any});
+ await assert.rejects(()=>broken.searchProducts('apron',2));
 });
 
 test('commerce off: products are view only; no commerce capability, no shop tools; cards off, no tools and no rules',async()=>{

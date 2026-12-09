@@ -23,6 +23,10 @@ const VARIANT_FIELDS='id title sku price availableForSale inventoryQuantity inve
 export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=()=>Date.now()}:{shop:string;token:string;fetch?:typeof fetch;now?:()=>number}):StoreConnector{
  if(!validShopDomain(shop))throw new ConnectorError('The Shopify shop address must end in .myshopify.com.',false,'config');
  let currency='',storeUrl='';
+ // Product links need handle, onlineStoreUrl and primaryDomain. If this token or API version rejects any of them, the
+ // connection stops asking (products then have no link, as before) instead of failing the search.
+ let linkFields=true;
+ const LINK_FIELDS=/\b(?:handle|onlineStoreUrl|primaryDomain)\b/;
  async function gql(query:string,variables:Record<string,unknown>={}){
   let response:Response;
   try{response=await doFetch('https://'+shop+'/admin/api/'+SHOPIFY_API_VERSION+'/graphql.json',{method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Access-Token':token},body:JSON.stringify({query,variables}),signal:AbortSignal.timeout(CALL_TIMEOUT_MS)});}
@@ -30,7 +34,9 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
   if(response.status===401||response.status===403)throw new ConnectorError('Shopify refused the connection. Check the access token and its scopes.',false,'auth');
   if(response.status===429||response.status>=500)throw new ConnectorError('Shopify is busy or unavailable ('+response.status+').');
   const data:any=await response.json().catch(()=>({}));
-  if(!response.ok||data.errors)throw new ConnectorError('Shopify could not complete the request.',response.status>=500);
+  if(!response.ok||data.errors){const error:any=new ConnectorError('Shopify could not complete the request.',response.status>=500);
+   // Shopify's own error text, kept off the visitor-facing message; used only to recognise a rejected field.
+   error.detail=(Array.isArray(data.errors)?data.errors:[]).map((e:any)=>String(e?.message||'')).join(' ').slice(0,500);throw error;}
   return data.data;
  }
  const userErrors=(result:any)=>{const errors=result?.userErrors||[];if(errors.length)throw new ConnectorError('Shopify: '+errors.map((e:any)=>e.message).join('; '),false,'rejected');};
@@ -38,11 +44,15 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
   const purchasable=node.availableForSale===true&&(available===null||available>0||node.inventoryPolicy==='CONTINUE');
   return {variant_id:node.id,product_id:node.product?.id||'',title:node.product?.title||'',variant_title:node.title==='Default Title'?'':node.title,sku:node.sku||'',price_minor:toMinor(node.price),currency:cur,available,purchasable,checked_at:new Date(now()).toISOString()};};
  // The shop's currency and its public address: the primary domain (a custom domain, or the .myshopify.com one).
- const shopCurrency=async()=>{if(!currency){const s=(await gql('{ shop { currencyCode primaryDomain{ url } } }')).shop;currency=s.currencyCode;
+ // Runs a query with the link fields, and once more without them if Shopify names one of them in its error.
+ const withLinks=async(make:(links:boolean)=>[string,Record<string,unknown>?])=>{
+  if(linkFields){try{return await gql(...make(true));}catch(error:any){if(!LINK_FIELDS.test(String(error?.detail||'')))throw error;linkFields=false;}}
+  return gql(...make(false));};
+ const shopCurrency=async()=>{if(!currency){const s=(await withLinks(links=>['{ shop { currencyCode'+(links?' primaryDomain{ url }':'')+' } }'])).shop;currency=s.currencyCode;
   try{const u=new URL(String(s.primaryDomain?.url||''));storeUrl=u.protocol==='https:'?u.origin:'';}catch{storeUrl='';}if(!storeUrl)storeUrl='https://'+shop;}return currency;};
  // A product's page: Shopify's own online store address when it gives one, otherwise the shop's address plus /products/<handle>.
  const productUrl=(p:any)=>{if(typeof p.onlineStoreUrl==='string'&&/^https:\/\//.test(p.onlineStoreUrl))return p.onlineStoreUrl;
-  const handle=String(p.handle||'');return handle&&storeUrl?storeUrl+'/products/'+encodeURIComponent(handle):'';};
+  const handle=linkFields?String(p.handle||''):'';return handle&&storeUrl?storeUrl+'/products/'+encodeURIComponent(handle):'';};
  const lineItems=(lines:OrderLine[])=>lines.map(l=>({variantId:l.variant_id,quantity:l.quantity}));
  const address=(c:any)=>c?{firstName:String(c.name||'').split(' ')[0]||'',lastName:String(c.name||'').split(' ').slice(1).join(' ')||String(c.name||''),address1:c.address1,address2:c.address2||'',city:c.city,zip:c.postcode,countryCode:String(c.country||'GB').toUpperCase(),phone:c.phone||undefined}:undefined;
  const orderStatus=(node:any):StoreOrderStatus=>({store_order_id:node.id,order_number:node.name,confirmed:true,paid:['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(node.displayFinancialStatus),cancelled:!!node.cancelledAt,financial_status:node.displayFinancialStatus||'',fulfilment_status:node.displayFulfillmentStatus||'',tracking:(node.fulfillments||[]).flatMap((f:any)=>(f.trackingInfo||[]).map((t:any)=>({number:t.number||'',url:t.url||'',company:t.company||''}))),email:String(node.email||'').toLowerCase(),total_minor:node.totalPriceSet?toMinor(node.totalPriceSet.shopMoney.amount):undefined,currency:node.totalPriceSet?.shopMoney?.currencyCode,engage_order_id:(node.customAttributes||[]).find((a:any)=>a.key==='engage_order_id')?.value||'',created_at:node.createdAt});
@@ -53,7 +63,8 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
   async searchProducts(query,limit){
    const cur=await shopCurrency();
    const q=String(query||'').replace(/["\\:()]/g,' ').trim().slice(0,80);
-   const data=await gql('query($q:String!,$n:Int!){ products(first:$n, query:$q){ nodes{ id title handle onlineStoreUrl description(truncateAt:300) status featuredImage{ url } variants(first:20){ nodes{ '+VARIANT_FIELDS+' } } } } }',{q:(q?'title:*'+q+'* OR '+q+' ':'')+'status:active',n:Math.min(Math.max(limit,1),10)});
+   const vars={q:(q?'title:*'+q+'* OR '+q+' ':'')+'status:active',n:Math.min(Math.max(limit,1),10)};
+   const data=await withLinks(links=>['query($q:String!,$n:Int!){ products(first:$n, query:$q){ nodes{ id title'+(links?' handle onlineStoreUrl':'')+' description(truncateAt:300) status featuredImage{ url } variants(first:20){ nodes{ '+VARIANT_FIELDS+' } } } } }',vars]);
    return data.products.nodes.filter((p:any)=>p.status==='ACTIVE').map((p:any):Product=>({product_id:p.id,title:p.title,description:p.description||'',image_url:p.featuredImage?.url||'',url:productUrl(p),variants:p.variants.nodes.map((v:any)=>variant({...v,product:{id:p.id,title:p.title}},cur))}));},
   async getVariants(ids){if(!ids.length)return [];const cur=await shopCurrency();const data=await gql('query($ids:[ID!]!){ nodes(ids:$ids){ ... on ProductVariant { '+VARIANT_FIELDS+' } } }',{ids:ids.map(id=>gid('ProductVariant',id))});return data.nodes.filter(Boolean).map((v:any)=>variant(v,cur));},
   async related(){return [];},

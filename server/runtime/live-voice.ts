@@ -406,7 +406,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:knowledgeSearch});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
- const cardTools=registerCardTools(live,{service,workspace,conversation,channel:'voice',search:knowledgeSearch}).catch(()=>[]);
+ const cardTools=registerCardTools(live,{service,workspace,conversation,channel:'voice',search:knowledgeSearch,visitor:()=>lastVisitor}).catch(()=>[]);
  // v0.7 live: a call started part-way through a typed conversation is given the recent messages as stored, so Live
  // knows what the visitor already asked and was told and does not greet them as a new visitor (read in parallel).
  const earlier=Number(conversation.message_count)>0?service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:HISTORY_REPLAY})
