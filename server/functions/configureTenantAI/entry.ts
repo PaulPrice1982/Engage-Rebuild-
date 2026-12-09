@@ -26,7 +26,7 @@ export default async function(req){
  if(voiceChanged){const synced=syncedVoices(changes.voice_name,[changes.voice_name]);delete synced.voice_name;Object.assign(writes,synced);}
  if(liveVoice!==null){const synced=syncedVoices(liveVoice,[]);Object.assign(writes,synced);}
  await base44.asServiceRole.entities.Workspace.update(workspace.id,writes);
- const diff=changedFields(tenantAI(workspace),changes,Object.keys(changes));
+ const diff=changedFields({...tenantAI(workspace),live_voice_name:workspace.live_voice_name,realtime_voice_name:workspace.realtime_voice_name},writes,Object.keys(writes));
  if(diff.changed.length)await auditStaff(base44.asServiceRole,user,{workspaceId:workspace.id,action:'customer.ai_settings_saved',before:diff.before,after:diff.after});
  return Response.json({workspace:{...workspace,...writes}});
  }catch{return Response.json({error:'AI settings could not be saved.'},{status:500});}

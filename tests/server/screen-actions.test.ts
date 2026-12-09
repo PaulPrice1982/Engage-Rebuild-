@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {loadSource} from './helpers/load-source.ts';
 import {memoryService} from './helpers/memory-service.ts';
 import {validate} from '../../server/runtime/schema.ts';
+import * as governance from '../../server/shared/staff-governance.ts';
 import {liveCorePack,clearLiveCore} from '../../server/shared/live-core.ts';
 import {buildInstructions,platformRules} from '../../server/shared/live-brain.ts';
 import {liveTurnPlan} from '../../server/shared/live-turn-plan.ts';
@@ -111,7 +112,8 @@ test('Staff AI settings: choosing a voice moves live calls to it; saving anythin
  // Auditor finding: the stored assistant voice and the live call voice can differ; saving the shown one changed nothing.
  const key=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='sk-test-placeholder';
  try{
-  const f=await fixture('configureTenantAI',{user:{role:'admin',email:'staff@detent.example'},seed:{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',voice_name:'coral',realtime_voice_name:'marin',speech_model:'gpt-4o-mini-tts',voice_enabled:true}]}});
+  const audits:any[]=[];
+  const f=await fixture('configureTenantAI',{user:{role:'admin',email:'staff@detent.example'},seed:{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',voice_name:'coral',realtime_voice_name:'marin',speech_model:'gpt-4o-mini-tts',voice_enabled:true}]},extra:{'staff-governance.ts':{...governance,auditStaff:async(_s:any,_u:any,entry:any)=>{audits.push(entry);}}}});
   // Saving another setting leaves the live call voice alone (re-audit finding: the screen sends its whole form).
   assert.equal((await f.call({settings:{voice_name:'coral',answer_model:'gpt-4.1-mini'}})).status,200);
   assert.equal(realtimeVoiceFor(f.tables.Workspace.find((item:any)=>item.id==='A')),'marin');
@@ -126,6 +128,8 @@ test('Staff AI settings: choosing a voice moves live calls to it; saving anythin
   assert.equal(ws.voice_name,'nova');
   assert.equal(realtimeVoiceFor(ws),'marin');
   assert.equal((await f.call({settings:{voice_name:'nova'},liveVoice:'nova'})).status,400,'a live voice calls cannot use is refused');
+  // A change to the voice of live calls is written to the staff audit log.
+  assert.ok(audits.some((entry:any)=>'realtime_voice_name' in (entry.after||{})),'live voice change audited');
   assert.equal((await f.call({settings:{voice_name:'nova'},voiceChanged:true})).status,400,'a voice live calls cannot use is refused');
  }finally{if(key===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=key;}
 });
