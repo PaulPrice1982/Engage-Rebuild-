@@ -351,7 +351,7 @@ try{
   check(box.width===420&&box.height===height,name+': the default panel is 420x'+height,box.width+'x'+box.height);
   const expand=expandButton(frame);
   await until(async()=>await expand.isVisible(),10000,'the expand button').catch(()=>{});
-  // Changed 10/12/2026 (audit): the button no longer has aria-pressed; its changing label alone gives the state.
+  // Changed 09/12/2026 (audit): the button no longer has aria-pressed; its changing label alone gives the state.
   check(await expand.isVisible()&&(await expand.getAttribute('aria-label'))==='Expand chat'&&(await expand.getAttribute('aria-pressed'))===null,name+': the header has an Expand chat button (label only, no aria-pressed)');
   await shot(p,'size-'+viewport.width+'-default');
   // The shop's own page (another window and another origin than the chat) cannot resize the chat.
@@ -465,7 +465,7 @@ try{
   }
   await context.close();
  }
- // Audit, 10/12/2026: on a page zoomed with CSS zoom the panel must stay between the left and right edges. Before the
+ // Audit, 09/12/2026: on a page zoomed with CSS zoom the panel must stay between the left and right edges. Before the
  // fix only the height cap was divided by the zoom, so an expanded panel at 125% and 700px wide spanned -125 to 675,
  // and the default panel at 390px overflowed at 125% and 150%. Default and expanded (where offered), 800px tall.
  for(const zoom of ['1.25','1.5'])for(const width of [390,700,760,900]){
@@ -492,7 +492,7 @@ try{
   const b=await expandButton(frame).boundingBox();
   check(b&&Math.round(b.width)===44&&Math.round(b.height)===44,'iPad landscape: the Expand chat button is 44x44 on a touch screen',b?Math.round(b.width)+'x'+Math.round(b.height):'not found');
   await context.close();}
- // Audit, 10/12/2026: the AI disclosure. A business name of 80 characters is cut short but "AI assistant" in the header
+ // Audit, 09/12/2026: the AI disclosure. A business name of 80 characters is cut short but "AI assistant" in the header
  // is never truncated (1280x720 and 390px), and on the 568x200 sheet (a phone sideways with the keyboard open), where
  // the chat scrolls, the sticky header keeps "AI assistant" on screen even when the chat is scrolled to the bottom.
  const LONG_NAME='Ivory Lane Bridal Couture, Alterations, Accessories and Evening Wear of Harrogate';

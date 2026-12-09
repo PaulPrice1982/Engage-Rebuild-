@@ -20,7 +20,7 @@ const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>lin
 // 9 Dec 2026 (widget size): from 700px wide the panel is 420x680 (380x600 below that, as before), within the same caps.
 // The chat can ask for a larger panel with {type:'detent:size',expanded}: 640px wide and the full available height.
 // The request is ignored where expanding is not offered (under 700px wide, or the short-screen sheet). Both caps are
-// divided by the page's CSS zoom (audit, 10/12): with only the height divided, a zoomed page pushed the panel off the
+// divided by the page's CSS zoom (audit, 09/12): with only the height divided, a zoomed page pushed the panel off the
 // left edge (an expanded panel at 125% and 700px wide spanned -125 to 675).
 // Accepted only from this snippet's own frame and origin, like detent:close. The snippet tells the chat whether that
 // is offered (detent:size-state), so a chat inside an older snippet never shows an expand control it cannot use. The

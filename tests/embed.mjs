@@ -24,7 +24,7 @@ events.message({origin:'https://evil.example',source:iframe.contentWindow,data:'
 events.message({origin:'https://app.example.com',source:iframe.contentWindow,data:'detent:close'});assert.equal(panel.style.display,'none');
 vm.runInNewContext(js,context);await settle();assert.equal(nodes.filter(n=>n.tag==='iframe').length,1);
 assert.ok(mounted.style.cssText.includes('position:fixed')&&mounted.style.cssText.includes('right:20px')&&mounted.style.cssText.includes('bottom:20px'),'Launcher is fixed bottom-right');
-// Changed 10/12/2026 (zoom audit): the width cap is now divided by the page's CSS zoom like the height cap, so with no
+// Changed 09/12/2026 (zoom audit): the width cap is now divided by the page's CSS zoom like the height cap, so with no
 // zoom it reads calc(100vw/1 - 40px); it is the same width.
 assert.ok(panel.style.cssText.includes('bottom:72px')&&panel.style.cssText.includes('max-width:calc(100vw/1 - 40px)'),'Chat floats above launcher and fits mobile width');
 button.onclick();await settle();events.keydown({key:'Escape'});assert.equal(panel.style.display,'none');

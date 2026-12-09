@@ -126,7 +126,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // Widget size (9 Dec 2026): the embed code says whether a larger panel is offered here (a wide screen, not the
   // full-screen sheet) and whether it is in use. Older embed code never says so, and then there is no expand control.
   // The button's label says the state (Expand chat / Return to normal size), so it has no aria-pressed as well (audit,
-  // 10/12: a screen reader announced the state twice). kb-close makes it 44px on touch screens, like Close and Send.
+  // 09/12: a screen reader announced the state twice). kb-close makes it 44px on touch screens, like Close and Send.
   const [size, setSize] = useState({available:false,expanded:false});
   // Folded footer (9 Dec 2026): one Privacy panel holds Privacy and memory and Voice privacy. 'voice' is the first
   // press of the microphone in this browser session: the voice privacy notice is shown, and audio starts only when the
@@ -617,7 +617,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   return (
     <div className="flex h-full flex-col bg-background">
       {/* The header stays at the top of the chat's scrolling page (sticky, opaque), so on a very short sheet that scrolls
-          the "AI assistant" disclosure is still on screen (audit, 10/12). */}
+          the "AI assistant" disclosure is still on screen (audit, 09/12). */}
       <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
           {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
@@ -625,7 +625,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-heading text-sm font-semibold leading-tight text-foreground">{config.agentName}</p>
-          {/* Only the business name may be cut short: "AI assistant" is never truncated (audit, 10/12). */}
+          {/* Only the business name may be cut short: "AI assistant" is never truncated (audit, 09/12). */}
           <p className="flex min-w-0 text-xs text-muted-foreground" data-ai-disclosure="">
             <span className="min-w-0 truncate">{config.businessName}</span><span className="shrink-0 whitespace-nowrap">{'\u00a0· AI assistant'}</span>
           </p>
