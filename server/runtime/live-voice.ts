@@ -52,7 +52,7 @@ import {formInstructions,readLiveForm,withoutFormQuestions,formQuestionSoFar,onF
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
-import {liveApprovedTracker,liveVoiceClass,voiceInstantReply} from '../shared/answer-first.ts';
+import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid} from '../shared/answer-first.ts';
 import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode} from './live-brain-voice.ts';
@@ -406,6 +406,10 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
     await store('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(text||'').slice(0,160),...liveConversationPatch(fresh,live)});});
    const bd=liveBd(live);live.ops.length=0;live.bd=null;live.formDirty=false;
    return {messageId:reply.id,sources:[],grounded:true,bd,answer:said};},
+  // TDR testing (2026.12.09): a forced instant reply cancelled before it finished is kept in the transcript but marked,
+  // so it is not counted as a use of the reply.
+  onInstantCancelled:async(messageId:string)=>{const row=await store('Message').get(messageId).catch(()=>null);
+   if(row?.conversation_id===conversation.id)await store('Message').update(messageId,{turn_trace:{...(row.turn_trace||{}),instant_cancelled:true}}).catch(()=>null);},
  };
 }
 
@@ -548,7 +552,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     live.apply((state:any)=>recordFacts(state,[{concept:'engagement.mode',value:'answer_only',inputSeq:Date.now(),reason:'guard_'+decision.category}],{messageId:message.id,channel:'voice'}).state);
     return {messageId:saved.messageId,answerStatus:saved.answerStatus,stopVoice:saved.stopVoice,offerPerson:saved.offerPerson};},
    saveAgent:async({text,interrupted,timings,audit,lookups,formCut,figureCut}:any)=>{if(!interrupted)lastAgentText=String(text||'');
-    const grounded=lookups.length>0&&audit.ok,sources=[...live.sources];
+    // TDR testing (2026.12.09): Live said an approved Instant Reply word for word with no lookup, so the reply is that
+    // Instant Reply (labelled and counted once). Sources are this turn's lookups only, not every source looked up
+    // earlier in the call.
+    const saidApproved=!interrupted&&!formCut&&!figureCut&&!lookups.length?approvedAnswerSaid(String(text||''),approvedNow.approved()):null;
+    const grounded=(lookups.length>0&&audit.ok)||!!saidApproved,sources=lookups.length?[...new Set<string>(live.turnSources||[])]:[];
     // Usage counts: the sources looked up for this reply (cleared per turn) and the Conversation Web route it was on.
     const evidence=[...(live.evidence||[])].slice(0,20);live.evidence?.clear?.();
     // v0.7 threads: this turn's topic is recorded; Live voice makes its own one-sentence offer (from its instructions),
@@ -570,7 +578,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
     const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
-     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
+     turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(saidApproved?{answer_source:'instant',instant_reply:instantReplyDigest(workspace.id,saidApproved.question)}:{}),...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
     await atomic('conversation:'+conversation.id,async()=>{const fresh=await entity('Conversation').get(conversation.id);

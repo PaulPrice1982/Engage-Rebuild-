@@ -16,7 +16,7 @@
 // its first step, so the next turn continues the journey (FLOW-02, node entry by linked reply or alias).
 // ENGAGE_ANSWER_FIRST=off switches the whole path off (the full path then answers every turn).
 import {normaliseQuestion} from './answer-cache.ts';
-import {similarQuestion,meaningWords} from './instant-match.ts';
+import {similarQuestion,meaningWords,paraphraseQuestion,businessContext} from './instant-match.ts';
 import {instantReplies,unsupportedFigures,removedQuestion} from './instant-replies.ts';
 import {UNCONFIRMED_CLAIM} from './transcript-import.ts';
 import {outstandingQuestion} from './live-turn-plan.ts';
@@ -104,7 +104,26 @@ export function matchInstantReply(workspace:any,message:string){
  for(const reply of usable)for(const phrase of [reply.question,...(reply.aliases||[])])if(phrase&&!phrases.has(phrase))phrases.set(phrase,reply);
  for(const [phrase,reply] of phrases)if(normaliseQuestion(phrase)===key)return {reply,matched:phrase,how:'exact'};
  const best=similarQuestion(text,[...phrases.keys()]);
- return best?{reply:phrases.get(best.question),matched:best.question,how:'similar'}:null;
+ if(best)return {reply:phrases.get(best.question),matched:best.question,how:'similar'};
+ // TDR testing (2026.12.09): a clear paraphrase that differs only by the business's own name or sector words, or by
+ // "try on" for "available" (instant-match.ts paraphraseQuestion), with every other safeguard kept.
+ const near=paraphraseQuestion(text,[...phrases.keys()],businessContext(workspace));
+ return near?{reply:phrases.get(near.question),matched:near.question,how:'paraphrase'}:null;
+}
+
+// TDR testing (2026.12.09): Live (typed or spoken) is given the approved answers and told to say the one asked for word
+// for word. When it does, with no knowledge lookup, the reply is that Instant Reply: it is labelled and counted as one.
+// The approved answer must appear whole in the reply (case, punctuation and spacing aside); a reworded answer is not
+// counted. Returns the approved {question, answer} said, the longest when several are, or null.
+const sayable=(text:any)=>' '+String(text||'').toLowerCase().replace(/[‐-―]/g,'-').replace(/['’`]/g,'').replace(/[^\p{L}\p{N}£$€%]+/gu,' ').trim()+' ';
+export function approvedAnswerSaid(reply:string,approved:{question:string,answer:string}[]){
+ const said=sayable(reply);let best:any=null;
+ for(const item of Array.isArray(approved)?approved:[]){
+  const answer=sayable(item?.answer);
+  if(answer.trim().split(' ').length<3||!said.includes(answer))continue;
+  if(!best||answer.length>sayable(best.answer).length)best={question:String(item.question),answer:String(item.answer)};
+ }
+ return best;
 }
 
 // The published flow step this reply leads into: the entry step linked to the reply's suggestion, or whose aliases

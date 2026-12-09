@@ -4,7 +4,10 @@
 //
 // A hit is one agent reply (one visitor turn) in a real conversation in that month where the record was used to produce
 // the answer. Each record counts at most once per turn.
-//  - instant:   the reply was the answer-first instant reply (turn_trace.engine 'instant'). The reply is identified by
+//  - instant:   the reply was the answer-first instant reply (turn_trace.engine 'instant'), or Live said a reviewed reply
+//               word for word without a lookup (turn_trace.answer_source 'instant', TDR testing 2026.12.09). A forced
+//               spoken instant reply that was cancelled before it finished (turn_trace.instant_cancelled) is not counted.
+//               The reply is identified by
 //               turn_trace.instant_reply (a workspace-scoped digest of the reply's question, recorded from this release)
 //               or, for earlier instant turns, by the Suggested quick reply it came from (turn_trace.proposal_id).
 //  - knowledge: the source was evidence for the answer: turn_trace.evidence (source IDs; full path and instant path),
@@ -63,7 +66,7 @@ export function turnUses(message:any,{replyByDigest,replyByProposal,sourceByTitl
  const trace=message?.turn_trace;
  const out={instant:new Set<string>(),knowledge:new Set<string>(),flows:new Set<string>()};
  if(!trace||typeof trace!=='object')return out;
- if(trace.engine==='instant'){
+ if((trace.engine==='instant'||trace.answer_source==='instant')&&trace.instant_cancelled!==true){
   const question=(trace.instant_reply&&replyByDigest.get(String(trace.instant_reply)))||(trace.proposal_id&&replyByProposal.get(String(trace.proposal_id)))||'';
   if(question)out.instant.add(question);
  }

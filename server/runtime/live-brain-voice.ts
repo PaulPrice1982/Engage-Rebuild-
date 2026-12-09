@@ -114,14 +114,14 @@ export function createLookupMemo(search:(query:string,limit:number)=>Promise<any
 // for the same turn, are left out at response.done; the next turn is handled normally whatever happens to its
 // transcript (a failed, empty or late transcription no longer drops it).
 export const FORCED_METADATA={engage:'forced'};
-export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant}:{
+export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant,onInstantCancelled}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
  figures?:{support:()=>string[],onCut:()=>void},
  formCut?:(spokenSoFar:string)=>{kept:string}|null,onFormCut?:()=>void,prefetch?:(name:string,args:any)=>void,
  onTurn:(turn:{question:string,reply:any,interrupted:boolean})=>void,onState?:(state:string)=>void,now?:()=>number,core?:string,
  classify?:(question:string,lookups:number)=>string,screen?:(raw:string)=>any,saveGuard?:(guard:{decision:any,text:string,message:any})=>Promise<any>,
- instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>}){
+ instant?:(text:string)=>any,saveInstant?:(turn:{instant:any,text:string,message:any,timings:any})=>Promise<any>,onInstantCancelled?:(messageId:string)=>void}){
  const send=(event:any)=>{try{rawSend(event);return true;}catch{return false;}};
  let question='',visitorSaved:Promise<any>=Promise.resolve(null),speechStopped=0,firstAudio=0,lastAudio=0,lookups:string[]=[],closed=false,serverLookupMs:number|null=null;
  // This turn (from the visitor's speech stopping): whether Live has started speaking, whether its own reply has finished,
@@ -130,6 +130,11 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
  let turnSpoke=false,turnAnswered=false,turnForced=false,toolsRunning=0,instantAudio=false,instantStarted=0,instantResponse='',instantSkipped='';
  // Live's own replies this turn (ids from response.created), and those replaced by a forced reply.
  // older: Live's replies from earlier turns, whose late audio or end says nothing about this turn.
+ // The forced instant reply still to finish, and its saved message: if it is cancelled (the visitor talks over it before
+ // it ends) or cannot be created, onInstantCancelled marks the saved reply so it is not counted as a use.
+ let pendingInstant:{id:string,reply:Promise<any>,cancelled?:boolean}|null=null;
+ const cancelInstant=(pending:typeof pendingInstant)=>{if(!pending||pending.cancelled)return;pending.cancelled=true;
+  void pending.reply.then((r:any)=>{if(r?.messageId)onInstantCancelled?.(String(r.messageId));}).catch(()=>{});};
  const forcedIds=new Set<string>(),dropped=new Set<string>(),older=new Set<string>();let turnLive:string[]=[];
  const thisTurn=(id:string)=>!id||!older.has(id);
  const capped=(set:Set<string>)=>{while(set.size>16)set.delete(set.values().next().value as string);};
@@ -178,12 +183,12 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
     case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;turnSpoke=false;turnAnswered=false;turnForced=false;instantSkipped='';instantAudio=false;
      for(const id of turnLive)older.add(id);while(older.size>32)older.delete(older.values().next().value as string);turnLive=[];onState('thinking');break;
     case 'response.created':{const id=String(event.response?.id||'');if(!id)break;
-     if(isForced(event.response)){forcedIds.add(id);capped(forcedIds);if(event.response.metadata?.kind==='instant'&&instantAudio&&!instantResponse)instantResponse=id;}
+     if(isForced(event.response)){forcedIds.add(id);capped(forcedIds);if(event.response.metadata?.kind==='instant'){if(instantAudio&&!instantResponse)instantResponse=id;if(pendingInstant&&!pendingInstant.id)pendingInstant.id=id;}}
      else if(turnForced){dropped.add(id);capped(dropped);}else{turnLive.push(id);if(turnLive.length>8)turnLive.shift();}
      break;}
     // A forced instant reply that could not be created is not timed. Our own cancel or clear with nothing to stop also
     // reports an error, which changes nothing.
-    case 'error':if(instantAudio&&!instantResponse&&!/cancel|clear/i.test(String(event.error?.code||'')+' '+String(event.error?.message||'')))instantAudio=false;break;
+    case 'error':if(instantAudio&&!instantResponse&&!/cancel|clear/i.test(String(event.error?.code||'')+' '+String(event.error?.message||''))){instantAudio=false;if(pendingInstant&&!pendingInstant.id){cancelInstant(pendingInstant);pendingInstant=null;}}break;
     case 'input_audio_buffer.committed':transcript=new Promise<void>(resolve=>{transcribed=resolve;});break;
     case 'conversation.item.input_audio_transcription.failed':heard();break;
     case 'conversation.item.input_audio_transcription.completed':{
@@ -199,10 +204,11 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      else if(hit?.skipped)instantSkipped=String(hit.skipped);
      if(hit?.answer){
       turnForced=true;lookups=[];firstAudio=0;instantAudio=true;instantResponse='';instantStarted=now();
-      if(!force(String(hit.said||hit.answer),'instant'))instantAudio=false;
+      const sent=force(String(hit.said||hit.answer),'instant');if(!sent)instantAudio=false;
       const saved=visitorSaved,timings={answer_ready_ms:speechStopped?Math.max(0,instantStarted-speechStopped):0,response_class:'instant',answer_source:'instant'};
-      void saved.then(async message=>{const reply=await (saveInstant?saveInstant({instant:hit,text,message,timings}):Promise.resolve(null)).catch(()=>null);
-       if(!closed)onTurn({question:text,reply:{answer:String(hit.said||hit.answer),grounded:true,sources:[],bd:null,responseClass:'instant',...(reply||{})},interrupted:false});});
+      const reply=saved.then(async message=>{const reply=await (saveInstant?saveInstant({instant:hit,text,message,timings}):Promise.resolve(null)).catch(()=>null);
+       if(!closed)onTurn({question:text,reply:{answer:String(hit.said||hit.answer),grounded:true,sources:[],bd:null,responseClass:'instant',...(reply||{})},interrupted:false});return reply;});
+      pendingInstant={id:'',reply};if(!sent){cancelInstant(pendingInstant);pendingInstant=null;}
      }
      if(decision){
       turnForced=true;lookups=[];
@@ -231,7 +237,10 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
     case 'response.done':{
      const doneAt=now();
      // A forced reply (instant or guarded) was saved when it was forced: it is never run or saved again.
-     if(isForced(event.response)){if(instantAudio&&String(event.response?.id||'')===instantResponse&&event.response?.status!=='completed')instantAudio=false;break;}
+     if(isForced(event.response)){const id=String(event.response?.id||''),done=event.response?.status==='completed';
+      if(instantAudio&&id===instantResponse&&!done)instantAudio=false;
+      if(pendingInstant&&(event.response?.metadata?.kind==='instant'||(id&&id===pendingInstant.id))){if(!done)cancelInstant(pendingInstant);pendingInstant=null;}
+      break;}
      // Live's own reply that a forced reply replaced: left out, even when it ends after the visitor's next words.
      if(dropped.has(String(event.response?.id||''))){dropped.delete(String(event.response.id));break;}
      if(!turnForced&&thisTurn(String(event.response?.id||'')))turnAnswered=true;

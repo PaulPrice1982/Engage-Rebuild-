@@ -160,6 +160,53 @@ export function similarQuestion(message:string,candidates:string[],options:{thre
  return similarQuestions(message,candidates,options)[0]||null;
 }
 
+// Clear paraphrases (TDR bridal testing, 2026.12.09). "What sizes can I try on?" did not match the reviewed reply
+// "Which bridal sizes are available?", because the business's own sector word (bridal) and "try on" made the word sets
+// differ. A second, still strict, tier compares the questions without the words that only name the business or its
+// sector (businessContext: the business name and, for a bridal shop, bridal, wedding, bride, dress and gown), and with
+// "try" and "try on" read as "available". Everything else is as above: the remaining content words must be identical and
+// at least one must be left; no digit or @; same negation; fact words agree (proper names that are the business's own
+// name excepted); questions only. It also never matches a message that points back to something said earlier (it,
+// that, this, these, those, them), which a sector word alone cannot resolve.
+const BRIDAL_CONTEXT=['bridal','wedding','dress'];
+// matchWords stems "wedding" to "wedd".
+const PARAPHRASE_SYNONYMS:Record<string,string>={wedd:'bridal',wedding:'bridal',bride:'bridal',bridalwear:'bridal'};
+// "try" is read as "available" only as a verb the visitor will do ("can I try on", "to try"): "a fee for a try-on" keeps it.
+const PARAPHRASE_FILLER=new Set(['try','tried','trying']);
+const TRY_VERB=/\b(?:(?:can|could|may|do|will)\s+(?:i|we|she|they)|to)\s+try\b/i;
+const BACK_REFERENCE=/\b(?:it|its|that|this|these|those|them)\b/i;
+export function businessContext(workspace:any){
+ const name=String(workspace?.business_name||workspace?.name||'');
+ const sector=String(workspace?.sector||workspace?.business_sector||'');
+ const out=new Set<string>();
+ for(const word of paraphraseWords(name,new Set()))if(!FACT_WORDS.has(word))out.add(word);
+ if(/\b(?:bridal|bride|wedding)/i.test(name+' '+sector))for(const word of BRIDAL_CONTEXT)out.add(word);
+ return out;
+}
+function paraphraseWords(text:string,context:Set<string>){
+ const out=new Set<string>(),tryVerb=TRY_VERB.test(String(text||''));
+ for(const word of matchWords(text)){const mapped=PARAPHRASE_SYNONYMS[word]||word;if(!(tryVerb&&PARAPHRASE_FILLER.has(mapped))&&!context.has(mapped))out.add(mapped);}
+ return out;
+}
+export function paraphraseQuestion(message:string,candidates:string[],context:Set<string>){
+ const text=String(message||'');
+ if(/[\d@]/.test(text)||!questionLike(text,{greeting:true})||BACK_REFERENCE.test(text))return null;
+ const asked=paraphraseWords(text,context);if(!asked.size)return null;
+ const negated=NEGATION.test(text),key=setKey(asked);
+ const nameWords=new Set([...context].map(word=>word.toLowerCase()));
+ for(const candidate of Array.isArray(candidates)?candidates:[]){
+  if(/[\d@]/.test(String(candidate||''))||!questionLike(candidate)||NEGATION.test(candidate)!==negated)continue;
+  const words=paraphraseWords(candidate,context);
+  if(!words.size||setKey(words)!==key)continue;
+  const a=factWords(text),b=factWords(candidate);
+  if(!sameSet(a.facts,b.facts))continue;
+  const wordsA=lowerWords(text),wordsB=lowerWords(candidate);
+  if(![...a.names].every(n=>nameWords.has(n)||wordsB.has(n))||![...b.names].every(n=>nameWords.has(n)||wordsA.has(n)))continue;
+  return {question:candidate,score:1};
+ }
+ return null;
+}
+
 // The pre-answered questions for a workspace, cached against the evidence fingerprint.
 const cache=new Map<string,{fingerprint:string,questions:string[],at:number}>();
 const CACHE_LIMIT=500,MAX_AGE_MS=60*60*1000;

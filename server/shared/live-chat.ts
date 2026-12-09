@@ -3,6 +3,8 @@
 // lookups from this business's own data, and stores the turn exactly as the previous engine did (agent message, facts,
 // questions, Conversation Web position, booking state, turn trace with timings), so leads, the responsiveness dashboard
 // and Detent Memory keep working. If Live cannot be reached the visitor is told so plainly; no other engine replies.
+import {approvedAnswerSaid} from './answer-first.ts';
+import {instantReplyDigest} from './usage-hits.ts';
 import {buildInstructions,exampleExchanges,runTool,auditReply,liveModel,holdUnsupportedFigures,unsourcedFigureMode} from './live-brain.ts';
 import {nextHoldingLine} from './holding-lines.mjs';
 import {liveTextTurn} from './live-text.ts';
@@ -372,7 +374,11 @@ export async function liveChatTurn(ctx:any){
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
  const earlier=(history||[]).filter((m:any)=>m.role==='agent').map((m:any)=>String(m.content||''));
  const audit=result?auditReply(answer,{lookups:[...result.lookups,core,...earlier],visitor:visitorText,approved:approvedAnswers(workspace).map(a=>a.answer)}):{ok:true,unsupported:[]};
- const grounded=(!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered';
+ // TDR testing (2026.12.09): Live said an approved Instant Reply word for word without looking anything up. The reply is
+ // that Instant Reply: it is grounded (the reply's figures were checked against approved knowledge when it was
+ // approved), labelled Instant Reply in Conversations and counted once for that reply.
+ const saidApproved=answerStatus==='answered'&&!injection&&!plan.repeat&&!(result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?approvedAnswerSaid(answer,approvedAnswers(workspace)):null;
+ const grounded=((!!result?.lookups?.length||!!core)&&audit.ok&&answerStatus==='answered')||!!saidApproved;
  // RC2.1 H-REL-2: in hold mode (LIVE_UNSOURCED_FIGURES=hold; flag is the RC2.1 default) each sentence with an unsupported figure is removed before the reply is
  // shown, saved or released, and the visitor is told the figure will be checked with the team. The audit above is
  // unchanged and kept in the trace; figures_held and the removed sentences are recorded for staff. flag mode
@@ -388,9 +394,9 @@ export async function liveChatTurn(ctx:any){
  // turn; model: Live answered from what it was given (core pack, approved answers, the conversation). Fixed wording
  // (a guard, a repeated question, the provider-busy line) has no source. instant_skipped: an approved instant reply
  // matched the words but did not fit the conversation, and why (answer-first.ts instantFit).
- const answerSource=answerStatus==='answered'&&!injection&&!plan.repeat?((result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?'knowledge':'model'):'';
+ const answerSource=answerStatus==='answered'&&!injection&&!plan.repeat?((result?.calls||[]).some((c:any)=>c?.name==='search_knowledge')?'knowledge':saidApproved?'instant':'model'):'';
  const answerReadyMs=Math.round(performance.now()-started);
- const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(answerSource?{answer_source:answerSource}:{}),...(ctx.instantSkipped?{instant_skipped:String(ctx.instantSkipped)}:{}),...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
+ const turnTrace={version:2,engine:'live',model:liveModel(),channel,delivery:'live',answer_status:answerStatus,...(answerSource?{answer_source:answerSource}:{}),...(saidApproved&&answerSource==='instant'?{instant_reply:instantReplyDigest(workspace.id,saidApproved.question)}:{}),...(ctx.instantSkipped?{instant_skipped:String(ctx.instantSkipped)}:{}),...(injection?{delivery:'guard',guard:{kind:'scope',category:injection}}:{}),...(plan.repeat?{delivery:'repeat_question'}:{}),
   // v0.7 provider busy: tries and failure kinds only (never provider text); a busy turn is delivered as provider_busy.
   ...(providerOutcome?.failures?.length?{provider:{attempts:providerOutcome.attempts,failures:providerOutcome.failures.map((f:any)=>f.kind),waited_ms:providerOutcome.waitedMs,recovered:answerStatus==='answered'}}:{}),...(answerStatus==='provider_busy'?{delivery:'provider_busy'}:{}),
   ...(claimGate.length?{claim_gate:claimGate}:{}),...(suppressed.length?{suppressed_questions:suppressed}:{}),...(plan.guidance?.paused_topic?{route_suspended:true}:{}),...(plan.guidance?.back_to_topic?{route_resumed:true}:{}),lookups:(result?.calls||[]).map((c:any)=>c.name),audit,...(figuresHeld?{figures_held:figuresHeld.count,figures_held_text:figuresHeld.removed}:{}),evidence:[...live.evidence].slice(0,20),

@@ -16,6 +16,11 @@ import {voiceInstantHooks} from '../../server/runtime/live-voice.ts';
 import {liveTools} from '../../server/shared/live-chat.ts';
 import {guardDecision} from '../../server/shared/visitor-guard.ts';
 import {recordFacts,readState} from '../../server/shared/conversation-state.ts';
+import {matchInstantReply,approvedAnswerSaid} from '../../server/shared/answer-first.ts';
+import {usageHits,usageKey,londonMonth,turnUses,instantReplyDigest} from '../../server/shared/usage-hits.ts';
+import {memoryService} from './helpers/memory-service.ts';
+import {messageSourceLabel} from '../../server/shared/message-source.mjs';
+import {previewImport,applyImport,readInstantReplyCsv} from '../../server/shared/instant-reply-import.ts';
 import {runTurn} from '../../server/shared/live-brain.ts';
 import {responsiveness,answerSource} from '../../server/shared/responsiveness.ts';
 import {approvedSpeech} from '../../server/shared/speech-cache.ts';
@@ -512,4 +517,137 @@ test('voice speech: accepted instant replies still supported by knowledge are pr
  const texts=approvedSpeech({id:'ws',instant_replies:[REPLY,{...REPLY,question:'Do you deliver?',answer:'Delivery is £40.'}]},{chunks:[{content:KNOWLEDGE}]});
  assert.ok(texts.includes(ANSWER));
  assert.ok(!texts.includes('Delivery is £40.'),'a figure not in approved knowledge is never recorded');
+});
+
+// TDR bridal testing (2026.12.09). The CCSO imported 22 reviewed replies by CSV into the TDR (bridal) workspace. The
+// refreshments answer was labelled "not covered by knowledge", the sizes answer listed three knowledge documents, and
+// both replies showed "Used in 0 answers this month". Fixtures mirror the rows shown in the screenshots.
+const TDR_ROWS=[
+ ['How many wedding dress styles are in the shop?','TDR Bridal stocks more than 600 styles. The collection features designers from the US, Australia, Israel, Italy, Spain and England.'],
+ ['Are refreshments available during the visit?','Yes. TDR Bridal is licensed to serve alcohol and offers brides complimentary cocktails, sparkling drinks and other refreshments.'],
+ ['Which bridal sizes are available?','Dresses can be ordered in UK sizes 2–34. The shop has sample dresses in every size across that range.'],
+ ['How much do wedding dresses typically cost?','Prices run from roughly £900 to £4,000. The average dress costs about £1,500.'],
+ ['Can TDR Bridal help me find a dress if I’m pregnant?','Yes. Call the shop to talk through your circumstances and the team will guide you through your options.'],
+ ['Can I buy a veil or tiara?','TDR Bridal has an exclusive range of veils and tiaras available to its own brides.'],
+ ['Is the shop wheelchair accessible?','The shop has ramp access, spacious wheelchair-accessible changing rooms and accessible toilets. It works with Purple Tuesday to improve accessibility.'],
+ ['Can you help me transport my dress for a wedding overseas?','Yes. TDR Bridal offers several packaging options for taking a wedding dress overseas.'],
+ ['Do I need to book before visiting?','Yes. The shop sees brides by appointment because demand is high.'],
+];
+const TDR_KNOWLEDGE='TDR Bridal stocks more than 600 styles from designers in the US, Australia, Israel, Italy, Spain and England. Dresses can be ordered in UK sizes 2–34, with sample dresses in every size. '+
+ 'Prices run from roughly £900 to £4,000; the average dress costs about £1,500. TDR Bridal is licensed to serve alcohol and offers brides complimentary cocktails, sparkling drinks and other refreshments. '+
+ 'Bridesmaid dresses are available from the Maids collection.';
+const [REFRESHMENTS,SIZES]=[TDR_ROWS[1],TDR_ROWS[2]];
+const tdrReplies=()=>TDR_ROWS.map(([question,answer])=>({question,answer,status:'edited',source:'import',updated_at:'2026-12-09',updated_by:'owner@example.invalid'}));
+const TDR_SOURCES=[{id:'source-1',workspace_id:'ws-synthetic',title:'TDR-Bridal-Detent-Engage-Knowledge.pdf',approved:true,status:'ready'},{id:'source-2',workspace_id:'ws-synthetic',title:'TDR_Bridal_Brand_Profile (1).docx',approved:true,status:'ready'}];
+async function tdr(modules:any){
+ clearAnswerFirstCache();
+ return fixture({workspaceExtra:{business_name:'TDR Bridal',sector:'bridal',instant_replies:tdrReplies()},
+  seed:{KnowledgeSource:TDR_SOURCES,KnowledgeChunk:[{id:'chunk-t',workspace_id:'ws-synthetic',source_id:'source-1',content:TDR_KNOWLEDGE,position:0}]},modules});
+}
+async function uses(ctx:any){const {service}=memoryService(structuredClone(ctx.tables));return usageHits(service,ctx.tables.Workspace[0],londonMonth());}
+const lastAgent=(ctx:any)=>ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1);
+
+for(const [asked,[question,answer]] of [['Are refreshments available during the visit?',REFRESHMENTS],['What sizes can I try on?',SIZES],['How many wedding dress sizes are in the shop?',SIZES]] as const){
+ test('TDR: "'+asked+'" is answered by its Instant Reply, with no knowledge retrieval, labelled Instant Reply and counted once',()=>withLive(async()=>{
+  const {calls,modules}=stubs();const ctx=await tdr(modules);throwingLive(calls);
+  const result=await ask(ctx,asked);
+  assert.equal(result.status,200);assert.equal(result.data.answer,answer);
+  assert.equal(calls.search,0,'no knowledge retrieval');assert.equal(calls.live,0,'no model call');
+  const saved=lastAgent(ctx);
+  assert.equal(messageSourceLabel(saved),' · Instant Reply');assert.deepEqual(saved.sources,[]);
+  const counted=await uses(ctx);
+  assert.equal(counted.hits.instant.get(usageKey(question)),1,'one use for that reply');
+  assert.equal([...counted.hits.instant.values()].reduce((a,b)=>a+b,0),1,'and no other');
+ }));
+}
+test('TDR: a question covered only by knowledge cites its document and adds no Instant Reply use',()=>withLive(async()=>{
+ const calls={search:0,live:0};
+ const modules={'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',
+  search:()=>{calls.search++;return [{id:'chunk-t',source_id:'source-1',source_title:'TDR-Bridal-Detent-Engage-Knowledge.pdf',content:TDR_KNOWLEDGE}];}})}};
+ const ctx=await tdr(modules);knowledgeLive(calls,'Yes, bridesmaid dresses are available from the Maids collection.');
+ const result=await ask(ctx,'Do you have bridesmaid dresses?');
+ assert.equal(result.status,200);assert.equal(calls.search,1);
+ const saved=lastAgent(ctx);
+ assert.equal(messageSourceLabel(saved),' · from TDR-Bridal-Detent-Engage-Knowledge.pdf');assert.equal(saved.turn_trace.answer_source,'knowledge');
+ const counted=await uses(ctx);
+ assert.equal(counted.hits.instant.size,0,'no Instant Reply use');assert.equal(counted.hits.knowledge.get('source-1'),1);
+}));
+test('TDR: Live saying a reviewed reply word for word, with no lookup, is that Instant Reply: labelled and counted once',()=>withLive(async()=>{
+ // The CCSO typed a statement ("Our refreshments are available during the visit."), which the matcher deliberately
+ // never takes, so Live answered from the approved answers it is given. Before: "not covered by knowledge", 0 uses.
+ const calls={search:0,live:0};const {modules}=stubs();const ctx=await tdr(modules);
+ useLiveTurn(async()=>{calls.live++;return {reply:REFRESHMENTS[1],calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}};});
+ await ask(ctx,'Our refreshments are available during the visit.');
+ assert.equal(calls.live,1);
+ const saved=lastAgent(ctx);
+ assert.equal(saved.grounded,true);assert.equal(saved.turn_trace.answer_source,'instant');assert.equal(messageSourceLabel(saved),' · Instant Reply');
+ assert.equal((await uses(ctx)).hits.instant.get(usageKey(REFRESHMENTS[0])),1);
+ // A reworded answer is not claimed as the reply.
+ useLiveTurn(async()=>({reply:'We do offer drinks while you visit.',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our refreshments are available during the visit.');
+ assert.equal(lastAgent(ctx).turn_trace.answer_source,'model');assert.equal((await uses(ctx)).hits.instant.get(usageKey(REFRESHMENTS[0])),1,'still one');
+}));
+test('TDR: CSV-imported reviewed replies are matchable, for their own workspace only',()=>{
+ const csv='Question,Answer,Also asked as\n'+TDR_ROWS.map(([q,a])=>'"'+q+'","'+a+'",').join('\n')+'\n';
+ const rows=previewImport(readInstantReplyCsv(csv),{workspace:{id:'tdr'},approvedText:TDR_KNOWLEDGE}).rows;
+ const applied=applyImport({id:'tdr'},rows,{approvedText:TDR_KNOWLEDGE,actor:'owner@example.invalid',now:'2026-12-09T10:00:00Z'});
+ assert.equal(applied.held.length,0,JSON.stringify(applied.held));
+ const workspace={id:'tdr',business_name:'TDR Bridal',instant_replies:applied.replies};
+ assert.ok(applied.replies.every((r:any)=>r.status==='edited'&&r.source==='import'),'saved as reviewed imports');
+ assert.equal(matchInstantReply(workspace,REFRESHMENTS[0])?.reply.answer,REFRESHMENTS[1]);
+ assert.equal(matchInstantReply(workspace,'What sizes can I try on?')?.reply.answer,SIZES[1]);
+ assert.equal(matchInstantReply({id:'other',business_name:'Harbour Gowns',instant_replies:[]},REFRESHMENTS[0]),null,'another workspace never sees them');
+});
+test('TDR paraphrases keep the safeguards: other products, references back, statements, fact words and negation never match',()=>{
+ const workspace={id:'tdr',business_name:'TDR Bridal',sector:'bridal',instant_replies:[...tdrReplies(),{question:'Is there a fee for a try-on?',answer:'No fee is charged for a try-on.',status:'confirmed'}]};
+ for(const ok of ['What sizes can I try on?','What dress sizes are available?','What sizes do you have?','How many wedding dress sizes are in the shop?'])assert.equal(matchInstantReply(workspace,ok)?.reply.question,SIZES[0],ok);
+ for(const no of ['What sizes are your veils?','What sizes are bridesmaid dresses?','What sizes does it come in?','What sizes is it available in?','Which sizes are those available in?','Which sizes are available in ivory?','What sizes can I not try on?',
+  'Our refreshments are available during the visit.','How much does it cost?','What are your prices?','What sizes are available in May?','Which sizes are available for size 20?'])assert.equal(matchInstantReply(workspace,no),null,no);
+ // Not a bridal business: its sector words are ordinary words and the strict match applies.
+ assert.equal(matchInstantReply({id:'g',business_name:'Garden Rooms',instant_replies:[{question:'Which wedding venues do you cover?',answer:'Surrey venues.',status:'confirmed'}]},'Which venues do you cover?'),null);
+});
+test('TDR voice: the final transcript, not an interim one, is matched, and the reply counts exactly one use; a cancelled one counts none',async()=>{
+ const tables:any={Message:[],Conversation:[{id:'conv-1',workspace_id:'tdr',message_count:0}]};
+ const store=(name:string)=>({create:async(row:any)=>{const saved={id:name+'-'+(tables[name].length+1),created_date:new Date().toISOString(),...row};tables[name].push(saved);return saved;},
+  get:async(id:string)=>tables[name].find((r:any)=>r.id===id),update:async(id:string,patch:any)=>Object.assign(tables[name].find((r:any)=>r.id===id),patch)});
+ const workspace={id:'tdr',business_name:'TDR Bridal',sector:'bridal',owner_email:'owner@example.invalid',instant_replies:tdrReplies()};
+ const live:any={state:readState({}),ops:[],bd:null,keptBd:null,form:null,formShown:false,formDirty:false};
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>approved,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store,lock:async(_k:string,work:any)=>work()});
+ const sent:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>{throw Error('no lookup');},saveVisitor:async(t:string)=>store('Message').create({role:'visitor',content:t,conversation_id:'conv-1'}),
+  saveAgent:async()=>({}),onTurn:()=>{},...hooks});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ // An interim transcript that would match is ignored; only the final one is used.
+ await brain.handle({type:'conversation.item.input_audio_transcription.delta',delta:'What sizes can I try on?'});
+ assert.equal(creates(sent).length,0,'nothing is forced on an interim transcript');
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What sizes can I try on?'});
+ const forced=creates(sent)[0];assert.ok(forced.response.instructions.includes(JSON.stringify(SIZES[1])));
+ await brain.handle({type:'response.created',response:{id:'forced-1',metadata:forced.response.metadata}});
+ await brain.handle({type:'response.done',response:{id:'forced-1',status:'completed',metadata:forced.response.metadata,output:[spoken(SIZES[1])]}});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ const count=()=>{const replyByDigest=new Map(tdrReplies().map(r=>[instantReplyDigest('tdr',r.question),r.question]));let n=0;
+  for(const m of tables.Message.filter((m:any)=>m.role==='agent'))n+=turnUses(m,{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant.size;return n;};
+ assert.equal(count(),1,'one use');assert.equal(messageSourceLabel(tables.Message.find((m:any)=>m.role==='agent')),' · Instant Reply');
+ // The visitor talks over the next forced reply before it finishes: it stays in the transcript, marked, and is not counted.
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:REFRESHMENTS[0]});
+ const second=creates(sent)[1];
+ await brain.handle({type:'response.created',response:{id:'forced-2',metadata:second.response.metadata}});
+ await brain.handle({type:'response.done',response:{id:'forced-2',status:'cancelled',metadata:second.response.metadata,output:[]}});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(tables.Message.filter((m:any)=>m.role==='agent').length,2);
+ assert.equal(count(),1,'the cancelled reply adds nothing');
+ assert.equal(messageSourceLabel(tables.Message.filter((m:any)=>m.role==='agent')[1]),' · Instant Reply, interrupted');
+});
+test('TDR voice: Live saying the reviewed reply itself is recognised word for word; a reworded or partial one is not',()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ assert.equal(approvedAnswerSaid(SIZES[1].replace('–','-')+' Would you like to book a fitting?',approved)?.question,SIZES[0]);
+ assert.equal(approvedAnswerSaid('Dresses can be ordered in UK sizes 2 to 34.',approved),null);
+ assert.equal(approvedAnswerSaid('Yes.',approved),null);
+ // Counted from the trace Live voice records for it, once per reply.
+ const replyByDigest=new Map([[instantReplyDigest('tdr',SIZES[0]),SIZES[0]]]);
+ const trace={engine:'live',channel:'voice',answer_source:'instant',instant_reply:instantReplyDigest('tdr',SIZES[0]),evidence:[]};
+ assert.deepEqual([...turnUses({role:'agent',turn_trace:trace},{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant],[SIZES[0]]);
+ assert.equal(turnUses({role:'agent',turn_trace:{...trace,answer_source:'knowledge'}},{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant.size,0);
 });

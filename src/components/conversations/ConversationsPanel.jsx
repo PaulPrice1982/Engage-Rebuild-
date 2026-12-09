@@ -6,6 +6,7 @@ import ConversationHandoverLink from '@/components/handover/ConversationHandover
 import TestTraceDetails from '@/components/agent/TestTraceDetails';
 import { cn } from '@/lib/utils';
 import {useRegionalFormat} from '@/lib/RegionalContext';
+import {messageSourceLabel} from '../../../server/shared/message-source.mjs';
 
 export default function ConversationsPanel({ workspace }) {
  const {formatDateTime}=useRegionalFormat();
@@ -127,8 +128,7 @@ export default function ConversationsPanel({ workspace }) {
                   </div>
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
                     {formatDateTime(message.created_date)}
-                    {message.sources?.length ? ` · from ${message.sources.join(', ')}` : ''}
-                    {message.role === 'agent' && message.grounded === false ? ' · not covered by knowledge' : ''}
+                    {messageSourceLabel(message)}
                   </p>
                   {message.test_trace&&<details className="mt-2 rounded-md border bg-card p-3 text-xs"><summary className="cursor-pointer font-medium">Test audit · {Math.max(0,Math.round(Number(message.test_trace.timings?.totalMs)||0))} ms total</summary><div className="mt-3"><TestTraceDetails trace={message.test_trace}/></div></details>}
                 </div>
