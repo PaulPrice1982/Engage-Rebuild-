@@ -4,6 +4,8 @@ export const WORKSPACE_SECTIONS=[
  {id:'preferences',label:'Voice & region',icon:'AudioLines'},
  {id:'data',label:'Usage & data',icon:'UserRoundCog',staff:true},
  {id:'knowledge',label:'Knowledge',icon:'BookOpen'},
+ // Listings catalogue: the customer's properties, vehicles, courses, rooms or holidays, shown to visitors as cards.
+ {id:'catalogue',label:'Catalogue',icon:'LayoutGrid'},
  {id:'agent',label:'Assistant',icon:'Bot'},
  {id:'instant',label:'Instant replies',icon:'Zap'},
  {id:'bd',label:'Enquiry setup',icon:'ListChecks'},
@@ -50,7 +52,7 @@ export function workspaceEntitlements(workspace){
 }
 export const sectionEntitled=(entitlements,id)=>!ENTITLED_SECTIONS[id]||(Array.isArray(entitlements)?entitlements:workspaceEntitlements(entitlements)).includes(ENTITLED_SECTIONS[id]);
 export const ADMIN_WORKSPACE_GROUPS=[
- {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','agent','seller','instant','preview','embed']},
+ {id:'assistant',label:'Assistant',icon:'Bot',sections:['knowledge','catalogue','agent','seller','instant','preview','embed']},
  {id:'enquiries',label:'Enquiries',icon:'Phone',sections:['live','leads','bd','flows','proactive','calendar','team','content']},
  {id:'activity',label:'Activity',icon:'History',sections:['dashboard','conversations','support']},// v0.7 staff2: support
   {id:'settings',label:'Settings',icon:'UserRoundCog',sections:['users','ai','preferences','connections','actions','shop','orders','data','charges','billing','company','timeline','audit','care']},// v0.7 actions: actions; staff: company, timeline, audit; staff2: care; billing: charges, billing; commerce: shop, orders
@@ -61,7 +63,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 // Add to website sit at the end of Settings; Ask Detent is its own page. Security & access, Data & integrations and About
 // are proposals in the design with no product route yet, so they are not shown to customers.
 export const PORTAL_GROUPS=[
- {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge']},
+ {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge','catalogue']},// catalogue: listings catalogue
  {id:'growth',label:'Growth',sections:['live','bd','seller','proactive','leads','calendar','team','content']},
  {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','shop','charges','conversations','preview','embed','support']},// v0.7 actions: actions; staff2: support; billing: charges; commerce: shop
 ];
@@ -71,6 +73,7 @@ export const SECTION_COPY={
  instant:['Instant replies','Manage the common questions your assistant answers straight away.'],
  flows:['Conversation Web','Build and test the paths your assistant follows during a conversation.'],
  knowledge:['Knowledge','Manage approved sources and review improvements the assistant can use.'],
+ catalogue:['Catalogue','The properties, vehicles, courses, rooms or holidays the assistant can show visitors as cards.'],
  bd:['Enquiry setup','Set up callbacks, qualification questions and routing.'],
  seller:['Your best seller','Teach your assistant to come across like your best salesperson. Style only: facts still come from your knowledge.'],// v0.7 seller
  proactive:['Proactive messages','Greet visitors at the right moment with messages that start a conversation.'],

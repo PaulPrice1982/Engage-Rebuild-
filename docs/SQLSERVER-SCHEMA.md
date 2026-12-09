@@ -54,4 +54,6 @@ Migration 024 (`IX_ProcessLease_name`, from claude/v07-fix-limits) is already me
 - `SCHEMA_INDEXES` in `server/runtime/schema-indexes.mjs`: the `IX_ProcessLease_name` entry (`migration:'database/024-voice-capacity.sql'`), so 001 carries it.
 - The test inputs in `tests/server/dev-schema-review.test.ts` and `tests/sql/dev-upgrade.test.ts`.
 
-If a merge brings 024 in a second time, or brings 025 or above, keep one entry per file in number order everywhere listed above. Then run the commands above: regenerate 001, put the new hash in `sourceSchemaSha256` and `compatibleInstalledSchemas` (step 3), and run the guard tests. The RC2 assembler does exactly this after the final merge. The guards fail until it is done.
+Migration 025 (`CatalogueItem`, the listings catalogue, from feat/catalogue) follows 024 in every list above: `{file:'database/025-catalogue.sql',lock:'catalogue-schema-v1',tables:['CatalogueItem']}` in `REVIEWED_MIGRATIONS`, its manifest entry with `"tables": ["CatalogueItem"]`, and `'database\025-catalogue.sql'` and `'025-catalogue'` in `deploy/Apply-Dev-Voice.ps1`. The table is in 001.
+
+If a merge brings 024 or 025 in a second time, or brings another 025 or anything above, keep one entry per file in number order everywhere listed above. Then run the commands above: regenerate 001, put the new hash in `sourceSchemaSha256` and `compatibleInstalledSchemas` (step 3), and run the guard tests. The RC2 assembler does exactly this after the final merge. The guards fail until it is done.

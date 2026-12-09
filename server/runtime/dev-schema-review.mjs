@@ -29,6 +29,8 @@ export const REVIEWED_MIGRATIONS=[
   indexes:['IX_BackgroundJob_status','IX_PilotSettings_name','IX_OperationsSnapshot_scope','IX_Message_workspace_created','IX_Conversation_workspace_created','IX_AgentUsage_workspace_created']},
  // v0.7 limits: index-only. The voice leases by name, so voice admission seeks them instead of reading every lease.
  {file:'database/024-voice-capacity.sql',lock:'voice-capacity-v1',tables:[],indexOn:['ProcessLease'],indexes:['IX_ProcessLease_name']},
+ // Listings catalogue: the customer's own non-shop items the assistant can show as cards (shared/catalogue.ts).
+ {file:'database/025-catalogue.sql',lock:'catalogue-schema-v1',tables:['CatalogueItem']},
 ];
 export const REVIEWED_INDEXES=REVIEWED_MIGRATIONS.flatMap(item=>item.indexes||[]);
 export const FEATURE_TABLES=REVIEWED_MIGRATIONS[0].tables;

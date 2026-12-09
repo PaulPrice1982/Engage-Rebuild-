@@ -373,6 +373,10 @@
     "calendar_health": {
       "type": "object",
       "description": "v0.7 booking reliability: whether the connected diary needs reconnecting (state, provider, since, notified_at, checked_at). Set by shared/calendar-health.ts; no tokens or provider responses."
+    },
+    "catalogue_feed": {
+      "type": "object",
+      "description": "Listings catalogue feed: url (https), interval_hours, next_run_at, last_run_at, last_status, last_error, last_counts. Set by shared/catalogue.ts; the response body is never stored."
     }
   },
   "required": [

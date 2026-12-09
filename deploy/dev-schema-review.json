@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "3644902beb18d488bd9530e115deef42fe4f4b75d71f9a4ae406d32c08301eb2",
+  "sourceSchemaSha256": "3e21c77653ecce62c5ff38282ac1db8466b0800461e9c017e47d455bafeceabd",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -53,6 +53,10 @@
     {
       "sha256": "3644902beb18d488bd9530e115deef42fe4f4b75d71f9a4ae406d32c08301eb2",
       "description": "RC2.1 fresh-install baseline: adds the CallbackRequest email_normalized read column (returning visitors, M5), regenerated from server/schemas (2026.12.08)"
+    },
+    {
+      "sha256": "3e21c77653ecce62c5ff38282ac1db8466b0800461e9c017e47d455bafeceabd",
+      "description": "Fresh-install baseline with the listings catalogue: CatalogueItem (025) and the Workspace catalogue_feed read column, regenerated from server/schemas (2026.12.09)"
     }
   ],
   "migrations": [
@@ -217,6 +221,14 @@
       "indexOn": [
         "ProcessLease"
       ]
+    },
+    {
+      "file": "database/025-catalogue.sql",
+      "sha256": "a7858f7b79e38a4d0e30941eb05c752f87f13eb160165ee95e94ee96b4c0e9f5",
+      "tables": [
+        "CatalogueItem"
+      ],
+      "rollback": "database/rollback/025-catalogue.sql (manual; refuses while the table holds rows)"
     }
   ],
   "existingTableChanges": [

@@ -5,7 +5,7 @@
 //  - The host is resolved first and every address it resolves to must be public: private, loopback, link-local,
 //    carrier-grade NAT, unique-local, multicast, documentation and IPv4-mapped forms of those are refused (SSRF).
 //    The connection is then pinned to the checked address, so a second DNS answer cannot swap in a private one.
-//  - Redirects are followed only to the same exact host over HTTPS, at most twice, and each hop is checked again.
+//  - Redirects are followed only to the same exact host and port over HTTPS, at most twice, and each hop is checked again.
 //  - A timeout (default 8 s, at most 20 s) covers the whole exchange; the response body is capped (default 64 KB).
 // Nothing here logs a URL, header, body or secret. Errors carry a short code only.
 import https from 'node:https';
@@ -71,9 +71,11 @@ async function resolvePublic(host:string){
 export type SecureResponse={status:number,headers:Record<string,string>,body:string,bytes:number,url:string,redirects:number};
 
 // One request with all checks. headers must already hold any secret; they are never echoed or logged here.
-export async function secureRequest({url,method='GET',headers={},body,allowedHost,timeoutMs=DEFAULT_TIMEOUT_MS,maxBytes=DEFAULT_MAX_BYTES}:{url:string,method?:string,
- headers?:Record<string,string>,body?:string,allowedHost:string,timeoutMs?:number,maxBytes?:number}):Promise<SecureResponse>{
- const deadline=Date.now()+clampTimeout(timeoutMs),cap=clampBytes(maxBytes);
+// byteLimit raises the response ceiling for a caller that needs more than MAX_RESPONSE_BYTES (the listings catalogue
+// feed, shared/catalogue.ts, reads up to 1 MB); Detent Actions never pass it, so their 256 KB ceiling is unchanged.
+export async function secureRequest({url,method='GET',headers={},body,allowedHost,timeoutMs=DEFAULT_TIMEOUT_MS,maxBytes=DEFAULT_MAX_BYTES,byteLimit}:{url:string,method?:string,
+ headers?:Record<string,string>,body?:string,allowedHost:string,timeoutMs?:number,maxBytes?:number,byteLimit?:number}):Promise<SecureResponse>{
+ const deadline=Date.now()+clampTimeout(timeoutMs),cap=byteLimit?Math.min(byteLimit,Math.max(1024,Math.round(Number(maxBytes)||DEFAULT_MAX_BYTES))):clampBytes(maxBytes);
  let current=checkedUrl(url,allowedHost),verb=String(method||'GET').toUpperCase(),payload=body;
  for(let hop=0;;hop++){
   const target=await resolvePublic(current.hostname);
@@ -82,7 +84,10 @@ export async function secureRequest({url,method='GET',headers={},body,allowedHos
   if(result.status>=300&&result.status<400&&result.location){
    if(hop>=MAX_REDIRECTS)throw new ActionNetworkError('too_many_redirects');
    let next:URL;try{next=new URL(result.location,current);}catch{throw new ActionNetworkError('redirect_blocked');}
+   // Same host AND same port: a redirect to another port on the checked host could reach a different service there.
+   const port=current.port||'443';
    try{current=checkedUrl(next.href,allowedHost);}catch{throw new ActionNetworkError('redirect_blocked');}
+   if((current.port||'443')!==port)throw new ActionNetworkError('redirect_blocked');
    if(result.status===303||((result.status===301||result.status===302)&&verb==='POST')){verb='GET';payload=undefined;}
    continue;
   }

@@ -51,6 +51,8 @@ import SupportPanel from '@/components/care/SupportPanel';
 import CustomerCarePanel from '@/components/care/CustomerCarePanel';
 // v0.7 seller: Your best seller (customer and staff)
 import BestSellerPanel from '@/components/seller/BestSellerPanel';
+// Listings catalogue (customer and staff)
+import CatalogueManager from '@/components/catalogue/CatalogueManager';
 
 // staff: someone managing a customer's workspace from Portal who is not its owner or an admin (Detent staff listed as
 // a member, or a pilot share-link user). As in adminMode for booking actions: Move booking is hidden, as the server
@@ -136,6 +138,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, staff =
         {section==='instant'&&<div><InstantRepliesPanel workspace={ws}/></div>}
         {section==='bd'&&<div><BdSetupPanel workspace={ws}/></div>}
         {section==='seller'&&<div><BestSellerPanel key={ws.id} workspace={ws} adminMode={adminMode}/></div>}
+        {section==='catalogue'&&<div><CatalogueManager key={ws.id} workspace={ws}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='proactive'&&inPlan&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
         {section==='leads'&&<div><LeadsInbox workspace={ws} staff={adminMode||staff}/></div>}
