@@ -44,7 +44,10 @@ test('widget-config: readable from any website without credentials, cached no lo
  assert.equal(cached.headers.get('access-control-allow-credentials'),null,'the website never sends or receives credentials');
  const maxAge=Number(/max-age=(\d+)/.exec(cached.headers.get('cache-control')||'')?.[1]);
  assert.ok(maxAge>0&&maxAge*1000<=kill.EMBED_RECHECK_MS,'a cached answer is never older than the next re-check');
- assert.deepEqual(await cached.json(),{status:'on'});
+ // Changed 09/12/2026 (screen action audit): while on, the check also carries the chat button's colour and logo, so a
+ // change saved in the Command Centre reaches the website without new code. Nothing else is added.
+ const cachedBody=await cached.json();assert.equal(cachedBody.status,'on');
+ assert.ok(Object.keys(cachedBody).every(k=>['status','accentColour','logoUrl'].includes(k)));
  const fresh=await fetch(API+'/api/widget-config?fresh=1&key='+workspace.embed_key);
  assert.equal(fresh.headers.get('cache-control'),'no-store');
  const service={entities:store.entities()};

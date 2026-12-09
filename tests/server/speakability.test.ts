@@ -84,7 +84,7 @@ test('knowledge review returns speakability warnings beside the content without 
 
 test('help explains the hard to read aloud list and is retrievable',()=>{
  const article=(key:string)=>HELP_ARTICLES.find((row:any)=>row.key===key);
- for(const key of ['knowledge-text','knowledge-review']){assert.match(article(key).body,/Hard to read aloud/);assert.equal(article(key).reviewed_at,'2026-12-01');assert.doesNotMatch(article(key).body,/—/);}
+ for(const key of ['knowledge-text','knowledge-review']){assert.match(article(key).body,/Hard to read aloud/);/* Changed 09/12/2026: knowledge-review was reviewed again for the screen action audit, so the date may be later. */assert.ok(article(key).reviewed_at>='2026-12-01');assert.doesNotMatch(article(key).body,/—/);}
  assert.match(article('knowledge-review').body,/never block Approve for agent/);
  const chunks=HELP_ARTICLES.flatMap((row:any)=>chunkText(row.body,{maxChars:1200}).map((part:any,index:number)=>({id:row.key+'-'+index,source_id:row.key,source_title:row.title,content:part.content||part.text||part,search_text:(row.title+' '+(part.content||part.text||part)).toLowerCase()})));
  assert.ok(retrieveChunks(chunks,'Why does Review say my knowledge is hard to read aloud?',8).some((row:any)=>['knowledge-review','knowledge-text'].includes(row.source_id)));
