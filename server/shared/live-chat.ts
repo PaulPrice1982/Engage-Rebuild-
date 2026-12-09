@@ -298,7 +298,9 @@ const APPOINTMENT_NOUN=String.raw`(?:bridal\s+)?(?:appointment|fitting|consultat
 const LINK_BOOKING_ASK=new RegExp(String.raw`(?<!look\s)\b(?:book|make|get|arrange|schedule|request)\s+(?:(?:an?|my|our)\s+)?(?:[a-z'-]+\s+){0,2}?${APPOINTMENT_NOUN}\b`
  +String.raw`|(?<!look\s)\bbook\s+(?:me|us)\s+in\b`
  +String.raw`|\b(?:(?:can|could|may)\s+i|(?:want|like|love|need)\s+to)\s+book(?=\s*(?:[.?!,;]|$)|\s+(?:please|in|online|here|now|today|tomorrow|for|on|with|this|next)\b)`
- +String.raw`|\bi(?:'d|\s+would)?\s+(?:like|want|need)\s+an?\s+appointment\b`,'i');
+ +String.raw`|\bi(?:'d|\s+would)?\s+(?:like|want|need)\s+an?\s+appointment\b`
+ // (d) "make / create / place a (new) booking or reservation" (not "get/arrange my booking", which may be an existing one).
+ +String.raw`|\b(?:make|create|place)\s+an?\s+(?:new\s+)?(?:booking|reservation)\b`,'i');
 const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?|earlier|later)\b|\b(?:bring|push)\s+(?:it\s+)?(?:forward|back)\b|\bdifferent\s+(?:day|date|time)\b|\b(?:don'?t|do not|not)\s+(?:want|need|ready)\b[^.?!]{0,20}\bbook/i;
 export const linkBookingAsked=(text:any)=>{
  const said=withoutNameIntro(text).replace(/[\u2018\u2019]/g,"'");

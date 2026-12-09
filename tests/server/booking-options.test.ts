@@ -225,7 +225,8 @@ test('provider down: which messages get the booking link (table)',()=>{
   ['Can I push my appointment back?','form'],['Could we bring it forward?','form'],['Can I move my fitting to a different day?','form'],['Can my fitting be later in the day?','form'],
   ['Call me back please','form'],['Can I cancel my booking?','form'],['I don’t want to book yet','form'],['I\'m not ready to book','form'],['Can I book a delivery slot?','form'],
   ['Call me Jane','form'],['What time do you open?','form'],['Do you have the Aurora gown in ivory?','form'],['How long is a bridal appointment?','form'],
-  ['I have a fitting next week, what should I bring?','form'],['Can I make a booking?','form'],
+  ['I have a fitting next week, what should I bring?','form'],['Can I change my booking?','form'],['Can I get my booking details again?','form'],
+  ['Can I make a booking?','link'],['I\'d like to make a new booking','link'],
  ];
  assert.ok(cases.length>=40);
  const wrong=cases.filter(([text,want])=>(linkBookingAsked(text)?'link':'form')!==want).map(([text,want])=>want+': '+text);
