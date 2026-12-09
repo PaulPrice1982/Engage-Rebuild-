@@ -78,8 +78,9 @@ export default function Widget() {
   }
 
   return (
-    // The chat fills its frame exactly and never scrolls as a page: only the conversation and the forms scroll inside it.
-    <div className="kb-widget h-screen w-full overflow-hidden">
+    // The chat fills its frame exactly, so there is nothing to scroll when it fits (max scroll 0); on a very short sheet
+    // (a small phone sideways, high zoom) it scrolls up and down so the question box can still be reached. Never sideways.
+    <div className="kb-widget h-screen w-full overflow-y-auto overflow-x-hidden">
       <WidgetChat config={config} workspaceKey={key} />
     </div>
   );

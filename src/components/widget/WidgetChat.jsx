@@ -425,6 +425,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:focus'){
         const target=document.querySelector('[data-step-heading]')||questionRef.current;
         target?.focus?.({preventScroll:true});
+        revealFocus();
         return;
       }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
@@ -433,8 +434,16 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         setAppointmentClosePending(false);
       }
     };
+    // On a very short sheet the focused field can be below what is visible: scroll the chat itself (never the shop's
+    // page or the panel, which scrollIntoView would also move) just far enough to show it. Checked again whenever the
+    // chat's visible area changes (the panel opening, the on-screen keyboard, turning the device), because the frame
+    // learns its new size only after the open message has arrived, and whenever focus moves (the chat focuses the box
+    // without scrolling in several places).
+    const revealFocus=()=>{const field=document.activeElement,page=field?.closest?.('.kb-widget');if(!page)return;const below=field.getBoundingClientRect().bottom-page.getBoundingClientRect().bottom;if(below>0)page.scrollTop+=below+8;};
     window.addEventListener('message',pause);
-    return ()=>window.removeEventListener('message',pause);
+    window.addEventListener('resize',revealFocus);
+    document.addEventListener('focusin',revealFocus);
+    return ()=>{window.removeEventListener('message',pause);window.removeEventListener('resize',revealFocus);document.removeEventListener('focusin',revealFocus);};
   },[framed,hostOrigin,testHarness,workspaceKey]);
   // H1: if the page opened the chat while it was still loading, the focus request came too early; the frame has focus,
   // so the open form's heading or the question box takes it once the chat is ready (and whenever focus lands on nothing).

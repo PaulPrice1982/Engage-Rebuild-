@@ -12,6 +12,8 @@ const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>lin
 // baseline makes the panel taller inside than out, and the panel clips (overflow:clip) instead of being a scroll box, so
 // nothing (WebKit's scrollIntoView or focus reaching out of the frame) can scroll the chat within it. Opening focuses
 // the frame without scrolling, and every layout() puts the panel back at its start (for browsers without clip).
+// A page zoomed with CSS zoom (body{zoom:1.25}) also zooms the panel, so its size is divided by that zoom
+// (currentCSSZoom) to keep its header on screen.
 // v0.7 Proactive messages: started once, on the first draw (so never while the assistant is off). It shows nothing
 // until the chat frame sends this page view's configuration, which only happens while the assistant is on.
 // When the assistant is switched off: An open chat is told, so the visitor sees the switched-off line straight away (the chat checks it itself first).
@@ -72,11 +74,11 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   if (!value && button.focus) button.focus();
   if (proactive) { try { if (value) proactive.opened(); else if (was) proactive.closed(); } catch (error) {} }
  }
- var PANEL='border-radius:16px;overflow:hidden;overflow:clip;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;width:380px;height:600px;max-height:calc(100dvh - 120px);max-width:calc(100vw - 40px);';
+ var PANEL='border-radius:16px;overflow:hidden;overflow:clip;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;width:380px;height:600px;max-width:calc(100vw - 40px);';
  function layout(){
   if(!panel)return;
-  var v=window.visualViewport,s=open&&window.innerHeight<500;
-  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)+'px;':FLOAT)+'display:'+(open?'block':'none');
+  var v=window.visualViewport,s=open&&window.innerHeight<500,z=host.currentCSSZoom||1;
+  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+'max-height:calc((100dvh - 120px)/'+z+');')+'display:'+(open?'block':'none');
   button.style.display=s?'none':'flex';
   panel.scrollTop=0;panel.scrollLeft=0;
  }

@@ -4,10 +4,13 @@
 //
 //   node --import tsx scripts/e2e-widget-layout.mjs
 //
-// Cause: the chat kept its newest message in view with scrollIntoView, which scrolls every scrollable ancestor, across
-// the frame into the shop's page too, in Chromium, Firefox and WebKit alike. The launcher's panel was such an ancestor
-// (overflow:hidden is still scrollable, and the frame was an inline box on a text line, so the panel had room to
-// scroll), so the whole chat was pushed up and to the left inside it until the next message's scroll put it back.
+// What f4ed707 got wrong, as measured here: the chat kept its newest message in view with scrollIntoView, which scrolls
+// every scrollable ancestor, across the frame into the shop's page too (seen in Chromium; the specification allows it
+// in every engine). The launcher's panel was such an ancestor: overflow:hidden is still scrollable, and the frame was an
+// inline box on a text line, so the panel had room to scroll, more with a shop theme's inherited typography (16px
+// sideways with text-indent). A restored conversation was laid out while the panel was closed and never brought to
+// its newest message. The exact 99px shift of the 9 December report was not reproduced here (see the forced
+// hidden-frame checks below).
 //
 // Seeds a throwaway SQLite database with the bridal workspace (scripts/e2e-booking-seed.ts), starts the API with the
 // provider stub (never a real model) and the Vite front end, and serves a long host page on another origin carrying the
@@ -101,14 +104,15 @@ function assertLayout(m,label,{firstMessage=true}={}){
  if(firstMessage&&!m.overflowing)check(m.first&&m.first.top>=m.log.top-1&&m.first.top<m.log.bottom,label+': the first message\'s top is inside the conversation',m.first?'message '+r(m.first.top)+', conversation '+r(m.log.top)+' to '+r(m.log.bottom):'no message');
  check(m.last&&m.last.bottom<=m.log.bottom+1&&m.last.bottom>m.log.top,label+': the latest message is visible at the bottom of the conversation',m.last?'message bottom '+r(m.last.bottom)+', conversation '+r(m.log.top)+' to '+r(m.log.bottom):'no message');
 }
-// WebKit (every browser on iPad and iPhone) carries scrollIntoView and focus scrolling out of the chat frame into the
-// shop's page, where it scrolls any ancestor that can scroll, including an overflow:hidden panel. Chromium does not, so
-// this check asks the question directly: can anything scroll the panel, or the chat page inside the frame?
+// scrollIntoView and focus scrolling inside the chat frame reach the shop's page and scroll any ancestor that can
+// scroll, an overflow:hidden panel included (measured in Chromium). On the test pages nothing triggers that scroll while
+// the chat opens, so this check asks the question directly: can anything scroll the panel, and is there anything to
+// scroll in the chat when its content fits (max scroll 0; a very short sheet may scroll, see the short sheet checks)?
 async function assertUnscrollable(page,frame,label){
  const panel=await page.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');e.scrollTop=1000;e.scrollLeft=1000;const moved=[e.scrollTop,e.scrollLeft];e.scrollTop=0;e.scrollLeft=0;return moved;});
- const chat=await frame.evaluate(()=>{const d=document.scrollingElement;d.scrollTop=1000;d.scrollLeft=1000;const moved=[d.scrollTop,d.scrollLeft];d.scrollTop=0;d.scrollLeft=0;return moved;});
+ const chat=await frame.evaluate(()=>[document.scrollingElement,document.querySelector('.kb-widget')].filter(Boolean).map(e=>Math.max(0,e.scrollHeight-e.clientHeight)+','+Math.max(0,e.scrollWidth-e.clientWidth)));
  check(panel[0]===0&&panel[1]===0,label+': nothing can scroll the chat within its panel','panel scrolled to '+panel.join(','));
- check(chat[0]===0&&chat[1]===0,label+': the chat page itself cannot scroll','chat page scrolled to '+chat.join(','));
+ check(chat.every(v=>v==='0,0'),label+': the chat fits its frame, so its max scroll is 0','max scroll (page; chat) '+chat.join('; '));
 }
 // Records every scroll of the launcher's panel from now on (the panel exists once the launcher is drawn).
 async function watchPanel(page){await launcherButton(page).waitFor({timeout:30000});await page.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');window.__panelScrolls=[];e.addEventListener('scroll',()=>window.__panelScrolls.push(e.scrollTop+','+e.scrollLeft));});}
@@ -140,7 +144,9 @@ try{
  // A shop theme with generous inherited typography (it reaches into the launcher's shadow root): on f4ed707 it made the
  // panel scrollable further, down and to the right, so the chat could be pushed further up and to the left.
  const themed=page.replace('<style>','<style>body{font:20px/1.9 Georgia,serif;text-indent:16px;letter-spacing:.04em}');
- const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:page);});
+ // A page zoomed with CSS zoom: the panel must still fit on screen, header included.
+ const zoomed=page.replace('<style>','<style>body{zoom:1.25}');
+ const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(req.url.startsWith('/theme')?themed:req.url.startsWith('/zoom')?zoomed:page);});
  await new Promise(r=>host.listen(hostPort,'127.0.0.1',r));
  started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
 
@@ -193,6 +199,95 @@ try{
   assertLayout(await measure(p,frame),name+' on a themed shop page, first open');await shot(p,'themed-'+name.replace(/\s+/g,'-').toLowerCase());
   check(!(await panelMoved(p)),name+' on a themed shop page: the panel did not scroll while the chat opened',await panelMoved(p));
   await context.close();
+ }
+
+ // Open, close and reopen three times at desktop sizes, on the plain and the themed page. Before each close, try to
+ // scroll the panel (as a stray scrollIntoView or the shop's own script could): each reopen must still show the chat
+ // laid out from the top, not where the last session left it.
+ for(const [name,viewport,path] of [['desktop 1440x900',{width:1440,height:900},'/'],['desktop 1280x720',{width:1280,height:720},'/'],['desktop 1280x720 themed page',{width:1280,height:720},'/theme']]){
+  const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+path,{waitUntil:'domcontentloaded'});await watchPanel(p);
+  let frame=await openChat(p);
+  for(let round=1;round<=3;round++){
+   await p.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');e.scrollTop=1000;e.scrollLeft=1000;});
+   await closeChat(p);await wait(300);
+   await p.evaluate(()=>{window.__panelScrolls=[];});
+   frame=await openChat(p);
+   await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+   const label=name+', reopen '+round;
+   assertLayout(await measure(p,frame),label);
+   await assertUnscrollable(p,frame,label);
+   await wait(1000);
+   assertLayout(await measure(p,frame),label+', one second later');
+   check(!(await panelMoved(p)),label+': the panel did not scroll while the chat reopened',await panelMoved(p));
+  }
+  await shot(p,'reopen-'+name.replace(/\W+/g,'-').toLowerCase());
+  await context.close();
+ }
+
+ // Very short sheets (a small phone sideways, the keyboard open on it, 300-400% zoom reflow): the chat may not fit, so
+ // it must scroll to the question box. Focusing the box brings it into view inside the chat, and the panel stays put.
+ for(const viewport of [{width:568,height:270},{width:568,height:200},{width:667,height:176},{width:320,height:256}]){
+  const label='short sheet '+viewport.width+'x'+viewport.height;
+  const context=await browser.newContext({viewport,hasTouch:true});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);
+  const panel=await p.evaluate(()=>{const r=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel').getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom)};});
+  check(panel.top>=0&&panel.bottom<=viewport.height,label+': the panel fits the visible screen ('+panel.top+' to '+panel.bottom+'px)');
+  const box=frame.locator('textarea[aria-label="Your question"]');
+  const inView=()=>frame.evaluate(()=>{const r=document.querySelector('textarea[aria-label="Your question"]').getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),height:window.innerHeight,focused:document.activeElement?.getAttribute('aria-label')||''};});
+  // The frame learns its new size a moment after it is shown (its resize arrives after the click), so wait for it.
+  await until(async()=>{const v=await inView();return v.focused==='Your question'&&v.top>=0&&v.bottom<=v.height;},3000,'the question box in view').catch(()=>{});
+  let seen=await inView();
+  check(seen.focused==='Your question'&&seen.top>=0&&seen.bottom<=seen.height,label+': opening puts focus in the question box and shows it','box '+seen.top+' to '+seen.bottom+' of '+seen.height+'px');
+  // The visitor scrolls back up the chat, then taps the box again.
+  await frame.evaluate(()=>{document.activeElement?.blur?.();const page=document.querySelector('.kb-widget');if(page)page.scrollTop=0;});
+  await box.focus();await wait(300);
+  seen=await inView();
+  check(seen.focused==='Your question'&&seen.top>=0&&seen.bottom<=seen.height,label+': the question box can be reached and focused into view','box '+seen.top+' to '+seen.bottom+' of '+seen.height+'px');
+  const panelScroll=await p.evaluate(()=>{const e=document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel');return e.scrollTop+','+e.scrollLeft;});
+  check(panelScroll==='0,0',label+': focusing the box does not scroll the panel','panel '+panelScroll);
+  await box.fill('What are your opening hours?');
+  check((await box.inputValue())==='What are your opening hours?',label+': the visitor can type in the question box');
+  await shot(p,'short-'+viewport.width+'x'+viewport.height);
+  await context.close();
+ }
+
+ // CSS zoom on the shop's page: the panel's header stays on screen.
+ {const viewport={width:1280,height:720};const context=await browser.newContext({viewport});const p=await context.newPage();
+  await p.goto(hostOrigin+'/zoom',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
+  const header=await frame.locator('header').boundingBox(),form=await frame.locator('form.kb-chat-form').boundingBox();
+  check(header&&header.y>=0&&form&&form.y+form.height<=viewport.height+1,'page zoomed 125%: the whole panel is on screen, header included',header&&form?'header top '+Math.round(header.y)+', form bottom '+Math.round(form.y+form.height)+' of '+viewport.height:'not found');
+  await shot(p,'zoom-125');
+  await context.close();}
+
+ // The 9 December report, for a NEW visitor: force the chat frame to load while the panel is hidden in other ways than
+ // display:none (laid out off screen, invisible at a small size, invisible with no width), with the fonts arriving
+ // late, then open it. The first message's top must be inside the conversation, the form must reach the panel's bottom
+ // and there must be no empty band.
+ for(const [variant,style] of [['off screen','display:block;position:fixed;left:-10000px;top:0;width:380px;height:600px;'],['invisible at 380x150','display:block;visibility:hidden;position:absolute;right:0;bottom:72px;width:380px;height:150px;'],['invisible with no width','display:block;visibility:hidden;position:absolute;right:0;bottom:72px;width:0;height:600px;']]){
+  for(const [name,device] of [['desktop 1280x720',{viewport:{width:1280,height:720}}],['iPad landscape',devices['iPad Pro 11 landscape']]]){
+   const label='new visitor, '+name+', frame loaded '+variant;
+   const context=await browser.newContext({...device});const p=await context.newPage();
+   await p.route(url=>/\.woff2?$/.test(url.pathname),async route=>{await wait(2500);await route.continue();});
+   await p.route(url=>url.pathname==='/widget',async route=>{await wait(1500);await route.continue();});
+   await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});
+   await launcherButton(p).waitFor({timeout:30000});
+   await p.evaluate(css=>{document.getElementById('detent-engage-widget').shadowRoot.getElementById('detent-engage-chat-panel').style.cssText=css;},style);
+   const pending=await chatFrame(p);
+   await pending.locator('textarea[aria-label="Your question"]').waitFor({state:'attached',timeout:120000});await wait(3000);
+   const hiddenState=await pending.evaluate(()=>({page:document.scrollingElement.scrollTop,log:document.querySelector('[role="log"]')?.scrollTop||0,height:window.innerHeight}));
+   await watchPanel(p);
+   const frame=await openChat(p);
+   await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+   const m=await measure(p,frame);
+   const r=n=>Math.round(n);
+   check(m.first&&m.first.top>=m.log.top-1&&m.first.top<m.log.bottom,label+': the first message\'s top is fully inside the conversation',m.first?'message '+r(m.first.top)+', conversation '+r(m.log.top)+' to '+r(m.log.bottom)+' (while hidden: page scrolled '+hiddenState.page+', conversation scrolled '+hiddenState.log+', frame height '+hiddenState.height+')':'no message');
+   check(Math.abs(m.panel.bottom-m.form.bottom)<=TOLERANCE,label+': the form reaches the panel\'s bottom, no empty band','gap '+r(m.panel.bottom-m.form.bottom)+'px');
+   assertLayout(m,label);
+   check(!(await panelMoved(p)),label+': the panel did not scroll while the chat opened',await panelMoved(p));
+   await shot(p,'new-visitor-'+variant.replace(/\W+/g,'-')+'-'+name.replace(/\W+/g,'-').toLowerCase());
+   await context.close();
+  }
  }
 
  // Rotating an iPad with the chat open, both ways.
