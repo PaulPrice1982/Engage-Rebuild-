@@ -278,6 +278,17 @@ export function providerBusyTurn(live:any,conversation:any){
  return {line:PROVIDER_BUSY_LINE,form:true};
 }
 
+// Booking options (09/12/2026): the business's own booking link needs no model, so it is still offered when OpenAI cannot
+// answer. On a busy turn, a visitor who asked to book (the same word rules as the planner, bookingAsked: no model call)
+// gets the link whenever the deterministic choice for this step is Send my booking link (previewBooking, the settings
+// booking_options uses). Nothing else changes: the enquiry form and diary keep the busy line and the form, a diary needs
+// the model and availability lookups, and nothing is ever said to be booked.
+export function providerBusyBooksByLink(live:any,conversation:any,text:string){
+ if(live.form?.status==='sent'||minorVisitor(conversation)||conversation?.safeguarding||conversation?.visitor_control)return false;
+ if(!bookingAsked(text)||nameIntroOnly(text)||informationOnly(text))return false;
+ return live.previewBooking(text)?.method==='booking_link';
+}
+
 export async function liveChatTurn(ctx:any){
  const {service,workspace,conversation,token,visitorMessage,visitorText,turnKey,inputRevision,history,channel,engagement,guidance,lock,calendarLive,search,started,onAnswerReady,turnId=''}=ctx;
  const live=liveTools({service,workspace,conversation,engagement,calendarLive,search,channel:channel==='voice'?'voice':'text',
@@ -349,7 +360,12 @@ export async function liveChatTurn(ctx:any){
    onUsage:(usage:any)=>void recordModelUsage(service,workspace,'openai',liveModel(),{status:'live_text',usage:realtimeTokens(usage)},'text')}),{...(retrySleep?{sleep:retrySleep}:{}),signal:ctx.signal||null});
   result=providerOutcome.value;
   if(result?.reply){answer=result.reply;answerStatus='answered';}
-  else if(providerOutcome.failures.length){const busy=providerBusyTurn(live,conversation);answer=busy.line;answerStatus='provider_busy';}
+  else if(providerOutcome.failures.length){
+   // Booking options (09/12/2026): the booking link is still offered when the model is down (providerBusyBooksByLink).
+   const offered:any=providerBusyBooksByLink(live,conversation,visitorText)?await live.run('booking_options',{}).catch(()=>null):null;
+   if(offered?.method==='booking_link'){answer=LINK_REPLY;answerStatus='provider_busy';}
+   else{const busy=providerBusyTurn(live,conversation);answer=busy.line;answerStatus='provider_busy';}
+  }
  }
  // v0.7 live START: a reply may not claim a booking, callback, email or other action the server has not confirmed, and
  // may not ask again for a detail the visitor has settled. String work only, before the reply is released.

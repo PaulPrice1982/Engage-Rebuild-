@@ -13,7 +13,8 @@ import {loadSource} from './helpers/load-source.ts';
 import {bookingMethod,bookingLinkUrl,bookingLinkLabel,privateBookingHost,LINK_REPLY,VOICE_LINK_LINE,VOICE_LINK_RULE} from '../../server/shared/booking-method.ts';
 import {validate,schemas} from '../../server/runtime/schema.ts';
 import {bookingChoice,bookingSettings,appointmentHandling} from '../../server/shared/callback-schema.ts';
-import {liveTools,bookingLine,liveBd} from '../../server/shared/live-chat.ts';
+import {liveTools,bookingLine,liveBd,useLiveTurn,useRetrySleep} from '../../server/shared/live-chat.ts';
+import {providerError,PROVIDER_BUSY_LINE} from '../../server/shared/provider-retry.ts';
 import {buildInstructions,ENQUIRY_ONLY_RULE} from '../../server/shared/live-brain.ts';
 import {digestToken} from '../../server/shared/guardrails.ts';
 import {questionPerformance} from '../../server/shared/detent-memory.ts';
@@ -122,13 +123,23 @@ test('the real API and store, guided handoff on: each of the three options answe
     }
     out.modes[mode]=result;
    }
+   // OpenAI refused on every try (as when the Realtime WebSocket is refused): the link is still offered and saved.
+   const {useLiveTurn,useRetrySleep}=await import('${root}server/shared/live-chat.ts');const {providerError}=await import('${root}server/shared/provider-retry.ts');
+   useRetrySleep(async()=>{});useLiveTurn(async()=>{throw providerError('Live connection refused',{status:429});});
+   out.outage={};
+   for(const mode of ['enquiry','link']){
+    await store.entity('Workspace').update(workspace.id,{appointment_handling:{schema:2,mode,link_url:'${LINK}',link_label:'Book a fitting',changed_at:new Date().toISOString(),changed_by:'owner@example.invalid'}});
+    const turn=await post('converseWithAgent',{key:'ek_booking_options_0001',hostOrigin:ORIGIN,message:'Hello, can I book a bridal appointment please?',turnId:randomUUID(),inputMode:'text'});
+    const bd=turn.data.bd||{},row=turn.data.conversationId?await store.entity('Conversation').get(turn.data.conversationId):{};
+    out.outage[mode]={status:turn.status,error:turn.data.error||'',answer:String(turn.data.answer||''),answerStatus:turn.data.answerStatus,state:bd.state,bookingLink:bd.bookingLink||null,enquiryOnly:bd.enquiryOnly===true,stored:row.bd_state,offeredAt:row.booking_link_offered_at||''};
+   }
   }finally{await new Promise(resolve=>server.close(resolve));await store.closeDatabase().catch(()=>{});rmSync(dir,{recursive:true,force:true});}
   process.stdout.write('BOOKING-OPTIONS '+JSON.stringify(out)+'\\n');process.exit(0);`;
  const {spawnSync}=await import('node:child_process');
  const run=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',child],{cwd:process.cwd(),encoding:'utf8',timeout:120000,env:{...process.env,PORT:''}});
  const line=String(run.stdout).split('\n').find(text=>text.startsWith('BOOKING-OPTIONS '));
  assert.ok(line,'the child run finished: '+String(run.stderr).slice(-2000));
- const {guided,modes}=JSON.parse(line!.slice('BOOKING-OPTIONS '.length));
+ const {guided,modes,outage}=JSON.parse(line!.slice('BOOKING-OPTIONS '.length));
  assert.equal(guided,true,'guided handoff is on');
  for(const mode of ['enquiry','diary','link'])assert.equal(modes[mode].status,200,mode+': '+modes[mode].error);
  assert.equal(modes.enquiry.state,'details_required');assert.equal(modes.enquiry.enquiryOnly,true);assert.equal(modes.enquiry.bookingLink,null);assert.equal(modes.enquiry.bookable,false);
@@ -137,7 +148,54 @@ test('the real API and store, guided handoff on: each of the three options answe
  assert.equal(modes.link.stored,'link_offered','the offer is saved on the real store');assert.ok(Number.isFinite(Date.parse(modes.link.offeredAt)));
  assert.ok(!modes.link.answer.includes(LINK),'the address is never in the reply text');
  assert.deepEqual(modes.link.click,{ok:true,recorded:true});assert.ok(Number.isFinite(Date.parse(modes.link.clickedAt)),'the click is saved on the real store');
+ // Provider down on the real API and store: the link is still offered and saved; the enquiry form choice keeps the form.
+ assert.equal(outage.link.status,200,outage.link.error);assert.equal(outage.link.answerStatus,'provider_busy');assert.equal(outage.link.answer,LINK_REPLY);
+ assert.equal(outage.link.state,'link_offered');assert.deepEqual(outage.link.bookingLink,{url:LINK,label:'Book a fitting'});
+ assert.equal(outage.link.stored,'link_offered');assert.ok(Number.isFinite(Date.parse(outage.link.offeredAt)),'the offer time is saved on the real store');
+ assert.equal(outage.enquiry.status,200);assert.equal(outage.enquiry.answer,PROVIDER_BUSY_LINE);assert.equal(outage.enquiry.enquiryOnly,true);assert.equal(outage.enquiry.bookingLink,null);
 });
+// Booking options (09/12/2026, real-environment run): when OpenAI cannot be reached, a booking request still gets the
+// business's own booking link, which needs no model. Live is simulated as refused on every try (useLiveTurn), the way
+// tests/server/provider-busy.test.ts simulates an unavailable provider; nothing reaches OpenAI.
+async function withRefusedLive(options:any,work:(ctx:any,calls:any[])=>Promise<void>){
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ const calls:any[]=[];
+ try{
+  await withNonGuidedOrigin(async()=>{
+   const ctx=await fixture(options);
+   useRetrySleep(async()=>{});
+   useLiveTurn(async(args:any)=>{calls.push(args);throw providerError('Live connection refused',{status:429});});
+   await work(ctx,calls);
+  });
+ }finally{useLiveTurn(null);useRetrySleep(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}
+const say=async(ctx:any,message:string)=>{const response=await ctx.post(ctx.chat,{message});return {status:response.status,body:await response.json() as any};};
+
+test('provider down: Send my booking link is still offered to a visitor who asks to book',()=>withRefusedLive({workspaceExtra:{appointment_handling:linkChoice}},async(ctx,calls)=>{
+ const {status,body}=await say(ctx,'Can I book a fitting please?');
+ assert.equal(status,200);assert.ok(calls.length>0,'the model was tried and refused');
+ assert.equal(body.answerStatus,'provider_busy','still recorded as an outage turn, never billed');
+ assert.equal(body.answer,LINK_REPLY);assert.doesNotMatch(body.answer,/booked|confirmed|reserved/i,'never claims a time is booked');
+ assert.equal(body.bd?.state,'link_offered');assert.deepEqual(body.bd?.bookingLink,{url:LINK,label:'Book a fitting'},JSON.stringify(body.bd));
+ assert.notEqual(body.bd?.enquiryOnly,true,'no enquiry form instead');
+ const conversation=ctx.tables.Conversation.find((row:any)=>row.id===body.conversationId);
+ assert.equal(conversation.bd_state,'link_offered');assert.ok(Number.isFinite(Date.parse(conversation.booking_link_offered_at)),'the offer time is saved');
+}));
+
+test('provider down: Enquiry form only and Book into our diary keep the busy line and the form; a question keeps the busy line',async()=>{
+ for(const appointment_handling of [choice('enquiry',{link_url:LINK}),choice('diary',{link_url:LINK})]){
+  await withRefusedLive({workspaceExtra:{appointment_handling}},async(ctx)=>{
+   const {status,body}=await say(ctx,'Can I book a fitting please?');
+   assert.equal(status,200);assert.equal(body.answer,PROVIDER_BUSY_LINE,appointment_handling.mode);assert.equal(body.answerStatus,'provider_busy');
+   assert.equal(body.bd?.enquiryOnly,true,appointment_handling.mode+': the enquiry form');assert.equal(body.bd?.bookingLink,undefined);
+  });
+ }
+ await withRefusedLive({workspaceExtra:{appointment_handling:linkChoice}},async(ctx)=>{
+  const {status,body}=await say(ctx,'Do you have the Aurora gown in ivory?');
+  assert.equal(status,200);assert.equal(body.answer,PROVIDER_BUSY_LINE,'not a booking request: the busy line as today');assert.equal(body.bd?.bookingLink,undefined);
+ });
+});
+
 
 // The same writes checked against the schema directly, so a new state or field the real store would refuse fails here
 // even where the in-memory store is used.
@@ -331,6 +389,7 @@ test('help says how the three options work, in plain UK English',async()=>{
  for(const text of ['one setting with three options','collect details with a form (your team confirms)','Save booking link','must start https://','Nothing about the visitor is added to the address',VOICE_LINK_LINE,'never reads out the address','Booking link opened'])assert.ok(book.includes(text),text);
  assert.match(body('calendar-appointment-handling'),/Choose one of three options: Enquiry form only, Book into our Outlook diary or Send my booking link/);
  assert.match(body('conversations'),/Booking link sent/);
+ assert.match(book,/still offered when the assistant is briefly unavailable/);
  assert.match(body('flowchart-step-types'),/not offered while Enquiry form only is chosen, or while nothing has been chosen and an Outlook or Google diary is connected/);
  assert.match(book,/Until a diary is connected and published, this option says Not available yet and why\. Engage reads the diary when you choose the option/);
  assert.match(book,/a step set to Send my booking link gives the booking link you saved earlier\. While Book into our diary is chosen, that saved link is shown under the option, read only/);
