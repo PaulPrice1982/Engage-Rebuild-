@@ -291,3 +291,47 @@ test('staff cannot raise an Ask Detent hand-off, and a suspended customer\'s mem
  assert.equal(suspended.status,403);assert.match(suspended.data.error,/suspended or deleted/);assert.doesNotMatch(suspended.data.error,/account owner/);
  assert.equal((f.tables.SupportRequest||[]).length,0,'nothing was raised');
 });
+
+// Re-audit of 51f4c1f (09/12/2026): passive and impersonal claims, swapped figures and flipped polarity words passed.
+const more={
+ raise:guideLine('ask-detent-talk-to-a-person',/^Send to Detent support raises a normal support request/),save:guideLine('calendar-hours',/Save hours updates the working summary/),
+ numbers:guideLine('message-limits',/a busy minute \(20 messages/),closing:guideLine('calendar-hours',/Closing must be after opening/),popup:guideLine('calendar-hours',/^Saving the popup does not publish/),
+ approve:guideLine('knowledge-review',/Approve for agent makes accurate/),locked:guideLine('account-login',/^After five wrong passwords/),
+};
+test('passive and impersonal claims, swapped figures and flipped polarity words are refused',async()=>{
+ const {mod}=await helpFixture();
+ const refused:[string,string,string][]=[
+  ['Your normal support request was raised with Detent support.',more.raise,'action claim'],
+  ['A normal support request is raised with Detent support.',more.raise,'action claim'],
+  ['Detent support raises a normal support request for you.',more.raise,'action claim'],
+  ['Your working hours were updated and the working summary was saved.',more.save,'action claim'],
+  ['Your working summary got updated with Save hours.',more.save,'action claim'],
+  ['A busy minute is 60 messages in one minute and a long conversation is 20 messages in one conversation.',more.numbers,'figure placement'],
+  ['Closing may be before opening.',more.closing,'negation added'],
+  ['You do not need to publish after saving the popup.',more.popup,'negation added'],
+  ['Approve for agent is optional.',more.approve,'words'],
+  ['Approve for agent is optional and makes accurate reviewed content eligible for answers.',more.approve,'negation added'],
+ ];
+ for(const [answer,cited,why] of refused)assert.equal(mod.groundingProblem(answer,cited),why,answer);
+ for(const [answer,cited] of [
+  ['A busy minute is 20 messages in one minute and a long conversation is 60 messages in one conversation.',more.numbers],
+  ['Closing must be after opening.',more.closing],
+  ['Saving the popup does not publish availability.',more.popup],
+  ['Send to Detent support raises a normal support request.',more.raise],
+ ])assert.equal(mod.groundingProblem(answer,cited),'',answer);
+});
+test('guard: a first-person claim to have done something is refused',async()=>{
+ const {mod}=await helpFixture();
+ assert.equal(mod.groundingProblem('I raised the request with the account owner.',lines.replies),'action claim');
+ assert.equal(mod.groundingProblem('We raised the request with the account owner.',lines.replies),'action claim');
+});
+test('guard: each sentence must share most of its words with a cited sentence',async()=>{
+ const {mod}=await helpFixture();
+ // The first sentence is the guide's own, so 75% of all words still come from it; the second adds a step it never gives.
+ assert.equal(mod.groundingProblem(lines.replies.split('. ')[0]+'. Reopen it from Billing.',lines.replies),'sentence');
+});
+test('guard: a claim the cited passage itself makes is allowed',async()=>{
+ const {mod}=await helpFixture();
+ assert.equal(mod.groundingProblem('After five wrong passwords the account is locked for 15 minutes.',more.locked),'');
+ assert.equal(mod.groundingProblem('After five wrong passwords the account was locked for 15 minutes.',more.locked),'action claim');
+});

@@ -46,52 +46,76 @@ export async function editHelp(service:any,user:any,body:any){
 // in its own words, but only from the help passages it was given. The model must cite the passages it used
 // (server-owned excerpt ids, checked by validateEvidence). groundedWording then compares the wording with the quotes
 // of the CITED passages only, never with other passages that were retrieved but not cited:
-// 1. it may not claim that it, Detent, support or anyone else has done something (unless a cited quote says so);
+// 1. it may not claim that it, Detent, support or anyone else has done or does something for the customer, in any
+//    form ("I raised", "Detent has updated", "was raised", "got updated", "is saved", "raises ... for you"),
+//    unless a cited quote contains exactly that phrase; this is broad on purpose, a false alarm only shows quotes;
 // 2. every web address, bare domain (name.tld) and email address must appear as a whole token in the cited quotes;
 // 3. every figure, with its £, $ or €, its % and its time or size unit as written, must appear as a whole token in
-//    the cited quotes (so "3 days" does not pass on "30 days", nor "50" on "500");
+//    the cited quotes (so "3 days" does not pass on "30 days", nor "50" on "500"), and in each sentence it must
+//    sit among the same words as in the cited sentence it came from (so two figures cannot swap places);
 // 4. at least 75% of its content words must be whole words of the cited quotes;
 // 5. every sentence must share at least 60% of its content words with one cited sentence (or 75% with two cited
 //    sentences it joins);
-// 6. a sentence that says not, never, no, cannot, won't, without, unless, only or stops needs a cited sentence that
-//    says the same about the same things, and a cited sentence that says not, never, no, cannot, won't, without,
-//    unless or only may not be restated without it.
+// 6. a sentence that says not, never, no, cannot, won't, without, unless, only, stops, must, may, should, need to,
+//    before, after, optional, required, avoid, automatically or manually needs a matching cited sentence that says
+//    the same ("can" is allowed on its own), and a cited sentence that says not, never, no, cannot, won't, without,
+//    unless, only or avoid may not be restated without it.
 // This is a wording check, not an understanding of meaning. It stops an answer adding facts, figures, addresses or
-// claims and stops it dropping or adding a negation. A written answer that fails any check is replaced by the cited
+// claims and stops it dropping or adding a negation or turning one of those words around. A written answer that fails any check is replaced by the cited
 // passages themselves, so the customer reads the guide's own words. With no supporting passage it refuses and offers
 // a person.
 export const HELP_FALLBACK='I could not find a verified answer to that in the Engage help guides. Open a suggested guide, or choose Talk to a person to send this conversation to Detent support. I cannot see your account, change settings or look at another customer’s data.';
 const GLUE=new Set(['the','and','for','you','are','can','its','was','has','had','our','any','all','but','may','how','who','why','yes','not','nor','too','via','per','etc','get','got','let','did','does','then','that','this','with','your','from','into','once','when','where','which','will','have','there','here','them','they','what','also','just','first','next','finally','after','before','open','opens','select','choose','press','click','screen','page','pages','button','buttons','menu','step','steps','guide','guides','help','engage','detent','portal','below','above','need','want','sure','like','following','these','those','each','every','more','than','only','make','until','while','about','would','could','should','other','some','both','same','you\'ll','you\'re','it\'s','don\'t','cannot','can\'t','won\'t','there\'s','yourself','again','still','instead','already','means','within','without','unless','never','none','using','used','find','shows','show','appear','appears','section','option','options','left','right','top','bottom','side','under','called','named','field','fields','box','link','links','tab','tabs','window','list','change','changes','set','settings','setting','save','saved','way','ways','time','times','wish','able','unable','possible','available','use','uses','see','go','one','two','it','is','in','on','at','to','of','or','an','be','by','as','if','so','do','no','up','we','me','my','us']);
-const VERB='(?:[a-z]+ed|sent|made|set|done|taken|told|given|put|seen|read|paid|spoken|written)';
+const VERB='(?:[a-z]+ed|sent|made|set|done|taken|told|given|put|seen|read|paid|spoken|written|shown|kept|held|built|sold|found|got|gotten|chosen|left|run|begun|brought|sorted)';
+// Every pattern is global, so each claim in the answer is checked, not only the first.
 const ACTION_CLAIMS=[
- new RegExp('\\b(?:i|i\'ve|i have|i\'ll|i will|we|we have|we\'ve|we\'ll|we will)\\s+(?:now\\s+|just\\s+|already\\s+)?(?:raised|changed|updated|saved|sent|contacted|booked|checked your|looked at your|looked into your|fixed|deleted|created|switched|turned|enabled|disabled|added|removed|escalated|emailed|told|passed|forwarded|reset|unlocked|refunded)\\b','i'),
- new RegExp('\\b(?:has|have)\\s+(?:now\\s+|just\\s+|already\\s+)?been\\s+'+VERB+'\\b','i'),
- new RegExp('\\b(?:detent(?:\\s+support)?|the\\s+(?:detent\\s+)?(?:support\\s+)?team|support|someone|a\\s+person|your\\s+team)\\s+(?:has|have)\\s+(?:now\\s+|just\\s+|already\\s+)?'+VERB+'\\b','i'),
- new RegExp('\\b(?:is|are)\\s+now\\s+'+VERB+'\\s+for\\s+you\\b','i'),
+ new RegExp('\\b(?:i|i\'ve|i have|i\'ll|i will|we|we have|we\'ve|we\'ll|we will)\\s+(?:now\\s+|just\\s+|already\\s+)?(?:raised|changed|updated|saved|sent|contacted|booked|checked your|looked at your|looked into your|fixed|deleted|created|switched|turned|enabled|disabled|added|removed|escalated|emailed|told|passed|forwarded|reset|unlocked|refunded)\\b','gi'),
+ new RegExp('\\b(?:has|have)\\s+(?:now\\s+|just\\s+|already\\s+)?been\\s+'+VERB+'\\b','gi'),
+ new RegExp('\\b(?:detent(?:\\s+support)?|the\\s+(?:detent\\s+)?(?:support\\s+)?team|support|someone|a\\s+person|your\\s+team)\\s+(?:has|have)\\s+(?:now\\s+|just\\s+|already\\s+)?'+VERB+'\\b','gi'),
+ // Passive or impersonal: "was raised", "were updated", "got saved", "is now sent", "are booked".
+ new RegExp('\\b(?:is|are|was|were|got|gets|been)\\s+(?:now\\s+|just\\s+|already\\s+|automatically\\s+)?'+VERB+'\\b','gi'),
+ // Something done "for you", with the words before it: "raises a normal support request for you".
+ /\b(?:[a-z']+\s+){1,4}for\s+you\b/gi,
+ // Detent, support, the team or Engage doing something now: "Detent support raises a request".
+ new RegExp('\\b(?:detent(?:\\s+support)?|support|the\\s+(?:detent\\s+)?(?:support\\s+)?team|someone|a\\s+person|engage|ask\\s+detent)\\s+(?:now\\s+|just\\s+|already\\s+)?(?:raises|updates|saves|changes|sends|fixes|books|contacts|emails|resets|creates|deletes|checks|reviews|handles|escalates|forwards|unlocks|refunds|switches|turns|enables|disables|adds|removes)\\b','gi'),
 ];
 const ADDRESS=/\bhttps?:\/\/[^\s)]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?:\/[^\s)]*)?/gi;
 const UNITS:Record<string,string>={percent:'%',second:'second',sec:'second',minute:'minute',min:'minute',hour:'hour',hr:'hour',day:'day',week:'week',month:'month',year:'year',mb:'mb',gb:'gb',kb:'kb',am:'am',pm:'pm'};
 const FIGURE=/[£$€]?\d+(?:[.,:]\d+)*(?:\s*-?\s*(?:%|(?:per\s*cent|percent|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|mb|gb|kb|am|pm)\b))?/gi;
-const NEGATIONS:[string,RegExp][]=[['not',/\b(?:not|never|no|cannot|nobody|nothing|none|neither|nor)\b|n't\b/],['without',/\bwithout\b/],['unless',/\bunless\b/],['only',/\bonly\b/],['stop',/\b(?:stop|stops|stopped|stopping|cease|ceases|ceased|halt|halts|halted)\b/]];
+const NEGATIONS:[string,RegExp][]=[['not',/\b(?:not|never|no|cannot|nobody|nothing|none|neither|nor)\b|n't\b/],['without',/\bwithout\b/],['unless',/\bunless\b/],['only',/\bonly\b/],['stop',/\b(?:stop|stops|stopped|stopping|cease|ceases|ceased|halt|halts|halted)\b/],
+ // Polarity words added after the re-audit of 09/12/2026: a flipped one (must to may, before to after, optional to
+ // required, automatically to manually) is a word the cited sentence does not have.
+ ['must',/\bmust\b|\bmustn't\b/],['may',/\bmay\b/],['should',/\bshould(?:n't)?\b/],['can',/\bcan(?:not|'t)?\b/],['need',/\bneeds?\s+to\b|\bha(?:ve|s)\s+to\b/],
+ ['before',/\bbefore\b/],['after',/\bafter\b/],['optional',/\boptional(?:ly)?\b/],['required',/\brequire[sd]?\b/],['avoid',/\bavoid(?:s|ed|ing)?\b/],
+ ['automatic',/\bautomatic(?:ally)?\b/],['manual',/\bmanual(?:ly)?\b/]];
+// "can" may be added (it restates an instruction); the rest must be in the cited sentence. Leaving out "stops" or a
+// modal is allowed; leaving out not, without, unless, only or avoid is not ("avoid" may become a not).
+const ADDABLE=new Set(['can']),KEPT=new Set(['not','without','unless','only','avoid']);
 const plain=(text:string)=>String(text||'').replace(/[’‘]/g,'\'').toLowerCase();
 const stem=(word:string)=>{const base=word.replace(/'s$/,'');const cut=base.replace(/(?:ing|ed|es|s|ly)$/,'');return cut.length>=4?cut:base;};
 const contentWords=(text:string)=>(text.match(/[a-z]+(?:'[a-z]+)?/g)||[]).filter(word=>word.length>=3&&!GLUE.has(word)).map(stem);
 const addresses=(text:string)=>(text.match(ADDRESS)||[]).map(token=>token.replace(/[.,;:)\/]+$/,''));
 const figure=(raw:string)=>{const match=raw.replace(/[\s-]+/g,'').match(/^([£$€]?\d[\d.,:]*)(.*)$/)!,rest=match[2];const unit=rest==='%'||rest==='percent'?'%':(UNITS[rest]||UNITS[rest.replace(/s$/,'')]||rest);return {whole:match[1]+(unit?' '+unit:''),bare:match[1]};};
 const negationsOf=(text:string)=>new Set(NEGATIONS.filter(([,pattern])=>pattern.test(text)).map(([name])=>name));
+// Each figure with the words of its clause and the clause before it, so a figure can be matched to what it counts.
+function figuresIn(sentence:string){
+ const clauses=sentence.split(/[,;:()]|\s(?:and|or|but)\s/),found:{whole:string,bare:string,context:Set<string>}[]=[];
+ clauses.forEach((clause,i)=>{for(const raw of clause.match(FIGURE)||[]){const value=figure(raw);found.push({...value,context:new Set([...contentWords(clause),...contentWords(clauses[i-1]||'')])});}});
+ return found;
+}
 // Sentences with fewer than two content words ("No." or "Yes, you can.") are read with the sentence after them.
 function sentencesOf(text:string){
  const parts=text.split(/(?<=[.!?])\s+|\n+/).map(part=>part.trim()).filter(Boolean),out:string[]=[];let carry='';
  for(const part of parts){const joined=(carry?carry+' ':'')+part;if(contentWords(joined).length<2){carry=joined;continue;}out.push(joined);carry='';}
  if(carry){if(out.length)out[out.length-1]+=' '+carry;else out.push(carry);}
- return out.map(sentence=>({text:sentence,words:new Set(contentWords(sentence)),negations:negationsOf(sentence)}));
+ return out.map(sentence=>({text:sentence,words:new Set(contentWords(sentence)),negations:negationsOf(sentence),figures:figuresIn(sentence)}));
 }
 export const GROUNDING={wordShare:0.75,sentenceShare:0.6,restate:0.5};
 // The first check a written answer fails, or '' when it passes them all. Kept apart so the tests can show each one.
 export function groundingProblem(answer:string,citedQuotes:string){
  const original=String(answer||'').trim();if(original.length<15||original.length>1500)return 'length';
  const text=plain(original),cited=plain(citedQuotes);if(!cited.trim())return 'no citation';
- for(const pattern of ACTION_CLAIMS){const claim=text.match(pattern);if(claim&&!cited.includes(claim[0]))return 'action claim';}
+ for(const pattern of ACTION_CLAIMS)for(const claim of text.matchAll(pattern))if(!cited.includes(claim[0]))return 'action claim';
  const citedAddresses=new Set(addresses(cited));
  for(const token of addresses(text))if(!citedAddresses.has(token))return 'address';
  const prose=text.replace(ADDRESS,' '),citedProse=cited.replace(ADDRESS,' ');
@@ -99,19 +123,22 @@ export function groundingProblem(answer:string,citedQuotes:string){
  for(const raw of prose.replace(/^\s*\d{1,2}[.)]\s+/gm,' ').match(FIGURE)||[])if(!citedFigures.has(figure(raw).whole))return 'figure';
  const words=contentWords(prose),known=new Set(contentWords(citedProse));
  if(!words.length||words.filter(word=>known.has(word)).length/words.length<GROUNDING.wordShare)return 'words';
- const mine=sentencesOf(prose),theirs=sentencesOf(citedProse);
+ const steps=(value:string)=>value.replace(/^\s*\d{1,2}[.)]\s+/gm,' ');
+ const mine=sentencesOf(steps(prose)),theirs=sentencesOf(steps(citedProse));
  const shared=(a:Set<string>,b:Set<string>)=>[...a].filter(word=>b.has(word)).length;
  const within=(a:Set<string>,b:Set<string>)=>[...a].every(item=>b.has(item));
  for(const sentence of mine){
   if(!sentence.words.size)continue;
   // One cited sentence holding most of its words, or two cited sentences it joins holding at least 75% of them.
-  const near:{words:Set<string>,negations:Set<string>}[]=theirs.filter(source=>shared(sentence.words,source.words)/sentence.words.size>=GROUNDING.sentenceShare);
-  theirs.forEach((one,i)=>theirs.slice(i+1).forEach(two=>{const words=new Set([...one.words,...two.words]);if(shared(sentence.words,words)/sentence.words.size>=GROUNDING.wordShare)near.push({words,negations:new Set([...one.negations,...two.negations])});}));
+  const near:{words:Set<string>,negations:Set<string>,figures:{whole:string,bare:string,context:Set<string>}[]}[]=theirs.filter(source=>shared(sentence.words,source.words)/sentence.words.size>=GROUNDING.sentenceShare);
+  theirs.forEach((one,i)=>theirs.slice(i+1).forEach(two=>{const words=new Set([...one.words,...two.words]);if(shared(sentence.words,words)/sentence.words.size>=GROUNDING.wordShare)near.push({words,negations:new Set([...one.negations,...two.negations]),figures:[...one.figures,...two.figures]});}));
   if(!near.length)return 'sentence';
-  if(!near.some(source=>within(sentence.negations,source.negations)))return 'negation added';
-  // Leaving out a "stops" is allowed (it is often reworded as "no longer"); leaving out not, without, unless or only is not.
-  for(const source of theirs){const kept=[...source.negations].filter(name=>name!=='stop');if(!kept.length||!source.words.size)continue;const both=shared(sentence.words,source.words);
-   if(both/source.words.size>=GROUNDING.restate&&both/sentence.words.size>=0.5&&!within(new Set(kept),sentence.negations))return 'negation dropped';}
+  const added=new Set([...sentence.negations].filter(name=>!ADDABLE.has(name)));
+  if(added.size&&!near.some(source=>within(added,source.negations)))return 'negation added';
+  // Each figure must be one the matched cited sentence has, among at least half of the same words.
+  for(const value of sentence.figures)if(!near.some(source=>source.figures.some(other=>(other.whole===value.whole||other.bare===value.whole)&&(!value.context.size||shared(value.context,other.context)/value.context.size>=0.5))))return 'figure placement';
+  for(const source of theirs){const kept=[...source.negations].filter(name=>KEPT.has(name));if(!kept.length||!source.words.size)continue;const both=shared(sentence.words,source.words);
+   if(both/source.words.size>=GROUNDING.restate&&both/sentence.words.size>=0.5&&!kept.every(name=>sentence.negations.has(name)||(name==='avoid'&&sentence.negations.has('not'))))return 'negation dropped';}
  }
  return '';
 }
