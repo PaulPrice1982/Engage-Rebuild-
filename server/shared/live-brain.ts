@@ -21,6 +21,7 @@ import {numbersIn} from './conversation-web.ts';
 import {conceptFor} from './conversation-state.ts';
 import {contactRule,LIVE_VOICE_CONTACT_RULE} from './form-details.ts';
 import {voiceSentenceLimit} from './voice-style.ts';
+import {VOICE_LINK_RULE} from './booking-method.ts';
 // v0.7 seller START
 import {personalityBlock} from './seller-style.ts';
 // v0.7 seller END
@@ -135,7 +136,8 @@ if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts 
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
  if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
  // v0.7 live END
- if(booking?.method==='booking_link')lines.push('This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen.');
+ // Booking options (09/12/2026): in a voice call the button goes in the chat and the address is never spoken.
+ if(booking?.method==='booking_link')lines.push(channel==='voice'?VOICE_LINK_RULE:'This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen. Never write out the web address.');
  // Appointment booking switched off (or no live calendar): booking_options gives a form for the team to contact the
  // visitor, so the assistant never offers or promises times.
  if(booking?.method==='callback_request')lines.push('BOOKING METHOD: this business does not book appointment times in this chat. When the visitor wants to book, arrange something or be contacted, booking_options gives them a form so the team can contact them. Unless booking_options returns available times in this turn, never offer, list or suggest times or slots, and never say anything is booked or reserved: say the team will be in touch to arrange it.');

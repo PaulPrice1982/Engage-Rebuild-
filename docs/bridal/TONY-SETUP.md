@@ -158,9 +158,9 @@ name, email or phone in typed chat. The form collects those.
    the published form only; until you publish, the form stays as it was.
 2. The seven *Bridal:* questions were published with the enquiry setup when the wizard finished (Step 1.7). This
    release has no console page to edit them afterwards: if the customer wants one left out, ask Tom.
-3. Whether visitors pick a time is one setting, **How appointment requests are handled**, on **Calendar**. In
-   **Enquiry setup**, **How visitors book**, leave **Use How appointment requests are handled** selected (it follows
-   the Calendar setting). Leave it on **Enquiry form only** for now: no times are offered, visitors fill in the
+3. How visitors book is one setting, **How appointment requests are handled**, in **Enquiry setup**, **How visitors
+   book**, with three options: **Enquiry form only**, **Book into our Outlook diary** and **Send my booking link**.
+   Leave it on **Enquiry form only** for now: no times are offered, visitors fill in the
    enquiry form and the team arranges the time. Step 7.6 switches it to **Book into our Outlook diary** once Outlook
    is connected.
    The enquiry form asks **What would you like?**: **An appointment** or **A callback**, starting on what the visitor

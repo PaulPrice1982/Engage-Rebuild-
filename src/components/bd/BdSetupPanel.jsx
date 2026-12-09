@@ -45,7 +45,7 @@ export default function BdSetupPanel({workspace}){
    <h2 className="ep-step-title"><span className="ep-step-no" aria-hidden="true">1</span>How visitors book</h2>
    {error&&<p role="alert" className="ep-error mt-3">{error}</p>}
    {meta?<fieldset disabled={busy}><BdHandoffSettings part="booking" workspace={workspace} meta={meta} onChange={setMeta}/></fieldset>:loading}
-   <div className="ep-card-actions"><p className="ep-card-actions-note">Covers the booking method, booking link and service name. How appointment requests are handled saves as soon as you choose.</p><Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save booking choices'}</Button></div>
+   <div className="ep-card-actions"><p className="ep-card-actions-note">Covers the service name. How appointment requests are handled saves as soon as you choose, and your booking link when you choose Save booking link.</p><Button type="submit" disabled={busy||!meta}><Save className="mr-1.5 h-4 w-4"/>{busy?'Saving…':'Save booking choices'}</Button></div>
   </form>
   <CallbackSettings workspace={workspace} step={2}/>
   <QualificationQuestions workspace={workspace} step={3}/>

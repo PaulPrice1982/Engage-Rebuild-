@@ -11,8 +11,8 @@ import {recordFacts,factsContext,liveFactsContext,readState,contactStatements} f
 import {FORM_DETAILS_LINE,VOICE_FORM_LINE,formReply,typedName} from './form-details.ts';
 import {announceFormChange,readLiveForm,openForm,callbackFormFields,APPOINTMENT_FORM_FIELDS,formFieldFor,formAwareFollowUps,formPrefillFor,formInstructions,mentionsForm} from './live-form.ts';
 import {selectRoute,advance,allowedFollowUps,classifyIntent,classifyIntents,webPosition,setWebPosition,webEnabled,guardPosition,noteVisitorAsked} from './conversation-web.ts';
-import {bookingMethod,LINK_REPLY} from './booking-method.ts';
-import {appointmentTypes,appointmentHandling,chosenHandling,bookingLinkAllowed,withoutBookingLink} from './callback-schema.ts';
+import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from './booking-method.ts';
+import {appointmentTypes,appointmentHandling,chosenHandling,bookingSettings} from './callback-schema.ts';
 import {finishTurn,isCurrentRevision,isAnonymised} from './conversation-turns.ts';
 import {recordAnswers} from './bd.ts';
 import {conceptLabel} from './live-labels.ts';
@@ -75,8 +75,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
  // calendar method is left as it was (it is not live in production: LIVE_BOOKING_IMPLEMENTED in calendar.ts).
  if(appointments!=='diary'&&(chosenHandling(workspace)||conversation?.callback_config?.provider))calendarLive=false;
  self.appointments=appointments;
- // Under "Enquiry form only" the business's own booking link is not offered either (no self-booking anywhere).
- const bookingMeta=bookingLinkAllowed(workspace,conversation?.callback_config)?(engagement?.meta||{}):withoutBookingLink(engagement?.meta);
+ // The one booking choice (Enquiry form only, the diary or "Send my booking link", callback-schema.ts bookingSettings),
+ // with the link saved with it. Under "Enquiry form only" the business's own booking link is not offered.
+ const bookingMeta=bookingSettings(workspace,engagement?.meta,conversation?.callback_config);
  self.graph=graph;self.booking={...bookingMethod(bookingMeta,{calendarLive}),appointments};self.channel=channel;
  // Spec v3.2 D3: whether the callback form is on the visitor's screen. It stays on screen across later turns until a
  // request is saved, so details the visitor types afterwards can still be put into it.
@@ -116,7 +117,9 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
   if(minorVisitor(conversation))return {method:'not_available'};
   if(self.form?.status==='sent'&&!CHANGE_WORDS.test(String(text||'')))return {method:'already_sent'};
   const node=self.position.node&&graph?(graph.nodes||[]).find((n:any)=>n.id===self.position.node):null;
-  return {method:(node?bookingMethod(engagement?.meta||{},{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking).method};
+  // Booking options (09/12/2026): the same settings booking() uses. It read the raw Enquiry setup before, so under
+  // Enquiry form only a link step previewed as the link while booking() then gave the form.
+  return {method:(node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking).method};
  };
  self.run=async(name:string,args:any)=>runTool(name,args,{
   questions:engagement?.questions||[],
@@ -170,7 +173,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    const method=node?bookingMethod(bookingMeta,{calendarLive,stepOutcome:String(node.outcome||'')}):self.booking;
    if(method.method!=='callback_request'){self.formShown=false;if(self.form?.status==='open'){self.form=null;self.formDirty=true;}}
    self.keptBd=null;
-   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:'A booking button is now on their screen.'};}
+   if(method.method==='booking_link'){self.bd={state:'link_offered',bookingLink:{url:method.url,label:method.label},handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'booking_link',tell_visitor:channel==='voice'?'A booking button is now in the chat on their screen. Say exactly: "'+VOICE_LINK_LINE+'" Never read out, spell out or describe the web address, and do not ask for their name, email address or phone number.':'A booking button is now on their screen. Do not write out the web address.'};}
    if(method.method==='calendar'){self.bd={state:'finding_time',calendar:{live:true},calendarReady:true,handoff:'accepted'};self.keptBd={...self.bd,kept:true};return {method:'calendar',tell_visitor:'Available times are now on their screen to choose from.'};}
    // A visitor asking to be called back gets the callback form (with times from the business's calendar); any other
    // booking request gets the appointment form. Words only: the visitor's own message, never the model's.
@@ -223,7 +226,7 @@ export function inferType(types:{label:string}[],said:any,visitorText:any){
 export function bookingLine(result:any,channel:'text'|'voice'){
  if(result?.method==='callback_request')return channel==='voice'?VOICE_FORM_LINE:FORM_DETAILS_LINE;
  if(result?.method==='calendar')return channel==='voice'?'The available times are on your screen now, so you can choose one that suits you.':'You can choose a time that suits you from the times below.';
- if(result?.method==='booking_link')return channel==='voice'?'There\'s a booking button on your screen now.':LINK_REPLY;
+ if(result?.method==='booking_link')return channel==='voice'?VOICE_LINK_LINE:LINK_REPLY;
  if(result?.method==='already_sent')return ALREADY_SENT_LINE;
  return '';
 }

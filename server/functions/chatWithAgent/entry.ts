@@ -21,7 +21,7 @@ import {lowRiskAnswer,riskBasedChecksEnabled} from '../../shared/risk-check.ts';
 import {similarQuestions,warmCandidates} from '../../shared/instant-match.ts';
 import {removedQuestion} from '../../shared/instant-replies.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
-import {bookingMethod,LINK_REPLY} from '../../shared/booking-method.ts';
+import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from '../../shared/booking-method.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
 import {answerFirstEnabled,answerFirstBlocked,instantAnswer} from '../../shared/answer-first.ts';
@@ -758,7 +758,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      // v0.10: how this visitor books: the business's chosen method, or the current step's own outcome in its flow.
      // Under "Enquiry form only" the business's own booking link is not offered (shared/callback-schema.ts).
      const linkRule=await import('../../shared/callback-schema.ts').catch(()=>null);
-     const booking=bookingMethod(!linkRule||linkRule.bookingLinkAllowed(workspace,conversation?.callback_config)?config.meta:linkRule.withoutBookingLink(config.meta),{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'});
+     // Booking options (09/12/2026): the one booking choice and the link saved with it (bookingSettings). Times are offered
+     // only while the diary is the choice, or while nothing is chosen and no diary is published (as Live does).
+     const bookingMeta=linkRule?linkRule.bookingSettings(workspace,config.meta,conversation?.callback_config):config.meta;
+     const timesAllowed=!linkRule||linkRule.appointmentHandling(workspace,conversation?.callback_config)==='diary'||!(linkRule.chosenHandling(workspace)||conversation?.callback_config?.provider);
+     const booking=bookingMethod(bookingMeta,{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'&&timesAllowed});
      const calendarLive=booking.method==='calendar';
      let question=null,state='answering',detailsRequired=false;
      const webAllowed=webNode&&Array.isArray(webNode.follow_up_concepts)?new Set(allowedFollowUps(webNode,answeredState(visitorState))):null;
@@ -806,7 +810,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
      // A session that already holds an appointment can see it, move it or cancel it from the thread.
      const appointment=listRows(await service.entities.Booking.filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',3)).find(item=>item.state!=='failed')||null;
-     bd={state,version:config.version,mode:config.meta.booking_mode||'callback_request',calendarReady:calendarLive,
+     bd={state,version:config.version,mode:bookingMeta.booking_mode||'callback_request',calendarReady:calendarLive,
       calendar:{live:calendarLive,reason:calendar.reason||''},
       booking:appointment?{id:appointment.id,lead_id:appointment.lead_id||'',state:appointment.state,slot_start:appointment.slot_start,slot_label:slotLabel(appointment.slot_start,appointment.timezone||'Europe/London',workspace.time_format),timezone:appointment.timezone||''}:null,
       collectedFields:config.questions.filter(item=>item.enabled!==false&&item.collect_in_form).map(item=>({key:item.key,label:item.label||item.key,answer_type:item.answer_type,choices:item.choices||[],required:item.required_mode!=='optional'})),question:bdQuestionPayload(question),handoff:flags.handoff||'',detailsRequired,bookingLink:state==='link_offered'&&booking.method==='booking_link'?{url:booking.url,label:booking.label}:null,declined:flags.handoff==='declined',
@@ -842,7 +846,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   else if(humanRequest&&!handoffSourceId&&!grounded&&(contactOnly||domain==='uncertain'&&!needsClarification)){answer=HANDOFF_SUBJECT_QUESTION;answerStatus='clarification';needsClarification=true;}
   else if(guided&&bd?.declined&&!grounded&&!smallTalk&&/^(?:no|not now|not yet|maybe later)\b/i.test(message)){answer='Understood.';sources=[];knowledgeUsed=[];grounded=false;answerStatus='handoff_declined';}
   // v0.10: the business books through its own page; the reply points to the button the widget shows.
-  if(bd?.bookingLink&&!grounded&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope){answer=LINK_REPLY;answerStatus='handoff';}
+  // A voice call is told the button is in the chat on their screen; the address is never said (VOICE_LINK_LINE).
+  if(bd?.bookingLink&&!grounded&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope){answer=channel==='voice'?VOICE_LINK_LINE:LINK_REPLY;answerStatus='handoff';}
   if(guidedHandoffEnabled()&&bd&&!grounded&&!smallTalk){
    // Spec v3.2 D3: a typed conversation points to the on-screen form, once, and never asks for the details in chat.
    if(bd.detailsRequired&&!bd.requestPreserved&&channel!=='voice'){answer=FORM_DETAILS_LINE;answerStatus='handoff';}
