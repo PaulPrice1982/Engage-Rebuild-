@@ -288,8 +288,10 @@ export function providerBusyTurn(live:any,conversation:any){
 // order"), which need the team, not a booking page. Only an appointment request (schedulingIntent) or an explicit book /
 // make a booking / appointment wording counts here; a refund, return, delivery, order, cancellation or change, or a
 // "don't want to book", keeps the busy line and the enquiry form.
-const LINK_BOOKING_ASK=/\b(?:book|make\s+an?\s+(?:booking|appointment)|(?:want|like|need|get|have|arrange|schedule|request)\s+an?\s+appointment)\b/i;
-const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?)\b|\b(?:don'?t|do not|not|never|no)\b[^.?!]{0,20}\bbook/i;
+// Re-audit of 6736b72: "book" counts only with an ask around it ("can I book", "want to book", "book me in", "book a
+// fitting"), so "your look book" or "I have an appointment tomorrow" never gives the link; "have" is not an ask.
+const LINK_BOOKING_ASK=/\b(?:(?:can|could|may)\s+i\s+book|(?:want|like|love|need)\s+to\s+book|book\s+(?:me|us|in|a|an|my|one)|make\s+an?\s+(?:booking|appointment)|(?:want|like|need|get|arrange|schedule|request)\s+an?\s+appointment)\b/i;
+const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?)\b|\b(?:don'?t|do not|not)\s+(?:want|need|ready)\b[^.?!]{0,20}\bbook/i;
 export const linkBookingAsked=(text:any)=>{
  const said=withoutNameIntro(text).replace(/[\u2018\u2019]/g,"'");
  if(NOT_A_BOOKING.test(said))return false;

@@ -186,7 +186,9 @@ test('provider down: Send my booking link is still offered to a visitor who asks
 // Audit of 2de7ff3: a contact request that is not an appointment (a refund, a return, an order, a delivery, someone to
 // speak to) keeps the busy line and the enquiry form during an outage, even with Send my booking link chosen.
 test('provider down: a contact request that is not an appointment keeps the busy line and the form',async()=>{
- for(const message of ['Please contact me about my refund','Can I arrange a return for my dress?','Can I speak to someone about my order?','Can I schedule a delivery for Friday?','I\'d like to arrange a refund']){
+ for(const message of ['Please contact me about my refund','Can I arrange a return for my dress?','Can I speak to someone about my order?','Can I schedule a delivery for Friday?','I\'d like to arrange a refund',
+  // Re-audit of 6736b72: an existing appointment or a "look book" is not a booking request.
+  'Hi, I have an appointment tomorrow at 2, running late','I loved your look book, have you got it in ivory?','I have an appointment on Saturday, where do I park?']){
   await withRefusedLive({workspaceExtra:{appointment_handling:linkChoice}},async(ctx)=>{
    const {status,body}=await say(ctx,message);
    assert.equal(status,200,message);assert.equal(body.answer,PROVIDER_BUSY_LINE,message);assert.equal(body.answerStatus,'provider_busy',message);
@@ -195,8 +197,8 @@ test('provider down: a contact request that is not an appointment keeps the busy
   });
  }
  // The word rules on their own (no model call): appointment wording gives the link, everything else does not.
- for(const text of ['Can I book a fitting please?','Book me in for Saturday','I would like an appointment','Can I make a booking?','Can I schedule a fitting?'])assert.equal(linkBookingAsked(text),true,text);
- for(const text of ['Call me back please','Can I cancel my booking?','I don\u2019t want to book yet','Can I book a delivery slot?','Call me Jane'])assert.equal(linkBookingAsked(text),false,text);
+ for(const text of ['Can I book a fitting please?','Book me in for Saturday','I would like an appointment','Can I make a booking?','Can I schedule a fitting?','Can I book?','No worries, can I book a fitting?'])assert.equal(linkBookingAsked(text),true,text);
+ for(const text of ['Call me back please','Can I cancel my booking?','I don\u2019t want to book yet','Can I book a delivery slot?','Call me Jane','I\'m not ready to book','Hi, I have an appointment tomorrow at 2, running late','I loved your look book, have you got it in ivory?','I have an appointment on Saturday, where do I park?'])assert.equal(linkBookingAsked(text),false,text);
  const tools=live({workspace:{appointment_handling:linkChoice},text:'Please contact me about my refund'});
  assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic'},'Please contact me about my refund'),false);
  assert.equal(providerBusyBooksByLink(tools,{id:'c-synthetic'},'Can I book a fitting please?'),true);
