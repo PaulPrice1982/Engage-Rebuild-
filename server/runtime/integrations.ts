@@ -14,7 +14,10 @@ export async function sendEmail({log,...message}:any){
  if(!log)return deliverEmail(message);
  return sendRecorded({entities:entities()},deliverEmail,message,log);
 }
-async function deliverEmail({to,subject,body,html:givenHtml=undefined,template_name,variables={},attachments=undefined}:any){
+// replyTo: one plain address (the business's contact email on a visitor email), so a reply reaches the business.
+const REPLY_TO=/^[^\s<>@,;"]+@[^\s<>@,;"]+\.[^\s<>@,;"]+$/;
+async function deliverEmail({to,subject,body,html:givenHtml=undefined,template_name,variables={},attachments=undefined,replyTo=undefined}:any){
+ const reply=typeof replyTo==='string'&&replyTo.length<=254&&REPLY_TO.test(replyTo)?replyTo:undefined;
  if(process.env.ENGAGE_LOCAL_TEST==='true'){
   // Local test outbox: each message is written whole in outbox.staging, then renamed into outbox, so a reader never sees
   // a half-written message (the background job runner sends while tests read the outbox; a partial file broke readers
@@ -22,14 +25,14 @@ async function deliverEmail({to,subject,body,html:givenHtml=undefined,template_n
   const root=process.env.LOCAL_DATA_DIR||'var/local-test',directory=path.join(root,'outbox'),staging=path.join(root,'outbox.staging');
   await mkdir(directory,{recursive:true});await mkdir(staging,{recursive:true});
   const name=Date.now()+'-'+randomBytes(6).toString('hex')+'.json';
-  await writeFile(path.join(staging,name),JSON.stringify({to,subject,body,...(givenHtml?{html:givenHtml}:{}),template_name,variables,attachments:attachments?.map((a:any)=>({filename:a.filename,bytes:a.content?.length||0})),created_at:new Date().toISOString()},null,2));
+  await writeFile(path.join(staging,name),JSON.stringify({to,subject,body,...(reply?{replyTo:reply}:{}),...(givenHtml?{html:givenHtml}:{}),template_name,variables,attachments:attachments?.map((a:any)=>({filename:a.filename,bytes:a.content?.length||0})),created_at:new Date().toISOString()},null,2));
   await rename(path.join(staging,name),path.join(directory,name));return {sent:true,local:true};
  }
 
  // v0.7 handover: a caller may pass its own html (every visitor value in it already escaped).
  let html=givenHtml;if(template_name){if(!['BookingConfirmed','BookingChanged','BookingAttention'].includes(template_name))throw new Error('Unknown email template');html=await readFile(new URL('../emails/'+template_name+'.html',import.meta.url),'utf8');for(const[k,v]of Object.entries(variables))html=html.replaceAll('{{'+k+'}}',String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!)));}
  // v0.7 handoff stream: approved content PDFs are attached (attachments are passed straight to the SMTP sender).
- await smtpSettings.send({to,subject,text:body,html,...(attachments?{attachments}:{})});return {sent:true};
+ await smtpSettings.send({to,subject,text:body,html,...(reply?{replyTo:reply}:{}),...(attachments?{attachments}:{})});return {sent:true};
 }
 // accept(text) lets the caller refuse a file before it is stored (for example example conversations, which are not
 // knowledge); a refused file is never written to private storage and has no file_uri.

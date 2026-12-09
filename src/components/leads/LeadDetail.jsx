@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, BadgeCheck, Loader2, StickyNote } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
@@ -11,9 +11,14 @@ import { useToast } from '@/components/ui/use-toast';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import LeadAnswers from './LeadAnswers';
 import HandoverPanel from '@/components/handover/HandoverPanel';
+import MoveBookingDialog from '@/components/calendar/MoveBookingDialog';
 
 const STAGES = [['new', 'New'], ['qualifying', 'Qualifying'], ['qualified', 'Qualified'], ['follow_up', 'Follow up'], ['converted', 'Converted'], ['closed', 'Closed']];
 const CALLBACKS = [['none', 'No callback'], ['requested', 'Requested'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['cancelled', 'Cancelled'], ['completed', 'Completed'], ['no_show', 'No show']];
+// A booking that still holds its time (Scheduled, Contacted or Needs follow-up, and reserved) and has not started yet
+// can be moved. Detent staff (staff) do not see Move booking.
+const MOVABLE_STATUSES = ['Scheduled', 'Contacted', 'Needs follow-up'];
+const movable = (booking) => MOVABLE_STATUSES.includes(booking?.status) && booking.reservation === 'reserved' && Date.parse(booking.start) > Date.now();
 const labelOf = (rows, value, fallback) => (rows.find(([key]) => key === value) || [null, fallback])[1];
 
 const Section = ({ title, children }) => (
@@ -23,8 +28,10 @@ const Section = ({ title, children }) => (
   </section>
 );
 
-export default function LeadDetail({ workspace, leadId, onClose }) {
- const {formatDateTime}=useRegionalFormat();
+export default function LeadDetail({ workspace, leadId, onClose, staff = false }) {
+ const {formatDateTime,formatBookingTime}=useRegionalFormat();
+  // The lead's booked time in the calendar's time zone, 12 or 24 hour as the workspace chose, with "UK time" wording.
+  const bookedAt = (value, zone) => formatBookingTime(value, zone);
   const { toast } = useToast();
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -32,6 +39,9 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
   const [note, setNote] = useState('');
   const [owner, setOwner] = useState({ email: '', name: '' });
   const [nextAction, setNextAction] = useState('');
+  const [moving, setMoving] = useState(false);
+  // Focus goes back to Move booking when the move window closes.
+  const moveOpener = useRef(null);
 
   const load = useCallback(async () => {
     setError('');
@@ -74,7 +84,7 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
   }
   if (!data) return <p className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading lead…</p>;
 
-  const { lead, answers, messages, activity } = data;
+  const { lead, answers, messages, activity, booking } = data;
   const callback=lead.request_type==='callback'||!(lead.appointment_request||lead.request_type==='enquiry'||lead.source==='enquiry');
   const inbound = messages.filter((message) => message.role === 'visitor').length;
 
@@ -139,6 +149,18 @@ export default function LeadDetail({ workspace, leadId, onClose }) {
         </div>
 
         <div className="space-y-10">
+          {booking && (
+            <Section title="Booking">
+              <div className="space-y-3 rounded-sm border border-border p-5 text-sm">
+                <p>{booking.start ? bookedAt(booking.start, booking.timezone) : 'No time booked'}</p>
+                <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.reservation === 'reserved' ? 'Confirmed' + (booking.status !== 'Scheduled' ? ', ' + booking.status.toLowerCase() : '') : 'Awaiting confirmation'}</p>
+                {booking.movedFrom && <p className="text-muted-foreground">Moved from {bookedAt(booking.movedFrom, booking.timezone)}</p>}
+                {staff ? null : movable(booking) ? <Button ref={moveOpener} size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : !(Date.parse(booking.start) > Date.now()) ? 'This booking time has passed.' : ['processing', 'unknown'].includes(booking.reservation) ? 'The diary has not confirmed this booking yet. Check it here first, then move it.' : 'This booking cannot be moved.'}</p>}
+              </div>
+              {moving && <MoveBookingDialog workspace={workspace} booking={{ id: booking.id, start: booking.start, timezone: booking.timezone, name: booking.name }} returnFocus={() => moveOpener.current?.focus()} onClose={() => setMoving(false)} onMoved={async (_moved, message) => { setMoving(false); toast({ title: 'Booking moved', description: message }); await load(); }} />}
+            </Section>
+          )}
+
           <Section title="Stage and ownership">
             <div className="space-y-5 rounded-sm border border-border p-5">
               <div className="space-y-2">

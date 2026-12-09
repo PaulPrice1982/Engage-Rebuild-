@@ -197,7 +197,10 @@ export default async function (req) {
         confidence: answer.confidence, confirmed: answer.confirmed === true, at: answer.answered_at,
         quotes: (answer.evidence_message_ids || []).map((id) => messages.find((message) => message.id === id)?.content).filter(Boolean),
       }));
-      return Response.json({ lead, answers: evidence, messages, activity, approvedOwners:approvedOwners(workspace) });
+      // The lead's booking (made when the team confirmed a time), so the lead can show it and offer Move booking.
+      const held = lead.appointment_id ? await service.entities.CallbackRequest.get(String(lead.appointment_id)).catch(() => null) : null;
+      const booking = held && held.workspace_id === workspace.id ? { id: held.id, start: held.start || '', end: held.end || '', timezone: held.move_zone || held.config?.timezone || held.timezone || '', status: held.status || '', reservation: held.reservation_state || '', provider: held.provider || '', kind: held.appointment_kind || 'callback', name: held.name || lead.name || '', movedFrom: held.moved_at ? held.previous_start || '' : '' } : null;
+      return Response.json({ lead, answers: evidence, messages, activity, booking, approvedOwners:approvedOwners(workspace) });
     }
 
     if (!lead || lead.workspace_id !== workspace.id) return Response.json({ error: 'Lead not found.' }, { status: 404 });
@@ -217,7 +220,7 @@ export default async function (req) {
       if (changes.callback_state === 'confirmed') return Response.json({ error: 'A calendar appointment can only be confirmed by a successful provider booking.' }, { status: 400 });
       // 09/12 audit: a booked lead's callback state follows its booking. Changing it here left the booking, and the slot,
       // in place, so the change is refused with the place to make it.
-      if (changes.callback_state && lead.appointment_id) return Response.json({ error: 'This lead has a booking. Cancel or change it in Calendar.' }, { status: 409 });
+      if (changes.callback_state && lead.appointment_id) return Response.json({ error: 'This lead has a booking. Use Move booking on this lead to change its time, or cancel it in Calendar.' }, { status: 409 });
       if (Object.keys(changes).length) {
         await service.entities.LeadRequest.update(lead.id, { ...changes, last_activity_at: new Date().toISOString(), updated_by: user.email });
         await log(service, { workspace, leadId: lead.id, actor: user.email, action: 'Lead updated', detail: notes.join('; ') });

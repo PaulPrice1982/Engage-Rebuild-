@@ -20,9 +20,10 @@ const linkedLead=()=>{try{const m=/^(callback|enquiry|handover):([A-Za-z0-9_-]{1
 const EMPTY={type:'all',status:'all',search:'',dateFrom:'',dateTo:''};
 // A cell starting with = + - or @ is prefixed so a spreadsheet never reads it as a formula.
 const cell=value=>{const text=String(value??'');return '"'+(/^[=+\-@]/.test(text)?"'"+text:text).replaceAll('"','""')+'"';};
-export default function LeadsInbox({workspace}){
- return <LeadList key={workspace.id} workspace={workspace}/>;}
-function LeadList({workspace}){
+// staff: Detent staff viewing a customer's workspace. They see bookings but cannot move them (the server refuses too).
+export default function LeadsInbox({workspace,staff=false}){
+ return <LeadList key={workspace.id} workspace={workspace} staff={staff}/>;}
+function LeadList({workspace,staff}){
  // v0.7 D6: Time and Received in the workspace time zone with GMT or BST, 24-hour unless the workspace chose 12-hour.
  const {formatZonedDateTime}=useRegionalFormat();
  const zone=workspace.display_timezone||'Europe/London',zoneLabel=zone==='Europe/London'?'UK time (GMT or BST)':zone.replaceAll('_',' ');
@@ -30,7 +31,7 @@ function LeadList({workspace}){
  const load=useCallback(async()=>{const turn=++generation.current;setLoading(true);setError('');try{const {data:result}=await base44.functions.invoke('manageLeads',{workspaceId:workspace.id,...filters});if(turn===generation.current)setData(result);}catch(e){if(turn===generation.current)setError(e?.response?.data?.error||'Leads could not be loaded.');}finally{if(turn===generation.current)setLoading(false);}},[workspace.id,filters]);
  useEffect(()=>{load();return()=>{generation.current++;};},[load]);const set=(key,value)=>setFilters(current=>({...current,[key]:value}));const close=()=>{setActive(null);load();};
  if(active&&active.source==='handover')return <div className="space-y-4"><Button variant="outline" onClick={close}>Back to leads</Button><HandoverPanel workspace={workspace} source="handover" id={active.requestId}/></div>;
- if(active)return active.source==='callback'?<CallbackCrm workspace={workspace} requestId={active.requestId} onClose={close}/>:<LeadDetail workspace={workspace} leadId={active.requestId} onClose={close}/>;
+ if(active)return active.source==='callback'?<CallbackCrm workspace={workspace} staff={staff} requestId={active.requestId} onClose={close}/>:<LeadDetail workspace={workspace} staff={staff} leadId={active.requestId} onClose={close}/>;
  const items=data?.items||[],chosen=items.filter(lead=>selected.includes(lead.id)),allChosen=!!items.length&&chosen.length===items.length;
  const timeText=lead=>lead.start?formatZonedDateTime(lead.start):lead.requestedTime?'Requested: '+formatZonedDateTime(lead.requestedTime):lead.preferredTime==='As soon as possible'?'As soon as possible':lead.preferredTime?'Preferred: '+lead.preferredTime:['Callback','Appointment'].includes(lead.type)?'To arrange':'None';
  const download=rows=>{const text=[['Name','Email','Phone','Type','Status','Request','Time','Received'],...rows.map(lead=>[lead.name||'Visitor',lead.email,lead.phone,lead.type,lead.status,[lead.appointmentType,lead.summary].filter(Boolean).join(': '),timeText(lead),formatZonedDateTime(lead.createdAt)])].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='leads.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};

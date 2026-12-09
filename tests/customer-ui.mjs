@@ -1,4 +1,4 @@
-import {formatDate,formatDateTime,formatZonedDateTime} from '../src/lib/format.js';
+import {formatDate,formatDateTime,formatZonedDateTime,formatBookingTime} from '../src/lib/format.js';
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import {ALL_HOLDING_LINES,nextHoldingLine} from '../server/shared/holding-lines.mjs';
@@ -26,7 +26,7 @@ function mount(file,name,globals){
  };
  const source=withRandomId(fs.readFileSync(file,'utf8')).replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
- const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+ const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime,formatBookingTime:(value,zone)=>formatBookingTime(value,zone,{})}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
@@ -37,6 +37,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'QualificationQuestions',
  // v0.7 booking reliability: Calendar and Leads render the booking banner; stubbed like every other child.
  'BookingHealthBanner',
+ // 09/12 move a booking: Calendar, the lead and callback leads open the Move booking window; stubbed like every other child (checked below).
+ 'MoveBookingDialog',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
@@ -509,6 +511,65 @@ const leads=mount('src/components/leads/LeadsInbox.jsx','LeadList',{...component
 // Test changed 08/12 (first-look review, Leads): the approved design shows leads as a list of rows, not a table, so
 // the check looks for the one Leads list. The behaviour checked (both lead types in one place) is unchanged.
 tree=leads.render({workspace});await flush();tree=leads.render({workspace});check(nodes(tree).filter(n=>n.type==='ul'&&n.props['aria-label']==='Leads').length===1&&words(tree).includes('Callback')&&words(tree).includes('Enquiry'),'callback and enquiry types share one lead list');nodes(tree).find(n=>n.type==='button'&&words(n)==='Alex').props.onClick();tree=leads.render({workspace});check(nodes(tree).some(n=>n.type==='CallbackCrm'&&n.props.requestId==='1'),'callback leads retain their booking and conversation actions');
+{const staffLeads=mount('src/components/leads/LeadsInbox.jsx','LeadList',{...components,CallbackCrm:'CallbackCrm',LeadDetail:'LeadDetail',Badge:'Badge',formatDateTime:value=>value,base44:{functions:{invoke:async()=>({data:{items:[{id:'callback:1',requestId:'1',source:'callback',type:'Callback',name:'Alex',status:'New'},{id:'enquiry:2',requestId:'2',source:'enquiry',type:'Enquiry',name:'Sam',status:'New'}],counts:{shown:2,callbacks:1,enquiries:1,followUp:2},statuses:['New']}})}}});
+ let sl=staffLeads.render({workspace,staff:true});await flush();sl=staffLeads.render({workspace,staff:true});nodes(sl).find(n=>n.type==='button'&&words(n)==='Alex').props.onClick();sl=staffLeads.render({workspace,staff:true});
+ check(nodes(sl).find(n=>n.type==='CallbackCrm')?.props.staff===true,'Leads passes Detent staff mode on to the lead, so Move booking is hidden');
+ const console=fs.readFileSync('src/components/WorkspaceConsole.jsx','utf8');
+ check(console.includes('<LeadsInbox workspace={ws} staff={adminMode}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');}
+// 09/12 move a booking ("you can't move a booking from the lead"): a lead with a confirmed future booking shows it with
+// Move booking, which opens the move window for that booking; after the move the lead reloads and says what happened.
+{const future=new Date(Date.now()+5*86400000).toISOString();let detailCalls=0;const toasts=[];
+ const detailData={lead:{id:'L1',name:'Amelia Rose',appointment_request:true,appointment_id:'R1',callback_state:'confirmed'},answers:[],messages:[],activity:[],booking:{id:'R1',start:future,end:future,timezone:'Europe/London',status:'Scheduled',reservation:'reserved',provider:'internal',kind:'appointment',name:'Amelia Rose',movedFrom:''}};
+ const leadGlobals={...components,ArrowLeft:'ArrowLeft',BadgeCheck:'BadgeCheck',StickyNote:'StickyNote',LeadAnswers:'LeadAnswers',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',HandoverPanel:'HandoverPanel',useToast:()=>({toast:t=>toasts.push(t)}),base44:{functions:{invoke:async()=>{detailCalls++;return {data:structuredClone(detailData)};}}}};
+ const leadView=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);
+ const lp={workspace,leadId:'L1',onClose(){}};let lt=leadView.render(lp);await flush();lt=leadView.render(lp);
+ const moveButton=nodes(lt).find(n=>n.type==='Button'&&words(n)==='Move booking');
+ // Changed (booking move delivery audit, item 10): the lead gives its booked time with the year and "UK time" wording
+ // (useRegionalFormat), not the raw zone name.
+ check(nodes(lt).some(n=>n.props?.title==='Booking')&&words(lt).includes(' UK time')&&words(lt).includes(String(new Date(future).getUTCFullYear()))&&!words(lt).includes('Europe/London')&&moveButton,'a lead with a confirmed booking shows its time with Move booking');
+ moveButton.props.onClick();lt=leadView.render(lp);const moveNode=nodes(lt).find(n=>n.type==='MoveBookingDialog');
+ check(moveNode?.props.booking.id==='R1'&&moveNode.props.booking.start===future&&moveNode.props.booking.timezone==='Europe/London','Move booking on the lead opens the move window for the lead\'s booking');
+ check(typeof moveNode.props.returnFocus==='function','the lead gives the move window a way back to Move booking for focus');
+ const loads=detailCalls;await moveNode.props.onMoved({id:'R1'},'Booking moved to Monday 14 December at 14:00.');await flush();lt=leadView.render(lp);
+ check(!nodes(lt).some(n=>n.type==='MoveBookingDialog')&&detailCalls>loads&&toasts[0]?.description==='Booking moved to Monday 14 December at 14:00.','after a move the lead reloads and says what happened');
+ detailData.booking={...detailData.booking,status:'Cancelled',reservation:'none'};
+ const cancelledLead=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);let ct=cancelledLead.render(lp);await flush();ct=cancelledLead.render(lp);
+ check(!nodes(ct).some(n=>n.type==='Button'&&words(n)==='Move booking')&&words(ct).includes('A cancelled booking cannot be moved.'),'a cancelled booking on a lead offers no Move booking');
+ // Booking move delivery audit: a booking marked Contacted or Needs follow-up that still holds its time can be moved,
+ // and the lead never says it can be moved "once the diary has confirmed it" about a booking the diary has confirmed.
+ for(const status of ['Contacted','Needs follow-up']){
+  detailData.booking={...detailData.booking,status,reservation:'reserved'};
+  const view=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);let vt=view.render(lp);await flush();vt=view.render(lp);
+  check(nodes(vt).some(n=>n.type==='Button'&&words(n)==='Move booking')&&!words(vt).includes('once the diary has confirmed it'),'a '+status+' booking on a lead offers Move booking');
+  // Detent staff (staff) see the booking but no Move booking, as the server refuses them.
+  const staffView=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);let st=staffView.render({...lp,staff:true});await flush();st=staffView.render({...lp,staff:true});
+  check(!nodes(st).some(n=>n.type==='Button'&&words(n)==='Move booking')&&words(st).includes(' UK time'),'Detent staff do not see Move booking on a lead');
+ }
+ // The booked time follows the workspace's 12 or 24 hour choice.
+ detailData.booking={...detailData.booking,start:'2030-01-08T14:00:00.000Z',status:'Scheduled',movedFrom:'2030-01-07T11:00:00.000Z'};
+ const twelve=mount('src/components/leads/LeadDetail.jsx','LeadDetail',{...leadGlobals,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime,formatBookingTime:(value,zone)=>formatBookingTime(value,zone,{time_format:'12'})})});
+ let tw=twelve.render(lp);await flush();tw=twelve.render(lp);
+ // Browser QA item 6: "Moved from" on its own line, as on Calendar and the callback lead.
+ check(words(tw).includes('Moved from Monday, 7 January 2030, 11:00 am UK time')&&!/moved from/.test(words(tw)),'the lead says "Moved from" like Calendar');
+ check(words(tw).includes('Tuesday, 8 January 2030, 2:00 pm UK time'),'the lead\'s booked time uses the workspace\'s 12-hour clock with the year and UK time');
+ check(formatBookingTime('2030-01-08T14:00:00.000Z','Europe/London',{})==='Tuesday, 8 January 2030, 14:00 UK time'&&formatBookingTime('2030-01-08T14:00:00.000Z','America/New_York',{}).endsWith('09:00 America/New York time'),'booked times name their zone in words');}
+// The same for a callback lead (a booking the visitor made in the chat): Move booking opens the move window.
+{const future=new Date(Date.now()+4*86400000).toISOString();
+ const request={id:'CR1',name:'Jo Visitor',email:'jo@example.invalid',phone:'+447700900333',status:'Scheduled',reservation_state:'reserved',start:future,end:future,timezone:'Europe/London',appointment_kind:'appointment',answers:{},moved_at:'2026-12-09T09:00:00.000Z',previous_start:'2030-01-07T11:00:00.000Z'};
+ const crm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',{...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request,history:[],messages:[],activity:[]}})}}});
+ const cp={workspace,embedded:true,requestId:'CR1',onClose(){}};let crmTree=crm.render(cp);await flush();crmTree=crm.render(cp);
+ const crmMove=nodes(crmTree).find(n=>n.type==='Button'&&words(n)==='Move booking');
+ check(typeof crmMove?.props.ref==='object'&&crmMove&&words(crmTree).includes('Moved from 7 Jan 2030'),'a callback lead with a confirmed future booking offers Move booking and says where it was moved from');
+ crmMove.props.onClick();crmTree=crm.render(cp);
+ check(nodes(crmTree).find(n=>n.type==='MoveBookingDialog')?.props.booking.id==='CR1','Move booking on a callback lead opens the move window for that booking');
+ // Booking move delivery audit: Detent staff do not see Move booking; a Contacted booking still holding its time can be moved.
+ const staffCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',{...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request,history:[],messages:[],activity:[]}})}}});
+ let sc=staffCrm.render({...cp,staff:true});await flush();sc=staffCrm.render({...cp,staff:true});
+ check(!nodes(sc).some(n=>n.type==='Button'&&words(n)==='Move booking'),'Detent staff do not see Move booking on a callback lead');
+ const contacted={...request,status:'Contacted'};
+ const contactedCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',{...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request:contacted,history:[],messages:[],activity:[]}})}}});
+ let cc=contactedCrm.render(cp);await flush();cc=contactedCrm.render(cp);
+ check(nodes(cc).some(n=>n.type==='Button'&&words(n)==='Move booking'),'a Contacted callback lead still holding its time offers Move booking');}
 const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
 
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
@@ -883,6 +944,80 @@ console.log('9 small talk staff rule checks passed.');
  ok(panelCalls.some(body=>body.action==='cancel'&&body.bookingId==='b1'),'the existing cancel action still works from a booking opened on the grid');
  gridProps().onOpenBlock(data.blocks[0]);panel=panelView.render({workspace:ws});press('Remove block');await flush();
  ok(panelCalls.some(body=>body.action==='unblock'&&body.blockId==='k1'),'the existing remove-block action still works from blocked time on the grid');
+ // 09/12 move a booking: a confirmed future booking opened on the grid offers Move booking, which opens the move window
+ // for it; a past or cancelled booking does not. The window itself loads only free times and sends one request key.
+ {const soon=new Date(Date.now()+3*86400000).toISOString(),moveData={...data,items:[...data.items,{id:'b4',start:soon,end:new Date(Date.parse(soon)+1800000).toISOString(),name:'Nadia Patel',service:'Fitting',status:'Scheduled',reservation:'reserved',provider:'outlook',timezone:z,movedFrom:'2026-12-01T10:00:00.000Z'}]};
+  const moveView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:moveData})}}});
+  let mv=moveView.render({workspace:ws});await flush();mv=moveView.render({workspace:ws});
+  const moveGrid=()=>calNodes(mv).find(n=>n.type==='CalendarGrid').props,hasMove=()=>calNodes(mv).some(n=>n.type==='Button'&&calWords(n)==='Move booking');
+  moveGrid().onOpenBooking(moveData.items[0]);mv=moveView.render({workspace:ws});ok(!hasMove(),'a booking whose time has passed offers no Move booking');
+  moveGrid().onOpenBooking(moveData.items[2]);mv=moveView.render({workspace:ws});ok(!hasMove(),'a cancelled booking offers no Move booking');
+  moveGrid().onOpenBooking(moveData.items[3]);mv=moveView.render({workspace:ws});
+  ok(hasMove()&&calWords(mv).includes('Moved from 01/12/2026 10:00'),'a confirmed future booking offers Move booking and says where it was moved from');
+  calNodes(mv).find(n=>n.type==='Button'&&calWords(n)==='Move booking').props.onClick();mv=moveView.render({workspace:ws});
+  const moveNode=calNodes(mv).find(n=>n.type==='MoveBookingDialog');
+  ok(typeof moveNode?.props.returnFocus==='function','Calendar gives the move window a way back to the booking for focus');
+  ok(moveNode?.props.booking.id==='b4'&&moveNode.props.booking.start===soon&&moveNode.props.booking.timezone===z,'Move booking opens the move window for that booking');
+  await moveNode.props.onMoved({id:'b4'},'Booking moved to Friday 11 December at 14:00. Outlook has been updated.');await flush();mv=moveView.render({workspace:ws});
+  ok(calWords(mv).includes('Booking moved to Friday 11 December at 14:00. Outlook has been updated.')&&!calNodes(mv).some(n=>n.type==='MoveBookingDialog'),'after a move the Calendar says what happened and closes the window');
+  // Booking move delivery audit: the booking window of a moved booking gives the move email's status, not the old
+  // confirmation; Detent staff see no Move booking; Contacted still holding its time can move; no reservation cannot.
+  const auditData={...data,items:[{...moveData.items[3],id:'b5',moveEmail:'sent',emailState:'sent'},{...moveData.items[3],id:'b6',movedFrom:'',status:'Contacted'},{...moveData.items[3],id:'b7',movedFrom:'',reservation:''},{...moveData.items[3],id:'b8',moveEmail:'failed',emailState:'sent'}]};
+  const auditView=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:auditData})}}});
+  const openIn=async(props,item)=>{let t=auditView.render(props);await flush();t=auditView.render(props);calNodes(t).find(n=>n.type==='CalendarGrid').props.onOpenBooking(item);return auditView.render(props);};
+  const moveIn=t=>calNodes(t).some(n=>n.type==='Button'&&calWords(n)==='Move booking');
+  let at=await openIn({workspace:ws},auditData.items[0]);
+  ok(calWords(at).includes('New time emailed to the visitor')&&!calWords(at).includes('Confirmation email sent')&&!calNodes(at).some(n=>n.type==='Button'&&calWords(n)==='Send confirmation'),'a moved booking shows the move email status, not the old confirmation');
+  at=await openIn({workspace:ws},auditData.items[3]);ok(calWords(at).includes('The email of the new time failed, so let the visitor know'),'a failed move email is shown on the booking');
+  at=await openIn({workspace:ws},auditData.items[1]);ok(moveIn(at),'a Contacted booking still holding its time offers Move booking');
+  at=await openIn({workspace:ws},auditData.items[2]);ok(!moveIn(at),'a booking with no reservation offers no Move booking');
+  at=await openIn({workspace:ws,staff:true},auditData.items[1]);ok(!moveIn(at),'Detent staff do not see Move booking on Calendar');
+  const calls=[];let movedMessage='';
+  const times={timezone:z,zone:'UK time',date:'2030-01-07',current:{label:'Monday 7 January at 11:00'},times:[{start:'2030-01-08T14:00:00.000Z',label:'Tuesday 8 January at 14:00'},{start:'2030-01-08T15:00:00.000Z',label:'Tuesday 8 January at 15:00'}]};
+  const windowView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async(name,body)=>{calls.push({name,...body});return {data:body.action==='move'?{booking:{id:'b4'},message:'Booking moved.'}:times};}}}});
+  const wp={workspace:ws,booking:{id:'b4',start:'2030-01-07T11:00:00.000Z',timezone:z,name:'Nadia Patel'},onClose(){},onMoved:(_b,message)=>{movedMessage=message;}};
+  let wt=windowView.render(wp);
+  // Changed (booking move code audit, item 1): the first request leaves the day to the server, which picks the
+  // booking's own day in the calendar's time zone; the window then shows that day.
+  ok(calWords(wt).includes('Checking the current time…')&&!calWords(wt).includes('Now booked for its current time'),'while loading, the window says it is checking the current time');
+  await flush();wt=windowView.render(wp);await flush();wt=windowView.render(wp);
+  ok(calls[0]?.name==='manageInternalCalendar'&&calls[0].action==='moveTimes'&&calls[0].bookingId==='b4'&&calls[0].date===''&&calNodes(wt).find(n=>n.type==='input'&&n.props.type==='date')?.props.value==='2030-01-07'&&calWords(wt).includes('Now booked for Monday 7 January at 11:00 UK time.'),'the move window loads the free times for the booking\'s own day in the calendar\'s zone');
+  ok(calWords(wt).includes('The visitor is emailed the new time straight away. Agree it with them first if you can. A booking in a connected Outlook or Google diary is moved there too.'),'the window says the visitor is emailed straight away');
+  // Changed (browser QA, item 7): the free times are a radio group (role radio, aria-checked) with one Tab stop and
+  // arrow keys, instead of a toggle button (aria-pressed) per time.
+  const picks=calNodes(wt).filter(n=>n.type==='button'&&n.props.role==='radio'),go=()=>calNodes(wt).find(n=>n.type==='Button'&&n.props.variant!=='outline');
+  ok(picks.map(calWords).join()==='14:00,15:00'&&go().props.disabled&&calWords(go())==='Move booking','only the free times are offered, and nothing moves until one is chosen');
+  ok(calNodes(wt).some(n=>n.props?.role==='radiogroup')&&picks.map(n=>n.props.tabIndex).join()==='0,-1'&&picks.every(n=>n.props['aria-checked']===false),'the free times are one radio group with a single Tab stop');
+  picks[0].props.onKeyDown({key:'ArrowRight',preventDefault(){}});wt=windowView.render(wp);
+  let radios=calNodes(wt).filter(n=>n.type==='button'&&n.props.role==='radio');
+  ok(radios[1].props['aria-checked']===true&&radios.map(n=>n.props.tabIndex).join()==='-1,0','an arrow key chooses the next free time and moves the Tab stop to it');
+  radios[1].props.onKeyDown({key:'ArrowRight',preventDefault(){}});wt=windowView.render(wp);radios=calNodes(wt).filter(n=>n.type==='button'&&n.props.role==='radio');
+  ok(radios[0].props['aria-checked']===true,'the arrow keys wrap round');
+  picks[0].props.onClick();wt=windowView.render(wp);
+  ok(calWords(go())==='Move to Tue 8 Jan, 14:00','once a time is chosen the button names it');
+  const button=go();button.props.onClick();button.props.onClick();await flush();
+  const sent=calls.filter(c=>c.action==='move');
+  // Changed (booking move code audit, item 4): the click handler no longer reads a stale busy flag, so a double click
+  // sends exactly one request (it used to allow two with the same key).
+  ok(sent.length===1&&sent[0].start==='2030-01-08T14:00:00.000Z'&&sent[0].date==='2030-01-07'&&/^[0-9a-f-]{36}$/.test(sent[0].idempotencyKey)&&movedMessage==='Booking moved.','a double click sends exactly one request');
+  // Browser QA item 3: closing the window (Escape, Keep current time or a move) hands focus back to the opener.
+  {let back=0,prevented=false;const fv=windowView.render({...wp,returnFocus:()=>{back++;}});
+   calNodes(fv).find(n=>n.type==='DialogContent').props.onCloseAutoFocus({preventDefault(){prevented=true;}});
+   ok(back===1&&prevented,'closing the move window returns focus to its opener');}
+  // An earlier day's answer arriving after a later day's is ignored.
+  const pending=[];const raceView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:(name,body)=>new Promise(resolve=>pending.push({body,resolve}))}}});
+  let rt=raceView.render(wp);await flush();
+  pending.shift().resolve({data:times});await flush();rt=raceView.render(wp);await flush();
+  calNodes(rt).find(n=>n.type==='input'&&n.props.type==='date').props.onChange({target:{value:'2030-01-09'}});rt=raceView.render(wp);await flush();
+  calNodes(rt).find(n=>n.type==='input'&&n.props.type==='date').props.onChange({target:{value:'2030-01-10'}});rt=raceView.render(wp);await flush();
+  const byDay=day=>pending.find(p=>p.body.date===day);
+  byDay('2030-01-10').resolve({data:{...times,date:'2030-01-10',times:[{start:'2030-01-10T09:00:00.000Z',label:'Thursday 10 January at 09:00'}]}});await flush();
+  byDay('2030-01-09').resolve({data:{...times,date:'2030-01-09',times:[{start:'2030-01-09T16:00:00.000Z',label:'Wednesday 9 January at 16:00'}]}});await flush();rt=raceView.render(wp);
+  ok(calNodes(rt).filter(n=>n.type==='button'&&n.props.role==='radio').map(calWords).join()==='09:00','a late answer for an earlier day does not replace the chosen day\'s times');
+  // A failed load shows the error, not "No free times on this day".
+  const failView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(Error('x'),{response:{data:{error:'Outlook could not be checked, so nothing has changed. Try again in a few minutes.'}}});}}}});
+  let ft=failView.render(wp);await flush();ft=failView.render(wp);
+  ok(calWords(ft).includes('Outlook could not be checked')&&!calWords(ft).includes('No free times on this day'),'a failed load shows its error and not "No free times"');}
  console.log(e1+' Outlook-style calendar checks passed.');
 }
 // v0.7 Proactive messages page (Growth group): list with results per A/B version, templates, editor, on/off and the
