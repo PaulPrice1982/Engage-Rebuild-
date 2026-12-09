@@ -49,6 +49,28 @@ export function requestInput(raw:any){
  if(!(category in SUPPORT_CATEGORIES))return {error:'Choose what the request is about.'};
  return {subject,description,category};
 }
+// In-console help (09/12/2026): "Talk to a person" in Ask Detent raises an ordinary support request (source
+// 'ask_detent'). The help conversation and the screen the customer was on are sanitised and length-bounded here, and
+// written into the description so the request reads the same in the staff queue, the customer's Support page and the
+// staff alert. handoff_key is a per-attempt id from the browser: a second press or a retry returns the same request.
+export const HANDOFF_TURNS=12,HANDOFF_TURN_CHARS=1200,HANDOFF_EXTRA_CHARS=2000;
+export function helpHandoff(raw:any,screenName:(id:string)=>string=()=>''){
+ const key=String(raw?.handoffKey||'');
+ if(!/^[A-Za-z0-9-]{16,80}$/.test(key))return {error:'Start the request again from Ask Detent.'};
+ const screen=/^[a-z]{2,20}$/.test(String(raw?.screen||''))&&screenName(String(raw.screen))?String(raw.screen):'';
+ // The transcript comes from the customer's browser, not from a server record, so the request labels it that way.
+ const transcript=(Array.isArray(raw?.transcript)?raw.transcript:[]).slice(-HANDOFF_TURNS).map((turn:any)=>({role:turn?.role==='assistant'?'assistant':'customer',text:clean(turn?.content??turn?.text,HANDOFF_TURN_CHARS)})).filter((turn:any)=>turn.text);
+ if(!transcript.some((turn:any)=>turn.role==='customer'))return {error:'Ask your question in Ask Detent first, so Detent can see what you need.'};
+ const extra=clean(raw?.extra,HANDOFF_EXTRA_CHARS);
+ const head=['Raised from Ask Detent, the help assistant in the portal.',screen?'Screen: '+screenName(screen)+'.':'',extra?'\nMore detail from the customer:\n'+extra:''].filter(Boolean).join('\n');
+ const lines=transcript.map((turn:any)=>(turn.role==='assistant'?'Ask Detent: ':'Customer: ')+turn.text);
+ // Oldest turns go first when the description would pass 5,000 characters; the latest question always stays.
+ while(lines.length>1&&(head+'\n\nAsk Detent conversation (as shown in the customer\'s browser):\n'+lines.join('\n\n')).length>5000)lines.shift();
+ const description=(head+'\n\nAsk Detent conversation (as shown in the customer\'s browser):\n'+lines.join('\n\n')).slice(0,5000);
+ // Severity is suggested from the customer's own words, never the help text Ask Detent quoted back.
+ const customerWords=[extra,...transcript.filter((turn:any)=>turn.role==='customer').map((turn:any)=>turn.text)].join(' ');
+ return {key,screen,transcript,description,customerWords};
+}
 // Where a request stands against both deadlines.
 export function slaView(row:any,settings:CareSettings,now=new Date()){
  const severity=(SEVERITY_IDS as readonly string[]).includes(row.severity)?row.severity as Severity:'P3';
@@ -101,7 +123,7 @@ export async function purgeSupportScreenshots(workspaceId:string){
 export function customerView(row:any,settings:CareSettings,now=new Date()){
  const sla=slaView(row,settings,now);
  return {id:row.id,reference:row.reference,subject:row.subject,description:row.description,category:row.category,severity:row.severity,status:row.status,raised_by:row.raised_by,created_date:row.created_date,
-  has_screenshot:!!row.screenshot_key,messages:(row.messages||[]).map((m:any)=>({id:m.id,role:m.role,author:m.role==='staff'?'Detent support':m.author,body:m.body,at:m.at})),
+  has_screenshot:!!row.screenshot_key,source:row.source||'',help_screen:row.help_screen||'',messages:(row.messages||[]).map((m:any)=>({id:m.id,role:m.role,author:m.role==='staff'?'Detent support':m.author,body:m.body,at:m.at})),
   first_response_due_at:row.first_response_due_at,resolved_at:row.resolved_at||'',closed_at:row.closed_at||'',awaiting:row.awaiting||'',response_breached:sla.first_response.breached&&!row.first_response_at};
 }
 export function staffView(row:any,settings:CareSettings,now=new Date(),names:Record<string,string>={}){

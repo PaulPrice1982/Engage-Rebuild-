@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {STATUS_LABELS,breached,slaLine,when} from '@/lib/customerCare';
+import {SECTION_COPY} from '@/lib/workspaceNavigation';
 // v0.7 staff2 (item 15): support requests for one customer. Customers raise a request (subject, what it is about,
 // description and an optional screenshot) and follow Detent's replies here; they are also emailed each reply. Staff
 // opening the customer see the same requests with SLA timers and can reply, assign, change severity, close and reopen.
@@ -20,6 +21,7 @@ export function RequestCard({request,workspaceId=undefined,adminMode=false,staff
    {showCustomer&&request.business_name&&<span>· {request.business_name}</span>}
    <span>· raised {when(request.created_date)}{request.raised_by?' by '+request.raised_by:''}</span>
    <span className="rounded-full bg-muted px-2 py-0.5">{STATUS_LABELS[request.status]||request.status}</span>
+   {request.source==='ask_detent'&&<span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900">From Ask Detent{request.help_screen?' · '+(SECTION_COPY[request.help_screen]?.[0]||request.help_screen)+' screen':''}</span>}
    {adminMode&&request.assigned_to&&<span>· assigned to {request.assigned_to}</span>}
   </div>
   <h3 className="mt-2 font-semibold">{request.subject}</h3>

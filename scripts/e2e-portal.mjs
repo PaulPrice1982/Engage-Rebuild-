@@ -570,6 +570,51 @@ const PHASES=[
   const errors=watch.take();check(!errors.length,'Add lead: no console errors',errors.slice(0,3).join(' | '));
   await context.close();
  }},
+ // In-console help (09/12/2026, product owner: customers need Ask Detent in the Command Centre for how-to questions, and a
+ // way to reach a person when it cannot help). The header button opens help over the current page; Escape closes it
+ // and returns focus; Talk to a person raises one support request (a double click included) with the conversation and
+ // the page, shows its reference and first reply time, and Follow replies in Support shows the request there.
+ {name:'In-console help: Ask Detent on every page and Talk to a person',when:c=>c.changes,run:async c=>{
+  const {context,page}=await ownerPage(c,1280);
+  const watch=watchConsole(page,'help');
+  await page.goto(base+'/portal?section=calendar');await page.locator('[data-section="calendar"]').waitFor({timeout:30000});await settle(page);watch.take();
+  const launcher=page.locator('header').getByRole('button',{name:'Ask Detent'});
+  check(await launcher.isVisible(),'Help: the Ask Detent button is in the page header');
+  check(await page.getByRole('navigation',{name:'Workspace sections'}).getByRole('link',{name:'Ask Detent'}).isVisible(),'Help: Ask Detent is visible in the menu without opening Settings');
+  await launcher.click();
+  const dialog=page.getByRole('dialog',{name:'Ask Detent help'});
+  check(await dialog.waitFor({timeout:10000}).then(()=>true,()=>false),'Help: the button opens the help panel');
+  check(/You are on Calendar/.test(await dialog.innerText()),'Help: the panel knows the page the customer is on');
+  check(await page.evaluate(()=>!!document.activeElement?.closest('[role=dialog]')),'Help: keyboard focus moves into the panel');
+  check(await page.locator('[data-section="calendar"]').count()===1,'Help: the page underneath stays open');
+  await page.keyboard.press('Escape');
+  check(await dialog.waitFor({state:'hidden',timeout:5000}).then(()=>true,()=>false),'Help: Escape closes the panel');
+  check(await page.evaluate(()=>document.activeElement?.textContent?.trim()==='Ask Detent'),'Help: focus returns to the Ask Detent button');
+  await launcher.click();await dialog.waitFor({timeout:10000});
+  await dialog.getByLabel('Your question').fill('How do I block a day off in the calendar?');
+  await dialog.getByRole('button',{name:'Ask Detent',exact:true}).click();
+  await until(async()=>!(await dialog.getByRole('status').filter({hasText:'Checking the Engage help guides'}).count())&&(await dialog.locator('[role=log] > div').count())>=2,45000,'the help answer');
+  const noButton=dialog.getByRole('group',{name:'Did this help?'}).getByRole('button',{name:'No'});
+  if(await noButton.count())await noButton.click();
+  check(/A person at Detent support can look at it with you/.test(await dialog.innerText()),'Help: after an unverified answer or No, a person is offered');
+  await dialog.getByRole('button',{name:'Talk to a person'}).first().click();
+  const send=dialog.getByRole('button',{name:'Send to Detent support'});
+  check(await send.waitFor({timeout:5000}).then(()=>true,()=>false),'Help: Talk to a person opens the confirm form');
+  check(await dialog.getByLabel('Subject').inputValue()==='How do I block a day off in the calendar?','Help: the subject is filled in from the question');
+  await send.dblclick();
+  const reference=await dialog.locator('[data-reference]').first().waitFor({timeout:20000}).then(()=>dialog.locator('[data-reference]').first().innerText(),()=>'');
+  check(/^SR-\d{6}-[0-9A-F]{6}$/.test(reference),'Help: the request reference is shown',reference);
+  check(/aims to send a first reply within/.test(await dialog.innerText()),'Help: the expected first reply time is shown');
+  const ws=await workspaceOf(page);const listed=await api(page,'manageSupportRequests',{action:'list',workspaceId:ws.id});
+  const mine=(listed.requests||[]).filter(r=>r.source==='ask_detent');
+  check(mine.length===1&&mine[0].reference===reference&&mine[0].help_screen==='calendar'&&/Ask Detent conversation \(as shown in the customer's browser\):/.test(mine[0].description),'Help: one support request with the conversation and the page (a double click raised one)',String(mine.length));
+  await dialog.getByRole('link',{name:'Follow replies in Support'}).click();
+  check(await page.locator('[data-request="'+reference+'"]').waitFor({timeout:20000}).then(()=>true,()=>false),'Help: Follow replies in Support shows the request on the Support page');
+  check(/From Ask Detent/.test(await page.locator('[data-request="'+reference+'"]').innerText()),'Help: the request is marked From Ask Detent');
+  const errors=watch.take();check(!errors.length,'Help: no console errors',errors.slice(0,3).join(' | '));
+  await shot(page,'in-console-help');
+  await context.close();
+ }},
  {name:'Phone width 390px: every customer page',run:async c=>{
   const {context,page}=await ownerPage(c,390,{isMobile:true,hasTouch:true,height:844});
   const watch=watchConsole(page,'mobile');
