@@ -694,6 +694,8 @@ BEGIN
  [approved_handoff_scope_key] AS JSON_VALUE([data], '$.approved_handoff_scope_key'),
  [approved_handoff_subject_message_id] AS JSON_VALUE([data], '$.approved_handoff_subject_message_id'),
  [bd_state] AS JSON_VALUE([data], '$.bd_state'),
+ [booking_link_offered_at] AS JSON_VALUE([data], '$.booking_link_offered_at'),
+ [booking_link_clicked_at] AS JSON_VALUE([data], '$.booking_link_clicked_at'),
  [bd_version] AS TRY_CONVERT(float,JSON_VALUE([data], '$.bd_version')),
  [bd_handoff] AS JSON_VALUE([data], '$.bd_handoff'),
  [bd_booking_requested] AS CASE JSON_VALUE([data], '$.bd_booking_requested') WHEN 'true' THEN CONVERT(bit,1) WHEN 'false' THEN CONVERT(bit,0) END,

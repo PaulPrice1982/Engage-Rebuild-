@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "sourceSchemaSha256": "3e21c77653ecce62c5ff38282ac1db8466b0800461e9c017e47d455bafeceabd",
+  "sourceSchemaSha256": "cf1364c751ec2b71a942bd439c93e7bfe9b9d484a3c07088240da5a97164581d",
   "compatibleInstalledSchemas": [
     {
       "sha256": "4c1220980be7f7878c30bb0a8fbcdb794afd15ca93115f82e23603d598345e17",
@@ -57,6 +57,10 @@
     {
       "sha256": "3e21c77653ecce62c5ff38282ac1db8466b0800461e9c017e47d455bafeceabd",
       "description": "Fresh-install baseline with the listings catalogue: CatalogueItem (025) and the Workspace catalogue_feed read column, regenerated from server/schemas (2026.12.09)"
+    },
+    {
+      "sha256": "cf1364c751ec2b71a942bd439c93e7bfe9b9d484a3c07088240da5a97164581d",
+      "description": "Fresh-install baseline adding the Conversation booking_link_offered_at and booking_link_clicked_at read columns (booking link option), regenerated from server/schemas (2026.12.09)"
     }
   ],
   "migrations": [
