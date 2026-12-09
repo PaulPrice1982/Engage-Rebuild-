@@ -265,10 +265,9 @@ export async function runSmoke(settings,{fetchImpl=fetch,log=console.log,sleep=m
       }else add({name:'settings: voice reaches calls',status:simulated&&v.status===503?'SKIP':'FAIL',ms:Math.round(v.ms),detail:reason(v)});
      }
     }finally{
-     if(saved.status===200){const back=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:before},voiceChanged:true},auth);
-      // The live call voice is put back too, where it differed from the assistant voice.
-      const backLive=back.status===200&&beforeLive&&beforeLive!==before?await fn('configureTenantPreferences',{action:'save',workspaceId:ws,settings:{realtime_voice_name:beforeLive}},auth):back;
-      if(back.status!==200||backLive.status!==200)add({name:'settings: voice put back',status:'FAIL',detail:reason(back.status!==200?back:backLive)+'. SET THE VOICE BACK TO '+before.toUpperCase()+(beforeLive&&beforeLive!==before?' (live calls: '+beforeLive.toUpperCase()+')':'')+' in Command Centre'});}
+     if(saved.status===200){const back=await fn('configureTenantAI',{workspaceId:ws,settings:{voice_name:before},...(beforeLive?{liveVoice:beforeLive}:{voiceChanged:true})},auth);
+      // One call puts back both: the assistant voice, and (liveVoice) the voice live calls used before the check.
+      if(back.status!==200)add({name:'settings: voice put back',status:'FAIL',detail:reason(back)+'. SET THE VOICE BACK TO '+before.toUpperCase()+(beforeLive&&beforeLive!==before?' (live calls: '+beforeLive.toUpperCase()+')':'')+' in Command Centre'});}
     }
    }
    // Chat button colour: save a test colour, wait for the website's status check to report it, then put it back.

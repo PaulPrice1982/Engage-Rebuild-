@@ -18,9 +18,13 @@ export default async function(req){
  const writes={...changes};
  // The voice moves only when the person changed it: the screen says so with voiceChanged, and an older client that sends
  // a different voice_name counts too. Saving any other setting never touches the voice of live calls.
- const voiceChanged=typeof body.settings?.voice_name==='string'&&(body.voiceChanged===true||body.settings.voice_name!==workspace.voice_name);
+ // liveVoice sets the voice of live calls on its own (the deployed-site check uses it to put both voices back exactly).
+ const liveVoice=typeof body.liveVoice==='string'?body.liveVoice:null;
+ if(liveVoice!==null&&!REALTIME_VOICES.includes(liveVoice))return Response.json({error:'That voice cannot be used for live calls. Choose another.'},{status:400});
+ const voiceChanged=liveVoice===null&&typeof body.settings?.voice_name==='string'&&(body.voiceChanged===true||body.settings.voice_name!==workspace.voice_name);
  if(voiceChanged&&liveEngineEnabled()&&!REALTIME_VOICES.includes(changes.voice_name))return Response.json({error:'That voice cannot be used for live calls. Choose another.'},{status:400});
  if(voiceChanged){const synced=syncedVoices(changes.voice_name,[changes.voice_name]);delete synced.voice_name;Object.assign(writes,synced);}
+ if(liveVoice!==null){const synced=syncedVoices(liveVoice,[]);Object.assign(writes,synced);}
  await base44.asServiceRole.entities.Workspace.update(workspace.id,writes);
  const diff=changedFields(tenantAI(workspace),changes,Object.keys(changes));
  if(diff.changed.length)await auditStaff(base44.asServiceRole,user,{workspaceId:workspace.id,action:'customer.ai_settings_saved',before:diff.before,after:diff.after});

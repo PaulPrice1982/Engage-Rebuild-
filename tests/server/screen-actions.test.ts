@@ -120,6 +120,12 @@ test('Staff AI settings: choosing a voice moves live calls to it; saving anythin
   // Choosing the voice on the screen (voiceChanged) makes it the live call voice, even when it is the stored one.
   assert.equal((await f.call({settings:{voice_name:'coral'},voiceChanged:true})).status,200);
   assert.equal(realtimeVoiceFor(f.tables.Workspace.find((item:any)=>item.id==='A')),'coral');
+  // liveVoice puts back the voice of live calls on its own, so the deployed-site check restores both voices exactly.
+  assert.equal((await f.call({settings:{voice_name:'nova'},liveVoice:'marin'})).status,200);
+  const ws=f.tables.Workspace.find((item:any)=>item.id==='A');
+  assert.equal(ws.voice_name,'nova');
+  assert.equal(realtimeVoiceFor(ws),'marin');
+  assert.equal((await f.call({settings:{voice_name:'nova'},liveVoice:'nova'})).status,400,'a live voice calls cannot use is refused');
   assert.equal((await f.call({settings:{voice_name:'nova'},voiceChanged:true})).status,400,'a voice live calls cannot use is refused');
  }finally{if(key===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=key;}
 });
