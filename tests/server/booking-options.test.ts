@@ -285,6 +285,13 @@ test('the per-step override offers the same three, within the business-wide choi
  assert.equal((await at(choice('diary'),'link')).result.method,'callback_request','a link step with no saved link gives the form');
  // Live voice's early look at the step (previewBooking, live-chat.ts) agrees: a link step under Enquiry form only gives the form.
  assert.equal(live({workspace:{appointment_handling:choice('enquiry',{link_url:LINK})},graph,node:'link'}).previewBooking('Can I book a fitting please?').method,'callback_request');
+ // Gate case (booking-link re-audit): the raw Enquiry setup still carries a link (booking_mode booking_link, as saved
+ // before the one setting). previewBooking reads the same settings as booking(), not engagement.meta, so the link step
+ // under Enquiry form only still previews as the form. Reading engagement.meta (the old code) previews the link here.
+ const rawLinkMeta={booking_mode:'booking_link',booking_link_url:LINK,booking_link_label:'Book a fitting'};
+ const enquiryLinkStep=live({workspace:{appointment_handling:choice('enquiry',{link_url:LINK})},graph,node:'link',meta:rawLinkMeta});
+ assert.equal(enquiryLinkStep.previewBooking('Can I book a fitting please?').method,'callback_request','the preview agrees with booking_options under Enquiry form only');
+ assert.equal((await enquiryLinkStep.run('booking_options',{})).method,'callback_request');
  // Enquiry form only: every step gives the form, no times and no link.
  for(const node of ['collect','times','link','plain']){const {tools,result}=await at(choice('enquiry',{link_url:LINK}),node);assert.equal(result.method,'callback_request',node);assert.equal(tools.bd.enquiryOnly,true,node);assert.equal(tools.bd.bookingLink,undefined,node);}
  // The step editor offers the same three, named as the business-wide setting names them.

@@ -69,3 +69,33 @@ test('calendar mode sent to saveSettings is ignored; the diary is chosen through
  assert.equal(reload.data.meta.booking_mode,'callback_request');
  assert.equal(reload.data.meta.booking_mode_requested,'callback_request');
 });
+
+// Gate case (booking-link re-audit): publishing or rolling back the questions carries the live booking choice forward
+// (liveSettings in functions/manageBdSetup/entry.ts). A link set on the live version survives a saveDraft and a publish
+// that send a different link in body.meta, and a rollback after that, with the same address and button wording.
+test('publish and rollback keep the live booking link, whatever link saveDraft and publish send',async()=>{
+ const f=await fixture();
+ const first=await f.call({action:'getSettings'});
+ assert.equal((await f.call({action:'saveSettings',meta:{service_label:'bridal fitting'},version:first.data.version})).status,200);
+ const start=(await f.call({action:'getSettings'})).data.version;
+ const live=f.tables.BDConfigVersion.find((row:any)=>row.status==='published'&&row.version===start);
+ assert.ok(live,'a live version was written');
+ Object.assign(live,{booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://diary.example.com/book',booking_link_label:'Book a fitting'});
+ const other={booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://elsewhere.example.com/x',booking_link_label:'Somewhere else'};
+ const draft=await f.call({action:'saveDraft',meta:other});
+ assert.equal(draft.status,200,JSON.stringify(draft.data));
+ const published=await f.call({action:'publish',meta:other});
+ assert.equal(published.status,200,JSON.stringify(published.data));
+ assert.ok(published.data.version>start,'a new version was published');
+ const afterPublish=(await f.call({action:'getSettings'})).data;
+ assert.equal(afterPublish.version,published.data.version);
+ assert.equal(afterPublish.meta.booking_mode,'booking_link');
+ assert.equal(afterPublish.meta.booking_link_url,'https://diary.example.com/book');
+ assert.equal(afterPublish.meta.booking_link_label,'Book a fitting');
+ const rolled=await f.call({action:'rollback',version:start});
+ assert.equal(rolled.status,200,JSON.stringify(rolled.data));
+ const afterRollback=(await f.call({action:'getSettings'})).data.meta;
+ assert.equal(afterRollback.booking_mode,'booking_link');
+ assert.equal(afterRollback.booking_link_url,'https://diary.example.com/book');
+ assert.equal(afterRollback.booking_link_label,'Book a fitting');
+});
