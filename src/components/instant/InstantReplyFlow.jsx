@@ -10,12 +10,13 @@
 //  - server/shared/answer-cache.ts: an automatic reply is a checked answer from approved knowledge, reused word for
 //    word until that knowledge or the published setup changes;
 //  - a disabled question is never answered instantly; a suggestion is not used until it is added;
-//  - server/shared/live-brain.ts: in a Live voice call the model is given the approved replies and says them in its own
-//    words, with every figure kept exactly (help: instant-replies).
+//  - server/shared/answer-first.ts and server/runtime/live-brain-voice.ts (instant first, 2026.12.09): the approved reply
+//    is used before any knowledge lookup, word for word in typed chat and in a live voice call, unless a form is open or
+//    the visitor may be answering the assistant's own question (help: instant-replies).
 const STEPS = [
   { title: 'Visitor asks', lines: ['A question in chat or by voice'] },
-  { title: 'Matched to an instant reply', lines: ['Same wording, an "Also asked as" wording, or the same meaning', 'Days, months, colours, sizes and names must match too', 'Not while a booking or form is open'] },
-  { title: 'Answered straight away', lines: ['Your approved reply, word for word', 'In a live voice call it is spoken in the assistant\'s own words, every figure kept', 'Prices and figures checked against approved knowledge each time'] },
+  { title: 'Matched to an instant reply', lines: ['Same wording, an "Also asked as" wording, or the same meaning', 'Days, months, colours, sizes and names must match too', 'Not while a booking or form is open, or while the visitor is answering a question the assistant asked'] },
+  { title: 'Answered straight away', lines: ['Your approved reply, word for word', 'Used before your knowledge is searched, aiming for under 1 second', 'Spoken word for word in a voice call too', 'Prices and figures checked against approved knowledge each time'] },
 ];
 const STATES = [
   { label: 'Suggested', className: 'ep-badge ep-review', text: 'Waiting in Suggested quick replies. Not used until you add it.' },

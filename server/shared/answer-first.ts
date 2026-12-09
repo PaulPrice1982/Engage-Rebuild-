@@ -16,26 +16,73 @@
 // its first step, so the next turn continues the journey (FLOW-02, node entry by linked reply or alias).
 // ENGAGE_ANSWER_FIRST=off switches the whole path off (the full path then answers every turn).
 import {normaliseQuestion} from './answer-cache.ts';
-import {similarQuestion} from './instant-match.ts';
+import {similarQuestion,meaningWords,paraphraseQuestion,businessContext} from './instant-match.ts';
 import {instantReplies,unsupportedFigures,removedQuestion} from './instant-replies.ts';
 import {UNCONFIRMED_CLAIM} from './transcript-import.ts';
+import {outstandingQuestion} from './live-turn-plan.ts';
+import {readState} from './conversation-state.ts';
 
 export const answerFirstEnabled=(env:any=process.env)=>String(env.ENGAGE_ANSWER_FIRST||'').toLowerCase()!=='off';
-const TEXT_TTL_MS=30_000;
+// Instant first (2026.12.09): the approved knowledge text is keyed on the knowledge revision (a fingerprint of every
+// approved source, so a withdrawn or changed source is seen on the very next turn), and is kept for REVISION_TTL_MS when
+// that revision is known, as the core pack is (live-core.ts). Without a revision it is kept for TEXT_TTL_MS, as before.
+// Reading every approved chunk again every 30 seconds put a full knowledge read in front of most instant replies.
+// The cache is capped by its total size (TEXT_CACHE_CHARS), not only by its number of customers, so a few very large
+// knowledge bases cannot hold an unbounded amount of memory; the oldest entries go first.
+const TEXT_TTL_MS=30_000,REVISION_TTL_MS=2*60*1000,TEXT_CACHE_ENTRIES=2000,TEXT_CACHE_CHARS=32_000_000;
 const textCache=new Map<string,{revision:string,text:string,at:number}>();
-export const clearAnswerFirstCache=()=>textCache.clear();
+let cachedChars=0;
+const forget=(workspaceId:string)=>{const old=textCache.get(workspaceId);if(old){cachedChars-=old.text.length;textCache.delete(workspaceId);}};
+const remember=(workspaceId:string,entry:{revision:string,text:string,at:number})=>{
+ forget(workspaceId);
+ if(entry.text.length>TEXT_CACHE_CHARS)return;
+ textCache.set(workspaceId,entry);cachedChars+=entry.text.length;
+ while(textCache.size>TEXT_CACHE_ENTRIES||cachedChars>TEXT_CACHE_CHARS)forget(textCache.keys().next().value!);
+};
+export const answerFirstCacheSize=()=>({entries:textCache.size,chars:cachedChars});
+// A read already under way for the same customer and revision is shared, so the early start (startInstantCheck) and
+// the check itself never read the knowledge twice.
+const reading=new Map<string,Promise<string>>();
+// The knowledge revision is one database read; it is kept for REVISION_MEMO_MS per customer, so the early start and
+// the check in the same turn ask for it once.
+const REVISION_MEMO_MS=1000;
+const revisions=new Map<string,{service:any,at:number,value:Promise<string>}>();
+function knowledgeRevision(service:any,workspaceId:string,now:number){
+ if(typeof service?.knowledgeSourceRevision!=='function')return Promise.resolve('');
+ const hit=revisions.get(workspaceId);
+ if(hit&&hit.service===service&&now>=hit.at&&now-hit.at<REVISION_MEMO_MS)return hit.value;
+ const value=Promise.resolve().then(()=>service.knowledgeSourceRevision(workspaceId)).then((r:any)=>String(r||''),()=>'');
+ revisions.delete(workspaceId);revisions.set(workspaceId,{service,at:now,value});
+ while(revisions.size>TEXT_CACHE_ENTRIES)revisions.delete(revisions.keys().next().value!);
+ return value;
+}
+export const clearAnswerFirstCache=()=>{textCache.clear();cachedChars=0;reading.clear();revisions.clear();};
 
 export async function approvedTextFor(service:any,workspaceId:string,{now=Date.now()}:{now?:number}={}){
- const revision=typeof service?.knowledgeSourceRevision==='function'?String(await service.knowledgeSourceRevision(workspaceId).catch(()=>'')):'';
+ const revision=await knowledgeRevision(service,workspaceId,now);
  const cached=textCache.get(workspaceId);
- if(cached&&cached.revision===revision&&now-cached.at<TEXT_TTL_MS)return cached.text;
- const {approvedWorkspaceSources,workspaceKnowledgeChunks}=await import('./knowledge-review.ts');
- const sources=await approvedWorkspaceSources(service,workspaceId);
- const chunks=await workspaceKnowledgeChunks(service,workspaceId,sources);
- const text=chunks.map((c:any)=>String(c?.content||'')).join('\n');
- textCache.set(workspaceId,{revision,text,at:now});
- if(textCache.size>2000)textCache.delete(textCache.keys().next().value!);
- return text;
+ if(cached&&cached.revision===revision&&now-cached.at<(revision?REVISION_TTL_MS:TEXT_TTL_MS))return cached.text;
+ const key=workspaceId+'|'+revision;
+ const pending=reading.get(key);
+ if(pending)return pending;
+ const read=(async()=>{
+  const {approvedWorkspaceSources,workspaceKnowledgeChunks}=await import('./knowledge-review.ts');
+  const sources=await approvedWorkspaceSources(service,workspaceId);
+  const chunks=await workspaceKnowledgeChunks(service,workspaceId,sources);
+  const text=chunks.map((c:any)=>String(c?.content||'')).join('\n');
+  remember(workspaceId,{revision,text,at:now});
+  return text;
+ })();
+ reading.set(key,read);
+ try{return await read;}finally{if(reading.get(key)===read)reading.delete(key);}
+}
+
+// Instant first: called as soon as the workspace is known, before the turn is admitted and recorded. When the message
+// matches an approved reply (a pure check, no I/O), the approved knowledge the evidence re-check needs starts loading
+// now, alongside admission, instead of after it. Nothing is decided here and nothing is released early.
+export function startInstantCheck(service:any,workspace:any,message:string){
+ if(!answerFirstEnabled()||!matchInstantReply(workspace,message))return;
+ void approvedTextFor(service,workspace.id).catch(()=>'');
 }
 
 export function supportedNow(answer:string,approvedText:string){
@@ -57,7 +104,31 @@ export function matchInstantReply(workspace:any,message:string){
  for(const reply of usable)for(const phrase of [reply.question,...(reply.aliases||[])])if(phrase&&!phrases.has(phrase))phrases.set(phrase,reply);
  for(const [phrase,reply] of phrases)if(normaliseQuestion(phrase)===key)return {reply,matched:phrase,how:'exact'};
  const best=similarQuestion(text,[...phrases.keys()]);
- return best?{reply:phrases.get(best.question),matched:best.question,how:'similar'}:null;
+ if(best)return {reply:phrases.get(best.question),matched:best.question,how:'similar'};
+ // TDR testing (2026.12.09): a clear paraphrase that differs only by the business's own name or sector words, or by
+ // "try on" for "available" (instant-match.ts paraphraseQuestion), with every other safeguard kept.
+ const near=paraphraseQuestion(text,[...phrases.keys()],businessContext(workspace));
+ return near?{reply:phrases.get(near.question),matched:near.question,how:'paraphrase'}:null;
+}
+
+// TDR testing (2026.12.09): Live (typed or spoken) is given the approved answers. When its whole reply is one of them,
+// with no knowledge lookup, the reply is that Instant Reply: it is labelled and counted as one. Audit of ff3d0be: the
+// reply must BE the approved answer (case, punctuation and spacing aside), or the approved answer followed by a single
+// closing question and nothing else. A preface, an extra sentence, a second question or any reworded part means it is
+// Live's own reply, which is not labelled or counted as the Instant Reply. The closing question may hold no figure
+// (a digit, £ or %) and no claim word ("Delivery is free, would you like that?" adds a claim): see CLAIM_IN_QUESTION.
+// The caller still requires the evidence check to pass. Returns the approved {question, answer} said, or null.
+const CLAIM_IN_QUESTION=/[\d£%]|\b(?:free|included|delivery is|costs?|we do|we don['’]?t|available|open|closed|prices?)\b/i;
+const sayable=(text:any)=>' '+String(text||'').toLowerCase().replace(/[‐-―]/g,'-').replace(/['’`]/g,'').replace(/[^\p{L}\p{N}£$€%]+/gu,' ').trim()+' ';
+export function approvedAnswerSaid(reply:string,approved:{question:string,answer:string}[]){
+ const text=String(reply||'').trim(),closing=closingQuestion(text),question=closing&&!CLAIM_IN_QUESTION.test(closing)?closing:'';
+ const whole=sayable(text),body=question?sayable(text.slice(0,text.length-question.length)):'';
+ for(const item of Array.isArray(approved)?approved:[]){
+  const answer=sayable(item?.answer);
+  if(answer.trim().split(' ').length<3)continue;
+  if(whole===answer||(question&&body===answer))return {question:String(item.question),answer:String(item.answer)};
+ }
+ return null;
 }
 
 // The published flow step this reply leads into: the entry step linked to the reply's suggestion, or whose aliases
@@ -76,7 +147,45 @@ export function flowEntryFor(graph:any,reply:any){
 export function answerFirstBlocked(conversation:any,body:any){
  if(body?.formVersion!==undefined||body?.fieldEdits)return 'form';
  if(conversation?.voice_form?.active)return 'form';
+ // Instant first (2026.12.09): the form ChatGPT Live put on screen (live-form.ts) counts too, until it is sent.
+ if(conversation?.live_form?.status==='open'&&!conversation?.lead_id&&!conversation?.callback_request_ids?.length&&conversation?.bd_state!=='requested')return 'form';
  if(['details_required','finding_time','collecting_details'].includes(String(conversation?.bd_state||'')))return 'booking';
+ return '';
+}
+
+// Instant first (2026.12.09): whether the visitor's message may be their answer to the question the assistant last
+// asked. Any content word in common with that question counts ("When is the wedding?" then "Do you do wedding dresses
+// in lace?"), so this errs towards the normal path, which records the answer. An unrelated question ("What are your
+// opening hours?") is still answered instantly, and the outstanding question is asked again after it.
+export function answersAssistantQuestion(question:string,message:string){
+ const asked=meaningWords(String(question||''));
+ if(!asked.size)return false;
+ for(const word of meaningWords(String(message||'')))if(asked.has(word))return true;
+ return false;
+}
+// The question a reply ends with, or '' (voice keeps no outstanding-question record, so its last reply is used).
+// A full stop after a common abbreviation (St., Dr., Mr., Mrs., Ms., e.g., i.e., etc.) does not end the sentence, so
+// "Is that St. Mary's?" stays one question.
+const ABBREVIATION_END=/(?:^|[\s(])(?:st|dr|mr|mrs|ms|e\.g|i\.e|etc)\.$/i;
+export function closingQuestion(reply:string){
+ const text=String(reply||'').trim();
+ if(!/\?\s*["'”’)]?\s*$/.test(text))return '';
+ let start=0;
+ for(const match of text.matchAll(/[.!?]["'”’)]?\s+/g)){
+  const at=match.index||0;
+  if(text[at]==='.'&&ABBREVIATION_END.test(text.slice(0,at+1)))continue;
+  start=at+match[0].length;
+ }
+ return text.slice(start).trim();
+}
+// Why an instant reply would not fit this turn, or '' when it fits: the visitor is in a form or booking step, or may be
+// answering the assistant's own question. A message carrying details the approved answer does not cover (an extra
+// topic, a date, a number, a name, a negation) never matches in the first place (instant-match.ts).
+export function instantFit({conversation,body={},message,state,lastQuestion=''}:{conversation:any,body?:any,message:string,state?:any,lastQuestion?:string}){
+ const blocked=answerFirstBlocked(conversation,body);
+ if(blocked)return blocked;
+ const question=lastQuestion||outstandingQuestion(conversation,state||readState(conversation),[])?.wording||'';
+ if(question&&answersAssistantQuestion(question,message))return 'answering';
  return '';
 }
 
@@ -111,6 +220,58 @@ export async function liveApprovedAnswers(service:any,workspace:any){
  const approved=await approvedTextFor(service,workspace.id).catch(()=>null);
  if(approved===null)return [];
  return usable.filter(r=>supportedNow(r.answer,approved)).map(r=>({question:String(r.question),answer:String(r.answer)}));
+}
+
+// Instant first (2026.12.09): the approved answers for one Live voice call, kept up to date while it lasts. refresh()
+// (after each thing the visitor says, and on the call's 15 second heartbeat with the workspace as read then) checks the
+// knowledge revision and the accepted instant replies; when either has changed, the answers are checked again against
+// approved knowledge and onChange is called (Live's instructions are updated), so an edited or withdrawn reply applies
+// part-way through the call. A failed check keeps the answers as they were.
+export async function liveApprovedTracker(service:any,workspace:any,onChange:()=>void=()=>{}){
+ const repliesKey=(ws:any)=>JSON.stringify(Array.isArray(ws?.instant_replies)?ws.instant_replies:[]);
+ const revisionNow=()=>typeof service?.knowledgeSourceRevision==='function'?Promise.resolve().then(()=>service.knowledgeSourceRevision(workspace.id)).then((r:any)=>String(r||''),()=>null):Promise.resolve('');
+ let current=workspace,approved:{question:string,answer:string}[]=await liveApprovedAnswers(service,workspace).catch(()=>[]);
+ let seen={revision:await revisionNow(),replies:repliesKey(workspace)};
+ let running:Promise<boolean>|null=null;
+ const check=async(fresh?:any)=>{
+  const replies=fresh&&Array.isArray(fresh.instant_replies)?repliesKey(fresh):seen.replies,revision=await revisionNow();
+  if(revision===null||(revision===seen.revision&&replies===seen.replies))return false;
+  const next={...current,instant_replies:JSON.parse(replies)};
+  const answers=await liveApprovedAnswers(service,next).catch(()=>null);
+  if(answers===null)return false;
+  seen={revision,replies};current=next;approved=answers;
+  try{onChange();}catch{}
+  return true;
+ };
+ return {
+  approved:()=>approved,workspace:()=>current,
+  refresh:(fresh?:any)=>{if(running)return running.then(()=>check(fresh));const run=check(fresh).finally(()=>{if(running===run)running=null;});running=run;return run;},
+ };
+}
+
+// Instant first on Live voice (2026.12.09). The visitor's words, once transcribed, are checked against the accepted
+// replies before anything else is done with them. On a match that fits the conversation, the server stops Live's own
+// reply (and any knowledge lookup it was about to make) and has Live say the approved answer word for word, as it does
+// for a guarded turn (live-brain-voice.ts). Pure; no I/O:
+//  - approved: the replies re-checked against approved knowledge at call start (liveApprovedAnswers), so a reply whose
+//    figures or claim words are no longer in approved knowledge is never said;
+//  - blocked while a form or booking step is on screen (formOpen), or when the words may answer the question the last
+//    reply asked (the same guards as typed chat, instantFit);
+//  - the follow-up is the same as typed chat: an outstanding question is asked again after the answer, unless the
+//    visitor only wants answers.
+// Returns {answer, question, how, proposal_id, said} on a fitting match, {skipped:reason} when one matched but does not
+// fit, and null otherwise.
+export function voiceInstantReply({workspace,approved,message,formOpen=false,lastReply='',answerOnly=false}:{workspace:any,approved:{question:string,answer:string}[],message:string,formOpen?:boolean,lastReply?:string,answerOnly?:boolean}){
+ if(!answerFirstEnabled())return null;
+ const found=matchInstantReply(workspace,message);
+ if(!found)return null;
+ if(!(approved||[]).some(a=>a.question===found.reply.question&&a.answer===found.reply.answer))return {skipped:'evidence_changed'};
+ if(formOpen)return {skipped:'form'};
+ const asked=closingQuestion(lastReply);
+ if(asked&&answersAssistantQuestion(asked,message))return {skipped:'answering'};
+ const answer=String(found.reply.answer);
+ const follow=asked&&!answerOnly&&!/\?\s*["'”’)]?\s*$/.test(answer)?asked:'';
+ return {answer,said:follow?answer+' '+follow:answer,question:String(found.reply.question),how:found.how,proposal_id:String(found.reply.proposal_id||'')};
 }
 
 // Live voice turn class for timing records: instant when the question matched an accepted reply and Live answered it

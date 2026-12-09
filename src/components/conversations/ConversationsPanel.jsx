@@ -8,12 +8,13 @@ import LeadRequests from './LeadRequests';
 import ConversationHandoverLink from '@/components/handover/ConversationHandoverLink';
 import TestTraceDetails from '@/components/agent/TestTraceDetails';
 import { cn } from '@/lib/utils';
+import {useRegionalFormat} from '@/lib/RegionalContext';
+import {messageSourceLabel} from '../../../server/shared/message-source.mjs';
 
 // Booking options (09/12/2026): the booking link outcome of a conversation. Sent: the assistant gave the visitor the
 // business's own Book button (booking_link_offered_at). Opened: the visitor clicked it (booking_link_clicked_at,
 // recorded by recordBookingLinkClick). Nothing about the visitor is sent to the booking page, so this is the outcome.
 export const bookingLinkOutcome = (conversation) => conversation?.booking_link_clicked_at ? 'Booking link opened' : conversation?.booking_link_offered_at ? 'Booking link sent' : '';
-import {useRegionalFormat} from '@/lib/RegionalContext';
 
 // 09/12/2026 (product owner: "Conversations has no search or delete, and shows at most 50"): the list loads 50 at a
 // time with Load more, Search looks through visitor details, topics and message text on the server (this workspace and
@@ -276,8 +277,8 @@ export default function ConversationsPanel({ workspace, staff = false }) {
                   </ul>}
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
                     {formatDateTime(message.created_date)}
-                    {message.sources?.length ? ` · from ${message.sources.join(', ')}` : ''}
-                    {message.role === 'agent' && message.grounded === false && !systemLine(message) ? ' · not covered by knowledge' : ''}
+                    {/* Build two: a system line (callback, booking, live notice, a person) is never labelled not covered by knowledge. */}
+                    {messageSourceLabel(systemLine(message) ? { ...message, grounded: null } : message)}
                   </p>
                   {message.test_trace&&<details className="mt-2 rounded-md border bg-card p-3 text-xs"><summary className="cursor-pointer font-medium">Test audit · {Math.max(0,Math.round(Number(message.test_trace.timings?.totalMs)||0))} ms total</summary><div className="mt-3"><TestTraceDetails trace={message.test_trace}/></div></details>}
                 </div>

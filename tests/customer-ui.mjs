@@ -2,6 +2,8 @@ import {formatDate,formatDateTime,formatZonedDateTime,formatBookingTime} from '.
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
 import {ALL_HOLDING_LINES,nextHoldingLine} from '../server/shared/holding-lines.mjs';
+// Instant replies (merged in build two): Conversations labels each reply with the shared messageSourceLabel; the real one is used.
+import {messageSourceLabel} from '../server/shared/message-source.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -60,7 +62,7 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // Product and page cards (2026-12-09): the widget renders the card row under a reply as a child component; stubbed like every other child (checked below).
  'ChatCards'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
-const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,
+const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,messageSourceLabel,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
  useUsageHits:()=>({hits:new Map(),loading:false}),usageKey:text=>String(text||'').toLowerCase().replace(/\s+/g,' ').trim(),currentMonth:()=>'2026-12',
  // v0.7: the chat's proactive-message bridge (tested below and in tests/server/triggers.test.ts); off by default here.

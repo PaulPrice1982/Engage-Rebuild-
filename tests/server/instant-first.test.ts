@@ -1,0 +1,794 @@
+// Instant first, knowledge second (2026.12.09). The product owner: "the system should look to use an instant reply first
+// where that's available, ... under 1 second. Where the system needs to check something, it should then use the
+// knowledge base ... within 2 seconds. That is for both voice and text."
+// Proves, on the real chat handler (helpers/chat-fixture.ts stubs only the provider boundary) and the real Live voice
+// brain: an approved reply is answered word for word with no model call and no knowledge search, under 1 second with
+// stubs, on Live and the previous engine; a question with no approved reply goes to knowledge; the guards (a form on
+// screen, the visitor answering the assistant's own question, extra specifics) keep the normal path; voice says the
+// approved reply first; and the source that answered is recorded for the responsiveness dashboard. Synthetic data only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {useLiveTurn,useRetrySleep} from '../../server/shared/live-chat.ts';
+import {clearAnswerFirstCache,approvedTextFor,startInstantCheck,instantFit,voiceInstantReply,answersAssistantQuestion,closingQuestion,answerFirstCacheSize,liveApprovedTracker} from '../../server/shared/answer-first.ts';
+import {createLiveVoiceBrain} from '../../server/runtime/live-brain-voice.ts';
+import {voiceInstantHooks,voiceReplyRecord,discardVoiceTurn,voiceHeartbeatTick,VOICE_HEARTBEAT_MS} from '../../server/runtime/live-voice.ts';
+import {liveTools} from '../../server/shared/live-chat.ts';
+import {guardDecision} from '../../server/shared/visitor-guard.ts';
+import {recordFacts,readState} from '../../server/shared/conversation-state.ts';
+import {matchInstantReply,approvedAnswerSaid} from '../../server/shared/answer-first.ts';
+import {businessContext} from '../../server/shared/instant-match.ts';
+import {usageHits,usageKey,londonMonth,turnUses,instantReplyDigest} from '../../server/shared/usage-hits.ts';
+import {memoryService} from './helpers/memory-service.ts';
+import {messageSourceLabel} from '../../server/shared/message-source.mjs';
+import {previewImport,applyImport,readInstantReplyCsv} from '../../server/shared/instant-reply-import.ts';
+import {runTurn} from '../../server/shared/live-brain.ts';
+import {responsiveness,answerSource} from '../../server/shared/responsiveness.ts';
+import {approvedSpeech} from '../../server/shared/speech-cache.ts';
+
+const QUESTION='What are your opening hours?';
+const ANSWER='We are open Monday to Saturday, 9am to 5pm.';
+const KNOWLEDGE='Opening hours: Monday to Saturday, 9am to 5pm. We install insulated garden offices across Surrey.';
+const REPLY={question:QUESTION,answer:ANSWER,status:'confirmed',updated_at:'2026-12-09',updated_by:'owner@example.invalid'};
+const WORKSPACE={instant_replies:[REPLY]};
+const APPROVED=[{question:QUESTION,answer:ANSWER}];
+
+// The knowledge search and the Live model both throw, and count, if they are ever asked for anything.
+function stubs(){
+ const calls={search:0,live:0};
+ const index={hasSources:true,indexStatus:'ready',search:()=>{calls.search++;throw Error('knowledge search must not run');}};
+ const modules={'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>index}};
+ return {calls,modules};
+}
+async function setup(extra:any={}){
+ clearAnswerFirstCache();
+ const {calls,modules}=stubs();
+ const ctx=await fixture({workspaceExtra:{instant_replies:[REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:KNOWLEDGE,position:0}]},modules,...extra});
+ return {ctx,calls};
+}
+async function ask(ctx:any,message:string,extra:any={}){
+ const released:any[]=[];const started=performance.now();let firstOutput=0;
+ const response=await ctx.post(ctx.chat,{message,visitorId:'visitor-1',...extra},{onAnswerReady:(e:any)=>{if(!firstOutput)firstOutput=performance.now()-started;released.push(e);}});
+ return {status:response.status,data:await response.json(),released,firstOutput,total:performance.now()-started};
+}
+const agentTraces=(ctx:any)=>ctx.tables.Message.filter((m:any)=>m.role==='agent').map((m:any)=>m.turn_trace);
+async function withLive(work:()=>Promise<void>){
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{await withNonGuidedOrigin(work);}finally{useLiveTurn(null);useRetrySleep(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}
+// A Live turn that throws if called (and counts the call).
+const throwingLive=(calls:any)=>useLiveTurn(async()=>{calls.live++;throw Error('the model must not be called');});
+// A Live turn that looks the answer up in approved knowledge, through the turn's own search tool.
+const knowledgeLive=(calls:any,reply='Yes, we install insulated garden offices across Surrey.')=>useLiveTurn(async(args:any)=>{calls.live++;args.onHolding('Let me check that for you.');
+ const found:any=await args.tools('search_knowledge',{query:args.userText});
+ return {reply,calls:[{name:'search_knowledge'}],lookups:[JSON.stringify(found)],timings:{first_text_ms:5,total_ms:10}};});
+const searchableIndex=(calls:any)=>({'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',
+ search:()=>{calls.search++;return [{id:'chunk-k',source_id:'source-1',source_title:'Services',content:KNOWLEDGE}];}})}});
+
+test('text on Live: an approved reply is answered word for word, first, with no model call and no knowledge search, under 1 s',()=>withLive(async()=>{
+ const {ctx,calls}=await setup();throwingLive(calls);
+ const out=await ask(ctx,QUESTION);
+ assert.equal(out.status,200);
+ assert.equal(out.data.answer,ANSWER,'verbatim');assert.equal(out.data.responseClass,'instant');
+ assert.equal(calls.live,0,'no model call');assert.equal(calls.search,0,'no knowledge search');assert.equal(ctx.prompts.length,0,'no other model call');
+ assert.equal(out.released[0]?.text,ANSWER,'released at once, before the turn is recorded');
+ assert.ok(out.firstOutput<1000,'first output '+Math.round(out.firstOutput)+' ms');
+ const [trace]=agentTraces(ctx);
+ assert.equal(trace.engine,'instant');assert.equal(trace.answer_source,'instant');assert.ok(trace.timings.answer_ready_ms<1000);
+ assert.ok(trace.instant_reply,'the usage count for this reply is recorded');
+ // Recorded exactly as a normal turn: both messages, the count, the completed turn.
+ const conversation=ctx.tables.Conversation[0];
+ assert.equal(conversation.message_count,2);assert.equal(conversation.chat_turns.at(-1).status,'completed');
+ assert.deepEqual(ctx.tables.Message.map((m:any)=>m.role),['visitor','agent']);
+}));
+
+test('text on the previous engine: the same approved reply is answered first too',async()=>{
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  const {ctx,calls}=await setup();
+  const out=await ask(ctx,QUESTION);
+  assert.equal(out.data.answer,ANSWER);assert.equal(out.data.responseClass,'instant');
+  assert.equal(ctx.prompts.length,0);assert.equal(calls.search,0);
+  assert.equal(agentTraces(ctx)[0].answer_source,'instant');
+ }finally{if(saved!==undefined)process.env.OPENAI_API_KEY=saved;}
+});
+
+test('text: a question with no approved reply goes to knowledge, and the source and first output are recorded',()=>withLive(async()=>{
+ const calls={search:0,live:0};clearAnswerFirstCache();
+ const ctx=await fixture({workspaceExtra:{instant_replies:[REPLY]},modules:searchableIndex(calls)});knowledgeLive(calls);
+ const out=await ask(ctx,'Do you install garden offices?');
+ assert.equal(out.data.answer,'Yes, we install insulated garden offices across Surrey.');
+ assert.equal(calls.live,1);assert.equal(calls.search,1,'knowledge was searched');
+ const [trace]=agentTraces(ctx);
+ assert.equal(trace.engine,'live');assert.equal(trace.answer_source,'knowledge');assert.equal(trace.instant_skipped,undefined,'no approved reply matched');
+ assert.ok(trace.timings.first_output_ms<=trace.timings.answer_ready_ms,'the holding line is the first output');
+ assert.ok(out.firstOutput<2000,'first output '+Math.round(out.firstOutput)+' ms with a stubbed model');
+}));
+
+test('guard: no instant reply while a form is on screen (Live form or booking step); the normal path answers and says why',()=>withLive(async()=>{
+ for(const patch of [{live_form:{status:'open',kind:'appointment',fields:[{key:'name',label:'Name'}]}},{bd_state:'details_required'}]){
+  const calls={search:0,live:0};clearAnswerFirstCache();
+  const ctx=await fixture({workspaceExtra:{instant_replies:[REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});
+  knowledgeLive(calls,'We are open Monday to Saturday. You can carry on with the form below.');
+  const first=await ask(ctx,'Hello there');
+  Object.assign(ctx.tables.Conversation[0],patch);
+  const out=await ask(ctx,QUESTION,{conversationId:first.data.conversationId,sessionToken:first.data.sessionToken});
+  assert.notEqual(out.data.responseClass,'instant',JSON.stringify(patch));assert.equal(calls.live,2,'Live answered');
+  const trace=agentTraces(ctx).at(-1);
+  assert.equal(trace.instant_skipped,patch.live_form?'form':'booking');
+ }
+}));
+
+test('guard: no instant reply when the visitor may be answering the assistant\'s own question; an unrelated question still is',()=>withLive(async()=>{
+ const calls={search:0,live:0};clearAnswerFirstCache();
+ const ctx=await fixture({workspaceExtra:{instant_replies:[REPLY]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});
+ knowledgeLive(calls,'We are open until 5pm. Which day would suit you?');
+ const first=await ask(ctx,'Hello there');
+ const pending=(wording:string)=>({key:'custom_question',concept:'custom.live_question',wording,message_id:'msg-q',asked_at:new Date().toISOString()});
+ ctx.tables.Conversation[0].bd_pending_question=pending('Which opening hours would suit you for a visit?');
+ const answering=await ask(ctx,QUESTION,{conversationId:first.data.conversationId,sessionToken:first.data.sessionToken});
+ assert.notEqual(answering.data.responseClass,'instant');assert.equal(agentTraces(ctx).at(-1).instant_skipped,'answering');
+ // An unrelated question is answered instantly, and the outstanding question is asked again after it (as before).
+ ctx.tables.Conversation[0].bd_pending_question=pending('When is your wedding?');
+ const unrelated=await ask(ctx,QUESTION,{conversationId:first.data.conversationId,sessionToken:first.data.sessionToken});
+ assert.equal(unrelated.data.responseClass,'instant');
+ assert.equal(unrelated.data.answer,ANSWER+' When is your wedding?');
+ assert.ok(unrelated.data.answer.startsWith(ANSWER),'the approved words are unchanged');
+}));
+
+test('guard: a message carrying specifics the approved answer does not cover never takes the instant path',()=>withLive(async()=>{
+ // Each message is stopped by one rule of the strict matcher on its own (instant-match.ts): an extra topic, a fact word
+ // (the month May, which is otherwise a filler word), a figure, and a negation. The plain question is the control.
+ const FITTING={...REPLY,question:'Can I book a fitting?',answer:'Yes, you can book a fitting with our team.'};
+ const cases:[string,boolean][]=[[QUESTION,true],['Can I book a fitting?',true],['What are your opening hours for bridal fittings?',false],['Can I book a fitting in May?',false],
+  ['What are your opening hours in 2026?',false],['Do you have no opening hours?',false]];
+ for(const [message,instant] of cases){
+  const calls={search:0,live:0};clearAnswerFirstCache();
+  const ctx=await fixture({workspaceExtra:{instant_replies:[REPLY,FITTING]},seed:{KnowledgeChunk:[{id:'chunk-k',workspace_id:'ws-synthetic',source_id:'source-1',content:KNOWLEDGE,position:0}]},modules:searchableIndex(calls)});knowledgeLive(calls);
+  const out=await ask(ctx,message);
+  assert.equal(out.data.responseClass==='instant',instant,message);assert.equal(calls.live,instant?0:1,message);
+  assert.equal(agentTraces(ctx)[0].instant_skipped,undefined,message+': no approved reply matched at all');
+ }
+}));
+
+test('the guards on their own: forms, the assistant\'s question, and the closing question of a spoken reply',()=>{
+ assert.equal(instantFit({conversation:{},message:QUESTION}),'');
+ assert.equal(instantFit({conversation:{live_form:{status:'open',fields:[]}},message:QUESTION}),'form');
+ assert.equal(instantFit({conversation:{live_form:{status:'open',fields:[]},bd_state:'requested'},message:QUESTION}),'','a sent form no longer blocks');
+ assert.equal(instantFit({conversation:{},body:{formVersion:1},message:QUESTION}),'form');
+ assert.equal(instantFit({conversation:{bd_state:'finding_time'},message:QUESTION}),'booking');
+ assert.equal(instantFit({conversation:{},message:QUESTION,lastQuestion:'Which opening hours suit you?'}),'answering');
+ assert.equal(answersAssistantQuestion('When is your wedding?',QUESTION),false);
+ assert.equal(closingQuestion('We are open until 5pm. Would you like to visit?'),'Would you like to visit?');
+ assert.equal(closingQuestion('We are open until 5pm.'),'');
+ // A full stop after an abbreviation does not end the question.
+ assert.equal(closingQuestion('We are on the high street. Is that near St. Mary\'s church?'),'Is that near St. Mary\'s church?');
+ assert.equal(closingQuestion('Thanks. Would you like to see Dr. Shah or Mrs. Patel?'),'Would you like to see Dr. Shah or Mrs. Patel?');
+ assert.equal(closingQuestion('Lovely. Any extras, e.g. veils, belts etc. that you would like?'),'Any extras, e.g. veils, belts etc. that you would like?');
+ assert.equal(closingQuestion('Thanks, Ms. Jones. When is your wedding?'),'When is your wedding?');
+ assert.equal(closingQuestion('Shall we book you in, i.e. a fitting with Mr. Lee?'),'Shall we book you in, i.e. a fitting with Mr. Lee?');
+});
+
+test('voice: the approved reply is chosen first, said word for word, and no lookup Live asked for is run',async()=>{
+ let clock=1000;const sent:any[]=[],toolCalls:string[]=[],saved:any[]=[],agents:any[]=[],turns:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),now:()=>clock,
+  tools:async(name:string)=>{toolCalls.push(name);throw Error('no lookup may run');},
+  saveVisitor:async(text:string)=>({id:'visitor-msg',content:text}),
+  saveAgent:async(reply:any)=>{agents.push(reply);return {messageId:'agent-msg'};},
+  onTurn:(turn:any)=>turns.push(turn),
+  instant:(text:string)=>voiceInstantReply({workspace:WORKSPACE,approved:APPROVED,message:text}),
+  saveInstant:async(turn:any)=>{saved.push(turn);return {messageId:'instant-msg'};}});
+ await brain.handle({type:'input_audio_buffer.speech_started'});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'input_audio_buffer.committed'});
+ clock=1250;// the transcript arrives 250 ms after the visitor stops talking
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ const create=sent.find((e:any)=>e.type==='response.create');
+ assert.deepEqual(sent.slice(0,2).map((e:any)=>e.type),['response.cancel','output_audio_buffer.clear'],'Live\'s own reply is stopped first');
+ assert.ok(create.response.instructions.includes(JSON.stringify(ANSWER)),'the approved words, verbatim');assert.equal(create.response.tool_choice,'none');
+ // Live's own reply had asked for a knowledge search: it is not run, and nothing else is saved for it.
+ await brain.handle({type:'response.done',response:{status:'cancelled',output:[{type:'function_call',name:'search_knowledge',call_id:'c1',arguments:'{"query":"hours"}'}]}});
+ clock=1700;await brain.handle({type:'output_audio_buffer.started'});
+ await brain.handle({type:'response.done',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text:ANSWER}]}]}});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.deepEqual(toolCalls,[],'no knowledge lookup');assert.equal(agents.length,0,'Live\'s reply is not saved');
+ assert.equal(saved.length,1);assert.equal(saved[0].instant.answer,ANSWER);
+ assert.deepEqual(saved[0].timings,{answer_ready_ms:250,response_class:'instant',answer_source:'instant'});
+ assert.equal(turns[0]?.reply.answer,ANSWER);
+ const stats=brain.stats();
+ assert.deepEqual(stats.instant_samples,[700],'speech end to the first audio of the approved reply');assert.deepEqual(stats.simple_samples,[700]);
+ assert.ok(stats.instant_samples[0]<1000);
+});
+
+test('voice: no approved reply means knowledge as before, recorded as a knowledge answer',async()=>{
+ let clock=1000;const sent:any[]=[],toolCalls:string[]=[],agents:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),now:()=>clock,
+  tools:async(name:string)=>{toolCalls.push(name);return {results:[{source:'Services',text:KNOWLEDGE}]};},
+  saveVisitor:async(text:string)=>({id:'visitor-msg',content:text}),saveAgent:async(reply:any)=>{agents.push(reply);return {messageId:'agent-msg'};},onTurn:()=>{},
+  instant:(text:string)=>voiceInstantReply({workspace:WORKSPACE,approved:APPROVED,message:text}),saveInstant:async()=>{throw Error('not instant');}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Do you install garden offices?'});
+ assert.equal(sent.length,0,'Live\'s own reply carries on');
+ clock=1400;await brain.handle({type:'output_audio_buffer.started'});
+ await brain.handle({type:'response.done',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text:'Let me check.'}]},{type:'function_call',name:'search_knowledge',call_id:'c1',arguments:'{"query":"garden offices"}'}]}});
+ assert.deepEqual(toolCalls,['search_knowledge']);
+ clock=1900;await brain.handle({type:'output_audio_buffer.started'});
+ await brain.handle({type:'response.done',response:{status:'completed',output:[{type:'message',content:[{type:'output_text',text:'Yes, across Surrey.'}]}]}});
+ assert.equal(agents.length,1);assert.equal(agents[0].timings.answer_source,'knowledge');
+ assert.deepEqual(brain.stats().knowledge_samples,[900]);assert.deepEqual(brain.stats().instant_samples,[]);
+});
+
+// Voice races (independent audit of the first commit, cases A, B and C, kept as they were written). A voice brain with
+// the real voiceInstantReply; every event Live and the server exchange is recorded.
+function voiceRace({instant=(text:string)=>voiceInstantReply({workspace:WORKSPACE,approved:APPROVED,message:text}),screen,tools,send}:{instant?:(text:string)=>any,screen?:(raw:string)=>any,tools?:(name:string)=>Promise<any>,send?:(e:any)=>void}={}){
+ const sent:any[]=[],toolCalls:string[]=[],agents:any[]=[],instants:any[]=[],guards:any[]=[],turns:any[]=[];
+ const brain=createLiveVoiceBrain({send:send||((e:any)=>sent.push(e)),tools:tools||(async(n:string)=>{toolCalls.push(n);return {results:[]};}),saveVisitor:async(t:string)=>({id:'v',content:t}),
+  saveAgent:async(r:any)=>{agents.push(r);return {messageId:'a'};},onTurn:(t:any)=>turns.push(t),instant,screen,saveGuard:async(g:any)=>{guards.push(g);return {messageId:'g'};},
+  saveInstant:async(t:any)=>{instants.push(t);return {messageId:'i'};}});
+ return {brain,sent,tools:toolCalls,agents,instants,guards,turns};
+}
+const spoken=(text:string)=>({type:'message',content:[{type:'output_text',text}]});
+const creates=(sent:any[])=>sent.filter((e:any)=>e.type==='response.create');
+async function instantTurn(b:any){
+ await b.handle({type:'input_audio_buffer.speech_stopped'});await b.handle({type:'input_audio_buffer.committed'});
+ await b.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ await b.handle({type:'response.done',response:{status:'cancelled',output:[]}});
+ await b.handle({type:'response.done',response:{status:'completed',output:[spoken(ANSWER)]}});
+}
+test('voice race A: the turn after an instant reply is handled even when its transcription fails, and its lookup runs',async()=>{
+ const {brain,tools,agents}=voiceRace();await instantTurn(brain);
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.failed'});
+ await brain.handle({type:'response.done',response:{status:'completed',output:[spoken('Let me check.'),{type:'function_call',name:'search_knowledge',call_id:'c',arguments:'{"query":"x"}'}]}});
+ assert.deepEqual(tools,['search_knowledge'],'lookup should run (agents saved: '+agents.length+')');
+});
+test('voice race A, guarded: the turn after a guarded turn is handled too; the forced line is never saved twice',async()=>{
+ const {brain,tools,agents,guards}=voiceRace({screen:(raw:string)=>guardDecision({},{},raw)});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Please stop asking me questions'});
+ await brain.handle({type:'response.done',response:{status:'cancelled',output:[]}});
+ await brain.handle({type:'response.done',response:{id:'forced-1',status:'completed',metadata:{engage:'forced',kind:'guard'},output:[spoken('Okay, I will stop here.')]}});
+ await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(guards.length,1);assert.equal(agents.length,0);
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:''});
+ await brain.handle({type:'response.done',response:{status:'completed',output:[spoken('Let me check.'),{type:'function_call',name:'search_knowledge',call_id:'c',arguments:'{"query":"x"}'}]}});
+ assert.deepEqual(tools,['search_knowledge'],'an empty transcription after a guarded turn no longer drops the turn');
+});
+test('voice race B: Live audio already playing when the transcript arrives is not cancelled or restarted; the skip is recorded',async()=>{
+ const {brain,sent,instants,agents}=voiceRace();
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'output_audio_buffer.started'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ assert.equal(creates(sent).length,0,'should not restart an answer already being spoken');
+ assert.equal(sent.filter((e:any)=>e.type==='response.cancel').length,0);
+ await brain.handle({type:'response.done',response:{status:'completed',output:[spoken(ANSWER)]}});
+ assert.equal(instants.length,0);assert.equal(agents.length,1,'Live\'s own reply is the one saved');
+ assert.equal(agents[0].timings.instant_skipped,'already_speaking');
+});
+test('voice race C: a transcript later than Live\'s finished reply does not say or save the answer twice',{timeout:10000},async()=>{
+ const {brain,agents,instants,sent}=voiceRace();
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'output_audio_buffer.started'});
+ await brain.handle({type:'response.done',response:{status:'completed',output:[spoken(ANSWER)]}});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ await new Promise(r=>setTimeout(r,20));
+ assert.ok(!(agents.length===1&&instants.length===1),'answer said and saved twice');
+ assert.equal(creates(sent).length,0);
+});
+test('voice race: a reply that finished without audio (a lookup only) is not forced over either',async()=>{
+ const {brain,sent}=voiceRace();
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ const done=brain.handle({type:'response.done',response:{id:'live-1',status:'completed',output:[{type:'function_call',name:'search_knowledge',call_id:'c',arguments:'{"query":"hours"}'}]}});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ await done;
+ assert.equal(creates(sent).filter((e:any)=>e.response?.metadata).length,0,'no forced reply');
+});
+test('voice: a forced reply is tagged and only it, and Live\'s own reply for that turn, are left out, even when they end late',async()=>{
+ const {brain,sent,tools,agents,instants}=voiceRace();
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'response.created',response:{id:'live-1'}});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ const forced=creates(sent)[0];
+ assert.deepEqual(forced.response.metadata,{engage:'forced',kind:'instant'});assert.equal(forced.response.tool_choice,'none');
+ await brain.handle({type:'response.created',response:{id:'forced-1',metadata:forced.response.metadata}});
+ // The visitor speaks again before either reply has ended; both end late, then the new turn's reply arrives.
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'response.done',response:{id:'live-1',status:'cancelled',output:[{type:'function_call',name:'record_details',call_id:'r',arguments:'{}'}]}});
+ await brain.handle({type:'response.done',response:{id:'forced-1',status:'completed',metadata:forced.response.metadata,output:[spoken(ANSWER)]}});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Do you install garden offices?'});
+ await brain.handle({type:'response.created',response:{id:'live-2'}});
+ await brain.handle({type:'response.done',response:{id:'live-2',status:'completed',output:[spoken('Let me check.'),{type:'function_call',name:'search_knowledge',call_id:'c',arguments:'{"query":"x"}'}]}});
+ await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(instants.length,1);assert.deepEqual(tools,['search_knowledge'],'only the new turn\'s lookup ran; the replaced reply\'s record_details did not');
+ assert.equal(agents.length,0,'neither the replaced reply nor the forced line was saved as Live\'s reply');
+});
+test('voice: no instant reply is forced while an earlier lookup or booking step is still running',async()=>{
+ let release:()=>void=()=>{};const held=new Promise<void>(resolve=>{release=resolve;});
+ const {brain,sent,agents,instants}=voiceRace({tools:async()=>{await held;return {results:[]};}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Can I book a fitting?'});
+ const running=brain.handle({type:'response.done',response:{status:'completed',output:[spoken('Let me look.'),{type:'function_call',name:'booking_options',call_id:'b',arguments:'{}'}]}});
+ await new Promise(resolve=>setTimeout(resolve,5));
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ assert.equal(creates(sent).length,0,'not forced while booking_options is running');assert.equal(instants.length,0);
+ release();await running;
+ await brain.handle({type:'response.done',response:{status:'completed',output:[spoken(ANSWER)]}});
+ assert.equal(agents.at(-1).timings.instant_skipped,'lookup_running');
+});
+test('voice: the instant sample is the forced reply\'s own first audio; a forced reply that cannot be created is not timed',async()=>{
+ let clock=1000;const sent:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),now:()=>clock,tools:async()=>({}),saveVisitor:async(t:string)=>({id:'v',content:t}),saveAgent:async()=>({}),onTurn:()=>{},
+  instant:(text:string)=>voiceInstantReply({workspace:WORKSPACE,approved:APPROVED,message:text}),saveInstant:async()=>({messageId:'i'})});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});
+ clock=1200;await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ await brain.handle({type:'response.created',response:{id:'forced-1',metadata:{engage:'forced',kind:'instant'}}});
+ clock=1300;await brain.handle({type:'output_audio_buffer.started',response_id:'live-old'});
+ clock=1600;await brain.handle({type:'output_audio_buffer.started',response_id:'forced-1'});
+ assert.deepEqual(brain.stats().instant_samples,[600],'timed from the forced reply\'s audio, not other audio');
+ // The forced create fails (the socket is gone): nothing is timed, and later audio is not taken for it.
+ const failing=createLiveVoiceBrain({send:(e:any)=>{if(e.type==='response.create')throw Error('closed');},now:()=>clock,tools:async()=>({}),saveVisitor:async(t:string)=>({id:'v',content:t}),saveAgent:async()=>({}),onTurn:()=>{},
+  instant:(text:string)=>voiceInstantReply({workspace:WORKSPACE,approved:APPROVED,message:text}),saveInstant:async()=>({messageId:'i'})});
+ await failing.handle({type:'input_audio_buffer.speech_stopped'});
+ await failing.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ clock=2600;await failing.handle({type:'output_audio_buffer.started'});
+ assert.deepEqual(failing.stats().instant_samples,[]);
+ // The provider rejects the create: the flag is cleared too. Our own cancel with nothing to cancel changes nothing.
+ const rejected=createLiveVoiceBrain({send:()=>{},now:()=>clock,tools:async()=>({}),saveVisitor:async(t:string)=>({id:'v',content:t}),saveAgent:async()=>({}),onTurn:()=>{},
+  instant:(text:string)=>voiceInstantReply({workspace:WORKSPACE,approved:APPROVED,message:text}),saveInstant:async()=>({messageId:'i'})});
+ await rejected.handle({type:'input_audio_buffer.speech_stopped'});
+ await rejected.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ await rejected.handle({type:'error',error:{code:'response_cancel_not_active',message:'Cancellation failed: no active response found'}});
+ await rejected.handle({type:'output_audio_buffer.started'});
+ assert.equal(rejected.stats().instant_samples.length,1,'a failed cancel does not clear it');
+ await rejected.handle({type:'input_audio_buffer.speech_stopped'});
+ await rejected.handle({type:'conversation.item.input_audio_transcription.completed',transcript:QUESTION});
+ await rejected.handle({type:'error',error:{code:'invalid_value',message:'Invalid response'}});
+ await rejected.handle({type:'output_audio_buffer.started'});
+ assert.equal(rejected.stats().instant_samples.length,1,'a rejected create is not timed');
+});
+test('voice: no instant reply when the visitor guard decides the turn (safeguarding, stop, card number)',async()=>{
+ for(const words of ['I am 15. What are your opening hours?','Please stop asking me questions','My card number is 4111 1111 1111 1111']){
+  // An instant check that would always answer, so only the guard can stop it.
+  const {brain,sent,instants,guards}=voiceRace({instant:()=>({answer:ANSWER,said:ANSWER,question:QUESTION,how:'exact'}),screen:(raw:string)=>guardDecision({},{},raw)});
+  await brain.handle({type:'input_audio_buffer.speech_stopped'});
+  await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:words});
+  await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(instants.length,0,words);assert.equal(guards.length,1,words);
+  assert.equal(creates(sent).length,1,words);assert.ok(!creates(sent)[0].response.instructions.includes(ANSWER),words);
+  assert.equal(creates(sent)[0].response.metadata.kind,'guard');
+ }
+});
+test('voice wiring (live-voice.ts): forms, answer-only and the follow-up question, and the saved turn counts both messages',async()=>{
+ const tables:any={Message:[],Conversation:[{id:'conv-1',message_count:4}]};
+ const store=(name:string)=>({create:async(row:any)=>{const saved={id:name+'-'+(tables[name].length+1),...row};tables[name].push(saved);return saved;},
+  get:async(id:string)=>tables[name].find((r:any)=>r.id===id),update:async(id:string,patch:any)=>Object.assign(tables[name].find((r:any)=>r.id===id),patch)});
+ const live:any={state:readState({}),ops:[],bd:null,keptBd:null,form:null,formShown:false,formDirty:false,sources:new Set(),evidence:new Set(),turnSources:[]};
+ const entry:any={};let last='Congratulations! When is your wedding?',guarded=false,workspace:any={id:'ws',owner_email:'owner@example.invalid',...WORKSPACE};
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>APPROVED,lastReply:()=>last,setLastReply:(said:string)=>{last=said;},visitorAt:()=>0,guarded:()=>guarded,entry,live,conversation:{id:'conv-1'},store,lock:async(_k:string,work:any)=>work()});
+ assert.equal(hooks.instant(QUESTION).said,ANSWER+' When is your wedding?','the outstanding question follows the answer');
+ guarded=true;assert.equal(hooks.instant(QUESTION).said,ANSWER,'after a guarded turn: the answer only');guarded=false;
+ live.state=recordFacts(readState({}),[{concept:'engagement.mode',value:'answer_only'}]).state;assert.equal(hooks.instant(QUESTION).said,ANSWER,'answer-only mode: the answer only');live.state=readState({});
+ for(const [setup,undo] of [[()=>{entry.formActive=true;},()=>{entry.formActive=false;}],[()=>{live.form={status:'open'};},()=>{live.form=null;}],[()=>{live.formShown=true;},()=>{live.formShown=false;}],
+  [()=>{live.bd={state:'finding_time'};},()=>{live.bd=null;}],[()=>{live.keptBd={state:'details_required'};},()=>{live.keptBd=null;}]] as any[]){
+  setup();assert.deepEqual(hooks.instant(QUESTION),{skipped:'form'});undo();
+ }
+ // A reply withdrawn during the call: the workspace read on the next turn no longer has it.
+ workspace={...workspace,instant_replies:[]};assert.equal(hooks.instant(QUESTION),null);workspace={...workspace,...WORKSPACE};
+ const turn=hooks.instant(QUESTION);
+ const saved:any=await hooks.saveInstant({instant:turn,text:QUESTION,message:{id:'visitor-1'},timings:{answer_ready_ms:250}});
+ assert.equal(saved.answer,ANSWER+' When is your wedding?');assert.equal(last,saved.answer,'the last reply is now the approved answer');
+ assert.equal(tables.Message.length,1);assert.equal(tables.Message[0].content,saved.answer);assert.equal(tables.Message[0].turn_trace.answer_source,'instant');assert.equal(tables.Message[0].turn_trace.channel,'voice');
+ assert.equal(tables.Conversation[0].message_count,6,'the visitor\'s words and the reply are both counted');
+ assert.equal(await hooks.saveInstant({instant:turn,text:QUESTION,message:null,timings:{}}),null,'nothing is saved without the visitor\'s message');
+});
+test('voice: approved answers are checked again when knowledge or the accepted replies change during a call',async()=>{
+ clearAnswerFirstCache();
+ let revision='r1',knowledge=KNOWLEDGE,changes=0;
+ const service:any={knowledgeSourceRevision:async()=>revision,entities:new Proxy({},{get:(_t,name:string)=>({filter:async(q:any)=>name==='KnowledgeSource'?[{id:'s',workspace_id:q.workspace_id,approved:true,status:'ready'}]:[{id:'k',workspace_id:q.workspace_id,source_id:'s',content:knowledge,position:0}]})})};
+ const tracker=await liveApprovedTracker(service,{id:'ws-track',...WORKSPACE},()=>changes++);
+ assert.deepEqual(tracker.approved(),APPROVED);
+ assert.equal(await tracker.refresh(),false,'nothing changed');assert.equal(changes,0);
+ // The opening hours are withdrawn from approved knowledge: the reply is no longer supported, so it is not said.
+ revision='r2';knowledge='We install insulated garden offices across Surrey.';
+ await new Promise(resolve=>setTimeout(resolve,1100));// past the one-second revision memo
+ assert.equal(await tracker.refresh(),true);assert.deepEqual(tracker.approved(),[]);assert.equal(changes,1);
+ assert.deepEqual(voiceInstantReply({workspace:tracker.workspace(),approved:tracker.approved(),message:QUESTION}),{skipped:'evidence_changed'});
+ // The business withdraws the reply on the Instant replies page (seen on the heartbeat's workspace read).
+ revision='r3';knowledge=KNOWLEDGE;await new Promise(resolve=>setTimeout(resolve,1100));
+ assert.equal(await tracker.refresh({instant_replies:[]}),true);assert.deepEqual(tracker.approved(),[]);
+ assert.equal(voiceInstantReply({workspace:tracker.workspace(),approved:tracker.approved(),message:QUESTION}),null);
+ clearAnswerFirstCache();
+});
+
+test('voice guards: evidence withdrawn, a form on screen, or answering the last question keep Live\'s own reply',()=>{
+ const base={workspace:WORKSPACE,approved:APPROVED,message:QUESTION};
+ assert.equal(voiceInstantReply(base)?.said,ANSWER);
+ assert.deepEqual(voiceInstantReply({...base,approved:[]}),{skipped:'evidence_changed'});
+ assert.deepEqual(voiceInstantReply({...base,formOpen:true}),{skipped:'form'});
+ assert.deepEqual(voiceInstantReply({...base,lastReply:'Lovely. Which opening hours would suit you?'}),{skipped:'answering'});
+ assert.equal(voiceInstantReply({...base,message:'What are your opening hours on Sundays?'}),null,'extra specifics never match');
+ // An unrelated last question is asked again after the approved answer, as typed chat does; not in answer-only mode.
+ assert.equal(voiceInstantReply({...base,lastReply:'Congratulations! When is your wedding?'})?.said,ANSWER+' When is your wedding?');
+ assert.equal(voiceInstantReply({...base,lastReply:'Congratulations! When is your wedding?',answerOnly:true})?.said,ANSWER);
+ process.env.ENGAGE_ANSWER_FIRST='off';
+ try{assert.equal(voiceInstantReply(base),null,'the switch turns it off');}finally{delete process.env.ENGAGE_ANSWER_FIRST;}
+});
+
+test('telemetry: the answering source and its time are on the responsiveness dashboard, against the 1 s and 2 s aims',()=>{
+ assert.equal(answerSource({engine:'instant',delivery:'instant_reply'}),'instant');
+ assert.equal(answerSource({engine:'live',answer_status:'answered',lookups:['search_knowledge']}),'knowledge','older Live traces are worked out');
+ assert.equal(answerSource({engine:'live',answer_status:'answered',lookups:[]}),'model');
+ assert.equal(answerSource({engine:'guard',delivery:'guard'}),'');
+ const at=new Date('2026-12-09T10:00:00Z');
+ const message=(source:string,ms:number)=>({role:'agent',created_date:at.toISOString(),conversation_id:'c',turn_trace:{channel:'text',engine:source==='instant'?'instant':'live',answer_source:source,timings:{answer_ready_ms:ms}}});
+ const report=responsiveness({from:new Date('2026-12-01'),to:new Date('2026-12-31'),
+  messages:[...Array.from({length:5},()=>message('instant',120)),...Array.from({length:5},(_,i)=>message('knowledge',1500+i*200))],
+  usage:[{created_date:at.toISOString(),voice_timing:{instant_samples:[700,800],knowledge_samples:[1800],model_samples:[]}}]});
+ const row=(key:string)=>report.sources.find((r:any)=>r.key===key);
+ assert.equal(row('text_instant').median_ms,120);assert.equal(row('text_instant').target_ms,1000);assert.equal(row('text_instant').within_rate,100);
+ assert.equal(row('text_knowledge').target_ms,2000);assert.equal(row('text_knowledge').within_rate,60);
+ assert.equal(row('voice_instant').samples,2);assert.equal(row('voice_knowledge').samples,1);
+ // Audit of ff3d0be: a spoken instant reply has no 1 second aim (its time includes transcription, not yet measured
+ // against the real provider), so its row shows no aim and no share within it; its times are still shown.
+ assert.equal(row('voice_instant').target_ms,null);assert.equal(row('voice_instant').within_rate,null);assert.equal(row('voice_instant').median_ms,null,'2 samples: not enough for a median');
+ assert.equal(row('voice_knowledge').target_ms,2000);
+ // Voice instant replies now count against the simple-answer budget, not the grounded one.
+ const budget=(key:string)=>report.budgets.rows.find((r:any)=>r.key===key);
+ assert.ok(budget('voice_simple'));
+});
+
+test('speed: approved knowledge for the evidence re-check is read once, started early, and kept while it is unchanged',async()=>{
+ clearAnswerFirstCache();
+ let reads=0;let revision='r1';
+ const service:any={knowledgeSourceRevision:async()=>revision,entities:new Proxy({},{get:(_t,name:string)=>({filter:async(q:any)=>{reads++;return name==='KnowledgeSource'?[{id:'source-1',workspace_id:'ws',approved:true,status:'ready'}]:[{id:'k',workspace_id:'ws',source_id:'source-1',content:KNOWLEDGE,position:0}];}})})};
+ startInstantCheck(service,{id:'ws',...WORKSPACE},QUESTION);
+ const text=await approvedTextFor(service,'ws');
+ assert.ok(text.includes('9am to 5pm'));
+ const once=reads;assert.equal(once,2,'one read of the sources and one of their chunks, shared by the early start and the check');
+ await approvedTextFor(service,'ws',{now:Date.now()+60_000});
+ assert.equal(reads,once,'the early start and the check share one read, and a minute later it is still held');
+ revision='r2';await approvedTextFor(service,'ws');
+ assert.ok(reads>once,'a knowledge change is read again at once');
+ const before=reads;startInstantCheck(service,{id:'ws',...WORKSPACE},'Do you install garden offices?');
+ await new Promise(resolve=>setTimeout(resolve,5));
+ assert.equal(reads,before,'a message with no approved reply reads nothing early');
+});
+
+test('speed: the early start reads nothing for an unmatched message on a cold cache; reads are kept apart per customer and revision',async()=>{
+ clearAnswerFirstCache();
+ let reads=0,revisions=0;
+ const service:any={knowledgeSourceRevision:async()=>{revisions++;return '';},entities:new Proxy({},{get:(_t,name:string)=>({filter:async(q:any)=>{reads++;await new Promise(resolve=>setTimeout(resolve,5));
+  return name==='KnowledgeSource'?[{id:'source-'+q.workspace_id,workspace_id:q.workspace_id,approved:true,status:'ready'}]:[{id:'k',workspace_id:q.workspace_id,source_id:'source-'+q.workspace_id,content:'Knowledge of '+q.workspace_id,position:0}];}})})};
+ startInstantCheck(service,{id:'ws-a',...WORKSPACE},'Do you install garden offices?');
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(reads,0,'nothing read');assert.equal(revisions,0,'not even the revision');
+ // Two customers, both with no revision yet: each gets its own knowledge, read at the same time.
+ const [a,b]=await Promise.all([approvedTextFor(service,'ws-a'),approvedTextFor(service,'ws-b')]);
+ assert.match(a,/Knowledge of ws-a/);assert.match(b,/Knowledge of ws-b/);assert.doesNotMatch(a,/ws-b/);
+});
+
+test('speed: the knowledge revision is asked for once a second per customer at most, and the cache is capped by size',async()=>{
+ clearAnswerFirstCache();
+ let revisions=0,revision='r1';
+ const chunk=(size:number)=>'x'.repeat(size);
+ let size=10;
+ const service:any={knowledgeSourceRevision:async()=>{revisions++;return revision;},entities:new Proxy({},{get:(_t,name:string)=>({filter:async(q:any)=>
+  name==='KnowledgeSource'?[{id:'s',workspace_id:q.workspace_id,approved:true,status:'ready'}]:[{id:'k',workspace_id:q.workspace_id,source_id:'s',content:chunk(size),position:0}]})})};
+ const t=1_000_000;
+ await approvedTextFor(service,'ws',{now:t});await approvedTextFor(service,'ws',{now:t+500});
+ assert.equal(revisions,1,'asked once within a second');
+ revision='r2';await approvedTextFor(service,'ws',{now:t+1000});
+ assert.equal(revisions,2,'asked again after a second');
+ assert.equal(answerFirstCacheSize().entries,1);
+ // A knowledge base bigger than the whole cache is not kept; the others stay within the size cap.
+ size=33_000_000;await approvedTextFor(service,'ws-huge',{now:t+3000});
+ assert.equal(answerFirstCacheSize().entries,1,'too big to keep');
+ assert.ok(answerFirstCacheSize().chars<=32_000_000);
+ size=20_000_000;await approvedTextFor(service,'ws-big-1',{now:t+4000});await approvedTextFor(service,'ws-big-2',{now:t+5000});
+ assert.ok(answerFirstCacheSize().chars<=32_000_000,'the oldest entries go to stay within the cap');
+ assert.equal(answerFirstCacheSize().entries,1);
+ clearAnswerFirstCache();
+});
+
+// Changed in the follow-up (audit 2026.12.09): the timing assertion (under 190 ms) is replaced by a structural one, both
+// searches start before either finishes, which proves they run together without depending on a loaded machine's timers.
+test('speed: several knowledge searches in one Live round run together; each result reaches Live with its own call, in the order asked',async()=>{
+ const done=(...output:any[])=>({type:'response.done',response:{output}});
+ const call=(query:string,id:string)=>({type:'function_call',name:'search_knowledge',call_id:id,arguments:JSON.stringify({query})});
+ const sent:any[]=[],events:string[]=[];const responses=[done(call('first','c1'),call('second','c2')),done({type:'message',content:[{type:'output_text',text:'Answer.'}]})];
+ const result=await runTurn({send:(e:any)=>sent.push(e),nextDone:async()=>responses.shift(),userText:'x',
+  tools:async(_name:string,args:any)=>{events.push('start '+args.query);await new Promise(resolve=>setTimeout(resolve,args.query==='first'?60:10));events.push('end '+args.query);return {results:[{text:'result for '+args.query}]};}});
+ assert.equal(result.reply,'Answer.');
+ const firstEnd=events.findIndex(e=>e.startsWith('end'));
+ assert.ok(events.indexOf('start first')<firstEnd&&events.indexOf('start second')<firstEnd,'both searches start before either finishes: '+events.join(', '));
+ assert.equal(events[firstEnd],'end second','the shorter search finishes first');
+ const outputs=sent.filter((e:any)=>e.item?.type==='function_call_output');
+ assert.deepEqual(outputs.map((e:any)=>e.item.call_id),['c1','c2'],'in the order Live asked');
+ assert.match(outputs[0].item.output,/result for first/);assert.match(outputs[1].item.output,/result for second/,'each result with its own call, not the order they finished');
+});
+
+test('sources and evidence of searches run together are recorded in the order asked, not the order they finish',async()=>{
+ const live:any=liveTools({service:{entities:{}},workspace:{id:'ws'},conversation:{id:'c'},engagement:null,calendarLive:false,channel:'text',visitor:()=>({text:'x'}),
+  search:async(query:string)=>{await new Promise(resolve=>setTimeout(resolve,query==='first'?60:5));return [{source_title:'Source '+query,source_id:'id-'+query,content:'about '+query}];}});
+ await Promise.all([live.run('search_knowledge',{query:'first'}),live.run('search_knowledge',{query:'second'})]);
+ assert.deepEqual(live.turnSources,['Source first','Source second']);
+ assert.deepEqual([...live.sources],['Source first','Source second']);
+ assert.deepEqual([...live.evidence],['id-first','id-second']);
+});
+
+test('voice speech: accepted instant replies still supported by knowledge are pre-recorded',()=>{
+ const texts=approvedSpeech({id:'ws',instant_replies:[REPLY,{...REPLY,question:'Do you deliver?',answer:'Delivery is £40.'}]},{chunks:[{content:KNOWLEDGE}]});
+ assert.ok(texts.includes(ANSWER));
+ assert.ok(!texts.includes('Delivery is £40.'),'a figure not in approved knowledge is never recorded');
+});
+
+// TDR bridal testing (2026.12.09). The CCSO imported 22 reviewed replies by CSV into the TDR (bridal) workspace. The
+// refreshments answer was labelled "not covered by knowledge", the sizes answer listed three knowledge documents, and
+// both replies showed "Used in 0 answers this month". Fixtures mirror the rows shown in the screenshots.
+const TDR_ROWS=[
+ ['How many wedding dress styles are in the shop?','TDR Bridal stocks more than 600 styles. The collection features designers from the US, Australia, Israel, Italy, Spain and England.'],
+ ['Are refreshments available during the visit?','Yes. TDR Bridal is licensed to serve alcohol and offers brides complimentary cocktails, sparkling drinks and other refreshments.'],
+ ['Which bridal sizes are available?','Dresses can be ordered in UK sizes 2–34. The shop has sample dresses in every size across that range.'],
+ ['How much do wedding dresses typically cost?','Prices run from roughly £900 to £4,000. The average dress costs about £1,500.'],
+ ['Can TDR Bridal help me find a dress if I’m pregnant?','Yes. Call the shop to talk through your circumstances and the team will guide you through your options.'],
+ ['Can I buy a veil or tiara?','TDR Bridal has an exclusive range of veils and tiaras available to its own brides.'],
+ ['Is the shop wheelchair accessible?','The shop has ramp access, spacious wheelchair-accessible changing rooms and accessible toilets. It works with Purple Tuesday to improve accessibility.'],
+ ['Can you help me transport my dress for a wedding overseas?','Yes. TDR Bridal offers several packaging options for taking a wedding dress overseas.'],
+ ['Do I need to book before visiting?','Yes. The shop sees brides by appointment because demand is high.'],
+];
+const TDR_KNOWLEDGE='TDR Bridal stocks more than 600 styles from designers in the US, Australia, Israel, Italy, Spain and England. Dresses can be ordered in UK sizes 2–34, with sample dresses in every size. '+
+ 'Prices run from roughly £900 to £4,000; the average dress costs about £1,500. TDR Bridal is licensed to serve alcohol and offers brides complimentary cocktails, sparkling drinks and other refreshments. '+
+ 'Bridesmaid dresses are available from the Maids collection.';
+const [REFRESHMENTS,SIZES]=[TDR_ROWS[1],TDR_ROWS[2]];
+const tdrReplies=()=>TDR_ROWS.map(([question,answer])=>({question,answer,status:'edited',source:'import',updated_at:'2026-12-09',updated_by:'owner@example.invalid'}));
+const TDR_SOURCES=[{id:'source-1',workspace_id:'ws-synthetic',title:'TDR-Bridal-Detent-Engage-Knowledge.pdf',approved:true,status:'ready'},{id:'source-2',workspace_id:'ws-synthetic',title:'TDR_Bridal_Brand_Profile (1).docx',approved:true,status:'ready'}];
+async function tdr(modules:any){
+ clearAnswerFirstCache();
+ return fixture({workspaceExtra:{business_name:'TDR Bridal',sector:'bridal',instant_replies:tdrReplies()},
+  seed:{KnowledgeSource:TDR_SOURCES,KnowledgeChunk:[{id:'chunk-t',workspace_id:'ws-synthetic',source_id:'source-1',content:TDR_KNOWLEDGE,position:0}]},modules});
+}
+async function uses(ctx:any){const {service}=memoryService(structuredClone(ctx.tables));return usageHits(service,ctx.tables.Workspace[0],londonMonth());}
+const lastAgent=(ctx:any)=>ctx.tables.Message.filter((m:any)=>m.role==='agent').at(-1);
+
+// "How many wedding dress sizes are in the shop?" was in this list until the audit of ff3d0be: it only matched because
+// "dress" was ignored as a bridal sector word, and "dress" is the product ("How much does a wedding cost?" is not "How
+// much does a dress cost?"). It is now answered from knowledge; see the safeguards test below.
+for(const [asked,[question,answer]] of [['Are refreshments available during the visit?',REFRESHMENTS],['What sizes can I try on?',SIZES]] as const){
+ test('TDR: "'+asked+'" is answered by its Instant Reply, with no knowledge retrieval, labelled Instant Reply and counted once',()=>withLive(async()=>{
+  const {calls,modules}=stubs();const ctx=await tdr(modules);throwingLive(calls);
+  const result=await ask(ctx,asked);
+  assert.equal(result.status,200);assert.equal(result.data.answer,answer);
+  assert.equal(calls.search,0,'no knowledge retrieval');assert.equal(calls.live,0,'no model call');
+  const saved=lastAgent(ctx);
+  assert.equal(messageSourceLabel(saved),' · Instant Reply');assert.deepEqual(saved.sources,[]);
+  const counted=await uses(ctx);
+  assert.equal(counted.hits.instant.get(usageKey(question)),1,'one use for that reply');
+  assert.equal([...counted.hits.instant.values()].reduce((a,b)=>a+b,0),1,'and no other');
+ }));
+}
+test('TDR: a question covered only by knowledge cites its document and adds no Instant Reply use',()=>withLive(async()=>{
+ const calls={search:0,live:0};
+ const modules={'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',
+  search:()=>{calls.search++;return [{id:'chunk-t',source_id:'source-1',source_title:'TDR-Bridal-Detent-Engage-Knowledge.pdf',content:TDR_KNOWLEDGE}];}})}};
+ const ctx=await tdr(modules);knowledgeLive(calls,'Yes, bridesmaid dresses are available from the Maids collection.');
+ const result=await ask(ctx,'Do you have bridesmaid dresses?');
+ assert.equal(result.status,200);assert.equal(calls.search,1);
+ const saved=lastAgent(ctx);
+ assert.equal(messageSourceLabel(saved),' · from TDR-Bridal-Detent-Engage-Knowledge.pdf');assert.equal(saved.turn_trace.answer_source,'knowledge');
+ const counted=await uses(ctx);
+ assert.equal(counted.hits.instant.size,0,'no Instant Reply use');assert.equal(counted.hits.knowledge.get('source-1'),1);
+}));
+test('TDR: Live saying a reviewed reply word for word, with no lookup, is that Instant Reply: labelled and counted once',()=>withLive(async()=>{
+ // The CCSO typed a statement ("Our refreshments are available during the visit."), which the matcher deliberately
+ // never takes, so Live answered from the approved answers it is given. Before: "not covered by knowledge", 0 uses.
+ const calls={search:0,live:0};const {modules}=stubs();const ctx=await tdr(modules);
+ useLiveTurn(async()=>{calls.live++;return {reply:REFRESHMENTS[1],calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}};});
+ await ask(ctx,'Our refreshments are available during the visit.');
+ assert.equal(calls.live,1);
+ const saved=lastAgent(ctx);
+ assert.equal(saved.grounded,true);assert.equal(saved.turn_trace.answer_source,'instant');assert.equal(messageSourceLabel(saved),' · Instant Reply');
+ assert.equal((await uses(ctx)).hits.instant.get(usageKey(REFRESHMENTS[0])),1);
+ // A reworded answer is not claimed as the reply.
+ useLiveTurn(async()=>({reply:'We do offer drinks while you visit.',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our refreshments are available during the visit.');
+ assert.equal(lastAgent(ctx).turn_trace.answer_source,'model');assert.equal((await uses(ctx)).hits.instant.get(usageKey(REFRESHMENTS[0])),1,'still one');
+}));
+test('TDR: CSV-imported reviewed replies are matchable, for their own workspace only',()=>{
+ const csv='Question,Answer,Also asked as\n'+TDR_ROWS.map(([q,a])=>'"'+q+'","'+a+'",').join('\n')+'\n';
+ const rows=previewImport(readInstantReplyCsv(csv),{workspace:{id:'tdr'},approvedText:TDR_KNOWLEDGE}).rows;
+ const applied=applyImport({id:'tdr'},rows,{approvedText:TDR_KNOWLEDGE,actor:'owner@example.invalid',now:'2026-12-09T10:00:00Z'});
+ assert.equal(applied.held.length,0,JSON.stringify(applied.held));
+ const workspace={id:'tdr',business_name:'TDR Bridal',instant_replies:applied.replies};
+ assert.ok(applied.replies.every((r:any)=>r.status==='edited'&&r.source==='import'),'saved as reviewed imports');
+ assert.equal(matchInstantReply(workspace,REFRESHMENTS[0])?.reply.answer,REFRESHMENTS[1]);
+ assert.equal(matchInstantReply(workspace,'What sizes can I try on?')?.reply.answer,SIZES[1]);
+ assert.equal(matchInstantReply({id:'other',business_name:'Harbour Gowns',instant_replies:[]},REFRESHMENTS[0]),null,'another workspace never sees them');
+});
+test('TDR paraphrases keep the safeguards: other products, references back, statements, fact words and negation never match',()=>{
+ const workspace={id:'tdr',business_name:'TDR Bridal',sector:'bridal',instant_replies:[...tdrReplies(),{question:'Is there a fee for a try-on?',answer:'No fee is charged for a try-on.',status:'confirmed'}]};
+ for(const ok of ['What sizes can I try on?','What sizes do you have?','What wedding sizes are available?','Which bride sizes are available?'])assert.equal(matchInstantReply(workspace,ok)?.reply.question,SIZES[0],ok);
+ // "dress" is the product, not a sector word, so these two (accepted before the audit of ff3d0be) no longer match.
+ for(const no of ['What dress sizes are available?','How many wedding dress sizes are in the shop?','What sizes are your veils?','What sizes are bridesmaid dresses?','What sizes does it come in?','What sizes is it available in?','Which sizes are those available in?','Which sizes are available in ivory?','What sizes can I not try on?',
+  'Our refreshments are available during the visit.','How much does it cost?','What are your prices?','What sizes are available in May?','Which sizes are available for size 20?'])assert.equal(matchInstantReply(workspace,no),null,no);
+ // Not a bridal business: its sector words are ordinary words and the strict match applies.
+ assert.equal(matchInstantReply({id:'g',business_name:'Garden Rooms',instant_replies:[{question:'Which wedding venues do you cover?',answer:'Surrey venues.',status:'confirmed'}]},'Which venues do you cover?'),null);
+});
+test('Paraphrases never ignore words from the business name or the product: only the fixed sector words are ignored',()=>{
+ // Audit of ff3d0be: business-name words were ignored, so a name that lists the products let one product take
+ // another's reply.
+ const cases=[
+  ['Kitchens and Bathrooms Direct','','How much does a kitchen cost?','How much does a bathroom cost?'],
+  ['Smith Plumbing and Heating','','Do you repair plumbing?','Do you repair heating?'],
+  ['Garden Offices Surrey','','How much does a garden office cost?','How much does a garden cost?'],
+  ['Ivory and Lace Bridal','bridal','Do you sell lace veils?','Do you sell veils?'],
+  ['TDR Bridal','bridal','How much does a dress cost?','How much does a wedding cost?'],
+ ];
+ for(const [business_name,sector,question,asked] of cases){
+  clearAnswerFirstCache();
+  const workspace={id:'p-'+business_name,business_name,sector,instant_replies:[{question,answer:'Reviewed reply.',status:'confirmed'}]};
+  assert.equal(matchInstantReply(workspace,asked),null,business_name+': '+asked);
+  assert.equal(matchInstantReply(workspace,question)?.reply.question,question,'the reply itself still matches');
+ }
+ assert.deepEqual([...businessContext({business_name:'Kitchens and Bathrooms Direct'})],[]);
+ assert.deepEqual([...businessContext({business_name:'Ivory and Lace Bridal'})],['bridal']);
+ assert.deepEqual([...businessContext({business_name:'Harbour Gowns',sector:'Bridal'})],['bridal']);
+});
+test('TDR voice: the final transcript, not an interim one, is matched, and the reply counts exactly one use; a cancelled one counts none',async()=>{
+ const tables:any={Message:[],Conversation:[{id:'conv-1',workspace_id:'tdr',message_count:0}]};
+ const store=(name:string)=>({create:async(row:any)=>{const saved={id:name+'-'+(tables[name].length+1),created_date:new Date().toISOString(),...row};tables[name].push(saved);return saved;},
+  get:async(id:string)=>tables[name].find((r:any)=>r.id===id),update:async(id:string,patch:any)=>Object.assign(tables[name].find((r:any)=>r.id===id),patch)});
+ const workspace={id:'tdr',business_name:'TDR Bridal',sector:'bridal',owner_email:'owner@example.invalid',instant_replies:tdrReplies()};
+ const live:any={state:readState({}),ops:[],bd:null,keptBd:null,form:null,formShown:false,formDirty:false};
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const hooks=voiceInstantHooks({workspace:()=>workspace,approved:()=>approved,lastReply:()=>'',setLastReply:()=>{},visitorAt:()=>0,guarded:()=>false,entry:{},live,conversation:{id:'conv-1'},store,lock:async(_k:string,work:any)=>work()});
+ const sent:any[]=[];
+ const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>{throw Error('no lookup');},saveVisitor:async(t:string)=>store('Message').create({role:'visitor',content:t,conversation_id:'conv-1'}),
+  saveAgent:async()=>({}),onTurn:()=>{},...hooks});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ // An interim transcript that would match is ignored; only the final one is used.
+ await brain.handle({type:'conversation.item.input_audio_transcription.delta',delta:'What sizes can I try on?'});
+ assert.equal(creates(sent).length,0,'nothing is forced on an interim transcript');
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What sizes can I try on?'});
+ const forced=creates(sent)[0];assert.ok(forced.response.instructions.includes(JSON.stringify(SIZES[1])));
+ await brain.handle({type:'response.created',response:{id:'forced-1',metadata:forced.response.metadata}});
+ await brain.handle({type:'response.done',response:{id:'forced-1',status:'completed',metadata:forced.response.metadata,output:[spoken(SIZES[1])]}});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ const count=()=>{const replyByDigest=new Map(tdrReplies().map(r=>[instantReplyDigest('tdr',r.question),r.question]));let n=0;
+  for(const m of tables.Message.filter((m:any)=>m.role==='agent'))n+=turnUses(m,{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant.size;return n;};
+ assert.equal(count(),1,'one use');assert.equal(messageSourceLabel(tables.Message.find((m:any)=>m.role==='agent')),' · Instant Reply');
+ // The visitor talks over the next forced reply before it finishes: it stays in the transcript, marked, and is not counted.
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:REFRESHMENTS[0]});
+ const second=creates(sent)[1];
+ await brain.handle({type:'response.created',response:{id:'forced-2',metadata:second.response.metadata}});
+ await brain.handle({type:'response.done',response:{id:'forced-2',status:'cancelled',metadata:second.response.metadata,output:[]}});
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(tables.Message.filter((m:any)=>m.role==='agent').length,2);
+ assert.equal(count(),1,'the cancelled reply adds nothing');
+ assert.equal(messageSourceLabel(tables.Message.filter((m:any)=>m.role==='agent')[1]),' · Instant Reply, interrupted');
+});
+test('TDR voice: Live saying the reviewed reply itself is recognised word for word; a reworded or partial one is not',()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ assert.equal(approvedAnswerSaid(SIZES[1].replace('–','-')+' Would you like to book a fitting?',approved)?.question,SIZES[0]);
+ assert.equal(approvedAnswerSaid('Dresses can be ordered in UK sizes 2 to 34.',approved),null);
+ assert.equal(approvedAnswerSaid('Yes.',approved),null);
+ // Counted from the trace Live voice records for it, once per reply.
+ const replyByDigest=new Map([[instantReplyDigest('tdr',SIZES[0]),SIZES[0]]]);
+ const trace={engine:'live',channel:'voice',answer_source:'instant',instant_reply:instantReplyDigest('tdr',SIZES[0]),evidence:[]};
+ assert.deepEqual([...turnUses({role:'agent',turn_trace:trace},{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant],[SIZES[0]]);
+ assert.equal(turnUses({role:'agent',turn_trace:{...trace,answer_source:'knowledge'}},{replyByDigest,replyByProposal:new Map(),sourceByTitle:new Map()}).instant.size,0);
+});
+
+// Audit of ff3d0be: a reply is the Instant Reply only when it IS the approved answer, or the approved answer and one
+// closing question; and never when the evidence check failed.
+test('Live\'s reply counts as the Instant Reply only when it is the approved answer, alone or with one closing question',()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const answer=REFRESHMENTS[1];
+ assert.equal(approvedAnswerSaid(answer,approved)?.question,REFRESHMENTS[0],'the answer itself');
+ assert.equal(approvedAnswerSaid('  '+answer.toUpperCase()+'  ',approved)?.question,REFRESHMENTS[0],'case and spacing aside');
+ assert.equal(approvedAnswerSaid(answer+' Would you like to book a visit?',approved)?.question,REFRESHMENTS[0],'and one closing question');
+ // The auditor's mislabel cases.
+ assert.equal(approvedAnswerSaid(answer+' Parking is free for every visitor.',approved),null,'an extra claim after it');
+ assert.equal(approvedAnswerSaid('Good question, and the answer is a happy one. '+answer,approved),null,'a preface before it');
+ assert.equal(approvedAnswerSaid(answer+' Would you like to book? Which day suits you?',approved),null,'two questions after it');
+ assert.equal(approvedAnswerSaid(answer+' Parking is free. Would you like to book?',approved),null,'a statement and a question after it');
+ assert.equal(approvedAnswerSaid('Would you like to book? '+answer,approved),null,'a question before it');
+ // The fifth case, a closing question carrying a figure nothing supports, also fails the evidence check: see the next
+ // tests. Changed after the re-audit of 428a485 (this line used to assert the wording alone passed, which is now wrong):
+ // a closing question with a figure or a claim word is not "one closing question", so the wording no longer passes.
+ assert.equal(approvedAnswerSaid(SIZES[1]+' Would you like a fitting for £50?',approved),null,'a figure in the closing question');
+ // Re-audit of 428a485: a closing question that states a figure or a claim adds to the approved answer.
+ const delivery=[{question:'Do you deliver?',answer:'Yes, we do deliver.'}];
+ assert.equal(approvedAnswerSaid('Yes, we do deliver.',delivery)?.question,'Do you deliver?');
+ assert.equal(approvedAnswerSaid('Yes, we do deliver. Would you like that?',delivery)?.question,'Do you deliver?');
+ assert.equal(approvedAnswerSaid('Yes, we do deliver. Delivery is £40, would you like that?',delivery),null,'a price in the closing question');
+ assert.equal(approvedAnswerSaid('Yes, we do deliver. Delivery is free, would you like that?',delivery),null,'a claim in the closing question');
+ for(const claim of ['Is 20% off of interest?','Shall I book you in, as we are open on Sundays?','Would you like it, as fitting is included?','Would you like to know what is available?','Shall I check the price?','Would you like to know what it costs?','Shall I say why we don\'t?'])
+  assert.equal(approvedAnswerSaid('Yes, we do deliver. '+claim,delivery),null,claim);
+});
+test('typed chat: a reply with an unsupported figure after the approved answer is never the Instant Reply or grounded',()=>withLive(async()=>{
+ const {modules}=stubs();const ctx=await tdr(modules);
+ useLiveTurn(async()=>({reply:SIZES[1]+' Would you like a fitting for £50?',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our sizes are a question for later.');
+ const saved=lastAgent(ctx);
+ assert.equal(saved.turn_trace.audit.ok,false);assert.equal(saved.grounded,false);
+ assert.equal(saved.turn_trace.answer_source,'model');assert.equal(saved.turn_trace.instant_reply,undefined);
+ assert.notEqual(messageSourceLabel(saved),' · Instant Reply');
+ assert.equal((await uses(ctx)).hits.instant.size,0,'no use counted');
+ // The same reply without the unsupported figure is the Instant Reply.
+ useLiveTurn(async()=>({reply:SIZES[1]+' Would you like a fitting?',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
+ await ask(ctx,'Our sizes are a question for later.');
+ assert.equal(lastAgent(ctx).grounded,true);assert.equal(lastAgent(ctx).turn_trace.answer_source,'instant');
+ assert.equal((await uses(ctx)).hits.instant.get(usageKey(SIZES[0])),1);
+}));
+test('voice: the recorded reply is grounded and the Instant Reply only when the evidence check passed; sources are this turn\'s only',()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const base={text:SIZES[1]+' Would you like a fitting?',interrupted:false,lookups:[] as string[],approved,workspaceId:'tdr'};
+ const live=()=>({turnSources:[] as string[],sources:new Set(['Earlier-in-the-call.pdf'])});
+ const said=voiceReplyRecord({...base,live:live(),audit:{ok:true}});
+ assert.equal(said.grounded,true,'Live saying the approved answer grounds the reply');assert.equal(said.saidApproved?.question,SIZES[0]);
+ assert.deepEqual(said.trace,{answer_source:'instant',instant_reply:instantReplyDigest('tdr',SIZES[0])});assert.deepEqual(said.sources,[]);
+ const failed=voiceReplyRecord({...base,live:live(),audit:{ok:false}});
+ assert.equal(failed.grounded,false);assert.equal(failed.saidApproved,null);assert.deepEqual(failed.trace,{});
+ for(const cut of [{interrupted:true},{formCut:true},{figureCut:true},{lookups:['{}']}])assert.equal(voiceReplyRecord({...base,live:live(),audit:{ok:true},...cut}).saidApproved,null,JSON.stringify(cut));
+ assert.equal(voiceReplyRecord({...base,text:'We do offer drinks while you visit.',live:live(),audit:{ok:true}}).grounded,false,'no lookup and not the approved answer');
+ // Per-turn sources: this turn's lookups, never every source looked up earlier in the call (live.sources).
+ const looked=voiceReplyRecord({...base,text:'Bridesmaid dresses come from the Maids collection.',live:{turnSources:['This-turn.pdf','This-turn.pdf'],sources:new Set(['Earlier-in-the-call.pdf','This-turn.pdf'])},lookups:['{}'],audit:{ok:true}});
+ assert.deepEqual(looked.sources,['This-turn.pdf']);assert.equal(looked.grounded,true);
+ assert.equal(voiceReplyRecord({...base,live:{turnSources:['This-turn.pdf'],sources:new Set(['This-turn.pdf'])},lookups:['{}'],audit:{ok:false}}).grounded,false);
+});
+test('voice: Live saying an approved answer with figures, with no lookup, passes the evidence check and is grounded as that Instant Reply',async()=>{
+ const approved=TDR_ROWS.map(([question,answer])=>({question,answer}));
+ const live:any={turnSources:[],sources:new Set(['Earlier-in-the-call.pdf']),evidence:new Set()};const records:any[]=[];
+ const brain=createLiveVoiceBrain({send:()=>{},tools:async()=>({results:[]}),saveVisitor:async(t:string)=>({id:'v',content:t}),onTurn:()=>{},
+  approved:()=>approved.map(a=>a.answer),
+  saveAgent:async(reply:any)=>{records.push(voiceReplyRecord({live,...reply,approved,workspaceId:'tdr'}));return {};}});
+ await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+ await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Which sizes do you do?'});
+ await brain.handle({type:'response.created',response:{id:'live-1'}});
+ await brain.handle({type:'response.done',response:{id:'live-1',status:'completed',output:[spoken(SIZES[1])]}});
+ assert.equal(records.length,1);assert.equal(records[0].grounded,true,'sizes 2 and 34 are in the approved answer');
+ assert.equal(records[0].trace.answer_source,'instant');assert.deepEqual(records[0].sources,[]);
+});
+test('voice: a lookup whose reply was cut off before any words leaves no sources or grounding for the next turn',async()=>{
+ const live:any={turnSources:[],sources:new Set(),evidence:new Set()};const saved:any[]=[];let discarded=0;
+ const brain=createLiveVoiceBrain({send:()=>{},saveVisitor:async(t:string)=>({id:'v',content:t}),onTurn:()=>{},
+  tools:async(name:string)=>{if(name==='search_knowledge'){live.turnSources.push('Prices.pdf');live.sources.add('Prices.pdf');live.evidence.add('source-p');}return {results:[{content:'Fittings cost £50.'}]};},
+  onDiscard:()=>{discarded++;discardVoiceTurn(live);},
+  saveAgent:async(reply:any)=>{saved.push({reply,record:voiceReplyRecord({live,...reply,approved:[],workspaceId:'w'})});return {};}});
+ const turn=async(n:number,text:string)=>{await brain.handle({type:'input_audio_buffer.speech_stopped'});await brain.handle({type:'input_audio_buffer.committed'});
+  await brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:text});await brain.handle({type:'response.created',response:{id:'r'+n}});};
+ await turn(1,'How much is a fitting?');
+ await brain.handle({type:'response.done',response:{id:'r1',status:'completed',output:[{type:'function_call',name:'search_knowledge',call_id:'c1',arguments:'{"query":"fitting price"}'}]}});
+ // The continuation that would have used the lookup is cut off before any words.
+ await brain.handle({type:'response.created',response:{id:'r1b'}});
+ await brain.handle({type:'response.done',response:{id:'r1b',status:'cancelled',output:[]}});
+ assert.equal(saved.length,0,'nothing was said, so nothing is saved');assert.equal(discarded,1);
+ assert.deepEqual(live.turnSources,[]);assert.equal(live.evidence.size,0);
+ // The next turn looks nothing up: no inherited sources, not grounded by the earlier lookup.
+ await turn(2,'Thank you, that is all.');
+ await brain.handle({type:'response.done',response:{id:'r2',status:'completed',output:[spoken('Fittings cost £50.')]}});
+ assert.equal(saved.length,1);assert.deepEqual(saved[0].reply.lookups,[]);
+ assert.deepEqual(saved[0].record.sources,[]);assert.equal(saved[0].record.grounded,false);
+});
+test('voice: the 15 second heartbeat refreshes the approved answers, and ends the call when switched off or no longer valid',async()=>{
+ assert.equal(VOICE_HEARTBEAT_MS,15000);
+ clearAnswerFirstCache();
+ const service:any={knowledgeSourceRevision:async()=>'r1',entities:new Proxy({},{get:(_t,name:string)=>({filter:async(q:any)=>name==='KnowledgeSource'?[{id:'s',workspace_id:q.workspace_id,approved:true,status:'ready'}]:[{id:'k',workspace_id:q.workspace_id,source_id:'s',content:KNOWLEDGE,position:0}]})})};
+ const tracker=await liveApprovedTracker(service,{id:'ws-beat',...WORKSPACE});
+ assert.deepEqual(tracker.approved(),APPROVED);
+ const events:string[]=[];
+ const tick=(current:any,valid=true)=>voiceHeartbeatTick({access:async()=>current,valid:async()=>valid,switchedOff:()=>events.push('switched_off'),close:()=>events.push('closed'),refresh:tracker.refresh});
+ // The business withdraws the reply during the call: the next heartbeat applies it.
+ assert.equal(await tick({workspace:{id:'ws-beat',...WORKSPACE,instant_replies:[]}}),'refreshed');
+ assert.deepEqual(tracker.approved(),[]);assert.equal(voiceInstantReply({workspace:tracker.workspace(),approved:tracker.approved(),message:QUESTION}),null);
+ assert.deepEqual(events,[]);
+ assert.equal(await tick({switchedOff:true}),'switched_off');
+ assert.equal(await tick({workspace:{id:'ws-beat'}},false),'closed');
+ assert.equal(await tick({error:'gone'}),'closed');
+ assert.equal(await voiceHeartbeatTick({access:async()=>{throw Error('down');},valid:async()=>true,switchedOff:()=>{},close:()=>events.push('closed'),refresh:async()=>true}),'closed');
+ assert.deepEqual(events,['switched_off','closed','closed','closed']);
+ clearAnswerFirstCache();
+});

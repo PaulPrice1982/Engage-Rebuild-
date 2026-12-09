@@ -21,6 +21,8 @@ import {CONTINUATION_OPENING} from './mode-switch.ts';
 import {validateVariant} from './conversation-web.ts';
 import {tenantAI,validateAI} from './ai.ts';
 import {BRIDAL_REALTIME_MODEL} from './speech-engine.ts';
+import {instantReplies} from './instant-replies.ts';
+import {supportedNow} from './answer-first.ts';
 
 // Bumped when the way audio is produced changes (for example the speaking instructions), so old audio is not reused.
 export const SPEECH_CACHE_VERSION='1';
@@ -155,7 +157,7 @@ function formWordings(config:any){
 // inputs: opening (the configured greeting), callback (request-form configuration), questions (published enquiry
 // questions), web (the published Conversation Web graph), sources and chunks (approved knowledge), and answers (the
 // most-asked cached voice answers, already checked against approved knowledge; see server/shared/answer-cache.ts).
-export function approvedSpeech(_workspace:any,{opening='',callback=null,questions=[],web=null,sources=[],chunks=[],answers=[]}:{opening?:string,callback?:any,questions?:any[],web?:any,sources?:any[],chunks?:any[],answers?:string[]}={}){
+export function approvedSpeech(workspace:any,{opening='',callback=null,questions=[],web=null,sources=[],chunks=[],answers=[]}:{opening?:string,callback?:any,questions?:any[],web?:any,sources?:any[],chunks?:any[],answers?:string[]}={}){
  const out:string[]=[],seen=new Set<string>(),push=(text:any)=>add(out,seen,text);
  push(opening);push(CONTINUATION_OPENING);
  for(const kind of ['request','reference','service'])push(clarificationReply(kind));
@@ -169,6 +171,11 @@ export function approvedSpeech(_workspace:any,{opening='',callback=null,question
  for(const question of questions||[])if(question?.enabled!==false&&typeof question?.wording==='string')push(question.wording);
  for(const node of Array.isArray(web?.nodes)?web.nodes:[])for(const variant of Array.isArray(node?.variants)?node.variants:[])if(validateVariant(variant,{sources,chunks}).valid)push(variant.text);
  for(const fact of priceFacts((chunks||[]).map((chunk:any)=>({quote:String(chunk?.content||''),sourceId:chunk?.source_id||''}))))push(fact.wording);
+ // Instant first (2026.12.09): the business's accepted instant replies, so an instant reply is heard as soon as it is
+ // chosen. Added last, so nothing recorded before is pushed out by the cap. Only replies whose figures and claim words
+ // are still in approved knowledge (supportedNow), as at answer time.
+ const knowledge=(chunks||[]).map((chunk:any)=>String(chunk?.content||'')).join('\n');
+ for(const reply of instantReplies(workspace))if((reply.status==='confirmed'||reply.status==='edited')&&reply.answer&&supportedNow(reply.answer,knowledge))push(reply.answer);
  return out;
 }
 

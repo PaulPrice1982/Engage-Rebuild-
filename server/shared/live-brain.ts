@@ -289,9 +289,14 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
   const onlySaving=!!said&&functionCalls.every((call:any)=>call.name==='record_details');
   if(said&&!onlySaving)onHolding(said);
   if(round===MAX_TOOL_ROUNDS){reply=said;break;}
-  for(const call of functionCalls){
-   let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
-   const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
+  // Instant first (2026.12.09): several knowledge searches asked for in one round are read-only, so they run together
+  // instead of one after another. Their results are still given to Live in the order it asked for them. Any other
+  // lookup (details, guidance, booking) still runs on its own, in order.
+  const parsed=functionCalls.map((call:any)=>{let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}return {call,args};});
+  const lookup=({call,args}:any)=>tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
+  const together=parsed.length>1&&parsed.every(({call}:any)=>call.name==='search_knowledge')?parsed.map(lookup):null;
+  for(const [index,{call,args}] of parsed.entries()){
+   const result=await (together?together[index]:lookup({call,args}));
    calls.push({name:call.name,args});
    if(call.name==='search_knowledge'||FIGURE_LOOKUPS.has(String(call.name)))lookups.push(JSON.stringify(result));
    send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
