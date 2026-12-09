@@ -41,6 +41,13 @@ export const COMMERCE_TOOLS=[
 export const CARDS_RULE='CARDS: show_pages, search_catalogue and search_products put cards on the visitor\'s screen. Recommend only what these return; never invent a product, listing, price, stock level, page or link, and never type a web address. Show at most 3 unless the visitor asks for more. If it is not clear what the visitor wants, ask one short question before searching. In a spoken reply, give a one-sentence summary and say the details are on screen; never read out links or long lists.';
 export const BASKET_RULE='BASKET: add to the basket only when the visitor asks. If the result includes one suggested extra item, mention it once in a few words; if they say no, call decline_offer and do not suggest it again. Checkout and payment happen only on the secure checkout the basket opens, never in this conversation; the PAYMENTS rule about card details still applies.';
 
+// Tools that change the basket or its summary. None of them runs once the turn that asked for it is no longer current.
+const WRITE_TOOLS=new Set(['basket_add','basket_update','basket_remove','get_quote','decline_offer']);
+// The visitor's own words must ask for the item: "How much is the blue mug?" never adds it.
+export const ADD_INTENT=/\b(?:add|buy|purchase|i'?ll (?:take|have|get)|i will (?:take|have|get)|i'?d like|i would like|want|order|put (?:it|them|that|this|one|two|three|a|an|the [a-z ]{1,30}) in|get me)\b/i;
+// A plain yes to the suggested extra ("yes please", "go on then").
+export const YES_TO_OFFER=/^\s*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go on|go ahead|please do|why not|definitely|absolutely)\b/i;
+
 // Tests replace the store connection (the commerce environment) and the tool runner; production uses the real ones.
 let testDeps:any=null;
 export const useCardDeps=(deps:any)=>{testDeps=deps||null;};
@@ -78,17 +85,24 @@ export async function registerCardTools(live:any,{service,workspace,conversation
  const guardAdd=async(builtEnv:any,a:any,said:{id?:string,text?:string}):Promise<{args:any}|{refuse:string}>=>{
   const text=String(said.text||'');
   // Loaded only when the model adds to the basket, like the rest of the shop code.
-  const [{guardProposal},{getBasket},{quantityIn}]=await Promise.all([import('./commerce/chat.ts'),import('./commerce/basket.ts'),import('./commerce/intent.ts')]);
+  const [{guardProposal},{getBasket},{quantityIn,nameScore}]=await Promise.all([import('./commerce/chat.ts'),import('./commerce/basket.ts'),import('./commerce/intent.ts')]);
   const basket=await getBasket(builtEnv,workspace.id,conversation.id).catch(()=>null);
   let args:any;
   const offer=a.upsell===true?(basket?.offers||[]).find((o:any)=>o.variant_id===a.variant_id):null;
+  // The suggested extra: the visitor said yes to it, or named it while asking to add it.
+  if(offer&&!(YES_TO_OFFER.test(text)||(ADD_INTENT.test(text)&&nameScore(text,String(offer.title||''))>0)))return {refuse:'Do they want the '+String(offer.title||'suggested item').toLowerCase()+'?'};
+  if(!offer&&!ADD_INTENT.test(text))return {refuse:'Would they like it added to the basket?'};
   if(offer){const q=quantityIn(text);if(q===null&&Number(a.quantity)!==1)return {refuse:'Ask how many they would like.'};args={variant_id:offer.variant_id,quantity:q??1,upsell:true};}
   else{const guarded:any=guardProposal({name:'basket_add',args:{variant_id:a.variant_id,quantity:a.quantity}},text,basket);
    if('clarify' in guarded)return {refuse:guarded.clarify};
    args={variant_id:guarded.args.variant_id,quantity:guarded.args.quantity};}
-  if(stillCurrent&&!await stillCurrent().catch(()=>false))return {refuse:'stale'};
-  if(said.id&&visitor&&visitor()?.id!==said.id)return {refuse:'stale'};
   return {args};
+ };
+ // The turn that asked for a write is still the visitor's latest (typed: the conversation revision; voice: no newer
+ // speech since the reply that made the call), and they have not said anything newer since the tool was called.
+ const current=async(said:{id?:string})=>{
+  if(stillCurrent&&!await stillCurrent().catch(()=>false))return false;
+  return !(said.id&&visitor&&visitor()?.id!==said.id);
  };
  const add=(cards:any[])=>{for(const c of cards)if(c&&live.cards.length<MAX_CARDS)live.cards.push(c);};
  const limitOf=(a:any)=>Math.max(1,Math.min(MAX_CARDS,Number(a?.limit)||DEFAULT_CARDS));
@@ -98,6 +112,13 @@ export async function registerCardTools(live:any,{service,workspace,conversation
   if(!CARD_TOOL_NAMES.has(String(name))||!live.cardTools.some((t:any)=>t.name===name))return base(name,args);
   const a=args&&typeof args==='object'?args:{};
   const heard={...(visitor?.()||{})};// what the visitor had said when the model called the tool
+  // A voice call can last a long time: the switches are read again on every tool call (one row), so turning cards or
+  // the shop off takes effect at once. Typed chat reads the workspace fresh on every turn already.
+  if(channel==='voice'){
+   const fresh=await service.entities.Workspace.get(workspace.id).catch(()=>null);
+   if(!fresh||!cardsEnabled(fresh))return {ok:false,code:'cards_off',message:'Cards are switched off now. Answer without them.'};
+   if(COMMERCE_TOOL_NAMES.includes(name)&&!commerceAvailable(fresh))return {ok:false,code:'shop_off',message:'The shop is not available now. Do not quote prices or stock.'};
+  }
   if(name==='show_pages'){
    const cards=await pageCards(service,workspace,String(a.query||'').slice(0,200),{search,limit:limitOf(a)}).catch(()=>[]);
    add(cards);
@@ -116,12 +137,14 @@ export async function registerCardTools(live:any,{service,workspace,conversation
   const commerceEnvNow=await env().catch(()=>null);
   if(!commerceEnvNow)return {ok:false,message:'The shop cannot be reached just now. Do not guess prices or stock.'};
   let callArgs:any=name==='search_products'?{query:String(a.query||'').slice(0,80),limit:limitOf(a)}:a;
-  if(name==='basket_add'){
+  const stale={ok:false,code:'superseded',message:'The visitor has said something newer. Nothing was changed; answer their latest message.'};
+  // With buying switched off the runner refuses basket changes itself (purchases_off), so that is what the visitor hears.
+  if(name==='basket_add'&&commerceEnvNow.settings?.purchases_enabled){
    const checked=await guardAdd(commerceEnvNow,a,heard);
-   if('refuse' in checked)return checked.refuse==='stale'?{ok:false,code:'superseded',message:'The visitor has said something newer. Nothing was added; answer their latest message.'}
-    :{ok:false,code:'needs_visitor',message:'Nothing was added. Ask the visitor: '+checked.refuse};
+   if('refuse' in checked)return {ok:false,code:'needs_visitor',message:'Nothing was added. Ask the visitor: '+checked.refuse};
    callArgs=checked.args;
   }
+  if(WRITE_TOOLS.has(name)&&!await current(heard))return stale;
   const result=await run(commerceEnvNow,name,callArgs).catch(()=>({ok:false,message:'That could not be completed just now.'}));
   const purchases=!!commerceEnvNow.settings?.purchases_enabled;
   if(result?.basket!==undefined){live.commerce={enabled:true,purchases_enabled:purchases,basket:result.basket};live.commerceTouched=true;}

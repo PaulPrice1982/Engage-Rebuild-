@@ -275,7 +275,7 @@ test('an upsell is offered once, as one card with Add, and never again after the
   const offer=finishCardTurn(live,ws).cards;
   assert.equal(offer.length,1);assert.deepEqual([offer[0].upsell,offer[0].action,offer[0].variants[0].variant_id],[true,'add','test-coasters-natural']);
   // Offered once: another item with the same related product does not bring it back.
-  await live.run('search_products',{query:'teapot'});live.cards=[];live.said={id:'v2',text:'And the teapot'};
+  await live.run('search_products',{query:'teapot'});live.cards=[];live.said={id:'v2',text:'Add the teapot too'};
   const again=await live.run('basket_add',{variant_id:'test-teapot-white',quantity:1});
   assert.equal(again.suggested_extra,undefined,'Not repeated');
   // After a decline, nothing more is suggested in this conversation.
@@ -302,7 +302,7 @@ test('an upsell is offered once, as one card with Add, and never again after the
 
 // 2026-12-09 audit fixes. Each test below fails if the line it names is removed (checked by removing it).
 test('basket_add from the model passes the shop guard: shown items only, an option named, the visitor\'s own quantity, current turn only',async()=>{
- const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ const f=memoryService({CommerceSettings:[shopSettings('A')],Workspace:[WS('A',{capabilities:['commerce_v1']})]});
  useCardDeps({commerceEnv:envFor()});
  try{
   const ws=WS('A',{capabilities:['commerce_v1']});
@@ -314,7 +314,7 @@ test('basket_add from the model passes the shop guard: shown items only, an opti
   live.said={id:'v2',text:'Add the blue mug'};
   const invented=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:5});
   assert.equal(invented.ok,false);assert.match(invented.message,/How many/,'A quantity the visitor never said is refused');
-  live.said={id:'v3',text:'Two blue mugs please'};
+  live.said={id:'v3',text:'I\'d like two blue mugs please'};
   const corrected=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:5});
   assert.equal(corrected.ok,true);assert.equal(corrected.basket.lines[0].quantity,2,'The visitor\'s own number, not the model\'s');
   // Several options and none named: ask which (the green mug is back in stock for this check).
@@ -337,7 +337,7 @@ test('basket_add from the model passes the shop guard: shown items only, an opti
 
 test('order status with cards and Live on: typed, and with commerce_active set, the shop path answers it (Live has no order lookup)',()=>withNonGuidedOrigin(async()=>{
  useCardDeps({commerceEnv:envFor()});
- const ctx=await chatFixture({workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:true,capabilities:['commerce_v1']},
+ const ctx=await chatFixture({dynamicImports:true,workspaceExtra:{website_url:OWN,allowed_origins:['https://synthetic.example.invalid',OWN],cards_enabled:true,capabilities:['commerce_v1']},
   seed:{KnowledgeSource:[{id:'source-1',workspace_id:'ws-synthetic',title:'Services',approved:true,status:'ready'}],CommerceSettings:[shopSettings('ws-synthetic')]}});
  let liveCalls=0;
  try{
@@ -379,7 +379,7 @@ test('a refresh with changed text leaves the approved page\'s metadata alone; th
 });
 
 test('voice: commerce settings are read on every tool call, so purchases switched off mid-call stop basket tools; a failed connection is not kept',async()=>{
- const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ const f=memoryService({CommerceSettings:[shopSettings('A')],Workspace:[WS('A',{capabilities:['commerce_v1']})]});
  let builds=0,fail=true;
  const real=envFor();
  useCardDeps({commerceEnv:async(service:any,id:string)=>{builds++;if(fail){fail=false;throw new Error('store down');}return real(service,id);}});
@@ -415,7 +415,7 @@ test('link checks hold: subdomains only, no credentials, markdown links of any t
 });
 
 test('Shopify: a token or API version that rejects the link fields still searches, without links, and stops asking',async()=>{
- const {shopifyConnector}=await import('../../server/shared/commerce/connectors/shopify.ts');
+ const {shopifyConnector,resetShopifyLinkFields}=await import('../../server/shared/commerce/connectors/shopify.ts');resetShopifyLinkFields();
  const queries:string[]=[];
  const node={id:'gid://shopify/Product/1',title:'Linen apron',description:'',status:'ACTIVE',featuredImage:null,variants:{nodes:[{id:'gid://shopify/ProductVariant/1',title:'Default Title',sku:'A',price:'24.00',availableForSale:true,inventoryQuantity:5,inventoryPolicy:'DENY'}]}};
  const fetch=(async(_url:string,init:any)=>{const {query}=JSON.parse(init.body);queries.push(query);
@@ -423,7 +423,7 @@ test('Shopify: a token or API version that rejects the link fields still searche
   if(query.includes('shop {'))return Response.json({data:{shop:{currencyCode:'GBP'}}});
   if(query.includes('products(first'))return Response.json({data:{products:{nodes:[node]}}});
   return Response.json({errors:[{message:'unexpected'}]});}) as any;
- const shopify=shopifyConnector({shop:'gardens.myshopify.com',token:'shpat_test0000000000',fetch});
+ const shopify=shopifyConnector({shop:'rejecting.myshopify.com',token:'shpat_test0000000000',fetch});
  const first=await shopify.searchProducts('apron',2);
  assert.equal(first.length,1);assert.equal(first[0].url,'');
  const before=queries.length;
@@ -431,8 +431,169 @@ test('Shopify: a token or API version that rejects the link fields still searche
  assert.ok(queries.slice(before).every(q=>!/handle|onlineStoreUrl|primaryDomain/.test(q)),'Remembered for the connection');
  assert.equal(queries.filter(q=>/handle|onlineStoreUrl|primaryDomain/.test(q)).length,1,'Tried once');
  // Any other error still fails as before.
- const broken=shopifyConnector({shop:'gardens.myshopify.com',token:'shpat_test0000000000',fetch:(async()=>Response.json({errors:[{message:'Throttled'}]})) as any});
+ const broken=shopifyConnector({shop:'broken.myshopify.com',token:'shpat_test0000000000',fetch:(async()=>Response.json({errors:[{message:'Throttled'}]})) as any});
  await assert.rejects(()=>broken.searchProducts('apron',2));
+});
+
+// Re-audit fixes (2026-12-09, second pass). Each test fails on ab32ab9 or when the line it names is removed.
+test('every basket write waits for a current turn; adding needs the visitor to ask; the suggested extra must be named or accepted, with the visitor\'s quantity',async()=>{
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ useCardDeps({commerceEnv:envFor()});
+ try{
+  const ws=WS('A',{capabilities:['commerce_v1']});
+  const {live}=await liveFor(f.service,ws,{conversation:{id:'conv-writes'}});
+  await live.run('search_products',{query:'mug'});
+  live.said={id:'v1',text:'How much is the blue mug?'};
+  const asked=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.equal(asked.ok,false);assert.equal(asked.code,'needs_visitor','A question about the price does not add the item');
+  live.said={id:'v2',text:'Add a blue mug please'};
+  const added=await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.equal(added.ok,true);assert.equal(added.suggested_extra.title,'Cork coasters (set of 4)');
+  const basket=()=>f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-writes');
+  const lineId=basket().lines[0].line_id;
+  // The suggested extra: not added from words that do not name it or accept it, nor with a quantity nobody said.
+  live.said={id:'v3',text:'Add a teapot'};
+  assert.equal((await live.run('basket_add',{variant_id:'test-coasters-natural',quantity:1,upsell:true})).code,'needs_visitor');
+  live.said={id:'v4',text:'Yes please'};
+  const many=await live.run('basket_add',{variant_id:'test-coasters-natural',quantity:3,upsell:true});
+  assert.equal(many.ok,false);assert.match(many.message,/how many/i,'A quantity the visitor never said is refused for the extra too');
+  live.said={id:'v5',text:'Yes, two please'};
+  const extra=await live.run('basket_add',{variant_id:'test-coasters-natural',quantity:3,upsell:true});
+  assert.equal(extra.ok,true);assert.equal(basket().lines.find((l:any)=>l.variant_id==='test-coasters-natural').quantity,2);
+  // A stale turn changes nothing, whichever write it is.
+  live.current=false;
+  for(const [name,args] of [['basket_update',{line_id:lineId,quantity:4}],['basket_remove',{line_id:lineId}],['get_quote',{}],['decline_offer',{}]] as const){
+   const result=await live.run(name,args);assert.equal(result.code,'superseded',name);
+  }
+  assert.equal(basket().lines.find((l:any)=>l.line_id===lineId).quantity,1);assert.ok(!basket().quote,'No summary was built');
+  live.current=true;
+  assert.equal((await live.run('basket_update',{line_id:lineId,quantity:2})).ok,true);
+ }finally{useCardDeps(null);}
+});
+
+test('voice: a basket change from a reply the visitor has since talked over ("actually wait") is refused',async()=>{
+ const {startLiveVoice,findLiveVoice}=await import('../../server/runtime/live-voice.ts');
+ const E=(name:string)=>store.entity(name);
+ const workspace=await E('Workspace').create(WS('voice-shop',{id:undefined,embed_key:'voice-shop-key',access_mode:'public',capabilities:['commerce_v1']}));
+ await E('CommerceSettings').create({...shopSettings(workspace.id),id:undefined});
+ const conversation=await E('Conversation').create({workspace_id:workspace.id,message_count:0});
+ let socket:any;const sent:any[]=[];
+ class FakeRealtime extends EventEmitter{readyState=1;constructor(){super();socket=this;queueMicrotask(()=>this.emit('open'));}send(raw:string){sent.push(JSON.parse(raw));}close(){this.readyState=3;this.emit('close');}terminate(){this.close();}}
+ useCardDeps({commerceEnv:envFor()});
+ const result:any=await startLiveVoice(new Request('https://engage.example.invalid/api/functions/manageLiveVoice'),{sdp:'offer',key:'voice-shop-key',sessionToken:'chat-secret'},{apiKey:'stub-key',workspace},conversation,
+  {Socket:FakeRealtime,openLiveCall:async()=>({url:'wss://realtime.invalid/call',sdp:'answer',hangup:async()=>{}})});
+ const entry:any=findLiveVoice(result.id,result.secret,workspace.id,conversation.id);
+ try{
+  const emit=async(event:any,wait=50)=>{socket.emit('message',Buffer.from(JSON.stringify(event)));await new Promise(r=>setTimeout(r,wait));};
+  const call=(id:string,callId:string,name:string,args:any)=>emit({type:'response.done',response:{id,status:'completed',output:[{type:'function_call',name,call_id:callId,arguments:JSON.stringify(args)}]}},300);
+  const output=(callId:string)=>sent.find(e=>e.item?.type==='function_call_output'&&e.item.call_id===callId)?.item.output||'';
+  await emit({type:'input_audio_buffer.speech_started'});
+  await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Show me your mugs'});
+  await emit({type:'response.created',response:{id:'r1'}});
+  await call('r1','c1','search_products',{query:'mug'});
+  assert.match(output('c1'),/Stoneware mug/);
+  await emit({type:'input_audio_buffer.speech_started'});
+  await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Add a blue mug'});
+  await emit({type:'response.created',response:{id:'r2'}});
+  await emit({type:'input_audio_buffer.speech_started'});// "actually wait", not yet transcribed
+  await call('r2','c2','basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.match(output('c2'),/superseded/,'The add from the earlier reply is refused');
+  const basket=(await E('CommerceBasket').filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',1))[0];
+  assert.equal((basket?.lines||[]).length,0,'Nothing was added');
+  // The next reply, after the visitor finished speaking, may add it.
+  await emit({type:'conversation.item.input_audio_transcription.completed',transcript:'Actually yes, add a blue mug'});
+  await emit({type:'response.created',response:{id:'r3'}});
+  await call('r3','c3','basket_add',{variant_id:'test-mug-blue',quantity:1});
+  assert.match(output('c3'),/"ok":true/);
+ }finally{entry?.close?.();useCardDeps(null);}
+});
+
+test('voice: the cards and shop switches are read on every tool call',async()=>{
+ const f=memoryService({CommerceSettings:[shopSettings('A')],Workspace:[WS('A',{capabilities:['commerce_v1']})],KnowledgeSource:PAGES('A')});
+ useCardDeps({commerceEnv:envFor()});
+ try{
+  const {live}=await liveFor(f.service,WS('A',{capabilities:['commerce_v1']}),{conversation:{id:'conv-switch'},channel:'voice'});
+  assert.equal((await live.run('search_products',{query:'mug'})).ok,true);
+  f.tables.Workspace[0].capabilities=[];
+  const shopOff=await live.run('search_products',{query:'mug'});
+  assert.equal(shopOff.code,'shop_off','The shop removed mid-call: no more shop tools');
+  assert.ok((await live.run('show_pages',{query:'delivery'})).pages,'Pages still work');
+  f.tables.Workspace[0].cards_enabled=false;
+  assert.equal((await live.run('show_pages',{query:'delivery'})).code,'cards_off','Cards switched off mid-call');
+ }finally{useCardDeps(null);}
+});
+
+test('link removal tidies only where an address was removed',()=>{
+ const ws=WS('A');
+ assert.equal(cards.withoutOutsideLinks('Our 2 2-bed flats in Bora Bora are listed at https://evil.example/x.',ws).text,'Our 2 2-bed flats in Bora Bora are listed.');
+ assert.equal(cards.withoutOutsideLinks('We have had had enquiries about Bora Bora, see https://evil.example/x',ws).text,'We have had had enquiries about Bora Bora,');
+ assert.equal(cards.withoutOutsideLinks('Garden rooms (see https://evil.example/x) are ready.',ws).text,'Garden rooms are ready.');
+ assert.equal(cards.withoutOutsideLinks('Visit the https://evil.example/x the shop.',ws).text,'Visit the shop.');
+ assert.equal(cards.withoutOutsideLinks('Our 2 2-bed flats in Bora Bora.',ws).text,'Our 2 2-bed flats in Bora Bora.');
+});
+
+test('loadSource resolves dynamic imports only when asked, and routes a listed one to its stub',async()=>{
+ const folder=join(dir,'load-source');fs.mkdirSync(folder,{recursive:true});
+ fs.writeFileSync(join(folder,'dep.ts'),'export const value=\'real\';\n');
+ fs.writeFileSync(join(folder,'main.ts'),'export const go=()=>import(\'./dep.ts\').then(m=>m.value);\n');
+ const plain=await loadSource(join(folder,'main.ts'),{});
+ await assert.rejects(()=>plain.go(),'Without the option a module loads exactly as before');
+ assert.equal(await (await loadSource(join(folder,'main.ts'),{},{dynamic:true})).go(),'real');
+ assert.equal(await (await loadSource(join(folder,'main.ts'),{'./dep.ts':{value:'stub'}},{dynamic:true})).go(),'stub');
+});
+
+test('an order status turn with cards on runs order_status only, even when the model proposes a basket change',async()=>{
+ const {commerceChatTurn}=await import('../../server/shared/commerce/chat.ts');
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ const env=await envFor()(f.service,'A');
+ const base={env,workspace:WS('A',{capabilities:['commerce_v1']}),conversation:{id:'conv-order-only'},channel:'text' as const};
+ await commerceChatTurn({...base,text:'Do you sell mugs?'});
+ const model=async()=>({tool_calls:[{name:'basket_add',arguments_json:JSON.stringify({variant_id:'test-mug-blue',quantity:1})},{name:'order_status',arguments_json:JSON.stringify({order_number:'#1234',email:'a@b.com'})}],clarifying_question:''});
+ const turn=await commerceChatTurn({...base,text:'Where is my order #1234, a@b.com',consentOnly:true,model});
+ assert.deepEqual(turn?.tools,['order_status']);
+ assert.equal((f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-order-only').lines||[]).length,0,'The proposed basket change is dropped');
+});
+
+test('a refresh that finds the change already waiting for approval puts the new metadata on that replacement',async()=>{
+ const site='https://www.example.com/delivery';
+ const html='<html><head><title>New offer</title><meta name="description" content="Now across Kent."></head><body><p>'+'We now deliver garden rooms across all of Kent too. '.repeat(4)+'</p></body></html>';
+ const newHash=await contentHash(stripHtml(html,site).text.trim());
+ const old={title:'Old',description:'',image_url:'',canonical_url:''};
+ const f=memoryService({KnowledgeSource:[{id:'old',workspace_id:'A',type:'website',source_url:site,approved:true,status:'ready',content_hash:'different',page_meta:old},
+  {id:'pending',workspace_id:'A',type:'website',source_url:site,approved:false,status:'ready',content_hash:newHash,replaces_source_id:'old',page_meta:old}]});
+ const body=await (await storeWebsitePage({asServiceRole:f.service},{id:'A'},f.tables.KnowledgeSource[0],{url:site,html})).json();
+ assert.equal(body.status,'awaiting_approval');
+ assert.equal(f.tables.KnowledgeSource.find((s:any)=>s.id==='pending').page_meta.description,'Now across Kent.');
+ assert.deepEqual(f.tables.KnowledgeSource.find((s:any)=>s.id==='old').page_meta,old);
+});
+
+test('Shopify: only an error naming a link field turns the link fields off; the choice is kept per shop for six hours',async()=>{
+ const {shopifyConnector,resetShopifyLinkFields,LINK_FIELDS_RETRY_MS}=await import('../../server/shared/commerce/connectors/shopify.ts');resetShopifyLinkFields();
+ const node={id:'gid://shopify/Product/1',title:'Linen apron',handle:'linen-apron',onlineStoreUrl:null,description:'',status:'ACTIVE',featuredImage:null,variants:{nodes:[{id:'gid://shopify/ProductVariant/1',title:'Default Title',sku:'A',price:'24.00',availableForSale:true,inventoryQuantity:5,inventoryPolicy:'DENY'}]}};
+ let throttle=true;const queries:string[]=[];
+ const fetch=(async(_url:string,init:any)=>{const {query}=JSON.parse(init.body);queries.push(query);
+  if(throttle)return Response.json({errors:[{message:'Throttled'}]});
+  if(query.includes('shop {'))return Response.json({data:{shop:{currencyCode:'GBP',primaryDomain:{url:'https://www.apron-shop.example'}}}});
+  return Response.json({data:{products:{nodes:[node]}}});}) as any;
+ const shopify=shopifyConnector({shop:'throttled.myshopify.com',token:'shpat_test0000000000',fetch});
+ await assert.rejects(()=>shopify.searchProducts('apron',2),'Another error still fails, and is not retried without the fields');
+ assert.equal(queries.length,1);
+ throttle=false;
+ assert.equal((await shopify.searchProducts('apron',2))[0].url,'https://www.apron-shop.example/products/linen-apron','The link fields are still asked for');
+ // Rejected fields are remembered for the shop: a connector built later does not repeat the failed query, until six hours pass.
+ let t=Date.parse('2026-12-09T10:00:00Z');const now=()=>t;const asked:string[]=[];
+ const rejecting=(async(_url:string,init:any)=>{const {query}=JSON.parse(init.body);asked.push(query);
+  if(/handle|onlineStoreUrl|primaryDomain/.test(query))return Response.json({errors:[{message:"Field 'primaryDomain' doesn't exist on type 'Shop'"}]});
+  if(query.includes('shop {'))return Response.json({data:{shop:{currencyCode:'GBP'}}});
+  return Response.json({data:{products:{nodes:[{...node,handle:undefined}]}}});}) as any;
+ await shopifyConnector({shop:'old-api.myshopify.com',token:'shpat_test0000000000',fetch:rejecting,now}).searchProducts('apron',2);
+ const linkQueries=()=>asked.filter(q=>/handle|onlineStoreUrl|primaryDomain/.test(q)).length;
+ assert.equal(linkQueries(),1);
+ await shopifyConnector({shop:'old-api.myshopify.com',token:'shpat_test0000000000',fetch:rejecting,now}).searchProducts('apron',2);
+ assert.equal(linkQueries(),1,'A rebuilt connector for the same shop does not ask again');
+ t+=LINK_FIELDS_RETRY_MS+1;
+ await shopifyConnector({shop:'old-api.myshopify.com',token:'shpat_test0000000000',fetch:rejecting,now}).searchProducts('apron',2);
+ assert.equal(linkQueries(),2,'After six hours it tries once more');
 });
 
 test('commerce off: products are view only; no commerce capability, no shop tools; cards off, no tools and no rules',async()=>{

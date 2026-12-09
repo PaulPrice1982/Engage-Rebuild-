@@ -394,6 +394,10 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   handoffConfig(service,workspace,conversation,behaviour).then((config:any)=>applyDetentMemory(config,workspace.detent_memory)).catch(()=>null),
   adoptedGuidance(service,workspace.id).catch(()=>[]),calendarReadiness(service,workspace.id).catch(()=>({live:false}))]);
  let lastVisitor={id:'',text:'',at:Date.now()},lastAgentText='';
+ // Which spoken turn a reply belongs to: each time the visitor starts speaking the revision goes up; a reply records the
+ // revision when it is created, and its tool calls run against it. If the visitor has started speaking again since
+ // ("actually wait"), a basket change from the earlier reply is refused (live-cards.ts stillCurrent).
+ let speechRevision=0,callRevision=0;const responseRevision=new Map<string,number>();
  // RC2.1 speed: the knowledge index is loaded while the call opens, so the first lookup does not wait for it, and a
  // lookup Live asks for is started while the visitor's words are still being transcribed and saved (createLookupMemo,
  // prefetch). LIVE_VOICE_PREFETCH=off turns both off. What Live is given, and when, is unchanged.
@@ -406,7 +410,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:knowledgeSearch});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
- const cardTools=registerCardTools(live,{service,workspace,conversation,channel:'voice',search:knowledgeSearch,visitor:()=>lastVisitor}).catch(()=>[]);
+ const cardTools=registerCardTools(live,{service,workspace,conversation,channel:'voice',search:knowledgeSearch,visitor:()=>lastVisitor,stillCurrent:async()=>speechRevision===callRevision}).catch(()=>[]);
  // v0.7 live: a call started part-way through a typed conversation is given the recent messages as stored, so Live
  // knows what the visitor already asked and was told and does not greet them as a new visitor (read in parallel).
  const earlier=Number(conversation.message_count)>0?service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:HISTORY_REPLAY})
@@ -559,7 +563,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    void call.hangup();try{socket.terminate();}catch{}
    entry.notify();entry.retention=setTimeout(()=>sessions.delete(id),30000);entry.retention.unref?.();
   };
-  socket.on('message',(bytes:any)=>{let event:any;try{event=JSON.parse(bytes.toString());}catch{return;}if(event.type==='error'&&event.error?.type!=='invalid_request_error'){entry.error='The voice connection was interrupted. Please retry or type your question.';entry.notify();}void brain.handle(event).catch(()=>{});});
+  socket.on('message',(bytes:any)=>{let event:any;try{event=JSON.parse(bytes.toString());}catch{return;}if(event.type==='error'&&event.error?.type!=='invalid_request_error'){entry.error='The voice connection was interrupted. Please retry or type your question.';entry.notify();}
+   if(event.type==='input_audio_buffer.speech_started')speechRevision++;
+   else if(event.type==='response.created'&&event.response?.id){responseRevision.set(String(event.response.id),speechRevision);if(responseRevision.size>16)responseRevision.delete(responseRevision.keys().next().value as string);}
+   else if(event.type==='response.done')callRevision=responseRevision.get(String(event.response?.id||''))??speechRevision;
+   void brain.handle(event).catch(()=>{});});
   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());
   try{
    await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});

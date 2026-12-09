@@ -17,6 +17,11 @@ import {toMinor,fromMinor} from '../money.ts';
 
 export const SHOPIFY_API_VERSION='2025-01';
 export const validShopDomain=(domain:string)=>/^[a-z0-9][a-z0-9-]{0,60}\.myshopify\.com$/.test(String(domain||''));
+// Shops whose token or API version rejected the product link fields, with when to try them again. Kept for the process,
+// so a connector rebuilt for the next tool call or the next visitor does not repeat the failed query.
+export const LINK_FIELDS_RETRY_MS=6*60*60*1000;
+const linkFieldsRejected=new Map<string,number>();
+export const resetShopifyLinkFields=()=>linkFieldsRejected.clear();
 const gid=(type:string,id:string)=>String(id).startsWith('gid://')?String(id):'gid://shopify/'+type+'/'+String(id).replace(/\D/g,'');
 
 const VARIANT_FIELDS='id title sku price availableForSale inventoryQuantity inventoryPolicy product{ id title }';
@@ -24,8 +29,9 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
  if(!validShopDomain(shop))throw new ConnectorError('The Shopify shop address must end in .myshopify.com.',false,'config');
  let currency='',storeUrl='';
  // Product links need handle, onlineStoreUrl and primaryDomain. If this token or API version rejects any of them, the
- // connection stops asking (products then have no link, as before) instead of failing the search.
- let linkFields=true;
+ // shop stops asking for six hours, in every connection (products then have no link, as before), instead of failing.
+ const linkFieldsOk=()=>{const until=linkFieldsRejected.get(shop);if(until===undefined)return true;if(until<=now()){linkFieldsRejected.delete(shop);return true;}return false;};
+ let linkFields=linkFieldsOk();
  const LINK_FIELDS=/\b(?:handle|onlineStoreUrl|primaryDomain)\b/;
  async function gql(query:string,variables:Record<string,unknown>={}){
   let response:Response;
@@ -46,7 +52,9 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
  // The shop's currency and its public address: the primary domain (a custom domain, or the .myshopify.com one).
  // Runs a query with the link fields, and once more without them if Shopify names one of them in its error.
  const withLinks=async(make:(links:boolean)=>[string,Record<string,unknown>?])=>{
-  if(linkFields){try{return await gql(...make(true));}catch(error:any){if(!LINK_FIELDS.test(String(error?.detail||'')))throw error;linkFields=false;}}
+  if(linkFields&&!linkFieldsOk())linkFields=false;
+  if(linkFields){try{return await gql(...make(true));}catch(error:any){if(!LINK_FIELDS.test(String(error?.detail||'')))throw error;linkFields=false;
+   linkFieldsRejected.set(shop,now()+LINK_FIELDS_RETRY_MS);if(linkFieldsRejected.size>500)linkFieldsRejected.delete(linkFieldsRejected.keys().next().value as string);}}
   return gql(...make(false));};
  const shopCurrency=async()=>{if(!currency){const s=(await withLinks(links=>['{ shop { currencyCode'+(links?' primaryDomain{ url }':'')+' } }'])).shop;currency=s.currencyCode;
   try{const u=new URL(String(s.primaryDomain?.url||''));storeUrl=u.protocol==='https:'?u.origin:'';}catch{storeUrl='';}if(!storeUrl)storeUrl='https://'+shop;}return currency;};

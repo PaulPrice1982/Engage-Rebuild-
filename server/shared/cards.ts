@@ -165,7 +165,8 @@ export function checkedFilters(raw:any){
 // With cards on, a typed reply never carries a web address the business has not approved: a link the model typed to
 // any other site is removed. A markdown link keeps its words whatever its target (javascript:, //host, another site).
 // Addresses on the business's own domains stay; a product page on the store's domain is linked from its card, never
-// typed in the reply. What removal leaves behind is tidied: a dangling "at" or "here", a doubled word, empty brackets.
+// typed in the reply. Only the place where an address was removed is tidied: a dangling "at" or "see", the same word
+// on both sides of it, brackets left empty ("(see )"). The rest of the reply is left exactly as written.
 export function withoutOutsideLinks(text:string,workspace:any){
  const hosts=tenantHosts(workspace);
  const allowed=(raw:string)=>!!safeLink(raw.replace(/[.,;:!?)]+$/,''),hosts);
@@ -173,11 +174,11 @@ export function withoutOutsideLinks(text:string,workspace:any){
  const out=String(text||'')
   .replace(/\[([^\]]{1,200})\]\(\s*<?((?:[^\s()<>]|\([^\s()]*\))*)>?(?:\s+"[^"]*")?\s*\)/g,(whole,words,url)=>/^https?:\/\//i.test(url)&&allowed(url)?whole:(removed++,words))
   .replace(/(?:https?:\/\/|www\.)[^\s<>"']+/gi,match=>{const url=match.replace(/[.,;:!?)]+$/,''),trail=match.slice(url.length);return allowed(/^www\./i.test(url)?'https://'+url:url)?match:(removed++,GAP+trail);})
-  .replace(/<\u0000>|\(\s*\u0000\s*\)/g,GAP)
-  .replace(/\s+(?:at|on|here|via|from|visit|see|or|and)\s*\u0000(?=\s*(?:[.,;:!?]|$))/gi,'')
-  .replace(/\b(\w+)\s+\u0000\s*\1\b/gi,'$1')
-  .replace(/\u0000/g,'')
-  .replace(/\b(\w+)\s+\1\b/gi,(whole,word)=>removed&&!/^(?:that|had|is)$/i.test(word)?word:whole)
-  .replace(/[ \t]{2,}/g,' ').replace(/\s+([.,;:!?])/g,'$1').replace(/([,;:])(?=[.,;:!?])/g,'').replace(/\(\s*\)/g,'').replace(/[ \t]{2,}/g,' ').trim();
+  .replace(/<\u0000>|\(\s*(?:see|at|via|from|on|here)?\s*\u0000\s*\)/gi,GAP)
+  .replace(/[ \t]+(?:at|on|here|via|from|visit|see|or|and)[ \t]*\u0000(?=[ \t]*(?:[.,;:!?]|$))/gi,GAP)
+  .replace(/\b(\w+)[ \t]+\u0000[ \t]*\1\b/gi,'$1')
+  .replace(/[ \t]*\u0000[ \t]*([.,;:!?])/g,'$1')
+  .replace(/[ \t]*\u0000[ \t]*/g,' ')
+  .trim();
  return {text:out,removed};
 }
