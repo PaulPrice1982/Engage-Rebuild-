@@ -1,5 +1,6 @@
 // Callback field definitions are independent of AI output and the advisory qualification bank.
 import {createHash} from 'node:crypto';
+import {bookingLinkUrl,bookingLinkLabel} from './booking-method.ts';
 export const CALLBACK_STATUSES=['New','Scheduled','Contacted','Completed','Cancelled','Needs follow-up'];
 export const FIELD_TYPES=['short_text','long_text','email','phone','single_select','multi_select','yes_no','date'];
 export const clean=(v:any,max=300)=>String(v??'').trim().slice(0,max);
@@ -48,11 +49,15 @@ export function appointmentConversation(conversation:any,config:any){return (con
 // While a connected diary needs reconnecting (calendar_health, server/shared/calendar-health.ts) visitors get the enquiry
 // form automatically, whatever was chosen. Not chosen yet: an Outlook or Google diary gets the enquiry form (the default);
 // Engage's own internal calendar keeps offering times as before, as it has no outside sign-in to fail.
-export const APPOINTMENT_HANDLING=['diary','enquiry'] as const;
-export const chosenHandling=(workspace:any):''|'diary'|'enquiry'=>{const mode=workspace?.appointment_handling?.mode;return mode==='diary'||mode==='enquiry'?mode:'';};
+// Booking options (09/12/2026): a third choice, 'link' ("Send my booking link"), sits beside the two. The visitor is
+// qualified as normal and then given a Book button that opens the business's own booking page; the page address and the
+// button wording are kept with the choice (link_url, link_label) and the record is marked schema:2. A request form that
+// is still needed under 'link' (no valid link, or a "Collect details for my team" step) carries no times.
+export const APPOINTMENT_HANDLING=['diary','enquiry','link'] as const;
+export const chosenHandling=(workspace:any):''|'diary'|'enquiry'|'link'=>{const mode=workspace?.appointment_handling?.mode;return mode==='diary'||mode==='enquiry'||mode==='link'?mode:'';};
 export function appointmentHandling(workspace:any,config:any):'diary'|'enquiry'{
  const chosen=chosenHandling(workspace),provider=config?.provider;
- if(chosen==='enquiry')return 'enquiry';
+ if(chosen==='enquiry'||chosen==='link')return 'enquiry';
  if(provider!=='internal'&&workspace?.calendar_health?.state==='reconnect_needed')return 'enquiry';
  if(chosen==='diary')return 'diary';
  return provider==='internal'?'diary':'enquiry';
@@ -61,11 +66,39 @@ export function appointmentHandling(workspace:any,config:any):'diary'|'enquiry'{
 // applies: when the customer chose it, or when it applies to a connected Outlook or Google diary (the default, or while
 // that diary needs reconnecting). A business with no diary keeps its link only until it chooses Enquiry form only.
 export function bookingLinkAllowed(workspace:any,config:any){
+ if(chosenHandling(workspace)==='link')return true;
  if(appointmentHandling(workspace,config)!=='enquiry')return true;
  return !(chosenHandling(workspace)==='enquiry'||['outlook','google-calendar'].includes(config?.provider));
 }
 // The booking settings with the link taken out: bookingMethod then gives the enquiry form instead (booking-method.ts).
 export const withoutBookingLink=(meta:any)=>({...(meta||{}),booking_link_url:''});
+// The business's one booking choice, as the Command Centre shows it: 'enquiry' (Enquiry form only: collect details with
+// a form, your team confirms), 'diary' (book into your calendar) or 'link' (send my booking link). A choice saved by the
+// three-way setting (schema:2, or 'link') is read as it is. An older record is read the way it behaved: "Send my booking
+// link" saved in Enquiry setup (booking_mode) applied wherever the link was allowed, otherwise the diary switch, and with
+// nothing chosen an internal calendar offers times and a connected Outlook or Google diary gets the form.
+export function bookingChoice(workspace:any,meta:any,config:any):'enquiry'|'diary'|'link'{
+ const saved=workspace?.appointment_handling,chosen=chosenHandling(workspace);
+ if(chosen==='link'||(chosen&&saved?.schema===2))return chosen;
+ if(meta?.booking_mode==='booking_link'&&bookingLinkUrl(meta?.booking_link_url)&&bookingLinkAllowed(workspace,config))return 'link';
+ if(chosen)return chosen;
+ return config?.provider==='internal'?'diary':'enquiry';
+}
+// The booking link to use: the one saved with the choice, else the one an older Enquiry setup saved. '' when none is valid.
+export function savedBookingLink(workspace:any,meta:any){
+ const saved=workspace?.appointment_handling,own=bookingLinkUrl(saved?.link_url);
+ if(own)return {url:own,label:bookingLinkLabel(saved?.link_label)};
+ const old=bookingLinkUrl(meta?.booking_link_url);
+ return old?{url:old,label:bookingLinkLabel(meta?.booking_link_label)}:{url:'',label:bookingLinkLabel('')};
+}
+// The booking settings a turn uses (bookingMethod in booking-method.ts reads them), for typed chat and voice alike: the
+// business-wide method follows the one choice, the link is the saved one, and the link is taken out wherever it is not
+// allowed (Enquiry form only, or a connected diary's default), so a flow step cannot offer it there either.
+export function bookingSettings(workspace:any,meta:any,config:any){
+ const choice=bookingChoice(workspace,meta,config),link=savedBookingLink(workspace,meta),base=meta||{};
+ const booking_mode=choice==='link'?'booking_link':base.booking_mode==='booking_link'?'callback_request':(base.booking_mode||'callback_request');
+ return {...base,booking_mode,booking_link_url:bookingLinkAllowed(workspace,config)?link.url:'',booking_link_label:link.label};
+}
 // The visitor side of the choice: under the enquiry form the calendar settings are treated as manual (no times).
 export const enquiryOnly=(config:any)=>({...config,provider:'manual',host_account_id:''});
 export function validTypes(raw:any){

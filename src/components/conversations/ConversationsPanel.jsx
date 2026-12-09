@@ -8,6 +8,11 @@ import LeadRequests from './LeadRequests';
 import ConversationHandoverLink from '@/components/handover/ConversationHandoverLink';
 import TestTraceDetails from '@/components/agent/TestTraceDetails';
 import { cn } from '@/lib/utils';
+
+// Booking options (09/12/2026): the booking link outcome of a conversation. Sent: the assistant gave the visitor the
+// business's own Book button (booking_link_offered_at). Opened: the visitor clicked it (booking_link_clicked_at,
+// recorded by recordBookingLinkClick). Nothing about the visitor is sent to the booking page, so this is the outcome.
+export const bookingLinkOutcome = (conversation) => conversation?.booking_link_clicked_at ? 'Booking link opened' : conversation?.booking_link_offered_at ? 'Booking link sent' : '';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 
 // 09/12/2026 (product owner: "Conversations has no search or delete, and shows at most 50"): the list loads 50 at a
@@ -208,7 +213,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
               >
                 <p className="truncate text-sm text-foreground">{conversation.preview || 'New conversation'}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {formatDateTime(conversation.updated_date || conversation.created_date)} · {conversation.message_count || 0} messages{conversation.bd_score_percentage!==undefined?' · '+conversation.bd_score_percentage+'%'+(conversation.bd_lead_qualified?' · Lead':''):''}
+                  {formatDateTime(conversation.updated_date || conversation.created_date)} · {conversation.message_count || 0} messages{conversation.bd_score_percentage!==undefined?' · '+conversation.bd_score_percentage+'%'+(conversation.bd_lead_qualified?' · Lead':''):''}{bookingLinkOutcome(conversation)?' · '+bookingLinkOutcome(conversation):''}
                 </p>
                 {conversation.matched?.length ? <p className="mt-0.5 text-xs text-muted-foreground">Found in: {conversation.matched.join(', ')}</p> : null}
               </button>
@@ -240,6 +245,7 @@ export default function ConversationsPanel({ workspace, staff = false }) {
             )}
           </div>
           {active?.topics?<p className="mt-0.5 text-xs text-muted-foreground">Topics: {active.topics}</p>:null}
+          {bookingLinkOutcome(active)?<p className="mt-0.5 text-xs text-muted-foreground" data-booking-link-outcome="">{bookingLinkOutcome(active)}{active.booking_link_clicked_at?' '+formatDateTime(active.booking_link_clicked_at):''}</p>:null}
           {active&&<ConversationHandoverLink workspace={workspace} conversationId={active.id}/>}
         </div>
 

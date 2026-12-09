@@ -16,6 +16,9 @@ import {recordAssignment,routedCallbackConfig} from '../../shared/team-calendars
 const calendarHealth=()=>import('../../shared/calendar-health.ts');
 // How appointment requests are handled (shared/appointment-handling.ts) is loaded on use too, for the Command Centre actions.
 const handlingModule=()=>import('../../shared/appointment-handling.ts');
+// The live Enquiry setup settings (booking options, 09/12/2026): an older "Send my booking link" saved there is read as
+// the booking choice it was, and its address is kept when the one setting is next saved. Loaded on use; none on failure.
+const liveBookingMeta=(service:any,workspaceId:string)=>import('../../shared/bd.ts').then(m=>m.activeConfig(service,workspaceId)).then((c:any)=>c?.meta||null).catch(()=>null);
 const calendarNeedsReconnect=(ws:any)=>ws?.calendar_health?.state==='reconnect_needed';
 
 // A bridal or wedding business: its enquiry form asks the wedding date (optional) unless its own questions ask a date.
@@ -83,9 +86,10 @@ export default async function(req:Request){try{
  if(body.action==='getConfig')return Response.json({...await callbackDraft(ws.id),connections:await connections(),isAdmin:user.role==='admin',fieldTypes:FIELD_TYPES});
  // How appointment requests are handled (Command Centre): read, or change with a test read of the diary. Audited.
  // A diary marked as needing reconnection is checked again here (as bookingHealth does), so a reconnection shows at once.
- if(body.action==='handling'){let current=ws;if(calendarNeedsReconnect(ws)){await (await calendarHealth()).checkCalendarHealth(ws,{probe:true}).catch(()=>null);current=await entity('Workspace').get(ws.id).catch(()=>ws);}const {handlingStatus}=await handlingModule();return Response.json({handling:handlingStatus(current,await publishedCallback(ws.id)),staffView:user.role==='admin'});}
+ if(body.action==='handling'){let current=ws;if(calendarNeedsReconnect(ws)){await (await calendarHealth()).checkCalendarHealth(ws,{probe:true}).catch(()=>null);current=await entity('Workspace').get(ws.id).catch(()=>ws);}const {handlingStatus}=await handlingModule();return Response.json({handling:handlingStatus(current,await publishedCallback(ws.id),await liveBookingMeta(client.asServiceRole,ws.id)),staffView:user.role==='admin'});}
  if(body.action==='setHandling'&&user.role==='admin')fail(403,'This is the customer\'s choice. Detent staff can see it but not change it.');
  if(body.action==='setHandling'){const {setAppointmentHandling}=await handlingModule();return Response.json({handling:await atomic('callback-config:'+ws.id,async()=>setAppointmentHandling(client.asServiceRole,{workspace:await entity('Workspace').get(ws.id),published:await publishedCallback(ws.id),value:body.value,actor:String(user.email||user.id),
+  meta:await liveBookingMeta(client.asServiceRole,ws.id),link:body.link&&typeof body.link==='object'?{url:String(body.link.url??'').slice(0,600),...('label' in body.link?{label:String(body.link.label??'').slice(0,200)}:{})}:null,
   testRead:async(config:any)=>{const calendar=await calendarClient(config,{probe:true});await calendar.busy(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());}}))});}
  if(['saveDraft','reset'].includes(body.action)){return await atomic('callback-config:'+ws.id,async()=>{
   const current=await callbackDraft(ws.id),input=body.action==='reset'?{inherit:true,config:{...current.defaults.config,provider:'internal',host_workspace_id:ws.id,host_account_id:'internal:'+ws.id,fields:[]}}:body;

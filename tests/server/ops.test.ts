@@ -300,7 +300,10 @@ test('RC2 docs: staff audit settings, production jobs, bind address and the day-
  const operational=['docs/GO-LIVE.md','docs/GO-LIVE-BRIDAL-SETUP.md','docs/GO-LIVE-TEST-WORKSPACE.md','docs/bridal/TONY-SETUP.md','docs/DAY-ONE-GATING.md'];
  for(const doc of operational){const text=read(doc);for(const stale of [/Offer times from my calendar/,/one appointment length/i,/Collect details for my team/])assert.doesNotMatch(text,stale,doc+': '+stale);}
  const allConsole=['src/components/calendar/AppointmentHandling.jsx','src/components/bd/BdHandoffSettings.jsx','src/lib/conversationFlow.js'].map(read).join('\n');
- for(const label of ['How appointment requests are handled','How visitors book','Use How appointment requests are handled','Enquiry form only','Book into our Engage calendar','Book into our Outlook diary','Collect details for my team'])assert.ok(allConsole.includes(label),'console label still exists: '+label);
+ // Booking options (09/12/2026): 'Use How appointment requests are handled' was the label of How visitors book's own
+ // two-option Booking method, which is gone (one setting with three options now), so requiring it was wrong. Its
+ // replacement in that setting, Send my booking link, is required instead.
+ for(const label of ['How appointment requests are handled','How visitors book','Send my booking link','Enquiry form only','Book into our Engage calendar','Book into our Outlook diary','Collect details for my team'])assert.ok(allConsole.includes(label),'console label still exists: '+label);
 // F-1: no step needs something a later step creates. The wizard finish publishes the enquiry setup
  // (manageCustomerOnboarding/entry.ts:62), which journey publishing needs (conversation-web-authoring.ts:15,37); the
  // visitor form is the published callback config (callback-config.ts:5); times are offered only under the diary option.

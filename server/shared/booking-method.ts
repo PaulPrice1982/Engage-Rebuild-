@@ -24,3 +24,8 @@ export function bookingMethod(meta:any,{stepOutcome='',calendarLive=false}:{step
  return {method:'callback_request'};
 }
 export const LINK_REPLY='You can choose a time that suits you using the button below.';
+// Voice (09/12/2026): a caller cannot click, and a web address read aloud is no use to anyone. The assistant says the
+// button is in the chat on their screen; the widget shows the same Book button as in typed chat. The address itself is
+// never spoken, spelt out or put in the model's words.
+export const VOICE_LINK_LINE='I\'ve put a booking button in the chat on your screen. Tap or click it to choose a time that suits you on our booking page.';
+export const VOICE_LINK_RULE='This business books appointments through its own booking page. When booking_options gives the booking link, say that you have put a booking button in the chat on their screen for them to tap or click. Never read out, spell out or describe the web address, and do not ask for their name, email address or phone number: the booking page takes them.';

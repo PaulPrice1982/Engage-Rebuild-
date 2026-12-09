@@ -34,9 +34,12 @@ export function conceptOptions(graph){
  return [...used].map(value=>({value,label:conceptLabel(value)})).sort((a,b)=>a.label.localeCompare(b.label));
 }
 
-// A step's outcome works within How appointment requests are handled: under Enquiry form only no step offers times or a
-// booking link; under Book into our diary a Collect details step collects details only, with no times on that step.
-export const OUTCOME_LABELS={'':'Use my business-wide booking setting',calendar:'Offer times (only while booking into the diary is on)',callback_request:'Collect details for my team (no times on this step)',booking_link:'Send my booking link (only while booking into the diary is on)'};
+// A step's outcome works within How appointment requests are handled, the one business-wide setting with three options
+// (booking options, 09/12/2026). The step offers the same three: Collect details for my team (the enquiry form, no times
+// on this step), Offer times (only while Book into our diary is chosen) and Send my booking link (needs a saved booking
+// link; not while Enquiry form only is chosen). Under Enquiry form only no step offers times or a link. A step that
+// cannot do what it asks gets the enquiry form, so a visitor always has a way to book.
+export const OUTCOME_LABELS={'':'Use my business-wide booking setting',callback_request:'Collect details for my team (enquiry form, no times on this step)',calendar:'Offer times (only while Book into our diary is chosen)',booking_link:'Send my booking link (needs your saved link; not under Enquiry form only)'};
 
 // Plain English for a connection's conditions.
 export function describeConditions(when){

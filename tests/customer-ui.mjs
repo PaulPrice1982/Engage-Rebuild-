@@ -255,22 +255,37 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const enquiryOnlyCalls=[];const enquiryOnlyForm=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{crypto:globalThis.crypto,base44:{functions:{invoke:async(name,body)=>{enquiryOnlyCalls.push(body);return {data:body.action==='context'?{config:{fields:[],manual:true,appointment_types:[]}}:{}};}}}});
  let enquiryOnlyTree=enquiryOnlyForm.render(formProps);await flush();enquiryOnlyTree=enquiryOnlyForm.render(formProps);
  check(!words(enquiryOnlyTree).includes('Check callback times')&&nodes(enquiryOnlyTree).some(n=>n.type==='button'&&words(n).includes('Continue')),'no Check callback times button under Enquiry form only');
- // Under Enquiry form only the booking link option says no link is offered.
+ // Booking options (09/12/2026): this check was right for the old card and is wrong now, so it is replaced. How visitors
+ // book had its own two-option Booking method (Use How appointment requests are handled, or Send my booking link) with a
+ // note when Enquiry form only turned the link off. It is now one setting with three options (AppointmentHandling), so
+ // the link can no longer be chosen in a place that a second switch silently overrides, and the note is gone with it.
  const linkHow=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling',base44:{functions:{invoke:async()=>({data:{handling:{chosen:'enquiry',effective:'enquiry',bookingLink:false}}})}}});
  const linkProps={workspace:{id:'w-link'},meta:{booking_mode:'booking_link',booking_link_url:'https://ivorylane.example.invalid/book'},onChange(){},onSaveTeam(){}};
  linkHow.render(linkProps);await flush();const linkTree=linkHow.render(linkProps);
- check(words(linkTree).includes('Your appointment setting is Enquiry form only, so no booking link is offered.'),'the booking link option says it is not offered under Enquiry form only');
+ check(nodes(linkTree).some(n=>n.type==='AppointmentHandling'&&n.props.workspace?.id==='w-link')&&!nodes(linkTree).some(n=>n.type==='input'&&n.props.name==='booking-method')&&!words(linkTree).includes('so no booking link is offered'),'How visitors book shows the one three-option setting, not a second method choice');
  // The diary option names the connected diary.
  for(const [provider,label] of [['outlook','Book into our Outlook diary'],['google-calendar','Book into our Google diary'],['internal','Book into our Engage calendar']]){
   const named=mount('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{base44:{functions:{invoke:async()=>({data:{handling:{chosen:'diary',effective:'diary',provider,diary:'',changed_at:'',changed_by:'',unavailable:null,diaryReason:''}}})}}});
   named.render({workspace:{id:'w-'+provider}});await flush();const namedTree=named.render({workspace:{id:'w-'+provider}});
   check(words(namedTree).includes(label)&&(provider==='outlook'||!words(namedTree).includes('Outlook')),'the diary option says '+label);
  }
- // QA D2: Enquiry setup no longer offers its own times choice; it follows the Calendar setting, and an older saved
- // "calendar" or "callback_request" value both read as that option. The booking link stays a choice.
- for(const saved of ['calendar','callback_request']){const how=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling',base44:{functions:{invoke:async()=>({data:{}})}}});const howTree=how.render({workspace:{id:'w-how'},meta:{booking_mode:saved},onChange(){},onSaveTeam(){}});
-  const radios=nodes(howTree).filter(n=>n.type==='input'&&n.props.name==='booking-method');
-  check(radios.map(r=>r.props.value).join()==='callback_request,booking_link'&&radios[0].props.checked===true&&words(howTree).includes('Use How appointment requests are handled')&&!words(howTree).includes('Offer times from my calendar')&&!words(howTree).includes('Collect details for my team')&&nodes(howTree).some(n=>n.type==='AppointmentHandling'&&n.props.workspace?.id==='w-how'),'Enquiry setup shows and changes the one appointment handling switch (saved '+saved+')');}}
+ // Booking options (09/12/2026): replaced for the same reason as the check above (the card's own two radios are gone).
+ // An older saved "calendar", "callback_request" or "booking_link" value no longer changes the card: the one setting
+ // shows it (server/shared/callback-schema.ts bookingChoice). Choosing Send my booking link shows the address and button
+ // wording, an http address is refused on screen, and saving sends the link with the choice.
+ for(const saved of ['calendar','callback_request','booking_link']){const how=mount('src/components/bd/BdHandoffSettings.jsx','BdHandoffSettings',{TeamHandoverEditor:'TeamHandoverEditor',Link:'Link',Input:'Input',Label:'Label',AppointmentHandling:'AppointmentHandling',base44:{functions:{invoke:async()=>({data:{}})}}});const howTree=how.render({workspace:{id:'w-how'},meta:{booking_mode:saved},onChange(){},onSaveTeam(){}});
+  check(!nodes(howTree).some(n=>n.type==='input'&&n.props.name==='booking-method')&&!words(howTree).includes('Use How appointment requests are handled')&&!words(howTree).includes('Offer times from my calendar')&&nodes(howTree).some(n=>n.type==='AppointmentHandling'&&n.props.workspace?.id==='w-how'),'Enquiry setup shows and changes the one booking setting (saved '+saved+')');}
+ {const sent=[];const pick=mount('src/components/calendar/AppointmentHandling.jsx','AppointmentHandling',{URL,base44:{functions:{invoke:async(name,body)=>{sent.push(body);return {data:{handling:body.action==='setHandling'?{chosen:'link',choice:'link',effective:'enquiry',linkReady:true,link:{url:body.link.url,label:body.link.label||'Book your appointment'},provider:'',diaryReason:'Connect your Outlook diary first.'}:{chosen:'enquiry',choice:'enquiry',effective:'enquiry',linkReady:false,link:{url:'',label:'Book your appointment'},provider:'',diaryReason:'Connect your Outlook diary first.'}}};}}}});
+  const props={workspace:{id:'w-pick'},embedded:true};pick.render(props);await flush();let tree=pick.render(props);
+  const radio=value=>nodes(tree).find(n=>n.type==='input'&&n.props.value===value);
+  check(['enquiry','diary','link'].every(value=>radio(value))&&radio('diary').props.disabled===true&&words(tree).includes('Not available yet')&&words(tree).includes('Collect details with a form (your team confirms)')&&words(tree).includes('Send my booking link'),'three options, the calendar one unavailable until a diary is connected');
+  radio('link').props.onChange();tree=pick.render(props);const address=nodes(tree).find(n=>n.type==='input'&&n.props.type==='url');
+  check(!!address&&words(tree).includes('Button wording')&&sent.length===1,'choosing the link asks for the address first and saves nothing yet');
+  address.props.onChange({target:{value:'http://ivorylane.example.invalid/book'}});tree=pick.render(props);
+  check(words(tree).includes('Use the full secure address, starting https://')&&nodes(tree).find(n=>n.type==='button'&&words(n).includes('Save booking link')).props.disabled===true,'an http address is refused on screen');
+  nodes(tree).find(n=>n.type==='input'&&n.props.type==='url').props.onChange({target:{value:'https://ivorylane.example.invalid/book'}});tree=pick.render(props);
+  await nodes(tree).find(n=>n.type==='button'&&words(n).includes('Save booking link')).props.onClick();await flush();tree=pick.render(props);
+  check(sent.at(-1).action==='setHandling'&&sent.at(-1).value==='link'&&sent.at(-1).link.url==='https://ivorylane.example.invalid/book'&&words(tree).includes('Visitors get a Book button that opens your booking page.'),'saving sends the link with the choice');}}
 // UX-06 (Master Requirements v1.0): Talk to a person is always offered, opens the callback form through one server
 // action, and the microphone never starts on its own.
 {
