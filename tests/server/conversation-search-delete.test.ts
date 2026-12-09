@@ -301,8 +301,8 @@ test('Help: search and delete have their own customer article, and the Conversat
  const articles=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8'));
  const article=articles.find((a:any)=>a.key==='conversations-search-delete');
  assert.ok(article,'the article exists');
- // Test corrected in build two: "appended at the end" stopped holding once later guides (Ask Detent, catalogue, cards)
- // were appended after it, so it already failed on build one. It still checks the article was appended, not inserted.
+ // Test corrected in build one: "appended at the end" stopped holding once the Ask Detent guides
+ // were appended after it. It still checks the article was appended, not inserted.
  assert.equal(articles[articles.findIndex((a:any)=>a.key==='conversation-topics')+1]?.key,'conversations-search-delete','it is appended after the guides that existed before it');
  assert.equal(article.title,'Search for or delete a conversation');
  assert.equal(article.category,'Conversations');
