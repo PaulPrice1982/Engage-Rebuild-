@@ -22,7 +22,7 @@ import {similarQuestions,warmCandidates} from '../../shared/instant-match.ts';
 import {removedQuestion} from '../../shared/instant-replies.ts';
 import {applyDetentMemory} from '../../shared/detent-memory.ts';
 import {bookingMethod,LINK_REPLY,VOICE_LINK_LINE} from '../../shared/booking-method.ts';
-import * as linkRule from '../../shared/callback-schema.ts';
+import {appointmentHandling,bookingSettings,chosenHandling} from '../../shared/callback-schema.ts';
 import {liveChatTurn,liveEngineEnabled} from '../../shared/live-chat.ts';
 import {liveCorePack} from '../../shared/live-core.ts';
 import {answerFirstEnabled,instantAnswer,instantFit,startInstantCheck,matchInstantReply} from '../../shared/answer-first.ts';
@@ -770,8 +770,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      // Booking options (09/12/2026): the one booking choice and the link saved with it (bookingSettings). Times are offered
      // only while the diary is the choice, or while nothing is chosen and no diary is published (as Live does).
      // Imported statically, so a failed import can no longer fall back to the raw settings and their saved link.
-     const bookingMeta=linkRule.bookingSettings(workspace,config.meta,conversation?.callback_config);
-     const timesAllowed=linkRule.appointmentHandling(workspace,conversation?.callback_config)==='diary'||!(linkRule.chosenHandling(workspace)||conversation?.callback_config?.provider);
+     const bookingMeta=bookingSettings(workspace,config.meta,conversation?.callback_config);
+     const timesAllowed=appointmentHandling(workspace,conversation?.callback_config)==='diary'||!(chosenHandling(workspace)||conversation?.callback_config?.provider);
      const booking=bookingMethod(bookingMeta,{stepOutcome:String(webNode?.outcome||''),calendarLive:calendar.live===true&&behaviour.goal==='qualify_and_book'&&timesAllowed});
      const calendarLive=booking.method==='calendar';
      let question=null,state='answering',detailsRequired=false;

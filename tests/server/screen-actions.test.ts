@@ -149,6 +149,11 @@ test('Platform settings: the built-in scope policy is not added to live prompts;
 
 // Qualification questions editor (09/12): publishing or rolling back questions must keep the booking choices and team
 // routing saved by Save booking choices, which publishes without touching the question draft.
+// Changed 09/12/2026 (Booking options): this test used to set the booking link through saveSettings. saveSettings now
+// ignores the booking method, link and wording by design (they are set only through the audited appointment_handling,
+// server/shared/appointment-handling.ts), so the link never reached the live version and the check after publishing
+// failed. The product keeps a saved choice through publish and rollback; the test now saves it the supported way (the
+// choice with its link on the workspace, plus a link saved the older way in the live version) and checks both survive.
 test('Enquiry setup: publishing or rolling back questions keeps booking choices and team routing',async()=>{
  const f=memoryService({Workspace:[{id:'A',owner_email:'owner@example.com',status:'active'}]});
  const file='server/functions/manageBdSetup/entry.ts',deps:any={};
@@ -161,21 +166,41 @@ test('Enquiry setup: publishing or rolling back questions keeps booking choices 
  }
  const handler=(await loadSource(file,deps)).default;
  const call=async(body:any)=>{const response=await handler(new Request('https://engage-dev.mialab.co.uk/api/test',{method:'POST',body:JSON.stringify({workspaceId:'A',...body})}));return {status:response.status,data:await response.json()};};
+ // The audited booking choice (How appointment requests are handled), writing to the same in-memory store.
+ const audits:any[]=[];
+ const handling=await loadSource('server/shared/appointment-handling.ts',{
+  '../runtime/store.ts':{entity:(name:string)=>f.service.entities[name]},
+  './staff-audit.ts':{recordStaffAudit:async(_service:any,input:any)=>{audits.push(input);}},
+  './calendar-health.ts':{calendarHealthView:(workspace:any)=>workspace?.calendar_health||{state:'ok'}}});
+ const {bookingSettings}=await import('../../server/shared/callback-schema.ts');
+ const {bookingMethod}=await import('../../server/shared/booking-method.ts');
  const bank=await call({action:'get'});
  assert.equal(bank.status,200,JSON.stringify(bank.data));
  const first=await call({action:'publish'});
  assert.equal(first.status,200,JSON.stringify(first.data));
  const settings=await call({action:'getSettings'});
  const team={locations:[{id:'l1',name:'Leeds'}],departments:[],members:[]};
- const saved=await call({action:'saveSettings',version:settings.data.version,meta:{...settings.data.meta,booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://diary.example.com/book',booking_link_label:'Book a fitting',service_label:'Fittings',team_handover:team}});
+ const saved=await call({action:'saveSettings',version:settings.data.version,meta:{...settings.data.meta,service_label:'Fittings',team_handover:team}});
  assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const workspaceRow=()=>f.tables.Workspace.find((row:any)=>row.id==='A');
+ const status=await handling.setAppointmentHandling(null,{workspace:workspaceRow(),published:null,value:'link',actor:'owner@example.com',testRead:async()=>true,
+  link:{url:'https://diary.example.com/book',label:'Book a fitting'}});
+ assert.equal(status.choice,'link');assert.equal(audits[0]?.action,'appointment_handling.set','the choice is audited');
+ const choiceSaved=structuredClone(workspaceRow().appointment_handling);
+ assert.equal(choiceSaved.link_url,'https://diary.example.com/book');
+ // A link saved the older way (in Enquiry setup, before the one setting) sits in the live version.
+ const liveVersion=()=>f.tables.BDConfigVersion.filter((row:any)=>row.status==='published').sort((a:any,b:any)=>b.version-a.version)[0];
+ Object.assign(liveVersion(),{booking_mode:'booking_link',booking_mode_requested:'booking_link',booking_link_url:'https://old.example.com/book',booking_link_label:'Book online'});
  const check=async(label:string)=>{
   const meta=(await call({action:'getSettings'})).data.meta;
-  assert.equal(meta.booking_mode_requested,'booking_link',label);
-  assert.equal(meta.booking_link_url,'https://diary.example.com/book',label);
+  assert.deepEqual(workspaceRow().appointment_handling,choiceSaved,label+': the chosen option and its link are unchanged');
+  assert.deepEqual(bookingMethod(bookingSettings(workspaceRow(),meta,undefined)),{method:'booking_link',url:'https://diary.example.com/book',label:'Book a fitting'},label);
+  assert.equal(meta.booking_mode_requested,'booking_link',label+': the older link is kept');
+  assert.equal(meta.booking_link_url,'https://old.example.com/book',label);
   assert.equal(meta.service_label,'Fittings',label);
   assert.deepEqual(meta.team_handover.locations.map((item:any)=>item.name),['Leeds'],label);
  };
+ await check('before publishing');
  const questions=(await call({action:'get'})).data.draft.questions;
  const edited=questions.map((question:any,index:number)=>index===0?{...question,wording:'What are you looking for today?'}:question);
  assert.equal((await call({action:'saveDraft',questions:edited})).status,200);
