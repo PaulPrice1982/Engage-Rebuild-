@@ -50,7 +50,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
  'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
  // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
- 'InstantReplyForm','InstantReplyImport'];
+ 'InstantReplyForm','InstantReplyImport',
+ // Product and page cards (2026-12-09): the widget renders the card row under a reply as a child component; stubbed like every other child (checked below).
+ 'ChatCards'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
@@ -1017,6 +1019,68 @@ console.log('9 small talk staff rule checks passed.');
  shopCheck(poll.render({next:{type:'redirect'}})&&!poll.render({next:{type:'confirmed'}}),'the chat polls only while an order is moving');
  console.log(shopChecks+' chat shop checks passed.');
 }
+// Product and page cards (2026-12-09): the card row under an assistant reply. Keyboard reachable, labelled, images with
+// the title as alt text, links that open safely, Add to basket through the shop endpoint, and an upsell with No thanks.
+{
+ let cardChecks=0;const cardCheck=(value,label)=>{assert.ok(value,label);cardChecks++;};
+ const {mount:cMount,nodes:cNodes,words:cWords,flush:cFlush}=uiMount;
+ const productCard={type:'product',id:'test-mug',title:'Stoneware mug',description:'Hand-glazed.',image_url:'https://www.shop.example/mug.jpg',price:'From £12.50',facts:[{label:'Stock',value:'In stock'}],url:'https://www.shop.example/mug',action:'add',
+  variants:[{variant_id:'test-mug-blue',label:'Blue',price:'£12.50',available:12,purchasable:true},{variant_id:'test-mug-red',label:'Red',price:'£14.00',available:3,purchasable:true},{variant_id:'test-mug-green',label:'Green',price:'£12.50',available:0,purchasable:false}]};
+ const pageCard={type:'page',id:'p1',title:'Delivery',description:'How we deliver.',image_url:'http://www.shop.example/van.jpg',price:'',facts:[],url:'https://www.shop.example/delivery',action:'open'};
+ const row=cMount('src/components/widget/ChatCards.jsx','ChatCards',{URL});
+ const list=row.render({cards:[productCard,pageCard,{type:'page',title:''}],onTool(){}});
+ cardCheck(list.type==='ul'&&list.props.tabIndex===0&&/scroll sideways/.test(list.props['aria-label'])&&/overflow-x-auto/.test(list.props.className)&&/snap-x/.test(list.props.className),'a labelled row the visitor can reach with the keyboard and scroll sideways');
+ cardCheck(list.children.flat().length===2,'a card without a title is not shown');
+ cardCheck(row.render({cards:Array.from({length:9},(_,i)=>({...pageCard,id:'p'+i}))}).children.flat().length===6,'at most six cards');
+ cardCheck(row.render({cards:[]})===null,'nothing at all without cards');
+ const toolCalls=[];
+ const one=cMount('src/components/widget/ChatCards.jsx','Card',{URL});
+ let card=one.render({card:productCard,onTool:async(name,args)=>{toolCalls.push([name,args]);return {ok:true};}});
+ const image=cNodes(card).find(n=>n.type==='img');
+ cardCheck(image.props.alt==='Stoneware mug'&&image.props.src==='https://www.shop.example/mug.jpg'&&image.props.loading==='lazy','the image has the title as its alt text');
+ cardCheck(cWords(card).includes('From £12.50')&&cWords(card).includes('In stock'),'price and key facts are shown');
+ const select=cNodes(card).find(n=>n.type==='select');
+ cardCheck(select&&select.children.flat().length===2&&/Option for Stoneware mug/.test(select.props['aria-label']),'options to choose from, out of stock ones left out');
+ const link=cNodes(card).find(n=>n.type==='a');
+ cardCheck(link.props.rel==='noopener noreferrer'&&link.props.target==='_blank'&&cWords(link).includes('opens in a new tab'),'links open in a new tab, safely, and say so');
+ const add=cNodes(card).find(n=>n.type==='button'&&/Add to basket/.test(String(n.props['aria-label'])));
+ await add.props.onClick();
+ cardCheck(toolCalls[0][0]==='basket_add'&&toolCalls[0][1].variant_id==='test-mug-blue'&&toolCalls[0][1].quantity===1&&!('price' in toolCalls[0][1]),'Add to basket sends only the item, never a price');
+ card=one.render({card:productCard,onTool(){}});
+ cardCheck(cWords(card).includes('Added'),'the card says it was added');
+ const page=cMount('src/components/widget/ChatCards.jsx','Card',{URL}).render({card:pageCard});
+ cardCheck(!cNodes(page).some(n=>n.type==='img')&&cWords(page).includes('Open page'),'an http image is not loaded; the page card opens the page');
+ const viewOnly=cMount('src/components/widget/ChatCards.jsx','Card',{URL}).render({card:{...productCard,action:'view'}});
+ cardCheck(!cNodes(viewOnly).some(n=>n.type==='button'),'commerce off: a product card is view only');
+ const upsellCalls=[];
+ const upsell=cMount('src/components/widget/ChatCards.jsx','Card',{URL}).render({card:{...productCard,variants:[productCard.variants[0]],upsell:true},onTool:async(name,args)=>{upsellCalls.push([name,args]);return {ok:true};}});
+ cardCheck(cWords(upsell).includes('You might also like'),'a suggestion is labelled as one');
+ await cNodes(upsell).find(n=>n.type==='button'&&cWords(n).includes('No thanks')).props.onClick();
+ cardCheck(upsellCalls[0][0]==='decline_offer','No thanks declines the suggestion');
+ // In the widget: cards come back with a resumed conversation, and a card's Add to basket uses the shop endpoint and
+ // opens the shop panel with the same basket.
+ const calls=[];const basket={id:'b1',version:1,status:'open',item_count:1,lines:[],offers:[]};
+ const invoke=async(name,body)=>{calls.push([name,body]);
+  if(name==='resumeConversation')return {data:{messages:[{id:'m1',role:'agent',content:'Here are two mugs.',sources:[],cards:[productCard]}]}};
+  if(name==='shopWithAgent')return {data:{result:{ok:true,tool:'basket_add'},commerce:{enabled:true,purchases_enabled:true,basket}}};
+  return {data:{}};};
+ const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
+ const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
+ const chat=cMount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
+  window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return JSON.stringify({id:'c1',token:'t1'});},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
+  useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke}}});
+ const props={config:{greeting:'Hello'},workspaceKey:'demo-key'};
+ chat.render(props);await cFlush();await cFlush();
+ let view=chat.render(props);
+ const mounted=cNodes(view).find(n=>n.type==='ChatCards');
+ cardCheck(mounted&&mounted.props.cards[0].id==='test-mug'&&typeof mounted.props.onTool==='function','resumed messages show their cards under the reply');
+ const result=await mounted.props.onTool('basket_add',{variant_id:'test-mug-blue',quantity:1});
+ const shopCall=calls.find(([name])=>name==='shopWithAgent');
+ cardCheck(result.ok&&shopCall[1].action==='tool'&&shopCall[1].tool==='basket_add'&&shopCall[1].conversationId==='c1'&&shopCall[1].sessionToken==='t1'&&shopCall[1].key==='demo-key','Add to basket goes to the shop endpoint with the session proof');
+ view=chat.render(props);
+ cardCheck(cNodes(view).some(n=>n.type==='ShopPanel'&&n.props.commerce?.basket?.id==='b1'),'the shop panel opens with the same basket');
+ console.log(cardChecks+' chat card checks passed.');
+}
 // v0.7 Your best seller page: upload with the seller's name, the audio note, traits to edit or remove, Before and After
 // samples, scores and publish against the reviewed revision. Every action goes to manageSellerProfile.
 {
@@ -1157,7 +1221,7 @@ console.log('9 small talk staff rule checks passed.');
  // The chat: told by its page, it checks the switch itself before showing the line.
  const listeners={};const parent={postMessage(){}};const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener:(n,f)=>{(listeners[n]||=[]).push(f);},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
  let configState='on';const asked=[];
- const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const chatComponents=['QualificationCriteria','RowMenu','Search','Info','Sparkles','Badge','Plus','Button','Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
  const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(chatComponents.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   fetch:async url=>{asked.push(url);return {ok:true,json:async()=>({status:configState})};},useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{}})}}});
@@ -1180,7 +1244,7 @@ console.log('9 small talk staff rule checks passed.');
  let a11yChecks=0;const check=(value,label)=>{assert.ok(value,label);a11yChecks++;};
  const docListeners={};const posted=[];const parent={postMessage:(m,origin)=>posted.push({m,origin})};
  const win={location:{origin:'https://app.example.com'},parent,top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
- let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ let reduce=true;const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
  const chat=uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
   window:win,document:{addEventListener:(n,f)=>{(docListeners[n]||=[]).push(f);},removeEventListener(){}},matchMedia:query=>({matches:reduce&&/prefers-reduced-motion: reduce/.test(query)}),localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
   useVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),useLiveVoiceConversation:()=>({phase:'idle',start(){},stop(){}}),base44:{functions:{invoke:async()=>({data:{answer:'We are open until 4pm.',conversationId:'c1',sessionToken:'t1'}})}}});
@@ -1201,7 +1265,7 @@ console.log('9 small talk staff rule checks passed.');
 // back to the Detent mark but the chat header showed a broken image. The header now falls back to the default avatar.
 {
  let logoChecks=0;const check=(value,label)=>{assert.ok(value,label);logoChecks++;};
- const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
   const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
   return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
    window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',
@@ -1290,7 +1354,7 @@ console.log('9 small talk staff rule checks passed.');
 // Nothing is written now until the visitor opens the chat, asks something or starts voice.
 {
  let storeChecks=0;const check=(value,label)=>{assert.ok(value,label);storeChecks++;};
- const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel'];
+ const widgetChat=(extra={})=>{const names=['Loader2','ArrowUp','X','Mic','Square','Volume2','EnquiryForm','BdPrompt','BdCallbackForm','BdAvailability','BdBookingReview','BdBookingStatus','ConversationForm','BookingLinkButton','ShopPanel','ChatCards'];
   const win={location:{origin:'https://app.example.com'},parent:{postMessage(){}},top:{},addEventListener(){},removeEventListener(){},setTimeout,clearTimeout};win.self=win;
   return uiMount.mount('src/components/widget/WidgetChat.jsx','WidgetChat',{ALL_HOLDING_LINES,nextHoldingLine,...Object.fromEntries(names.map(n=>[n,n])),listenProactive:()=>()=>{},recordProactive(){},leadSaved:()=>false,unlockAudio(){},emailDisplay,emailCaption,readMemoryToken:()=>'',createMemoryToken:()=>'',clearMemoryToken(){},notifyOff(){},
    window:win,document:{addEventListener(){},removeEventListener(){}},localStorage:{getItem(){return null;},setItem(){}},sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},widgetHostOrigin:()=>'https://shop.example',cn:()=>'',

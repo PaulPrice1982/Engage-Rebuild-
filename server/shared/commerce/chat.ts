@@ -108,7 +108,7 @@ function render(results:ToolResult[],channel:'text'|'voice'):string{
 }
 const timeOf=(iso:string)=>{try{return new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso));}catch{return '';}};
 
-export type ChatTurnInput={env:CommerceEnv;workspace:any;conversation:any;text:string;channel:'text'|'voice';model?:(request:any)=>Promise<any>;stillCurrent?:()=>Promise<boolean>;redactMessage?:(content:string)=>Promise<unknown>};
+export type ChatTurnInput={env:CommerceEnv;workspace:any;conversation:any;text:string;channel:'text'|'voice';model?:(request:any)=>Promise<any>;stillCurrent?:()=>Promise<boolean>;redactMessage?:(content:string)=>Promise<unknown>;consentOnly?:boolean};
 export type ChatTurnResult={answer:string;commerce:any;tools:string[];active:boolean}|null;
 
 export async function commerceChatTurn(input:ChatTurnInput):Promise<ChatTurnResult>{
@@ -138,6 +138,8 @@ export async function commerceChatTurn(input:ChatTurnInput):Promise<ChatTurnResu
   if(reading==='ambiguous'){const q=basketView(basket)!.quote!;return {answer:'Just to be sure: the total is '+q.total+'. To buy, please say "place the order", or press Place order on screen.',commerce:await snapshot(),tools:[],active:true};}
   if(reading==='declined')return {answer:'No problem, nothing has been ordered. Your basket is still here if you change your mind.',commerce:await snapshot(),tools:[],active:true};
  }
+ // Cards on with Live: product search and basket changes are Live's own tools (server/shared/live-cards.ts).
+ if(input.consentOnly)return null;
  const {calls,clarify}=await propose(text,basket,input.model);
  const guarded=calls.map(c=>guardProposal(c,text,basket));
  const clarification=guarded.find((g:any)=>'clarify' in g) as {clarify:string}|undefined;

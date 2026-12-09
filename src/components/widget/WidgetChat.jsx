@@ -16,6 +16,7 @@ import BdAvailability from './BdAvailability';
 import BdBookingReview from './BdBookingReview';
 import BdBookingStatus from './BdBookingStatus';
 import ShopPanel from './ShopPanel';
+import ChatCards from './ChatCards';
 import useVoiceConversation from './useVoiceConversation';
 import useLiveVoiceConversation from './useLiveVoiceConversation';
 import { widgetHostOrigin } from '@/lib/widget-origin';
@@ -306,7 +307,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       conversationRef.current = data.conversationId;
       tokenRef.current = data.sessionToken || tokenRef.current;
       try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
-      if(!data.silent&&data.answer)setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[]}]);
+      if(!data.silent&&data.answer)setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[],...(data.cards?.length?{cards:data.cards}:{})}]);
       // UX-06: a request to stop also ends voice; the microphone is released and typing still works.
       if(data.stopVoice)voiceStopRef.current?.();
       if(data.liveHandover&&['waiting','live'].includes(data.liveHandover.status))setLive(data.liveHandover);
@@ -338,6 +339,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     setMessages(prev => [...prev, { role: 'agent', content: notice.text }]);
     if (notice.kind === 'time_up') { setDetailsOffer(true); setError(''); try { questionRef.current?.focus(); } catch { /* focus is optional */ } }
   };
+  // Cards (2026-12-09): Add to basket and No thanks on a card use the shop panel's own endpoint, tools and basket.
+  const cardTool=async(name,args)=>{
+    const conversationId=conversationRef.current,sessionToken=tokenRef.current;if(!conversationId)return null;
+    const response=await base44.functions.invoke('shopWithAgent',{action:'tool',tool:name,args,key:workspaceKey,hostOrigin,conversationId,sessionToken,inputMode:voiceActive?'voice':'text'}).catch(e=>({data:e?.response?.data||{error:'The shop could not be reached.'}}));
+    const data=response?.data??response;
+    if(data?.commerce)setCommerce(data.commerce);
+    return data?.result||(data?.error?{ok:false,message:data.error}:null);
+  };
   const voiceBusy = message => { setError(''); setMessages(prev => [...prev, { role: 'agent', content: message }]); try { questionRef.current?.focus(); } catch { /* focus is optional */ } };
   const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:showError,onNotice:voiceNotice,callMinutes:config.voiceCallMinutes});
   // CH06: after a handover the transcript and request state come from the server, including any reply to the
@@ -359,7 +368,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
       // CH07: an interrupted answer is stale and is not shown as current; a confirmed request receipt still is.
       const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
-      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,sources:reply.sources||[]}]:receipt?[{role:'agent',content:receipt}]:[])]);
+      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,sources:reply.sources||[],...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
       // UX-06: after the spoken "I'll stop here", voice ends and the conversation carries on in text.
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
@@ -599,6 +608,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                   ))}
                 </div>
               )}
+              {message.cards?.length>0&&<ChatCards cards={message.cards} disabled={switchedOff} onTool={cardTool}/>}
             </div>
           </div>
         ))}

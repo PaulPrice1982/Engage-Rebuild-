@@ -52,6 +52,8 @@ import {formInstructions,readLiveForm,withoutFormQuestions,formQuestionSoFar,onF
 import {VOICE_FORM_CORRECTION} from '../shared/form-details.ts';
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live voice tools.
 import {registerDetentActionTools,detentActionInstructions} from '../shared/detent-actions-live.ts';
+// Product, listing and page cards (2026-12-09): the same card tools as typed chat; cards appear on screen during the call.
+import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
 import {liveApprovedAnswers,liveVoiceClass} from '../shared/answer-first.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode} from './live-brain-voice.ts';
@@ -404,6 +406,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const live=liveTools({service,workspace,conversation,engagement,calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',channel:'voice',visitor:()=>lastVisitor,
   search:knowledgeSearch});
  const actionTools=registerDetentActionTools(live,{service,workspace,conversation,channel:'voice',visitor:()=>lastVisitor}).catch(()=>[]);
+ const cardTools=registerCardTools(live,{service,workspace,conversation,channel:'voice',search:knowledgeSearch}).catch(()=>[]);
  // v0.7 live: a call started part-way through a typed conversation is given the recent messages as stored, so Live
  // knows what the visitor already asked and was told and does not greet them as a new visitor (read in parallel).
  const earlier=Number(conversation.message_count)>0?service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:HISTORY_REPLAY})
@@ -416,14 +419,14 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const core=await liveCorePack(service,workspace.id).catch(()=>'');
  // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
  const liveApproved=await liveApprovedAnswers(service,workspace).catch(()=>[]);
- const toolDefinitions=await actionTools;
+ const toolDefinitions=[...await actionTools,...await cardTools];
  // v0.7 live: one builder for the call's instructions, so an update after a guarded turn keeps its note.
  // v0.7 threads: built from the call's current state every time, so the topics block is never stale after a guard.
  // Audit: no offer after a guard or in answer-only mode (guardNote), for a minor, or with a form, booking step or kept
  // booking button or times on screen (offersAllowed, shared with typed chat).
  const voiceOffers=()=>!guardNote&&!minorVisitor(conversation)&&offersAllowed({conversation,state:live.state,bd:live.bd,keptBd:live.keptBd,formShown:live.formShown,form:live.form});
  const threadsNote=()=>{const note=threadsInstructions(readThreads(live.state),{channel:'voice',enabled:returnOffersEnabled(behaviour),offersAllowed:voiceOffers()});return note?'\n\n'+note:'';};
- const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+guardNote+threadsNote();
+ const voiceInstructions=()=>buildInstructions({workspace,behaviour,guardrails,guidance,examples:exampleExchanges(live.graph),approved:liveApproved,channel:'voice',booking:live.booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'voice')})+detentActionInstructions(live)+cardInstructions(live)+guardNote+threadsNote();
  const instructions=voiceInstructions();
  const deviceClassName=deviceClass(body.device);
  const call=await (dependencies.openLiveCall||testTransport()?.openLiveCall||openLiveCall)(body.sdp,auth.apiKey,liveVoiceSession({instructions,voice:realtimeVoiceFor(workspace),deviceClassName,toolDefinitions}),dependencies.fetch||fetch);
@@ -528,7 +531,9 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     if(figureCut){text=[String(text||'').trim(),FIGURE_CORRECTION].filter(Boolean).join(' ');lastAgentText=text;}
     const corrected=figureCut?{text,removed:[] as string[]}:formCut?{text:[String(text||'').trim(),VOICE_FORM_CORRECTION].filter(Boolean).join(' '),removed:['cut']}:!interrupted?withoutFormQuestions(text,live.form):{text,removed:[] as string[]},formAsks=corrected.removed;
     if(formAsks.length){if(!formCut)sendProvider(sayExactly(VOICE_FORM_CORRECTION));text=corrected.text;lastAgentText=text;}
-    const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,
+    // Cards from this turn's tools: checked again, stored on the message and shown on screen while the reply is spoken.
+    const cardTurn=finishCardTurn(live,workspace);
+    const message=await entity('Message').create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:text,sources,grounded,...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),
      turn_trace:{version:2,engine:'live',model:liveModel(),channel:'voice',delivery:'live',audit,interrupted,evidence,...(formAsks.length?{form_question_replaced:formAsks.length}:{}),...(formCut?{form_question_cut:true}:{}),...(figureCut?{unsourced_figure_cut:true}:{}),...(live.position?.route?{conversationWeb:{route:live.position.route,node:live.position.node}}:{}),timings}});
     // Spec v3.2 D3: the form stays on screen while details are collected by voice, filled with what has been said.
     const bd=liveBd(live);
@@ -540,11 +545,11 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      // stops asking for those details and confirms the team has them.
      const onScreen=readLiveForm(fresh).form;const formSent=onScreen?.status==='sent'&&live.form?.status==='open';
      if(formSent){live.form=onScreen;live.formDirty=true;live.formShown=false;live.keptBd=null;}
-     await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live)});
+     await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live),...(cardTurn.commerce?{commerce_active:true}:{})});
      const learned=live.ops.length>0||formSent||live.formDirty;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
-    return {messageId:message.id,sources,grounded,bd,...(formAsks.length||offerRemoved?{answer:text}:{})};},
+    return {messageId:message.id,sources,grounded,bd,...(formAsks.length||offerRemoved?{answer:text}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
    onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{

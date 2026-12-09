@@ -32,6 +32,9 @@ export const LIVE_HOLDING_LINE='Let me just check that for you.';
 // RC2.1: the short, speakable lines from the shared set (server/shared/holding-lines.mjs).
 export const HOLDING_LINES=VOICE_HOLDING_LINES;
 export const MAX_TOOL_ROUNDS=4;
+// Card and shop lookups (server/shared/live-cards.ts) return this business's own prices and facts, so the figure audit
+// counts them as sources, as it does a knowledge search.
+export const FIGURE_LOOKUPS=new Set(['show_pages','search_catalogue','search_products','get_product','basket_add','basket_update','basket_remove','get_basket','get_quote']);
 export const SEARCH_RESULTS=10;
 
 const clean=(text:any,max=600)=>String(text??'').replace(/\s+/g,' ').trim().slice(0,max);
@@ -288,7 +291,7 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
    let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}
    const result=await tools(String(call.name||''),args).catch(()=>({error:'The lookup failed. Say you will check with the team.'}));
    calls.push({name:call.name,args});
-   if(call.name==='search_knowledge')lookups.push(JSON.stringify(result));
+   if(call.name==='search_knowledge'||FIGURE_LOOKUPS.has(String(call.name)))lookups.push(JSON.stringify(result));
    send({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,output:JSON.stringify(result).slice(0,12000)}});
   }
   if(onlySaving){reply=said;break;}

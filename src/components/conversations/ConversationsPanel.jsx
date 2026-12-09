@@ -125,6 +125,10 @@ export default function ConversationsPanel({ workspace }) {
                   >
                     {message.content}
                   </div>
+                  {/* Cards the visitor was shown with this reply (product, listing or page), as stored on the message. */}
+                  {message.cards?.length>0&&<ul aria-label="Cards shown to the visitor" className="mt-1.5 space-y-1 rounded-md border bg-card p-2 text-xs">
+                    {message.cards.map((card,i)=><li key={card.type+':'+(card.id||i)} className="flex flex-wrap gap-x-2"><span className="text-muted-foreground">{card.type==='page'?'Page':card.type==='listing'?'Listing':card.upsell?'Suggested product':'Product'}</span><span className="font-medium">{card.title}</span>{card.price&&<span>{card.price}</span>}{/^https?:\/\//.test(card.url||'')&&<a href={card.url} target="_blank" rel="noopener noreferrer" className="underline">Open</a>}</li>)}
+                  </ul>}
                   <p className="mt-1.5 text-[11px] text-muted-foreground">
                     {formatDateTime(message.created_date)}
                     {message.sources?.length ? ` · from ${message.sources.join(', ')}` : ''}

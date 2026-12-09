@@ -40,7 +40,7 @@ export const READ_ONLY:ToolName[]=['search_products','get_product','get_basket',
 const PURCHASE_TOOLS:ToolName[]=['basket_add','basket_update','basket_remove','get_quote','set_details','give_consent','start_checkout','retry_payment'];
 
 export type ToolSession={env:CommerceEnv;workspaceId:string;conversationId:string;channel:'text'|'voice';origin:'model'|'widget'};
-export type ToolResult={ok:boolean;tool:ToolName|string;code?:string;message?:string;data?:any;basket?:any;order?:any;next?:any};
+export type ToolResult={ok:boolean;tool:ToolName|string;code?:string;message?:string;data?:any;basket?:any;order?:any;next?:any;offered?:string[]};
 
 export function validateCall(name:string,args:unknown,origin:'model'|'widget'):{ok:true;name:ToolName;args:any}|{ok:false;code:string;message:string}{
  if(!(name in TOOL_SCHEMAS))return {ok:false,code:'unknown_tool',message:'That action is not available.'};
@@ -77,8 +77,8 @@ export async function runTool(session:ToolSession,name:string,args:unknown):Prom
     const basket=await basketFor(true);
     const updated=await changeBasket(env,basket.id,a.expected_version,b=>addLine(b,variant,a.quantity,{upsell:a.upsell===true}));
     const offers=await offersFor(session,updated,variant);
-    const withOffers=offers.length?await changeBasket(env,updated.id,undefined,()=>({offers}),{clearsConsent:false}):updated;
-    return {ok:true,tool,data:{added:{title:variant.title,variant_title:variant.variant_title,quantity:a.quantity,unit_price:formatMoney(variant.price_minor,variant.currency)}},basket:basketView(withOffers)};}
+    const withOffers=offers.length?await changeBasket(env,updated.id,undefined,b=>({offers,offered_variants:[...new Set([...(b.offered_variants||[]),...offers.map(o=>o.variant_id)])].slice(-40)}),{clearsConsent:false}):updated;
+    return {ok:true,tool,data:{added:{title:variant.title,variant_title:variant.variant_title,quantity:a.quantity,unit_price:formatMoney(variant.price_minor,variant.currency)}},basket:basketView(withOffers),offered:offers.map(o=>o.variant_id)};}
    case 'basket_update':case 'basket_remove':{
     const basket=await basketFor(false);if(!basket)return {ok:false,tool,code:'not_found',message:'Your basket is empty.'};
     const line=(basket.lines||[]).find((l:any)=>l.line_id===a.line_id);if(!line)return {ok:false,tool,code:'not_found',message:'That item is not in your basket.'};
@@ -87,7 +87,7 @@ export async function runTool(session:ToolSession,name:string,args:unknown):Prom
     if(quantity>line.quantity&&!variant)return {ok:false,tool,code:'not_found',message:'That item is no longer in the store.'};
     const updated=await changeBasket(env,basket.id,a.expected_version,b=>setQuantity(b,a.line_id,quantity,variant));
     return {ok:true,tool,data:{changed:{title:line.title,variant_title:line.variant_title,quantity}},basket:basketView(updated)};}
-   case 'decline_offer':{const basket=await basketFor(false);if(basket)await changeBasket(env,basket.id,undefined,()=>({offers:[]}),{clearsConsent:false});return {ok:true,tool,basket:basketView(basket?await env.service.entities.CommerceBasket.get(basket.id):null)};}
+   case 'decline_offer':{const basket=await basketFor(false);if(basket)await changeBasket(env,basket.id,undefined,()=>({offers:[],offers_declined:true}),{clearsConsent:false});return {ok:true,tool,basket:basketView(basket?await env.service.entities.CommerceBasket.get(basket.id):null)};}
    case 'set_details':{
     const basket=await basketFor(true);const customer=validCustomer(a.customer);
     const updated=await changeBasket(env,basket.id,a.expected_version,()=>({customer}));
@@ -121,10 +121,12 @@ async function ownOrder(session:ToolSession,orderId:string){
  if(!order||order.workspace_id!==session.workspaceId||order.conversation_id!==session.conversationId)return null;
  return order;
 }
-// COM-03: related items with their real price, offered once, never added without the visitor asking.
+// COM-03: related items with their real price, offered once, never added without the visitor asking. Once the visitor
+// says no (decline_offer, from the chat or the shop panel) nothing more is suggested in this conversation, and an item
+// already suggested is not suggested again (2026-12-09, cards in the conversation).
 async function offersFor(session:ToolSession,basket:any,variant:Variant){
- const {env}=session;if(!env.settings.upsell_enabled||!env.connectors.store.manifest.upsell)return [];
- try{const related=await env.connectors.store.related(variant.product_id);const inBasket=new Set((basket.lines||[]).map((l:any)=>l.variant_id));
+ const {env}=session;if(!env.settings.upsell_enabled||!env.connectors.store.manifest.upsell||basket.offers_declined)return [];
+ try{const related=await env.connectors.store.related(variant.product_id);const inBasket=new Set([...(basket.lines||[]).map((l:any)=>l.variant_id),...(basket.offered_variants||[])]);
   return related.flatMap(p=>p.variants.filter(v=>v.purchasable&&!inBasket.has(v.variant_id)).slice(0,1).map(v=>({variant_id:v.variant_id,product_id:p.product_id,title:p.title,variant_title:v.variant_title,price_minor:v.price_minor,currency:v.currency,reason:'Often bought with '+variant.title.toLowerCase()}))).slice(0,2);}
  catch{return [];}
 }

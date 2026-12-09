@@ -25,6 +25,9 @@ import {contactStatements as contactsIn} from './conversation-state.ts';
 // v0.7 live END
 // v0.7 Detent Actions: one registration call adds this workspace's enabled actions to the Live tools.
 import {registerDetentActionTools,detentActionInstructions,finishDetentActionTurn} from './detent-actions-live.ts';
+// Product, listing and page cards (2026-12-09): registered beside Detent Actions, only when the business switched cards on.
+import {registerCardTools,cardInstructions,finishCardTurn} from './live-cards.ts';
+import {cardsEnabled,withoutOutsideLinks} from './cards.ts';
 // v0.7 threads: the separate interests a visitor raises in one conversation (conversation-threads.ts).
 // v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
 import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
@@ -291,6 +294,7 @@ export async function liveChatTurn(ctx:any){
  const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
  const actionsReady=registerDetentActionTools(live,{service,workspace,conversation,channel:'text',onWaiting:holding,
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
+ const cardsReady=registerCardTools(live,{service,workspace,conversation,channel:'text',search}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
  const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null});
@@ -299,11 +303,11 @@ export async function liveChatTurn(ctx:any){
  const turnOps:any[]=[...plan.turnOps];
  // v0.7 live END
  const core=await (ctx.core?Promise.resolve(ctx.core):liveCorePack(service,workspace.id)).catch(()=>'');coreText=String(core||'');
- const toolDefinitions=await actionsReady;const tools=live.run;
+ const toolDefinitions=[...await actionsReady,...await cardsReady];const tools=live.run;
  // v0.7 threads: Live is told every interest raised so far and, when the visitor asks to go back to one, where it had got to.
  const threadsEnabled=returnOffersEnabled(ctx.behaviour),threadsBefore=readThreads(live.state),resumeTopic=returnTarget(visitorText,threadsBefore);
  const threadNote=threadsInstructions(threadsBefore,{channel:'text',enabled:threadsEnabled,resume:resumeTopic});
- const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+(threadNote?'\n\n'+threadNote:'');
+ const instructions=buildInstructions({workspace,behaviour:ctx.behaviour||null,guardrails:ctx.guardrails||null,guidance,examples:exampleExchanges(graph),approved:approvedAnswers(workspace),channel:'text',booking,known:liveFactsContext(live.state),core,form:formInstructions(live.form,'text',{justSent:live.formJustSent}),turn:plan.instructions+(ctx.handoffPrefix?'\n- The visitor asked for a person. Nobody from the team is free right now and the visitor is told so separately. Do not say anyone will join; help them yourself or offer a callback.':'')})+detentActionInstructions(live)+cardInstructions(live)+(threadNote?'\n\n'+threadNote:'');
  let answer=LIVE_UNAVAILABLE,answerStatus='answer_unavailable',result:any=null,providerOutcome:any=null;
  // v0.7 live START: "What was the question?" repeats the delivered wording, with no model call (AT11).
  const injection=plan.repeat?'':injectionCategory(visitorText);
@@ -400,8 +404,13 @@ export async function liveChatTurn(ctx:any){
  if(threadOffer.op)turnOps.push(threadOffer.op);
  if(threadOffer.offer)answer=stripReturnOffer(answer)+'\n\n'+threadOffer.offer;
  // v0.7 live END
- const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace});
- const response={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),
+ // Cards: built on the server from this workspace's own pages, catalogue and store, checked again, stored on the message.
+ // With cards on, a web address in the reply that is not on the business's own domains is removed.
+ const cardTurn=finishCardTurn(live,workspace);
+ if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace,{storeHosts:live.storeHosts||[]});if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
+ if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
+ const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace,...(cardTurn.cards.length?{cards:cardTurn.cards}:{})});
+ const response={...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{}),conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),
   ...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(ctx.handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
  // v0.7 live START: the question Live asked becomes the outstanding question, with its concept and delivered wording.
  // The provider-busy line is not a question the visitor owes an answer to: nothing is recorded as outstanding.
@@ -412,7 +421,7 @@ export async function liveChatTurn(ctx:any){
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);
   if(!isCurrentRevision(fresh,inputRevision))return false;
   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
-   ...liveConversationPatch(fresh,{...live,ops:[...live.ops,...turnOps]}),...asked.fields,...(contentOffered&&ctx.contentRecord?ctx.contentRecord:{}),
+   ...liveConversationPatch(fresh,{...live,ops:[...live.ops,...turnOps]}),...asked.fields,...(cardTurn.commerce?{commerce_active:true}:{}),...(contentOffered&&ctx.contentRecord?ctx.contentRecord:{}),
    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response})});
   return true;
  });

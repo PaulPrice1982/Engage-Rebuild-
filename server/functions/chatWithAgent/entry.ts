@@ -55,6 +55,8 @@ import {guardDecision,guardTurn} from '../../shared/visitor-guard.ts';
 import {stopRequest} from '../../shared/visitor-safety.ts';
 import {withUsageContext,setUsageConversation} from '../../shared/usage.ts';
 import {commerceTurnApplies} from '../../shared/commerce/gate.ts';
+import {containsCardNumber} from '../../shared/commerce/intent.ts';
+import {cardsEnabled} from '../../shared/cards.ts';
 import {redactCardNumbers} from '../../shared/card-data.ts';
 import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normaliseQuestion,questionDigest,readAnswer,readEvidence,track,writeAnswer} from '../../shared/answer-cache.ts';
 // v0.7 threads: the separate interests a visitor raises, and the one-sentence offer to go back to an unfinished one.
@@ -238,12 +240,16 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // v0.7 commerce (commerce_v1): a shopping turn is answered by the validated store tools (server/shared/commerce/chat.ts),
   // for typed and spoken turns alike, so there is one basket per conversation. Whether a turn is a shopping turn is decided
   // without any database or model call, so ordinary replies are not slowed; a turn the shop tools do not handle continues.
-  if(!rehearsal&&!warm&&commerceTurnApplies(workspace,conversation,visitorText)){
+  // 2026-12-09 cards: with Live on and cards switched on, Live's own shop tools answer shopping turns (typed and spoken,
+  // same basket). This path then only handles a card number typed into the chat and the visitor's consent to an order
+  // summary, which never go to the model.
+  const liveShops=!!livePrefetch&&cardsEnabled(workspace);
+  if(!rehearsal&&!warm&&commerceTurnApplies(workspace,conversation,visitorText)&&(!liveShops||containsCardNumber(visitorText)||conversation?.commerce_active===true)){
    const shopStarted=performance.now();
    // The shop tools are loaded only for a shopping turn, so other turns never pay for them.
    const [{commerceChatTurn},{commerceEnv}]=await Promise.all([import('../../shared/commerce/chat.ts'),import('../../shared/commerce/env.ts')]);
    const shop=await commerceEnv(service,workspace.id).then(env=>commerceChatTurn({env,workspace,conversation,text:visitorText,channel,
-    model:request=>generateTurn(service,workspace,request),stillCurrent,redactMessage:content=>service.entities.Message.update(visitorMessage.id,{content})})).catch(()=>null);
+    model:request=>generateTurn(service,workspace,request),stillCurrent,consentOnly:liveShops,redactMessage:content=>service.entities.Message.update(visitorMessage.id,{content})})).catch(()=>null);
    if(shop){
     const answer=shop.answer;
     const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'commerce-v1',responseClass:'commerce',commerce:shop.commerce};
