@@ -27,6 +27,11 @@ import {admissionCeilings,admissionLimits,DEFAULT_DAILY_LIMIT,DEFAULT_MINUTE_LIM
 import {messageUsage,messageAlertFlags} from '../../shared/usage-limits.ts';
 import {counterValue} from '../../runtime/coordination.ts';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
+import {liveCheckView} from '../../shared/commerce/live-checks.ts';
+import {readSettings} from '../../shared/commerce/settings.ts';
+
+// The live checks record (deploy/commerce-live-checks.json) as it applies to this customer's chosen connectors.
+const commerceLiveChecks=async(service:any,workspaceId:string)=>liveCheckView(await readSettings(service,workspaceId).catch(()=>({})));
 
 // Features a customer can be given, what each needs, and what it does, in plain words for the screen.
 export const FEATURES:Record<string,{label:string,detail:string,requires?:string}>={
@@ -162,7 +167,7 @@ export default async function(req:Request){
   if(body.action==='get'){
    const answers=await listAnswers(defaultAnswerStore(),workspace.id).catch(()=>[]);
    const usage=await messageUsage(service,workspace,{value:counterValue}).catch(()=>null);
-   return Response.json({...workspaceControls(workspace),keptAnswers:answers.length,usage});
+   return Response.json({...workspaceControls(workspace),keptAnswers:answers.length,usage,commerceLiveChecks:await commerceLiveChecks(service,workspace.id).catch(()=>null)});
   }
   if(body.action==='save'){
    const result=staffChanges(workspace,body.values||{});
@@ -179,7 +184,12 @@ export default async function(req:Request){
    // v0.7 day-one gating: each feature switched on or off for the customer is also its own audit entry, by name.
    for(const key of ENTITLED_FEATURES){const was=workspaceHasCapability(workspace,key),now=workspaceHasCapability({...workspace,...result.changes},key);
     if(was!==now)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.feature_'+(now?'on':'off'),before:{feature:FEATURES[key]?.label||key,on:was},after:{feature:FEATURES[key]?.label||key,on:now}});}
-   return Response.json({workspace:updated,...workspaceControls(updated)});
+   // Release gate: switching Shop and payments on records the live checks status it was switched on with, and any
+   // warning, in the staff audit. The switch itself is not blocked.
+   const liveChecks=await commerceLiveChecks(service,workspace.id).catch(()=>null);
+   const commerceOn=!workspaceHasCapability(workspace,'commerce_v1')&&workspaceHasCapability({...workspace,...result.changes},'commerce_v1');
+   if(commerceOn&&liveChecks)await auditStaff(service,user,{workspaceId:workspace.id,action:'customer.commerce_live_checks',after:{connectors:liveChecks.connectors.map(c=>({connector:c.label,passed:c.passed,date:c.date,in_use:c.in_use})),warning:liveChecks.warning}});
+   return Response.json({workspace:updated,...workspaceControls(updated),commerceLiveChecks:liveChecks,warning:commerceOn?liveChecks?.warning||'':''});
   }
   if(body.action==='clearAnswers'||body.action==='refresh'){
    if(body.action==='clearAnswers')await purgeAnswerCache(workspace.id).catch(()=>{});

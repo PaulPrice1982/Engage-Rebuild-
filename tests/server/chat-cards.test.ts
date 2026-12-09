@@ -779,3 +779,25 @@ test('end to end: a typed "3 bed under £400k in Leeds" gets listing cards from 
   assert.deepEqual(stored.cards,res.cards,'Listing cards are stored on the message');
  }finally{useLiveTurn(null);}
 }));
+
+// Delivery choice in Live (2026-12-09): choose_delivery is a card tool, guarded like basket_add by the visitor's words.
+test('Live: choose_delivery changes the option only on a clear choice, never on a question',async()=>{
+ const f=memoryService({CommerceSettings:[shopSettings('A')]});
+ useCardDeps({commerceEnv:envFor()});
+ try{
+  const ws=WS('A',{capabilities:['commerce_v1']});
+  const {live,names}=await liveFor(f.service,ws,{conversation:{id:'conv-delivery'}});
+  assert.ok(names.includes('choose_delivery'));
+  await live.run('search_products',{query:'mug'});
+  live.said={id:'v1',text:'Add a blue mug please'};assert.equal((await live.run('basket_add',{variant_id:'test-mug-blue',quantity:1})).ok,true);
+  live.said={id:'v2',text:'What is the total?'};const quoted=await live.run('get_quote',{});
+  assert.deepEqual(quoted.basket.delivery_options,['Standard delivery £3.95','Express delivery £7.95']);
+  const option=()=>f.tables.CommerceBasket.find((b:any)=>b.conversation_id==='conv-delivery').quote?.totals?.delivery_option;
+  live.said={id:'v3',text:'Is express faster?'};
+  const asked=await live.run('choose_delivery',{option:'Express delivery'});
+  assert.equal(asked.code,'needs_visitor');assert.equal(option(),'Standard delivery','A question does not change the delivery');
+  live.said={id:'v4',text:'Express please'};
+  const chosen=await live.run('choose_delivery',{option:'Express delivery'});
+  assert.equal(chosen.ok,true);assert.equal(option(),'Express delivery');assert.match(chosen.instruction,/delivery is now Express delivery/);
+ }finally{useCardDeps(null);}
+});

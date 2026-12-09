@@ -8,6 +8,7 @@ import {shopifyConnector} from './connectors/shopify.ts';
 import {stripeConnector} from './connectors/stripe.ts';
 import {StoreConnector,PaymentConnector} from './connectors/types.ts';
 import {ConnectorError} from './connectors/types.ts';
+import {deliveryRules} from './delivery-date.ts';
 
 export const PAYMENT_MODES=['stripe_checkout','stripe_payment_element','store_checkout','test_payment'] as const;
 export type PaymentMode=typeof PAYMENT_MODES[number];
@@ -27,6 +28,9 @@ export async function readSettings(service:any,workspaceId:string){
 export function publicSettings(settings:any){
  const out:any={};
  for(const key of ['purchases_enabled','store_provider','payment_mode','reservation_minutes','payment_timeout_minutes','upsell_enabled','terms_url','returns_url','shopify_shop_domain','stripe_publishable_key','stripe_live_mode','last_reconciled_at','updated_at','updated_by'])out[key]=settings[key]??null;
+ // Delivery estimate rules (dispatch days, cut-off, processing days, transit days per option, close-downs), with the
+ // defaults filled in. Stored in the settings record's JSON as `delivery`; no column of its own.
+ out.delivery=deliveryRules(settings);
  for(const name of CREDENTIAL_FIELDS){out[name+'_set']=!!settings[name+'_cipher'];out[name+'_hint']=settings[name+'_hint']||'';}
  return out;
 }

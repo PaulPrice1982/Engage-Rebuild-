@@ -3,7 +3,8 @@
 // Actions:
 //  get              settings (never a credential: only whether each is set and its last four characters), readiness,
 //                   connector capability manifests and the webhook addresses to give Shopify and Stripe
-//  save             purchases on or off, store, payment mode, reservation and payment timeouts, upsell, terms links
+//  save             purchases on or off, store, payment mode, reservation and payment timeouts, upsell, terms links,
+//                   delivery estimate rules (dispatch days, cut-off, processing days, transit days per option, close-downs)
 //  connectShopify   shop address, Admin API access token and API secret (checked with a live read before saving)
 //  connectStripe    secret or restricted key, webhook signing secret and optional publishable key (checked live)
 //  disconnect       remove a provider's credentials (purchases switch off if they can no longer complete)
@@ -29,6 +30,8 @@ import {orderView} from '../../shared/commerce/tools.ts';
 import {verifyOrderEvents} from '../../shared/commerce/state-machine.ts';
 import {ConnectorError} from '../../shared/commerce/connectors/types.ts';
 import {formatMoney} from '../../shared/commerce/money.ts';
+import {validDeliveryRules,DeliveryRulesError,DELIVERY_LIMITS,DELIVERY_TIME_ZONE,optionKey} from '../../shared/commerce/delivery-date.ts';
+import {BANK_HOLIDAY_YEARS} from '../../shared/commerce/bank-holidays.ts';
 
 const clamp=(value:any,[min,max,fallback]:readonly [number,number,number])=>{const n=Math.round(Number(value));return Number.isFinite(n)?Math.min(max,Math.max(min,n)):fallback;};
 const httpsOrEmpty=(value:any)=>{const text=String(value||'').trim();if(!text)return '';try{const url=new URL(text);if(url.protocol!=='https:')throw Error();return url.href.slice(0,500);}catch{throw Object.assign(new Error('Use an HTTPS address for the terms and returns links.'),{status:400});}};
@@ -49,8 +52,22 @@ export default async function(req:Request,{fetch:doFetch=globalThis.fetch}:{fetc
   const ensureTestSecret=()=>atomic('commerce-settings:'+workspace.id,async()=>{const row=await settingsRow();if(!row?.test_webhook_secret_cipher)await upsert({test_webhook_secret_cipher:sealCredential(workspace.id,'test_webhook_secret',randomBytes(32).toString('hex'))});});
   const audit=(action:string,before:any,after:any,reason='')=>recordStaffAudit(service,{workspaceId:workspace.id,actor:user.email,action,before,after,reason});
   const origin=process.env.PUBLIC_ORIGIN||'';
-  const view=async()=>{const settings=await readSettings(service,workspace.id);let manifests:any={};try{const c=connectorsFor(service,settings);manifests={store:c.store.manifest,payment:c.payments?.manifest||null};}catch(error){manifests={error:error instanceof ConnectorError?error.message:'Connectors unavailable.'};}
+  // Delivery option names the business can set transit days for: the store's own delivery lines (test store), and the
+  // option names the store actually offered on recent baskets and orders (Shopify shipping rate titles depend on the
+  // basket and address, so they are collected from real quotes), plus any already configured.
+  const deliveryOptionNames=async(settings:any,store:any)=>{
+   const names=new Map<string,string>();const add=(t:any)=>{const title=String(t||'').replace(/\s+/g,' ').trim();if(title&&!names.has(optionKey(title))&&names.size<DELIVERY_LIMITS.options*2)names.set(optionKey(title),title);};
+   (store?.deliveryOptions?.()||[]).forEach(add);
+   const baskets=await service.entities.CommerceBasket.filter({workspace_id:workspace.id},'-created_date',200).catch(()=>[]);
+   for(const b of baskets)for(const o of b.quote?.totals?.delivery_options||[])add(o.title);
+   const recent=await service.entities.CommerceOrder.filter({workspace_id:workspace.id},'-created_date',200).catch(()=>[]);
+   for(const o of recent)add(o.totals?.delivery_option);
+   for(const o of settings.delivery?.options||[])add(o.title);
+   return [...names.values()];
+  };
+  const view=async()=>{const settings=await readSettings(service,workspace.id);let manifests:any={},store:any=null;try{const c=connectorsFor(service,settings);store=c.store;manifests={store:c.store.manifest,payment:c.payments?.manifest||null};}catch(error){manifests={error:error instanceof ConnectorError?error.message:'Connectors unavailable.'};}
    return {settings:publicSettings(settings),readiness:readiness(settings),manifests,paymentModes:PAYMENT_MODES.map(id=>({id,label:PAYMENT_MODE_LABELS[id]})),limits:TIMEOUT_LIMITS,
+    delivery:{option_names:await deliveryOptionNames(settings,store),limits:DELIVERY_LIMITS,time_zone:DELIVERY_TIME_ZONE,bank_holidays:'England and Wales, '+BANK_HOLIDAY_YEARS.first+' to '+BANK_HOLIDAY_YEARS.last},
     webhooks:{stripe:origin+'/api/commerce/webhooks/stripe/'+workspace.id,shopify:origin+'/api/commerce/webhooks/shopify/'+workspace.id},staff};};
   if(body.action==='get'){await ensureTestSecret();return Response.json(await view());}
   if(body.action==='save'){
@@ -64,6 +81,7 @@ export default async function(req:Request,{fetch:doFetch=globalThis.fetch}:{fetc
    if(raw.upsell_enabled!==undefined)patch.upsell_enabled=raw.upsell_enabled===true;
    try{if(raw.terms_url!==undefined)patch.terms_url=httpsOrEmpty(raw.terms_url);if(raw.returns_url!==undefined)patch.returns_url=httpsOrEmpty(raw.returns_url);}catch(error:any){return Response.json({error:error.message},{status:400});}
    if(raw.purchases_enabled!==undefined)patch.purchases_enabled=raw.purchases_enabled===true;
+   if(raw.delivery!==undefined){try{patch.delivery=validDeliveryRules(raw.delivery);}catch(error){if(error instanceof DeliveryRulesError)return Response.json({error:error.message},{status:400});throw error;}}
    const next={...(await readSettings(service,workspace.id)),...patch};
    if(next.purchases_enabled&&!readiness(next).ready)return Response.json({error:'Purchases cannot be switched on yet: '+readiness(next).problems.join(' ')},{status:400});
    await upsert(patch);await ensureTestSecret();

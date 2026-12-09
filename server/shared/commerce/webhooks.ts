@@ -33,10 +33,10 @@ export function normalise(provider:string,payload:any,headers:Headers):CommerceE
   const base={provider,event_id:String(payload.id||''),engage_order_id:String(orderId),occurred_at:payload.created?new Date(payload.created*1000).toISOString():at,currency:String(o.currency||'').toUpperCase()};
   switch(payload.type){
    case 'checkout.session.completed':case 'checkout.session.async_payment_succeeded':
-    return o.payment_status==='paid'?{...base,type:'payment.succeeded',session_id:o.id,transaction_id:typeof o.payment_intent==='string'?o.payment_intent:o.payment_intent?.id||'',amount_minor:Number(o.amount_total)}:{...base,type:'ignored',reason:'awaiting asynchronous payment'};
+    return o.payment_status==='paid'?{...base,type:'payment.succeeded',session_id:o.id,transaction_id:typeof o.payment_intent==='string'?o.payment_intent:o.payment_intent?.id||'',amount_minor:Number(o.amount_total),...(payload.created?{paid_at:base.occurred_at}:{})}:{...base,type:'ignored',reason:'awaiting asynchronous payment'};
    case 'checkout.session.async_payment_failed':return {...base,type:'payment.failed',session_id:o.id,reason:'The payment was declined.'};
    case 'checkout.session.expired':return {...base,type:'payment.expired',session_id:o.id};
-   case 'payment_intent.succeeded':return o.metadata?.engage_order_id&&!o.invoice?{...base,type:'payment.succeeded',session_id:o.id,transaction_id:o.id,amount_minor:Number(o.amount_received??o.amount)}:{...base,type:'ignored'};
+   case 'payment_intent.succeeded':return o.metadata?.engage_order_id&&!o.invoice?{...base,type:'payment.succeeded',session_id:o.id,transaction_id:o.id,amount_minor:Number(o.amount_received??o.amount),...(payload.created?{paid_at:base.occurred_at}:{})}:{...base,type:'ignored'};
    case 'payment_intent.payment_failed':return {...base,type:'payment.failed',session_id:o.id,reason:String(o.last_payment_error?.message||'The payment was declined.').slice(0,200)};
    default:return {...base,type:'ignored'};
   }
@@ -45,13 +45,13 @@ export function normalise(provider:string,payload:any,headers:Headers):CommerceE
   const topic=String(headers.get('x-shopify-topic')||'');
   const attrs=payload?.note_attributes||[];const orderId=String(attrs.find((a:any)=>a.name==='engage_order_id')?.value||'');
   const base={provider,event_id:String(headers.get('x-shopify-webhook-id')||headers.get('x-shopify-event-id')||''),engage_order_id:orderId,occurred_at:String(headers.get('x-shopify-triggered-at')||at),store_order_id:payload?.admin_graphql_api_id||String(payload?.id||''),order_number:String(payload?.name||''),currency:String(payload?.currency||'').toUpperCase()};
-  if(topic==='orders/paid'&&orderId)return {...base,type:'order.paid',transaction_id:'shopify:'+String(payload.id),amount_minor:toMinor(payload.total_price??'0')};
+  if(topic==='orders/paid'&&orderId)return {...base,type:'order.paid',transaction_id:'shopify:'+String(payload.id),amount_minor:toMinor(payload.total_price??'0'),...(payload.processed_at||headers.get('x-shopify-triggered-at')?{paid_at:String(payload.processed_at||headers.get('x-shopify-triggered-at'))}:{})};
   if(topic==='orders/cancelled'&&orderId)return {...base,type:'order.cancelled'};
   return {...base,type:'ignored'};
  }
  if(provider==='test'){
   const o=payload?.data||{};
-  return {provider,event_id:String(payload.id||''),type:['payment.succeeded','payment.failed','payment.expired','order.paid'].includes(payload.type)?payload.type:'ignored',engage_order_id:String(o.engage_order_id||''),session_id:o.session_id,transaction_id:o.transaction_id,store_order_id:o.store_order_id,order_number:o.order_number,amount_minor:Number(o.amount_minor),currency:String(o.currency||'GBP'),occurred_at:at,reason:o.reason};
+  return {provider,event_id:String(payload.id||''),type:['payment.succeeded','payment.failed','payment.expired','order.paid'].includes(payload.type)?payload.type:'ignored',engage_order_id:String(o.engage_order_id||''),session_id:o.session_id,transaction_id:o.transaction_id,store_order_id:o.store_order_id,order_number:o.order_number,amount_minor:Number(o.amount_minor),currency:String(o.currency||'GBP'),occurred_at:at,reason:o.reason,...(o.paid_at?{paid_at:String(o.paid_at)}:{})};
  }
  return {provider,event_id:'',type:'ignored',engage_order_id:'',occurred_at:at};
 }
@@ -94,16 +94,16 @@ async function apply(env:CommerceEnv,event:CommerceEvent,eventId:string){
  }
  const key=event.provider+':'+eventId;
  switch(event.type){
-  case 'payment.succeeded':await paymentSucceeded(env,order.id,{session_id:event.session_id,transaction_id:event.transaction_id||'',amount_minor:Number(event.amount_minor),currency:event.currency||'',source:'webhook:'+event.provider,key});return 'payment_succeeded';
+  case 'payment.succeeded':await paymentSucceeded(env,order.id,{session_id:event.session_id,transaction_id:event.transaction_id||'',amount_minor:Number(event.amount_minor),currency:event.currency||'',source:'webhook:'+event.provider,key,paid_at:event.paid_at});return 'payment_succeeded';
   case 'order.paid':
    if(order.state==='paid'){await completeOrder(env,order.id,{order_number:event.order_number});return 'store_confirmed';}
-   await paymentSucceeded(env,order.id,{session_id:event.session_id,transaction_id:event.transaction_id||'',amount_minor:Number(event.amount_minor),currency:event.currency||order.currency,source:'webhook:'+event.provider,key,order_number:event.order_number});return 'order_paid';
+   await paymentSucceeded(env,order.id,{session_id:event.session_id,transaction_id:event.transaction_id||'',amount_minor:Number(event.amount_minor),currency:event.currency||order.currency,source:'webhook:'+event.provider,key,order_number:event.order_number,paid_at:event.paid_at});return 'order_paid';
   case 'payment.failed':await paymentFailed(env,order.id,{session_id:event.session_id,reason:event.reason||'The payment was declined.',source:'webhook:'+event.provider,key});return 'payment_failed';
   case 'payment.expired':
    // An expired payment page: check the provider before treating it as unpaid.
    if(order.state==='reserved'&&event.session_id===order.payment_session_id&&env.connectors.payments){
     const status=await env.connectors.payments.getStatus(event.session_id);
-    if(status.status==='paid'){await paymentSucceeded(env,order.id,{session_id:status.session_id,transaction_id:status.transaction_id,amount_minor:status.amount_minor,currency:status.currency,source:'status-check',key:key+':paid'});return 'paid_on_check';}
+    if(status.status==='paid'){await paymentSucceeded(env,order.id,{session_id:status.session_id,transaction_id:status.transaction_id,amount_minor:status.amount_minor,currency:status.currency,source:'status-check',key:key+':paid',paid_at:status.paid_at});return 'paid_on_check';}
     await paymentFailed(env,order.id,{session_id:event.session_id,reason:'The payment page expired.',source:'webhook:'+event.provider,key});
    }
    return 'expired';

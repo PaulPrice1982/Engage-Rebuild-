@@ -126,7 +126,10 @@ export default function ShopPanel({commerce,workspaceKey,hostOrigin,session,inpu
    {quote&&!quote.needs_details&&purchases&&<div className="mt-2 rounded-sm border border-border p-2 text-xs" aria-label="Order summary">
     <h4 className="font-medium">Order summary</h4>
     <ul>{lines.map(l=><li key={l.line_id}>{l.quantity} × {l.title}{l.variant_title?' ('+l.variant_title+')':''}: {l.line_total}</li>)}</ul>
-    <p>{quote.delivery_label}: {quote.delivery}</p>
+    {(quote.delivery_options||[]).length>1?<fieldset aria-label="Delivery option" className="my-1"><legend>Delivery</legend>
+     {quote.delivery_options.map(o=><label key={o.title} className="flex items-center gap-2"><input type="radio" name="delivery-option" checked={o.title===quote.delivery_option} disabled={busy||disabled} onChange={()=>tool('choose_delivery',{option:o.title,expected_version:basket.version})}/>{o.title}: {o.price}</label>)}
+    </fieldset>:<p>{quote.delivery_label}: {quote.delivery}</p>}
+    {quote.delivery_estimate_text&&<p aria-label="Estimated delivery">{quote.delivery_estimate_text}.</p>}
     <p className="font-medium">Total {quote.total}{quote.tax_included?' including VAT of '+quote.tax:' plus tax'}</p>
     {basket.customer&&<p className="text-muted-foreground">Deliver to {basket.customer.name}, {basket.customer.address1}, {basket.customer.city} {basket.customer.postcode}. <button type="button" className="underline" onClick={()=>{setValues(v=>({...v,...basket.customer}));setDetails(true);}}>Change</button></p>}
     <p className="text-muted-foreground">Prices checked just now and held for this summary until {timeOf(quote.valid_until)}.{quote.terms_url&&<> <a className="underline" href={quote.terms_url} target="_blank" rel="noreferrer">Terms</a></>}{quote.returns_url&&<> <a className="underline" href={quote.returns_url} target="_blank" rel="noreferrer">Returns</a></>}</p>

@@ -13,12 +13,14 @@ import {commerceAvailable} from '../shared/commerce/settings.ts';
 const DAY=86_400_000;
 export async function commerceTick({service={entities:entities('commerce-schedule')},now=Date.now(),reconcile=true}:{service?:any;now?:number;reconcile?:boolean}={}){
  const out={workspaces:0,expired:0,resumed:0,reconciled:0,flagged:0,errors:0};
+ const tickStarted=Date.now();
  for(const settings of await service.entities.CommerceSettings.list('-created_date',1000)){
   const workspace=await service.entities.Workspace.get(settings.workspace_id).catch(()=>null);
   if(!workspace||!commerceAvailable(workspace))continue;
   out.workspaces++;
   try{
-   const env=await commerceEnv(service,workspace.id,{lock:atomic,now:()=>now});
+   // The clock moves on during the tick: a slow sweep must not time a payment attempt from when the tick started.
+   const env=await commerceEnv(service,workspace.id,{lock:atomic,now:()=>now+(Date.now()-tickStarted)});
    const swept=await sweepWorkspace(env,workspace.id);out.expired+=swept.expired;out.resumed+=swept.resumed;out.errors+=swept.errors;
    if(reconcile&&(!settings.last_reconciled_at||now-Date.parse(settings.last_reconciled_at)>=DAY)){const result=await reconcileWorkspace(env);out.reconciled++;out.flagged+=result.flagged;}
   }catch{out.errors++;}

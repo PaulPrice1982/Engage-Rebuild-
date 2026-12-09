@@ -26,7 +26,7 @@ export async function reconcileWorkspace(env:CommerceEnv,{days=2}:{days?:number}
    if(t.amount_minor!==order.amount_minor){await flag({kind:'amount_mismatch',order,provider_ref:t.transaction_id,detail:'Provider amount '+formatMoney(t.amount_minor,t.currency)+' differs from the order total '+formatMoney(order.amount_minor,order.currency)+'.'});continue;}
    if(['reserved','payment_failed'].includes(order.state)){
     // A success whose webhook never arrived: apply it now (the same path as the webhook, so nothing repeats).
-    await paymentSucceeded(env,order.id,{session_id:t.session_id,transaction_id:t.transaction_id,amount_minor:t.amount_minor,currency:t.currency,source:'reconciliation',key:'reconcile:'+t.session_id+':paid'});result.healed++;continue;}
+    await paymentSucceeded(env,order.id,{session_id:t.session_id,transaction_id:t.transaction_id,amount_minor:t.amount_minor,currency:t.currency,source:'reconciliation',key:'reconcile:'+t.session_id+':paid',paid_at:t.paid_at});result.healed++;continue;}
    if(order.state==='cancelled'){await flag({kind:'paid_after_cancel',order,provider_ref:t.transaction_id,detail:'Paid at the provider but cancelled in Engage ('+(order.cancel_reason||'cancelled')+'). Refund or fulfil it.'});continue;}
    if(order.state==='paid'){const done=await completeOrder(env,order.id);if(done.state==='complete')result.healed++;else result.flagged++;continue;}
   }

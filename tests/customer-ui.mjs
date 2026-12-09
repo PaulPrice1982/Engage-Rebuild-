@@ -1370,6 +1370,17 @@ console.log('9 small talk staff rule checks passed.');
  await button(tree,'Place order for £28.95').props.onClick();
  shopCheck(calls.at(-1)[1].tool==='give_consent'&&calls.at(-1)[1].args.quote_hash===quote.hash&&calls.at(-1)[1].args.confirm===true,'consent is sent for this exact summary');
  shopCheck(!shopUi.nodes(tree).some(n=>n.type==='input'&&/card|cvc|cvv|expiry/i.test(JSON.stringify(n.props))),'there is no card field in the chat');
+ // Delivery estimates (2026-12-09): with more than one delivery option the visitor chooses one in the summary; the
+ // estimate shown is the server's, worded as an estimate. With no estimate nothing is said about a date.
+ const choice={...quoted,quote:{...quote,delivery_option:'Standard delivery',delivery_options:[{title:'Standard delivery',price:'£3.95'},{title:'Express delivery',price:'£7.95'}],delivery_estimate:{earliest:'2026-12-15',latest:'2026-12-17'},delivery_estimate_text:'Estimated delivery: between Tue 15 and Thu 17 Dec'}};
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:choice}});
+ const radios=shopUi.nodes(tree).filter(n=>n.type==='input'&&n.props.type==='radio');
+ shopCheck(radios.length===2&&radios[0].props.checked===true&&radios[1].props.checked===false&&shopUi.words(tree).includes('Express delivery: £7.95'),'the delivery options are listed with their prices and the chosen one is selected');
+ shopCheck(shopUi.words(tree).includes('Estimated delivery: between Tue 15 and Thu 17 Dec.')&&!/guarantee/i.test(shopUi.words(tree)),'the summary shows the estimated delivery for the chosen option, as an estimate');
+ await radios[1].props.onChange();
+ shopCheck(calls.at(-1)[1].tool==='choose_delivery'&&calls.at(-1)[1].args.option==='Express delivery'&&calls.at(-1)[1].args.expected_version===3,'choosing another delivery option asks the server for a new summary');
+ tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,quote:{...quote,delivery_option:'Standard delivery',delivery_options:[{title:'Standard delivery',price:'£3.95'}],delivery_estimate:null,delivery_estimate_text:''}}}});
+ shopCheck(!/Estimated delivery/.test(shopUi.words(tree))&&shopUi.words(tree).includes('Standard delivery (2 to 4 working days): £3.95'),'with no estimate (no transit days set) nothing is said about a date');
  const order={id:'o1',state:'reserved',state_label:'Reserved',total:'£28.95',pending_number:'D1001',order_number:'',lines:[{title:'Stoneware mug',variant_title:'Blue',quantity:2,unit_price:'£12.50'}]};
  tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,status:'checkout'},order,next:{type:'redirect',provider:'stripe',url:'https://checkout.stripe.com/c/pay/cs_test',message:'Your items are held until 07/12/2026 12:15. Pay on the secure payment page, which opens in a new tab. Come back to this chat afterwards.'}}});
  button(tree,'Pay £28.95 securely').props.onClick();
@@ -1379,6 +1390,9 @@ console.log('9 small talk staff rule checks passed.');
  shopCheck(shopUi.words(tree).includes('waiting for the shop to confirm')&&!shopUi.words(tree).includes('#1001'),'paid but unconfirmed shows pending, never a made-up order number');
  tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,lines:[]},order:{...order,state:'complete',state_label:'Complete',order_number:'#1001'},next:{type:'confirmed',message:'Your order is confirmed. Order number #1001.'}}});
  shopCheck(shopUi.words(tree).includes('Your order #1001')&&shopUi.words(tree).includes('The shop will email your confirmation'),'the confirmed order shows the store’s own number');
+ const told=[];const confirmedPanel=shopUi.mount('src/components/widget/ShopPanel.jsx','ShopPanel',{...icons,lazy:()=>'StripePayment',Suspense:'Suspense',window:shopWindow,base44:{functions:{invoke:async()=>({data:reply})}}});
+ tree=confirmedPanel.render({...base,onMessage:text=>told.push(text),commerce:{enabled:true,purchases_enabled:true,basket:{...quoted,lines:[]},order:{...order,state:'complete',state_label:'Complete',order_number:'#1001',delivery_estimate:{earliest:'2026-12-15',latest:'2026-12-15',window:'Tue 15 Dec',text:'Estimated delivery: Tue 15 Dec'}},next:{type:'confirmed',delivery_estimate:'Estimated delivery: Tue 15 Dec',message:'Your order is confirmed. Order number #1001. Estimated delivery: Tue 15 Dec. The store will send your confirmation email.'}}});
+ shopCheck(shopUi.words(tree).includes('Order number #1001. Estimated delivery: Tue 15 Dec.')&&told.length===1&&/#1001\. Estimated delivery: Tue 15 Dec\./.test(told[0]),'the confirmation in the chat gives the order number and the estimated delivery date');
  tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:true,basket:quoted,order:{...order,state:'payment_failed',state_label:'Payment failed'},next:{type:'payment_failed',can_retry:true,message:'The payment did not go through.'}}});
  await button(tree,'Try again').props.onClick();shopCheck(calls.at(-1)[1].tool==='retry_payment'&&calls.at(-1)[1].args.order_id==='o1','a failed payment can be retried');
  tree=panel.render({...base,commerce:{enabled:true,purchases_enabled:false,products,basket:null}});

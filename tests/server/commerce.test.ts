@@ -387,6 +387,129 @@ test('reconciliation flags a provider payment Engage does not hold and applies a
  const settings=(await E.CommerceSettings.filter({workspace_id:s.ws.id}))[0];assert.ok(settings.last_reconciled_at);
 });
 
+// Found by the live check harness: expires_at was raised to "now + 30.5 minutes" from the clock on every call, so a
+// repeat of the same attempt a second later sent different parameters with the same Idempotency-Key, which Stripe
+// refuses. The expiry is now fixed once when the attempt is created, and stored with it.
+test('Stripe Checkout: a repeat of one payment attempt a second later sends byte-identical parameters, expires_at included',async()=>{
+ const f=fixture('stripe.json');const bodies:string[]=[],keys:string[]=[];
+ const fake=async(_url:string,init:any)=>{bodies.push(init.body);keys.push(init.headers['Idempotency-Key']);const b=new URLSearchParams(init.body);let total=0;
+  for(let i=0;b.has('line_items['+i+'][quantity]');i++)total+=Number(b.get('line_items['+i+'][quantity]'))*Number(b.get('line_items['+i+'][price_data][unit_amount]'));
+  return Response.json({...f.checkout_session_open,amount_total:total});};
+ const stripe=stripeConnector({secretKey:'sk_test_51Engage0000000000',fetch:fake as any});
+ const createdMs=Date.parse('2026-12-07T12:00:00Z');
+ // The default 30 minute payment timeout and a 15 minute hold are raised once to Stripe's minimum plus margin.
+ const expiresAt=orders.paymentAttemptExpiry({createdMs,reservationExpiresAt:'2026-12-07T12:15:00Z',timeoutMinutes:30,minSeconds:stripe.manifest.hostedMinExpirySeconds});
+ assert.equal(expiresAt,'2026-12-07T12:30:30.000Z');
+ assert.equal(orders.paymentAttemptExpiry({createdMs,timeoutMinutes:45,minSeconds:1830}),'2026-12-07T12:45:00.000Z','a longer timeout is kept');
+ assert.equal(orders.paymentAttemptExpiry({createdMs,reservationExpiresAt:'2026-12-07T12:15:00Z',timeoutMinutes:30}),'2026-12-07T12:15:00.000Z','no minimum for the Payment Element');
+ const input={key:'engage:ord1:pay:1',engageOrderId:'ord1',amountMinor:2895,currency:'GBP',lines:[{variant_id:'v',product_id:'p',sku:'S',title:'Mug',variant_title:'',quantity:1,unit_price_minor:2400}],
+  successUrl:'https://engage.example/api/commerce/return?r=success',cancelUrl:'https://engage.example/api/commerce/return?r=cancel',expiresAt,email:'sam@example.com',mode:'hosted' as const};
+ const realNow=Date.now;
+ try{await stripe.createSession(input);Date.now=()=>realNow()+1000;await stripe.createSession(input);}finally{Date.now=realNow;}
+ assert.equal(bodies.length,2);assert.equal(keys[0],keys[1]);
+ assert.equal(bodies[1],bodies[0],'the same attempt sends byte-identical parameters');
+ assert.equal(new URLSearchParams(bodies[0]).get('expires_at'),String(Date.parse(expiresAt)/1000));
+ // The same holds when the consented quote is passed: the lines are built from it and nothing depends on the clock.
+ const totals={subtotal_minor:2400,delivery_minor:495,tax_minor:0,tax_included:true,total_minor:2895,currency:'GBP',delivery_label:'Standard (2 to 4 working days)'};
+ const realNow2=Date.now;
+ try{await stripe.createSession({...input,key:'engage:ord1:pay:2',totals});Date.now=()=>realNow2()+1000;await stripe.createSession({...input,key:'engage:ord1:pay:2',totals});}finally{Date.now=realNow2;}
+ assert.equal(bodies.length,4);assert.equal(keys[2],keys[3]);
+ assert.equal(bodies[3],bodies[2],'with a quote, the same attempt still sends byte-identical parameters');
+ assert.equal(new URLSearchParams(bodies[2]).get('line_items[1][price_data][product_data][name]'),'Standard (2 to 4 working days)','the delivery line comes from the quote');
+});
+
+// Audit follow-ups: a background sweep's clock is frozen when it starts, and a planned attempt can be resumed long after.
+test('Stripe Checkout attempts: timed from the real clock, a fresh resume repeats the request exactly, a stale one is abandoned for a new key',async()=>{
+ const f=fixture('stripe.json');const posts:any[]=[];let n=0;
+ const fakeStripe=async(url:string,init:any)=>{
+  if(url.endsWith('/checkout/sessions')&&init.method==='POST'){const body=new URLSearchParams(init.body);posts.push({key:init.headers['Idempotency-Key'],body:init.body});let total=0;
+   for(let i=0;body.has('line_items['+i+'][quantity]');i++)total+=Number(body.get('line_items['+i+'][quantity]'))*Number(body.get('line_items['+i+'][price_data][unit_amount]'));
+   n++;return Response.json({...f.checkout_session_open,id:'cs_test_resume'+n,url:'https://checkout.stripe.com/c/pay/cs_test_resume'+n,amount_total:total,metadata:{engage_order_id:body.get('metadata[engage_order_id]')},client_reference_id:body.get('client_reference_id')});}
+  if(url.includes('/checkout/sessions/'))return Response.json({...f.checkout_session_open});
+  return Response.json(f.error_auth,{status:401});};
+ const s=await shop((id:string)=>({payment_mode:'stripe_checkout',stripe_secret_cipher:sealCredential(id,'stripe_secret','sk_test_51Engage0000000000'),stripe_webhook_secret_cipher:sealCredential(id,'stripe_webhook_secret','whsec_stripeSigning000000000')}));
+ // The order clock is 60 seconds stale, as in a slow sweep that froze its clock when it began.
+ const env=await commerceEnv(service,s.ws.id,{baseUrl:'https://engage.example',now:()=>Date.now()-60_000,fetch:fakeStripe as any});
+ const tool=(name:string,args:any={})=>runTool({env,workspaceId:s.ws.id,conversationId:s.conversation.id,channel:'text',origin:'widget'},name,args);
+ await tool('basket_add',{variant_id:'test-teapot-white',quantity:1});await tool('set_details',{customer:CUSTOMER});
+ const q=await tool('get_quote',{});const r=await tool('give_consent',{quote_hash:q.basket.quote.hash,confirm:true});
+ assert.equal(r.order.state,'reserved');assert.equal(posts.length,1);
+ const sent=Number(new URLSearchParams(posts[0].body).get('expires_at'));
+ assert.ok(sent-Date.now()/1000>=1800,'expires_at is at least Stripe\'s minimum from the real time, although the order clock is 60 s behind');
+ const first=(await order(r.order.id)).payment_sessions.find((x:any)=>x.attempt===1);
+ assert.ok(first.success_url.startsWith('https://engage.example/api/commerce/return?')&&first.cancel_url,'the return addresses are stored with the attempt');
+ // As if the process stopped after planning attempt 1 and before Stripe answered: the planned attempt is resumed.
+ const resumeFrom=async(planned:any)=>{const o=await order(r.order.id);
+  await E.CommerceOrder.update(o.id,{payment_status:'none',payment_session_id:'',payment_attempts:0,payment_sessions:[planned],applied_keys:(o.applied_keys||[]).filter((k:string)=>!k.includes(':pay:')),working_until:''});
+  return orders.advance(env,o.id);};
+ await resumeFrom({...first,id:'',status:'starting'});
+ assert.equal(posts.length,2);assert.equal(posts[1].key,posts[0].key,'a fresh resume keeps the attempt\'s key');
+ assert.equal(posts[1].body,posts[0].body,'and sends byte-identical parameters');
+ // With less than Stripe's minimum left, the planned attempt is abandoned (the visitor never saw its address) and the
+ // next attempt is planned with a new key and a new expiry.
+ await resumeFrom({...first,id:'',status:'starting',expires_at:new Date(Date.now()+1700_000).toISOString()});
+ assert.equal(posts.length,3);assert.equal(posts[2].key,'engage:'+r.order.id+':pay:2');
+ assert.ok(Number(new URLSearchParams(posts[2].body).get('expires_at'))-Date.now()/1000>=1800);
+ const after=await order(r.order.id);
+ assert.deepEqual(after.payment_sessions.map((x:any)=>[x.attempt,x.status]),[[1,'abandoned'],[2,'open']]);assert.equal(after.payment_attempts,2);
+ const panel=readFileSync(new URL('../../src/components/commerce/CommerceOrdersPanel.jsx',import.meta.url),'utf8');
+ assert.match(panel,/abandoned:'abandoned before it was shown to the visitor'/,'staff see an abandoned attempt for what it is, not as starting');
+});
+
+test('Stripe Checkout attempts after two crashes: a retry never reuses an abandoned key; the sweep resumes a reserved order from its session\'s real status',async()=>{
+ const f=fixture('stripe.json');const posts:any[]=[];const status:Record<string,string>={};let n=0;
+ const fakeStripe=async(url:string,init:any)=>{
+  if(url.endsWith('/checkout/sessions')&&init.method==='POST'){const body=new URLSearchParams(init.body);posts.push({key:init.headers['Idempotency-Key'],body:init.body});let total=0;
+   for(let i=0;body.has('line_items['+i+'][quantity]');i++)total+=Number(body.get('line_items['+i+'][quantity]'))*Number(body.get('line_items['+i+'][price_data][unit_amount]'));
+   n++;const id='cs_test_crash'+n;status[id]='open';return Response.json({...f.checkout_session_open,id,url:'https://checkout.stripe.com/c/pay/'+id,amount_total:total,metadata:{engage_order_id:body.get('metadata[engage_order_id]')},client_reference_id:body.get('client_reference_id')});}
+  const m=url.match(/\/checkout\/sessions\/([^/?]+)(\/expire)?/);
+  if(m){if(m[2])status[m[1]]='expired';return Response.json({...f.checkout_session_open,id:m[1],status:status[m[1]]||'open'});}
+  return Response.json(f.error_auth,{status:401});};
+ const s=await shop((id:string)=>({payment_mode:'stripe_checkout',stripe_secret_cipher:sealCredential(id,'stripe_secret','sk_test_51Engage0000000000'),stripe_webhook_secret_cipher:sealCredential(id,'stripe_webhook_secret','whsec_stripeSigning000000000')}));
+ const env=await commerceEnv(service,s.ws.id,{baseUrl:'https://engage.example',fetch:fakeStripe as any});
+ const tool=(name:string,args:any={})=>runTool({env,workspaceId:s.ws.id,conversationId:s.conversation.id,channel:'text',origin:'widget'},name,args);
+ await tool('basket_add',{variant_id:'test-teapot-white',quantity:1});await tool('set_details',{customer:CUSTOMER});
+ const q=await tool('get_quote',{});const r=await tool('give_consent',{quote_hash:q.basket.quote.hash,confirm:true});
+ const id=r.order.id,key=(k:number)=>'engage:'+id+':pay:'+k;
+ assert.equal(posts.at(-1).key,key(1));
+ await orders.paymentFailed(env,id,{session_id:'cs_test_crash1',reason:'card_declined',source:'test',key:'test:fail1'});
+ status.cs_test_crash1='expired';
+ const o1=await order(id);const failed=o1.payment_sessions.find((x:any)=>x.attempt===1);
+ const planned=(attempt:number,expiresInMs:number)=>({...failed,id:'',attempt,status:'starting',expires_at:new Date(Date.now()+expiresInMs).toISOString()});
+ // Crash 1: attempt 2 was planned, then the process stopped. Crash 2: attempt 2, now stale, was abandoned and attempt 3
+ // planned, then the process stopped again. payment_attempts is still 1, because no session opened after the first.
+ await E.CommerceOrder.update(id,{state:'payment_failed',payment_status:'declined',payment_attempts:1,working_until:'',
+  payment_sessions:[failed,{...planned(2,1700_000),status:'abandoned'},planned(3,1700_000)]});
+ const before=posts.length;
+ const retried=await orders.retryPayment(env,id);
+ const sent=posts.slice(before).map(p=>p.key);
+ assert.ok(!sent.includes(key(2)),'the abandoned attempt\'s key is never sent again');
+ assert.deepEqual(sent,[key(4)],'attempt 3 is stale too, so it is abandoned and attempt 4 is planned with a new key');
+ assert.deepEqual(retried.order.payment_sessions.map((x:any)=>[x.attempt,x.status]),[[1,'failed'],[2,'abandoned'],[3,'abandoned'],[4,'open']]);
+ assert.equal(retried.order.payment_attempts,4);
+ // A fresh planned attempt left by a crash is resumed with its own key, not skipped.
+ assert.equal(orders.nextAttempt({payment_attempts:1,payment_sessions:[failed,{...planned(2,0),status:'abandoned'},planned(3,1800_000)]}),3);
+ assert.equal(orders.nextAttempt({payment_attempts:1,payment_sessions:[failed,{...planned(2,0),status:'abandoned'}]}),3);
+ assert.equal(orders.nextAttempt({payment_attempts:0,payment_sessions:[]}),1);
+
+ // The sweep and a reserved order left between attempts. Its last session still reads open: the visitor is pointed
+ // back at it, the attempt planned since is abandoned, and nothing new is created.
+ const opened=(await order(id)).payment_sessions;
+ await E.CommerceOrder.update(id,{payment_status:'none',working_until:'',payment_sessions:[...opened,planned(5,1800_000)]});
+ const beforeSweep=posts.length;
+ const swept=await orders.sweepWorkspace(env,s.ws.id);
+ assert.equal(swept.resumed,1);assert.equal(posts.length,beforeSweep,'no new session while the last one is open');
+ const reopened=await order(id);
+ assert.equal(reopened.payment_status,'awaiting');assert.equal(reopened.payment_session_id,'cs_test_crash2');
+ assert.deepEqual(reopened.payment_sessions.at(-1).status,'abandoned');
+ assert.equal(orders.nextStep(env,reopened).type,'redirect');
+ // When the last session has expired instead, the sweep starts the next attempt with a new key.
+ status.cs_test_crash2='expired';
+ await E.CommerceOrder.update(id,{payment_status:'none',working_until:''});
+ await orders.sweepWorkspace(env,s.ws.id);
+ assert.equal(posts.at(-1).key,key(6));assert.equal((await order(id)).payment_status,'awaiting');
+});
+
 test('Stripe connector (fixtures): Checkout with an idempotency key, the exact total, and signed webhooks drive the order',async()=>{
  const f=fixture('stripe.json');const calls:any[]=[];
  const fakeStripe=async(url:string,init:any)=>{calls.push({url,init});
@@ -405,6 +528,12 @@ test('Stripe connector (fixtures): Checkout with an idempotency key, the exact t
  assert.equal(r.order.state,'reserved');assert.equal(r.next.url,'https://checkout.stripe.com/c/pay/cs_test_a1B2c3');assert.equal(r.next.provider,'stripe');
  const create=calls.find(c=>c.url.endsWith('/checkout/sessions'));
  assert.equal(create.init.headers['Idempotency-Key'],'engage:'+r.order.id+':pay:1');assert.equal(create.init.headers['Stripe-Version'],'2024-06-20');
+ // The attempt's expiry is fixed when it is created (30 minute minimum applied once) and stored with the attempt.
+ const started=await order(r.order.id);const attempt=started.payment_sessions.find((x:any)=>x.attempt===1);
+ // The order clock here is days behind the real one; Stripe's minimum is measured from the real time.
+ const left=(Date.parse(attempt.expires_at)-Date.now())/1000;assert.ok(left>=1800&&left<=1832,'expiry '+left+'s ahead');assert.equal(attempt.status,'open');
+ assert.equal(new URLSearchParams(create.init.body).get('expires_at'),String(Date.parse(attempt.expires_at)/1000));
+ assert.ok((await events(r.order.id)).some((e:any)=>e.event==='payment_attempt_created'));
  assert.ok(!/card\[|number=/.test(create.init.body),'No card fields are ever sent by Engage');
  assert.match(create.init.body,/success_url=https%3A%2F%2Fengage\.example%2Fapi%2Fcommerce%2Freturn/);
  const session={...f.checkout_session_paid,amount_total:4195,client_reference_id:r.order.id,metadata:{engage_order_id:r.order.id}};
@@ -477,4 +606,271 @@ test('the routes and the scheduler use the shared store by default (found by the
  assert.equal(sent.status,404,'An unknown workspace is not found, not a server error');
  const tick=await commerceTick({reconcile:false});
  assert.equal(tick.errors,0);
+});
+
+// Delivery estimates (2026-12-09): the marketing page says the assistant "confirms the order with its number and delivery
+// date". The date comes only from the business's delivery estimate settings; without transit days nothing is said.
+const DELIVERY={dispatch_days:[1,2,3,4,5],cutoff:'14:00',processing_days:0,closures:[],options:[{title:'Standard delivery',min_days:2,max_days:4},{title:'Express delivery',min_days:1,max_days:1}]};
+test('delivery estimates: shown when a delivery option is chosen, stored on the paid order and given in the confirmation',async()=>{
+ const s=await shop({delivery:DELIVERY});
+ assert.deepEqual(publicSettings(s.env.settings).delivery.options,DELIVERY.options,'The console sees the rules');
+ const hash=await quote(s);
+ const first=(await s.tool('get_basket',{})).basket.quote;
+ assert.equal(first.delivery_option,'Standard delivery');assert.deepEqual(first.delivery_options.map((o:any)=>o.title+' '+o.price),['Standard delivery £3.95','Express delivery £7.95']);
+ // Monday 7 December 12:00, before the 14:00 cut-off: dispatched today, 2 to 4 working days.
+ assert.equal(first.delivery_estimate_text,'Estimated delivery: between Wed 9 and Fri 11 Dec');
+ assert.deepEqual(first.delivery_estimate,{earliest:'2026-12-09',latest:'2026-12-11'});
+ const refused=await s.tool('choose_delivery',{option:'Next day by drone'});assert.equal(refused.ok,false);assert.equal(refused.code,'not_offered');
+ const chosen=await s.tool('choose_delivery',{option:'express delivery'});
+ assert.ok(chosen.ok,chosen.message);assert.equal(chosen.basket.quote.delivery_option,'Express delivery');assert.equal(chosen.basket.quote.total,'£32.95');
+ assert.equal(chosen.basket.quote.delivery_estimate_text,'Estimated delivery: Tue 8 Dec');
+ assert.notEqual(chosen.basket.quote.hash,hash,'Another delivery option is another summary to confirm');
+ assert.equal((await s.tool('give_consent',{quote_hash:hash,confirm:true})).ok,false,'Consent for the earlier option no longer counts');
+ const started=await s.tool('give_consent',{quote_hash:chosen.basket.quote.hash,confirm:true});assert.ok(started.ok,started.message);
+ assert.equal((await order(started.order.id)).totals.delivery_option,'Express delivery');
+ assert.equal((await order(started.order.id)).delivery_estimate??null,null,'Not stored before payment');
+ await pay(s,started.order.id);
+ const done=await order(started.order.id);
+ assert.equal(done.state,'complete');
+ assert.equal(done.delivery_estimate.option,'Express delivery');assert.equal(done.delivery_estimate.earliest,'2026-12-08');assert.equal(done.delivery_estimate.latest,'2026-12-08');
+ assert.equal(done.delivery_estimate.text,'Estimated delivery: Tue 8 Dec');
+ const confirmation=orders.nextStep(s.env,done).message;
+ assert.match(confirmation,/Order number #\d+\. Estimated delivery: Tue 8 Dec\./);assert.ok(!/guarantee/i.test(confirmation));
+ const view=(await s.tool('order',{order_id:done.id})).order;
+ assert.deepEqual(view.delivery_estimate,{earliest:'2026-12-08',latest:'2026-12-08',window:'Tue 8 Dec',text:'Estimated delivery: Tue 8 Dec'});
+ const paidEvent=(await events(done.id)).find((e:any)=>e.to_state==='paid'&&e.from_state!=='paid');assert.match(paidEvent.detail,/2026-12-08\/2026-12-08/,'The audit trail records the estimate');
+});
+
+test('delivery estimates: an option without transit days says nothing about a date, in the summary, the chat or the confirmation',async()=>{
+ const s=await shop({delivery:{...DELIVERY,options:[{title:'Express delivery',min_days:1,max_days:1}]}});
+ await quote(s);
+ const q=(await s.tool('get_basket',{})).basket.quote;
+ assert.equal(q.delivery_option,'Standard delivery');assert.equal(q.delivery_estimate,null);assert.equal(q.delivery_estimate_text,'');
+ const turn=(text:string)=>commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text,channel:'text'});
+ const total=await turn('What is the total?');
+ assert.ok(!/estimated delivery|arrive|\b(?:mon|tue|wed|thu|fri) \d/i.test(total!.answer),total!.answer);
+ assert.match(total!.answer,/Other delivery options: Express delivery £7\.95/);
+ const placed=await place(s);await pay(s,placed.order.id);
+ const done=await order(placed.order.id);
+ assert.equal(done.state,'complete');assert.equal(done.delivery_estimate,null);
+ assert.ok(!/Estimated delivery/.test(orders.nextStep(s.env,done).message));
+ // And a workspace that never set any delivery rules gets no date either.
+ const plain=await shop();await quote(plain);assert.equal((await plain.tool('get_basket',{})).basket.quote.delivery_estimate_text,'');
+});
+
+test('delivery estimates in the chat: the summary gives the estimate and the visitor can choose another option in words',async()=>{
+ const s=await shop({delivery:DELIVERY});
+ await quote(s);
+ const turn=(text:string,channel:'text'|'voice'='text')=>commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text,channel});
+ const total=await turn('What is the total?');
+ assert.match(total!.answer,/Delivery \(Standard delivery\) £3\.95/);assert.match(total!.answer,/Estimated delivery: between Wed 9 and Fri 11 Dec\./);
+ const express=await turn('Express delivery please','voice');
+ assert.match(express!.answer,/Delivery changed to Express delivery\./);assert.match(express!.answer,/Estimated delivery: Tue 8 Dec\./);assert.match(express!.answer,/Total £32\.95/);
+ assert.equal((await E.CommerceBasket.filter({workspace_id:s.ws.id}))[0].delivery_option,'Express delivery');
+ assert.deepEqual(validateCall('choose_delivery',{option:'Express delivery'},'model').ok,true,'The model may propose a delivery choice; the server checks it was offered');
+});
+
+test('delivery estimates in the chat: a model may only change the delivery option the visitor named',async()=>{
+ const s=await shop({delivery:DELIVERY});
+ await quote(s);
+ const turn=(text:string,model:any)=>commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text,channel:'text',model});
+ const guess=async()=>({tool_calls:[{name:'choose_delivery',arguments_json:JSON.stringify({option:'Express delivery'})}],clarifying_question:''});
+ const unclear=await turn('Can it come sooner?',guess);
+ assert.match(unclear!.answer,/Which delivery option would you like: Standard delivery or Express delivery\?/);
+ assert.equal((await E.CommerceBasket.filter({workspace_id:s.ws.id}))[0].quote.totals.delivery_option,'Standard delivery','Nothing changed from a guess');
+ const named=await turn('Express please',guess);
+ assert.match(named!.answer,/Delivery changed to Express delivery\.\n[\s\S]*Estimated delivery: Tue 8 Dec\./);
+});
+
+// The chosen Shopify rate goes to Shopify on every call, and the total the visitor sees is the total Shopify charges.
+const EXPRESS_TITLE='Express (next working day)',EXPRESS_HANDLE='shopify-Express-7.95';
+async function shopifyShop(state:{dearer?:boolean;draftTotal?:string;deleteFails?:boolean}){
+ const f=fixture('shopify-graphql.json');const calls:Array<{query:string;variables:any}>=[];
+ // Once Shopify's express rate costs more, its list of rates (and the express handle) changes with it.
+ const rates=()=>({data:{draftOrderCalculate:{...f.calculate_two_rates.data.draftOrderCalculate,calculatedDraftOrder:{...f.calculate_two_rates.data.draftOrderCalculate.calculatedDraftOrder,availableShippingRates:f.calculate_express_dearer.data.draftOrderCalculate.calculatedDraftOrder.availableShippingRates}}}});
+ const answer=(handle:string|undefined)=>!handle?(state.dearer?rates():f.calculate_two_rates):/Express/.test(handle)?(state.dearer?f.calculate_express_dearer:f.calculate_express):f.calculate_standard;
+ const fake=async(_url:string,init:any)=>{const {query,variables}=JSON.parse(init.body);calls.push({query,variables});
+  if(query.includes('shop {'))return Response.json(f.shop);
+  if(query.includes('nodes(ids'))return Response.json(f.nodes);
+  if(query.includes('draftOrderCalculate'))return Response.json(answer(variables.input.shippingLine?.shippingRateHandle));
+  if(query.includes('draftOrders(first'))return Response.json(f.draft_none);
+  if(query.includes('draftOrderCreate')){const total=state.draftTotal||answer(variables.input.shippingLine?.shippingRateHandle).data.draftOrderCalculate.calculatedDraftOrder.totalPriceSet.shopMoney.amount;
+   return Response.json({data:{draftOrderCreate:{...f.draft_create.data.draftOrderCreate,draftOrder:{...f.draft_create.data.draftOrderCreate.draftOrder,totalPriceSet:{shopMoney:{amount:total,currencyCode:'GBP'}}}}}});}
+  if(query.includes('draftOrderDelete'))return Response.json(state.deleteFails?{data:{draftOrderDelete:{deletedId:null,userErrors:[{field:['id'],message:'Draft order could not be deleted'}]}}}:f.draft_deleted);
+  if(query.includes('draftOrder(id'))return Response.json(f.draft_open);
+  return Response.json({errors:[{message:'unexpected'}]});};
+ const s=await shop((id:string)=>({store_provider:'shopify',shopify_shop_domain:'example-shop.myshopify.com',shopify_token_cipher:sealCredential(id,'shopify_token','shpat_test0000000000')}));
+ const env=await commerceEnv(service,s.ws.id,{baseUrl:'https://engage.example',now:()=>clock.t,fetch:fake as any});
+ const tool=(name:string,args:any={})=>runTool({env,workspaceId:s.ws.id,conversationId:s.conversation.id,channel:'text',origin:'widget'},name,args);
+ assert.ok((await tool('basket_add',{variant_id:'gid://shopify/ProductVariant/9001',quantity:2})).ok);
+ assert.ok((await tool('set_details',{customer:{...CUSTOMER,country:'GB'}})).ok);
+ const first=await tool('get_quote',{});assert.ok(first.ok,first.message);
+ const chosen=await tool('choose_delivery',{option:EXPRESS_TITLE});assert.ok(chosen.ok,chosen.message);
+ const of=(name:string)=>calls.filter(c=>c.query.includes(name));
+ return {s,env,tool,calls,of,first:first.basket.quote,chosen:chosen.basket.quote};
+}
+
+test('Shopify chosen rate: the second rate’s handle is sent in calculate and create, and Shopify’s total is the total charged',async()=>{
+ const {env,tool,calls,of,first,chosen}=await shopifyShop({});
+ // Before a choice the first rate is quoted, from Shopify's answer with that rate applied.
+ assert.equal(first.delivery_option,'Standard (2 to 4 working days)');assert.equal(first.total,'£52.95');
+ assert.deepEqual(first.delivery_options.map((o:any)=>o.title+' '+o.price),['Standard (2 to 4 working days) £4.95',EXPRESS_TITLE+' £7.95']);
+ // Choosing the second rate: Shopify calculates again with its handle, and shipping, tax and total are Shopify's.
+ assert.equal(chosen.delivery_option,EXPRESS_TITLE);assert.equal(chosen.total,'£55.95');
+ const withRate=of('draftOrderCalculate').filter(c=>c.variables.input.shippingLine);
+ assert.deepEqual(withRate.at(-1)!.variables.input.shippingLine,{shippingRateHandle:EXPRESS_HANDLE});
+ const before=calls.length;
+ const started=await tool('give_consent',{quote_hash:chosen.hash,confirm:true});assert.ok(started.ok,started.message);
+ const after=calls.slice(before);
+ // Before consent and again before payment the total is worked out by Shopify for the chosen rate.
+ const recalculated=after.filter(c=>c.query.includes('draftOrderCalculate')&&c.variables.input.shippingLine);
+ assert.ok(recalculated.length>=2,'Checked before consent and before the draft order');
+ for(const c of recalculated)assert.deepEqual(c.variables.input.shippingLine,{shippingRateHandle:EXPRESS_HANDLE});
+ const create=of('draftOrderCreate');assert.equal(create.length,1);
+ assert.deepEqual(create[0].variables.input.shippingLine,{shippingRateHandle:EXPRESS_HANDLE},'The draft order uses the rate the visitor chose');
+ const placed=await order(started.order.id);
+ assert.equal(placed.state,'reserved');assert.equal(placed.amount_minor,5595);assert.equal(placed.totals.total_minor,5595);
+ assert.equal(placed.totals.delivery_minor,795);assert.equal(placed.totals.tax_minor,933);
+ const settled=await env.connectors.test!.settle(placed.payment_session_id,'paid');
+ assert.equal(settled.amount_minor,5595,'The payment is for the total the visitor confirmed and Shopify calculated');
+});
+
+test('Shopify chosen rate: a different Shopify total forces a new summary and fresh consent, before consent and before payment',async()=>{
+ // Shopify's total for the chosen rate changes after the summary was shown: consent is refused and asked again.
+ const state:{dearer?:boolean;draftTotal?:string}={};
+ const a=await shopifyShop(state);
+ state.dearer=true;
+ const refused=await a.tool('give_consent',{quote_hash:a.chosen.hash,confirm:true});
+ assert.equal(refused.ok,false);assert.equal(refused.code,'total_changed');assert.match(refused.message,/confirm/);
+ assert.equal(refused.basket.quote.total,'£57.95','The new summary shows Shopify’s new total');assert.notEqual(refused.basket.quote.hash,a.chosen.hash);
+ assert.equal(refused.basket.consent,null);assert.equal(a.of('draftOrderCreate').length,0,'Nothing is ordered on the old total');
+ assert.deepEqual(a.calls.filter(c=>c.query.includes('draftOrderCalculate')).at(-1)!.variables.input.shippingLine,{shippingRateHandle:'shopify-Express-9.95'},'The new summary uses the rate Shopify now offers');
+ const again=await a.tool('give_consent',{quote_hash:refused.basket.quote.hash,confirm:true});assert.ok(again.ok,again.message);
+ assert.equal((await order(again.order.id)).amount_minor,5795);
+ // Shopify's draft order comes back with a total other than the one agreed: the draft is deleted, nothing is charged,
+ // and the visitor gets a new summary to confirm.
+ const state2:{dearer?:boolean;draftTotal?:string}={draftTotal:'52.95'};
+ const b=await shopifyShop(state2);
+ const started=await b.tool('give_consent',{quote_hash:b.chosen.hash,confirm:true});assert.ok(started.ok,started.message);
+ const cancelled=await order(started.order.id);
+ assert.equal(cancelled.state,'cancelled');assert.equal(cancelled.cancel_reason,'total_changed');assert.equal(cancelled.payment_status,'none');
+ assert.ok(!cancelled.payment_session_id,'No payment was started');
+ assert.equal(b.of('draftOrderDelete').length,1,'The draft with the wrong total is deleted');
+ assert.match(orders.nextStep(b.env,cancelled).message,/different total.*nothing was ordered or charged.*confirm it again/);
+ const reopened=(await b.tool('get_basket',{})).basket;
+ assert.equal(reopened.consent,null,'Consent must be given again');assert.ok(reopened.quote,'A new summary is ready');assert.equal(reopened.quote.total,'£55.95');
+ assert.equal((await b.tool('start_checkout',{quote_hash:b.chosen.hash})).ok,false,'The earlier consent does not carry over');
+});
+
+test('Stripe takes its delivery line and amount only from the consented quote',async()=>{
+ const sent:any[]=[];
+ const fakeStripe=async(url:string,init:any)=>{sent.push(new URLSearchParams(init.body));const body=sent.at(-1);let total=0;for(let i=0;body.has('line_items['+i+'][quantity]');i++)total+=Number(body.get('line_items['+i+'][quantity]'))*Number(body.get('line_items['+i+'][price_data][unit_amount]'));
+  return Response.json({id:'cs_test_x',url:'https://checkout.stripe.com/c/pay/cs_test_x',amount_total:total});};
+ const stripe=stripeConnector({secretKey:'sk_test_51Engage0000000000',fetch:fakeStripe as any});
+ const lines=[{variant_id:'v',product_id:'p',sku:'S',title:'Linen apron',variant_title:'Sage',quantity:2,unit_price_minor:2400}];
+ const totals={subtotal_minor:4800,delivery_minor:795,tax_minor:933,tax_included:true,total_minor:5595,currency:'GBP',delivery_label:EXPRESS_TITLE,delivery_option:EXPRESS_TITLE};
+ const base={key:'k',engageOrderId:'o1',currency:'GBP',lines,successUrl:'https://engage.example/s',cancelUrl:'https://engage.example/c',expiresAt:new Date(clock.t+1800000).toISOString(),email:'',mode:'hosted' as const};
+ await stripe.createSession({...base,amountMinor:5595,totals});
+ assert.equal(sent[0].get('line_items[1][price_data][unit_amount]'),'795');assert.equal(sent[0].get('line_items[1][price_data][product_data][name]'),EXPRESS_TITLE);
+ await assert.rejects(()=>stripe.createSession({...base,amountMinor:5295,totals}),(e:any)=>e.code==='amount_mismatch','An amount other than the quote’s total is refused');
+ await assert.rejects(()=>stripe.createSession({...base,amountMinor:5595,totals:{...totals,delivery_minor:495}}),(e:any)=>e.code==='amount_mismatch','Lines that do not add up to the quote are refused');
+ assert.equal(sent.length,1,'Nothing is sent to Stripe for a total the visitor did not see');
+});
+
+// Audit fixes for efd95cd (2026-12-09). Each test fails without the change it names.
+test('Shopify chosen rate: calculate sends the same email as create, and a draft total that keeps differing ends in a handover, not endless consent',async()=>{
+ const state={draftTotal:'52.95'};
+ const a=await shopifyShop(state);
+ const withRate=a.of('draftOrderCalculate').filter(c=>c.variables.input.shippingLine);
+ assert.equal(withRate.at(-1)!.variables.input.email,'sam@example.com','Calculate sends the email create sends, so customer pricing and tax match');
+ const first=await a.tool('give_consent',{quote_hash:a.chosen.hash,confirm:true});assert.ok(first.ok,first.message);
+ assert.equal((await order(first.order.id)).cancel_reason,'total_changed','The first mismatch asks for consent once more');
+ const create=a.of('draftOrderCreate')[0];assert.equal(create.variables.input.email,a.of('draftOrderCalculate').at(-1)!.variables.input.email);
+ const again=(await a.tool('get_basket',{})).basket;assert.ok(again.quote);assert.equal(again.consent,null);
+ const second=await a.tool('give_consent',{quote_hash:again.quote.hash,confirm:true});assert.ok(second.ok,second.message);
+ const stopped=await order(second.order.id);
+ assert.equal(stopped.state,'cancelled');assert.equal(stopped.cancel_reason,'store_total_mismatch');assert.ok(!stopped.payment_session_id,'Nothing was charged');
+ assert.match(orders.nextStep(a.env,stopped).message,/nothing was ordered or charged.*member of the team will help/);
+ const flagged=await E.CommerceException.filter({workspace_id:a.s.ws.id,kind:'store_total_mismatch'});
+ assert.equal(flagged.length,1,'Staff see it');assert.match(flagged[0].detail,/sam@example\.com/);
+ const quoted=await a.tool('get_quote',{});
+ const third=await a.tool('give_consent',{quote_hash:quoted.basket.quote.hash,confirm:true});
+ assert.equal(third.ok,false);assert.equal(third.code,'handover');assert.match(third.message,/will not ask you to confirm it again/);
+ const spoken=await commerceChatTurn({env:a.env,workspace:a.s.ws,conversation:a.s.conversation,text:'Yes, place the order',channel:'voice'});
+ assert.match(spoken!.answer,/member of the team will help/);
+ assert.equal(a.of('draftOrderCreate').length,2,'The loop ends after one repeat');
+});
+
+test('a draft that Shopify will not delete is cancelled again and, failing that, flagged for staff',async()=>{
+ const a=await shopifyShop({draftTotal:'52.95',deleteFails:true});
+ const started=await a.tool('give_consent',{quote_hash:a.chosen.hash,confirm:true});assert.ok(started.ok,started.message);
+ assert.equal((await order(started.order.id)).cancel_reason,'total_changed');
+ assert.equal(a.of('draftOrderDelete').length,3,'Deleted by the connector, then twice more');
+ const flagged=await E.CommerceException.filter({workspace_id:a.s.ws.id,kind:'store_order_not_released'});
+ assert.equal(flagged.length,1);assert.equal(flagged[0].store_ref,'gid://shopify/DraftOrder/7001');
+});
+
+test('Shopify connector: a null shipping line is not applied; without a handle calculate and create send the same line; the chosen option shows the charged price',async()=>{
+ const f=fixture('shopify-graphql.json');const calls:any[]=[];let nullLine=false;
+ const strip=(answer:any)=>{const c=structuredClone(answer);for(const r of c.data.draftOrderCalculate.calculatedDraftOrder.availableShippingRates)delete r.handle;return c;};
+ const express=()=>{const c=strip(f.calculate_express);const d=c.data.draftOrderCalculate.calculatedDraftOrder;
+  d.totalShippingPriceSet.shopMoney.amount='8.50';d.totalPriceSet.shopMoney.amount='56.50';if(nullLine)d.shippingLine=null;return c;};
+ const fake=async(_u:string,init:any)=>{const {query,variables}=JSON.parse(init.body);calls.push({query,variables});
+  if(query.includes('draftOrderCalculate'))return Response.json(!variables.input.shippingLine?strip(f.calculate_two_rates):/Express/.test(variables.input.shippingLine.title)?express():strip(f.calculate_standard));
+  if(query.includes('draftOrders(first'))return Response.json(f.draft_none);
+  if(query.includes('draftOrderCreate'))return Response.json({data:{draftOrderCreate:{...f.draft_create.data.draftOrderCreate,draftOrder:{...f.draft_create.data.draftOrderCreate.draftOrder,totalPriceSet:{shopMoney:{amount:'56.50',currencyCode:'GBP'}}}}}});
+  return Response.json({errors:[{message:'unexpected'}]});};
+ const shopify=shopifyConnector({shop:'example-shop.myshopify.com',token:'shpat_test0000000000',fetch:fake as any,now:()=>clock.t});
+ const lines=[{variant_id:'gid://shopify/ProductVariant/9001',product_id:'gid://shopify/Product/8001',sku:'APR-SAG',title:'Linen apron',variant_title:'Sage',quantity:2,unit_price_minor:2400}];
+ const customer={...CUSTOMER,country:'GB'} as any;
+ const totals=await shopify.quote(lines,customer,EXPRESS_TITLE);
+ assert.equal(totals.delivery_minor,850);assert.equal(totals.total_minor,5650);
+ assert.equal(totals.delivery_options!.find(o=>o.title===EXPRESS_TITLE)!.delivery_minor,850,'The radio list shows what is charged for the chosen option');
+ const sent=calls.filter(c=>c.query.includes('draftOrderCalculate')).at(-1).variables.input.shippingLine;
+ assert.deepEqual(sent,{title:EXPRESS_TITLE,price:'7.95'});
+ await shopify.createPendingOrder({key:'k',engageOrderId:'ord9',lines,customer,reserveUntil:'2026-12-07T12:15:00Z',totals});
+ assert.deepEqual(calls.find(c=>c.query.includes('draftOrderCreate')).variables.input.shippingLine,sent,'Create sends exactly the line calculate sent');
+ nullLine=true;
+ await assert.rejects(()=>shopify.quote(lines,customer,EXPRESS_TITLE),(e:any)=>e.code==='rate_not_applied','A null shipping line after one was sent is not a quote');
+});
+
+test('delivery estimates use the provider’s paid time, for a late webhook and for reconciliation',async()=>{
+ const saved=clock.t;
+ try{
+  for(const how of ['webhook','reconcile']){
+   // Placed and paid on Monday 7 December at 13:30, before the 14:00 cut-off; heard about only at 15:00.
+   clock.t=Date.parse('2026-12-07T13:00:00Z');
+   const s=await shop({delivery:DELIVERY});await quote(s);
+   const chosen=await s.tool('choose_delivery',{option:'Express delivery'});
+   const started=await s.tool('give_consent',{quote_hash:chosen.basket.quote.hash,confirm:true});assert.ok(started.ok,started.message);
+   const o=await order(started.order.id);
+   clock.t=Date.parse('2026-12-07T13:30:00Z');
+   const settled=await s.env.connectors.test!.settle(o.payment_session_id,'paid');
+   clock.t=Date.parse('2026-12-07T15:00:00Z');
+   if(how==='webhook')await deliver(s,{id:'evt_'+rnd(),type:'payment.succeeded',data:{engage_order_id:o.id,session_id:settled.session_id,transaction_id:settled.transaction_id,amount_minor:settled.amount_minor,currency:settled.currency,paid_at:'2026-12-07T13:30:00Z'}});
+   else await reconcileWorkspace(s.env);
+   const done=await order(o.id);
+   assert.equal(done.paid_at,'2026-12-07T13:30:00.000Z',how);
+   assert.equal(done.delivery_estimate.earliest,'2026-12-08',how+': counted from 13:30, before the cut-off, not from 15:00');
+  }
+  // A paid time in the future, or before the order was placed, is not believed.
+  clock.t=Date.parse('2026-12-07T15:00:00Z');
+  const s=await shop({delivery:DELIVERY});const started=await place(s);const o=await order(started.order.id);
+  const settled=await s.env.connectors.test!.settle(o.payment_session_id,'paid');
+  await deliver(s,{id:'evt_'+rnd(),type:'payment.succeeded',data:{engage_order_id:o.id,session_id:settled.session_id,transaction_id:settled.transaction_id,amount_minor:settled.amount_minor,currency:settled.currency,paid_at:'2026-12-01T09:00:00Z'}});
+  assert.equal((await order(o.id)).paid_at,'2026-12-07T15:00:00.000Z');
+ }finally{clock.t=saved;}
+});
+
+test('delivery in the chat: a question about an option never changes it; a clear choice does',async()=>{
+ const s=await shop({delivery:DELIVERY});
+ await quote(s);
+ const option=async()=>(await E.CommerceBasket.filter({workspace_id:s.ws.id}))[0].quote.totals.delivery_option;
+ const turn=(text:string,model?:any)=>commerceChatTurn({env:s.env,workspace:s.ws,conversation:s.conversation,text,channel:'text',model});
+ const guess=async()=>({tool_calls:[{name:'choose_delivery',arguments_json:JSON.stringify({option:'Express delivery'})}],clarifying_question:''});
+ for(const text of ['Is express faster?','How much is express delivery?','I would like to know if express is quicker']){
+  await turn(text);assert.equal(await option(),'Standard delivery',text+' (rules)');
+  await turn(text,guess);assert.equal(await option(),'Standard delivery',text+' (model)');
+ }
+ await turn('Can you switch it to express?');assert.equal(await option(),'Express delivery');
 });

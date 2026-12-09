@@ -15,18 +15,38 @@
   "calculate": {"data": {"draftOrderCalculate": {"calculatedDraftOrder": {
     "subtotalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}},
     "totalTaxSet": {"shopMoney": {"amount": "8.00"}},
-    "totalShippingPriceSet": {"shopMoney": {"amount": "0.00"}},
+    "totalShippingPriceSet": {"shopMoney": {"amount": "4.95"}},
     "totalPriceSet": {"shopMoney": {"amount": "52.95", "currencyCode": "GBP"}},
-    "taxesIncluded": true,
+    "taxesIncluded": true, "shippingLine": {"title": "Standard (2 to 4 working days)"},
     "availableShippingRates": [{"handle": "standard", "title": "Standard (2 to 4 working days)", "price": {"amount": "4.95"}}]
   }, "userErrors": []}}},
   "calculate_no_rates": {"data": {"draftOrderCalculate": {"calculatedDraftOrder": {
     "subtotalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "totalTaxSet": {"shopMoney": {"amount": "8.00"}}, "totalShippingPriceSet": {"shopMoney": {"amount": "0.00"}},
     "totalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "taxesIncluded": true, "availableShippingRates": []
   }, "userErrors": []}}},
+  "calculate_two_rates": {"data": {"draftOrderCalculate": {"calculatedDraftOrder": {
+    "subtotalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "totalTaxSet": {"shopMoney": {"amount": "8.00"}}, "totalShippingPriceSet": {"shopMoney": {"amount": "0.00"}},
+    "totalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "taxesIncluded": true, "shippingLine": null,
+    "availableShippingRates": [{"handle": "shopify-Standard-4.95", "title": "Standard (2 to 4 working days)", "price": {"amount": "4.95"}}, {"handle": "shopify-Express-7.95", "title": "Express (next working day)", "price": {"amount": "7.95"}}]
+  }, "userErrors": []}}},
+  "calculate_standard": {"data": {"draftOrderCalculate": {"calculatedDraftOrder": {
+    "subtotalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "totalTaxSet": {"shopMoney": {"amount": "8.83"}}, "totalShippingPriceSet": {"shopMoney": {"amount": "4.95"}},
+    "totalPriceSet": {"shopMoney": {"amount": "52.95", "currencyCode": "GBP"}}, "taxesIncluded": true, "shippingLine": {"title": "Standard (2 to 4 working days)"},
+    "availableShippingRates": [{"handle": "shopify-Standard-4.95", "title": "Standard (2 to 4 working days)", "price": {"amount": "4.95"}}, {"handle": "shopify-Express-7.95", "title": "Express (next working day)", "price": {"amount": "7.95"}}]
+  }, "userErrors": []}}},
+  "calculate_express": {"data": {"draftOrderCalculate": {"calculatedDraftOrder": {
+    "subtotalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "totalTaxSet": {"shopMoney": {"amount": "9.33"}}, "totalShippingPriceSet": {"shopMoney": {"amount": "7.95"}},
+    "totalPriceSet": {"shopMoney": {"amount": "55.95", "currencyCode": "GBP"}}, "taxesIncluded": true, "shippingLine": {"title": "Express (next working day)"},
+    "availableShippingRates": [{"handle": "shopify-Standard-4.95", "title": "Standard (2 to 4 working days)", "price": {"amount": "4.95"}}, {"handle": "shopify-Express-7.95", "title": "Express (next working day)", "price": {"amount": "7.95"}}]
+  }, "userErrors": []}}},
+  "calculate_express_dearer": {"data": {"draftOrderCalculate": {"calculatedDraftOrder": {
+    "subtotalPriceSet": {"shopMoney": {"amount": "48.00", "currencyCode": "GBP"}}, "totalTaxSet": {"shopMoney": {"amount": "9.66"}}, "totalShippingPriceSet": {"shopMoney": {"amount": "9.95"}},
+    "totalPriceSet": {"shopMoney": {"amount": "57.95", "currencyCode": "GBP"}}, "taxesIncluded": true, "shippingLine": {"title": "Express (next working day)"},
+    "availableShippingRates": [{"handle": "shopify-Standard-4.95", "title": "Standard (2 to 4 working days)", "price": {"amount": "4.95"}}, {"handle": "shopify-Express-9.95", "title": "Express (next working day)", "price": {"amount": "9.95"}}]
+  }, "userErrors": []}}},
   "draft_none": {"data": {"draftOrders": {"nodes": []}}},
-  "draft_create": {"data": {"draftOrderCreate": {"draftOrder": {"id": "gid://shopify/DraftOrder/7001", "name": "#D12", "invoiceUrl": "https://example-shop.myshopify.com/12345/invoices/abc", "reserveInventoryUntil": "2026-12-07T12:15:00Z"}, "userErrors": []}}},
-  "draft_found": {"data": {"draftOrders": {"nodes": [{"id": "gid://shopify/DraftOrder/7001", "name": "#D12", "invoiceUrl": "https://example-shop.myshopify.com/12345/invoices/abc", "status": "OPEN", "reserveInventoryUntil": "2026-12-07T12:15:00Z", "order": null}]}}},
+  "draft_create": {"data": {"draftOrderCreate": {"draftOrder": {"id": "gid://shopify/DraftOrder/7001", "name": "#D12", "invoiceUrl": "https://example-shop.myshopify.com/12345/invoices/abc", "reserveInventoryUntil": "2026-12-07T12:15:00Z", "totalPriceSet": {"shopMoney": {"amount": "52.95", "currencyCode": "GBP"}}}, "userErrors": []}}},
+  "draft_found": {"data": {"draftOrders": {"nodes": [{"id": "gid://shopify/DraftOrder/7001", "name": "#D12", "invoiceUrl": "https://example-shop.myshopify.com/12345/invoices/abc", "status": "OPEN", "reserveInventoryUntil": "2026-12-07T12:15:00Z", "totalPriceSet": {"shopMoney": {"amount": "52.95", "currencyCode": "GBP"}}, "order": null}]}}},
   "draft_open": {"data": {"draftOrder": {"id": "gid://shopify/DraftOrder/7001", "status": "OPEN", "reserveInventoryUntil": "2026-12-07T12:15:00Z", "order": null}}},
   "draft_complete": {"data": {"draftOrderComplete": {"draftOrder": {"id": "gid://shopify/DraftOrder/7001", "status": "COMPLETED", "order": {
     "id": "gid://shopify/Order/5001", "name": "#1001", "email": "sam@example.com", "createdAt": "2026-12-07T12:05:00Z", "cancelledAt": null,
@@ -38,5 +58,6 @@
     "displayFinancialStatus": "PAID", "displayFulfillmentStatus": "FULFILLED", "customAttributes": [],
     "totalPriceSet": {"shopMoney": {"amount": "52.95", "currencyCode": "GBP"}}, "fulfillments": [{"trackingInfo": [{"number": "RM123456789GB", "url": "https://www.royalmail.com/track", "company": "Royal Mail"}]}]
   }]}}},
+  "draft_deleted": {"data": {"draftOrderDelete": {"deletedId": "gid://shopify/DraftOrder/7001", "userErrors": []}}},
   "user_error": {"data": {"draftOrderCreate": {"draftOrder": null, "userErrors": [{"field": ["lineItems"], "message": "Variant is out of stock"}]}}}
 }

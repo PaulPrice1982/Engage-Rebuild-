@@ -36,7 +36,7 @@ export default async function(req:Request){
    if(order&&order.state==='reserved'&&order.payment_status==='awaiting'&&order.payment_session_id&&env.connectors.payments&&(!order.last_status_check_at||Date.now()-Date.parse(order.last_status_check_at)>STATUS_CHECK_MS)){
     await annotate(env,order.id,{event:'status_checked',source:'system',patch:{last_status_check_at:new Date().toISOString()}}).catch(()=>{});
     const status=await env.connectors.payments.getStatus(order.payment_session_id).catch(()=>null);
-    if(status?.status==='paid')order=await paymentSucceeded(env,order.id,{session_id:status.session_id,transaction_id:status.transaction_id,amount_minor:status.amount_minor,currency:status.currency,source:'status-check',key:'status:'+status.session_id+':paid'}).catch(()=>order);
+    if(status?.status==='paid')order=await paymentSucceeded(env,order.id,{session_id:status.session_id,transaction_id:status.transaction_id,amount_minor:status.amount_minor,currency:status.currency,source:'status-check',key:'status:'+status.session_id+':paid',paid_at:status.paid_at}).catch(()=>order);
     else order=await service.entities.CommerceOrder.get(order.id);
    }
    return {enabled:true,purchases_enabled:!!env.settings.purchases_enabled,payment_mode:env.settings.payment_mode,basket:basketView(basket),order:orderView(order),next:order?nextStep(env,order):null};

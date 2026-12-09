@@ -20,7 +20,10 @@ export const TEST_CATALOGUE:Item[]=[
 // The test store's own (reserved, example) web address: product links are deterministic and never leave it.
 export const TEST_STORE_ORIGIN='https://test-store.example';
 export const testProductUrl=(productId:string)=>TEST_STORE_ORIGIN+'/products/'+encodeURIComponent(String(productId).replace(/^test-/,''));
-export const TEST_DELIVERY_MINOR=395,TEST_FREE_DELIVERY_FROM=5000;
+export const TEST_DELIVERY_MINOR=395,TEST_FREE_DELIVERY_FROM=5000,TEST_EXPRESS_MINOR=795;
+// The test store's own delivery lines. Standard is the default and is free from £50. Their names carry no delivery
+// time: how long each takes is the business's own setting (Shop and payments > Delivery estimates).
+export const TEST_DELIVERY_OPTIONS=['Standard delivery','Express delivery'] as const;
 const NO_DELIVERY=/^(?:BT|GY|JE|IM)\d/i;
 
 const iso=(ms:number)=>new Date(ms).toISOString();
@@ -37,8 +40,12 @@ export function testConnectors({service,workspaceId,now=()=>Date.now(),baseUrl='
  const variantsOf=async(item:Item):Promise<Variant[]>=>{const f=await faults();const counts=await held();
   return item.variants.map(v=>{const stock=(f.stock?.[v.sku]??v.stock)-(counts[v.variant_id]||0);return {variant_id:v.variant_id,product_id:item.product_id,title:item.title,variant_title:v.variant_title,sku:v.sku,price_minor:f.price?.[v.sku]??v.price,currency:'GBP',available:Math.max(0,stock),purchasable:stock>0,checked_at:iso(now())};});};
  const product=async(item:Item):Promise<Product>=>({product_id:item.product_id,title:item.title,description:item.description,image_url:'',url:testProductUrl(item.product_id),variants:await variantsOf(item),related:item.related||[]});
- const totals=(lines:OrderLine[]):Totals=>{const subtotal=lines.reduce((sum,l)=>sum+l.unit_price_minor*l.quantity,0);const delivery=subtotal>=TEST_FREE_DELIVERY_FROM||!subtotal?0:TEST_DELIVERY_MINOR;const total=subtotal+delivery;
-  return {subtotal_minor:subtotal,delivery_minor:delivery,tax_minor:Math.round(total-total/1.2),tax_included:true,total_minor:total,currency:'GBP',delivery_label:delivery?'Standard delivery (2 to 4 working days)':'Free standard delivery (2 to 4 working days)'};};
+ const totals=(lines:OrderLine[],choice?:string):Totals=>{const subtotal=lines.reduce((sum,l)=>sum+l.unit_price_minor*l.quantity,0);
+  const standard=subtotal>=TEST_FREE_DELIVERY_FROM||!subtotal?0:TEST_DELIVERY_MINOR;
+  const options=[{title:TEST_DELIVERY_OPTIONS[0],delivery_minor:standard},{title:TEST_DELIVERY_OPTIONS[1],delivery_minor:subtotal?TEST_EXPRESS_MINOR:0}];
+  const chosen=options.find(o=>o.title.toLowerCase()===String(choice||'').trim().toLowerCase())||options[0];
+  const delivery=chosen.delivery_minor,total=subtotal+delivery;
+  return {subtotal_minor:subtotal,delivery_minor:delivery,tax_minor:Math.round(total-total/1.2),tax_included:true,total_minor:total,currency:'GBP',delivery_label:delivery?chosen.title:'Free '+chosen.title.toLowerCase(),delivery_option:chosen.title,delivery_options:options};};
  const status=(row:any):StoreOrderStatus=>({store_order_id:row.ref,order_number:row.payload.paid?row.payload.order_number:row.payload.pending_number,confirmed:!!row.payload.paid,paid:!!row.payload.paid,cancelled:!!row.payload.cancelled,financial_status:row.payload.paid?'PAID':row.payload.cancelled?'VOIDED':'PENDING',fulfilment_status:row.payload.fulfilment||'UNFULFILLED',tracking:row.payload.tracking||[],email:row.payload.email,total_minor:row.payload.total_minor,currency:'GBP',engage_order_id:row.payload.engage_order_id,created_at:row.created_date});
  const store:StoreConnector={
   manifest:{provider:'test',label:'Test store (built in)',kind:'store',catalogue:true,liveStock:true,reservation:'native',pendingOrder:true,markPaid:true,checkoutHandover:true,orderLookup:true,upsell:true,deliveryQuote:true,webhooks:['order.paid'],idempotentCalls:true,sandbox:true,notes:['No real goods or money. Use it to try the purchase journey.','Delivery to Northern Ireland, the Channel Islands and the Isle of Man is refused, to show the alternative path.']},
@@ -47,15 +54,17 @@ export function testConnectors({service,workspaceId,now=()=>Date.now(),baseUrl='
    return Promise.all(hits.slice(0,limit).map(product));},
   async getVariants(ids){const out:Variant[]=[];for(const item of TEST_CATALOGUE){const vs=await variantsOf(item);out.push(...vs.filter(v=>ids.includes(v.variant_id)));}return out;},
   async related(productId){const item=TEST_CATALOGUE.find(i=>i.product_id===productId);return Promise.all(TEST_CATALOGUE.filter(i=>item?.related?.includes(i.product_id)).map(product));},
-  async quote(lines,customer){await faults();if(customer?.postcode&&NO_DELIVERY.test(String(customer.postcode).replace(/\s/g,'')))throw new ConnectorError('The store does not deliver to that postcode.',false,'delivery_unavailable');return totals(lines);},
-  async createPendingOrder({key,engageOrderId,lines,customer,reserveUntil}){
-   const existing=(await all('order')).find(row=>row.payload.key===key);if(existing)return {store_order_id:existing.ref,store_order_number:existing.payload.pending_number,checkout_url:existing.payload.checkout_url,totals:totals(lines)};
+  async quote(lines,customer,deliveryOption){await faults();if(customer?.postcode&&NO_DELIVERY.test(String(customer.postcode).replace(/\s/g,'')))throw new ConnectorError('The store does not deliver to that postcode.',false,'delivery_unavailable');return totals(lines,deliveryOption);},
+  deliveryOptions(){return [...TEST_DELIVERY_OPTIONS];},
+  async createPendingOrder({key,engageOrderId,lines,customer,reserveUntil,totals:agreed}){
+   const priced=totals(lines,agreed?.delivery_option);
+   const existing=(await all('order')).find(row=>row.payload.key===key);if(existing)return {store_order_id:existing.ref,store_order_number:existing.payload.pending_number,checkout_url:existing.payload.checkout_url,totals:priced};
    await failIf('create_order');
    const counter=await find('counter','order-number');const n=(counter?.payload?.next||1001);await save('counter','order-number',{next:n+1});
    const ref='test-order-'+randomBytes(6).toString('hex');
    const checkout=baseUrl+'/api/commerce/test-pay?kind=store&w='+encodeURIComponent(workspaceId)+'&ref='+ref;
-   await save('order',ref,{key,engage_order_id:engageOrderId,lines,email:customer.email.toLowerCase(),pending_number:'D'+n,order_number:'#'+n,reserved_until:'',requested_until:reserveUntil,paid:false,cancelled:false,total_minor:totals(lines).total_minor,checkout_url:checkout});
-   return {store_order_id:ref,store_order_number:'D'+n,checkout_url:checkout,totals:totals(lines)};},
+   await save('order',ref,{key,engage_order_id:engageOrderId,lines,email:customer.email.toLowerCase(),pending_number:'D'+n,order_number:'#'+n,reserved_until:'',requested_until:reserveUntil,paid:false,cancelled:false,total_minor:priced.total_minor,delivery_option:priced.delivery_option,checkout_url:checkout});
+   return {store_order_id:ref,store_order_number:'D'+n,checkout_url:checkout,totals:priced};},
   async reserve({storeOrderId,lines,reserveUntil}){
    const row=await find('order',storeOrderId);if(!row)throw new ConnectorError('Unknown test order.',false,'not_found');
    if(row.payload.reserved_until)return {reservation_id:'res-'+storeOrderId,expires_at:row.payload.reserved_until};
@@ -74,7 +83,7 @@ export function testConnectors({service,workspaceId,now=()=>Date.now(),baseUrl='
   async listOrders(since){return (await all('order')).filter(r=>r.created_date>=since).map(status);},
   async productHosts(){return [new URL(TEST_STORE_ORIGIN).hostname];},
  };
- const paymentStatus=(row:any):PaymentStatus=>({session_id:row.ref,status:row.payload.status,transaction_id:row.payload.transaction_id||'',amount_minor:row.payload.amount_minor,currency:row.payload.currency,engage_order_id:row.payload.engage_order_id});
+ const paymentStatus=(row:any):PaymentStatus=>({session_id:row.ref,status:row.payload.status,transaction_id:row.payload.transaction_id||'',amount_minor:row.payload.amount_minor,currency:row.payload.currency,engage_order_id:row.payload.engage_order_id,...(row.payload.status==='paid'&&row.payload.settled_at?{paid_at:row.payload.settled_at}:{})});
  const payments:PaymentConnector={
   manifest:{provider:'test_payment',label:'Test payments (built in)',kind:'payment',paymentMethods:['test card'],hostedPayment:true,paymentElement:false,threeDSecure:true,webhooks:['payment.succeeded','payment.failed','payment.expired'],idempotentCalls:true,sandbox:true,notes:['No money moves. The test payment page offers approve, decline and a simulated 3D Secure check.']},
   async createSession({key,engageOrderId,amountMinor,currency,expiresAt}){

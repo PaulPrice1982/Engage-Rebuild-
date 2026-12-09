@@ -10,6 +10,7 @@ import {nowOf} from './state-machine.ts';
 import {StoreConnector,Variant,Totals,Customer} from './connectors/types.ts';
 import {ConnectorError} from './connectors/types.ts';
 import {formatMoney} from './money.ts';
+import {estimatedDelivery,deliveryEstimateText} from './delivery-date.ts';
 
 export const MAX_LINES=20,MAX_QUANTITY=20,QUOTE_VALID_MINUTES=10;
 export class BasketError extends Error{constructor(message:string,public code='invalid',public status=400){super(message);}}
@@ -54,7 +55,7 @@ export function setQuantity(basket:any,lineId:string,quantity:number,variant?:Va
  Object.assign(line,{quantity,...(variant?{unit_price_minor:variant.price_minor,price_checked_at:variant.checked_at}:{})});
  return {lines};
 }
-export const quoteHash=(lines:any[],totals:Totals,customer:any)=>createHash('sha256').update(JSON.stringify([lines.map(l=>[l.variant_id,l.quantity,l.unit_price_minor]),totals.subtotal_minor,totals.delivery_minor,totals.tax_minor,totals.total_minor,totals.currency,String(customer?.postcode||'').toUpperCase().replace(/\s/g,''),String(customer?.country||'').toUpperCase()])).digest('hex').slice(0,32);
+export const quoteHash=(lines:any[],totals:Totals,customer:any)=>createHash('sha256').update(JSON.stringify([lines.map(l=>[l.variant_id,l.quantity,l.unit_price_minor]),totals.subtotal_minor,totals.delivery_minor,totals.tax_minor,totals.total_minor,totals.currency,String(customer?.postcode||'').toUpperCase().replace(/\s/g,''),String(customer?.country||'').toUpperCase(),...(totals.delivery_option?[totals.delivery_option]:[])])).digest('hex').slice(0,32);
 
 // Re-reads every line's price and stock from the store and builds a quote. Lines whose price changed are updated and
 // reported; lines no longer available are reported and the quote is refused, so no consent can be given for them.
@@ -69,16 +70,31 @@ export async function buildQuote(ctx:CommerceContext,basketId:string,store:Store
   if(v.price_minor!==line.unit_price_minor)priceChanges.push({line_id:line.line_id,title:line.title,from_minor:line.unit_price_minor,to_minor:v.price_minor});
   return {...line,unit_price_minor:v.price_minor,price_checked_at:v.checked_at};});
  let totals:Totals|null=null,deliveryProblem='';
- if(!unavailable.length){try{totals=await store.quote(lines,basket.customer||null);}catch(error){if(error instanceof ConnectorError&&error.code==='delivery_unavailable')deliveryProblem=error.message;else throw error;}}
+ if(!unavailable.length){try{totals=await store.quote(lines,basket.customer||null,basket.delivery_option||undefined);}catch(error){if(error instanceof ConnectorError&&error.code==='delivery_unavailable')deliveryProblem=error.message;else throw error;}}
  const at=nowOf(ctx);
+ // The delivery estimate for the option this quote uses, from the business's own rules; null (and nothing said) when the
+ // option has no transit days set. Worked out again, and stored on the order, when the visitor pays.
+ const estimate=totals?.delivery_option?estimatedDelivery(settings,totals.delivery_option,at):null;
  return changeBasket(ctx,basketId,basket.version,()=>({lines,price_changes:priceChanges,unavailable,delivery_problem:deliveryProblem,
-  ...(totals?{quote:{hash:quoteHash(lines,totals,basket.customer),version:(Number(basket.version)||0)+1,totals,lines:lines.map((l:any)=>({line_id:l.line_id,title:l.title,variant_title:l.variant_title,quantity:l.quantity,unit_price_minor:l.unit_price_minor})),valid_until:new Date(at+QUOTE_VALID_MINUTES*60000).toISOString(),created_at:new Date(at).toISOString(),terms_url:settings.terms_url||'',returns_url:settings.returns_url||'',needs_details:!basket.customer?.email}}:{})}));
+  ...(totals?{quote:{hash:quoteHash(lines,totals,basket.customer),version:(Number(basket.version)||0)+1,totals,lines:lines.map((l:any)=>({line_id:l.line_id,title:l.title,variant_title:l.variant_title,quantity:l.quantity,unit_price_minor:l.unit_price_minor})),valid_until:new Date(at+QUOTE_VALID_MINUTES*60000).toISOString(),created_at:new Date(at).toISOString(),terms_url:settings.terms_url||'',returns_url:settings.returns_url||'',needs_details:!basket.customer?.email,delivery_estimate:estimate}}:{})}));
 }
-// Explicit consent for one exact quote (PAY-03). Refused when the quote changed, expired or is missing.
-export async function giveConsent(ctx:CommerceContext,basketId:string,quoteHashValue:string,{channel,how}:{channel:string;how:string}){
+// Two totals agree when every amount, the currency and the delivery option are the same (the rate handle may differ).
+export const sameTotals=(a:Totals|null|undefined,b:Totals|null|undefined)=>!!a&&!!b&&a.subtotal_minor===b.subtotal_minor&&a.delivery_minor===b.delivery_minor&&a.tax_minor===b.tax_minor&&a.total_minor===b.total_minor&&String(a.currency).toUpperCase()===String(b.currency).toUpperCase()&&String(a.delivery_option||'')===String(b.delivery_option||'');
+// Explicit consent for one exact quote (PAY-03). Refused when the quote changed, expired or is missing. With the store
+// given, the store works out the total again first, for the same lines, address and delivery option; if its answer
+// differs from the summary the visitor saw, the summary is rebuilt from the store's answer and consent is asked again.
+export async function giveConsent(ctx:CommerceContext,basketId:string,quoteHashValue:string,{channel,how,store,settings}:{channel:string;how:string;store?:StoreConnector;settings?:any}){
+ if(store){const basket=await ctx.service.entities.CommerceBasket.get(basketId);const quote=basket.quote;
+  // After repeated store order totals that did not match its own quote, the visitor is not asked to confirm again.
+  if(basket.checkout_blocked)throw new BasketError('The store’s checkout could not match this summary, so I will not ask you to confirm it again. A member of the team will help you finish this order.','handover',409);
+  if(quote&&quote.hash===quoteHashValue&&Number(quote.version)===Number(basket.version)){
+   const again=await store.quote(basket.lines,basket.customer||null,quote.totals.delivery_option||undefined);
+   if(!sameTotals(again,quote.totals)){await buildQuote(ctx,basketId,store,settings||{});
+    throw new BasketError('The store worked out a different total just now. Here is the new summary to confirm.','total_changed',409);}}}
  return ctx.lock('commerce-basket:'+basketId,async()=>{
   const basket=await ctx.service.entities.CommerceBasket.get(basketId);
   const quote=basket.quote;
+  if(basket.checkout_blocked)throw new BasketError('The store’s checkout could not match this summary, so I will not ask you to confirm it again. A member of the team will help you finish this order.','handover',409);
   if(!quote||quote.hash!==quoteHashValue||Number(quote.version)!==Number(basket.version))throw new BasketError('The basket or its total changed. Please check the new summary and confirm again.','consent_stale',409);
   if(Date.parse(quote.valid_until)<=nowOf(ctx))throw new BasketError('This summary has expired. Here is an updated one to confirm.','quote_expired',409);
   if(quote.needs_details&&!basket.customer?.email)throw new BasketError('Add your delivery details first.','needs_details');
@@ -99,7 +115,9 @@ export function basketView(basket:any){
  return {id:basket.id,version:basket.version,status:basket.status,
   lines:(basket.lines||[]).map((l:any)=>({line_id:l.line_id,variant_id:l.variant_id,title:l.title,variant_title:l.variant_title,quantity:l.quantity,unit_price:money(l.unit_price_minor),line_total:money(l.unit_price_minor*l.quantity),price_checked_at:l.price_checked_at,upsell:!!l.upsell})),
   item_count:(basket.lines||[]).reduce((s:number,l:any)=>s+l.quantity,0),
-  quote:basket.quote?{hash:basket.quote.hash,subtotal:money(basket.quote.totals.subtotal_minor),delivery:money(basket.quote.totals.delivery_minor),delivery_label:basket.quote.totals.delivery_label,tax:money(basket.quote.totals.tax_minor),tax_included:basket.quote.totals.tax_included,total:money(basket.quote.totals.total_minor),currency:basket.quote.totals.currency,valid_until:basket.quote.valid_until,terms_url:basket.quote.terms_url,returns_url:basket.quote.returns_url,needs_details:!basket.customer?.email}:null,
+  quote:basket.quote?{hash:basket.quote.hash,subtotal:money(basket.quote.totals.subtotal_minor),delivery:money(basket.quote.totals.delivery_minor),delivery_label:basket.quote.totals.delivery_label,tax:money(basket.quote.totals.tax_minor),tax_included:basket.quote.totals.tax_included,total:money(basket.quote.totals.total_minor),currency:basket.quote.totals.currency,valid_until:basket.quote.valid_until,terms_url:basket.quote.terms_url,returns_url:basket.quote.returns_url,needs_details:!basket.customer?.email,
+   delivery_option:basket.quote.totals.delivery_option||'',delivery_options:(basket.quote.totals.delivery_options||[]).map((o:any)=>({title:o.title,price:money(o.delivery_minor)})),
+   delivery_estimate:basket.quote.delivery_estimate||null,delivery_estimate_text:deliveryEstimateText(basket.quote.delivery_estimate)}:null,
   consent:basket.consent?{given_at:basket.consent.given_at}:null,
   customer:basket.customer?{name:basket.customer.name,email:basket.customer.email,postcode:basket.customer.postcode,city:basket.customer.city,address1:basket.customer.address1,country:basket.customer.country}:null,
   price_changes:(basket.price_changes||[]).map((p:any)=>({title:p.title,from:money(p.from_minor),to:money(p.to_minor)})),

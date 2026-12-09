@@ -10,6 +10,60 @@ import {Button} from '@/components/ui/button';
 const field='w-full rounded-sm border border-input bg-background px-2 py-1.5 text-sm';
 const when=iso=>{if(!iso)return '';try{return new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(iso)).replace(',','');}catch{return '';}};
 
+// Delivery estimates (2026-12-09): the business's own rules, from which the assistant works out "Estimated delivery"
+// for the chosen delivery option, in the order summary and the order confirmation. An option with no transit days
+// gives no estimate at all: the assistant never guesses a date.
+const DAYS=[[1,'Mon'],[2,'Tue'],[3,'Wed'],[4,'Thu'],[5,'Fri'],[6,'Sat'],[7,'Sun']];
+const numberOrBlank=v=>v===''||v===null||v===undefined?'':Number(v);
+export function deliveryRows(rules,names=[]){
+ const rows=(rules?.options||[]).map(o=>({title:o.title,min_days:o.min_days,max_days:o.max_days}));
+ const have=new Set(rows.map(r=>r.title.trim().toLowerCase()));
+ for(const name of names)if(!have.has(String(name).trim().toLowerCase())){have.add(String(name).trim().toLowerCase());rows.push({title:name,min_days:'',max_days:''});}
+ return rows;
+}
+function DeliveryEstimates({data,busy,onSave}){
+ const info=data.delivery||{},limits=info.limits||{processing_days:[0,30],transit_days:[0,30]};
+ const initial=()=>{const r=data.settings.delivery||{};return {dispatch_days:r.dispatch_days||[1,2,3,4,5],cutoff:r.cutoff||'14:00',processing_days:r.processing_days??0,options:deliveryRows(r,info.option_names),closures:(r.closures||[]).map(c=>({...c})),newOption:''};};
+ const [d,setD]=useState(initial);
+ useEffect(()=>{setD(initial());},[data]);
+ const set=(key,value)=>setD(v=>({...v,[key]:value}));
+ const setRow=(i,key,value)=>setD(v=>({...v,options:v.options.map((r,j)=>j===i?{...r,[key]:value}:r)}));
+ const setClosure=(i,key,value)=>setD(v=>({...v,closures:v.closures.map((c,j)=>j===i?{...c,[key]:value}:c)}));
+ const toggleDay=day=>set('dispatch_days',d.dispatch_days.includes(day)?d.dispatch_days.filter(x=>x!==day):[...d.dispatch_days,day].sort());
+ const save=()=>onSave({dispatch_days:d.dispatch_days,cutoff:d.cutoff,processing_days:numberOrBlank(d.processing_days),
+  options:d.options.map(r=>({title:r.title,min_days:numberOrBlank(r.min_days),max_days:numberOrBlank(r.max_days)})),
+  closures:d.closures.filter(c=>c.from).map(c=>({from:c.from,to:c.to||c.from}))});
+ return <div className="rounded-lg border p-4" aria-label="Delivery estimates">
+  <h2 className="font-medium">Delivery estimates</h2>
+  <p className="mt-1 text-sm text-muted-foreground">The assistant shows an estimated delivery date for the delivery option a visitor chooses, and on the order confirmation, worked out only from these rules. Times are UK time ({info.time_zone||'Europe/London'}). Bank holidays: {info.bank_holidays||'England and Wales'}. An option with no transit days gets no date: the assistant never guesses one.</p>
+  <fieldset className="mt-2"><legend className="text-sm">Dispatch days</legend><div className="mt-1 flex flex-wrap gap-3">
+   {DAYS.map(([day,label])=><label key={day} className="flex items-center gap-1 text-sm"><input type="checkbox" checked={d.dispatch_days.includes(day)} onChange={()=>toggleDay(day)}/>{label}</label>)}
+  </div></fieldset>
+  <label className="mt-2 grid gap-1 text-sm">Order cut-off time (orders at or after this time count from the next dispatch day)<input className={field} type="time" value={d.cutoff} onChange={e=>set('cutoff',e.target.value)}/></label>
+  <label className="mt-2 grid gap-1 text-sm">Processing days before dispatch ({limits.processing_days[0]} to {limits.processing_days[1]})<input className={field} type="number" min={limits.processing_days[0]} max={limits.processing_days[1]} value={d.processing_days} onChange={e=>set('processing_days',e.target.value)}/></label>
+  <div className="mt-3" aria-label="Transit days">
+   <p className="text-sm">Transit working days for each delivery option (Monday to Friday, not bank holidays). Names must match the delivery options your store offers{data.settings.store_provider==='shopify'?' (your Shopify shipping rate names)':''}.</p>
+   {!d.options.length&&<p className="mt-1 text-xs text-muted-foreground">No delivery options seen yet. Add the name of each option your store offers.</p>}
+   <table className="mt-1 w-full text-left text-sm"><thead><tr><th>Delivery option</th><th>Minimum days</th><th>Maximum days</th></tr></thead><tbody>
+    {d.options.map((r,i)=><tr key={i}><td>{r.title}</td>
+     <td><input aria-label={'Minimum transit days for '+r.title} className={field} type="number" min={limits.transit_days[0]} max={limits.transit_days[1]} value={r.min_days} onChange={e=>setRow(i,'min_days',e.target.value)}/></td>
+     <td><input aria-label={'Maximum transit days for '+r.title} className={field} type="number" min={limits.transit_days[0]} max={limits.transit_days[1]} value={r.max_days} onChange={e=>setRow(i,'max_days',e.target.value)}/></td></tr>)}
+   </tbody></table>
+   <div className="mt-1 flex gap-2"><input aria-label="New delivery option name" className={field} placeholder="Delivery option name, as your store shows it" value={d.newOption} onChange={e=>set('newOption',e.target.value)}/>
+    <Button type="button" variant="outline" disabled={!d.newOption.trim()} onClick={()=>setD(v=>{const name=v.newOption.replace(/\s+/g,' ').trim();const known=v.options.some(r=>r.title.trim().toLowerCase()===name.toLowerCase());return {...v,options:known?v.options:[...v.options,{title:name,min_days:'',max_days:''}],newOption:''};})}>Add option</Button></div>
+  </div>
+  <div className="mt-3" aria-label="Close-downs">
+   <p className="text-sm">Close-downs: dates with no dispatch, such as a holiday shutdown. Use the same date twice for a single day.</p>
+   {d.closures.map((c,i)=><div key={i} className="mt-1 flex items-center gap-2 text-sm">
+    <input aria-label="Close-down from" className={field} type="date" value={c.from} onChange={e=>setClosure(i,'from',e.target.value)}/>to
+    <input aria-label="Close-down to" className={field} type="date" value={c.to} onChange={e=>setClosure(i,'to',e.target.value)}/>
+    <Button type="button" variant="outline" size="sm" onClick={()=>setD(v=>({...v,closures:v.closures.filter((_,j)=>j!==i)}))}>Remove</Button></div>)}
+   <Button type="button" variant="outline" className="mt-1" onClick={()=>setD(v=>({...v,closures:[...v.closures,{from:'',to:''}]}))}>Add close-down</Button>
+  </div>
+  <Button className="mt-3" disabled={busy} onClick={save}>Save delivery estimates</Button>
+ </div>;
+}
+
 export default function ShopPaymentsSettings({workspace}){
  const [data,setData]=useState(null),[draft,setDraft]=useState(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[off,setOff]=useState(false);
  const [shopify,setShopify]=useState({shopDomain:'',accessToken:'',webhookSecret:''}),[stripe,setStripe]=useState({secretKey:'',webhookSecret:'',publishableKey:''});
@@ -79,11 +133,13 @@ export default function ShopPaymentsSettings({workspace}){
    <Button className="mt-3" disabled={busy} onClick={()=>save({payment_mode:draft.payment_mode,reservation_minutes:draft.reservation_minutes,payment_timeout_minutes:draft.payment_timeout_minutes,upsell_enabled:!!draft.upsell_enabled,terms_url:draft.terms_url||'',returns_url:draft.returns_url||''})}>Save shop settings</Button>
   </div>
 
+  <DeliveryEstimates data={data} busy={busy} onSave={delivery=>save({delivery},'Delivery estimates saved.')}/>
+
   <div className="rounded-lg border p-4" aria-label="Recent orders">
    <h2 className="font-medium">Recent orders from the assistant</h2>
    <p className="mt-1 text-sm text-muted-foreground">Your store sends confirmation emails and records each sale in its own accounts. An order shows its number only once your store confirms it.</p>
-   {!orders.length?<p className="mt-2 text-sm text-muted-foreground">No orders yet.</p>:<table className="mt-2 w-full text-left text-sm"><thead><tr><th>Date</th><th>Order</th><th>Status</th><th>Total</th></tr></thead><tbody>
-    {orders.map(o=><tr key={o.id}><td>{when(o.created_date)}</td><td>{o.order_number||o.pending_number||'Not created'}</td><td>{o.state_label}{o.state==='paid'?' (waiting for the store)':''}</td><td>{o.total}</td></tr>)}
+   {!orders.length?<p className="mt-2 text-sm text-muted-foreground">No orders yet.</p>:<table className="mt-2 w-full text-left text-sm"><thead><tr><th>Date</th><th>Order</th><th>Status</th><th>Total</th><th>Estimated delivery</th></tr></thead><tbody>
+    {orders.map(o=><tr key={o.id}><td>{when(o.created_date)}</td><td>{o.order_number||o.pending_number||'Not created'}</td><td>{o.state_label}{o.state==='paid'?' (waiting for the store)':''}</td><td>{o.total}</td><td>{o.delivery_estimate?.window||''}</td></tr>)}
    </tbody></table>}
   </div>
  </section>;

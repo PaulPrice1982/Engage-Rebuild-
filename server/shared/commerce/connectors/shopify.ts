@@ -2,8 +2,10 @@
 // their Shopify admin and gives Engage its Admin API access token and API secret (used only to verify webhooks).
 // Scopes needed: read_products, read_inventory, write_draft_orders, read_orders.
 // How the purchase maps onto Shopify:
-//  - pending order (step 7): draftOrderCreate, tagged engage-order-<id>, with reserveInventoryUntil so Shopify itself
-//    holds the stock (step 8). The draft's name (for example #D12) is the pending number.
+//  - quote: draftOrderCalculate, then again with the chosen rate as the shippingLine; shipping, tax and total are Shopify's.
+//  - pending order (step 7): draftOrderCreate with the same shippingLine, tagged engage-order-<id>, with
+//    reserveInventoryUntil so Shopify itself holds the stock (step 8). The draft's name (for example #D12) is the pending
+//    number. Its total must equal the agreed total, or the draft is deleted and nothing is charged.
 //  - Stripe payment mode: on payment, draftOrderComplete(paymentPending:false) marks it paid and Shopify issues the real
 //    order (for example #1001), its accounting sync and its confirmation email (steps 11 to 16).
 //  - Store checkout mode: the draft's invoiceUrl is Shopify's own checkout for the built basket; Shopify reports the
@@ -65,7 +67,17 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
  const address=(c:any)=>c?{firstName:String(c.name||'').split(' ')[0]||'',lastName:String(c.name||'').split(' ').slice(1).join(' ')||String(c.name||''),address1:c.address1,address2:c.address2||'',city:c.city,zip:c.postcode,countryCode:String(c.country||'GB').toUpperCase(),phone:c.phone||undefined}:undefined;
  const orderStatus=(node:any):StoreOrderStatus=>({store_order_id:node.id,order_number:node.name,confirmed:true,paid:['PAID','PARTIALLY_REFUNDED','REFUNDED'].includes(node.displayFinancialStatus),cancelled:!!node.cancelledAt,financial_status:node.displayFinancialStatus||'',fulfilment_status:node.displayFulfillmentStatus||'',tracking:(node.fulfillments||[]).flatMap((f:any)=>(f.trackingInfo||[]).map((t:any)=>({number:t.number||'',url:t.url||'',company:t.company||''}))),email:String(node.email||'').toLowerCase(),total_minor:node.totalPriceSet?toMinor(node.totalPriceSet.shopMoney.amount):undefined,currency:node.totalPriceSet?.shopMoney?.currencyCode,engage_order_id:(node.customAttributes||[]).find((a:any)=>a.key==='engage_order_id')?.value||'',created_at:node.createdAt});
  const ORDER_FIELDS='id name email createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus customAttributes{ key value } totalPriceSet{ shopMoney{ amount currencyCode } } fulfillments(first:5){ trackingInfo{ number url company } }';
- const findDraft=async(engageOrderId:string)=>(await gql('query($q:String!){ draftOrders(first:1, query:$q){ nodes{ id name invoiceUrl status reserveInventoryUntil order{ id name } } } }',{q:'tag:engage-order-'+engageOrderId})).draftOrders.nodes[0]||null;
+ const DRAFT_FIELDS='id name invoiceUrl status reserveInventoryUntil totalPriceSet{ shopMoney{ amount currencyCode } }';
+ const findDraft=async(engageOrderId:string)=>(await gql('query($q:String!){ draftOrders(first:1, query:$q){ nodes{ '+DRAFT_FIELDS+' order{ id name } } } }',{q:'tag:engage-order-'+engageOrderId})).draftOrders.nodes[0]||null;
+ // ShippingLineInput (Admin GraphQL 2025-01): the rate's handle from availableShippingRates when there is one, otherwise
+ // a custom line with the rate's title and price.
+ // draftOrderDelete; a draft that no longer exists counts as removed.
+ const removeDraft=async(id:string)=>{const data=await gql('mutation($input:DraftOrderDeleteInput!){ draftOrderDelete(input:$input){ deletedId userErrors{ field message } } }',{input:{id}});
+  const errors=data.draftOrderDelete?.userErrors||[];if(errors.length&&!errors.some((e:any)=>/not exist|not found/i.test(e.message)))userErrors(data.draftOrderDelete);};
+ const deleteDraft=(id:string)=>removeDraft(id).then(()=>true,()=>false);
+ const shippingLineFor=(handle:string|undefined,title:string,minor:number)=>handle?{shippingRateHandle:handle}:{title,price:fromMinor(minor)};
+ const calculate=async(input:Record<string,unknown>)=>{const data=await gql('mutation($input:DraftOrderInput!){ draftOrderCalculate(input:$input){ calculatedDraftOrder{ subtotalPriceSet{ shopMoney{ amount currencyCode } } totalTaxSet{ shopMoney{ amount } } totalShippingPriceSet{ shopMoney{ amount } } totalPriceSet{ shopMoney{ amount currencyCode } } taxesIncluded shippingLine{ title } availableShippingRates{ handle title price{ amount } } } userErrors{ field message } } }',{input});
+  userErrors(data.draftOrderCalculate);return data.draftOrderCalculate.calculatedDraftOrder;};
  return {
   manifest:{provider:'shopify',label:'Shopify',kind:'store',catalogue:true,liveStock:true,reservation:'native',pendingOrder:true,markPaid:true,checkoutHandover:true,orderLookup:true,upsell:false,deliveryQuote:true,webhooks:['orders/paid','orders/cancelled','draft_orders/update'],idempotentCalls:false,sandbox:false,notes:['Stock is held by a Shopify draft order until the reservation time ends.','Shopify sends the order confirmation email and syncs the sale to accounting.','Retries look up the existing draft first, because Shopify draft orders take no idempotency key.']},
   async searchProducts(query,limit){
@@ -76,19 +88,46 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
    return data.products.nodes.filter((p:any)=>p.status==='ACTIVE').map((p:any):Product=>({product_id:p.id,title:p.title,description:p.description||'',image_url:p.featuredImage?.url||'',url:productUrl(p),variants:p.variants.nodes.map((v:any)=>variant({...v,product:{id:p.id,title:p.title}},cur))}));},
   async getVariants(ids){if(!ids.length)return [];const cur=await shopCurrency();const data=await gql('query($ids:[ID!]!){ nodes(ids:$ids){ ... on ProductVariant { '+VARIANT_FIELDS+' } } }',{ids:ids.map(id=>gid('ProductVariant',id))});return data.nodes.filter(Boolean).map((v:any)=>variant(v,cur));},
   async related(){return [];},
-  async quote(lines,customer):Promise<Totals>{
-   const data=await gql('mutation($input:DraftOrderInput!){ draftOrderCalculate(input:$input){ calculatedDraftOrder{ subtotalPriceSet{ shopMoney{ amount currencyCode } } totalTaxSet{ shopMoney{ amount } } totalShippingPriceSet{ shopMoney{ amount } } totalPriceSet{ shopMoney{ amount currencyCode } } taxesIncluded availableShippingRates{ handle title price{ amount } } } userErrors{ field message } } }',{input:{lineItems:lineItems(lines),...(customer?.postcode?{shippingAddress:address(customer)}:{})}});
-   userErrors(data.draftOrderCalculate);const c=data.draftOrderCalculate.calculatedDraftOrder;
-   if(customer?.postcode&&Array.isArray(c.availableShippingRates)&&!c.availableShippingRates.length)throw new ConnectorError('The store does not deliver to that address.',false,'delivery_unavailable');
-   const rate=(c.availableShippingRates||[])[0];const delivery=rate?toMinor(rate.price.amount):toMinor(c.totalShippingPriceSet?.shopMoney?.amount||'0');
-   const subtotal=toMinor(c.subtotalPriceSet.shopMoney.amount),tax=toMinor(c.totalTaxSet?.shopMoney?.amount||'0');
-   return {subtotal_minor:subtotal,delivery_minor:delivery,tax_minor:tax,tax_included:c.taxesIncluded===true,total_minor:subtotal+delivery+(c.taxesIncluded?0:tax),currency:c.totalPriceSet.shopMoney.currencyCode,delivery_label:rate?.title||'Delivery'};},
+  // The chosen rate is sent to Shopify, never only remembered here. The first draftOrderCalculate lists the rates Shopify
+  // offers for this basket and address; the visitor's choice (by title, else the first) is then sent back as the draft's
+  // shippingLine (its shippingRateHandle, or its title and price when Shopify gives no handle) and Shopify calculates
+  // again. Shipping, tax and the total all come from that second answer, so the summary shows exactly what Shopify
+  // will put on the draft order.
+  async quote(lines,customer,deliveryOption):Promise<Totals>{
+   // The same fields that can change price or tax as draftOrderCreate sends: the lines, the email (the customer, and so
+   // any customer-specific tax or price) and the shipping address. Tags, note, attributes and the hold do not.
+   const base={lineItems:lineItems(lines),...(customer?.email?{email:customer.email}:{}),...(customer?.postcode?{shippingAddress:address(customer)}:{})};
+   const first=await calculate(base);
+   if(customer?.postcode&&Array.isArray(first.availableShippingRates)&&!first.availableShippingRates.length)throw new ConnectorError('The store does not deliver to that address.',false,'delivery_unavailable');
+   const rates=(first.availableShippingRates||[]).filter((r:any)=>r&&typeof r.title==='string');
+   const wanted=String(deliveryOption||'').replace(/\s+/g,' ').trim().toLowerCase();
+   const rate=rates.find((r:any)=>r.title.replace(/\s+/g,' ').trim().toLowerCase()===wanted)||rates[0];
+   const c=rate?await calculate({...base,shippingLine:shippingLineFor(rate.handle,rate.title,toMinor(rate.price.amount))}):first;
+   // Shopify names the shipping line it applied; none (null) or a different one means the choice did not take, so
+   // nothing is quoted.
+   if(rate&&(!c.shippingLine||typeof c.shippingLine.title!=='string'||c.shippingLine.title.replace(/\s+/g,' ').trim().toLowerCase()!==rate.title.replace(/\s+/g,' ').trim().toLowerCase()))throw new ConnectorError('Shopify did not apply the chosen delivery rate.',false,'rate_not_applied');
+   const charged=toMinor(c.totalShippingPriceSet?.shopMoney?.amount||'0');
+   return {subtotal_minor:toMinor(c.subtotalPriceSet.shopMoney.amount),delivery_minor:charged,tax_minor:toMinor(c.totalTaxSet?.shopMoney?.amount||'0'),tax_included:c.taxesIncluded===true,
+    total_minor:toMinor(c.totalPriceSet.shopMoney.amount),currency:c.totalPriceSet.shopMoney.currencyCode,delivery_label:rate?.title||'Delivery',delivery_option:rate?.title||'',delivery_handle:rate?.handle||'',
+    // The rate's own price, sent again as the custom shipping line's price when there is no handle (create sends the same).
+    delivery_rate_minor:rate?toMinor(rate.price.amount):0,
+    // The chosen option shows what Shopify charges for it after calculating; the others show the price Shopify lists.
+    delivery_options:rates.map((r:any)=>({title:r.title,delivery_minor:r===rate?charged:toMinor(r.price.amount),handle:r.handle||''}))};},
+  // The draft carries the same shipping line the quote was calculated with. Shopify's own total for the draft must equal
+  // the total the visitor agreed; if it does not, the draft is deleted and nothing goes on to payment.
   async createPendingOrder({engageOrderId,lines,customer,reserveUntil,totals}){
    const existing=await findDraft(engageOrderId);
-   if(existing)return {store_order_id:existing.id,store_order_number:existing.name,checkout_url:existing.invoiceUrl,reservation_id:existing.id,reservation_expires_at:existing.reserveInventoryUntil||reserveUntil};
-   const data=await gql('mutation($input:DraftOrderInput!){ draftOrderCreate(input:$input){ draftOrder{ id name invoiceUrl reserveInventoryUntil } userErrors{ field message } } }',{input:{lineItems:lineItems(lines),email:customer.email,shippingAddress:address(customer),reserveInventoryUntil:reserveUntil,tags:['engage','engage-order-'+engageOrderId],note:'Created by Detent Engage (order '+engageOrderId+').',customAttributes:[{key:'engage_order_id',value:engageOrderId}],...(totals.delivery_minor?{shippingLine:{title:totals.delivery_label,price:fromMinor(totals.delivery_minor)}}:{})}});
-   userErrors(data.draftOrderCreate);const d=data.draftOrderCreate.draftOrder;
-   return {store_order_id:d.id,store_order_number:d.name,checkout_url:d.invoiceUrl,reservation_id:d.id,reservation_expires_at:d.reserveInventoryUntil||reserveUntil};},
+   const checked=async(d:any)=>{const total=d.totalPriceSet?.shopMoney;
+    if(!total||toMinor(total.amount)!==totals.total_minor||String(total.currencyCode||'').toUpperCase()!==String(totals.currency||'').toUpperCase()){
+     const error:any=new ConnectorError('Shopify worked out a different total for the order.',false,'total_changed');
+     // A draft that could not be deleted is named on the error, so the order code retries and, failing that, flags it.
+     if(!await deleteDraft(d.id))error.release_failed=d.id;
+     throw error;}
+    return {store_order_id:d.id,store_order_number:d.name,checkout_url:d.invoiceUrl,reservation_id:d.id,reservation_expires_at:d.reserveInventoryUntil||reserveUntil};};
+   if(existing)return checked(existing);
+   const shipping=totals.delivery_handle||totals.delivery_option||totals.delivery_minor?{shippingLine:shippingLineFor(totals.delivery_handle,totals.delivery_option||totals.delivery_label,totals.delivery_rate_minor??totals.delivery_minor)}:{};
+   const data=await gql('mutation($input:DraftOrderInput!){ draftOrderCreate(input:$input){ draftOrder{ '+DRAFT_FIELDS+' } userErrors{ field message } } }',{input:{lineItems:lineItems(lines),email:customer.email,shippingAddress:address(customer),reserveInventoryUntil:reserveUntil,tags:['engage','engage-order-'+engageOrderId],note:'Created by Detent Engage (order '+engageOrderId+').',customAttributes:[{key:'engage_order_id',value:engageOrderId}],...shipping}});
+   userErrors(data.draftOrderCreate);return checked(data.draftOrderCreate.draftOrder);},
   // Shopify reserves as part of the draft order; this confirms the hold is still there.
   async reserve({storeOrderId,reserveUntil}){const data=await gql('query($id:ID!){ draftOrder(id:$id){ id status reserveInventoryUntil } }',{id:storeOrderId});
    if(!data.draftOrder||data.draftOrder.status!=='OPEN')throw new ConnectorError('The Shopify draft order is no longer open.',false,'not_found');
@@ -99,8 +138,7 @@ export function shopifyConnector({shop,token,fetch:doFetch=globalThis.fetch,now=
    const data=await gql('mutation($id:ID!){ draftOrderComplete(id:$id, paymentPending:false){ draftOrder{ id status order{ '+ORDER_FIELDS+' } } userErrors{ field message } } }',{id:storeOrderId});
    userErrors(data.draftOrderComplete);const order=data.draftOrderComplete.draftOrder?.order;
    if(!order)throw new ConnectorError('Shopify did not return the paid order.');return orderStatus(order);},
-  async cancelPendingOrder({storeOrderId}){const data=await gql('mutation($input:DraftOrderDeleteInput!){ draftOrderDelete(input:$input){ deletedId userErrors{ field message } } }',{input:{id:storeOrderId}});
-   const errors=data.draftOrderDelete?.userErrors||[];if(errors.length&&!errors.some((e:any)=>/not exist|not found/i.test(e.message)))userErrors(data.draftOrderDelete);},
+  async cancelPendingOrder({storeOrderId}){await removeDraft(storeOrderId);},
   async getOrder(id){
    if(String(id).includes('/DraftOrder/')){const data=await gql('query($id:ID!){ draftOrder(id:$id){ id name status order{ '+ORDER_FIELDS+' } } }',{id});const d=data.draftOrder;if(!d)return null;
     if(d.order)return orderStatus(d.order);return {store_order_id:d.id,order_number:d.name,confirmed:false,paid:false,cancelled:false,financial_status:'PENDING',fulfilment_status:'',tracking:[]};}

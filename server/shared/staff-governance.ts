@@ -86,7 +86,7 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'customer.subject_exported':'One person’s data exported (subject access)','customer.subject_erased':'One person’s data erased',
  'customer.user_added':'Customer user added','customer.user_role_changed':'Customer user role changed','customer.user_removed':'Customer user removed',
  'customer.owner_transferred':'Primary admin transferred','customer.user_invited':'Invitation sent','customer.user_deactivated':'Customer user deactivated','customer.user_reactivated':'Customer user reactivated',
- 'customer.staff_controls_saved':'Staff controls saved','customer.feature_on':'Feature switched on for this customer','customer.feature_off':'Feature switched off for this customer','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
+ 'customer.staff_controls_saved':'Staff controls saved','customer.feature_on':'Feature switched on for this customer','customer.feature_off':'Feature switched off for this customer','customer.commerce_live_checks':'Shop and payments switched on: live checks status recorded','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
  'customer.ai_settings_saved':'AI and voice settings saved','customer.usage_settings_saved':'Usage and data settings saved','customer.commercial_request_status':'Upgrade or credit request status changed',
  'customer.pilot_issued':'Pilot access issued','customer.pilot_revoked':'Pilot access revoked','customer.settings_saved_by_staff':'Assistant settings saved by staff',
  'platform.pilot_toggled':'Pilot access switched','platform.speed_reference_saved':'Speed reference saved','platform.guardrails_saved':'Guardrails saved',

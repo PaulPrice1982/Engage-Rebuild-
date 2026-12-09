@@ -11,6 +11,7 @@ import {ConnectorError} from './connectors/types.ts';
 import {Product,Variant} from './connectors/types.ts';
 import {formatMoney} from './money.ts';
 import {nowOf,STATE_LABELS} from './state-machine.ts';
+import {optionKey,formatDeliveryWindow,deliveryEstimateText} from './delivery-date.ts';
 
 const id=z.string().min(1).max(200).regex(/^[A-Za-z0-9_:/.#-]+$/);
 const qty=z.number().int().min(0).max(20);
@@ -22,6 +23,7 @@ export const TOOL_SCHEMAS={
  basket_remove:z.object({line_id:id,expected_version:z.number().int().min(0).optional()}).strict(),
  get_basket:z.object({}).strict(),
  get_quote:z.object({expected_version:z.number().int().min(0).optional()}).strict(),
+ choose_delivery:z.object({option:z.string().trim().min(1).max(120),expected_version:z.number().int().min(0).optional()}).strict(),
  decline_offer:z.object({}).strict(),
  order_status:z.object({order_number:z.string().trim().min(2).max(20).regex(/^#?[A-Za-z0-9-]+$/),email:z.string().trim().email().max(254)}).strict(),
  set_details:z.object({customer:z.object({name:z.string(),email:z.string(),phone:z.string().optional(),address1:z.string(),address2:z.string().optional(),city:z.string(),postcode:z.string(),country:z.string().optional()}).strict(),expected_version:z.number().int().min(0).optional()}).strict(),
@@ -34,10 +36,10 @@ export const TOOL_SCHEMAS={
 export type ToolName=keyof typeof TOOL_SCHEMAS;
 // What the model may propose. Consent, details, checkout, retry and cancel come only from the visitor's own action or
 // words, checked by the server, never from the model.
-export const MODEL_TOOLS:ToolName[]=['search_products','get_product','basket_add','basket_update','basket_remove','get_basket','get_quote','decline_offer','order_status'];
+export const MODEL_TOOLS:ToolName[]=['search_products','get_product','basket_add','basket_update','basket_remove','get_basket','get_quote','choose_delivery','decline_offer','order_status'];
 export const WIDGET_TOOLS:ToolName[]=Object.keys(TOOL_SCHEMAS) as ToolName[];
 export const READ_ONLY:ToolName[]=['search_products','get_product','get_basket','order_status','order'];
-const PURCHASE_TOOLS:ToolName[]=['basket_add','basket_update','basket_remove','get_quote','set_details','give_consent','start_checkout','retry_payment'];
+const PURCHASE_TOOLS:ToolName[]=['basket_add','basket_update','basket_remove','get_quote','choose_delivery','set_details','give_consent','start_checkout','retry_payment'];
 
 export type ToolSession={env:CommerceEnv;workspaceId:string;conversationId:string;channel:'text'|'voice';origin:'model'|'widget'};
 export type ToolResult={ok:boolean;tool:ToolName|string;code?:string;message?:string;data?:any;basket?:any;order?:any;next?:any;offered?:string[]};
@@ -96,9 +98,20 @@ export async function runTool(session:ToolSession,name:string,args:unknown):Prom
     const basket=await basketFor(false);if(!basket?.lines?.length)return {ok:false,tool,code:'empty',message:'Your basket is empty.'};
     const quoted=await buildQuote(env,basket.id,store,env.settings,a.expected_version);
     return {ok:true,tool,basket:basketView(quoted)};}
+   // The visitor picks one of the delivery options the store offered for this basket and address (never one the store
+   // did not offer). The summary is rebuilt from live prices with that option, so any earlier consent no longer counts.
+   case 'choose_delivery':{
+    const basket=await basketFor(false);if(!basket?.lines?.length)return {ok:false,tool,code:'empty',message:'Your basket is empty.'};
+    const offered=basket.quote?.totals?.delivery_options||[];
+    if(!offered.length)return {ok:false,tool,code:'no_options',message:'Check the total first to see the delivery options for your address.',basket:basketView(basket)};
+    const match=offered.find((o:any)=>optionKey(o.title)===optionKey(a.option));
+    if(!match)return {ok:false,tool,code:'not_offered',message:'That delivery option is not offered for this basket. Choose one of: '+offered.map((o:any)=>o.title).join(', ')+'.',basket:basketView(basket)};
+    await changeBasket(env,basket.id,a.expected_version,()=>({delivery_option:match.title}));
+    const quoted=await buildQuote(env,basket.id,store,env.settings);
+    return {ok:true,tool,data:{chosen:match.title},basket:basketView(quoted)};}
    case 'give_consent':case 'start_checkout':{
     const basket=await basketFor(false);if(!basket)return {ok:false,tool,code:'empty',message:'Your basket is empty.'};
-    if(tool==='give_consent')await giveConsent(env,basket.id,a.quote_hash,{channel:session.channel,how:'button'});
+    if(tool==='give_consent')await giveConsent(env,basket.id,a.quote_hash,{channel:session.channel,how:'button',store,settings:env.settings});
     else if(basket.consent?.quote_hash!==a.quote_hash)return {ok:false,tool,code:'consent_required',message:'Please confirm the order summary first.',basket:basketView(basket)};
     const result=await startCheckout(env,basket.id,{channel:session.channel});
     return {ok:true,tool,order:orderView(result.order),next:result.next,basket:basketView(await env.service.entities.CommerceBasket.get(basket.id))};}
@@ -147,5 +160,6 @@ async function orderStatus(session:ToolSession,orderNumber:string,email:string):
 }
 export function orderView(order:any){
  if(!order)return null;
- return {id:order.id,state:order.state,state_label:STATE_LABELS[order.state as keyof typeof STATE_LABELS],total:formatMoney(order.amount_minor,order.currency),pending_number:order.store_order_number||'',order_number:order.state==='complete'?order.confirmed_order_number:'',payment_status:order.payment_status,reserved_until:clock(order.reservation_expires_at),lines:(order.lines||[]).map((l:any)=>({title:l.title,variant_title:l.variant_title,quantity:l.quantity,unit_price:formatMoney(l.unit_price_minor,order.currency)}))};
+ return {id:order.id,state:order.state,state_label:STATE_LABELS[order.state as keyof typeof STATE_LABELS],total:formatMoney(order.amount_minor,order.currency),pending_number:order.store_order_number||'',order_number:order.state==='complete'?order.confirmed_order_number:'',payment_status:order.payment_status,reserved_until:clock(order.reservation_expires_at),
+  delivery_option:order.totals?.delivery_option||'',delivery_estimate:order.delivery_estimate?{earliest:order.delivery_estimate.earliest,latest:order.delivery_estimate.latest,window:formatDeliveryWindow(order.delivery_estimate),text:deliveryEstimateText(order.delivery_estimate)}:null,lines:(order.lines||[]).map((l:any)=>({title:l.title,variant_title:l.variant_title,quantity:l.quantity,unit_price:formatMoney(l.unit_price_minor,order.currency)}))};
 }

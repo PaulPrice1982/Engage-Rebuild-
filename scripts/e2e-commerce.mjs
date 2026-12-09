@@ -7,8 +7,10 @@
 // Environment (all optional): E2E_API_PORT (3108), E2E_WEB_PORT (5208), E2E_DIR (a fresh folder under the system temp
 // folder), CHROME_PATH (/usr/bin/google-chrome), E2E_KEEP=1 keeps the scratch folder for inspection.
 // The journey: ask for a product, add it, see the upsell and decline it, check the total, add delivery details,
-// answer "yes" (read back, not treated as consent), tick and place the order, pay on the test payment page in a new
-// window, come back to the same conversation, see the store's confirmed order number, then reload and see it again.
+// see the estimated delivery for the chosen delivery option, choose another option and back, answer "yes" (read back,
+// not treated as consent), tick and place the order, pay on the test payment page in a new window, come back to the same
+// conversation, see the store's confirmed order number with the estimated delivery (also stored on the order), then
+// reload and see it again.
 import {spawn} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -51,7 +53,9 @@ const owner='shop-owner@e2e.invalid';
 const ws=await entity('Workspace').create({business_name:'Test Pottery Shop',owner_email:owner,status:'active',customer_state:'active',agent_name:'Sam',
  embed_key:'ek_e2e_'+randomBytes(8).toString('hex'),onboarding:{status:'complete'},daily_message_limit:1000,access_mode:'public',
  allowed_origins:[process.env.PUBLIC_ORIGIN],access_version:'',voice_enabled:false,capabilities:['commerce_v1']});
+// Delivery estimates (2026-12-09): transit days for the test store's two delivery lines.
 await entity('CommerceSettings').create({workspace_id:ws.id,...DEFAULT_SETTINGS,purchases_enabled:true,store_provider:'test',payment_mode:'test_payment',
+ delivery:{dispatch_days:[1,2,3,4,5],cutoff:'14:00',processing_days:0,closures:[],options:[{title:'Standard delivery',min_days:2,max_days:4},{title:'Express delivery',min_days:1,max_days:1}]},
  test_webhook_secret_cipher:sealCredential(ws.id,'test_webhook_secret',randomBytes(32).toString('hex'))});
 console.log(JSON.stringify({key:ws.embed_key,workspaceId:ws.id}));
 await closeDatabase();
@@ -113,6 +117,20 @@ try{
  const summaryText=await summary.innerText();
  check(/£28\.95/.test(summaryText),'the summary shows the total with delivery (£28.95)');
  check(!/\u2014/.test(summaryText),'the summary has no em dash');
+ // The estimate comes from the rules seeded above and the real clock, so only its form is checked here; the dates
+ // themselves are covered by tests/server/delivery-date.test.ts.
+ const ESTIMATE=/Estimated delivery: (?:between )?(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}/;
+ const estimateIn=async()=>(await summary.locator('[aria-label="Estimated delivery"]').innerText({timeout:5000})).trim();
+ const standardEstimate=await estimateIn();
+ check(/^Estimated delivery: between \w{3} \d{1,2} (?:\w{3} )?and \w{3} \d{1,2} \w{3}\.$/.test(standardEstimate),'the summary shows the estimated delivery for Standard delivery (2 to 4 working days): '+standardEstimate);
+ await summary.getByRole('radio',{name:/Express delivery/}).click();
+ await until(async()=>/£32\.95/.test(await summary.innerText()),15000,'the Express delivery total');
+ const expressEstimate=await estimateIn();
+ check(/^Estimated delivery: \w{3} \d{1,2} \w{3}\.$/.test(expressEstimate),'choosing Express delivery shows its own estimate: '+expressEstimate);
+ check(!/guarantee/i.test(await summary.innerText()),'the estimate is never called guaranteed');
+ await summary.getByRole('radio',{name:/Standard delivery/}).click();
+ await until(async()=>/£28\.95/.test(await summary.innerText()),15000,'back to Standard delivery');
+ check(await estimateIn()===standardEstimate,'going back to Standard delivery shows its estimate again');
  const place=page.getByRole('button',{name:/Place order for £28\.95/});
  check(await place.isDisabled(),'Place order stays disabled until consent is ticked');
 
@@ -138,6 +156,15 @@ try{
  const confirmed=await order.innerText();
  check(/Your order \S+/.test(confirmed),'the store\'s order number is shown after payment');
  check(/The shop will email your confirmation\./.test(confirmed),'the store sends the confirmation, not Engage');
+ check(new RegExp('Order number #\\d+\\. '+ESTIMATE.source).test(confirmed),'the confirmation gives the order number and the estimated delivery date');
+ await until(async()=>new RegExp('Order number #\\d+\\. '+ESTIMATE.source).test(await page.locator('[role="log"][aria-label="Conversation"]').innerText()),15000,'the confirmation in the conversation');
+ check(true,'the confirmation with the estimated delivery is in the conversation');
+ const stored=JSON.parse((await run(['--import','tsx','--input-type=module','-e',`
+import {entity,closeDatabase} from './server/runtime/store.ts';
+const [o]=await entity('CommerceOrder').filter({workspace_id:${JSON.stringify(seeded.workspaceId)}},'-created_date',1);
+console.log(JSON.stringify({state:o.state,option:o.totals?.delivery_option,estimate:o.delivery_estimate}));
+await closeDatabase();`],{wait:true})).split('\n').find(line=>line.startsWith('{"state"')));
+ check(stored.state==='complete'&&stored.option==='Standard delivery'&&/^\d{4}-\d{2}-\d{2}$/.test(stored.estimate?.earliest)&&stored.estimate.latest>stored.estimate.earliest&&confirmed.includes(stored.estimate.text),'the estimate is stored on the order ('+stored.estimate?.earliest+' to '+stored.estimate?.latest+') and is the one shown');
 
  await page.reload({waitUntil:'domcontentloaded'});
  await until(async()=>(await page.locator('[aria-label="Your order"]').getAttribute('data-order-state'))==='complete',30000,'the order after reload');

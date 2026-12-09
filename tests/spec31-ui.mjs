@@ -1052,6 +1052,31 @@ const job=(patch={})=>({id:'j1',type:'knowledge_upload',status:'processing',file
  const offOrderCalls=[];const offOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{offOrderCalls.push(body.action);throw Object.assign(new Error('off'),{response:{data:{error:'Shop and payments is not switched on for this workspace.',featureOff:true}}});}}}});
  let offOrdersTree=offOrders.render(props);await flush();await flush();offOrdersTree=offOrders.render(props);
  check(words(offOrdersTree).includes('not switched on for this customer, so there are no orders')&&!nodes(offOrdersTree).some(n=>n.props?.role==='alert')&&offOrderCalls.length===1,'with commerce off, staff Orders shows a plain notice, not an error');
+ // Delivery estimates (2026-12-09): dispatch days (Monday to Friday by default), the cut-off, processing days, transit
+ // days for each delivery option the store offers and close-downs are saved together; the staff order list and an
+ // order's trail show the estimate stored on the order.
+ const saved=[];const deliveryData={settings:{store_provider:'test',delivery:{dispatch_days:[1,2,3,4,5],cutoff:'14:00',processing_days:0,options:[{title:'Express delivery',min_days:1,max_days:1}],closures:[]}},
+  delivery:{option_names:['Standard delivery','Express delivery'],limits:{processing_days:[0,30],transit_days:[0,30]},time_zone:'Europe/London',bank_holidays:'England and Wales, 2026 to 2028'}};
+ const estimates=mount('src/components/commerce/ShopPaymentsSettings.jsx','DeliveryEstimates',{...components});
+ const dprops={data:deliveryData,busy:false,onSave:value=>saved.push(value)};
+ let dTree=estimates.render(dprops);dTree=estimates.render(dprops);
+ const boxes=nodes(dTree).filter(n=>n.type==='input'&&n.props.type==='checkbox');
+ check(boxes.length===7&&boxes.slice(0,5).every(b=>b.props.checked)&&!boxes[5].props.checked&&!boxes[6].props.checked,'dispatch days are Monday to Sunday tick boxes, Monday to Friday ticked');
+ check(nodes(dTree).find(n=>n.type==='input'&&n.props.type==='time').props.value==='14:00'&&words(dTree).includes('England and Wales, 2026 to 2028')&&words(dTree).includes('never guesses'),'the cut-off, the bank holidays used and the no-guessing rule are shown');
+ const field=label=>nodes(dTree).find(n=>n.type==='input'&&n.props['aria-label']===label);
+ check(words(dTree).includes('Express delivery')&&words(dTree).includes('Standard delivery')&&field('Minimum transit days for Express delivery').props.value===1&&field('Minimum transit days for Standard delivery').props.value==='','every delivery option the store offers is listed, set or not');
+ boxes[5].props.onChange();dTree=estimates.render(dprops);
+ field('Minimum transit days for Standard delivery').props.onChange({target:{value:'2'}});field('Maximum transit days for Standard delivery').props.onChange({target:{value:'4'}});
+ byText(dTree,'Add close-down').props.onClick();dTree=estimates.render(dprops);
+ field('Close-down from').props.onChange({target:{value:'2026-12-24'}});dTree=estimates.render(dprops);
+ byText(dTree,'Save delivery estimates').props.onClick();
+ check(JSON.stringify(saved.at(-1))===JSON.stringify({dispatch_days:[1,2,3,4,5,6],cutoff:'14:00',processing_days:0,options:[{title:'Express delivery',min_days:1,max_days:1},{title:'Standard delivery',min_days:2,max_days:4}],closures:[{from:'2026-12-24',to:'2026-12-24'}]}),'delivery estimate rules are saved together, with a single close-down day');
+ const estimateOrders=mount('src/components/commerce/CommerceOrdersPanel.jsx','CommerceOrdersPanel',{...components,base44:{functions:{invoke:async(name,body)=>{if(body.action==='orders')return {data:{orders:[{id:'o1',created_date:'2026-12-07T12:00:00Z',order_number:'#1001',pending_number:'D1001',state:'complete',state_label:'Complete',total:'£32.95',payment_mode:'test_payment',cancel_reason:'',store_status:'confirmed',delivery_option:'Express delivery',delivery_estimate:{earliest:'2026-12-08',latest:'2026-12-08',window:'Tue 8 Dec',text:'Estimated delivery: Tue 8 Dec'}}]}};
+  if(body.action==='exceptions')return {data:{exceptions:[]}};if(body.action==='order')return {data:{order:{id:'o1',order_number:'#1001',delivery_option:'Express delivery',delivery_estimate:{earliest:'2026-12-08',latest:'2026-12-08',window:'Tue 8 Dec',text:'Estimated delivery: Tue 8 Dec'},payment_sessions:[]},events:[],trailIntact:true}};throw new Error('unexpected '+body.action);}}}});
+ let eTree=estimateOrders.render(props);await flush();await flush();await flush();eTree=estimateOrders.render(props);
+ check(words(eTree).includes('Estimated delivery')&&words(eTree).includes('Tue 8 Dec'),'the staff order list shows each order’s estimated delivery');
+ await byText(eTree,'Trail').props.onClick();eTree=estimateOrders.render(props);
+ check(words(eTree).includes('Delivery: Express delivery. Estimated delivery: Tue 8 Dec (worked out from the delivery estimate settings when the order was paid).'),'an order’s trail shows the stored estimate and where it came from');
 }
 // v0.7 knowledge stream: Add instant reply, Import replies (CSV preview before saving) and the Knowledge page's Find
 // suggestions panel (questions knowledge does not answer yet, from conversations and uploads).

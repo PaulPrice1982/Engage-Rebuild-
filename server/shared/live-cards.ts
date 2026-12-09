@@ -5,7 +5,7 @@
 // - show_pages: pages from this business's own crawled website (approved sources, approved domains only).
 // - search_catalogue: listings from this business's catalogue (server/shared/catalogue.ts), with price and attribute filters.
 // - the commerce model tools (search_products, get_product, basket_add, basket_update, basket_remove, get_basket,
-//   get_quote, decline_offer) when commerce is available: the same validated runTool, the same basket and the same
+//   get_quote, choose_delivery, decline_offer) when commerce is available: the same validated runTool, the same basket and the same
 //   purchases switch as the shop panel.
 //
 // The model gets a short summary of each result; the cards themselves are built on the server from this workspace's own
@@ -16,7 +16,7 @@ import {cardsEnabled,pageCards,productCardFrom,listingCardFrom,checkedCards,filt
 import {searchCatalogue,catalogueAvailable} from './catalogue.ts';
 import {commerceAvailable,readSettings} from './commerce/settings.ts';
 
-const COMMERCE_TOOL_NAMES=['search_products','get_product','basket_add','basket_update','basket_remove','get_basket','get_quote','decline_offer'];
+const COMMERCE_TOOL_NAMES=['search_products','get_product','basket_add','basket_update','basket_remove','get_basket','get_quote','choose_delivery','decline_offer'];
 export const CARD_TOOL_NAMES=new Set(['show_pages','search_catalogue',...COMMERCE_TOOL_NAMES]);
 
 // Tool definitions are constants so the Live session's tool list stays the same from turn to turn (it is only re-sent
@@ -35,6 +35,7 @@ export const COMMERCE_TOOLS=[
  {type:'function',name:'basket_remove',description:'Remove a line from the basket.',parameters:{type:'object',properties:{line_id:{type:'string'}},required:['line_id']}},
  {type:'function',name:'get_basket',description:'What is in the visitor\'s basket now.',parameters:{type:'object',properties:{}}},
  {type:'function',name:'get_quote',description:'The order summary with delivery and total, when the visitor is ready to buy.',parameters:{type:'object',properties:{}}},
+ {type:'function',name:'choose_delivery',description:'Change the delivery option to one the order summary offers. Only when the visitor clearly chooses it, never for a question about the options.',parameters:{type:'object',properties:{option:{type:'string',description:'The exact name of an offered delivery option.'}},required:['option']}},
  {type:'function',name:'decline_offer',description:'The visitor said no to the suggested extra item. Never suggest it again.',parameters:{type:'object',properties:{}}},
 ];
 
@@ -42,7 +43,7 @@ export const CARDS_RULE='CARDS: show_pages, search_catalogue and search_products
 export const BASKET_RULE='BASKET: add to the basket only when the visitor asks. If the result includes one suggested extra item, mention it once in a few words; if they say no, call decline_offer and do not suggest it again. Checkout and payment happen only on the secure checkout the basket opens, never in this conversation; the PAYMENTS rule about card details still applies.';
 
 // Tools that change the basket or its summary. None of them runs once the turn that asked for it is no longer current.
-const WRITE_TOOLS=new Set(['basket_add','basket_update','basket_remove','get_quote','decline_offer']);
+const WRITE_TOOLS=new Set(['basket_add','basket_update','basket_remove','get_quote','choose_delivery','decline_offer']);
 // The visitor's own words must ask for the item: "How much is the blue mug?" or "I'd like to know if it comes in green"
 // never adds it. A clear verb aimed at the item (add, buy, put it in, I'll take, order two) counts even in a question
 // ("Can you add a blue mug?"); a softer "I want" or "I'd like" counts only when the sentence is not a question.
@@ -165,6 +166,15 @@ export async function registerCardTools(live:any,{service,workspace,conversation
    if('refuse' in checked)return {ok:false,code:'needs_visitor',message:'Nothing was added. Ask the visitor: '+checked.refuse};
    callArgs=checked.args;
   }
+  // A delivery change passes the same guard as the shop's own chat path: the visitor's latest words must clearly choose
+  // one offered option (a question about the options never changes it).
+  if(name==='choose_delivery'&&commerceEnvNow.settings?.purchases_enabled){
+   const [{guardProposal},{getBasket}]=await Promise.all([import('./commerce/chat.ts'),import('./commerce/basket.ts')]);
+   const basket=await getBasket(commerceEnvNow,workspace.id,conversation.id).catch(()=>null);
+   const guarded:any=guardProposal({name:'choose_delivery',args:{option:String(a.option||'')}},String(heard.text||''),basket);
+   if('clarify' in guarded)return {ok:false,code:'needs_visitor',message:'The delivery was not changed. Ask the visitor: '+guarded.clarify};
+   callArgs={option:guarded.args.option};
+  }
   if(WRITE_TOOLS.has(name)&&!await current(heard))return stale;
   const result=await run(commerceEnvNow,name,callArgs).catch(()=>({ok:false,message:'That could not be completed just now.'}));
   const purchases=!!commerceEnvNow.settings?.purchases_enabled;
@@ -188,8 +198,9 @@ export async function registerCardTools(live:any,{service,workspace,conversation
     ...(offer?{suggested_extra:{title:offer.title,price:offer.price,reason:offer.reason}}:{}),instruction:'Confirm what was added. The basket is on their screen.'+(offer?' Mention the suggested extra once, briefly; an Add button is on screen.':'')};
   }
   if(result?.ok&&result.basket){const b=result.basket;
-   return {ok:true,basket:{items:b.item_count,lines:(b.lines||[]).map((l:any)=>({line_id:l.line_id,title:l.title,option:l.variant_title,quantity:l.quantity,line_total:l.line_total})),...(b.quote?{total:b.quote.total,delivery:b.quote.delivery}:{})},
-    instruction:name==='get_quote'?'Give the total. To buy, the visitor presses the checkout button on screen; never ask for card details.':'The basket is on their screen.'};}
+   return {ok:true,basket:{items:b.item_count,lines:(b.lines||[]).map((l:any)=>({line_id:l.line_id,title:l.title,option:l.variant_title,quantity:l.quantity,line_total:l.line_total})),...(b.quote?{total:b.quote.total,delivery:b.quote.delivery,...(b.quote.delivery_estimate_text?{estimated_delivery:b.quote.delivery_estimate_text}:{}),...((b.quote.delivery_options||[]).length>1?{delivery_option:b.quote.delivery_option,delivery_options:b.quote.delivery_options.map((o:any)=>o.title+' '+o.price)}:{})}:{})},
+    // An estimated delivery is passed on only when the business set transit days for this option (2026-12-09).
+    instruction:name==='get_quote'||name==='choose_delivery'?(name==='choose_delivery'?'Say the delivery is now '+String(b.quote?.delivery_option||'changed')+' and give the new total. ':'')+'Give the total. To buy, the visitor presses the checkout button on screen; never ask for card details.'+(b.quote?.delivery_estimate_text?' Say the estimated delivery exactly as given and call it an estimate.':''):'The basket is on their screen.'};}
   return {ok:!!result?.ok,message:result?.message||'',code:result?.code||''};
  };
  return live.cardTools;

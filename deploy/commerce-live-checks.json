@@ -1,0 +1,7 @@
+{
+ "_about": "Live checks passed record (docs/COMMERCE.md, Running the live checks). Detent staff fill in a connector after scripts/commerce-live-check.mjs passes for it and the manual steps are done: passed true, the run date, the .myshopify.com store or the Stripe account id, the run id and who recorded it. Never put a key, token or secret here. The staff console reads this file to show whether the live checks have passed before Shop and payments is switched on.",
+ "connectors": {
+  "shopify": {"passed": false, "date": "", "store": "", "development_store": true, "api_version": "2025-01", "run_id": "", "recorded_by": "", "notes": ""},
+  "stripe": {"passed": false, "date": "", "account": "", "mode": "test", "api_version": "2024-06-20", "run_id": "", "recorded_by": "", "notes": ""}
+ }
+}

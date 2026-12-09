@@ -24,6 +24,16 @@ const OLDER_ENGINE_LIMITS=['price_max_age_days','credit_tokens'];
 const TUNING_LABELS={confirm_ms:'Interruption confirm (ms)',spelling_wait_ms:'Spelling wait (ms)',progress_delay_ms:'Holding reply after (ms)',speaker_silence_ms:'End of speech silence (ms)',spelling_silence_ms:'Spelling silence (ms)'};
 const CLASS_LABELS={mobile:'Mobile',desktop:'Laptop or desktop',wired_headset:'Wired headset',bluetooth_headset:'Bluetooth headset',speakerphone:'Speakerphone'};
 
+// Release gate for retailer go-live: whether the live checks (scripts/commerce-live-check.mjs) have passed for each
+// connector, from deploy/commerce-live-checks.json. A warning, not a block; switching on is recorded in the audit log.
+export function LiveChecks({checks}){
+ if(!checks)return <span className="mt-1 block text-xs text-muted-foreground" aria-label="Live checks">Live checks: the record could not be read.</span>;
+ return <span className="mt-1 block space-y-1 text-xs" aria-label="Live checks">
+  {checks.connectors.map(c=><span key={c.connector} className={'block '+(c.passed?'text-emerald-800':'text-amber-800')}>{c.label}{c.in_use?' (chosen by this customer)':''}: {c.passed?'live checks passed on '+c.date+' ('+(c.connector==='shopify'?c.store:c.account)+'), recorded by '+c.recorded_by+'.':'live checks not passed. '+c.problem}</span>)}
+  {checks.warning&&<span role="note" className="block rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-amber-900">{checks.warning}</span>}
+ </span>;
+}
+
 export default function StaffControlsPanel({workspace,onChange}){
  const [data,setData]=useState(null),[draft,setDraft]=useState(null),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState(''),[tuningClass,setTuningClass]=useState('');
  const load=()=>base44.functions.invoke('manageStaffControls',{action:'get',workspaceId:workspace.id}).then(({data})=>{setData(data);setDraft({...data.settings,capabilities:data.features.filter(f=>f.enabled).map(f=>f.key)});}).catch(err=>setError(err?.response?.data?.error||'Staff controls could not be loaded.'));
@@ -33,7 +43,7 @@ export default function StaffControlsPanel({workspace,onChange}){
  const run=async(body,done)=>{setBusy(true);setError('');setMessage('');try{const {data:result}=await base44.functions.invoke('manageStaffControls',{workspaceId:workspace.id,...body});done?.(result);}catch(err){setError(err?.response?.data?.error||'The change could not be saved.');}finally{setBusy(false);}};
  const save=()=>run({action:'save',values:{capabilities:draft.capabilities,native_claims_verify:draft.native_claims_verify,realtime_voice_name:draft.realtime_voice_name,daily_message_limit:draft.daily_message_limit,minute_message_limit:draft.minute_message_limit,
   voice_hard_cap:draft.voice_hard_cap,voice_alert_calls:draft.voice_alert_calls,conversation_message_alert:draft.conversation_message_alert,visitor_minute_limit:draft.visitor_minute_limit,voice_call_minutes:draft.voice_call_minutes,price_max_age_days:draft.price_max_age_days,credit_tokens:draft.credit_tokens,voice_tuning:draft.voice_tuning,conversation_web_separation:draft.conversation_web_separation}},
-  result=>{setData(result);setDraft({...result.settings,capabilities:result.features.filter(f=>f.enabled).map(f=>f.key)});onChange?.(result.workspace);setMessage('Saved. The customer sees the change on their next page load.');});
+  result=>{setData(d=>({...result,commerceLiveChecks:result.commerceLiveChecks??d?.commerceLiveChecks}));setDraft({...result.settings,capabilities:result.features.filter(f=>f.enabled).map(f=>f.key)});onChange?.(result.workspace);setMessage('Saved. The customer sees the change on their next page load.'+(result.warning?' Warning: '+result.warning+' This was recorded in the staff audit log.':''));});
  const toggle=key=>setDraft(d=>({...d,capabilities:d.capabilities.includes(key)?d.capabilities.filter(item=>item!==key&&!(key==='native_voice_v1'&&item==='native_claims_v1')):[...d.capabilities,key]}));
  const tuning=draft.voice_tuning||{},section=tuningClass?(tuning.classes?.[tuningClass]||{}):tuning;
  const setTuning=(key,value)=>setDraft(d=>{const current=d.voice_tuning||{};const target=tuningClass?{...(current.classes?.[tuningClass]||{}),[key]:value}:{...current,[key]:value};
@@ -45,7 +55,8 @@ export default function StaffControlsPanel({workspace,onChange}){
   <fieldset><legend className="text-sm font-medium">Features</legend><ul className="mt-2 space-y-2">{data.features.filter(feature=>!(live&&OLDER_ENGINE_FEATURES.includes(feature.key))).map(feature=>{const disabled=busy||(feature.requires&&!has(feature.requires));return <li key={feature.key} className="flex items-start gap-3">
    <input id={'feature-'+feature.key} type="checkbox" className="mt-1" checked={has(feature.key)} disabled={disabled} onChange={()=>toggle(feature.key)}/>
    <label htmlFor={'feature-'+feature.key} className="text-sm"><span className="font-medium">{feature.label}</span> <span className={'ml-1 rounded-full px-2 py-0.5 text-xs '+(feature.environment?'bg-emerald-50 text-emerald-800':'bg-muted text-muted-foreground')}>{feature.entitlement?(feature.environment?'Plan feature: off unless ticked':'Plan feature: not allowed in this environment'):feature.environment?'Allowed in this environment':'Not allowed in this environment'}</span>
-    <span className="block text-xs text-muted-foreground">{feature.detail}{feature.requires?' Needs '+data.features.find(f=>f.key===feature.requires)?.label+'.':''}</span></label></li>;})}</ul></fieldset>
+    <span className="block text-xs text-muted-foreground">{feature.detail}{feature.requires?' Needs '+data.features.find(f=>f.key===feature.requires)?.label+'.':''}</span>
+    {feature.key==='commerce_v1'&&<LiveChecks checks={data.commerceLiveChecks}/>}</label></li>;})}</ul></fieldset>
   {(live||has('native_voice_v1'))&&<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="text-sm font-medium">Live voice</legend>
    <label className="grid gap-1 text-sm">Live voice<select aria-label="Live voice" className="rounded-md border bg-background px-3 py-2" value={draft.realtime_voice_name} onChange={e=>setDraft({...draft,realtime_voice_name:e.target.value})}>{data.options.voices.map(voice=><option key={voice} value={voice}>{voice}</option>)}</select></label>
    {!live&&has('native_claims_v1')&&<label className="grid gap-1 text-sm">Claim checking<select aria-label="Claim checking" className="rounded-md border bg-background px-3 py-2" value={draft.native_claims_verify} onChange={e=>setDraft({...draft,native_claims_verify:e.target.value})}><option value="audio">Audio and transcript (safest, default)</option><option value="transcript">Transcript only (faster, not yet proven)</option></select></label>}
