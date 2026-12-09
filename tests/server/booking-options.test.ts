@@ -227,7 +227,7 @@ test('provider down: which messages get the booking link (table)',()=>{
   ['Call me Jane','form'],['What time do you open?','form'],['Do you have the Aurora gown in ivory?','form'],['How long is a bridal appointment?','form'],
   ['I have a fitting next week, what should I bring?','form'],['Can I change my booking?','form'],['Can I get my booking details again?','form'],
   // Fourth audit
-  ['I can\'t make my appointment on Saturday','form'],['Running late, will get to my fitting by 3','form'],['Sorry, I can\'t make my fitting tomorrow','form'],
+  ['I can\'t make my appointment on Saturday','form'],['Running late, will get to my fitting by 3','form'],['Did I book a fitting for 2 or 3?','form'],['I\'ve already booked a fitting, what should I bring?','form'],['Sorry, I can\'t make my fitting tomorrow','form'],
   ['Did you get my appointment request?','form'],['I\'m struggling to get to my appointment, is there a bus?','form'],['Can I get my fitting date confirmed by email?','form'],
   ['I want to make my appointment a bit longer, is that ok?','form'],['Could you send me the schedule for my fitting?','form'],['Can I get a visit from a seamstress at home?','form'],
   ['I need to arrange my appointment with the team, I already have one on Saturday','form'],
