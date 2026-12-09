@@ -618,3 +618,84 @@ test('page: Refresh now claims the read inside the lock, so two at once cannot b
  assert.equal(confirmed.status,200,'confirming is not held back by the one-minute wait');
  assert.equal((await f.call({action:'refreshFeed'})).status,429,'a plain Refresh now still is');
 });
+
+// Catalogue links (2026-12-09): the business keeps its catalogue itself, so a listing card in the conversation uses the
+// link and photo given for each item, on any https host (a property portal). Every way in checks both fields the same
+// way: https only, no user name or password, at most 2,000 characters, with a message that says so. The form refuses a
+// bad image address; a CSV row or feed item keeps the item without its photo and says why.
+test('link and image fields: any https host is accepted, http or a user name and password is refused with a clear message, on every path',async()=>{
+ const PORTAL='https://www.portal-homes.example/property/12345?from=agent';
+ const f=await fixture({seed:{CatalogueItem:[]}});
+ // The form.
+ const saved=await f.call({action:'save',item:{title:'Portal home',url:PORTAL,image_url:'https://media.portal-homes.example/12345.jpg',price:'300000'}});
+ assert.equal(saved.status,200,JSON.stringify(saved.data));
+ const row=f.tables.CatalogueItem.find((r:any)=>r.title==='Portal home');
+ assert.equal(row.url,PORTAL,'a portal link is stored exactly as given');assert.equal(row.image_url,'https://media.portal-homes.example/12345.jpg');
+ const card=catalogue.toCard(row)!;
+ assert.equal(card.url,PORTAL);assert.equal(card.image_url,'https://media.portal-homes.example/12345.jpg','the search returns the stored link and photo');
+ for(const [given,message] of [
+  [{url:'http://www.portal-homes.example/property/1'},catalogue.LINK_ERROR],
+  [{url:'https://agent:secret@www.portal-homes.example/property/1'},catalogue.LINK_ERROR],
+  [{url:'https://www.portal-homes.example/'+'x'.repeat(2001)},catalogue.LINK_ERROR],
+  [{url:PORTAL,image_url:'http://media.portal-homes.example/1.jpg'},catalogue.IMAGE_ERROR],
+  [{url:PORTAL,image_url:'https://agent:secret@media.portal-homes.example/1.jpg'},catalogue.IMAGE_ERROR],
+  [{url:PORTAL,image_url:'data:image/png;base64,AAAA'},catalogue.IMAGE_ERROR]] as Array<[any,string]>){
+  const refused=await f.call({action:'save',item:{title:'Refused',...given}});
+  assert.equal(refused.status,400,JSON.stringify(given));assert.equal(refused.data.error,message);
+ }
+ assert.ok(!f.tables.CatalogueItem.some((r:any)=>r.title==='Refused'),'nothing refused is saved');
+ assert.match(catalogue.LINK_ERROR,/starting with https:\/\/ \(not http:\/\/\).*user name or password/);
+ assert.match(catalogue.IMAGE_ERROR,/starting with https:\/\/ \(not http:\/\/\).*or leave it empty/);
+ // A CSV upload.
+ const csv=['source_key,title,url,image_url,price',
+  'P1,Portal home,'+PORTAL+',https://media.portal-homes.example/p1.jpg,300000',
+  'P2,Plain web link,http://www.portal-homes.example/p2,,300000',
+  'P3,Link with a password,https://agent:secret@www.portal-homes.example/p3,,300000',
+  'P4,Insecure photo,https://www.portal-homes.example/p4,http://media.portal-homes.example/p4.jpg,300000'].join('\r\n');
+ const preview=await f.call({action:'previewCsv',csv});
+ const lines=Object.fromEntries(preview.data.rows.map((r:any)=>[r.line,r]));
+ assert.deepEqual(lines[2].errors,[],'a portal link is accepted from a CSV file');
+ assert.deepEqual(lines[3].errors,[catalogue.LINK_ERROR]);assert.deepEqual(lines[4].errors,[catalogue.LINK_ERROR]);
+ assert.deepEqual([lines[5].errors,lines[5].warnings],[[],[catalogue.IMAGE_WARNING]],'a CSV row with an http photo is kept, and the preview says why');
+ const parsed=parseCatalogueCsv(csv).rows;
+ assert.deepEqual(parsed.map(r=>[r.item?.url||'',r.item?.image_url||'']),[[PORTAL,'https://media.portal-homes.example/p1.jpg'],['',''],['',''],['https://www.portal-homes.example/p4','']],
+  'the portal link and photo are kept as given; the http photo is left out');
+ // A feed (the same checks; JSON here, CSV through the same parser).
+ const feed=catalogue.parseFeedBody(JSON.stringify([{id:'F1',title:'Portal home',link:PORTAL,image:'https://media.portal-homes.example/f1.jpg'},{id:'F2',title:'Plain web link',link:'http://www.portal-homes.example/f2'},{id:'F3',title:'Insecure photo',link:PORTAL,image:'http://media.portal-homes.example/f3.jpg'}]),'application/json');
+ assert.deepEqual(feed.rows.map(r=>[r.errors,r.item?.url||'',r.item?.image_url||'',r.warnings]),[
+  [[],PORTAL,'https://media.portal-homes.example/f1.jpg',[]],[[catalogue.LINK_ERROR],'','',[]],[[],PORTAL,'',[catalogue.IMAGE_WARNING]]]);
+});
+
+// Audit of ac36517: a link or photo address must be on a public web name. IP addresses (IPv4 and IPv6, bracketed),
+// single names, names ending in a dot, localhost and names under .local, .internal and .localhost are refused on every
+// path, with a message that says why; the search and the card builder never use one already stored.
+test('link and image addresses: IP addresses, single names, a final dot and local or internal names are refused',async()=>{
+ const refused=['https://127.0.0.1/x.png','https://192.168.1.1/admin','https://localhost./x','https://[::1]/x','https://intranet/x',
+  'https://localhost/x','https://printer.local/x','https://db.internal/x','https://app.localhost/x','https://www.example.co.uk./x',
+  'https://[fe80::1]/x','https://0x7f.1/x','https://2130706433/x','https://10.0.0.5:443/x'];
+ for(const address of refused)assert.equal(catalogue.safeHttps(address),'',address+' is refused');
+ for(const address of ['https://www.portal-homes.example/property/1','https://media.example.co.uk/1.jpg','https://localhost.example.co.uk/x','https://internal.example.com/x','https://local.example.com/x'])
+  assert.equal(catalogue.safeHttps(address),address,address+' is a public web name');
+ const f=await fixture({seed:{CatalogueItem:[]}});
+ for(const address of ['https://127.0.0.1/x.png','https://192.168.1.1/admin','https://localhost./x','https://[::1]/x','https://intranet/x']){
+  const link=await f.call({action:'save',item:{title:'Refused link',url:address}});
+  assert.equal(link.status,400,address);assert.equal(link.data.error,catalogue.LINK_HOST_ERROR,address);
+  const image=await f.call({action:'save',item:{title:'Refused image',url:'https://www.portal-homes.example/1',image_url:address}});
+  assert.equal(image.status,400,address);assert.equal(image.data.error,catalogue.IMAGE_HOST_ERROR,address);
+  const [csvRow]=parseCatalogueCsv('title,url,image_url\r\nHome,'+address+',\r\n').rows;
+  assert.deepEqual(csvRow.errors,[catalogue.LINK_HOST_ERROR],'CSV link '+address);
+  const [feedRow]=catalogue.parseFeedBody(JSON.stringify([{title:'Home',url:'https://www.portal-homes.example/1',image:address}]),'application/json').rows;
+  assert.deepEqual([feedRow.errors,feedRow.item?.image_url,feedRow.warnings],[[],'',[catalogue.IMAGE_HOST_WARNING]],'feed photo '+address);
+  assert.match(String(catalogue.checkFeedUrl(address).error),/public web address/,'feed address '+address);
+ }
+ assert.ok(!f.tables.CatalogueItem.length,'nothing refused is saved');
+ assert.match(catalogue.LINK_HOST_ERROR,/not an IP address, localhost, a local or internal name, or a name without a dot/);
+ // A row already stored with such an address (written before this rule) is never offered, and its photo is never shown.
+ assert.equal(catalogue.toCard({id:'x',title:'Old',url:'https://192.168.1.1/admin'}),null);
+ assert.equal(catalogue.toCard({id:'y',title:'Old',url:'https://www.portal-homes.example/1',image_url:'https://127.0.0.1/x.png'})!.image_url,'');
+ // A feed address with a final dot on a public name is still read as the same host.
+ assert.equal(catalogue.checkFeedUrl('https://feeds.example.co.uk./x.csv').url,'https://feeds.example.co.uk/x.csv'); // The help tells the business what a photo on another site means for its visitors.
+ const help=JSON.parse(fs.readFileSync('server/content/engage-help.json','utf8'));
+ for(const key of ['catalogue-overview','catalogue-visitor-cards'])
+  assert.ok(help.find((a:any)=>a.key===key).body.includes("so that site can see the visitor's IP address and browser (Engage sends no page address with it). If you use photos from another site, mention it in your privacy notice."),key);
+});

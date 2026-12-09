@@ -48,6 +48,7 @@ function ItemEditor({ draft, setDraft, busy, onSave, onCancel }) {
       <label className="block text-sm">Title<input className="ep-field w-full" maxLength={200} value={draft.title} onChange={(e) => set('title', e.target.value)} /></label>
       <label className="block text-sm">Link to the item (https://)<input className="ep-field w-full" type="url" maxLength={2000} value={draft.url} onChange={(e) => set('url', e.target.value)} /></label>
       <label className="block text-sm">Image address (https://, optional)<input className="ep-field w-full" type="url" maxLength={2000} value={draft.image_url} onChange={(e) => set('image_url', e.target.value)} /></label>
+      <p className="ep-small">When the assistant shows this item as a card in the conversation, the card opens this link and shows this photo. They can be on your own website or another site you use, such as a property portal, as long as each address starts with https://.</p>
       <div className="flex flex-wrap gap-3">
         <label className="block text-sm">Price (optional)<input className="ep-field w-40" inputMode="decimal" value={draft.price} onChange={(e) => set('price', e.target.value)} /></label>
         <label className="block text-sm">Currency<input className="ep-field w-24" maxLength={3} value={draft.currency} onChange={(e) => set('currency', e.target.value.toUpperCase())} /></label>

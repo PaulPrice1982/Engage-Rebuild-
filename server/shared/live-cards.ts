@@ -75,7 +75,7 @@ export const useCardDeps=(deps:any)=>{testDeps=deps||null;};
 export async function registerCardTools(live:any,{service,workspace,conversation,channel,search,visitor,stillCurrent,deps=testDeps||{}}:{service:any,workspace:any,conversation:any,channel:'text'|'voice',
  search?:(query:string,limit:number)=>Promise<any[]>|any[],visitor?:()=>{id?:string,text?:string},stillCurrent?:()=>Promise<boolean>,
  deps?:{commerceEnv?:(service:any,workspaceId:string)=>Promise<any>,runTool?:(session:any,name:string,args:any)=>Promise<any>}}){
- live.cards=[];live.cardTools=[];live.commerce=null;live.commerceTouched=false;live.storeHosts=[];live.productHosts=[];
+ live.cards=[];live.cardTools=[];live.commerce=null;live.commerceTouched=false;live.storeHosts=[];live.productHosts=[];live.listingLinks=new Map();
  if(!cardsEnabled(workspace))return live.cardTools;
  const shop=commerceAvailable(workspace);
  const listings=await catalogueAvailable(service,workspace.id).catch(()=>false);
@@ -148,6 +148,9 @@ export async function registerCardTools(live:any,{service,workspace,conversation
    if(!Object.keys(filters.attributes).length)delete (filters as any).attributes;
    const rows=await searchCatalogue(service,workspace.id,parsed.query||String(a.query||''),filters,limitOf(a)).catch(()=>[]);
    const cards=rows.map(r=>listingCardFrom(r,workspace)).filter(Boolean) as any[];
+   // The link and photo each card may carry, from the stored row the search returned, matched by id at the last check.
+   if(!(live.listingLinks instanceof Map))live.listingLinks=new Map();
+   for(const card of cards)live.listingLinks.set(card.id,{url:card.url,image_url:card.image_url});
    add(cards);
    return {listings:cards.map(c=>({title:c.title,price:c.price,summary:c.description,facts:c.facts})),filters,instruction:onScreen(cards.length,cards.length===1?'listing':'listings')};
   }
@@ -198,8 +201,8 @@ export const cardInstructions=(live:any)=>!live?.cardTools?.length?'':'\n\n'+CAR
 // The cards for this reply, checked once more against this workspace, and the basket when a commerce tool touched it.
 // Clears them so the next reply starts empty.
 export function finishCardTurn(live:any,workspace:any){
- const cards=live?.cards?.length?checkedCards(live.cards,workspace,{storeHosts:live.storeHosts||[],productHosts:live.productHosts||[]}):[];
+ const cards=live?.cards?.length?checkedCards(live.cards,workspace,{storeHosts:live.storeHosts||[],productHosts:live.productHosts||[],listingLinks:live.listingLinks}):[];
  const commerce=live?.commerceTouched?live.commerce:null;
- if(live){live.cards=[];live.commerceTouched=false;}
+ if(live){live.cards=[];live.commerceTouched=false;live.listingLinks=new Map();}
  return {cards,commerce};
 }

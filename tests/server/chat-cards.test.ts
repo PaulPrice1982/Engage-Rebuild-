@@ -190,11 +190,75 @@ test('search_catalogue: price and bedroom filters from the visitor\'s words, act
   facts:[{label:'Bedrooms',value:'3'},{label:'Area',value:'Headingley'}],url:OWN+'/homes/1',action:'details'});
  assert.equal(result.listings[0].price,'£350,000');
  live.cards=[];await live.run('search_catalogue',{query:'3 bed',price_min:400000});
- assert.equal(live.cards[0].image_url,'','An image off the business\'s hosts is dropped');
+ // Changed 2026-12-09: this asserted the old rule, that a catalogue photo off the business's own hosts is dropped. The
+ // product owner changed the rule for catalogue items only: a listing card uses the photo the business stored on that
+ // item, on any https host. Page and product images keep the old rule (see the page card and product tests above).
+ assert.equal(live.cards[0].image_url,'https://elsewhere.example/2.jpg','A catalogue item\'s own https photo is kept, whatever its host');
  // Tenant B's tools never see A's rows, and a workspace with no catalogue is not offered the tool.
  const b=await liveFor(f.service,WS('B'));await b.live.run('search_catalogue',{query:'house'});
  assert.ok(b.live.cards.length&&b.live.cards.every((c:any)=>c.id.startsWith('B-')));
  assert.ok(!(await liveFor(f.service,WS('C'))).names.includes('search_catalogue'));
+});
+
+// Catalogue links (2026-12-09): the catalogue is knowledge the business keeps itself, so a listing card uses the link and
+// photo stored on that item, on any https host (a property portal). The link comes only from the stored row the search
+// returned, matched by id at the last check; the model can neither supply nor alter one. Page and product cards keep the
+// own-site rule.
+test('a listing card uses its catalogue item\'s own https link and photo on any host; nothing the model gives is used',async()=>{
+ const PORTAL='https://www.portal-homes.example/property/12345';
+ const row=(id:string,extra:any)=>({id,workspace_id:'A',title:'Home '+id,url:PORTAL+'?ref='+id,image_url:'https://media.portal-homes.example/'+id+'.jpg',price:300000,currency:'GBP',summary:'A home.',attributes:{bedrooms:'3'},status:'active',...extra});
+ const f=memoryService({CatalogueItem:[
+  row('portal',{}),
+  row('httpimg',{image_url:'http://media.portal-homes.example/2.jpg'}),
+  row('credimg',{image_url:'https://agent:secret@media.portal-homes.example/3.jpg'}),
+  // Rows the import would refuse, written straight to the table: the search never offers them.
+  row('http',{url:'http://www.portal-homes.example/property/2'}),
+  row('creds',{url:'https://agent:secret@www.portal-homes.example/property/3'}),
+  row('long',{url:PORTAL+'?q='+'x'.repeat(2100)})]});
+ const ws=WS('A');
+ const {live}=await liveFor(f.service,ws);
+ // The model passes a link of its own; it is not a tool parameter and is never used.
+ const result=await live.run('search_catalogue',{query:'home',url:'https://evil.example/fake',image_url:'https://evil.example/fake.jpg'});
+ assert.ok(!JSON.stringify(result).includes('portal-homes')&&!JSON.stringify(result).includes('evil.example'),'No link goes to the model, and none comes back from it');
+ const {cards:shown}=finishCardTurn(live,ws);
+ const byId=Object.fromEntries(shown.map(c=>[c.id,c]));
+ assert.equal(byId.portal.url,PORTAL+'?ref=portal','A portal https link is kept exactly as stored, with nothing added');
+ assert.equal(byId.portal.image_url,'https://media.portal-homes.example/portal.jpg','The item\'s own https photo is kept');
+ assert.equal(byId.portal.action,'details');
+ assert.deepEqual([byId.httpimg.url,byId.httpimg.image_url],[PORTAL+'?ref=httpimg',''],'An http photo is dropped and the card shows without it');
+ assert.equal(byId.credimg.image_url,'','A photo address with a user name and password is dropped');
+ assert.ok(!byId.http&&!byId.creds&&!byId.long,'A stored row whose link is http, has credentials or is too long is never offered');
+ // The card builder applies the same rule to a row on its own: the card shows, without the link.
+ const built=(url:string)=>cards.listingCardFrom({id:'b',title:'Home',url},ws)!;
+ assert.deepEqual([built('http://www.portal-homes.example/property/2').url,built('http://www.portal-homes.example/property/2').action],['','view'],'An http link is dropped');
+ assert.equal(built('https://agent:secret@www.portal-homes.example/property/3').url,'','A link with a user name and password is dropped');
+ assert.equal(built(PORTAL+'?q='+'x'.repeat(2100)).url,'','A link over 2,000 characters is dropped, never cut short');
+ assert.equal(built('javascript:alert(1)').url,'');
+ assert.ok(!JSON.stringify(shown).includes('evil.example'));
+ // A card whose link or photo differs from the stored row for its id (as if altered on the way) meets the page rules.
+ live.cards=[];await live.run('search_catalogue',{query:'home'});
+ live.cards=live.cards.map((c:any)=>c.id==='portal'?{...c,url:'https://www.portal-homes.example/property/99999',image_url:'https://evil.example/i.jpg'}:c);
+ // An invented card that reuses another item's stored link and photo under a new id.
+ live.cards.push({type:'listing',id:'made-up',title:'Invented home',url:PORTAL+'?ref=credimg',image_url:'https://media.portal-homes.example/portal.jpg',action:'details'});
+ const altered=finishCardTurn(live,ws).cards;
+ assert.deepEqual(altered.filter(c=>['portal','made-up'].includes(c.id)).map(c=>[c.id,c.url,c.image_url]),[['portal','',''],['made-up','','']],
+  'Only the exact stored link and photo, for that id, from this turn\'s search');
+ // The stored links are cleared with the turn: next turn, the same card without a fresh search meets the page rules.
+ live.cards=[{type:'listing',id:'portal',title:'Home portal',url:PORTAL+'?ref=portal'}];
+ assert.equal(finishCardTurn(live,ws).cards[0].url,'');
+ // With an own-site link the card is unchanged from before.
+ assert.equal(cards.listingCardFrom({id:'x',title:'Own',url:OWN+'/homes/1',image_url:OWN+'/homes/1.jpg'},ws)!.url,OWN+'/homes/1');
+ // Page and product cards keep the own-site rule, even for a link on the same portal.
+ const checked=cards.checkedCards([
+  {type:'page',id:'p',title:'Portal page',url:PORTAL},
+  {type:'product',id:'q',title:'Portal product',url:PORTAL,image_url:'https://media.portal-homes.example/portal.jpg'},
+  {type:'page',id:'portal',title:'Same id as the listing',url:PORTAL+'?ref=portal'}],ws,{listingLinks:new Map([['portal',{url:PORTAL+'?ref=portal',image_url:'https://media.portal-homes.example/portal.jpg'}],['q',{url:PORTAL,image_url:'https://media.portal-homes.example/portal.jpg'}]])});
+ assert.deepEqual(checked.map(c=>[c.type,c.id,c.url,c.image_url]),[['product','q','','']],'A page on the portal is dropped; a product keeps no portal link or photo; a stored listing link never applies to another kind of card');
+ // The widget opens a card link in a new tab without a referrer, and loads the photo without one, at a fixed size, leaving it out if it fails.
+ const widget=fs.readFileSync('src/components/widget/ChatCards.jsx','utf8');
+ assert.match(widget,/target="_blank" rel="noopener noreferrer"/);
+ assert.match(widget,/<img [^>]*width=\{240\} height=\{112\}[^>]*referrerPolicy="no-referrer" onError=\{\(\)=>setImageOk\(false\)\}/);
+ assert.match(widget,/const httpsUrl=/,'The widget shows only https photos');
 });
 
 test('cross-tenant isolation: pages, catalogue and basket are each bound to one workspace',async()=>{

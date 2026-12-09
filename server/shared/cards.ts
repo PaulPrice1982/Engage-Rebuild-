@@ -3,9 +3,13 @@
 // car, a course, a room). Every card is built here, on the server, from this workspace's own records: the crawled page
 // (title, description, image, address), the store's live product read, or the catalogue row. The model only names what
 // to look for; it never supplies a link, an image, a price or stock, and anything it could invent is dropped.
-// Links must be on the business's approved website domains; images must be https and on an allowed host, otherwise
-// the card is shown without an image. Pure functions apart from pageCards, which reads this workspace's sources.
+// Page and product links must be on the business's approved website domains (a product may also link to the connected
+// store's domain); their images must be https and on an allowed host, otherwise the card is shown without an image.
+// A listing card is different (2026-12-09): the catalogue is knowledge the business keeps itself, so a listing uses the
+// link and photo the business gave that item, on any https host (a property portal, a booking site), exactly as stored.
+// Pure functions apart from pageCards, which reads this workspace's sources.
 import {approvedWorkspaceSources} from './knowledge-review.ts';
+import {safeHttps} from './catalogue.ts';
 import {formatMoney} from './commerce/money.ts';
 
 export const MAX_CARDS=6,DEFAULT_CARDS=3;
@@ -108,26 +112,36 @@ export function productCardFrom(p:any,{workspace,purchases,storeHosts=[],product
 }
 
 // A listing card from the catalogue (server/shared/catalogue.ts CatalogueCard). Price as entered, in its currency.
-export function listingCardFrom(item:any,workspace:any):Card|null{
- const hosts=tenantHosts(workspace);const url=safeLink(item?.url,hosts);
+// A listing card from one stored catalogue row. The link and photo are the row's own, on whatever https host the
+// business entered: https only, no user name or password, at most 2,000 characters, and never changed or added to (so
+// nothing about the visitor goes into the address). Anything else and the card shows without it.
+export function listingCardFrom(item:any,_workspace?:any):Card|null{
+ const url=safeHttps(item?.url);
  const title=clean(item?.title,120);if(!title)return null;
  const price=typeof item?.price==='number'&&Number.isFinite(item.price)?formatMoney(Math.round(item.price*100),String(item.currency||'GBP').toUpperCase()).replace(/\.00$/,''):'';
- return {type:'listing',id:String(item?.id||''),title,description:clean(item?.summary,200),image_url:safeImage(item?.image_url,imageHosts(workspace)),price,
+ return {type:'listing',id:String(item?.id||''),title,description:clean(item?.summary,200),image_url:safeHttps(item?.image_url),price,
   facts:(Array.isArray(item?.facts)?item.facts:[]).slice(0,4).map((f:any)=>({label:clean(f?.label,30),value:clean(f?.value,60)})).filter((f:CardFact)=>f.label&&f.value),url,action:url?'details':'view'};
 }
 
 // The last check before cards are stored or sent: shape, sizes, links and images re-validated against this workspace,
 // so no card that bypassed the builders above can show an outside link or image. The connected store's domain counts
-// as approved for product links only; page and listing links must be on the business's own domains.
-export function checkedCards(cards:any[],workspace:any,{storeHosts=[],productHosts=[]}:{storeHosts?:string[],productHosts?:string[]}={}):Card[]{
+// as approved for product links only; page links must be on the business's own domains. A listing card keeps an
+// outside link or photo only when it is exactly the one stored on the catalogue row the search returned for that card's
+// id (listingLinks, filled by search_catalogue from the stored rows); any other listing link or photo meets the page
+// rules. So the model can never supply or alter a link: it only names what to search for.
+export type ListingLinks=Map<string,{url:string,image_url:string}>;
+export function checkedCards(cards:any[],workspace:any,{storeHosts=[],productHosts=[],listingLinks}:{storeHosts?:string[],productHosts?:string[],listingLinks?:ListingLinks}={}):Card[]{
  const links=tenantHosts(workspace),productLinks=[...links,...productHosts.map(bareHost)],images=imageHosts(workspace,storeHosts);
  const out:Card[]=[],seen=new Set<string>();
  for(const c of Array.isArray(cards)?cards:[]){
   if(!c||!['page','product','listing'].includes(c.type)||!clean(c.title))continue;
   const key=c.type+':'+(c.id||c.url||c.title);if(seen.has(key))continue;seen.add(key);
-  const url=c.url?safeLink(c.url,c.type==='product'?productLinks:links):'';
+  const stored=c.type==='listing'&&listingLinks instanceof Map?listingLinks.get(String(c.id||'')):undefined;
+  const ownLink=(value:any,kept:string|undefined)=>!!kept&&String(value||'')===kept&&safeHttps(kept)===kept;
+  const url=!c.url?'':ownLink(c.url,stored?.url)?String(c.url):safeLink(c.url,c.type==='product'?productLinks:links);
   if(c.type==='page'&&!url)continue;
-  out.push({type:c.type,id:clean(c.id,200),title:clean(c.title,120),description:clean(c.description,200),image_url:c.image_url?safeImage(c.image_url,images):'',price:clean(c.price,40),
+  const image_url=!c.image_url?'':ownLink(c.image_url,stored?.image_url)?String(c.image_url):safeImage(c.image_url,images);
+  out.push({type:c.type,id:clean(c.id,200),title:clean(c.title,120),description:clean(c.description,200),image_url,price:clean(c.price,40),
    facts:(Array.isArray(c.facts)?c.facts:[]).slice(0,4).map((f:any)=>({label:clean(f?.label,30),value:clean(f?.value,60)})).filter((f:CardFact)=>f.label&&f.value),url,
    action:(['open','view','details','add'].includes(c.action)?c.action:'view') as Card['action'],
    ...(c.type==='product'&&Array.isArray(c.variants)?{variants:c.variants.slice(0,12).map((v:any)=>({variant_id:clean(v?.variant_id,200),label:clean(v?.label,60),price:clean(v?.price,20),available:typeof v?.available==='number'?v.available:null,purchasable:v?.purchasable!==false}))}:{}),

@@ -64,7 +64,7 @@ export default async function(req:Request){
   }
   if(body.action==='save'){
    const given=body.item&&typeof body.item==='object'?body.item:{};
-   const checked=normaliseItem(Object.fromEntries(['title','url','image_url','price','currency','summary','attributes'].filter(key=>key in given).map(key=>[key,given[key]])));
+   const checked=normaliseItem(Object.fromEntries(['title','url','image_url','price','currency','summary','attributes'].filter(key=>key in given).map(key=>[key,given[key]])),{imageRequiredValid:true});
    if(!checked.item)return fail(checked.errors.join(' '),400,{errors:checked.errors});
    const fields={title:checked.item.title,url:checked.item.url,image_url:checked.item.image_url,price:checked.item.price,currency:checked.item.currency,summary:checked.item.summary,
     attributes:checked.item.attributes,updated_by:actor};
