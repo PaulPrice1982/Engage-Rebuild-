@@ -15,7 +15,11 @@ export default async function(req){
  const base44=createClientFromRequest(req),user=await requestUser(base44,req);
  if(!user)return Response.json({error:'Sign in.'},{status:401});
  const body=await req.json(),service=base44.asServiceRole,email=String(user.email||'').toLowerCase();
- if(body.action==='workspaces'&&user.pilot_workspace_id){const ws=await service.entities.Workspace.get(user.pilot_workspace_id);const canManage=user.pilot_role==='customer_admin';return Response.json({workspaces:[{workspace:canManage?withEntitlements(ws):{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:canManage?'customer_admin':'agent_user'}]});}
+ // The workspace's owner or an admin listed on it: the business itself (teamMember in booking-move.ts). Anyone else
+ // who manages the workspace here (Detent staff listed as a member, a pilot share-link user) is marked staff:true,
+ // which hides what only the business may do, such as moving a customer's booking (the server refuses them too).
+ const businessTeam=ws=>!!email&&[ws?.owner_email,...(ws?.admin_emails||[])].some(v=>String(v||'').trim().toLowerCase()===email);
+ if(body.action==='workspaces'&&user.pilot_workspace_id){const ws=await service.entities.Workspace.get(user.pilot_workspace_id);const canManage=user.pilot_role==='customer_admin',team=businessTeam(ws);return Response.json({workspaces:[{workspace:canManage?withEntitlements(ws):{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:canManage?'customer_admin':'agent_user',...(canManage&&!team?{staff:true}:{})}]});}
  if(body.action==='workspaces'){
  const groups=await Promise.all([
  service.entities.Workspace.filter({owner_email:email},undefined,100),
@@ -23,9 +27,7 @@ export default async function(req){
  service.entities.Workspace.filter({member_emails:{$in:[email]}},undefined,100)]);
  const seen=new Map();for(const item of groups.flatMap(list))seen.set(item.id,item);
  return Response.json({workspaces:[...seen.values()].filter(ws=>!ws.customer_state||ws.customer_state==='active').map(ws=>{
- const team=ws.owner_email?.toLowerCase()===email||(ws.admin_emails||[]).includes(email),canManage=team||user.role==='admin';
- // Platform staff listed only as a member manage the workspace here, but are not the business: staff:true hides what
- // only the business may do (moving a customer's booking, which the server refuses them too).
+ const team=businessTeam(ws),canManage=team||user.role==='admin';
  return canManage?{workspace:withEntitlements(ws),accessRole:'customer_admin',...(team?{}:{staff:true})}:{workspace:{id:ws.id,business_name:ws.business_name,embed_key:ws.embed_key,agent_name:ws.agent_name},accessRole:'agent_user'};
  })});
  }

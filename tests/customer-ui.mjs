@@ -1020,6 +1020,18 @@ console.log('9 small talk staff rule checks passed.');
   byDay('2030-01-10').resolve({data:{...times,date:'2030-01-10',times:[{start:'2030-01-10T09:00:00.000Z',label:'Thursday 10 January at 09:00'}]}});await flush();
   byDay('2030-01-09').resolve({data:{...times,date:'2030-01-09',times:[{start:'2030-01-09T16:00:00.000Z',label:'Wednesday 9 January at 16:00'}]}});await flush();rt=raceView.render(wp);
   ok(calNodes(rt).filter(n=>n.type==='button'&&n.props.role==='radio').map(calWords).join()==='09:00','a late answer for an earlier day does not replace the chosen day\'s times');
+  // 1e0e2d3 follow-up: day X shown, Y chosen, then X again before Y's times arrive: X is asked for again and Y's late
+  // answer is dropped, so Y's times never show under X.
+  {const queue=[];const backView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:(name,body)=>new Promise(resolve=>queue.push({body,resolve}))}}});
+   let bt=backView.render(wp);await flush();queue.shift().resolve({data:times});await flush();bt=backView.render(wp);await flush();bt=backView.render(wp);
+   const dayInput=()=>calNodes(bt).find(n=>n.type==='input'&&n.props.type==='date');
+   dayInput().props.onChange({target:{value:'2030-01-09'}});bt=backView.render(wp);await flush();
+   dayInput().props.onChange({target:{value:'2030-01-07'}});bt=backView.render(wp);await flush();
+   const again=queue.find(p=>p.body.date==='2030-01-07'),late=queue.find(p=>p.body.date==='2030-01-09');
+   late?.resolve({data:{...times,date:'2030-01-09',times:[{start:'2030-01-09T16:00:00.000Z',label:'Wednesday 9 January at 16:00'}]}});await flush();bt=backView.render(wp);
+   const shownLate=calNodes(bt).filter(n=>n.type==='button'&&n.props.role==='radio').map(calWords).join();
+   again?.resolve({data:times});await flush();bt=backView.render(wp);await flush();bt=backView.render(wp);
+   ok(!!again&&!!late&&shownLate!=='16:00'&&dayInput().props.value==='2030-01-07'&&calNodes(bt).filter(n=>n.type==='button'&&n.props.role==='radio').map(calWords).join()==='14:00,15:00','choosing a day, then the shown day again before the answer, never shows the other day\'s times');}
   // A failed load shows the error, not "No free times on this day".
   const failView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(Error('x'),{response:{data:{error:'Outlook could not be checked, so nothing has changed. Try again in a few minutes.'}}});}}}});
   let ft=failView.render(wp);await flush();ft=failView.render(wp);
