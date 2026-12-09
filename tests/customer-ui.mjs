@@ -50,7 +50,9 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  // portal/ListParts.jsx) and two more row icons; stubbed like every other child.
  'UsageFilters','HitsLine','QuickActions','Ban','EyeOff',
  // v0.7 knowledge stream: Instant replies renders the Add instant reply and Import replies tools (tested in spec31-ui.mjs).
- 'InstantReplyForm','InstantReplyImport'];
+ 'InstantReplyForm','InstantReplyImport',
+ // 09/12/2026 Conversations search, delete and Load more: the panel's children and icons are stubbed like every other child (checked below).
+ 'LeadRequests','ConversationHandoverLink','TestTraceDetails','MessagesSquare','Trash2'];
 // RC2.1: the widget's rotating holding lines come from the shared module, as in the real bundle.
 const components={...Object.fromEntries(componentNames.map(name=>[name,name])),ALL_HOLDING_LINES,nextHoldingLine,
  // The usage hooks and helpers the list pages call: no hits recorded yet, so the Activity filter keeps every row.
@@ -663,6 +665,55 @@ const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:
  check(!bt.includes('Form only')&&!bt.includes('No requests or bookings yet'),'form requests are not listed twice, and the empty line is not shown');
  const none=mount('src/components/conversations/LeadRequests.jsx','WorkspaceRequests',{base44:{functions:{invoke:async()=>({data:{items:[]}})}}});none.render({workspace:ws});await flush();await flush();
  check(words(none.render({workspace:ws})).includes('No requests or bookings yet'),'with nothing saved the empty line covers requests and bookings');
+}
+// 09/12/2026 (product owner: "Conversations has no search or delete, and shows at most 50"): Load more, Search and
+// Delete on the Conversations page. The server side is tests/server/conversation-search-delete.test.ts.
+{
+ const row=(i,extra={})=>({id:'c'+i,preview:'Question '+i,updated_date:'2026-12-08T10:00:00.000Z',message_count:2,...extra});
+ const convoCalls=[];
+ const convoInvoke=async(name,body)=>{convoCalls.push({name,body});
+  if(name==='manageConversations')return {data:{deleted:true,conversationId:body.conversationId,notice:'Conversation deleted. The lead or booking made from it is still in Leads, without the transcript.'}};
+  if(body.action==='messages')return {data:{items:[{id:'m1',role:'visitor',content:'Hello',created_date:'2026-12-08T10:00:00.000Z'}]}};
+  if(body.query==='aurora')return {data:{items:[row(7,{preview:'Aurora gown',matched:['Message text']})],total:1,nextCursor:null,limited:false,query:'aurora'}};
+  if(body.query)return {data:{items:[],total:0,nextCursor:null,limited:false,query:body.query}};
+  if(body.cursor==='next-1')return {data:{items:[row(50),row(51)],nextCursor:null}};
+  return {data:{items:Array.from({length:50},(_,i)=>row(i)),nextCursor:'next-1'}};};
+ const panel=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:(...names)=>names.filter(Boolean).join(' '),base44:{functions:{invoke:convoInvoke}}});
+ const cws={id:'tenant-c'};const rerender=async(props={workspace:cws})=>{await flush();await flush();return panel.render(props);};
+ panel.render({workspace:cws});let view=await rerender();
+ const items=tree=>nodes(nodes(tree).find(n=>n.type==='ul'&&n.props['aria-label']==='Visitor conversations')).filter(n=>n.type==='li');
+ check(items(view).length===50&&words(view).includes('Showing 50 conversations from the last 30 days.'),'Conversations shows the first 50 with a count line');
+ const more=nodes(view).find(n=>n.type==='Button'&&words(n)==='Load more');
+ check(!!more,'Load more is offered when there are more conversations');
+ more.props.onClick();view=await rerender();
+ check(convoCalls.some(c=>c.body.action==='conversations'&&c.body.cursor==='next-1'),'Load more asks the server for the next page with its cursor');
+ check(items(view).length===52&&!nodes(view).some(n=>n.type==='Button'&&words(n)==='Load more'),'Load more adds the next page and disappears at the end of the list');
+ const box=nodes(view).find(n=>n.type==='Input'&&n.props['aria-label']==='Search conversations');
+ check(!!box&&nodes(view).some(n=>n.type==='form'&&n.props.role==='search'),'Conversations has a search box');
+ box.props.onChange({target:{value:'aurora'}});view=panel.render({workspace:cws});
+ nodes(view).find(n=>n.type==='form'&&n.props.role==='search').props.onSubmit({preventDefault(){}});view=await rerender();
+ check(convoCalls.some(c=>c.body.action==='conversations'&&c.body.query==='aurora'&&c.body.workspaceId==='tenant-c'),'search is sent to the server for this workspace');
+ check(items(view).length===1&&words(view).includes('1 conversation matches “aurora”.')&&words(view).includes('Found in: Message text')&&words(view).includes('Clear search'),'search results say how many matched and where');
+ nodes(view).find(n=>n.type==='Input'&&n.props['aria-label']==='Search conversations').props.onChange({target:{value:'wedding cake'}});view=panel.render({workspace:cws});
+ nodes(view).find(n=>n.type==='form'&&n.props.role==='search').props.onSubmit({preventDefault(){}});view=await rerender();
+ check(words(view).includes('No conversations match “wedding cake”. Try a name, an email address, a phone number or a word the visitor used.'),'a search with no results says so in plain English');
+ nodes(view).find(n=>n.type==='button'&&words(n)==='Clear search').props.onClick();view=await rerender();
+ check(items(view).length===50,'Clear search returns to the full list');
+ const writes=()=>convoCalls.filter(c=>c.name==='manageConversations').length;
+ const open=nodes(view).find(n=>n.type==='Button'&&words(n).trim()==='Delete conversation'&&n.props.variant==='outline');
+ check(!!open,'the transcript has a Delete conversation button');
+ open.props.onClick();view=panel.render({workspace:cws});
+ const dialog=nodes(view).find(n=>n.type==='Dialog');
+ check(dialog.props.open===true&&words(dialog).includes('Delete this conversation?')&&words(dialog).includes('This cannot be undone.')&&words(dialog).includes('the lead and any booking stay in Leads, but without the transcript'),'Delete asks for confirmation and says the lead is kept without the transcript');
+ check(writes()===0,'opening the confirmation deletes nothing');
+ await nodes(dialog).find(n=>n.type==='Button'&&n.props.variant==='destructive').props.onClick();view=await rerender();
+ const sent=convoCalls.find(c=>c.name==='manageConversations');
+ check(sent.body.action==='delete'&&sent.body.confirm===true&&sent.body.conversationId==='c0'&&sent.body.workspaceId==='tenant-c','confirming deletes exactly the conversation being read');
+ check(items(view).length===49&&!items(view).some(li=>words(li).includes('Question 0'))&&words(view).includes('still in Leads, without the transcript'),'the deleted conversation leaves the list and the notice says the lead is kept');
+ check(nodes(view).find(n=>n.type==='Dialog').props.open===false,'the confirmation closes after deleting');
+ const staffPanel=mount('src/components/conversations/ConversationsPanel.jsx','ConversationsPanel',{...components,cn:()=>'',base44:{functions:{invoke:convoInvoke}}});
+ staffPanel.render({workspace:cws,staff:true});await flush();await flush();const staffView=staffPanel.render({workspace:cws,staff:true});
+ check(!nodes(staffView).some(n=>n.type==='Button'&&words(n).includes('Delete conversation')&&n.props.variant==='outline'),'Detent staff do not see Delete (they use the subject request)');
 }
 // v0.7 polish: a background upload still being read is never shown as Awaiting approval (scope audit gap 15).
 {const readingPanel=mount('src/components/knowledge/KnowledgePanel.jsx','KnowledgePanel',{...components,base44:{functions:{invoke:async name=>name==='getWorkspaceData'?{data:{items:[{id:'up',title:'Price list',status:'processing',approved:false}]}}:{data:{ok:true}}}}});

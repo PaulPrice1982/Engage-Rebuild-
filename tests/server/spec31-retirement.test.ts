@@ -99,8 +99,11 @@ test('no hidden injection path: only the gated persona module reads guidance for
  // RC2.1 speed (Live review F17): shared/turn-config-cache.ts was reviewed and added. It names these tables only to cache
  // the rows persona.ts adoptedGuidance reads, for up to 15 seconds; the assistant still receives guidance only through
  // adoptedGuidance, whose retirement gate (permittedGuidance with the guidance stage) runs on every turn.
+ // 09/12/2026 Conversations delete: shared/conversation-manage.ts was reviewed and added. The list was out of date, not
+ // the code: when a business deletes a conversation it removes that conversation's visitor questions from LearningInsight
+ // evidence (as retention.ts clears old evidence). It only narrows evidence and never reads guidance for the assistant.
  const readers=files.filter(file=>/\b(?:AgentGuidance|SectorInsight|LearningInsight)\b/.test(readFileSync(file,'utf8'))).map(file=>file.split('/server/')[1]).sort();
- assert.deepEqual(readers,['functions/manageLearning/entry.ts','functions/manageSectorLearning/entry.ts','shared/customer-export.ts','shared/guidance-retirement.ts','shared/persona.ts','shared/retention.ts','shared/sector-preset.ts','shared/subject-request.ts','shared/turn-config-cache.ts'],
+ assert.deepEqual(readers,['functions/manageLearning/entry.ts','functions/manageSectorLearning/entry.ts','shared/conversation-manage.ts','shared/customer-export.ts','shared/guidance-retirement.ts','shared/persona.ts','shared/retention.ts','shared/sector-preset.ts','shared/subject-request.ts','shared/turn-config-cache.ts'],
   'a new reader of behaviour-update records must be reviewed against the retirement gate');
  const persona=readFileSync(new URL('../../server/shared/persona.ts',import.meta.url),'utf8');
  assert.match(persona,/return permittedGuidance\(allowed, await guidanceStage\(service\)\);/);

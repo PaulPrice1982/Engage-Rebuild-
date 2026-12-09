@@ -154,7 +154,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, onWorks
         {section==='care'&&adminMode&&<div><CustomerCarePanel workspace={ws}/></div>}
         {/* v0.7 staff2 END */}
         {section==='conversations'&&<div>
-          <ConversationsPanel workspace={ws} />
+          <ConversationsPanel workspace={ws} staff={adminMode} />
         </div>}
       </div>
     </div></RegionalContext.Provider>

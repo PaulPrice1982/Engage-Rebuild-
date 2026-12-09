@@ -8,7 +8,7 @@ import {guidedHandoffEnabled} from '../../shared/handoff.ts';
 // v0.7 day-one gating: the portal menu and pages follow the features Detent staff have given this customer.
 import {workspaceEntitlements} from '../../shared/entitlements.ts';
 const withEntitlements=ws=>ws?{...ws,entitlements:workspaceEntitlements(ws)}:ws;
-import {topicsSummary} from '../../shared/conversation-threads.ts';
+import {listConversations,searchConversations,searchTerm,readListCursor,readSearchCursor} from '../../shared/conversation-manage.ts';
 const list=value=>Array.isArray(value)?value:value?.items||[];
 export default async function(req){
  try{
@@ -35,7 +35,17 @@ export default async function(req){
   return Response.json(await reviewWorkspaceKnowledge(service,auth.workspace));
  }
  if(body.action==='sources')return Response.json({items:await allRows(service.entities.KnowledgeSource,{workspace_id:workspaceId},'-created_date')});
- if(body.action==='conversations')return Response.json({items:list(await service.entities.Conversation.filter({workspace_id:workspaceId,anonymised:{$ne:true},updated_date:{$gte:new Date(Date.now()-(Math.min(30,Math.max(1,Number(auth.workspace.conversation_retention_days)||30)))*86400000).toISOString()}},'-updated_date',50)).map((row:any)=>({...row,topics:topicsSummary(row)}))});
+ // 09/12/2026: 50 a page with Load more (a key cursor), and search (body.query) across visitor details, topics and
+ // message text, bounded and inside this workspace and its history window (shared/conversation-manage.ts).
+ if(body.action==='conversations'){
+  if(String(body.query??'').trim()){
+   const search=searchTerm(body.query);if('error' in search)return Response.json({error:search.error},{status:400});
+   const offset=readSearchCursor(body.cursor);if(offset==='invalid')return Response.json({error:'This list is out of date. Refresh the page.'},{status:400});
+   return Response.json({...await searchConversations(service,auth.workspace,search.term,{offset}),query:search.term});
+  }
+  const cursor=readListCursor(body.cursor);if(cursor==='invalid')return Response.json({error:'This list is out of date. Refresh the page.'},{status:400});
+  return Response.json(await listConversations(service,auth.workspace,{cursor}));
+ }
  if(body.action==='messages'){
  const conversation=await service.entities.Conversation.get(String(body.conversationId||'')).catch(()=>null);
  if(!conversation||conversation.workspace_id!==workspaceId)return Response.json({error:'Conversation not found.'},{status:404});

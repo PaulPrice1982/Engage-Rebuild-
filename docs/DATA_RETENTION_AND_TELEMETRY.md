@@ -10,6 +10,10 @@ Normal history excludes expired/archived records. Super-admin archive access req
 
 On contract-end purge, all entities with workspace_id are deleted together with the workspace, except the staff audit chain (below). Private files have durable cleanup jobs; paths are restricted to validated generated file keys inside STORAGE_PATH. Failed physical cleanup is retained for retry.
 
+### A business deletes one conversation (09/12/2026)
+
+On Command Centre > Conversations the workspace owner or an admin can delete one conversation after a confirmation step (server/functions/manageConversations, server/shared/conversation-manage.ts). It applies the normal retention rule early: the messages are deleted and the conversation becomes the same counts-only record retention leaves (built by one shared function, `anonymisedConversation`, which retention.ts now uses too), marked `deleted_by_business_at`. It also deletes the conversation's encrypted archive copies and Detent Action runs, and removes its visitor questions from learning suggestion evidence. Leads, lead answers, bookings, callback requests, contacts, usage records, shop orders and the redacted conversation audit events are kept, as for retention. Each deletion writes one staff audit event (`conversation.deleted`) with ids and counts only. It is refused during a legal hold and for Detent staff, who use the one-person subject request instead. Search on the same page reads only the signed-in workspace inside its history window, with bounded scans (2,000 conversations, 2,000 of each linked business record, 500 matching messages).
+
 ### Whole-customer erasure: what goes and what stays (audit #45)
 
 `applyRetention` in `server/shared/retention.ts` erases an archived customer 30 days after archiving, unless it is on legal hold. The test "whole-customer erasure leaves only the staff audit chain and the erasure ledger record" in `tests/server/security.test.ts` fills every table that carries workspace_id and every customer file location, runs the purge and checks that only the two kept items below remain.

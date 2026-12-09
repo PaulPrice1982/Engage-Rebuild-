@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {allRows,DAY_MS} from './daily-maintenance.ts';
 import {archiveExpiry,encryptConversation} from './conversation-archive.mjs';
-import {billableReplyCount} from './billing.ts';
+import {anonymisedConversation} from './conversation-manage.ts';
 import {recordStaffAudit} from './staff-audit.ts';
 // v0.7 fix-staff (review finding 4): the staff audit log is Detent's own, platform-wide hash chain. Deleting one
 // customer's rows would break verification for every customer, and lose the record of who archived the customer and
@@ -82,7 +82,6 @@ export async function applyRetention({service,lock,now=new Date(),tenantEntities
    const current=await service.entities.Conversation.get(conversation.id).catch(()=>null);
    if(!current||current.anonymised||Date.parse(current.updated_date)>=currentCutoff)return;
    const messages=await allRows(service.entities.Message,{workspace_id:ws.id,conversation_id:current.id});
-   const visitors=messages.filter(row=>row.role==='visitor'),answers=messages.filter(row=>row.role==='agent'&&!row.clarification);
    const expires=archiveExpiry(current.updated_date);
    if(Date.parse(expires)>now.getTime()||currentWorkspace.legal_hold===true){
     const existing=await service.entities.ConversationArchive.filter({workspace_id:ws.id,conversation_id:current.id},'id',1);
@@ -91,7 +90,9 @@ export async function applyRetention({service,lock,now=new Date(),tenantEntities
    // Review finding 9: billable_reply_count is what billing counted; test_harness and voice_used are kept so a later
    // recalculation neither bills a test conversation nor reads a voice conversation as text.
    const usage=service.entities.AgentUsage?.filter?await allRows(service.entities.AgentUsage,{workspace_id:ws.id,conversation_id:current.id}).catch(()=>[]):[];
-   await service.entities.Conversation.replace(current.id,{workspace_id:ws.id,anonymised:true,last_activity_at:current.updated_date,message_count:messages.length,visitor_message_count:visitors.length,agent_reply_count:answers.length,billable_reply_count:billableReplyCount(current,messages,usage),...(current.test_harness===true?{test_harness:true}:{}),...(current.voice_used===true?{voice_used:true}:{}),grounded_answer_count:answers.filter(row=>row.grounded===true).length,engaged:visitors.length>=2,expires_at:now.toISOString()});
+   // 09/12/2026: the record left behind is built by shared/conversation-manage.ts, which a business's own deletion of
+   // one conversation (Command Centre > Conversations) uses too, so the two can never drift apart.
+   await service.entities.Conversation.replace(current.id,{...anonymisedConversation({...current,workspace_id:ws.id},messages,usage,now)});
    await service.entities.Message.deleteMany({workspace_id:ws.id,conversation_id:current.id});
    report.anonymised++;
   });

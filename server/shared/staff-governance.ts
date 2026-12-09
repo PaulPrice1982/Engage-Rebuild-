@@ -103,6 +103,8 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'detent_actions.set_policy':'Detent Actions policy changed','proactive_message.create':'Proactive message added','proactive_message.update':'Proactive message changed','proactive_message.delete':'Proactive message removed',
  'provider_rate.create':'Provider rate added','provider_rate.update':'Provider rate changed','provider_rate.delete':'Provider rate removed','provider_costs.import':'Provider costs imported',
  'logo.upload':'Logo uploaded','logo.remove':'Logo removed','workspace.openai_project':'OpenAI project changed',
+ // 09/12/2026: the business deleted one conversation on its Conversations page (functions/manageConversations).
+ 'conversation.deleted':'Conversation deleted by the business',
 };
 // A readable name for any action, including one recorded by a stream that has not added a label yet.
 export function auditLabel(action:string){
