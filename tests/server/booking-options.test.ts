@@ -226,6 +226,12 @@ test('provider down: which messages get the booking link (table)',()=>{
   ['Call me back please','form'],['Can I cancel my booking?','form'],['I don’t want to book yet','form'],['I\'m not ready to book','form'],['Can I book a delivery slot?','form'],
   ['Call me Jane','form'],['What time do you open?','form'],['Do you have the Aurora gown in ivory?','form'],['How long is a bridal appointment?','form'],
   ['I have a fitting next week, what should I bring?','form'],['Can I change my booking?','form'],['Can I get my booking details again?','form'],
+  // Fourth audit
+  ['I can\'t make my appointment on Saturday','form'],['Running late, will get to my fitting by 3','form'],['Sorry, I can\'t make my fitting tomorrow','form'],
+  ['Did you get my appointment request?','form'],['I\'m struggling to get to my appointment, is there a bus?','form'],['Can I get my fitting date confirmed by email?','form'],
+  ['I want to make my appointment a bit longer, is that ok?','form'],['Could you send me the schedule for my fitting?','form'],['Can I get a visit from a seamstress at home?','form'],
+  ['I need to arrange my appointment with the team, I already have one on Saturday','form'],
+  ['Could I arrange a bridal appointment for June?','link'],['Can I book in please','link'],['I want to book for my daughter','link'],['Can I book online?','link'],
   ['Can I make a booking?','link'],['I\'d like to make a new booking','link'],
  ];
  assert.ok(cases.length>=40);

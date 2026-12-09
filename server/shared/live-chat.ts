@@ -288,20 +288,24 @@ export function providerBusyTurn(live:any,conversation:any){
 // make a booking / appointment wording counts here; a refund, return, delivery, order, cancellation or change, or a
 // "don't want to book", keeps the busy line and the enquiry form.
 // Third audit (09/12/2026): fixed rules instead of tuned patterns. The link is offered only for
-//  (a) book/make/get/arrange/schedule/request + (an|a|my|our)? + an appointment-type noun within a few words;
+//  (a) "book" (+ a/an and up to two words) + an appointment-type noun, or make/get/arrange/schedule/request + a/an +
+//      (bridal)? + an appointment-type noun;
 //  (b) "book me in" / "book us in", or "can/could/may I book" / "want/like/love/need to book" followed by no noun
 //      (end, punctuation, or a word such as please, in, online, for, on) or by an appointment-type noun (as (a));
 //  (c) "I would like / want / need an appointment".
 // A bare "book" before any other noun (a taxi, a table, a holiday, a delivery slot) never counts, nor does "look book".
 // Moving an existing appointment (earlier, later, bring forward, push back, a different day) keeps the form.
-const APPOINTMENT_NOUN=String.raw`(?:bridal\s+)?(?:appointment|fitting|consultation|try-?\s?on|viewing|session|visit)s?`;
-const LINK_BOOKING_ASK=new RegExp(String.raw`(?<!look\s)\b(?:book|make|get|arrange|schedule|request)\s+(?:(?:an?|my|our)\s+)?(?:[a-z'-]+\s+){0,2}?${APPOINTMENT_NOUN}\b`
+// Fourth audit: no my/our (existing-appointment talk), filler words only after "book a/an", and no "visit" ("get a visit
+// from a seamstress").
+const APPOINTMENT_NOUN=String.raw`(?:bridal\s+)?(?:appointment|fitting|consultation|try-?\s?on|viewing|session)s?`;
+const LINK_BOOKING_ASK=new RegExp(String.raw`(?<!look\s)\bbook\s+(?:an?\s+(?:[a-z'-]+\s+){0,2}?)?${APPOINTMENT_NOUN}\b`
+ +String.raw`|\b(?:make|get|arrange|schedule|request)\s+an?\s+${APPOINTMENT_NOUN}\b`
  +String.raw`|(?<!look\s)\bbook\s+(?:me|us)\s+in\b`
  +String.raw`|\b(?:(?:can|could|may)\s+i|(?:want|like|love|need)\s+to)\s+book(?=\s*(?:[.?!,;]|$)|\s+(?:please|in|online|here|now|today|tomorrow|for|on|with|this|next)\b)`
  +String.raw`|\bi(?:'d|\s+would)?\s+(?:like|want|need)\s+an?\s+appointment\b`
  // (d) "make / create / place a (new) booking or reservation" (not "get/arrange my booking", which may be an existing one).
  +String.raw`|\b(?:make|create|place)\s+an?\s+(?:new\s+)?(?:booking|reservation)\b`,'i');
-const NOT_A_BOOKING=/\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?|earlier|later)\b|\b(?:bring|push)\s+(?:it\s+)?(?:forward|back)\b|\bdifferent\s+(?:day|date|time)\b|\b(?:don'?t|do not|not)\s+(?:want|need|ready)\b[^.?!]{0,20}\bbook/i;
+const NOT_A_BOOKING=/\b(?:can'?t|cannot|couldn'?t|won'?t)\s+(?:be\s+able\s+to\s+)?make\b|\brunning\s+late\b|\b(?:refunds?|returns?|exchanges?|deliver(?:y|ies)?|orders?|parcels?|cancel(?:led|ling)?|reschedul\w*|change|move|complaint|complain|invoices?|payments?|earlier|later)\b|\b(?:bring|push)\s+(?:it\s+)?(?:forward|back)\b|\bdifferent\s+(?:day|date|time)\b|\b(?:don'?t|do not|not)\s+(?:want|need|ready)\b[^.?!]{0,20}\bbook/i;
 export const linkBookingAsked=(text:any)=>{
  const said=withoutNameIntro(text).replace(/[\u2018\u2019]/g,"'");
  if(NOT_A_BOOKING.test(said))return false;
