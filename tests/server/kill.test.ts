@@ -168,7 +168,10 @@ test('C1 when off the widget configuration says off, and every chat, voice and f
  assert.equal(p.status,200);assert.equal(p.data.status,'on');assert.equal(p.cors,'*','the embed script on the customer website can read it');
  const age=Number(/max-age=(\d+)/.exec(String(p.cache))?.[1]);assert.ok(age>0&&age<=60,'cached for no more than 60 seconds: '+p.cache);
  assert.equal((await publicConfig(true)).cache,'no-store');
- assert.deepEqual(Object.keys(p.data),['status'],'the public configuration says only on or off');
+ // Changed 09/12/2026 (screen action audit): while on, the public check also carries the chat button's colour and logo, so
+ // a change saved in the Command Centre reaches the website without new code. Both are already public on the website;
+ // nothing else is added.
+ assert.ok(Object.keys(p.data).every(k=>['status','accentColour','logoUrl'].includes(k)),'the public configuration says only on or off, with the button colour and logo');
  assert.equal((await (await fetch(origin+'/api/widget-config?key=kb_unknown_key_123')).json()).status,'off','an unknown key draws nothing');
  const config=await (await post('getWidgetConfig',{})).json();assert.equal(config.status,'on');assert.ok(config.config.businessName);
 

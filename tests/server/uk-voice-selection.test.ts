@@ -140,10 +140,12 @@ test('a voice staff change and save is the voice of the next Try assistant and w
 test('an older saved region value does not block saving a new voice',async()=>{
  const f=await fixture('configureTenantPreferences',{Workspace:[{id:'A',owner_email:'owner@example.com',status:'active',time_format:'24h'}]});
  const shown=(await f.call({action:'get'})).data.settings;
- assert.equal(shown.time_format,'24h');
+ // Changed 09/12/2026 (screen action audit): an older '24h' is now shown as '24', the value the page offers and the
+ // assistant uses. Saving the page then stores the standard '24', which means the same thing.
+ assert.equal(shown.time_format,'24');
  const saved=await f.call({action:'save',settings:{...shown,voice:'sage'}});
  assert.equal(saved.status,200,JSON.stringify(saved.data));
  const row=f.tables.Workspace.find(item=>item.id==='A');
- assert.equal(realtimeVoiceFor(row),'sage');assert.equal(row.time_format,'24h','the unchanged value is left as it is');
+ assert.equal(realtimeVoiceFor(row),'sage');assert.equal(row.time_format,'24','the same format is kept, in its standard form');
  assert.equal((await f.call({action:'save',settings:{...shown,time_format:'25'}})).status,400,'a new invalid value is still refused');
 });

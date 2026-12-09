@@ -8,6 +8,7 @@ import {capabilityEnabled,tenantCapability} from '../../shared/capabilities.ts';
 import {SMALL_TALK_MODES,smallTalkMode} from '../../shared/small-talk.ts';
 import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 import {applySectorPreset} from '../../shared/sector-preset.ts';
+import {liveEngineEnabled} from '../../shared/live-switch.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
@@ -17,6 +18,8 @@ export default async function(req) {
   const values=body.settings || {}, changes={};
   // Next 4: small talk is offered only where the workspace has small_talk_v1; the owner's setting defaults to off.
   const smallTalk={available:tenantCapability(auth.workspace,'small_talk_v1'),enabled:auth.workspace.small_talk===true,mode:smallTalkMode(auth.workspace),
+   // 09/12 audit: the live assistant does not use the small talk setting, so the console hides it while Live is on.
+   liveEngine:liveEngineEnabled(),
    // Detent staff also see whether the environment allows small talk at all (ENGAGE_CAPABILITIES).
    ...(user.role==='admin'?{environment:capabilityEnabled('small_talk_v1')}:{})};
   if(body.action==='get')return Response.json({behaviour:await readAssistantBehaviour(base44.asServiceRole,auth.workspace),smallTalk});
