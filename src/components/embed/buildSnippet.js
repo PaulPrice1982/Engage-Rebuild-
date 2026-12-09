@@ -7,6 +7,12 @@ const scriptValue=value=>JSON.stringify(value).replace(/</g,'\\u003c');
 const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n').replace(/<\//g,'<\\/');
 // RC2 F5: {proactive:false} leaves the proactive runtime out entirely (a smaller embed and no dead code on the shop's
 // site) for a customer without Proactive messages. The product callers pass the customer's entitlement.
+// Notes on the snippet below (kept here, not in the snippet, so they are not sent to every website):
+// v0.7 Proactive messages: started once, on the first draw (so never while the assistant is off). It shows nothing
+// until the chat frame sends this page view's configuration, which only happens while the assistant is on.
+// When the assistant is switched off: An open chat is told, so the visitor sees the switched-off line straight away (the chat checks it itself first).
+// 09/12 audit: the snippet's look() applies the colour and logo saved in the Command Centre (reported by /api/widget-config),
+// so they win over the ones in the copied code and changing them does not need the code to be copied again.
 export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {proactive: withProactive = true} = {}) {
  const safeLogo=scriptValue(logoUrl.startsWith('https://')?logoUrl:''), markJSON=scriptValue(DEFAULT_MARK);
  const safeOrigin=scriptValue(origin),safeKey=scriptValue(key),safeColour=scriptValue(/^#[a-f0-9]{6}$/i.test(colour)?colour:'#0E1B2A');
@@ -32,8 +38,6 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  var CHECK_MS = 20000;
  var SHADOW = '0 8px 25px #0e1b2a30';
  var host = null, root = null, panel = null, frame = null, button = null, label = null, open = false, removeOnClose = false;
- // v0.7 Proactive messages: started once, on the first draw (so never while the assistant is off). It shows nothing
- // until the chat frame sends this page view's configuration, which only happens while the assistant is on.
  var proactive = null;
  function post(message) { if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, ORIGIN); }
  function status(fresh, done) {
@@ -44,13 +48,8 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
     .then(function (d) { if (d && d.status === 'on') look(d); done(d && (d.status === 'on' || d.status === 'off') ? d.status : null); }, function () { done(null); });
   } catch (e) { done(null); }
  }
- // 09/12 audit: the colour and logo saved in the Command Centre win over the ones in the copied code, so changing them
- // does not need the code to be copied again.
  var liveColour = null, liveLogo = null;
- function look(d) {
-  if (d.accentColour && /^#[a-f0-9]{6}$/i.test(d.accentColour)) { liveColour = d.accentColour; if (button) button.style.background = liveColour; }
-  if (typeof d.logoUrl === 'string' && d.logoUrl.indexOf('https://') === 0 && d.logoUrl !== liveLogo) { liveLogo = d.logoUrl; if (button) { var img = button.querySelector('img'); if (img) img.src = liveLogo; } }
- }
+ function look(d) {var c=d.accentColour,l=d.logoUrl,i;if(/^#[a-f0-9]{6}$/i.test(c||'')){liveColour=c;if(button)button.style.background=c;}if(typeof l=='string'&&!l.indexOf('https://')&&l!=liveLogo){liveLogo=l;i=button&&button.querySelector('img');if(i)i.src=l;}}
  function remove() {
   if (host && host.parentNode) host.parentNode.removeChild(host);
   host = root = panel = frame = button = label = null; open = false; removeOnClose = false;
@@ -117,7 +116,6 @@ ${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(wi
  }
  function apply(state) {
   if (state === 'on') { removeOnClose = false; draw(); }
-  // An open chat is told, so the visitor sees the switched-off line straight away (the chat checks it itself first).
   else if (state === 'off' && host) { if (open) { removeOnClose = true; post('detent:off'); } else remove(); }
  }
  function check() { status(false, apply); }

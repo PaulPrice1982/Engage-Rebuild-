@@ -381,7 +381,9 @@ const behaviour={opening:'Hello',disclosure:'I am an AI assistant.',goal:'qualif
 const assistant=mount('src/components/agent/AgentPanel.jsx','AgentPanel',{...settingsGlobals,AssistantBehaviourFields:'AssistantBehaviourFields',assistantBehaviour:()=>behaviour});const assistantProps={workspace:{...workspace,assistant_behaviour:behaviour,business_context:'Existing notes',access_mode:'internal',member_emails:['staff@example.invalid']},onWorkspaceChange(){}};tree=assistant.render(assistantProps);tree=assistant.render(assistantProps);
 check(!words(tree).includes('Voice:')&&!words(tree).includes('HTTPS')&&!words(tree).includes('How answers stay grounded'),'Assistant clutter is removed');
 check(nodes(tree).some(n=>n.type==='AssistantBehaviourFields'),'Assistant contains the single behaviour section');
-check(nodes(tree).some(n=>n.type==='Label'&&n.props.htmlFor==='business_context'&&words(n)==='Agent instructions')&&nodes(tree).find(n=>n.props.id==='business_context').props.value==='Existing notes','Agent instructions relabels the existing field and preserves its content');
+// Changed 09/12/2026 (screen action audit): the live assistant never reads this field, so the old label "Agent instructions"
+// promised an effect it does not have. It is now labelled as team notes; its content is still kept.
+check(nodes(tree).some(n=>n.type==='Label'&&n.props.htmlFor==='business_context'&&words(n)==='Team notes (not used by the assistant)')&&nodes(tree).find(n=>n.props.id==='business_context').props.value==='Existing notes','Team notes is labelled as not used by the assistant and preserves its content');
 await nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});
 check(!('assistant_behaviour' in calls.at(-1).body.settings),'a save without behaviour edits leaves stored conversation settings alone');
 check(!nodes(tree).some(n=>['access_mode','member_emails'].includes(n.props.id))&&

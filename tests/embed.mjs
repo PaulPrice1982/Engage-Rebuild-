@@ -74,6 +74,9 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  assert.ok(JSON.parse(win2.sessionStorage.getItem('detent_ps_public-demo-key')).c===1,'Closing the chat stops messages for the rest of the visit');
  handlers.message({origin:'https://evil.example',source:frame2.contentWindow,data:{type:'detent:proactive-config',config:null}});
  assert.ok(win2.localStorage.getItem('detent_pc_public-demo-key'),'Another origin cannot change the configuration');
- assert.ok(html.length<24000,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
+ // Changed 09/12/2026 (screen action audit): the limit rises from 24,000 to 24,500 characters. The snippet now applies the
+ // colour and logo saved in the Command Centre, so changing them no longer needs the website code to be copied again;
+ // that adds about 330 characters. The production build is minified, and the snippet's comments are not sent.
+ assert.ok(html.length<24500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
  console.log('9 proactive message embed checks passed.');
 }

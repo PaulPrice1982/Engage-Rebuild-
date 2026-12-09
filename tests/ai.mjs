@@ -31,7 +31,9 @@ let response=await configure(request({workspaceId:'tenantA',settings:{voice_enab
 user=null;response=await status(request({}));check(response.status===401,'Anonymous cannot inspect integration');
 user={role:'admin',staff_role:'owner'};response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'openai'}}));check(response.status===400,'Missing key prevents activating OpenAI answers');
 env.OPENAI_API_KEY='synthetic-test-key';
-response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'openai',answer_model:'gpt-4.1',speech_model:'tts-1',voice_name:'nova',owner_email:'injected'}}));check(response.status===200&&updated.id==='tenantA'&&updated.values.voice_name==='nova'&&!('owner_email' in updated.values),'Admin assignment is tenant-bound and field-allowlisted');
+// Changed 09/12/2026 (screen action audit): this used 'nova', which live calls cannot speak. A staff voice change now
+// reaches live calls, so a voice live calls cannot use is refused; 'shimmer' is offered by tts-1 and by live calls.
+response=await configure(request({workspaceId:'tenantA',settings:{answer_provider:'openai',answer_model:'gpt-4.1',speech_model:'tts-1',voice_name:'shimmer',owner_email:'injected'}}));check(response.status===200&&updated.id==='tenantA'&&updated.values.voice_name==='shimmer'&&!('owner_email' in updated.values),'Admin assignment is tenant-bound and field-allowlisted');
 let payload;globalThis.fetch=async(url,options)=>{payload=options?.body?JSON.parse(options.body):null;return url.endsWith('/models')?Response.json({data:[{id:'gpt-4.1-mini'}]}):Response.json({status:'completed',output:[{content:[{type:'output_text',text:'{"supported":false,"evidence":[]}'}]}]});};
 response=await status(request({test:true}));const data=await response.json();check(data.tested&&data.availableModels.includes('gpt-4.1-mini')&&!JSON.stringify(data).includes(env.OPENAI_API_KEY),'Connection test exposes no key');
 const schema={type:'object',properties:{supported:{type:'boolean'},evidence:{type:'array',items:{type:'object',properties:{quote:{type:'string'}},required:['quote']}}},required:['supported','evidence']};
