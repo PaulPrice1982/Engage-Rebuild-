@@ -14,6 +14,8 @@ function mount(file,name,globals){
   useState(initial){const i=cursor++;if(!(i in slots))slots[i]=initial;return [slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value;}];},
   useMemo(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,value:fn()};return slots[i].value;},
   useCallback(fn,deps){return hooks.useMemo(()=>fn,deps);},
+  // Build two: ConsoleLayout uses useRef since build one (the sidebar scroll cue), which this harness did not provide.
+  useRef(initial){const i=cursor++;if(!(i in slots))slots[i]={current:initial};return slots[i];},
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
  const source=fs.readFileSync(file,'utf8').replaceAll('import.meta.env.VITE_DEPLOYMENT_ENV', 'deploymentEnv').replace(/^import .*;\r?\n/gm,'').replaceAll('export default ','').replaceAll('export ','');
