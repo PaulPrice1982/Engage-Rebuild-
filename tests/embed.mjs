@@ -77,6 +77,8 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  // Changed 09/12/2026 (screen action audit): the limit rises from 24,000 to 24,500 characters. The snippet now applies the
  // colour and logo saved in the Command Centre, so changing them no longer needs the website code to be copied again;
  // that adds about 330 characters. The production build is minified, and the snippet's comments are not sent.
+ // Product owner, 09/12: the snippet may be as large as its features need. This limit only catches accidental growth;
+ // raise it, with the reason here, when a feature needs the room.
  assert.ok(html.length<24500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
  console.log('9 proactive message embed checks passed.');
 }
