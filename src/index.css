@@ -186,4 +186,5 @@ body{font-feature-settings:"cv11","ss01"} .font-display.text-4xl{font-size:32px;
  .kb-voice{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding-top:6px;padding-bottom:6px}
  .kb-voice>details{margin-top:0}
  .kb-chat-form{padding-top:8px;padding-bottom:8px}
+ .kb-head{padding-top:6px;padding-bottom:6px}
 }

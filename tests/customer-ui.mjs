@@ -1513,7 +1513,9 @@ console.log('9 small talk staff rule checks passed.');
  check(history&&history.props['aria-live']==='polite'&&history.props['aria-label']==='Conversation','the conversation is a polite live log, so new answers are read out');
  const close=uiMount.nodes(tree).find(n=>n.props['aria-label']==='Close chat');
  check(/\bh-8\b/.test(close.props.className)&&/\bw-8\b/.test(close.props.className),'the close button is a 32 px target');
- const scrolls=[];const end=uiMount.nodes(tree).find(n=>n.type==='div'&&n.props.ref&&!n.props.role&&!n.props.className);end.props.ref.current={scrollIntoView:o=>scrolls.push(o.behavior)};
+ // 9 Dec 2026: the chat scrolls its conversation box itself (scrollTo), no longer an end marker with scrollIntoView,
+ // which on iPad and iPhone also scrolled the shop page's chat panel. The check below is unchanged in what it asks.
+ const scrolls=[];history.props.ref.current={scrollHeight:900,clientHeight:300,scrollTo:o=>scrolls.push(o.behavior)};
  uiMount.nodes(tree).find(n=>n.props['aria-label']==='Your question').props.onChange({target:{value:'When do you close?'}});tree=chat.render(props);
  await uiMount.nodes(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await uiMount.flush();tree=chat.render(props);
  check(scrolls.length>0&&scrolls.every(b=>b==='auto'),'with reduced motion the chat jumps to the newest message without animating');
@@ -1643,7 +1645,8 @@ console.log('9 small talk staff rule checks passed.');
  check(snippet.includes("'Chat with the AI assistant'")&&snippet.includes("'Close chat'")&&!snippet.includes('Open AI assistant'),'M1: the launcher\'s spoken name starts with its visible word, Chat');
  check(snippet.indexOf('root.appendChild(button); root.appendChild(panel);')>0,'H1: the launcher comes before the chat, so Tab from the launcher goes into the open chat');
  check(/button\.onfocus = function \(\) \{ var keyboard = true; try \{ keyboard = button\.matches\(':focus-visible'\); \}/.test(snippet)&&snippet.includes("button.style.outline = '3px solid transparent'")&&snippet.includes("'0 0 0 3px #FFFFFF,0 0 0 6px #0E1B2A,'")&&/button\.onblur = function \(\) \{ button\.style\.outline = ''; button\.style\.boxShadow = SHADOW; \}/.test(snippet)&&!/<style|\.textContent = '[^']*\{/.test(snippet),'RC2.1: the launcher has its own white and navy keyboard focus ring, set on the button so no host page style or policy can block it');
- check(/if\(value&&!was\)\{try\{frame\.focus\(\);\}catch\(e\)\{\}post\('detent:focus'\);\}/.test(snippet),'H1: opening the chat moves focus into it');
+ // 9 Dec 2026: the frame is focused with {preventScroll:true}, so opening never scrolls the panel; focus still moves in.
+ check(/if\(value&&!was\)\{try\{frame\.focus\(\{preventScroll:true\}\);\}catch\(e\)\{\}post\('detent:focus'\);\}/.test(snippet),'H1: opening the chat moves focus into it');
  check(snippet.includes('window.innerHeight<500')&&snippet.includes("vv.addEventListener('resize',layout)")&&/v\?v\.height:window\.innerHeight/.test(snippet),'H4: under 500px tall the chat is a sheet sized to the visible area, kept in step with the on-screen keyboard');
  const chatSource=fs.readFileSync('src/components/widget/WidgetChat.jsx','utf8');
  check(/readOnly=\{busy \|\| voiceActive\}/.test(chatSource)&&/disabled=\{switchedOff\}/.test(chatSource),'H2: the question box is read-only, not disabled, while a reply is on its way, so focus stays in it');
@@ -1692,7 +1695,7 @@ console.log('9 small talk staff rule checks passed.');
  // L7: Instant replies (and Knowledge) row checkboxes and the info panel's dismiss button are bigger targets.
  check(/@media \(pointer:coarse\)\{\.ep-check\{width:20px;height:20px\}\}/.test(portalCss)&&/\.ep-info \.ep-dismiss\{min-width:24px;min-height:24px/.test(portalCss),'L7: 20px row checkboxes on touch screens and a 24px dismiss button');
  // L8: the conversation log is the only live region for what appears in it, so a holding line or reply is read once.
- const logPart=chatSource.slice(chatSource.indexOf('role="log"'),chatSource.indexOf('<div ref={endRef} />'));
+ const logPart=chatSource.slice(chatSource.indexOf('role="log"'),chatSource.indexOf('{scrolledUp && <button'));
  check(logPart.length>200&&!/role="(?:status|alert)"|aria-live=/.test(logPart.slice(logPart.indexOf('className="kb-scroll'))),'L8: no live region is nested inside the conversation log');
  // L3: each console page has exactly one heading with its title: the page h1 from ConsoleLayout. No panel repeats the
  // title as its own heading, except where the panel also appears without that h1 (guarded, so it is hidden under it).

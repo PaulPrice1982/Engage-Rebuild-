@@ -78,7 +78,9 @@ export default function Widget() {
   }
 
   return (
-    <div className="kb-widget h-screen w-full">
+    // The chat fills its frame exactly, so there is nothing to scroll when it fits (max scroll 0); on a very short sheet
+    // (a small phone sideways, high zoom) it scrolls up and down so the question box can still be reached. Never sideways.
+    <div className="kb-widget h-screen w-full overflow-y-auto overflow-x-hidden">
       <WidgetChat config={config} workspaceKey={key} />
     </div>
   );

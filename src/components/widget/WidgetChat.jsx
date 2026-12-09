@@ -148,9 +148,16 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const memoryRef = useRef('');
   const [remember, setRemember] = useState(false);
   const [memoryNote, setMemoryNote] = useState('');
-  const endRef = useRef(null);
   const historyRef = useRef(null);
   const [scrolledUp, setScrolledUp] = useState(false);
+  // True unless the visitor has scrolled back through the conversation: the chat then keeps the latest message in view
+  // whenever the conversation's box changes size (the chat opening, rotating, the on-screen keyboard).
+  const atLatestRef = useRef(true);
+  // Keeps the latest message in view by scrolling the conversation box itself, never with scrollIntoView. scrollIntoView
+  // scrolls every scrollable ancestor, and on iPad and iPhone (WebKit) that reaches out of this frame into the shop's
+  // page and scrolls the launcher's panel, so the chat showed shifted up and left inside its panel, the first message cut
+  // off and an empty band at the bottom, until the next message scrolled it back.
+  const showLatest = (behavior = 'auto') => {const box=historyRef.current;if(!box)return;atLatestRef.current=true;const top=Math.max(0,box.scrollHeight-box.clientHeight);if(typeof box.scrollTo==='function')box.scrollTo({top,behavior});else box.scrollTop=top;};
   // Holding line: shown only when a reply is still being checked after half a second, so instant replies never flash it.
   const [slowReply, setSlowReply] = useState(false);
   // v0.14: a varied holding line, never the same twice running (Live's own line replaces it when it arrives).
@@ -236,8 +243,18 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     return ()=>{stopped=true;clearInterval(timer);};
   },[live,workspaceKey,hostOrigin]);
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ behavior: scrollMotion(), block: 'end' });
+    showLatest(scrollMotion());
   }, [messages, busy, slowReply]);
+  // The chat frame loads while the panel is closed, so the conversation (a returning visitor's restored history too) is
+  // first laid out with no height. When the panel opens, rotates or the on-screen keyboard changes the visible area, the
+  // box changes size and the latest message is put back in view, at once, unless the visitor had scrolled up.
+  useEffect(() => {
+    const box=historyRef.current;if(!box||typeof ResizeObserver!=='function')return undefined;
+    let height=box.clientHeight;
+    const observer=new ResizeObserver(()=>{if(box.clientHeight===height)return;height=box.clientHeight;if(atLatestRef.current)showLatest('auto');});
+    observer.observe(box);
+    return ()=>observer.disconnect();
+  }, []);
   useEffect(() => {
     if(!busy){setSlowReply(false);return undefined;}
     const line=nextHoldingLine(usedHolding.current);usedHolding.current=[...usedHolding.current,line];setHoldingLine(shopTurnRef.current?'Checking with the shop…':onScreenHolding(line));
@@ -336,9 +353,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if (!notice?.text || noticesRef.current.has(notice.id || notice.text)) return;
     noticesRef.current.add(notice.id || notice.text);
     setMessages(prev => [...prev, { role: 'agent', content: notice.text }]);
-    if (notice.kind === 'time_up') { setDetailsOffer(true); setError(''); try { questionRef.current?.focus(); } catch { /* focus is optional */ } }
+    if (notice.kind === 'time_up') { setDetailsOffer(true); setError(''); try { questionRef.current?.focus({ preventScroll: true }); } catch { /* focus is optional */ } }
   };
-  const voiceBusy = message => { setError(''); setMessages(prev => [...prev, { role: 'agent', content: message }]); try { questionRef.current?.focus(); } catch { /* focus is optional */ } };
+  const voiceBusy = message => { setError(''); setMessages(prev => [...prev, { role: 'agent', content: message }]); try { questionRef.current?.focus({ preventScroll: true }); } catch { /* focus is optional */ } };
   const standardVoice = useVoiceConversation({workspaceKey,hostOrigin,onTranscript:text=>ask(text,'voice'),onVisitorSpeech:cancelAppointmentClose,onError:showError,onNotice:voiceNotice,callMinutes:config.voiceCallMinutes});
   // CH06: after a handover the transcript and request state come from the server, including any reply to the
   // last spoken turn that finished while switching.
@@ -408,6 +425,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:focus'){
         const target=document.querySelector('[data-step-heading]')||questionRef.current;
         target?.focus?.({preventScroll:true});
+        revealFocus();
         return;
       }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
@@ -416,8 +434,16 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         setAppointmentClosePending(false);
       }
     };
+    // On a very short sheet the focused field can be below what is visible: scroll the chat itself (never the shop's
+    // page or the panel, which scrollIntoView would also move) just far enough to show it. Checked again whenever the
+    // chat's visible area changes (the panel opening, the on-screen keyboard, turning the device), because the frame
+    // learns its new size only after the open message has arrived, and whenever focus moves (the chat focuses the box
+    // without scrolling in several places).
+    const revealFocus=()=>{const field=document.activeElement,page=field?.closest?.('.kb-widget');if(!page)return;const below=field.getBoundingClientRect().bottom-page.getBoundingClientRect().bottom;if(below>0)page.scrollTop+=below+8;};
     window.addEventListener('message',pause);
-    return ()=>window.removeEventListener('message',pause);
+    window.addEventListener('resize',revealFocus);
+    document.addEventListener('focusin',revealFocus);
+    return ()=>{window.removeEventListener('message',pause);window.removeEventListener('resize',revealFocus);document.removeEventListener('focusin',revealFocus);};
   },[framed,hostOrigin,testHarness,workspaceKey]);
   // H1: if the page opened the chat while it was still loading, the focus request came too early; the frame has focus,
   // so the open form's heading or the question box takes it once the chat is ready (and whenever focus lands on nothing).
@@ -536,7 +562,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
   return (
     <div className="flex h-full flex-col bg-background">
-      <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="flex items-center gap-3 border-b border-border px-4 py-3">
+      <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="kb-head flex items-center gap-3 border-b border-border px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
           {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
           {<img src={config.logoUrl || DEFAULT_AVATAR} alt="" onError={event=>{const image=event.currentTarget;if(image&&!String(image.src||'').endsWith(DEFAULT_AVATAR))image.src=DEFAULT_AVATAR;}} className="h-9 w-9 rounded-full bg-white object-contain"/>}
@@ -572,7 +598,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           swiping, and "Back to latest" appears whenever the visitor has scrolled up. */}
       {/* v0.7 polish D9: a minimum height keeps the history (and "Back to latest") visible on a phone when a form is open; never below 96px (accessibility H4). */}
       <div className="relative min-h-[max(96px,min(160px,22vh))] flex-1">
-      <div ref={historyRef} role="log" aria-live="polite" aria-label="Conversation" onScroll={event=>{const box=event.currentTarget;setScrolledUp(box.scrollHeight-box.scrollTop-box.clientHeight>80);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
+      <div ref={historyRef} role="log" aria-live="polite" aria-label="Conversation" onScroll={event=>{const box=event.currentTarget;if(!box.clientHeight)return;const up=box.scrollHeight-box.scrollTop-box.clientHeight>80;atLatestRef.current=!up;setScrolledUp(up);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
         {messages.map((message, index) => (
           <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex justify-start'}>
             <div className="max-w-[86%]">
@@ -609,9 +635,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
           </div>
         )}
-        <div ref={endRef} />
       </div>
-      {scrolledUp && <button type="button" onClick={()=>endRef.current?.scrollIntoView?.({behavior:scrollMotion(),block:'end'})} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
+      {scrolledUp && <button type="button" onClick={()=>showLatest(scrollMotion())} className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm hover:text-foreground">Back to latest</button>}
       </div>
 
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}

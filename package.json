@@ -27,7 +27,8 @@
     "test:e2e:commerce": "node --import tsx scripts/e2e-commerce.mjs",
     "test:e2e:booking": "node --import tsx scripts/e2e-booking.mjs",
     "test:e2e:staff": "node --import tsx scripts/e2e-staff.mjs",
-    "test:e2e:features": "node --import tsx scripts/e2e-features.mjs"
+    "test:e2e:features": "node --import tsx scripts/e2e-features.mjs",
+    "test:e2e:widget-layout": "node --import tsx scripts/e2e-widget-layout.mjs"
   },
   "dependencies": {
     "@elevenlabs/client": "1.38.0",
