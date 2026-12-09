@@ -59,7 +59,7 @@ export const DEFAULT_PROFILE={
   other:{ttft_ms:450,output_tokens:20,tokens_per_s:90},
  },
  live_text:{connect_ms:350,ttft_ms:450,tokens_per_s:70,tool_call_tokens:20,reply_tokens:45,slow_first_ttft_ms:2600},
- live_voice:{vad_silence_ms:650,ttfa_ms:500,tool_call_ms:700,sideband_one_way_ms:40,playout_ms:60,holding_with_lookup:true,slow_first_ttfa_ms:2600},
+ live_voice:{vad_silence_ms:650,ttfa_ms:500,tool_call_ms:700,sideband_one_way_ms:40,playout_ms:60,holding_with_lookup:false,slow_first_ttfa_ms:2600},
  voice_pipeline:{stt_ms:350,tts_first_audio_ms:450,progress_delay_ms:800,holding_clip_ms:150},
 };
 // User targets set on 09/12/2026 (p95, first audible reply) apply to VOICE only (converse and live_voice): instant
@@ -394,7 +394,9 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
   // included, as the visitor waits through it. Instant replies are given to Live in its instructions, so Live speaks them
   // with no lookup; an answer to Live's own question saves the detail and speaks the next question in one response; a
   // question gets a lookup, with a spoken holding line in the same first response when live_voice.holding_with_lookup
-  // (Live is given the short holding lines, 08/12/2026), then the answer after the lookup. When Live has not begun its
+  // (Live is given the short holding lines, 08/12/2026), then the answer after the lookup. holding_with_lookup is off by
+  // default since 09/12/2026: with the server holding line on, Live is told not to say its own, and the server asks for
+  // one as soon as the lookup starts (response.output_item.added for the tool call). When Live has not begun its
   // reply 700 ms after the speech stopped (slow_first), the server asks for a holding line from the rotation as an
   // out-of-band response (live-brain-voice.ts, 09/12/2026); the fake model answers it after its own time to first audio,
   // and the turn's first response is whichever is heard first. Nothing is heard sooner than that: there is no local clip.
@@ -417,7 +419,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
    socket.watch=(event:any)=>{if(event?.type==='response.cancel'&&event.response_id)cancelledIds.add(String(event.response_id));
     if(event?.type==='response.create'&&event.response?.metadata?.kind==='instant'&&transcriptAt&&!Number.isFinite(engageRelease))engageRelease=performance.now()-transcriptAt;
     if(event?.type!=='response.create'||event.response?.metadata?.kind!=='holding')return;const turnEnd=speechEnd,hid='h'+(++holdingN);
-    void (async()=>{emit({type:'response.created',response:{id:hid,status:'in_progress',metadata:event.response.metadata}});await sleep(jitter(lv.ttfa_ms));
+    void (async()=>{await sleep(0);emit({type:'response.created',response:{id:hid,status:'in_progress',metadata:event.response.metadata}});await sleep(jitter(lv.ttfa_ms));
      // A holding response cancelled before its audio started is never heard.
      if(cancelledIds.has(hid)){emit({type:'response.done',response:{id:hid,status:'cancelled',metadata:event.response.metadata,output:[]}});return;}
      if(turnEnd===speechEnd&&!Number.isFinite(holdingHeard))holdingHeard=performance.now()-turnEnd+jitter(lv.playout_ms);
@@ -449,7 +451,9 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
     // A lookup: the holding line is spoken at the start of the first response, the function call ends it.
     let first=NaN;
     if(lv.holding_with_lookup){await sleep(jitter(ttfa));first=heard();emit({type:'output_audio_buffer.started',response_id:id});await sleep(jitter(Math.max(0,lv.tool_call_ms-lv.ttfa_ms)));}
-    else await sleep(jitter(ttfa-lv.ttfa_ms+lv.tool_call_ms));
+    // Without its own holding line (Live is told not to say one while the server's is on), the first response starts with
+    // the tool call itself, which the server sees as it begins (response.output_item.added).
+    else{await sleep(jitter(ttfa));emit({type:'response.output_item.added',response_id:id,item:{type:'function_call',name,call_id:'c'+n}});await sleep(jitter(Math.max(0,lv.tool_call_ms-lv.ttfa_ms)));}
     await sleep(jitter(lv.sideband_one_way_ms));
     // Server time on the Live voice path: from the tool call reaching Engage to Engage asking Live for the answer
     // (response.create), which covers the transcript wait, the real lookup and the function output.

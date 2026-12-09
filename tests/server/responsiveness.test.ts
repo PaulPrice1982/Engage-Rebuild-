@@ -359,3 +359,53 @@ test('Live voice instructions: no holding line of Live\'s own while the server h
  assert.match(on,/do not say a holding line such as "Let me check that for you" yourself/);assert.doesNotMatch(on,/first say one short, natural holding line/);
  assert.match(off,/first say one short, natural holding line/);assert.match(typed,/first say one short, natural holding line/);
 });
+
+// Voice re-audit (09/12/2026): a tool call is not Live starting its reply. With the server holding line on, Live says no
+// holding line of its own, so a turn whose first response is a lookup still gets the holding line (at the timer, or as
+// soon as the lookup is seen starting); only Live's own words or audio cancel it. A holding response created for an
+// earlier turn's request (the visitor spoke again before it was created) is matched by its request and cancelled.
+test('Live voice holding line: a lookup does not stop it; Live\'s words do; a stale holding response is cancelled',async()=>{
+ const {createLiveVoiceBrain}=await import('../../server/runtime/live-brain-voice.ts');
+ const wait=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+ const make=(holdingMs=20)=>{const sent:any[]=[];
+  const brain=createLiveVoiceBrain({send:(e:any)=>sent.push(e),tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:()=>{},
+   holdingLine:()=>'One moment while I check.',holdingMs});
+  const holds=()=>sent.filter(e=>e.type==='response.create'&&e.response?.metadata?.kind==='holding');
+  const cancelOf=(id:string)=>sent.findIndex(e=>e.type==='response.cancel'&&e.response_id===id);
+  return {brain,sent,holds,cancelOf};};
+ // The probe: speech stops, Live's response is created and starts a tool call; past the timer the holding line is sent.
+ let c=make();
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await c.brain.handle({type:'response.created',response:{id:'L1'}});
+ await c.brain.handle({type:'response.function_call_arguments.delta',response_id:'L1',delta:'{"query":"plan'});
+ await wait(50);
+ assert.equal(c.holds().length,1,'A turn whose first response is a tool call still gets the holding line');
+ // The tool round then produces Live's answer: its words cancel the holding line by id.
+ await c.brain.handle({type:'response.created',response:{id:'h1',metadata:c.holds()[0].response.metadata}});
+ await c.brain.handle({type:'response.created',response:{id:'L2'}});
+ await c.brain.handle({type:'response.output_audio_transcript.delta',response_id:'L2',delta:'Planning permission'});
+ assert.ok(c.cancelOf('h1')>=0,'Live\'s answer cancels the holding line by id');
+ // Live's answer audio does too.
+ c=make();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await c.brain.handle({type:'response.function_call_arguments.delta',response_id:'L1',delta:'{'});await wait(50);
+ await c.brain.handle({type:'response.created',response:{id:'h1',metadata:c.holds()[0].response.metadata}});
+ await c.brain.handle({type:'output_audio_buffer.started',response_id:'L2'});assert.ok(c.cancelOf('h1')>=0);
+ // A lookup seen starting says the holding line at once, without waiting for the timer; saving a detail does not.
+ c=make(5000);await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await c.brain.handle({type:'response.output_item.added',response_id:'L1',item:{type:'function_call',name:'record_details'}});
+ assert.equal(c.holds().length,0,'record_details is said with Live\'s own words');
+ await c.brain.handle({type:'response.output_item.added',response_id:'L1',item:{type:'function_call',name:'search_knowledge'}});
+ assert.equal(c.holds().length,1,'A lookup starts the holding line at once');
+ await c.brain.handle({type:'input_audio_buffer.speech_started'});
+ // Stale: the visitor speaks and stops again before the first holding response is created.
+ c=make();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);
+ const first=c.holds()[0].response.metadata;
+ await c.brain.handle({type:'input_audio_buffer.speech_started'});await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await wait(50);
+ assert.equal(c.holds().length,2);const second=c.holds()[1].response.metadata;assert.notEqual(first.holding_event,second.holding_event);
+ await c.brain.handle({type:'response.created',response:{id:'old',metadata:first}});
+ const oldCancel=c.cancelOf('old');assert.ok(oldCancel>=0,'The earlier turn\'s holding response is cancelled at once');
+ assert.equal(c.sent[oldCancel+1]?.type,'output_audio_buffer.clear','and cleared');
+ await c.brain.handle({type:'response.created',response:{id:'new',metadata:second}});
+ await c.brain.handle({type:'input_audio_buffer.speech_started'});
+ assert.ok(c.cancelOf('new')>=0,'This turn\'s holding line is the one tracked');
+});

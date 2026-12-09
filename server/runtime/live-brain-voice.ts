@@ -130,8 +130,15 @@ export const HOLDING_AFTER_MS=700;
 export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOLDING_MS??'').trim().toLowerCase();if(!raw)return HOLDING_AFTER_MS;if(raw==='off')return 0;
  const n=Number(raw);return Number.isFinite(n)&&n>=0?Math.min(5000,Math.round(n)):HOLDING_AFTER_MS;};
 export const holdingResponse=(line:string,eventId='')=>({type:'response.create',...(eventId?{event_id:eventId}:{}),response:{conversation:'none',input:[],output_modalities:['audio'],tool_choice:'none',
- metadata:{...FORCED_METADATA,kind:'holding'},instructions:'Say exactly the following, word for word, in your usual voice, and nothing else: '+JSON.stringify(line)}});
-const LIVE_STARTED=/^response\.(?:output_audio|audio|output_audio_transcript|audio_transcript|function_call_arguments|output_text)\.delta$/;
+ metadata:{...FORCED_METADATA,kind:'holding',...(eventId?{holding_event:eventId}:{})},instructions:'Say exactly the following, word for word, in your usual voice, and nothing else: '+JSON.stringify(line)}});
+// Only Live's own spoken or written words count as Live having started its reply. A tool call (its arguments, or the
+// response being created) does not: with the server holding line on, Live is told not to say a holding line of its own,
+// so a turn whose first response is a lookup is silent until the answer unless the holding line is said.
+const LIVE_STARTED=/^response\.(?:output_audio|audio|output_audio_transcript|audio_transcript|output_text)\.delta$/;
+// A lookup Live has started (any tool but record_details, which is said in the same response as Live's words): the
+// holding line is said at once instead of waiting for the timer, as the answer now needs a second round.
+const LOOKUP_STARTED=(event:any)=>{const item=event?.type==='response.output_item.added'?event.item:event?.type==='response.function_call_arguments.done'?event:null;
+ return !!item&&(event.type!=='response.output_item.added'||item?.type==='function_call')&&!!item?.name&&String(item.name)!=='record_details';};
 export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,onTurn,onState=()=>{},now=Date.now,core='',classify,screen,saveGuard,formCut,onFormCut,prefetch,figures,instant,saveInstant,onInstantCancelled,approved,onDiscard,holdingLine,holdingMs=HOLDING_AFTER_MS}:{
  send:(event:any)=>void,tools:(name:string,args:any)=>Promise<any>,saveVisitor:(text:string)=>Promise<any>,
  saveAgent:(reply:{text:string,interrupted:boolean,timings:any,audit:any,lookups:string[],formCut?:boolean,figureCut?:boolean})=>Promise<any>,
@@ -170,8 +177,11 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   if(clear&&(holdingPlaying||!holdingDone))send({type:'output_audio_buffer.clear',event_id:holdingEvent+'_clear'});holdingPlaying=false;};
  const arm=()=>{disarm();holdingSent=false;holdingHeard=false;holdingId='';holdingWanted=false;holdingCancelled=false;holdingDone=false;holdingPlaying=false;holdingEvent='';
   if(!holdingLine||!(holdingMs>0))return;const turn=speechStopped;
-  holdingTimer=setTimeout(()=>{holdingTimer=null;if(closed||turn!==speechStopped||turnSpoke||turnAnswered||turnForced||firstAudio||holdingSent)return;
-   let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(!line)return;holdingEvent='engage_holding_'+(++holdingN);holdingSent=send(holdingResponse(line,holdingEvent));},holdingMs);holdingTimer.unref?.();};
+  holdingTimer=setTimeout(()=>sayHolding(turn),holdingMs);holdingTimer.unref?.();};
+ const sayHolding=(turn:number)=>{disarm();if(closed||turn!==speechStopped||turnSpoke||turnForced||firstAudio||holdingSent||!holdingLine||!(holdingMs>0))return;
+  let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(!line)return;holdingEvent='engage_holding_'+(++holdingN);
+  // Marked sent before sending, so a response.created that arrives at once is matched to this request.
+  holdingSent=true;if(!send(holdingResponse(line,holdingEvent)))holdingSent=false;};
  const force=(instructions:string,kind:'instant'|'guard')=>{
   for(const id of turnLive)dropped.add(id);capped(dropped);
   cancelHolding(true);
@@ -214,13 +224,19 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   async handle(event:any){
    if(closed||!event?.type)return;
    // Live has begun its own reply for this turn: no holding line is needed, and one already asked for is cancelled.
+   // A lookup started before the timer: the holding line is said now.
+   if(holdingTimer&&LOOKUP_STARTED(event)){const id=String(event.response_id||'');if(!id||(!forcedIds.has(id)&&thisTurn(id)))sayHolding(speechStopped);}
    if((holdingTimer||(holdingSent&&!holdingCancelled))&&LIVE_STARTED.test(String(event.type))){const id=String(event.response_id||'');if(id?(id!==holdingId&&!forcedIds.has(id)&&thisTurn(id)):!holdingSent)cancelHolding(false);}
    switch(event.type){
     case 'input_audio_buffer.speech_started':cancelHolding(true);onState('listening');break;
     case 'input_audio_buffer.speech_stopped':speechStopped=now();firstAudio=0;lastAudio=0;turnSpoke=false;turnAnswered=false;turnForced=false;instantSkipped='';instantAudio=false;
      for(const id of turnLive)older.add(id);while(older.size>32)older.delete(older.values().next().value as string);turnLive=[];arm();onState('thinking');break;
     case 'response.created':{const id=String(event.response?.id||'');if(!id)break;
-     if(isForced(event.response)){forcedIds.add(id);capped(forcedIds);if(event.response.metadata?.kind==='holding'&&holdingSent&&!holdingId){holdingId=id;if(holdingWanted){holdingWanted=false;cancelHolding(false);}}if(event.response.metadata?.kind==='instant'){if(instantAudio&&!instantResponse)instantResponse=id;if(pendingInstant&&!pendingInstant.id)pendingInstant.id=id;}}
+     if(isForced(event.response)){forcedIds.add(id);capped(forcedIds);if(event.response.metadata?.kind==='holding'){const from=String(event.response.metadata?.holding_event||'');
+      // This turn's holding line, matched by its request; one from an earlier turn (the visitor spoke again before it
+      // was created) is cancelled at once, and cleared too unless Live is already speaking this turn.
+      if(holdingSent&&!holdingId&&(!from||from===holdingEvent)){holdingId=id;if(holdingWanted){holdingWanted=false;cancelHolding(false);}}
+      else if(id!==holdingId){send({type:'response.cancel',response_id:id,event_id:(from||'engage_holding_stale')+'_cancel'});if(!turnSpoke&&!instantAudio)send({type:'output_audio_buffer.clear',event_id:(from||'engage_holding_stale')+'_clear'});}}if(event.response.metadata?.kind==='instant'){if(instantAudio&&!instantResponse)instantResponse=id;if(pendingInstant&&!pendingInstant.id)pendingInstant.id=id;}}
      else if(turnForced){dropped.add(id);capped(dropped);}else{turnLive.push(id);if(turnLive.length>8)turnLive.shift();}
      break;}
     // A forced instant reply that could not be created is not timed. Our own cancel or clear with nothing to stop also
