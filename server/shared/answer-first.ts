@@ -115,11 +115,13 @@ export function matchInstantReply(workspace:any,message:string){
 // with no knowledge lookup, the reply is that Instant Reply: it is labelled and counted as one. Audit of ff3d0be: the
 // reply must BE the approved answer (case, punctuation and spacing aside), or the approved answer followed by a single
 // closing question and nothing else. A preface, an extra sentence, a second question or any reworded part means it is
-// Live's own reply, which is not labelled or counted as the Instant Reply. The caller still requires the evidence check
-// to pass. Returns the approved {question, answer} said, or null.
+// Live's own reply, which is not labelled or counted as the Instant Reply. The closing question may hold no figure
+// (a digit, £ or %) and no claim word ("Delivery is free, would you like that?" adds a claim): see CLAIM_IN_QUESTION.
+// The caller still requires the evidence check to pass. Returns the approved {question, answer} said, or null.
+const CLAIM_IN_QUESTION=/[\d£%]|\b(?:free|included|delivery is|costs?|we do|we don['’]?t|available|open|closed|prices?)\b/i;
 const sayable=(text:any)=>' '+String(text||'').toLowerCase().replace(/[‐-―]/g,'-').replace(/['’`]/g,'').replace(/[^\p{L}\p{N}£$€%]+/gu,' ').trim()+' ';
 export function approvedAnswerSaid(reply:string,approved:{question:string,answer:string}[]){
- const text=String(reply||'').trim(),question=closingQuestion(text);
+ const text=String(reply||'').trim(),closing=closingQuestion(text),question=closing&&!CLAIM_IN_QUESTION.test(closing)?closing:'';
  const whole=sayable(text),body=question?sayable(text.slice(0,text.length-question.length)):'';
  for(const item of Array.isArray(approved)?approved:[]){
   const answer=sayable(item?.answer);

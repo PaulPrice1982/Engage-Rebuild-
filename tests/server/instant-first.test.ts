@@ -695,10 +695,20 @@ test('Live\'s reply counts as the Instant Reply only when it is the approved ans
  assert.equal(approvedAnswerSaid(answer+' Would you like to book? Which day suits you?',approved),null,'two questions after it');
  assert.equal(approvedAnswerSaid(answer+' Parking is free. Would you like to book?',approved),null,'a statement and a question after it');
  assert.equal(approvedAnswerSaid('Would you like to book? '+answer,approved),null,'a question before it');
- // The fifth case, a closing question carrying a figure nothing supports, fails the evidence check: see the next tests.
- assert.ok(approvedAnswerSaid(SIZES[1]+' Would you like a fitting for £50?',approved),'the wording alone would pass');
+ // The fifth case, a closing question carrying a figure nothing supports, also fails the evidence check: see the next
+ // tests. Changed after the re-audit of 428a485 (this line used to assert the wording alone passed, which is now wrong):
+ // a closing question with a figure or a claim word is not "one closing question", so the wording no longer passes.
+ assert.equal(approvedAnswerSaid(SIZES[1]+' Would you like a fitting for £50?',approved),null,'a figure in the closing question');
+ // Re-audit of 428a485: a closing question that states a figure or a claim adds to the approved answer.
+ const delivery=[{question:'Do you deliver?',answer:'Yes, we do deliver.'}];
+ assert.equal(approvedAnswerSaid('Yes, we do deliver.',delivery)?.question,'Do you deliver?');
+ assert.equal(approvedAnswerSaid('Yes, we do deliver. Would you like that?',delivery)?.question,'Do you deliver?');
+ assert.equal(approvedAnswerSaid('Yes, we do deliver. Delivery is £40, would you like that?',delivery),null,'a price in the closing question');
+ assert.equal(approvedAnswerSaid('Yes, we do deliver. Delivery is free, would you like that?',delivery),null,'a claim in the closing question');
+ for(const claim of ['Is 20% off of interest?','Shall I book you in, as we are open on Sundays?','Would you like it, as fitting is included?','Would you like to know what is available?','Shall I check the price?','Would you like to know what it costs?','Shall I say why we don\'t?'])
+  assert.equal(approvedAnswerSaid('Yes, we do deliver. '+claim,delivery),null,claim);
 });
-test('typed chat: a reply that fails the evidence check is never the Instant Reply or grounded, even when its wording would be',()=>withLive(async()=>{
+test('typed chat: a reply with an unsupported figure after the approved answer is never the Instant Reply or grounded',()=>withLive(async()=>{
  const {modules}=stubs();const ctx=await tdr(modules);
  useLiveTurn(async()=>({reply:SIZES[1]+' Would you like a fitting for £50?',calls:[],lookups:[],timings:{first_text_ms:5,total_ms:10}}));
  await ask(ctx,'Our sizes are a question for later.');
