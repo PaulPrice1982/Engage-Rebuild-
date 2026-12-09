@@ -711,3 +711,69 @@ above: on Live's spoken transcript as it streams, which runs ahead of the audio.
   docs/VOICE-MANUAL-TEST.md).
 
 - **Check:** `curl.exe -sN https://YOUR-ADDRESS/api/health/push-probe` shows its two lines about 1.2 s apart (GO-LIVE section 8). In a browser's network tab on the widget, a typed question's `chatWithAgent` reply has `Content-Type: application/x-ndjson` and `X-Engage-Push: 1`. Rollback without a release: `ENGAGE_TURN_PUSH=off` in the API `.env`, then restart the API (the next update repeats the check and sets it again).
+
+## Live voice on Dev: timing first audio against the real Realtime API
+
+Build four (09/12/2026) adds a spoken holding line on slow Live voice turns: when Live has not begun its own reply
+700 ms after the visitor stops speaking, the server asks Live to say one line from the existing rotation
+(`server/shared/holding-lines.mjs`, `nextHoldingLine` over `VOICE_HOLDING_LINES`) as an out-of-band response
+(`server/runtime/live-brain-voice.ts`). `LIVE_VOICE_HOLDING_MS` sets the wait; `off` switches it off. The bench proves
+Engage's own share only, because every provider call there is replayed. This section is how Tom times the real thing.
+
+User targets (09/12/2026), p95 from the end of the visitor's speech to the first audio heard: instant replies under 1 s,
+replies that need validation (own_question) under 2 s, replies that need larger checks (slow_first) under 2.5 s with
+something heard well before that. The end-to-end instant target is not yet met; follow-up **VOICE-INSTANT-E2E**
+(pre-recorded audio for instant replies, plus semantic turn detection, tuned on Dev) is what closes it.
+
+### Method (stopwatch from a recording, Engage and ChatGPT voice side by side)
+
+1. Use one laptop with its built-in speakers and microphone, in a quiet room, on the same network for both products.
+   Note the browser, the device class Engage detects and the time of day.
+2. Record the screen with system audio and the microphone (for example macOS screen recording with a loopback audio
+   device, or OBS). One recording per product per session.
+3. Engage: open the Dev widget for the test business, start voice, and say each prompt below, then wait for the reply
+   to finish. ChatGPT: open ChatGPT voice mode and say the same prompts (for instant replies, first paste the business's
+   approved answer into the chat so ChatGPT is answering a known fact, as Engage does).
+4. Open the recording in an audio editor (Audacity) and, for each turn, mark the end of the visitor's last word and the
+   first sample of the assistant's voice. The gap is the time to first audio. Mark the start of the answer itself
+   separately when a holding line came first.
+5. Ten turns per reply type per product is the minimum for a median; twenty for a p95. Record the figures in Staff
+   controls, ChatGPT speed reference (method: stopwatch, with the date).
+
+Prompts, using the seeded garden-room business (change the wording to fit the Dev business):
+
+| Reply type | Prompt | What should happen on Engage |
+|---|---|---|
+| instant | "What are your opening hours?" (an approved Instant reply) | The approved wording, word for word, no holding line |
+| own_question | Ask "What happens at a design visit?", then answer the assistant's question, for example "Mostly as a home office." | The detail is saved and the next question is spoken in one reply |
+| slow_first | A question that needs a lookup and a check, for example "Could you tell me how planning permission works?" | A holding line from the rotation, then the answer |
+
+### Server-side figures to read alongside the stopwatch
+
+- Responsiveness on the dashboard (Voice rows): `AgentUsage.voice_timing.instant_samples`, `holding_samples` and
+  `useful_samples`. These run from the server seeing the speech stop, so they leave out the end-of-speech silence and
+  the browser's playout; add about 650 ms (loudspeakers) to compare them with the stopwatch.
+- Each spoken reply's `turn_trace.timings.speech_end_to_audio_ms` and `answer_ready_ms`; a forced instant reply has
+  `delivery: instant_reply` and `answer_ready_ms` from speech stopped to the reply being released.
+
+### What must be confirmed on Dev (the container that built this cannot reach the Realtime API)
+
+1. **Out-of-band holding response accepted while Live's own response runs.** Check the server log and the call for
+   an `error` event such as `conversation_already_has_active_response` after a slow turn. If it appears, the holding
+   line never plays and the feature does nothing; set `LIVE_VOICE_HOLDING_MS=off` and report it.
+2. **Audio order.** On slow_first turns, listen for the holding line followed by the answer, with no overlap, no
+   clipped start of the answer and no silence between them longer than the lookup takes.
+3. **Two holding lines in a row.** Live's own first response may also open with a holding line, so a slow turn can
+   hear two. Count how often this happens in twenty slow turns; if it is frequent, raise `LIVE_VOICE_HOLDING_MS` or
+   tell Live in its instructions that a holding line may already have been said.
+4. **Real time to first audio.** Stopwatch figures for the holding line itself and for instant replies (the bench
+   assumes about 500 ms from the model's start to first audio).
+5. **End-of-speech silence.** Loudspeakers use `server_vad` with 650 ms of silence (`liveTurnDetection`). Try 500 ms
+   (OpenAI's default) and semantic turn detection on loudspeakers, listening for visitors being cut off mid-sentence.
+   This is part of VOICE-INSTANT-E2E.
+6. **Holding delay on the earlier voice engine (converseWithAgent).** Its holding phrase waits at least 800 ms
+   (`progress_delay_ms` in `server/shared/voice-tuning.ts`). Time it; lowering the floor to 700 ms needs the test in
+   `tests/server/experience-improvements.test.ts` changed with the reason stated.
+
+Report each as passed, failed (with the figure) or not attempted, and put Engage and ChatGPT figures in one table per
+reply type: median and p95 time to first audio, and for slow_first also time to the start of the answer.

@@ -407,8 +407,11 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
    const emit=(event:any)=>socket.emit('message',Buffer.from(JSON.stringify(event)));
    // The server's holding line on a slow turn (live-brain-voice.ts): an out-of-band response the model answers like any
    // other, after its own time to first audio (live_voice.ttfa_ms). It is heard when its audio starts.
-   let speechEnd=0,holdingHeard=NaN,holdingN=0;
-   socket.watch=(event:any)=>{if(event?.type!=='response.create'||event.response?.metadata?.kind!=='holding')return;const turnEnd=speechEnd,hid='h'+(++holdingN);
+   let speechEnd=0,holdingHeard=NaN,holdingN=0,transcriptAt=0,engageRelease=NaN;
+   // Engage's own time on a Live voice instant reply: from the visitor's transcript reaching Engage to Engage asking Live
+   // to say the approved reply word for word (the forced instant response.create). No provider time is in it.
+   socket.watch=(event:any)=>{if(event?.type==='response.create'&&event.response?.metadata?.kind==='instant'&&transcriptAt&&!Number.isFinite(engageRelease))engageRelease=performance.now()-transcriptAt;
+    if(event?.type!=='response.create'||event.response?.metadata?.kind!=='holding')return;const turnEnd=speechEnd,hid='h'+(++holdingN);
     void (async()=>{emit({type:'response.created',response:{id:hid,status:'in_progress',metadata:event.response.metadata}});await sleep(jitter(lv.ttfa_ms));
      if(turnEnd===speechEnd&&!Number.isFinite(holdingHeard))holdingHeard=performance.now()-turnEnd+jitter(lv.playout_ms);
      emit({type:'output_audio_buffer.started',response_id:hid});
@@ -419,6 +422,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
     // The visitor stops talking; turn detection waits for the silence, then commits the speech.
     speechEnd=performance.now();holdingHeard=NaN;await sleep(jitter(lv.vad_silence_ms));
     emit({type:'input_audio_buffer.speech_stopped'});emit({type:'input_audio_buffer.committed'});
+    transcriptAt=performance.now();engageRelease=NaN;
     emit({type:'conversation.item.input_audio_transcription.completed',transcript:text});
     const id='r'+n,ttfa=SLOW_FIRST.has(text)?lv.slow_first_ttfa_ms:lv.ttfa_ms;
     const heard=()=>performance.now()-speechEnd+jitter(lv.playout_ms);
@@ -459,7 +463,7 @@ export async function runBench({samples=20,concurrency=4,browserConcurrency=5,pr
     const list=(QUESTIONS as any)[cls];
     const t=await turn(list[i%list.length],cls==='instant'?'speak':cls==='own_question'?'save':'lookup',1);
     if(!Number.isFinite(t.useful))return fail('no response.create from the server');
-    return {path:'live_voice',cls,first:t.first,useful:t.useful,full:null,holding:t.first<t.useful,live_rounds:t.rounds,stages:t.tool===null?{}:{server_tool_to_response_create_ms:Math.round(t.tool)},server_ms:t.tool===null?null:Math.round(t.tool),delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:true};
+    return {path:'live_voice',cls,first:t.first,useful:t.useful,full:null,holding:t.first<t.useful,live_rounds:t.rounds,stages:{...(t.tool===null?{}:{server_tool_to_response_create_ms:Math.round(t.tool)}),...(Number.isFinite(engageRelease)?{engage_release_ms:Math.round(engageRelease)}:{})},server_ms:t.tool===null?null:Math.round(t.tool),delivery:cls==='instant'?'live_instructions':'live',engine:'live',ok:true};
    }finally{await sleep(20);await stop();}
   };
 
@@ -494,7 +498,7 @@ export function report(results:Sample[],profile:any,run:any){
   const judged=JUDGED_ON[cls],target=TARGET_FOR[cls],values=pick(judged),p95=percentile(values,95);
   const deliveries:Record<string,number>={};for(const r of set)deliveries[r.delivery||'none']=(deliveries[r.delivery||'none']||0)+1;
   const rounds:Record<string,number>={};for(const r of set)if(r.live_rounds!==undefined)rounds[String(r.live_rounds)]=(rounds[String(r.live_rounds)]||0)+1;
-  const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length){stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);stages[key.replace(/_ms$/,'_p95_ms')]=percentile(v,95);}}
+  const stages:any={};for(const key of STAGES){const v=set.map(r=>r.stages?.[key]).filter((x:any)=>Number.isFinite(x));if(v.length){stages[key.replace(/_ms$/,'_p50_ms')]=percentile(v,50);stages[key.replace(/_ms$/,'_p95_ms')]=percentile(v,95);if(key==='engage_release_ms')stages.engage_release_samples=v.length;}}
   const server=set.map(r=>r.server_ms).filter((v):v is number=>Number.isFinite(v as number));
   const stat=(key:'first'|'useful'|'full')=>{const v=pick(key);return {p50_ms:percentile(v,50),p95_ms:percentile(v,95)};};
   rows.push({path,cls,label:CLASS_LABEL[cls],samples:set.length,failed:set.length-good.length,judged_on:judged,target_ms:target,
