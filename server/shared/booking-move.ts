@@ -160,6 +160,8 @@ export async function moveBooking(workspace:any,body:any,actor:string){
  const rules=await rulesFor(workspace,row);
  const slot=candidateSlots(rules).find((c:any)=>c.start===start);
  if(!slot)fail(409,'That time is not one visitors can book. Choose one of the free times shown.');
+ // The window sends the day the time was chosen on: a time from any other day (a late answer for another day) is refused.
+ if(DAY.test(String(body.date||''))&&zoneParts(new Date(slot.start),rules.timezone).date!==String(body.date))fail(409,'That time is not on the day you chose. Choose one of the free times shown.');
  const client=await diaryFor(row);
  if(!freeOf(slot,await diaryBusy(client,row,slot.start,slot.reserved_end)))fail(409,MOVE_TAKEN);
  // Claim the new time under the booking lock, where every other booking path checks capacity.

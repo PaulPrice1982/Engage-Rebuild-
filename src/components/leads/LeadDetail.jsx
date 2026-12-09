@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, BadgeCheck, Loader2, StickyNote } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
@@ -40,6 +40,8 @@ export default function LeadDetail({ workspace, leadId, onClose, staff = false }
   const [owner, setOwner] = useState({ email: '', name: '' });
   const [nextAction, setNextAction] = useState('');
   const [moving, setMoving] = useState(false);
+  // Focus goes back to Move booking when the move window closes.
+  const moveOpener = useRef(null);
 
   const load = useCallback(async () => {
     setError('');
@@ -151,10 +153,11 @@ export default function LeadDetail({ workspace, leadId, onClose, staff = false }
             <Section title="Booking">
               <div className="space-y-3 rounded-sm border border-border p-5 text-sm">
                 <p>{booking.start ? bookedAt(booking.start, booking.timezone) : 'No time booked'}</p>
-                <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.reservation === 'reserved' ? 'Confirmed' + (booking.status !== 'Scheduled' ? ', ' + booking.status.toLowerCase() : '') : 'Awaiting confirmation'}{booking.movedFrom ? ' · moved from ' + bookedAt(booking.movedFrom, booking.timezone) : ''}</p>
-                {staff ? null : movable(booking) ? <Button size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : !(Date.parse(booking.start) > Date.now()) ? 'This booking time has passed.' : ['processing', 'unknown'].includes(booking.reservation) ? 'The diary has not confirmed this booking yet. Check it here first, then move it.' : 'This booking cannot be moved.'}</p>}
+                <p className="text-muted-foreground">{booking.status === 'Cancelled' ? 'Cancelled' : booking.reservation === 'reserved' ? 'Confirmed' + (booking.status !== 'Scheduled' ? ', ' + booking.status.toLowerCase() : '') : 'Awaiting confirmation'}</p>
+                {booking.movedFrom && <p className="text-muted-foreground">Moved from {bookedAt(booking.movedFrom, booking.timezone)}</p>}
+                {staff ? null : movable(booking) ? <Button ref={moveOpener} size="sm" variant="outline" disabled={busy} onClick={() => setMoving(true)}>Move booking</Button> : <p className="text-xs text-muted-foreground">{booking.status === 'Cancelled' ? 'A cancelled booking cannot be moved.' : !(Date.parse(booking.start) > Date.now()) ? 'This booking time has passed.' : ['processing', 'unknown'].includes(booking.reservation) ? 'The diary has not confirmed this booking yet. Check it here first, then move it.' : 'This booking cannot be moved.'}</p>}
               </div>
-              {moving && <MoveBookingDialog workspace={workspace} booking={{ id: booking.id, start: booking.start, timezone: booking.timezone, name: booking.name }} onClose={() => setMoving(false)} onMoved={async (_moved, message) => { setMoving(false); toast({ title: 'Booking moved', description: message }); await load(); }} />}
+              {moving && <MoveBookingDialog workspace={workspace} booking={{ id: booking.id, start: booking.start, timezone: booking.timezone, name: booking.name }} returnFocus={() => moveOpener.current?.focus()} onClose={() => setMoving(false)} onMoved={async (_moved, message) => { setMoving(false); toast({ title: 'Booking moved', description: message }); await load(); }} />}
             </Section>
           )}
 

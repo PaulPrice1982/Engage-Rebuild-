@@ -486,3 +486,12 @@ test('with no published calendar settings the visitor defaults apply; a team mem
  const outside=await g.call({action:'move',bookingId:'R1',start:at(g.d2,'11:00'),idempotencyKey:KEY});
  assert.equal(outside.status,409);assert.match(outside.data.error,/not one visitors can book/);
 });
+
+test('the move carries the day the time was chosen on; a time from another day is refused (browser QA: late answer for another day)',async()=>{
+ const f=await fixture();
+ const wrong=await f.call({action:'move',bookingId:'R1',start:at(f.d1,'14:00'),date:f.d2,idempotencyKey:KEY});
+ assert.equal(wrong.status,409);assert.equal(wrong.data.error,'That time is not on the day you chose. Choose one of the free times shown.');
+ assert.equal(f.row('R1').start,at(f.d1,'11:00'));assert.equal(f.mails.length,0);
+ const right=await f.call({action:'move',bookingId:'R1',start:at(f.d2,'14:00'),date:f.d2,idempotencyKey:'move-request-key-0050'});
+ assert.equal(right.status,200,JSON.stringify(right.data));assert.equal(f.row('R1').start,at(f.d2,'14:00'));
+});

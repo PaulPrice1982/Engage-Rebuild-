@@ -529,6 +529,7 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  check(nodes(lt).some(n=>n.props?.title==='Booking')&&words(lt).includes(' UK time')&&words(lt).includes(String(new Date(future).getUTCFullYear()))&&!words(lt).includes('Europe/London')&&moveButton,'a lead with a confirmed booking shows its time with Move booking');
  moveButton.props.onClick();lt=leadView.render(lp);const moveNode=nodes(lt).find(n=>n.type==='MoveBookingDialog');
  check(moveNode?.props.booking.id==='R1'&&moveNode.props.booking.start===future&&moveNode.props.booking.timezone==='Europe/London','Move booking on the lead opens the move window for the lead\'s booking');
+ check(typeof moveNode.props.returnFocus==='function','the lead gives the move window a way back to Move booking for focus');
  const loads=detailCalls;await moveNode.props.onMoved({id:'R1'},'Booking moved to Monday 14 December at 14:00.');await flush();lt=leadView.render(lp);
  check(!nodes(lt).some(n=>n.type==='MoveBookingDialog')&&detailCalls>loads&&toasts[0]?.description==='Booking moved to Monday 14 December at 14:00.','after a move the lead reloads and says what happened');
  detailData.booking={...detailData.booking,status:'Cancelled',reservation:'none'};
@@ -545,9 +546,11 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
   check(!nodes(st).some(n=>n.type==='Button'&&words(n)==='Move booking')&&words(st).includes(' UK time'),'Detent staff do not see Move booking on a lead');
  }
  // The booked time follows the workspace's 12 or 24 hour choice.
- detailData.booking={...detailData.booking,start:'2030-01-08T14:00:00.000Z',status:'Scheduled'};
+ detailData.booking={...detailData.booking,start:'2030-01-08T14:00:00.000Z',status:'Scheduled',movedFrom:'2030-01-07T11:00:00.000Z'};
  const twelve=mount('src/components/leads/LeadDetail.jsx','LeadDetail',{...leadGlobals,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime,formatBookingTime:(value,zone)=>formatBookingTime(value,zone,{time_format:'12'})})});
  let tw=twelve.render(lp);await flush();tw=twelve.render(lp);
+ // Browser QA item 6: "Moved from" on its own line, as on Calendar and the callback lead.
+ check(words(tw).includes('Moved from Monday, 7 January 2030, 11:00 am UK time')&&!/moved from/.test(words(tw)),'the lead says "Moved from" like Calendar');
  check(words(tw).includes('Tuesday, 8 January 2030, 2:00 pm UK time'),'the lead\'s booked time uses the workspace\'s 12-hour clock with the year and UK time');
  check(formatBookingTime('2030-01-08T14:00:00.000Z','Europe/London',{})==='Tuesday, 8 January 2030, 14:00 UK time'&&formatBookingTime('2030-01-08T14:00:00.000Z','America/New_York',{}).endsWith('09:00 America/New York time'),'booked times name their zone in words');}
 // The same for a callback lead (a booking the visitor made in the chat): Move booking opens the move window.
@@ -556,7 +559,7 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  const crm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',{...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request,history:[],messages:[],activity:[]}})}}});
  const cp={workspace,embedded:true,requestId:'CR1',onClose(){}};let crmTree=crm.render(cp);await flush();crmTree=crm.render(cp);
  const crmMove=nodes(crmTree).find(n=>n.type==='Button'&&words(n)==='Move booking');
- check(crmMove&&words(crmTree).includes('Moved from 7 Jan 2030'),'a callback lead with a confirmed future booking offers Move booking and says where it was moved from');
+ check(typeof crmMove?.props.ref==='object'&&crmMove&&words(crmTree).includes('Moved from 7 Jan 2030'),'a callback lead with a confirmed future booking offers Move booking and says where it was moved from');
  crmMove.props.onClick();crmTree=crm.render(cp);
  check(nodes(crmTree).find(n=>n.type==='MoveBookingDialog')?.props.booking.id==='CR1','Move booking on a callback lead opens the move window for that booking');
  // Booking move delivery audit: Detent staff do not see Move booking; a Contacted booking still holding its time can be moved.
@@ -953,6 +956,7 @@ console.log('9 small talk staff rule checks passed.');
   ok(hasMove()&&calWords(mv).includes('Moved from 01/12/2026 10:00'),'a confirmed future booking offers Move booking and says where it was moved from');
   calNodes(mv).find(n=>n.type==='Button'&&calWords(n)==='Move booking').props.onClick();mv=moveView.render({workspace:ws});
   const moveNode=calNodes(mv).find(n=>n.type==='MoveBookingDialog');
+  ok(typeof moveNode?.props.returnFocus==='function','Calendar gives the move window a way back to the booking for focus');
   ok(moveNode?.props.booking.id==='b4'&&moveNode.props.booking.start===soon&&moveNode.props.booking.timezone===z,'Move booking opens the move window for that booking');
   await moveNode.props.onMoved({id:'b4'},'Booking moved to Friday 11 December at 14:00. Outlook has been updated.');await flush();mv=moveView.render({workspace:ws});
   ok(calWords(mv).includes('Booking moved to Friday 11 December at 14:00. Outlook has been updated.')&&!calNodes(mv).some(n=>n.type==='MoveBookingDialog'),'after a move the Calendar says what happened and closes the window');
@@ -979,15 +983,27 @@ console.log('9 small talk staff rule checks passed.');
   await flush();wt=windowView.render(wp);await flush();wt=windowView.render(wp);
   ok(calls[0]?.name==='manageInternalCalendar'&&calls[0].action==='moveTimes'&&calls[0].bookingId==='b4'&&calls[0].date===''&&calNodes(wt).find(n=>n.type==='input'&&n.props.type==='date')?.props.value==='2030-01-07'&&calWords(wt).includes('Now booked for Monday 7 January at 11:00 UK time.'),'the move window loads the free times for the booking\'s own day in the calendar\'s zone');
   ok(calWords(wt).includes('The visitor is emailed the new time straight away. Agree it with them first if you can. A booking in a connected Outlook or Google diary is moved there too.'),'the window says the visitor is emailed straight away');
-  const picks=calNodes(wt).filter(n=>n.type==='button'&&n.props['aria-pressed']!==undefined),go=()=>calNodes(wt).find(n=>n.type==='Button'&&n.props.variant!=='outline');
+  // Changed (browser QA, item 7): the free times are a radio group (role radio, aria-checked) with one Tab stop and
+  // arrow keys, instead of a toggle button (aria-pressed) per time.
+  const picks=calNodes(wt).filter(n=>n.type==='button'&&n.props.role==='radio'),go=()=>calNodes(wt).find(n=>n.type==='Button'&&n.props.variant!=='outline');
   ok(picks.map(calWords).join()==='14:00,15:00'&&go().props.disabled&&calWords(go())==='Move booking','only the free times are offered, and nothing moves until one is chosen');
+  ok(calNodes(wt).some(n=>n.props?.role==='radiogroup')&&picks.map(n=>n.props.tabIndex).join()==='0,-1'&&picks.every(n=>n.props['aria-checked']===false),'the free times are one radio group with a single Tab stop');
+  picks[0].props.onKeyDown({key:'ArrowRight',preventDefault(){}});wt=windowView.render(wp);
+  let radios=calNodes(wt).filter(n=>n.type==='button'&&n.props.role==='radio');
+  ok(radios[1].props['aria-checked']===true&&radios.map(n=>n.props.tabIndex).join()==='-1,0','an arrow key chooses the next free time and moves the Tab stop to it');
+  radios[1].props.onKeyDown({key:'ArrowRight',preventDefault(){}});wt=windowView.render(wp);radios=calNodes(wt).filter(n=>n.type==='button'&&n.props.role==='radio');
+  ok(radios[0].props['aria-checked']===true,'the arrow keys wrap round');
   picks[0].props.onClick();wt=windowView.render(wp);
   ok(calWords(go())==='Move to Tue 8 Jan, 14:00','once a time is chosen the button names it');
   const button=go();button.props.onClick();button.props.onClick();await flush();
   const sent=calls.filter(c=>c.action==='move');
   // Changed (booking move code audit, item 4): the click handler no longer reads a stale busy flag, so a double click
   // sends exactly one request (it used to allow two with the same key).
-  ok(sent.length===1&&sent[0].start==='2030-01-08T14:00:00.000Z'&&/^[0-9a-f-]{36}$/.test(sent[0].idempotencyKey)&&movedMessage==='Booking moved.','a double click sends exactly one request');
+  ok(sent.length===1&&sent[0].start==='2030-01-08T14:00:00.000Z'&&sent[0].date==='2030-01-07'&&/^[0-9a-f-]{36}$/.test(sent[0].idempotencyKey)&&movedMessage==='Booking moved.','a double click sends exactly one request');
+  // Browser QA item 3: closing the window (Escape, Keep current time or a move) hands focus back to the opener.
+  {let back=0,prevented=false;const fv=windowView.render({...wp,returnFocus:()=>{back++;}});
+   calNodes(fv).find(n=>n.type==='DialogContent').props.onCloseAutoFocus({preventDefault(){prevented=true;}});
+   ok(back===1&&prevented,'closing the move window returns focus to its opener');}
   // An earlier day's answer arriving after a later day's is ignored.
   const pending=[];const raceView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:(name,body)=>new Promise(resolve=>pending.push({body,resolve}))}}});
   let rt=raceView.render(wp);await flush();
@@ -997,7 +1013,7 @@ console.log('9 small talk staff rule checks passed.');
   const byDay=day=>pending.find(p=>p.body.date===day);
   byDay('2030-01-10').resolve({data:{...times,date:'2030-01-10',times:[{start:'2030-01-10T09:00:00.000Z',label:'Thursday 10 January at 09:00'}]}});await flush();
   byDay('2030-01-09').resolve({data:{...times,date:'2030-01-09',times:[{start:'2030-01-09T16:00:00.000Z',label:'Wednesday 9 January at 16:00'}]}});await flush();rt=raceView.render(wp);
-  ok(calNodes(rt).filter(n=>n.type==='button'&&n.props['aria-pressed']!==undefined).map(calWords).join()==='09:00','a late answer for an earlier day does not replace the chosen day\'s times');
+  ok(calNodes(rt).filter(n=>n.type==='button'&&n.props.role==='radio').map(calWords).join()==='09:00','a late answer for an earlier day does not replace the chosen day\'s times');
   // A failed load shows the error, not "No free times on this day".
   const failView=mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(Error('x'),{response:{data:{error:'Outlook could not be checked, so nothing has changed. Try again in a few minutes.'}}});}}}});
   let ft=failView.render(wp);await flush();ft=failView.render(wp);
