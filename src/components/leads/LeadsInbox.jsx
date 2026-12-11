@@ -59,8 +59,8 @@ function LeadList({workspace,staff}){
   {loading?<p role="status" className="text-sm text-muted-foreground">Loading leads…</p>:data&&<>
    <div className="ep-bulk">
     <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!items.length} onChange={()=>setSelected(allChosen?[]:items.map(lead=>lead.id))}/>Select all</label>
-    {!!chosen.length&&<><span className="ep-count" role="status">{chosen.length} selected</span><Button size="sm" variant="outline" onClick={()=>download(chosen)}><Download className="mr-1 h-3.5 w-3.5"/>Download selected (CSV)</Button><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
-    <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
+    <span className={chosen.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
+    {!!chosen.length&&<><Button size="sm" variant="outline" onClick={()=>download(chosen)}><Download className="mr-1 h-3.5 w-3.5"/>Download selected (CSV)</Button><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
    </div>
    {!items.length?<p className="ep-empty">No leads match these filters.</p>:<ul aria-label="Leads" className="ep-rows">{items.map(lead=>{const isChosen=selected.includes(lead.id),name=lead.name||'Visitor';return <li key={lead.id} className="ep-row ep-lead-row" data-selected={isChosen}>
     <input type="checkbox" className="ep-check" aria-label={'Select '+name} checked={isChosen} {...range.input(lead.id,itemIds)}/>

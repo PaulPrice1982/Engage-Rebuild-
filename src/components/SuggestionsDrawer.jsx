@@ -186,11 +186,10 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
         </form>
         {notice && <p role="status" className="ep-notice">{notice}</p>}
         {error && <p role="alert" className="ep-error">{error}</p>}
+        <span className={selected.length ? 'ep-count' : 'sr-only'} role="status" data-selected-count="">{range.countText(selected.length)}</span>
         {!!selected.length && <div className="flex items-center gap-2">
-          <span className="ep-count" role="status">{selected.length} selected</span>
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setSelected([])}>Clear selection</Button>
         </div>}
-        <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
       </div>
 
       <div className="ep-suggest-body">

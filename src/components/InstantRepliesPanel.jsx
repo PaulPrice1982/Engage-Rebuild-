@@ -211,15 +211,14 @@ export default function InstantRepliesPanel({ workspace }) {
             <>
               <div className="ep-bulk">
                 <label><input type="checkbox" className="ep-check" checked={allVisibleChosen} disabled={!visible.length} onChange={toggleAll} />Select all</label>
+                <span className={chosen.length ? 'ep-count' : 'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
                 {!!chosen.length && <>
-                  <span className="ep-count" role="status">{chosen.length} selected</span>
                   <Button size="sm" variant="outline" disabled={working} onClick={() => setExpanded((current) => [...new Set([...current, ...chosen.map((item) => item.question)])])}>Review selected</Button>
                   <Button size="sm" variant="outline" disabled={working || !confirmable.length} onClick={() => bulk('confirm', confirmable, 'Selected replies marked as reviewed.')}>Mark selected as reviewed</Button>
                   <Button size="sm" variant="outline" disabled={working || !removable.length} onClick={() => bulk('remove', removable, 'Selected replies are disabled. Those questions are answered in the normal way.')}>Disable selected</Button>
                   <Button size="sm" variant="outline" disabled={working || !restorable.length} onClick={() => bulk('restore', restorable, 'Selected questions are answered instantly again.')}>Restore selected</Button>
                   <Button size="sm" variant="ghost" disabled={working} onClick={() => setSelected([])}>Clear selection</Button>
                 </>}
-                <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
               </div>
               {!visible.length && <p className="ep-empty">No instant replies match these filters.</p>}
               <ul aria-label="Instant replies" className="ep-rows">

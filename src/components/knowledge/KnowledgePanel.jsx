@@ -98,10 +98,9 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   {sources.length>0&&<div className="ep-bulk">
    <Checkbox id="knowledge-select-all" aria-label="Select all knowledge" disabled={busy||!visible.length} checked={allSelected?true:visible.some(source=>selection.has(source.id))?'indeterminate':false} onCheckedChange={value=>setSelected(previous=>value===true?[...new Set([...previous,...visible.map(source=>source.id)])]:previous.filter(id=>!visible.some(source=>source.id===id)))}/>
    <label htmlFor="knowledge-select-all">Select all</label>
-   {selectedSources.length>0&&<span className="ep-count" role="status">{selectedSources.length} selected</span>}
+   <span className={selectedSources.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(selectedSources.length)}</span>
    {selectedSources.length>0&&bulkActions.map(operation=><Button key={operation.action} size="sm" variant="outline" disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setDeleteOne(null),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}
    {selectedSources.length>0&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>Clear selection</Button>}
-   <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
   </div>}
   <UploadJobs workspace={{...workspace,auto_approve_sources:autoApprove}} onFinished={load} refreshKey={uploadsKey}/>
   {notice&&<p role="status" className="ep-notice">{notice}</p>}
