@@ -1,7 +1,7 @@
 // Spec v3.1 UP-01b: runs background jobs, in server/worker.ts (separate worker processes) or, when ENGAGE_ROLE is
 // 'all' (one process, the pre-v3.1 layout), inside the API process. Bounded: ENGAGE_WORKER_CONCURRENCY jobs at once in
 // this process (default 1), on top of the per-customer and global limits enforced when a job is claimed.
-import {entities} from './store.ts';
+import {entities,atomic} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {randomBytes} from 'node:crypto';
 import {PROCESS_ID} from './coordination.ts';
@@ -19,6 +19,7 @@ import {runCustomerExport} from '../shared/customer-export.ts';
 import {runSellerJob} from '../shared/seller-import.ts';
 // v0.7 seller END
 import {runInstantReplyImport} from '../shared/instant-reply-import.ts';
+import {runWebsiteImport} from '../shared/website-import.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -54,6 +55,15 @@ registerJobHandler('instant_reply_import',(job,{service,owner})=>runCheckpointed
 // v0.7 handover: the brief and the handover email for one saved request (shared/handover.ts).
 registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{service,owner,failure:'The handover could not be prepared. Use Resend in Leads.',
  work:(workspace)=>processHandover(service,{workspace,...(job.payload||{}),attempt:Number(job.attempts)||1})}));
+
+// Build five website imports: a whole site, selected pages, or Check for updates, read politely in the background
+// (shared/website-import.ts). The same workspace lock as the daily check guards each save.
+registerJobHandler('website_import',async(job,{service,owner})=>{
+ const done=await runCheckpointedJob(job,{service,owner,failure:'The website could not be imported. Pages already saved are kept; try again.',
+  work:(workspace,context)=>runWebsiteImport(service,workspace,job,context,{lock:(key,work)=>atomic(key,work)})});
+ if(done?.status==='completed'&&done.result?.approved_any)invalidateAnswerCache(job.workspace_id);
+ return done;
+});
 
 // QA item Q-1: a lane stops waiting for a handler once the job is no longer its own: its lease has lapsed (the handler
 // stopped heartbeating, as a provider, mail or extraction call that never answers would) or another worker holds it.

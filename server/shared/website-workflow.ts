@@ -47,3 +47,32 @@ export async function approveSource(service, source, email) {
  if(source.replaces_source_id)await service.entities.KnowledgeSource.update(source.replaces_source_id,{archived:true,approved:false}).catch(()=>{});
  return {...source,...changes};
 }
+
+// Build five website imports: one page, one source. Two addresses are the same page when they differ only by a
+// fragment, a trailing slash, an index file name, "www.", http or https, the order of query values, or tracking
+// parameters (utm_ and the usual click identifiers). cleanPageUrl gives the address that is stored; pageKey the identity.
+const TRACKING=/^(utm_[a-z0-9_]*|gclid|gbraid|wbraid|dclid|fbclid|msclkid|yclid|igshid|mc_cid|mc_eid|_ga|_gl|_hsenc|_hsmi|mkt_tok|ref_src|srsltid|trk|cmpid)$/i;
+export function cleanPageUrl(raw){
+ const url=websiteUrl(String(raw||'').trim());
+ url.hostname=url.hostname.toLowerCase();
+ const kept=[...url.searchParams.entries()].filter(([name])=>!TRACKING.test(name)).sort(([a,x],[b,y])=>a<b?-1:a>b?1:x<y?-1:x>y?1:0);
+ url.search=kept.length?'?'+new URLSearchParams(kept).toString():'';
+ let path=url.pathname.replace(/\/{2,}/g,'/').replace(/\/(index|default)\.(html?|php|aspx?)$/i,'/');
+ if(path.length>1)path=path.replace(/\/+$/,'');
+ url.pathname=path||'/';
+ return url;
+}
+export const siteHost=host=>String(host||'').toLowerCase().replace(/^www\./,'');
+export function pageKey(raw){
+ try{const url=cleanPageUrl(raw);return siteHost(url.hostname)+url.pathname+url.search;}catch{return '';}
+}
+export function sameSite(a,b){
+ try{return siteHost(new URL(String(a)).hostname)===siteHost(new URL(String(b)).hostname);}catch{return false;}
+}
+// The stored website source for a page, matched by its own address or the canonical address it declared.
+export function sourceForPage(records,key){
+ if(!key)return null;
+ const matches=records.filter(s=>!s.archived&&s.type==='website'&&(pageKey(s.source_url)===key||(s.page_meta?.canonical_url&&pageKey(s.page_meta.canonical_url)===key)));
+ // The current version, not a replacement still waiting for approval.
+ return matches.find(s=>!s.replaces_source_id||s.approved===true)||matches[0]||null;
+}
