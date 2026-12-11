@@ -17,6 +17,9 @@ export const WORKSPACE_SECTIONS=[
  {id:'team',label:'Team calendars',icon:'Users'},
  {id:'content',label:'Content',icon:'BookOpen'},
  {id:'users',label:'Team access',icon:'UserRoundCog',staff:true},
+ // build5 users: the customer admins' own Users page (portal only; staff use Team access above, so customer:true keeps it
+ // out of the staff view).
+ {id:'people',label:'Users',icon:'Users',customer:true},
  {id:'ai',label:'AI & voice',icon:'AudioLines',staff:true},
  // v0.7 staff console: the customer record, notes and timeline, and this customer's part of the staff audit log.
  {id:'company',label:'Company',icon:'Building2',staff:true},
@@ -40,7 +43,7 @@ export const WORKSPACE_SECTIONS=[
  // v0.7 seller: "Your best seller", the style of the business's best salesperson (customer and staff).
  {id:'seller',label:'Your best seller',icon:'Award'},
 ];
-export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode||!item.staff);
+export const workspaceSections=adminMode=>WORKSPACE_SECTIONS.filter(item=>adminMode?!item.customer:!item.staff);
 // v0.7 day-one gating: sections that exist only for customers Detent staff have given the feature (server/shared/
 // entitlements.ts). The server sends the customer's list as workspace.entitlements; a workspace record without it (the
 // staff view, or a record returned by a save) falls back to the staff switches saved on the workspace. Off by default.
@@ -65,7 +68,7 @@ export function currentWorkspaceSection(value,adminMode){if(value==='crm')value=
 export const PORTAL_GROUPS=[
  {id:'workspace',label:'Workspace',sections:['dashboard','instant','flows','knowledge','catalogue']},// catalogue: listings catalogue
  {id:'growth',label:'Growth',sections:['live','bd','seller','proactive','leads','calendar','team','content']},
- {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','connections','actions','shop','charges','conversations','preview','embed','support']},// v0.7 actions: actions; staff2: support; billing: charges; commerce: shop
+ {id:'settings',label:'Settings',expandable:true,sections:['preferences','agent','people','connections','actions','shop','charges','conversations','preview','embed','support']},// build5 users: people// v0.7 actions: actions; staff2: support; billing: charges; commerce: shop
 ];
 // Page heading and one-line description shown in the portal header for each section.
 export const SECTION_COPY={
@@ -84,6 +87,7 @@ export const SECTION_COPY={
  content:['Content','Choose the brochures and guides the assistant may email to visitors.'],
  preferences:['Voice & region','Set the assistant’s voice and regional preferences.'],
  agent:['Assistant','Configure the assistant’s identity and conversation behaviour.'],
+ people:['Users','Invite colleagues, choose what each person can do, and see every change to who has access.'],// build5 users
  connections:['Connections','Choose where conversation handovers are emailed, review connections and suggest integrations.'],
  actions:['Detent Actions','Let your assistant carry out tasks for visitors, such as checking an order or booking a callback.'],
  conversations:['Conversations','Review conversations and spot where the assistant can improve.'],
