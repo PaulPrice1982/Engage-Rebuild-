@@ -9,11 +9,13 @@
 // last active admin. Every change is written to the staff audit log with who did it (by: customer_admin or
 // detent_staff), when, and the before and after; customer admins read their own part of it with action 'history'.
 import {auditStaff,auditLabel} from './staff-governance.ts';
-import {invitationState,invitationExpiry,INVITATION_DAYS} from './invitations.ts';
+import {workspaceInvitationState,accountInvitationState,blocksState,inviteRowState,rowWorkspace,INVITATION_DAYS} from './invitations.ts';
 
 export type UsersActor='detent_staff'|'customer_admin';
 export const RANK:Record<string,number>={primary_admin:3,customer_admin:2,agent_user:1};
 export const STAFF_ONLY_USER_ACTIONS=['transfer'];
+// build5 fix U-2: resending is limited per email and per business, for customer admins and staff alike.
+export const INVITE_COOLDOWN_MS=60_000,INVITES_PER_DAY=10;
 export const USER_AUDIT_ACTIONS=['customer.user_added','customer.user_role_changed','customer.user_removed','customer.owner_transferred','customer.user_invited','customer.invitation_withdrawn','customer.user_deactivated','customer.user_reactivated'];
 const emailOf=(value:any)=>String(value||'').trim().toLowerCase();
 const rows=(value:any)=>Array.isArray(value)?value:value?.items||[];
@@ -37,10 +39,16 @@ async function accountsFor(service:any,emails:string[]){
  if(typeof raw?.filter==='function')return rows(await raw.filter({email:{$in:emails}},undefined,200));
  return rows(await service.entities.User.filter({email:{$in:emails}},undefined,200));
 }
-function accountStatus(account:any){
+// Every invitation link sent to these emails (all businesses). A store without AuthChallenge (a narrow test double) has none.
+async function inviteRowsFor(service:any,emails:string[]){
+ const links=service.entities.AuthChallenge;
+ if(!emails.length||typeof links?.filter!=='function')return [];
+ return rows(await links.filter({email:{$in:emails},purpose:'invite'},undefined,500)).filter((row:any)=>row&&row.purpose==='invite');
+}
+const rowsOf=(all:any[],email:string)=>all.filter((row:any)=>emailOf(row.email)===email);
+function accountStatus(account:any,state:string){
  if(!account)return 'Not registered';
  if(account.disabled)return 'Deactivated';
- const state=invitationState(account);
  if(state==='pending')return 'Invited';
  if(state==='expired')return 'Invitation expired';
  if(state==='withdrawn')return 'Invitation withdrawn';
@@ -48,7 +56,7 @@ function accountStatus(account:any){
 }
 const detailOf=(text:any)=>{try{return JSON.parse(String(text||'null'))||{};}catch{return {};}};
 
-export async function workspaceUsers(ctx:{base44:any,user:any,workspace:any,body:any,actor:UsersActor,revokePilotEmails:(b:any,w:string,e:string[])=>Promise<any>,randomSecret:()=>string}){
+async function run(ctx:{base44:any,user:any,workspace:any,body:any,actor:UsersActor,revokePilotEmails:(b:any,w:string,e:string[])=>Promise<any>,randomSecret:()=>string}){
  const {base44,user,workspace,body,actor,revokePilotEmails,randomSecret}=ctx,service=base44.asServiceRole,customer=actor==='customer_admin';
  const action=String(body.action||'list'),email=emailOf(body.email),owner=emailOf(workspace.owner_email),me=emailOf(user?.email);
  let admins=[...new Set((workspace.admin_emails||[]).map(emailOf))].filter((e:any)=>e&&e!==owner) as string[];
@@ -74,13 +82,15 @@ export async function workspaceUsers(ctx:{base44:any,user:any,workspace:any,body
 
  if(action==='list'){
   const assignments=[...(owner?[{email:owner,role:'primary_admin'}]:[]),...admins.map(email=>({email,role:'customer_admin'})),...members.map(email=>({email,role:'agent_user'}))];
-  const accounts=await accountsFor(service,assignments.map(item=>item.email));
+  const accounts=await accountsFor(service,assignments.map(item=>item.email)),links=await inviteRowsFor(service,assignments.map(item=>item.email));
   const grants=rows(await Promise.resolve(service.entities.PilotGrant?.filter?.({workspace_id:workspace.id},undefined,150)).catch(()=>[])||[]);
   const users=assignments.map(assignment=>{
    const account=accounts.find((item:any)=>emailOf(item.email)===assignment.email);
    const pilot=grants.filter((grant:any)=>emailOf(grant.email)===assignment.email).reduce((at:any,grant:any)=>later(at,grant.last_login_at),'');
-   const invitation=invitationState(account),expires=invitationExpiry(account);
-   return {...assignment,name:account?.full_name||'',account_status:accountStatus(account),last_login_at:later(account?.last_login_at||'',pilot),deactivated:!!account?.disabled,
+   const mine=rowsOf(links,assignment.email),invitation=workspaceInvitationState(account,mine,workspace.id);
+   const open=mine.filter((row:any)=>rowWorkspace(row,account)===workspace.id&&inviteRowState(row)==='open').map((row:any)=>Date.parse(row.expires_at)).filter(Number.isFinite);
+   const expires=open.length?Math.max(...open):(invitation==='pending'&&!mine.length?Date.parse(account?.invite_expires_at||''):NaN);
+   return {...assignment,name:account?.full_name||'',account_status:accountStatus(account,invitation),last_login_at:later(account?.last_login_at||'',pilot),deactivated:!!account?.disabled,
     invitation,invitation_expires_at:invitation==='pending'&&Number.isFinite(expires)?new Date(expires).toISOString():'',you:customer&&assignment.email===me};
   });
   return json({users,actor,my_role:myRole,invitation_days:INVITATION_DAYS,can_transfer:!customer});
@@ -107,26 +117,30 @@ export async function workspaceUsers(ctx:{base44:any,user:any,workspace:any,body
   if(registered?.disabled)return json({error:'This user is deactivated. Reactivate them before sending an invitation.'},409);
   // An invited account that never finished registering can be sent a fresh invitation (the old link stops working).
   if(registered&&!(registered.invited&&registered.verified===false))return json({notice:'This email already has an account. Ask them to sign in; their workspace access is ready.'});
+  const mine=(await inviteRowsFor(service,[email])).filter((row:any)=>rowWorkspace(row,registered)===workspace.id),sent=mine.map((row:any)=>Date.parse(row.sent_at||row.created_date||'')).filter(Number.isFinite),at=Date.now();
+  if(sent.some((t:number)=>at-t<INVITE_COOLDOWN_MS))return json({error:'An invitation was sent to this address less than a minute ago. Wait a minute before sending another.'},429);
+  if(sent.filter((t:number)=>at-t<86_400_000).length>=INVITES_PER_DAY)return json({error:'This address has been sent '+INVITES_PER_DAY+' invitations from this workspace in the last 24 hours. Try again tomorrow.'},429);
+  const stateBefore=registered?workspaceInvitationState(registered,mine,workspace.id):'none';
   const result=await base44.users.inviteUser(email,'user',{workspaceId:workspace.id,invitedBy:me,businessName:workspace.business_name});
-  const before=registered?{email,invitation:invitationState(registered)}:null;
+  const before=registered?{email,invitation:stateBefore}:null;
   await audit('customer.user_invited',before,{email,resent:!!registered,invitation:'pending',expires_at:result?.expires_at||''});
   return json({notice:(registered?'Invitation sent again. The earlier invitation link no longer works.':'Invitation sent. The recipient follows the link in the email to set their password, then signs in with this email.')+' The link lasts '+INVITATION_DAYS+' days.'});
  }
 
  if(action==='withdraw'){
   if(!exists)return json({error:'This user no longer has workspace access. Refresh the list.'},404);
-  const account=(await accountsFor(service,[email]))[0],state=invitationState(account);
+  const account=(await accountsFor(service,[email]))[0],all=await inviteRowsFor(service,[email]),state=workspaceInvitationState(account,all,workspace.id);
   if(state==='none')return json({error:'There is no open invitation for this user.'},400);
   if(state==='withdrawn')return json({notice:'This invitation was already withdrawn.'});
-  if(account.invited_workspace_id&&account.invited_workspace_id!==workspace.id)return json({error:'This invitation was sent for another business on Detent Engage, so it can only be withdrawn there. Remove their access here instead.'},409);
-  if(!account?.id||typeof service.entities.AuthAccount?.update!=='function')return json({error:'This invitation cannot be withdrawn here. Remove their access instead.'},400);
-  const at=now();
-  await service.entities.AuthAccount.update(account.id,{invite_withdrawn_at:at,invite_withdrawn_by:me,session_version:randomSecret()});
   const links=service.entities.AuthChallenge;
-  if(typeof links?.filter==='function'){
-   for(const row of rows(await links.filter({email,purpose:'invite'},undefined,100)))if(!row.used_at&&!row.withdrawn_at)await links.update(row.id,{withdrawn_at:at});
-   for(const purpose of ['reset','verify'])for(const row of rows(await links.filter({email,purpose},undefined,100)))await links.delete(row.id);
-  }
+  if(!account?.id||typeof links?.update!=='function')return json({error:'This invitation cannot be withdrawn here. Remove their access instead.'},400);
+  // build5 fix U-1: only this business's links are withdrawn. An invitation from another business stays open, and the
+  // account itself is not marked, so that business's invitation keeps working.
+  const at=now(),after:any[]=[];
+  for(const row of all){if(rowWorkspace(row,account)===workspace.id&&!row.used_at&&!row.withdrawn_at){await links.update(row.id,{withdrawn_at:at});after.push({...row,withdrawn_at:at});}else after.push(row);}
+  if(!all.length)await service.entities.AuthAccount.update(account.id,{invite_withdrawn_at:at,invite_withdrawn_by:me});// an invitation sent before links carried a business
+  // With no business's invitation left open, any half-finished sign-up (email code, reset link) is cleared too.
+  if(blocksState(accountInvitationState({...account,invite_withdrawn_at:all.length?account.invite_withdrawn_at:at},after)))for(const purpose of ['reset','verify'])for(const row of rows(await links.filter({email,purpose},undefined,100)))await links.delete(row.id);
   await audit('customer.invitation_withdrawn',{email,invitation:state},{email,invitation:'withdrawn'},String(body.reason||'').trim().slice(0,1000));
   return json({notice:'Invitation withdrawn. The link in the email no longer works. They are still listed: remove their access as well if they should not join.'});
  }
@@ -185,4 +199,18 @@ export async function workspaceUsers(ctx:{base44:any,user:any,workspace:any,body
  await audit(action==='add'?'customer.user_added':action==='remove'?'customer.user_removed':'customer.user_role_changed',previousRole?{email,role:previousRole}:null,action==='remove'?null:{email,role:body.role},String(body.reason||'').trim().slice(0,1000));
  // A customer admin gets back only the lists that changed, never the whole workspace record (which holds keys).
  return json({...(customer?{changes}:{workspace:{...workspace,...changes}}),notice:action==='remove'?'Workspace access removed.':'Workspace access saved. No invitation email has been sent.'});
+}
+
+// build5 fix U-3: every change runs under one lock per workspace and re-reads the workspace inside it, so two admins
+// acting at once never write back a stale copy of the user lists (which could bring back a removed user), and the audit
+// is written from the lists actually saved. The real store's atomic() holds across processes (inside a request that
+// already holds the workspace transaction it runs at once); a store without it (a test double) is serialised here.
+const localLocks=new Map<string,Promise<unknown>>();
+function localLock<T>(key:string,work:()=>Promise<T>):Promise<T>{const prev=localLocks.get(key)||Promise.resolve();const next=prev.then(work,work);const tail=next.catch(()=>undefined);localLocks.set(key,tail);tail.then(()=>{if(localLocks.get(key)===tail)localLocks.delete(key);});return next;}
+export async function workspaceUsers(ctx:{base44:any,user:any,workspace:any,body:any,actor:UsersActor,revokePilotEmails:(b:any,w:string,e:string[])=>Promise<any>,randomSecret:()=>string}){
+ const action=String(ctx.body?.action||'list');
+ if(action==='list'||action==='history')return run(ctx);
+ const service=ctx.base44.asServiceRole,key='workspace-users:'+ctx.workspace.id;
+ const work=async()=>{const fresh=await service.entities.Workspace.get(ctx.workspace.id).catch(()=>null);if(!fresh)return json({error:'Workspace not found.'},404);return run({...ctx,workspace:fresh});};
+ return typeof service.atomic==='function'?service.atomic(key,work):localLock(key,work);
 }

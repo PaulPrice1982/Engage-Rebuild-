@@ -44,6 +44,8 @@ const lastMailTo=(email:string)=>outbox().filter(m=>m.to===email).at(-1);
 const tokenFrom=(mail:any)=>/token=([a-f0-9]{64})/.exec(mail?.body||'')?.[1]||'';
 const codeFrom=(mail:any)=>/code is (\d{6})/.exec(mail?.body||'')?.[1]||'';
 const status=async(token:string)=>(await post('/api/auth/invitation-status',{token})).data;
+// Moves every invitation link for an email back in time, so a resend is not held by the one-minute cooldown.
+const age=async(email:string,ms=120_000)=>{for(const row of await store.entity('AuthChallenge').filter({email,purpose:'invite'},undefined,200))await store.entity('AuthChallenge').update(row.id,{sent_at:new Date(Date.parse(row.sent_at||row.created_date)-ms).toISOString()});};
 const accountOf=async(email:string)=>(await store.entity('AuthAccount').filter({email},undefined,1))[0];
 const detail=(e:any)=>JSON.parse(e.detail||'{}');
 const events=async(wsId:string)=>(await store.entity('StaffAuditEvent').filter({workspace_id:wsId},'created_date',200));
@@ -162,7 +164,7 @@ test('invitations: resending replaces the link, withdrawn and expired links let 
  const email='joiner@users.invalid',send=()=>tenant(admin,{workspaceId:ws.id,action:'invite',email});
  assert.equal((await send()).status,200);const first=tokenFrom(lastMailTo(email));
  assert.equal((await status(first)).status,'valid');
- assert.equal((await send()).status,200);const second=tokenFrom(lastMailTo(email));assert.notEqual(first,second);
+ await age(email);assert.equal((await send()).status,200);const second=tokenFrom(lastMailTo(email));assert.notEqual(first,second);
  let s=await status(first);assert.equal(s.status,'replaced');assert.match(s.message,/newer invitation/);
  let r=await post('/api/auth/reset-password',{resetToken:first,newPassword:'a-long-new-password-1'});assert.equal(r.status,400);assert.match(r.data.error,/newer invitation/);
  // Withdraw: the link, the register page, an email code and a password reset all stop working.
@@ -175,7 +177,7 @@ test('invitations: resending replaces the link, withdrawn and expired links let 
  let listed=(await tenant(admin,{workspaceId:ws.id,action:'list'})).data.users.find((u:any)=>u.email===email);assert.equal(listed.account_status,'Invitation withdrawn');
  assert.ok((await events(ws.id)).some((e:any)=>e.action==='customer.invitation_withdrawn'&&detail(e).by==='customer_admin'&&detail(e).before.invitation==='pending'));
  // A new invitation after withdrawal works again; then it expires.
- assert.equal((await send()).status,200);const third=tokenFrom(lastMailTo(email));assert.equal((await status(third)).status,'valid');
+ await age(email);assert.equal((await send()).status,200);const third=tokenFrom(lastMailTo(email));assert.equal((await status(third)).status,'valid');
  const acc=await accountOf(email),past=new Date(Date.now()-60000).toISOString();
  await store.entity('AuthAccount').update(acc.id,{invite_expires_at:past});
  for(const row of await store.entity('AuthChallenge').filter({email,purpose:'invite'},undefined,20))await store.entity('AuthChallenge').update(row.id,{expires_at:past});
@@ -184,7 +186,7 @@ test('invitations: resending replaces the link, withdrawn and expired links let 
  r=await post('/api/auth/register',{email,password:'a-long-new-password-1'});assert.equal(r.status,403);assert.match(r.data.error,/expired/);
  listed=(await tenant(admin,{workspaceId:ws.id,action:'list'})).data.users.find((u:any)=>u.email===email);assert.equal(listed.account_status,'Invitation expired');
  // Send a new one and accept it: the link sets the password once, then reads as used.
- assert.equal((await send()).status,200);const fourth=tokenFrom(lastMailTo(email));
+ await age(email);assert.equal((await send()).status,200);const fourth=tokenFrom(lastMailTo(email));
  r=await post('/api/auth/reset-password',{resetToken:fourth,newPassword:'a-long-new-password-1'});assert.equal(r.status,200);
  assert.equal((await status(fourth)).status,'used');assert.equal((await status(third)).status,'used');
  assert.equal((await login(email,'a-long-new-password-1')).status,200,'the invited person signs in');
@@ -223,3 +225,4 @@ test('the Users page is a customer page with its own help, and staff keep Team a
  assert.match(guide.body,/7 days/);assert.match(guide.body,/Withdraw invitation/);assert.match(guide.body,/last one/);
  for(const key of ['customer-users','staff-customer-users','account-login'])assert.doesNotMatch(articles.find((a:any)=>a.key===key).body,/—|reach out|leverage|seamless|robust|delve|comprehensive|empower|solutions/i);
 });
+

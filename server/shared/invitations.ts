@@ -27,8 +27,41 @@ export function invitationState(account:any,now=Date.now()):InvitationState{
  const expires=invitationExpiry(account);
  return Number.isFinite(expires)&&expires<=now?'expired':'pending';
 }
+// build5 fix U-1: invitation state is per business. Each invitation link (AuthChallenge, purpose 'invite') carries the
+// workspace_id it was sent for, and resend, withdraw and expiry apply to that business's links only. The state of one
+// link row on its own: open, used, replaced, withdrawn or expired.
+export type RowState='open'|'used'|'replaced'|'withdrawn'|'expired';
+export function inviteRowState(row:any,now=Date.now()):RowState{
+ if(row?.used_at)return 'used';
+ if(row?.withdrawn_at)return 'withdrawn';
+ if(row?.replaced_at)return 'replaced';
+ return time(row?.expires_at)<=now?'expired':'open';
+}
+// Which business an invitation link belongs to ('' for one sent without a business, from the staff invite route).
+export const rowWorkspace=(row:any,account:any)=>String(row?.workspace_id??(account?.invited_workspace_id||''));
+// The invitation state of an account for one business, from that business's newest link. With no link for this
+// business: pending only if a legacy account invitation (no links at all) was sent for it; otherwise 'none'.
+export function workspaceInvitationState(account:any,rows:any[],workspaceId:string,now=Date.now()):InvitationState{
+ if(!account?.invited||account.verified)return 'none';
+ const mine=(rows||[]).filter(row=>rowWorkspace(row,account)===String(workspaceId||'')).sort((a,b)=>String(b.sent_at||b.created_date||'').localeCompare(String(a.sent_at||a.created_date||'')));
+ if(!mine.length){if((rows||[]).length)return 'none';const legacy=invitationState(account,now);return !account.invited_workspace_id||account.invited_workspace_id===workspaceId?legacy:'none';}
+ const state=inviteRowState(mine[0],now);
+ return state==='open'?'pending':state==='withdrawn'?'withdrawn':state==='used'?'none':'expired';
+}
+// The account-wide view used by sign-up, codes, password resets and Google sign-in: blocked when no business has an
+// open invitation. An account with no links (sent before links carried a business) keeps the account-field rules.
+export function accountInvitationState(account:any,rows:any[],now=Date.now()):InvitationState{
+ if(!account?.invited||account.verified)return 'none';
+ if(!(rows||[]).length)return invitationState(account,now);
+ const states=rows.map(row=>inviteRowState(row,now));
+ if(states.includes('open'))return 'pending';
+ if(states.includes('used'))return 'none';
+ const newest=[...rows].sort((a,b)=>String(b.sent_at||b.created_date||'').localeCompare(String(a.sent_at||a.created_date||'')))[0];
+ return inviteRowState(newest,now)==='withdrawn'?'withdrawn':'expired';
+}
+export const blocksState=(state:InvitationState)=>state==='expired'||state==='withdrawn';
 // True when an unverified invited account must not get in by any route (password set, register, code, Google).
-export const invitationBlocks=(account:any,now=Date.now())=>{const state=invitationState(account,now);return state==='expired'||state==='withdrawn';};
+export const invitationBlocks=(account:any,now=Date.now(),rows?:any[])=>blocksState(rows?accountInvitationState(account,rows,now):invitationState(account,now));
 
 export type LinkStatus='valid'|'expired'|'withdrawn'|'replaced'|'used'|'deactivated'|'invalid';
 // The state of one invitation link (an AuthChallenge row with purpose 'invite') for the account it was sent to.
@@ -36,10 +69,9 @@ export function invitationLinkStatus(row:any,account:any,now=Date.now()):LinkSta
  if(!row||!account)return 'invalid';
  if(row.used_at||account.verified)return 'used';
  if(account.disabled)return 'deactivated';
- if(row.withdrawn_at||account.invite_withdrawn_at)return 'withdrawn';
- if(row.replaced_at)return 'replaced';
- if(time(row.expires_at)<=now||invitationState(account,now)==='expired')return 'expired';
- return 'valid';
+ // Only this link's own state counts: another business withdrawing or resending its invitation never touches it.
+ const state=inviteRowState(row,now);
+ return state==='open'?'valid':state;
 }
 // Plain words for each state, with what to do next. Shown on the invitation page and returned by the auth API.
 export const INVITATION_MESSAGES:Record<string,string>={
