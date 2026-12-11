@@ -150,13 +150,16 @@ On e4b8847:
 
 On 4df7bf5 (the only change since e4b8847: the default wait after a reader 429 with no Retry-After drops from 60 s to 10 s, still capped at 120 s and 5 retries; website-import code only, off the reply path; matching help, GO-LIVE and test wording, no em dashes): website-import, tenant-users, tenant-users-fixes, widget-branding and schema-determinism suites, 55 tests, 55 pass.
 
+### Release head 10fce30 (4df7bf5 plus 5a620b5, QA-F1)
+The change: a website import whose pages were all refused or blocked by robots.txt is marked `retryable:false`, and `publicJob` and `retryJob` (`server/shared/jobs.ts`) then offer and accept no Retry. Only an explicit `false` hides Retry, so every other job type, and every job stored before this change, behaves as before. The store's `validate` keeps fields the schema does not declare, so no schema or migration change is needed. Gates on 10fce30: `pnpm test` 1,690 of 1,690 pass, none skipped; model-input snapshot PASS (25 cases, 136 requests); targeted job, website-import, users, widget and schema suites 83 of 83. Persona and workflows were last run on e4b8847. The 4df7bf5 and 10fce30 changes touch only website-import and job retry code, none of the persona inputs. **10fce30 is the audited head.**
+
 ### QA final report
 Not yet published when this was written (`claude/build5-qa` does not exist yet). The GO below depends on it.
 
 ### Verdict
 **Audit: no blocking finding on 4df7bf5.** Every HIGH and MEDIUM from phase 2 is fixed and verified. What remains is LOW: I-3's robots.txt 429 limit and I-7's residual `stripHtml` case, plus the pre-existing daily-check save under the workspace lock.
 
-**Release decision: GO, conditional on QA's final report for 4df7bf5 showing:**
+**Release decision for 10fce30: GO, conditional on QA's final report for the release head showing:**
 1. speed p95 within 5% of the base on every row;
 2. evaluation unchanged;
 3. no open HIGH or MEDIUM.
