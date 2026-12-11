@@ -65,3 +65,26 @@ These are the reference figures for phase 2. A lower test count or a skipped tes
 29. New behaviour covered; no test deleted, skipped or loosened without a stated reason.
 30. Help updated in plain UK English, no em dashes, no unshipped claims; obsolete guidance removed.
 31. No credentials, personal data or customer exports committed or logged.
+
+## Owner requirement added 11/12/2026: personas and sector behaviour
+
+The coordinator added the following to the GO criteria. Build five must not change `persona.ts`, `sector-preset.ts`, `assistant-behaviour.mjs`, `seller-style.ts`, `seller-profile.ts`, `voice-style.ts`, greetings, holding lines or instant replies per sector. Branding saves and website imports must not be able to overwrite the assistant name, sector, tone, instructions, seller style or voice settings. A failure of the new persona gate (`pnpm test:persona`, baseline from 86ac2ea) is a blocker.
+
+## Early review of the partial merge (fef5adf: R, S, W and U merged; I not yet in)
+
+This is not the verdict. It lets the builders fix things before phase 2.
+
+What I checked and found sound:
+- No file in the persona or sector list above is changed. Six changed files are in the reply-path import closure (`runtime/auth.ts`, `runtime/client.ts`, `runtime/oauth.ts`, `shared/invitations.ts`, `shared/staff-audit.ts`, `shared/staff-governance.ts`). Each change is in sign-in, invitation or audit code that no visitor turn calls. `getWidgetConfig` only validates the colour it already returned.
+- Invitations: 256-bit random token stored as a SHA-256 digest, a separate `invite` purpose (password reset links stay at 15 minutes), single use under a per-link lock, 7-day expiry enforced on the server, withdrawal and replacement checked on every route (set password, register, email code, Google sign-in).
+- Customer admins: own workspace only (same answer as a missing workspace), refused for pilot and staff sessions and for suspended customers, no role above their own, no change to the primary admin, no transfer, a last-admin guard, no deactivation of an account another business shares, and they can reactivate only what their own admins deactivated. Every action is audited with `by: customer_admin`, inside the existing hash chain.
+- Widget: colour validated as `#rrggbb` on the server and again in the chat. CSS variables come only from validated or computed hex. The logo is only ever an `img src` limited to https, same origin or an Engage path. The branding refresh is one cached GET a minute while the chat is open and visible, not on the reply path.
+- Reliability: `generate-schema.mjs` sorts names in byte order and folds line endings. Its output is byte-identical to the committed `database/001-initial.sql` under reversed, NTFS and shuffled directory order and five locales. `database/` is unchanged from base, and `.gitattributes` stops Git rewriting SQL line endings. The `spec31-serving` change pins the clock inside one rate-limit window. Its assertions are unchanged and the reason is stated, so it is not a weakened test.
+- Help: no em dashes, a new `customer-users` article, and the affected articles updated.
+- Targeted suites on fef5adf: tenant-users, widget-branding, schema-determinism and range-selection, 33 tests, 33 pass.
+
+Findings so far (none blocking):
+- U-1 LOW, cross-customer invitation interference. `server/shared/workspace-users.ts:104-131` and `server/runtime/auth.ts` `invite()`. Invitation state lives on the shared AuthAccount. Scenario: business A invites x@example.com. An admin of business B adds the same address and selects Invite. That rewrites `invited_workspace_id` to B and marks A's link replaced. B's admin can then withdraw, which sets `invite_withdrawn_at` on the account and blocks the person from joining A as well. A can recover by inviting again, and every step is audited. Fix: keep the withdrawal per workspace, or refuse a re-invite while another business's invitation is pending.
+- U-2 LOW, no cap on invitation emails. `server/shared/workspace-users.ts:104-114`. A customer admin can resend to the same address as often as the general API limit allows (300 a minute per address), with each resend sending an email. Fix: a per-email cooldown (for example one resend a minute and ten a day).
+- U-3 LOW, lost update on the user lists. `server/shared/workspace-users.ts:176-184`. `admin_emails` and `member_emails` are read when the request starts and written back whole, outside a lock. If two admins change users at the same moment, the second write can restore a user the first had just removed, while the audit says "removed". This pattern existed for staff; customer admins make concurrent edits more likely. Fix: re-read the workspace and apply the change inside `atomic('workspace-users:'+workspace.id, ...)`.
+- S scope note: shift-click range selection (`useRangeSelection.js` and seven list components) was not in the build five brief. It is client-side UI only, off the reply path, and has its own help line and tests. I'll review it in full in phase 2.
