@@ -4,6 +4,7 @@ import {entity,atomic,exclusive} from './store.ts';
 import {fail} from './errors.ts';
 import {sendEmail} from './integrations.ts';
 import {storedStaffRole} from '../shared/staff-governance.ts';
+import {INVITATION_MS,invitationState,invitationBlocks,invitationLinkStatus,invitationMessage,ukDate} from '../shared/invitations.ts';
 const scrypt=promisify(scryptCallback);
 export const digest=(v:string)=>createHash('sha256').update(v).digest('hex');
 export const secret=()=>randomBytes(32).toString('hex');
@@ -21,10 +22,29 @@ async function challenge(account:any,purpose:string,otp=false){const raw=otp?Str
 // v0.7 fix-staff (security review S1): a code is checked and its attempt count raised under one lock per email and
 // purpose, so parallel guesses cannot each read the same count and overrun the five-attempt limit.
 async function takeChallenge(email:string,purpose:string,raw:string){return exclusive('auth-challenge:'+purpose+':'+email,async()=>{const row=(await entity('AuthChallenge').filter({email,purpose},'-created_date',1))[0];if(!row||row.attempts>=5||Date.parse(row.expires_at)<=Date.now())fail(400,'The code is invalid or expired.');if(row.token_digest!==digest(String(raw||''))){await entity('AuthChallenge').update(row.id,{attempts:row.attempts+1});return null;}await entity('AuthChallenge').delete(row.id);return entity('AuthAccount').get(row.account_id);});}
-export async function invite(emailInput:string){const email=emailAddress(emailInput);let account=(await entity('AuthAccount').filter({email},undefined,1))[0];if(!account)account=await entity('AuthAccount').create({email,role:'user',invited:true,verified:false,session_version:secret()});const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Your Detent Engage invitation',body:'Set your password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token,log:{template:'invitation',category:'invitation'}});return {ok:true};}
+// build5 users: an invitation link lasts seven days (shared/invitations.ts), is its own 'invite' link (not a 15-minute
+// password reset), and sending again marks every earlier link replaced, so only the newest email works. A verified
+// account (already registered) is sent a password reset link as before.
+export async function invite(emailInput:string,options:{workspaceId?:string,invitedBy?:string,businessName?:string}={}){
+ const email=emailAddress(emailInput);let account=(await entity('AuthAccount').filter({email},undefined,1))[0];
+ if(account?.verified){const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Your Detent Engage invitation',body:'Set your password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token,log:{template:'invitation',category:'invitation'}});return {ok:true};}
+ const now=Date.now(),expires=now+INVITATION_MS;
+ const fields={invited:true,invite_sent_at:new Date(now).toISOString(),invite_expires_at:new Date(expires).toISOString(),invite_withdrawn_at:'',invite_withdrawn_by:'',invited_workspace_id:String(options.workspaceId||''),invited_by:String(options.invitedBy||'').toLowerCase()};
+ account=account?await entity('AuthAccount').update(account.id,fields):await entity('AuthAccount').create({email,role:'user',verified:false,session_version:secret(),...fields});
+ for(const row of await entity('AuthChallenge').filter({email,purpose:'invite'},undefined,100))if(!row.used_at&&!row.replaced_at)await entity('AuthChallenge').update(row.id,{replaced_at:new Date(now).toISOString()});
+ await entity('AuthChallenge').deleteMany({email,purpose:'reset'});
+ const raw=secret();await entity('AuthChallenge').create({email,account_id:account.id,purpose:'invite',token_digest:digest(raw),attempts:0,expires_at:new Date(expires).toISOString()});
+ const business=String(options.businessName||'').trim().slice(0,120);
+ await sendEmail({to:email,subject:'Your Detent Engage invitation',body:(business?'You have been invited to '+business+' on Detent Engage.\n\n':'')+'Set your password: '+process.env.PUBLIC_ORIGIN+'/reset-password?invite=1&token='+raw+'\n\nThis invitation expires on '+ukDate(expires)+'. If it has expired, ask the person who invited you to send a new one.',log:{template:'invitation',category:'invitation'}});
+ return {ok:true,expires_at:new Date(expires).toISOString()};
+}
+// The invitation link row for a raw token and the account it was sent to (either may be missing).
+async function invitationLink(raw:string){const row=raw?(await entity('AuthChallenge').filter({token_digest:digest(raw),purpose:'invite'},undefined,1))[0]:null;const account=row?await entity('AuthAccount').get(row.account_id).catch(()=>null):null;return {row,account};}
 export async function authAction(action:string,req:Request){
  const body:any=req.method==='GET'?{}:await req.json().catch(()=>({}));
  if(action==='me')return Response.json(await nativePrincipal(req));
+ // build5 users: what the invitation page says before anyone types a password. Reveals only the link's state.
+ if(action==='invitation-status'){const {row,account}=await invitationLink(String(body.token||'').slice(0,128));const status=invitationLinkStatus(row,account);return Response.json({status,message:status==='valid'?'':invitationMessage(status)});}
  if(action==='logout'){const token=requestToken(req);if(token)await entity('AuthSession').deleteMany({token_digest:digest(token)});return Response.json({ok:true},{headers:{'Set-Cookie':cookie('',0)}});}
  if(action==='login'){
   // v0.7 fix-staff (security review S1): the lock check, the password check and the failure count happen under one
@@ -42,17 +62,28 @@ export async function authAction(action:string,req:Request){
  }
  if(action==='register'){
   const email=emailAddress(body.email),existing=(await entity('AuthAccount').filter({email},undefined,1))[0];
+  // build5 users: an expired or withdrawn invitation never lets anyone register, even with open registration.
+  if(existing&&!existing.verified&&invitationBlocks(existing))fail(403,invitationMessage(invitationState(existing)));
   if(process.env.ALLOW_REGISTRATION!=='true'&&!existing?.invited)fail(403,'Ask your Detent administrator for an invitation.');
   if(existing?.verified)fail(409,'Account already registered. Please log in.');
   const password_hash=await passwordHash(body.password),values={email,password_hash,role:'user',verified:false,session_version:secret()};
   const account=existing?await entity('AuthAccount').update(existing.id,values):await entity('AuthAccount').create(values);const code=await challenge(account,'verify',true);await sendEmail({to:email,subject:'Verify your Detent Engage email',body:'Your verification code is '+code+'. It expires in 15 minutes.',log:{template:'verification_code',category:'account'}});return Response.json({ok:true});
  }
- if(action==='verify-otp'){const email=emailAddress(body.email),account=await takeChallenge(email,'verify',body.otpCode);if(!account)return Response.json({error:'Invalid verification code.'},{status:400});const updated=await entity('AuthAccount').update(account.id,{verified:true});const token=await issueSession(updated);return Response.json({access_token:token},{headers:{'Set-Cookie':cookie(token)}});}
+ if(action==='verify-otp'){const email=emailAddress(body.email),account=await takeChallenge(email,'verify',body.otpCode);if(!account)return Response.json({error:'Invalid verification code.'},{status:400});if(!account.verified&&invitationBlocks(account))fail(403,invitationMessage(invitationState(account)));const updated=await entity('AuthAccount').update(account.id,{verified:true});const token=await issueSession(updated);return Response.json({access_token:token},{headers:{'Set-Cookie':cookie(token)}});}
  if(action==='resend-otp'||action==='reset-password-request'){
-  const email=emailAddress(body.email),account=(await entity('AuthAccount').filter({email},undefined,1))[0];if(account&&!account.disabled){if(action==='resend-otp'&&!account.verified){const code=await challenge(account,'verify',true);await sendEmail({to:email,subject:'Verify your email',body:'Your verification code is '+code,log:{template:'verification_code',category:'account'}});}if(action==='reset-password-request'){const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Reset your Detent Engage password',body:'Reset password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token,log:{template:'password_reset',category:'account'}});}}return Response.json({ok:true});
+  const email=emailAddress(body.email),account=(await entity('AuthAccount').filter({email},undefined,1))[0];if(account&&!account.disabled){if(action==='resend-otp'&&!account.verified){const code=await challenge(account,'verify',true);await sendEmail({to:email,subject:'Verify your email',body:'Your verification code is '+code,log:{template:'verification_code',category:'account'}});}if(action==='reset-password-request'&&!(!account.verified&&invitationBlocks(account))){const token=await challenge(account,'reset');await sendEmail({to:email,subject:'Reset your Detent Engage password',body:'Reset password: '+process.env.PUBLIC_ORIGIN+'/reset-password?token='+token,log:{template:'password_reset',category:'account'}});}}return Response.json({ok:true});
  }
  if(action==='reset-password'){
-  const raw=String(body.resetToken||''),row=(await entity('AuthChallenge').filter({token_digest:digest(raw),purpose:'reset'},undefined,1))[0];if(!row||Date.parse(row.expires_at)<=Date.now())fail(400,'Reset link is invalid or expired.');const hash=await passwordHash(body.newPassword);await entity('AuthAccount').update(row.account_id,{password_hash:hash,verified:true,session_version:secret(),failures:0,locked_until:''});await entity('AuthChallenge').delete(row.id);await entity('AuthSession').deleteMany({account_id:row.account_id});return Response.json({ok:true});
+  // build5 users: a reset link for an invited account that never registered works only while its invitation is open.
+  // An invitation link (purpose 'invite') sets the first password once, and only while it is valid: an expired,
+  // withdrawn, replaced or used link says which in plain words.
+  const raw=String(body.resetToken||''),row=(await entity('AuthChallenge').filter({token_digest:digest(raw),purpose:'reset'},undefined,1))[0];
+  if(row){if(Date.parse(row.expires_at)<=Date.now())fail(400,'Reset link is invalid or expired.');const account=await entity('AuthAccount').get(row.account_id).catch(()=>null);if(account&&!account.verified&&invitationBlocks(account))fail(400,invitationMessage(invitationState(account)));const hash=await passwordHash(body.newPassword);await entity('AuthAccount').update(row.account_id,{password_hash:hash,verified:true,session_version:secret(),failures:0,locked_until:''});await entity('AuthChallenge').delete(row.id);await entity('AuthSession').deleteMany({account_id:row.account_id});return Response.json({ok:true});}
+  // One lock per link, re-reading it inside, so two submissions of the same invitation cannot both set a password.
+  if(!raw||!(await invitationLink(raw)).row)fail(400,'Reset link is invalid or expired.');
+  const hash=await passwordHash(body.newPassword);
+  return exclusive('auth-invite:'+digest(raw),async()=>{const {row:link,account}=await invitationLink(raw);const status=invitationLinkStatus(link,account);if(status!=='valid')fail(400,invitationMessage(status));const now=new Date().toISOString();
+  await entity('AuthAccount').update(link.account_id,{password_hash:hash,verified:true,invite_accepted_at:now,session_version:secret(),failures:0,locked_until:''});await entity('AuthChallenge').update(link.id,{used_at:now});await entity('AuthSession').deleteMany({account_id:link.account_id});return Response.json({ok:true,invitation:true});});
  }
  fail(404,'Unknown authentication action.');
 }

@@ -57,14 +57,14 @@ export function changedFields(before:any,after:any,keys?:string[]){
 // Two events in the same millisecond would sort ambiguously by created_date (which recordStaffAudit uses to find the
 // previous event), so one process never records two events within one millisecond.
 let lastAuditAt=0;
-export async function auditStaff(service:any,user:any,input:{workspaceId?:string,action:string,before?:any,after?:any,reason?:string}){
+export async function auditStaff(service:any,user:any,input:{workspaceId?:string,action:string,before?:any,after?:any,reason?:string,by?:string}){
  // A store without the audit table's create and list (a narrow test double) cannot chain an event, so none is written.
  const events=service?.entities?.StaffAuditEvent;
  if(typeof events?.create!=='function'||typeof events?.list!=='function')return null;
  while(Date.now()<=lastAuditAt)await new Promise(resolve=>setTimeout(resolve,1));
  lastAuditAt=Date.now();
  return recordStaffAudit(service,{workspaceId:input.workspaceId,actor:String(user?.email||user?.id||'system').toLowerCase(),action:input.action,
-  before:redact(input.before??null),after:redact(input.after??null),reason:String(input.reason||'').trim()});
+  before:redact(input.before??null),after:redact(input.after??null),reason:String(input.reason||'').trim(),...(input.by?{by:input.by}:{})});
 }
 
 // Puts events in chain order (each after the event whose hash it names) before verifyStaffAudit walks them, so two
@@ -85,7 +85,7 @@ export const AUDIT_ACTION_LABELS:Record<string,string>={
  'customer.export_requested':'Data export requested','customer.export_downloaded':'Data export downloaded',
  'customer.subject_exported':'One person’s data exported (subject access)','customer.subject_erased':'One person’s data erased',
  'customer.user_added':'Customer user added','customer.user_role_changed':'Customer user role changed','customer.user_removed':'Customer user removed',
- 'customer.owner_transferred':'Primary admin transferred','customer.user_invited':'Invitation sent','customer.user_deactivated':'Customer user deactivated','customer.user_reactivated':'Customer user reactivated',
+ 'customer.owner_transferred':'Primary admin transferred','customer.user_invited':'Invitation sent','customer.invitation_withdrawn':'Invitation withdrawn','customer.user_deactivated':'Customer user deactivated','customer.user_reactivated':'Customer user reactivated',
  'customer.staff_controls_saved':'Staff controls saved','customer.feature_on':'Feature switched on for this customer','customer.feature_off':'Feature switched off for this customer','customer.commerce_live_checks':'Shop and payments switched on: live checks status recorded','customer.answers_cleared':'Kept answers cleared','customer.answers_refreshed':'Kept answers refreshed',
  'customer.ai_settings_saved':'AI and voice settings saved','customer.usage_settings_saved':'Usage and data settings saved','customer.commercial_request_status':'Upgrade or credit request status changed',
  'customer.pilot_issued':'Pilot access issued','customer.pilot_revoked':'Pilot access revoked','customer.settings_saved_by_staff':'Assistant settings saved by staff',
