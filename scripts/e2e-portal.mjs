@@ -96,6 +96,7 @@ const PAGES=[
  ['content','Content',/brochure|guide|content/i],
  ['preferences','Voice & region',/voice|region|time zone|timezone/i],
  ['agent','Assistant',/Logo|Assistant name/i],
+ ['people','Users',/Change history/],// build5 users: the customer admins' own Users page
  ['connections','Connections',/connect/i],
  ['actions','Detent Actions',/action/i],
  ['shop','Shop and payments',/store|shop|payment/i],

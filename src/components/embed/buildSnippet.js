@@ -1,10 +1,17 @@
 const DEFAULT_MARK = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"239 171 597 682\" width=\"14.01\" height=\"16\" role=\"img\" aria-label=\"Detent\"><title>Detent</title><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M239 171H495A341 341 0 0 1 495 853H239ZM341 273H495A239 239 0 0 1 495 751H341Z\"/><path fill=\"#F4A23B\" d=\"M249.92 427.40L365.92 537.40A35.0 35.0 0 0 0 414.08 486.60L298.08 376.60A35.0 35.0 0 0 0 249.92 427.40ZM365.92 486.60L249.92 596.60A35.0 35.0 0 0 0 298.08 647.40L414.08 537.40A35.0 35.0 0 0 0 365.92 486.60Z\"/></svg>";
 import {detentProactiveRuntime} from '../../lib/proactiveRuntime.js';
+import {brandColours} from '../widget/branding.js';
 const scriptValue=value=>JSON.stringify(value).replace(/</g,'\\u003c');
 // v0.7: the snippet also carries the proactive-message runtime (src/lib/proactiveRuntime.js), copied in as text so
 // conditions are evaluated on the visitor's page with no extra script request.
 // Whole-line comments and indentation are dropped (the runtime has no multi-line strings, so this is safe).
 const runtimeSource=()=>String(detentProactiveRuntime).split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n').replace(/<\//g,'<\\/');
+// Build five (widget branding, QA D1/D2): the chat button's colours follow the same rule as the chat, from the same
+// function (src/components/widget/branding.js brandColours), copied in as text the same way: its label is white or
+// navy at 4.5:1 or more (a mid colour is shown slightly darker), and a fill under 3:1 against a white page gets a 1px
+// inside line in a darker shade (held in SHADOW, so the focus ring and blur keep it). Applied when the button is drawn and
+// whenever the saved colour changes.
+export const brandSource=()=>String(brandColours).split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n').replace(/<\//g,'<\\/');
 // RC2 F5: {proactive:false} leaves the proactive runtime out entirely (a smaller embed and no dead code on the shop's
 // site) for a customer without Proactive messages. The product callers pass the customer's entitlement.
 // Notes on the snippet below (kept here, not in the snippet, so they are not sent to every website):
@@ -50,7 +57,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  var ORIGIN = ${safeOrigin};
  var KEY = ${safeKey};
  var CHECK_MS = 20000;
- var SHADOW = '0 8px 25px #0e1b2a30';
+ var LIFT = '0 8px 25px #0e1b2a30', SHADOW = LIFT;
  var host = null, root = null, panel = null, frame = null, button = null, label = null, open = false, removeOnClose = false;
  var proactive = null;
  var expanded = false, SIZE_KEY = 'detent_size_' + KEY, sizeSent = '';
@@ -64,8 +71,12 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
     .then(function (d) { if (d && d.status === 'on') look(d); done(d && (d.status === 'on' || d.status === 'off') ? d.status : null); }, function () { done(null); });
   } catch (e) { done(null); }
  }
- var liveColour = null, liveLogo = null;
- function look(d) {var c=d.accentColour,l=d.logoUrl,i;if(/^#[a-f0-9]{6}$/i.test(c||'')){liveColour=c;if(button)button.style.background=c;}if(typeof l=='string'&&!l.indexOf('https://')&&l!=liveLogo){liveLogo=l;i=button&&button.querySelector('img');if(i)i.src=l;}}
+ var liveColour = null, liveLogo = null, BASE = ${safeColour};
+ var COLOURS = (${brandSource()});
+ function tone() { return COLOURS(liveColour || BASE); }
+ function edge(t) { SHADOW = (t.pageEdge ? 'inset 0 0 0 1px ' + t.pageEdge + ',' : '') + LIFT; return SHADOW; }
+ function paint() { if (!button) return; var t = tone(), ring = !!button.style.outline; button.style.background = t.accent; button.style.color = t.text; edge(t); button.style.boxShadow = (ring ? '0 0 0 3px #FFFFFF,0 0 0 6px #0E1B2A,' : '') + SHADOW; }
+ function look(d) {var c=d.accentColour,l=d.logoUrl,i;if(/^#[a-f0-9]{6}$/i.test(c||'')){liveColour=c;paint();}if(typeof l=='string'&&!l.indexOf('https://')&&l!=liveLogo){liveLogo=l;i=button&&button.querySelector('img');if(i)i.src=l;}}
  function remove() {
   if (host && host.parentNode) host.parentNode.removeChild(host);
   host = root = panel = frame = button = label = null; open = false; removeOnClose = false;
@@ -125,7 +136,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   button.setAttribute('aria-label','Chat with the AI assistant');
   button.setAttribute('aria-expanded','false');
   button.setAttribute('aria-controls',panel.id);
-  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + (liveColour || ${safeColour}) + ';color:white;font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:' + SHADOW + ';';
+  button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + tone().accent + ';color:' + tone().text + ';font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:' + edge(tone()) + ';';
   layout();
   button.onclick = function () {
    if (open) { setOpen(false); return; }
@@ -135,7 +146,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   button.onblur = function () { button.style.outline = ''; button.style.boxShadow = SHADOW; };
   root.appendChild(button); root.appendChild(panel);
   document.body.appendChild(host);
-${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: ${safeColour}, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }` : ''}
+${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: COLOURS(BASE).link, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }` : ''}
  }
  function apply(state) {
   if (state === 'on') { removeOnClose = false; draw(); }

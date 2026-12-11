@@ -23,12 +23,14 @@
     "calendar:recover": "tsx --env-file=.env scripts/recover-calendar.ts",
     "test:workflows": "node scripts/test-workflows.mjs",
     "test:sql": "node --import tsx --test tests/sql/*.test.ts",
+    "test:persona": "node --import tsx scripts/persona-snapshot.ts",
     "test:kill-browser": "node --import tsx tests/kill-switch-browser.mjs",
     "test:e2e:commerce": "node --import tsx scripts/e2e-commerce.mjs",
     "test:e2e:booking": "node --import tsx scripts/e2e-booking.mjs",
     "test:e2e:staff": "node --import tsx scripts/e2e-staff.mjs",
     "test:e2e:features": "node --import tsx scripts/e2e-features.mjs",
-    "test:e2e:widget-layout": "node --import tsx scripts/e2e-widget-layout.mjs"
+    "test:e2e:widget-layout": "node --import tsx scripts/e2e-widget-layout.mjs",
+    "test:e2e:select": "node --import tsx scripts/e2e-select.mjs"
   },
   "dependencies": {
     "@elevenlabs/client": "1.38.0",

@@ -3,6 +3,7 @@ import {readPublicPageInBrowser} from '@/lib/read-public-page';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {Input} from '@/components/ui/input';
+import {useRangeSelection} from '@/hooks/useRangeSelection';
 // Build five website imports: a whole site, the selected pages and Check for updates run as one background job on the
 // server (manageWebsite crawl, import_pages, refresh_all). This panel only starts the job and shows its progress, read
 // from manageJobs, so it can be closed and reopened, and staff in the Command Centre see the same job.
@@ -20,6 +21,7 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
  saved.current=onSaved;
  const running=!!job&&['queued','processing','cancelling'].includes(job.state);
  useEffect(()=>{onBusyChange?.(busy);return ()=>onBusyChange?.(false);},[busy,onBusyChange]);
+ const pageIds=pages.filter(p=>!p.sitemap).map(p=>p.url),range=useRangeSelection({selected,setSelected,resetKey:pageIds.length});
  const call=async body=>{
   const address=body.url||sources.find(s=>s.id===body.sourceId)?.source_url;
   let extracted={};
@@ -87,7 +89,7 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
   <div className="flex flex-wrap gap-2"><Input className="min-w-0 flex-1 basis-48" aria-label="Website or sitemap address" autoComplete="off" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://yourbusiness.com/sitemap.xml" disabled={busy}/><Button disabled={busy||!url.trim()} onClick={()=>discover()}>Discover pages</Button></div>
   <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">How website imports work</summary><p className="mt-2">Imports run in the background, up to 200 pages at a time, one website job at a time. Pages are read through Jina Reader; availability and rate limits apply. Only public website addresses are read, and redirects to private addresses are refused. Imported pages are checked automatically every 24 hours while the Dev service is running. Check for updates checks every imported page now. {workspace.auto_approve_sources?'Automatic approval is on.':'New and changed pages need approval; your current approved version stays in use until then.'}</p></details>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  {!!pages.length&&<><div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex gap-2"><input type="checkbox" disabled={busy} checked={selected.length>0&&selected.length===pages.filter(p=>!p.sitemap).length} onChange={e=>setSelected(e.target.checked?pages.filter(p=>!p.sitemap).map(p=>p.url):[])}/>Select all pages</label><span>{selected.length} selected</span><Button disabled={busy||running||!selected.length} onClick={()=>start({action:'import_pages',urls:selected})}>Import selected</Button></div>
-   <ul className="max-h-64 divide-y overflow-auto rounded border px-3">{pages.map(p=><li key={p.url} className="flex items-center gap-3 py-3 text-sm">{!p.sitemap&&<input type="checkbox" aria-label={'Select '+p.title} disabled={busy} checked={selected.includes(p.url)} onChange={e=>setSelected(old=>e.target.checked?[...old,p.url]:old.filter(x=>x!==p.url))}/>}<div className="min-w-0 flex-1"><p>{p.title}</p><p className="break-all text-xs text-muted-foreground">{p.url}</p></div>{p.sitemap&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>discover(p.url,true)}>Expand sitemap</Button>}</li>)}</ul></>}
+  {!!pages.length&&<><div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex gap-2"><input type="checkbox" disabled={busy} checked={selected.length>0&&selected.length===pages.filter(p=>!p.sitemap).length} onChange={e=>setSelected(e.target.checked?pages.filter(p=>!p.sitemap).map(p=>p.url):[])}/>Select all pages</label><span role="status" data-selected-count="">{selected.length} selected</span><Button disabled={busy||running||!selected.length} onClick={()=>start({action:'import_pages',urls:selected})}>Import selected</Button></div>
+   <ul className="max-h-64 divide-y overflow-auto rounded border px-3">{pages.map(p=><li key={p.url} className="flex items-center gap-3 py-3 text-sm">{!p.sitemap&&<input type="checkbox" aria-label={'Select '+p.title} disabled={busy} checked={selected.includes(p.url)} {...range.input(p.url,pageIds)}/>}<div className="min-w-0 flex-1"><p>{p.title}</p><p className="break-all text-xs text-muted-foreground">{p.url}</p></div>{p.sitemap&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>discover(p.url,true)}>Expand sitemap</Button>}</li>)}</ul></>}
  </section>;
 }

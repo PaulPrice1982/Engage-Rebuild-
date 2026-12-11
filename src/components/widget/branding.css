@@ -1,0 +1,9 @@
+/* Build five (widget branding): the business's colour in the visitor chat. The values come from branding.js
+   widgetTheme, set on the chat's root (.kb-branded), and already meet WCAG AA: the focus ring 3:1 on the chat's
+   background and links 4.5:1, with navy wherever the business's colour falls short. */
+.kb-branded :focus-visible{outline-color:var(--kb-focus,#0E1B2A)!important}
+.kb-branded a:not(.bg-primary){color:var(--kb-link,#0E1B2A)}
+/* A fill too pale to stand out on the chat background (under 3:1, such as white or a bright yellow) gets a 1px line in
+   the darker shade, so buttons and the visitor's bubble keep a visible edge (WCAG 1.4.11). Drawn inside the element
+   (no size change) and left off while it shows its focus outline. */
+.kb-pale .bg-primary:not(:focus-visible){box-shadow:inset 0 0 0 1px var(--kb-edge,#0E1B2A)}

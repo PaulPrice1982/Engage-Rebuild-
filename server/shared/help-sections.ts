@@ -6,6 +6,7 @@ export const HELP_SCREENS:Record<string,string>={
  seller:'Your best seller',proactive:'Proactive messages',leads:'Leads',calendar:'Calendar',team:'Team calendars',content:'Content',
  preferences:'Voice & region',agent:'Assistant',connections:'Connections',actions:'Detent Actions',shop:'Shop and payments',charges:'Charges',
  conversations:'Conversations',preview:'Try assistant',embed:'Add to website',support:'Support',help:'Ask Detent',
+ people:'Users',// build5 users
 };
 const GUIDES:Record<string,string[]>={
  dashboard:['customer-dashboard','usage-hits','pipeline-report','responsiveness'],
@@ -30,6 +31,7 @@ const GUIDES:Record<string,string[]>={
  conversations:['conversations','privacy-retention-archive','visitor-memory'],
  preview:['first-test','website-testing','test-knowledge-review'],
  embed:['website-embed','assistant-on-off'],
+ people:['customer-users'],// build5 users
  support:['support-raise','support-report','ask-detent-talk-to-a-person'],
  help:['ask-detent','ask-detent-help-button','ask-detent-answers','ask-detent-talk-to-a-person'],
 };

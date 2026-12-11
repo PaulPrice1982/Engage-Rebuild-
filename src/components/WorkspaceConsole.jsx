@@ -18,6 +18,7 @@ import AssistantSwitch,{DetentSwitchButton} from '@/components/AssistantSwitch';
 import StatusPill from '@/components/StatusPill';
 import CustomerActions from '@/components/admin/CustomerActions';
 import WorkspaceUsers from '@/components/admin/WorkspaceUsers';
+import TenantUsers from '@/components/portal/TenantUsers';
 import TenantAISettings from '@/components/admin/TenantAISettings';
 import CustomerCompany from '@/components/admin/CustomerCompany';
 import CustomerTimeline from '@/components/admin/CustomerTimeline';
@@ -149,6 +150,8 @@ export default function WorkspaceConsole({ workspace, adminMode = false, staff =
         {section==='shop'&&inPlan&&<div><ShopPaymentsSettings workspace={ws}/></div>}
         {section==='orders'&&<div>{adminMode&&<CommerceOrdersPanel workspace={ws}/>}</div>}
         {section==='users'&&<div>{adminMode && <WorkspaceUsers workspace={ws} onWorkspaceChange={update}/>}</div>}
+        {/* build5 users: the customer admins' own Users page; the server checks they are an admin of this workspace. */}
+        {section==='people'&&!adminMode&&<div><TenantUsers key={ws.id} workspace={ws} onWorkspaceChange={update}/></div>}
         {section==='ai'&&<div>{adminMode&&<StaffControlsPanel workspace={ws} onChange={update}/>}{adminMode && <TenantAISettings workspace={ws} onWorkspaceChange={update}/>}{adminMode&&<div className="mt-8"><CompliancePanel workspace={ws}/></div>}</div>}
         {section==='preview'&&<div><AgentPlayground key={ws.id} workspace={ws}/></div>}
         {section==='embed'&&<div>

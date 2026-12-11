@@ -10,6 +10,7 @@ import InstantReplyFlow from '@/components/instant/InstantReplyFlow';
 import UploadJobs from '@/components/knowledge/UploadJobs';
 import { UsageFilters, HitsLine, byActivity, QuickActions, currentMonth } from '@/components/portal/ListParts';
 import useUsageHits, { usageKey } from '@/lib/useUsageHits';
+import { useRangeSelection } from '@/hooks/useRangeSelection';
 
 export const AMBER_BUTTON = 'bg-[#f4a23b] text-[#0e1b2a] hover:bg-[#e8952c]';
 
@@ -64,6 +65,8 @@ export default function InstantRepliesPanel({ workspace }) {
   const [month, setMonth] = useState(currentMonth());
   const [activity, setActivity] = useState('all');
   const { hits } = useUsageHits(workspace.id, 'instant', month);
+  // Build five: Shift-click selects a range of the rows shown; changing filters, search or sort forgets the anchor.
+  const range = useRangeSelection({ selected, setSelected, resetKey: [filter, query, activity, month].join('|') });
 
   const call = useCallback(async (action, payload = {}) => {
     const response = await base44.functions.invoke('manageInstantReplies', { workspaceId: workspace.id, action, ...payload });
@@ -133,7 +136,7 @@ export default function InstantRepliesPanel({ workspace }) {
     && (!needle || (item.question + ' ' + (replyOf(item) || '')).toLowerCase().includes(needle))), activity, hits, (item) => usageKey(item.question));
   const chosen = items.filter((item) => selected.includes(item.question));
   const allVisibleChosen = visible.length > 0 && visible.every((item) => selected.includes(item.question));
-  const toggle = (question) => setSelected((current) => current.includes(question) ? current.filter((q) => q !== question) : [...current, question]);
+  const visibleIds = visible.map((item) => item.question);
   const toggleAll = () => setSelected((current) => allVisibleChosen
     ? current.filter((q) => !visible.some((item) => item.question === q))
     : [...new Set([...current, ...visible.map((item) => item.question)])]);
@@ -143,6 +146,7 @@ export default function InstantRepliesPanel({ workspace }) {
     if (!targets.length) return;
     if (action === 'remove' && !window.confirm(`Disable ${targets.length} selected instant ${targets.length === 1 ? 'reply' : 'replies'}? Visitors who ask ${targets.length === 1 ? 'this question are' : 'these questions are'} answered in the normal way instead. You can restore them later.`)) return;
     setBusy('bulk:' + action);
+    range.clearAnchor();
     setError('');
     setNotice('');
     try {
@@ -208,8 +212,8 @@ export default function InstantRepliesPanel({ workspace }) {
             <>
               <div className="ep-bulk">
                 <label><input type="checkbox" className="ep-check" checked={allVisibleChosen} disabled={!visible.length} onChange={toggleAll} />Select all</label>
+                <span className={chosen.length ? 'ep-count' : 'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
                 {!!chosen.length && <>
-                  <span className="ep-count" role="status">{chosen.length} selected</span>
                   <Button size="sm" variant="outline" disabled={working} onClick={() => setExpanded((current) => [...new Set([...current, ...chosen.map((item) => item.question)])])}>Review selected</Button>
                   <Button size="sm" variant="outline" disabled={working || !confirmable.length} onClick={() => bulk('confirm', confirmable, 'Selected replies marked as reviewed.')}>Mark selected as reviewed</Button>
                   <Button size="sm" variant="outline" disabled={working || !removable.length} onClick={() => bulk('remove', removable, 'Selected replies are disabled. Those questions are answered in the normal way.')}>Disable selected</Button>
@@ -227,7 +231,7 @@ export default function InstantRepliesPanel({ workspace }) {
                   const waiting = item.status === 'automatic' && !reply;
                   return (
                     <li key={item.question} className="ep-row" data-selected={isChosen}>
-                      <input type="checkbox" className="ep-check" aria-label={'Select ' + item.question} checked={isChosen} onChange={() => toggle(item.question)} />
+                      <input type="checkbox" className="ep-check" aria-label={'Select ' + item.question} checked={isChosen} {...range.input(item.question, visibleIds)} />
                       <div className="ep-row-copy">
                         <strong>{item.question}</strong>
                         {!isEditing && (

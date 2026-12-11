@@ -83,7 +83,10 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  // raise it, with the reason here, when a feature needs the room.
  // Changed 09/12/2026 (widget size): raised from 24,500 to 25,500 characters. The larger default panel, the expand
  // request from the chat (checked for origin and frame) and the session-only memory of it add about 1,000 characters.
- assert.ok(html.length<25500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
+ // Changed 11/12/2026 (build five widget branding, QA D1/D2): raised from 25,500 to 28,500 characters. The chat button's
+ // label and outline now follow the same contrast rule as the chat (WCAG AA 4.5:1 label, 3:1 edge for a pale colour on
+ // a white page), carried as the shared brandColours function from src/components/widget/branding.js: about 2,800 characters.
+ assert.ok(html.length<28500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
  console.log('9 proactive message embed checks passed.');
 }
 // Widget size (09/12/2026): from 700px wide the panel is 420x680, and the chat can ask (only from its own frame and the

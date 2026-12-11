@@ -5,7 +5,9 @@ import path from 'node:path';
 // commercially or operationally: kill switch, plan and price changes, company record edits, user access,
 // lifecycle actions. Events are hash-chained (each hash covers the previous hash and this event), so a
 // removed or edited row breaks verifyStaffAudit. Never put a credential, token or card detail in detail.
-export type StaffAuditInput={workspaceId?:string;actor:string;action:string;before?:unknown;after?:unknown;reason?:string};
+// by (build5 users): who acted when that is not plain from the actor, 'customer_admin' or 'detent_staff'. Kept inside
+// detail, so the hashed fields and the table are unchanged; an event without it reads exactly as before.
+export type StaffAuditInput={workspaceId?:string;actor:string;action:string;before?:unknown;after?:unknown;reason?:string;by?:string};
 const canonical=(value:unknown):string=>JSON.stringify(value,(_key,item)=>item&&typeof item==='object'&&!Array.isArray(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
 export const auditHash=(prev:string,event:Record<string,unknown>)=>createHash('sha256').update(prev+'|'+canonical(event)).digest('hex');
 // v0.7 fix-staff (review finding 13): when STAFF_AUDIT_KEY is set (32+ characters, held in the service environment, never
@@ -54,7 +56,7 @@ export async function recordStaffAudit(service:any,input:StaffAuditInput){
   const previous=chainHead((await events.list('-created_date',20).catch(()=>[]))||[]);
   const prev_hash=String(previous?.hash||'');
   const key=auditKey();
-  const event:Record<string,unknown>={workspace_id:String(input.workspaceId||''),actor:String(input.actor||''),action:String(input.action||''),detail:JSON.stringify({before:input.before??null,after:input.after??null}),reason:String(input.reason||'').slice(0,1000),at:nextAuditAt(previous?.at),prev_hash,...(key?{keyed:true}:{})};
+  const event:Record<string,unknown>={workspace_id:String(input.workspaceId||''),actor:String(input.actor||''),action:String(input.action||''),detail:JSON.stringify({before:input.before??null,after:input.after??null,...(input.by?{by:String(input.by)}:{})}),reason:String(input.reason||'').slice(0,1000),at:nextAuditAt(previous?.at),prev_hash,...(key?{keyed:true}:{})};
   return events.create({...event,hash:key?keyedAuditHash(key,prev_hash,event):auditHash(prev_hash,event)});
  });
 }

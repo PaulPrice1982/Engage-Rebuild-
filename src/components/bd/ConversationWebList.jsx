@@ -6,6 +6,7 @@ import RowMenu from '@/components/portal/RowMenu';
 import {UsageFilters,HitsLine,byActivity,QuickActions,currentMonth} from '@/components/portal/ListParts';
 import useUsageHits from '@/lib/useUsageHits';
 import {ROUTE_STATUSES,filterRows,checkConversationName} from '@/lib/conversationWebList';
+import {useRangeSelection} from '@/hooks/useRangeSelection';
 
 // Conversation Web page (UI prototype p-flows, 07/12/2026; first-look review 08/12/2026): one place for the business.
 // The header actions row puts Suggested flows first, then Add a conversation, search and status. Below it sit the info
@@ -45,7 +46,9 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
  const visible=byActivity(filterRows(rows,query,status),activity,hits,row=>row.id);
  const chosen=selected.filter(id=>rows.some(row=>row.id===id));
  const allChosen=visible.length>0&&visible.every(row=>chosen.includes(row.id));
- const toggle=id=>setSelected(list=>list.includes(id)?list.filter(item=>item!==id):[...list,id]);
+ // Build five: Shift-click selects a range of the conversations shown; changing search or filters forgets the anchor.
+ const range=useRangeSelection({selected:chosen,setSelected,resetKey:[query,status,activity,month].join('|')});
+ const visibleIds=visible.map(row=>row.id);
  const toggleAll=()=>setSelected(allChosen?chosen.filter(id=>!visible.some(row=>row.id===id)):[...new Set([...chosen,...visible.map(row=>row.id)])]);
 
  return <section aria-label="Conversation Web list">
@@ -70,11 +73,12 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
   {panel}
   {rows.length>0&&<div className="ep-bulk">
    <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!visible.length} onChange={toggleAll}/>Select all</label>
-   {chosen.length>0&&<><span className="ep-count" role="status">{chosen.length} selected</span><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
+   <span className={chosen.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
+   {chosen.length>0&&<><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
   </div>}
   {!visible.length?<p className="ep-empty">{rows.length?'No records match these filters.':'No conversations yet. Start from Suggested flows, add one yourself, or upload example conversations.'}</p>:
    <ul aria-label="Conversations" className="ep-rows">{visible.map(row=>{const isChosen=chosen.includes(row.id),isOpen=!!openEntry&&row.entry===openEntry;return <li key={row.id} className="ep-row" data-selected={isChosen} data-open={isOpen||undefined}>
-    <input type="checkbox" className="ep-check" aria-label={'Select '+row.label} checked={isChosen} onChange={()=>toggle(row.id)}/>
+    <input type="checkbox" className="ep-check" aria-label={'Select '+row.label} checked={isChosen} {...range.input(row.id,visibleIds)}/>
     <div className="ep-row-copy"><strong>{row.label}</strong><p>{row.description}</p><HitsLine count={hits.get(row.id)}/></div>
     <div className="ep-row-actions"><span className={BADGE[row.status]}>{row.status}</span>
      <div className="ep-controls">

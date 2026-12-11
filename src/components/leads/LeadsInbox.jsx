@@ -10,6 +10,7 @@ import CallbackCrm from './CallbackCrm';
 import HandoverPanel from '@/components/handover/HandoverPanel';
 import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
 import AddLeadDialog from './AddLeadDialog';
+import {useRangeSelection} from '@/hooks/useRangeSelection';
 // v0.7 handover: the email state of each lead's handover, and a link from a handover email (?lead=<source>:<id>).
 const HANDOVER_STATES={queued:'Being prepared',sending:'Sending',sent:'Emailed',retrying:'Email failed, retrying',failed:'Email failed',no_recipient:'Not emailed, no address',covered:'Covered by a later request',notice_sent:'Not emailed, no confirmed address'};
 const linkedLead=()=>{try{const m=/^(callback|enquiry|handover):([A-Za-z0-9_-]{1,80})$/.exec(new URLSearchParams(window.location?.search||'').get('lead')||'');return m?{source:m[1],requestId:m[2]}:null;}catch{return null;}};
@@ -29,12 +30,15 @@ function LeadList({workspace,staff}){
  const zone=workspace.display_timezone||'Europe/London',zoneLabel=zone==='Europe/London'?'UK time (GMT or BST)':zone.replaceAll('_',' ');
  const [data,setData]=useState(null),[filters,setFilters]=useState(EMPTY),[selected,setSelected]=useState([]),[active,setActive]=useState(linkedLead),[loading,setLoading]=useState(true),[error,setError]=useState(''),[adding,setAdding]=useState(false),[notice,setNotice]=useState('');const generation=useRef(0);
  const load=useCallback(async()=>{const turn=++generation.current;setLoading(true);setError('');try{const {data:result}=await base44.functions.invoke('manageLeads',{workspaceId:workspace.id,...filters});if(turn===generation.current)setData(result);}catch(e){if(turn===generation.current)setError(e?.response?.data?.error||'Leads could not be loaded.');}finally{if(turn===generation.current)setLoading(false);}},[workspace.id,filters]);
- useEffect(()=>{load();return()=>{generation.current++;};},[load]);const set=(key,value)=>setFilters(current=>({...current,[key]:value}));const close=()=>{setActive(null);load();};
+ useEffect(()=>{load();return()=>{generation.current++;};},[load]);
+ // Build five: Shift-click selects a range of the leads shown. Each load (a filter change or Refresh) forgets the anchor
+ // and drops selected leads that are no longer listed.
+ const range=useRangeSelection({selected,setSelected,resetKey:data});const set=(key,value)=>setFilters(current=>({...current,[key]:value}));const close=()=>{setActive(null);load();};
  if(active&&active.source==='handover')return <div className="space-y-4"><Button variant="outline" onClick={close}>Back to leads</Button><HandoverPanel workspace={workspace} source="handover" id={active.requestId}/></div>;
  if(active)return active.source==='callback'?<CallbackCrm workspace={workspace} staff={staff} requestId={active.requestId} onClose={close}/>:<LeadDetail workspace={workspace} staff={staff} leadId={active.requestId} onClose={close}/>;
- const items=data?.items||[],chosen=items.filter(lead=>selected.includes(lead.id)),allChosen=!!items.length&&chosen.length===items.length;
+ const items=data?.items||[],itemIds=items.map(lead=>lead.id),chosen=items.filter(lead=>selected.includes(lead.id)),allChosen=!!items.length&&chosen.length===items.length;
  const timeText=lead=>lead.start?formatZonedDateTime(lead.start):lead.requestedTime?'Requested: '+formatZonedDateTime(lead.requestedTime):lead.preferredTime==='As soon as possible'?'As soon as possible':lead.preferredTime?'Preferred: '+lead.preferredTime:['Callback','Appointment'].includes(lead.type)?'To arrange':'None';
- const download=rows=>{const text=[['Name','Email','Phone','Type','Status','Request','Time','Received'],...rows.map(lead=>[lead.name||'Visitor',lead.email,lead.phone,lead.type,lead.status,[lead.appointmentType,lead.summary].filter(Boolean).join(': '),timeText(lead),formatZonedDateTime(lead.createdAt)])].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='leads.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ const download=rows=>{range.clearAnchor();const text=[['Name','Email','Phone','Type','Status','Request','Time','Received'],...rows.map(lead=>[lead.name||'Visitor',lead.email,lead.phone,lead.type,lead.status,[lead.appointmentType,lead.summary].filter(Boolean).join(': '),timeText(lead),formatZonedDateTime(lead.createdAt)])].map(row=>row.map(cell).join(',')).join('\r\n');const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download='leads.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  const open=lead=>setActive(lead);
  return <div className="ep-leads">
   {data&&data.handoverAddressConfirmed===false&&<p role="status" data-warning="handover-address" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><strong>No confirmed handover address.</strong> New handovers are kept here but not emailed to your team. Add an address in Settings, Connections, Handover email addresses, and click the link in its confirmation email.</p>}
@@ -56,10 +60,11 @@ function LeadList({workspace,staff}){
   {loading?<p role="status" className="text-sm text-muted-foreground">Loading leads…</p>:data&&<>
    <div className="ep-bulk">
     <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!items.length} onChange={()=>setSelected(allChosen?[]:items.map(lead=>lead.id))}/>Select all</label>
-    {!!chosen.length&&<><span className="ep-count" role="status">{chosen.length} selected</span><Button size="sm" variant="outline" onClick={()=>download(chosen)}><Download className="mr-1 h-3.5 w-3.5"/>Download selected (CSV)</Button><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
+    <span className={chosen.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
+    {!!chosen.length&&<><Button size="sm" variant="outline" onClick={()=>download(chosen)}><Download className="mr-1 h-3.5 w-3.5"/>Download selected (CSV)</Button><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
    </div>
    {!items.length?<p className="ep-empty">No leads match these filters.</p>:<ul aria-label="Leads" className="ep-rows">{items.map(lead=>{const isChosen=selected.includes(lead.id),name=lead.name||'Visitor';return <li key={lead.id} className="ep-row ep-lead-row" data-selected={isChosen}>
-    <input type="checkbox" className="ep-check" aria-label={'Select '+name} checked={isChosen} onChange={()=>setSelected(current=>current.includes(lead.id)?current.filter(id=>id!==lead.id):[...current,lead.id])}/>
+    <input type="checkbox" className="ep-check" aria-label={'Select '+name} checked={isChosen} {...range.input(lead.id,itemIds)}/>
     <div className="ep-row-copy">
      <div className="ep-lead-title"><button type="button" className="ep-lead-name" onClick={()=>open(lead)}>{name}</button><Badge variant="outline">{lead.type}</Badge>{lead.urgent&&<span data-urgent="true" className="ep-badge ep-review">{lead.urgent}</span>}</div>
      {lead.appointmentType&&lead.appointmentType!==lead.summary&&<p className="ep-lead-kind">{lead.appointmentType}</p>}

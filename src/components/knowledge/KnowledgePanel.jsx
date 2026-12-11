@@ -6,6 +6,7 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '@/components/ui/dialog';
 import {Checkbox} from '@/components/ui/checkbox';
+import {useRangeSelection} from '@/hooks/useRangeSelection';
 import AddKnowledgeDialog from './AddKnowledgeDialog';
 import UploadJobs from './UploadJobs';
 import RowMenu from '@/components/portal/RowMenu';
@@ -24,6 +25,8 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
  // UI prototype list page (07/12/2026): usage month and activity filter, hits per source, Quick actions.
  const [month,setMonth]=useState(currentMonth()),[activity,setActivity]=useState('all');
  const {hits}=useUsageHits(workspace.id,'knowledge',month);
+ // Build five: Shift-click selects a range of the sources shown; changing search or filters forgets the anchor.
+ const range=useRangeSelection({selected,setSelected,resetKey:[query,filter,activity,month].join('|')});
  // v0.7 knowledge stream: Find suggestions opens a docked panel of questions (from conversations and uploaded
  // transcripts and spreadsheets) that approved knowledge does not answer yet. Used when the console passes no
  // onSuggestions (the old behaviour updates panel is retired).
@@ -60,7 +63,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
  const showArchived=()=>{setFilter('Archived');setActivity('all');setQuery('');};
  const allSelected=visible.length>0&&visible.every(source=>selection.has(source.id));
  const deleting=deleteOne?[deleteOne]:selectedSources;
- const toggle=id=>setSelected(previous=>previous.includes(id)?previous.filter(value=>value!==id):[...previous,id]);
+ const visibleIds=visible.map(source=>source.id);
  const bulkActions=[
   {action:'approveMany',label:'Approve selected',verb:'approved',eligible:source=>!source.archived&&source.status==='ready'&&!source.approved},
   {action:'archiveMany',label:'Archive selected',verb:'archived',eligible:source=>!source.archived},
@@ -68,6 +71,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   {action:'deleteMany',label:'Delete selected',verb:'deleted',eligible:()=>true},
  ];
  const bulkUpdate=async(operation,targets=selectedSources)=>{
+  range.clearAnchor();
   if(busy||!targets.some(operation.eligible))return;
   setBusy(true);setError('');setNotice('');
   try{
@@ -95,7 +99,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   {sources.length>0&&<div className="ep-bulk">
    <Checkbox id="knowledge-select-all" aria-label="Select all knowledge" disabled={busy||!visible.length} checked={allSelected?true:visible.some(source=>selection.has(source.id))?'indeterminate':false} onCheckedChange={value=>setSelected(previous=>value===true?[...new Set([...previous,...visible.map(source=>source.id)])]:previous.filter(id=>!visible.some(source=>source.id===id)))}/>
    <label htmlFor="knowledge-select-all">Select all</label>
-   {selectedSources.length>0&&<span className="ep-count" role="status">{selectedSources.length} selected</span>}
+   <span className={selectedSources.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(selectedSources.length)}</span>
    {selectedSources.length>0&&bulkActions.map(operation=><Button key={operation.action} size="sm" variant="outline" disabled={busy||!selectedSources.some(operation.eligible)} onClick={()=>operation.action==='deleteMany'?(setError(''),setDeleteOne(null),setConfirmDelete(true)):bulkUpdate(operation)}>{operation.label}</Button>)}
    {selectedSources.length>0&&<Button size="sm" variant="ghost" disabled={busy} onClick={()=>setSelected([])}>Clear selection</Button>}
   </div>}
@@ -105,7 +109,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   {loading?<p className="py-10 text-muted-foreground">Loading knowledge…</p>:loadFailed?<div className="ep-card"><p role="alert">Knowledge could not be loaded. Nothing has been removed.</p><Button className="mt-3" size="sm" variant="outline" onClick={()=>{setLoading(true);load();}}>Try again</Button></div>:!sources.length?<div className="ep-empty"><h3 className="text-xl font-semibold">Start with what your customers ask most</h3><p className="mx-auto mt-3 max-w-md text-sm text-muted-foreground">Your services, prices, opening hours and FAQs are a good place to begin.</p><Button className="mt-6" onClick={()=>setAdd(true)}>Add your first source</Button></div>:
   !visible.length?<p className="ep-empty">No knowledge matches these filters.</p>:
   <ul aria-label="Knowledge sources" className="ep-rows">{visible.map(s=>{const Icon=icons[s.type]||FileText;const state=stateOf(s);const chosen=selection.has(s.id);return <li key={s.id} className="ep-row" data-selected={chosen}>
-   <Checkbox disabled={busy} checked={chosen} onCheckedChange={()=>toggle(s.id)} aria-label={'Select '+s.title}/>
+   <Checkbox disabled={busy} checked={chosen} {...range.radix(s.id,visibleIds)} aria-label={'Select '+s.title}/>
    <div className="ep-row-copy"><strong><Icon aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-2px] text-muted-foreground"/>{s.title}</strong><p>{s.last_checked_at?'Checked '+formatDateTime(s.last_checked_at)+' · ':''}{s.refresh_error?'Refresh failed: '+s.refresh_error+' · ':''}{s.replaces_source_id?'Replacement · ':''}{({text:'Typed text',document:'Document',website:'Website'})[s.type]||s.type} · {s.chunk_count||0} {Number(s.chunk_count)===1?'passage':'passages'}{s.source_url?' · '+s.source_url:''}</p><HitsLine count={hits.get(s.id)||0}/></div>
    <div className="ep-row-actions"><span className={badgeOf(state)}>{state}</span><div className="ep-controls">
     <Button variant="outline" size="sm" disabled={busy} onClick={()=>action(s,'review')}><Eye className="mr-1 h-3.5 w-3.5"/>Review</Button>
