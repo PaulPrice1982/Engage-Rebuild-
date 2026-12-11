@@ -1,4 +1,4 @@
-import {resolve4} from 'node:dns/promises';
+import {resolve4,resolve6} from 'node:dns/promises';
 import {isIP} from 'node:net';
 
 // url: the address the page was finally read from (the extraction service follows redirects itself), checked again below.
@@ -15,8 +15,28 @@ export function websiteUrl(raw:string){
  url.hash='';return url;
 }
 export function dnsIPv4(records:string[]){return records.filter(value=>isIP(value)===4);}
+// Build five: IPv6. Only global unicast (2000::/3) is public, less documentation (2001:db8::/32), Teredo (2001::/32) and
+// 6to4 (2002::/16), which can carry any IPv4 address. That refuses ::, ::1, link-local fe80::/10, unique-local fc00::/7,
+// multicast, IPv4-mapped ::ffff:0:0/96, IPv4-compatible ::/96 and NAT64 64:ff9b::/96.
+export function publicIPv6(address:string){
+ const raw=String(address||'').split('%')[0].toLowerCase();
+ if(isIP(raw)!==6)return false;
+ let text=raw;
+ const v4=/(\d+\.\d+\.\d+\.\d+)$/.exec(text);
+ if(v4){const [a,b,c,d]=v4[1].split('.').map(Number);text=text.slice(0,-v4[1].length)+((a<<8)|b).toString(16)+':'+((c<<8)|d).toString(16);}
+ const [head,tail]=text.includes('::')?text.split('::'):[text,null];
+ const left=head?head.split(':'):[],right=tail?tail.split(':'):[];
+ const groups=tail===null?left:[...left,...Array(8-left.length-right.length).fill('0'),...right];
+ if(groups.length!==8)return false;
+ const [g0,g1]=groups.map(g=>parseInt(g||'0',16));
+ if((g0&0xe000)!==0x2000)return false;
+ if(g0===0x2001&&(g1===0x0db8||g1===0))return false;
+ return g0!==0x2002;
+}
+export const publicAddress=(address:string)=>isIP(address)===4?publicIPv4(address):isIP(String(address||'').split('%')[0])===6&&publicIPv6(address);
+const settled=(work:Promise<string[]>)=>work.catch((error:any)=>error?.code==='ENODATA'?[]:Promise.reject(error));
 export async function addressesFor(host:string):Promise<string[]>{
- let timer;try{return await Promise.race([resolve4(host).then(dnsIPv4),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Website lookup timed out.')),5000);})]);}
+ let timer;try{return await Promise.race([Promise.all([settled(resolve4(host).then(dnsIPv4)),settled(resolve6(host))]).then(([a,b])=>[...a,...b]),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Website lookup timed out.')),5000);})]);}
  finally{clearTimeout(timer);}
 }
 // The hosted platform rewrites numeric-IP HTTP requests and has no usable raw socket transport.
@@ -57,19 +77,19 @@ export async function readerText(url:URL,apiKey=readerKey()):Promise<string>{
 export async function fetchWebsiteText(raw:string,{lookup=addressesFor,read=(url:URL)=>readerText(url)}:{lookup?:(host:string)=>Promise<string[]>,read?:(url:URL)=>Promise<string>}={}){
  const url=websiteUrl(raw);
  const addresses=await lookup(url.hostname);
- if(!addresses.length||addresses.some(ip=>!publicIPv4(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
+ if(!addresses.length||addresses.some(ip=>!publicAddress(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
  return read(url);
 }
 
 export async function readPublicPage(url:URL,addresses:string[]){
- if(!addresses.length||addresses.some(ip=>!publicIPv4(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
+ if(!addresses.length||addresses.some(ip=>!publicAddress(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
  return readerPage(url);
 }
 export async function fetchWebsite(raw:string,{lookup=addressesFor,read=readPublicPage}:{lookup?:(host:string)=>Promise<string[]>,read?:(url:URL,addresses:string[])=>Promise<PageResult>}={}){
  let url=websiteUrl(raw);
  for(let hop=0;hop<4;hop++){
  const addresses=await lookup(url.hostname);
- if(!addresses.length||addresses.some(ip=>!publicIPv4(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
+ if(!addresses.length||addresses.some(ip=>!publicAddress(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
  const result=await read(url,addresses);
  if(!result.location){
   // Build five: where the reader ended up after following redirects must also be a public website address.
@@ -77,7 +97,7 @@ export async function fetchWebsite(raw:string,{lookup=addressesFor,read=readPubl
    const final=websiteUrl(result.url);
    if(final.href!==url.href){
     const reached=await lookup(final.hostname);
-    if(!reached.length||reached.some(ip=>!publicIPv4(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
+    if(!reached.length||reached.some(ip=>!publicAddress(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
     url=final;
    }
   }

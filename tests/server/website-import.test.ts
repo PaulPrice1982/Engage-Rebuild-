@@ -355,3 +355,45 @@ test('on the job lane a crawl reads one page per claim and gives the lane back, 
  assert.equal((await jobs.cancelJob(third.id)).status,'cancelled');
  assert.equal((await sourcesOf(other.id)).length,1);
 });
+
+test('IPv6: only global unicast addresses are public; private, loopback, link-local, unique-local and mapped addresses are refused at every hop',async()=>{
+ for(const ip of ['2606:4700:4700::1111','2a00:1450:4009:81f::200e','2001:4860:4860::8888'])assert.equal(website.publicIPv6(ip),true,ip);
+ for(const ip of ['::','::1','fe80::1','fe80::1%eth0','fc00::1','fd12:3456::1','ff02::1','::ffff:10.0.0.1','::ffff:93.184.216.34','::ffff:7f00:1','::10.0.0.1','64:ff9b::a00:1','2001:db8::1','2001:0:4136::1','2002:a00:1::1','100::1','not-an-ip'])
+  assert.equal(website.publicIPv6(ip),false,ip);
+ assert.equal(website.publicAddress('93.184.216.34'),true);assert.equal(website.publicAddress('10.1.2.3'),false);assert.equal(website.publicAddress('fd00::5'),false);
+ // A host with a public IPv4 address but a private IPv6 one is refused, on the first request and after a redirect.
+ const lookup=async(host:string)=>host==='dual-fixture.co.uk'?['93.184.216.34','fd00::5']:host==='v6-fixture.co.uk'?['2606:4700:4700::1111']:['93.184.216.34'];
+ await assert.rejects(()=>website.fetchWebsite('https://dual-fixture.co.uk/',{lookup,read:async()=>({html:'x'})}),/Private or reserved/);
+ await assert.rejects(()=>website.fetchWebsite('https://bridal-fixture.co.uk/',{lookup,read:async()=>({location:'https://dual-fixture.co.uk/'})}),/Private or reserved/);
+ await assert.rejects(()=>website.fetchWebsite('https://bridal-fixture.co.uk/',{lookup,read:async()=>({html:'x',url:'https://dual-fixture.co.uk/'})}),/Private or reserved/);
+ await assert.rejects(()=>website.fetchWebsiteText('https://dual-fixture.co.uk/robots.txt',{lookup,read:async()=>''}),/Private or reserved/);
+ assert.equal((await website.fetchWebsite('https://v6-fixture.co.uk/',{lookup,read:async()=>({html:'ok'})})).html,'ok','a public IPv6-only site is read');
+});
+
+test('a crawl and a manual import of the same page at the same moment make one source',async()=>{
+ const ws=await newWorkspace('Race');
+ let release:any;const gate=new Promise(resolve=>{release=resolve;});
+ const html=page('Gown prices | Bridal Fixture',filler('Gown prices'));
+ const site=fixtureSite({[SITE+'/prices']:{html}}),time=fakeTime();
+ // Both saves pause at their duplicate lookup until the other one arrives (or 150 ms pass). Without a shared lock both
+ // would see no stored page and both would add it; with the lock the second lookup only starts after the first save.
+ let arrivals=0,meet:any;const met=new Promise(resolve=>{meet=resolve;});
+ const KnowledgeSource=new Proxy(service.entities.KnowledgeSource,{get:(target:any,name)=>name!=='filter'?target[name]:async(query:any,...rest:any[])=>{
+  if(query?.type==='website'&&!rest[2]){if(++arrivals>=2)meet();await Promise.race([met,new Promise(r=>setTimeout(r,150))]);}
+  return target.filter(query,...rest);}});
+ const racing={...service,entities:new Proxy(service.entities,{get:(target:any,name)=>name==='KnowledgeSource'?KnowledgeSource:target[name]})};
+ // The crawl reads the page and then waits at the gate, so both saves are ready together.
+ const {job}=await jobs.enqueueJob({workspace:ws,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices']},total:1});
+ const claimed=await jobs.claimNextJob({types:['website_import']});assert.equal(claimed.id,job.id);
+ const crawl=jobs.runCheckpointedJob(claimed,{service,owner:claimed.lease_owner,work:(workspace:any,context:any)=>imp.runWebsiteImport(racing,workspace,claimed,context,{
+  fetchPage:async(url:string)=>{const p=await site.fetchPage(url);await gate;return p;},fetchText:site.fetchText,wait:time.wait,clock:time.clock,lock:(key:string,work:any)=>store.atomic(key,work)})});
+ const {default:handler}=await loadSource('server/functions/manageWebsite/entry.ts',{
+  '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:{...racing,atomic:store.atomic}})},'../../shared/pilot.ts':{requestUser:async()=>owner},
+  '../../shared/access.ts':{authorizeWorkspace:async()=>({workspace:ws})}},{dynamic:true});
+ const manual=handler(new Request('https://engage.example/api/functions/manageWebsite',{method:'POST',body:JSON.stringify({workspaceId:ws.id,action:'import',url:SITE+'/prices/',content:'Gown prices at Bridal Fixture is described here in plain words so the page has enough readable text to keep.',title:'Gown prices | Bridal Fixture'})}));
+ release();
+ const [done,response]=await Promise.all([crawl,manual]);
+ assert.equal(done.status,'completed');assert.equal(response.status,200);
+ const rows=(await sourcesOf(ws.id)).filter((s:any)=>!s.archived&&!s.replaces_source_id);
+ assert.equal(rows.length,1,'one source for the page');
+});

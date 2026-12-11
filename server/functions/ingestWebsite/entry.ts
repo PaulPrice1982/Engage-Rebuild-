@@ -44,7 +44,10 @@ export default async function (req) {
     if(body.previewOnly===true)return Response.json({preview:{title,text,url,char_count:text.length,speakability:speakabilityIssues(text)}});
 
     // v0.7 uploads: a resent save with the same request id returns the first source instead of a second copy.
-    const {response, repeated} = await idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_website', body.requestId, async () => {
+    // Build five: under the same workspace lock as the website import job and the daily check, so a manual import and a
+    // crawl of the same page at the same moment cannot both add it.
+    const lock = typeof base44.asServiceRole.atomic === 'function' ? base44.asServiceRole.atomic : (_key, run) => run();
+    const {response, repeated} = await lock(auth.workspace.id, () => idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_website', body.requestId, async () => {
       // Build five website imports: a page that is already stored (the same page under another address form, see
       // pageKey) is checked instead of copied: unchanged text keeps the source as it is, changed text becomes a
       // replacement that waits for approval, exactly as Check for updates does.
@@ -78,7 +81,7 @@ export default async function (req) {
           approved: source.approved === true,
         },
       };
-    });
+    }));
     if (user?.role === 'admin' && !repeated) await recordStaffAudit(base44.asServiceRole, { workspaceId: auth.workspace.id, actor: String(user.email || ''), action: 'knowledge.add_page', after: { source: response.source.id, url }, reason: 'Web page added as knowledge on the customer\'s behalf' }).catch(() => {});
 
     return Response.json({ ...response, repeated });
