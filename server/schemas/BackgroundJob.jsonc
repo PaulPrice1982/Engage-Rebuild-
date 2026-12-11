@@ -15,7 +15,8 @@
         "customer_export",
         "seller_profile",
         "instant_reply_import",
-        "handover"
+        "handover",
+        "website_import"
       ]
     },
     "status": {

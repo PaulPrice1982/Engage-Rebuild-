@@ -4,7 +4,12 @@ import {authorizeWorkspace} from '../../shared/access.ts';
 import {fetchWebsite,websiteUrl} from '../../shared/website.ts';
 import {discoveredPages} from '../../shared/website-workflow.ts';
 import {storeWebsitePage} from '../../shared/website-refresh.ts';
-export default async function(req){
+// Build five website imports: 'crawl' (a whole site from one address), 'import_pages' (the selected pages) and
+// 'refresh_all' (Check for updates) only check the request and queue a background job; the pages are read by the worker
+// (shared/website-import.ts). Progress, cancel and retry use manageJobs like every other background job. One website
+// job runs per workspace at a time: asking again while one is waiting or running returns that job. The job modules are
+// loaded only for these actions, so discovery and single-page actions load exactly what they did before.
+export default async function(req,{enqueue=null}:{enqueue?:any}={}){
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
   if(!user)return Response.json({error:'Sign in.'},{status:401});
@@ -19,6 +24,14 @@ export default async function(req){
    const escape=value=>String(value||'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
    return {url:websiteUrl(address).href,html:'<title>'+escape(body.title||new URL(address).hostname)+'</title><main>'+escape(supplied)+'</main>'};
   };
+  if(['crawl','import_pages','refresh_all'].includes(body.action)){
+   const [{enqueueJob},{importRequest,WEBSITE_IMPORT},{recordStaffAudit}]=await Promise.all([import('../../shared/jobs.ts'),import('../../shared/website-import.ts'),import('../../shared/staff-audit.ts')]);
+   const checked=importRequest(body);
+   if(checked.error)return Response.json({error:checked.error},{status:400});
+   const {job,duplicate}=await (enqueue||enqueueJob)({workspace:ws,user,type:WEBSITE_IMPORT,requestId:String(body.requestId||'').slice(0,80),payload:checked.payload,total:checked.total});
+   if(user?.role==='admin'&&!duplicate)await recordStaffAudit(service,{workspaceId:ws.id,actor:String(user.email||''),action:'knowledge.import_website',after:{job:job.id,mode:checked.payload.mode,url:checked.payload.start_url||'',pages:checked.payload.urls?.length||0},reason:'Website import started on the customer\'s behalf'}).catch(()=>{});
+   return Response.json({job,duplicate},{status:duplicate?200:202});
+  }
   if(body.action==='discover'){
    const page=await readPage(websiteUrl(url).href);
    return Response.json({pages:discoveredPages(page.html,page.url),limit:200,

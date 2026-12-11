@@ -8,6 +8,8 @@ import { pageMeta } from '../../shared/cards.ts';
 import {speakabilityIssues} from '../../shared/speakability.ts';
 import {idempotentSave} from '../../shared/idempotent-save.ts';
 import {recordStaffAudit} from '../../shared/staff-audit.ts';
+import {pageKey,sourceForPage,list,cleanPageUrl} from '../../shared/website-workflow.ts';
+import {saveWebsitePage} from '../../shared/website-refresh.ts';
 
 export default async function (req) {
   try {
@@ -43,6 +45,19 @@ export default async function (req) {
 
     // v0.7 uploads: a resent save with the same request id returns the first source instead of a second copy.
     const {response, repeated} = await idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_website', body.requestId, async () => {
+      // Build five website imports: a page that is already stored (the same page under another address form, see
+      // pageKey) is checked instead of copied: unchanged text keeps the source as it is, changed text becomes a
+      // replacement that waits for approval, exactly as Check for updates does.
+      const stored = list(await base44.asServiceRole.entities.KnowledgeSource.filter({ workspace_id: auth.workspace.id, type: 'website' }, '-created_date', 500));
+      const existing = sourceForPage(stored, pageKey(url));
+      if (existing) {
+        const escape = (value) => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        const saved = await saveWebsitePage(base44, auth.workspace, existing, { url: cleanPageUrl(url).href, html: html || '<head><title>' + escape(title) + '</title></head><main>' + escape(text) + '</main>' });
+        if (saved.status !== 'unreadable') {
+          const s = saved.source;
+          return { status: saved.status, source: { id: s.id, title: s.title, chunk_count: s.chunk_count, char_count: s.char_count, pages: 1, status: s.status, approved: s.approved === true } };
+        }
+      }
       const source = await indexKnowledge(base44, auth.workspace, {
         title,
         type: 'website',
