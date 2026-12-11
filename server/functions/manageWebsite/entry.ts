@@ -48,6 +48,8 @@ export default async function(req,{enqueue=null}:{enqueue?:any}={}){
    if(original)await service.entities.KnowledgeSource.update(original.id,{last_checked_at:now,refresh_error:'Could not extract this public page. Retry shortly; the existing knowledge is retained.'});
    return Response.json({error:'Could not extract this public page. It may block extraction or the service may be rate limited. Retry shortly or use single-page pasted content.'},{status:422});
   }
-  return storeWebsitePage(base44,ws,original,page,now);
+  // Build five: the same workspace lock as the website import job and the daily check (one source per page).
+  const lock=typeof service.atomic==='function'?service.atomic:(_key,run)=>run();
+  return lock(ws.id,()=>storeWebsitePage(base44,ws,original,page,now));
  }catch{return Response.json({error:'Website operation failed. Your existing knowledge has been retained.'},{status:500});}
 }
