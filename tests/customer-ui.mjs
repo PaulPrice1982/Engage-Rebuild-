@@ -17,6 +17,9 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
 // The harness strips imports, so a component that imports the shared randomId helper (src/lib/randomId.js) gets the
 // real helper evaluated in its own context: it then sees the crypto the test provides, or none at all.
 const withRandomId=source=>/import \{\s*randomId\s*\}/.test(source)?fs.readFileSync('src/lib/randomId.js','utf8').replace(/\bexport (?=function)/,'')+'\n'+source:source;
+// Build five: the same for the shared Shift-click range selection hook (src/hooks/useRangeSelection.js), so a list
+// component runs the real hook against the harness's useState, useRef, useEffect and useCallback.
+const withRangeSelection=source=>/import \{\s*useRangeSelection\s*\}/.test(source)?fs.readFileSync('src/hooks/useRangeSelection.js','utf8')+'\n'+source:source;
 function mount(file,name,globals){
  const slots=[];let cursor=0,effects=[];
  const changed=(old,deps)=>!old||deps.some((value,i)=>value!==old[i]);
@@ -26,7 +29,7 @@ function mount(file,name,globals){
   useCallback(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,fn};return slots[i].fn;},
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
- const source=withRandomId(fs.readFileSync(file,'utf8')).replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
+ const source=withRangeSelection(withRandomId(fs.readFileSync(file,'utf8'))).replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
  const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime,formatBookingTime:(value,zone)=>formatBookingTime(value,zone,{})}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
