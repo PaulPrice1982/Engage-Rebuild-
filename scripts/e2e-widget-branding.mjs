@@ -14,8 +14,14 @@
 //    (#FFD400) keeps its colour with navy text while the focus outline uses a darker shade of it;
 //  - after staff save a new colour and logo, the open chat shows them at its next check (the browser clock is moved
 //    on, not waited for), with no request to the configuration during a reply and no check more often than once a
-//    minute.
-// Environment (all optional): E2E_API_PORT (3134), E2E_WEB_PORT (5234), E2E_SHOTS (screenshot folder). The exit code
+//    minute;
+//  - a very pale colour (#FFD400, #FFFFFF) gives the visitor's bubble and Send a 1px line of at least 3:1 against the
+//    chat background (WCAG 1.4.11);
+//  - the chat button on a shop's page carrying the real installation code (buildSnippet.js): for #7F7F7F, #E0457B,
+//    #FFD400 and #FFFFFF its label is at least 4.5:1 on its fill (the same colours as the chat), a fill under 3:1
+//    against the white page has a 1px line of at least 3:1, and a colour saved while the page is open repaints the
+//    button with the same rule at its next 20-second check.
+// Environment (all optional): E2E_API_PORT (3134), E2E_WEB_PORT (5234), E2E_HOST_PORT (5334), E2E_SHOTS (screenshot folder). The exit code
 // is the number of failed checks (capped at 100).
 import {spawn} from 'node:child_process';
 import {mkdtempSync,mkdirSync,rmSync} from 'node:fs';
@@ -24,10 +30,12 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+import {createServer as httpServer} from 'node:http';
 import {contrast,widgetTheme} from '../src/components/widget/branding.js';
+import {buildSnippet} from '../src/components/embed/buildSnippet.js';
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
-const apiPort=Number(process.env.E2E_API_PORT||3134),webPort=Number(process.env.E2E_WEB_PORT||5234);
+const apiPort=Number(process.env.E2E_API_PORT||3134),webPort=Number(process.env.E2E_WEB_PORT||5234),hostPort=Number(process.env.E2E_HOST_PORT||5334);
 const dir=mkdtempSync(join(tmpdir(),'engage-branding-e2e-'));
 const shots=process.env.E2E_SHOTS||'';if(shots)mkdirSync(shots,{recursive:true});
 const origin='http://localhost:'+webPort;
@@ -145,8 +153,56 @@ try{
  await page.locator('button[aria-label="Talk to a person"]').focus();await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');
  const paleOutline=await page.evaluate(()=>getComputedStyle(document.activeElement).outlineColor);
  check(paleOutline===rgb(yellow.focus)&&yellow.focus!=='#0E1B2A'&&contrast(yellow.focus,'#F9FAFB')>=3,'the focus outline is a darker yellow ('+yellow.focus+') that reaches 3:1, not navy',paleOutline);
+ const edgeOf=async()=>page.evaluate(()=>['.rounded-br-sm','button[aria-label="Send"]'].map(q=>getComputedStyle(document.querySelector(q)).boxShadow));
+ const paleEdge=async(hex)=>{const theme=widgetTheme(hex),shadows=await edgeOf();
+  check(theme.edge&&shadows.every(v=>v.includes(rgb(theme.edge))&&v.includes('inset'))&&contrast(theme.edge,'#F9FAFB')>=3,hex+': the visitor\'s bubble and Send have a 1px line ('+theme.edge+') of at least 3:1 against the chat background',shadows.join(' | '));};
+ await page.locator('textarea[aria-label="Your question"]').focus();
+ await paleEdge('#FFD400');
  await shot('yellow');
+ // 6. White: navy text and the same 1px line.
+ await nextCheck({accent_colour:'#FFFFFF'});
+ await until(async()=>(await colours()).accent==='#FFFFFF',15000,'white').catch(()=>{});
+ seen=await colours();
+ check(seen.bubble===rgb('#FFFFFF')&&seen.bubbleText===rgb('#0E1B2A'),'#FFFFFF: the bubble keeps white with navy text',JSON.stringify(seen));
+ await paleEdge('#FFFFFF');
+ const strongEdge=await (async()=>{await nextCheck({accent_colour:'#7A1F3D'});await until(async()=>(await colours()).accent==='#7A1F3D',15000,'wine').catch(()=>{});return edgeOf();})();
+ check(strongEdge.every(v=>!v.includes('inset')),'a strong colour has no extra line',strongEdge.join(' | '));
+ await shot('white');
  await context.close();
+
+ // 7. The chat button on a shop's page, from the real installation code (the colour in the code is the navy default;
+ // the saved colour arrives with the code's first check, as on a real website).
+ const shop=`<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic shop</title></head><body style="margin:0;background:#FFFFFF"><main style="padding:24px"><h1>Synthetic shop</h1></main>${buildSnippet(origin,seeded.key)}</body></html>`;
+ const host=httpServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(shop);});
+ await new Promise(r=>host.listen(hostPort,'127.0.0.1',r));
+ started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
+ const launcher=async p=>{const handle=await until(async()=>p.evaluate(()=>{const b=document.getElementById('detent-engage-widget')?.shadowRoot?.querySelector('button[aria-controls]');if(!b)return null;const style=getComputedStyle(b),label=[...b.querySelectorAll('span')].pop();return {background:style.backgroundColor,color:getComputedStyle(label).color,shadow:style.boxShadow,text:label.textContent};}),30000,'the chat button');return handle;};
+ const expectButton=(seenButton,hex,label)=>{const t=widgetTheme(hex);
+  check(seenButton.background===rgb(t.accent)&&seenButton.color===rgb(t.text)&&contrast(hexOf(seenButton.background),hexOf(seenButton.color))>=4.5,label+' '+hex+': the "'+seenButton.text+'" label is '+contrast(t.accent,t.text).toFixed(2)+':1 on '+t.accent+(t.adjusted?' (slightly darker)':''),JSON.stringify(seenButton));
+  if(t.pageEdge)check(seenButton.shadow.includes('inset')&&seenButton.shadow.includes(rgb(t.pageEdge))&&contrast(t.pageEdge,'#FFFFFF')>=3,label+' '+hex+': a 1px line ('+t.pageEdge+') of at least 3:1 against the white page',seenButton.shadow);
+  else check(!seenButton.shadow.includes('inset'),label+' '+hex+': no extra line',seenButton.shadow);};
+ for(const hex of ['#7F7F7F','#E0457B','#FFD400','#FFFFFF']){
+  await save(seeded.id,{accent_colour:hex});await wait(1500);
+  const shopContext=await browser.newContext({viewport:{width:1280,height:800}});await shopContext.route('https://logo.example.invalid/**',route=>route.fulfill({status:404,body:''}));const shopPage=await shopContext.newPage();
+  await shopPage.goto('http://127.0.0.1:'+hostPort+'/');
+  await until(async()=>(await launcher(shopPage)).background===rgb(widgetTheme(hex).accent),20000,'the saved colour on the chat button').catch(()=>{});
+  expectButton(await launcher(shopPage),hex,'chat button');
+  if(shots)await shopPage.screenshot({path:join(shots,'launcher-'+hex.slice(1)+'.png'),clip:{x:1080,y:640,width:200,height:160}});
+  await shopContext.close();
+ }
+ // A colour saved while the shop's page is open: the button repaints at its next check with the same rule.
+ await save(seeded.id,{accent_colour:'#7A1F3D'});await wait(1500);
+ const liveContext=await browser.newContext({viewport:{width:1280,height:800}});await liveContext.route('https://logo.example.invalid/**',route=>route.fulfill({status:404,body:''}));const livePage=await liveContext.newPage();
+ await livePage.clock.install();await livePage.goto('http://127.0.0.1:'+hostPort+'/');
+ await until(async()=>(await launcher(livePage)).background===rgb('#7A1F3D'),20000,'the first colour');
+ await save(seeded.id,{accent_colour:'#FFD400'});await wait(21_500);// past the 20-second cache of the code's check
+ await livePage.clock.runFor(21_000);
+ await until(async()=>(await launcher(livePage)).background===rgb('#FFD400'),20000,'the repaint').catch(()=>{});
+ expectButton(await launcher(livePage),'#FFD400','open page, after a colour change:');
+ await livePage.locator('#detent-engage-widget button[aria-controls]').focus();await livePage.keyboard.press('Tab');await livePage.keyboard.press('Shift+Tab');
+ await livePage.evaluate(()=>document.activeElement?.blur?.());await livePage.mouse.click(10,10);
+ expectButton(await launcher(livePage),'#FFD400','open page, after keyboard focus leaves:');
+ await liveContext.close();
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}
 finally{await browser?.close().catch(()=>{});await stopAll();rmSync(dir,{recursive:true,force:true});}
 console.log(`\n${passes} passed, ${failures} failed`);

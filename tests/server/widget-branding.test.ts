@@ -116,7 +116,7 @@ test('the chat: logo beside the assistant\'s messages, colour on its root, refre
  const widget=readFileSync(new URL('../../src/components/widget/WidgetChat.jsx',import.meta.url),'utf8');
  assert.match(widget,/showsLogo\(message\) && <img src=\{logo\}[^>]*data-message-logo=""[^>]*onError=\{logoFailed\}/,'each assistant message has the logo with the fallback');
  assert.match(widget,/data-header-logo="" onError=\{logoFailed\}/,'the header uses the same logo and fallback');
- assert.match(widget,/className="kb-branded [^"]*" style=\{theme\.style\}/,'the theme variables are set on the chat root');
+ assert.match(widget,/className=\{cn\('kb-branded [^']*',theme\.edge&&'kb-pale'\)\} style=\{theme\.style\}/,'the theme variables are set on the chat root, with kb-pale for a pale fill');
  assert.doesNotMatch(widget,/ring-\[#0E1B2A\]/,'the question box ring follows the theme');
  // The refresh: one GET of the cached public configuration, gated on visibility and an open frame, at most once a minute.
  assert.ok(BRANDING_CHECK_MS>=60_000,'no more than once a minute');
@@ -135,6 +135,7 @@ test('the chat: logo beside the assistant\'s messages, colour on its root, refre
  const css=readFileSync(new URL('../../src/components/widget/branding.css',import.meta.url),'utf8');
  assert.match(css,/\.kb-branded :focus-visible\{outline-color:var\(--kb-focus/);
  assert.match(css,/\.kb-branded a:not\(\.bg-primary\)\{color:var\(--kb-link/);
+ assert.match(css,/\.kb-pale \.bg-primary:not\(:focus-visible\)\{box-shadow:inset 0 0 0 1px var\(--kb-edge/);
 });
 
 const dir=mkdtempSync(join(tmpdir(),'engage-widget-branding-'));
@@ -175,4 +176,41 @@ test('server: a newly saved colour and logo reach the open chat\'s refresh witho
  assert.equal(odd.data.config.accentColour,'#0E1B2A');
  await Workspace.update(workspace.id,{accent_colour:'#ffd400'});
  assert.equal((await getWidgetConfig(workspace.embed_key)).data.config.accentColour,'#ffd400');
+});
+
+test('pale fills get an edge of 3:1 or more, in the chat (against its background) and on the chat button (against a white page)',()=>{
+ for(const pale of ['#FFFFFF','#FFD400','#F4F4F4','#E8F7FF']){
+  const theme=widgetTheme(pale);
+  assert.ok(contrast(theme.accent,BACKGROUND)<AA_NON_TEXT,pale+' is pale');
+  assert.ok(theme.edge&&contrast(theme.edge,BACKGROUND)>=AA_NON_TEXT,pale+': chat edge '+theme.edge);
+  assert.equal((theme.style as any)['--kb-edge'],theme.edge);
+  assert.ok(theme.pageEdge&&contrast(theme.pageEdge,'#FFFFFF')>=AA_NON_TEXT,pale+': page edge '+theme.pageEdge);
+ }
+ for(const strong of ['#7A1F3D','#0E1B2A','#7F7F7F','#E0457B']){const theme=widgetTheme(strong);assert.equal(theme.edge,'',strong);assert.equal(theme.pageEdge,'',strong);assert.equal((theme.style as any)['--kb-edge'],undefined);}
+});
+
+test('the chat button: the installation code carries the same colour rule as the chat and applies it on draw and on every colour change',async()=>{
+ const {buildSnippet}=await import('../../src/components/embed/buildSnippet.js');
+ const vm=await import('node:vm');
+ for(const proactive of [true,false]){
+  const code=buildSnippet('https://engage.example.invalid','ek_branding_0001','#FFD400','',{proactive});
+  const source=/var COLOURS = \((function brandColours\(value\)[\s\S]*?\n\})\);\r?\n/.exec(code)?.[1];
+  assert.ok(source,'the rule is in the code');
+  const copy=vm.runInNewContext('('+source+')');
+  const steps=['00','33','55','77','88','99','AA','CC','EE','FF'];
+  for(const r of steps)for(const g of steps)for(const b of steps){
+   const colour='#'+r+g+b,chat=widgetTheme(colour),button=copy(colour);
+   for(const key of ['accent','text','link','focus','edge','pageEdge','adjusted','fallback'])assert.equal(button[key],(chat as any)[key],key+' for '+colour);
+   assert.ok(contrast(button.accent,button.text)>=AA_TEXT,'label on '+colour);
+  }
+  for(const bad of ['','red','#12345',undefined])assert.equal(copy(bad).accent,DEFAULT_ACCENT);
+  assert.doesNotMatch(code,/color:white/,'the label colour is never fixed at white');
+  assert.match(code,/background:' \+ tone\(\)\.accent \+ ';color:' \+ tone\(\)\.text \+ ';/,'drawn with the checked colours');
+  assert.match(code,/box-shadow:' \+ edge\(tone\(\)\) \+ ';'/,'drawn with the pale edge when needed');
+  assert.match(code,/liveColour=c;paint\(\);/,'a colour change every 20 seconds repaints with the same rule');
+  assert.match(code,/button\.style\.background = t\.accent; button\.style\.color = t\.text; edge\(t\); button\.style\.boxShadow = \(ring \? '0 0 0 3px #FFFFFF,0 0 0 6px #0E1B2A,' : ''\) \+ SHADOW;/,'a repaint keeps a keyboard focus ring that is showing');
+  assert.match(code,/function edge\(t\) \{ SHADOW = \(t\.pageEdge \? 'inset 0 0 0 1px ' \+ t\.pageEdge \+ ',' : ''\) \+ LIFT; return SHADOW; \}/,'the edge lives in SHADOW, so focus and blur (unchanged) keep it');
+  if(proactive)assert.match(code,/colour: COLOURS\(BASE\)\.link,/,'proactive message buttons use the shade readable on white');
+  new Function(code.replace(/^<script>/,'').replace(/<\/script>$/,''));
+ }
 });

@@ -651,7 +651,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   return (
     // Build five: the business's colour reaches every button, the visitor's messages, focus rings and links through the
     // --primary, --ring and --kb-* variables (branding.js widgetTheme, branding.css).
-    <div className="kb-branded flex h-full flex-col bg-background" style={theme.style} data-accent={theme.accent} data-accent-fallback={theme.fallback?'true':undefined} data-accent-adjusted={theme.adjusted?'true':undefined}>
+    <div className={cn('kb-branded flex h-full flex-col bg-background',theme.edge&&'kb-pale')} style={theme.style} data-accent={theme.accent} data-accent-fallback={theme.fallback?'true':undefined} data-accent-adjusted={theme.adjusted?'true':undefined}>
       {/* The header stays at the top of the chat's scrolling page (sticky, opaque), so on a very short sheet that scrolls
           the "AI assistant" disclosure is still on screen (audit, 09/12). */}
       <header style={{borderTop:'3px solid '+(theme.requested || theme.accent)}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
