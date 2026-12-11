@@ -71,6 +71,7 @@ export default function KnowledgePanel({workspace,onWorkspaceChange=undefined,su
   {action:'deleteMany',label:'Delete selected',verb:'deleted',eligible:()=>true},
  ];
  const bulkUpdate=async(operation,targets=selectedSources)=>{
+  range.clearAnchor();
   if(busy||!targets.some(operation.eligible))return;
   setBusy(true);setError('');setNotice('');
   try{

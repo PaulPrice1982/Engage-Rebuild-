@@ -146,6 +146,7 @@ export default function InstantRepliesPanel({ workspace }) {
     if (!targets.length) return;
     if (action === 'remove' && !window.confirm(`Disable ${targets.length} selected instant ${targets.length === 1 ? 'reply' : 'replies'}? Visitors who ask ${targets.length === 1 ? 'this question are' : 'these questions are'} answered in the normal way instead. You can restore them later.`)) return;
     setBusy('bulk:' + action);
+    range.clearAnchor();
     setError('');
     setNotice('');
     try {

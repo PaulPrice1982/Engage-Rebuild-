@@ -53,8 +53,9 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
   const [edited, setEdited] = useState('');
   const [detail, setDetail] = useState({});
   const acceptKey = useRef('');
-  // Build five: Shift-click ticks a range of the suggestions on this page; a new search, filter, sort or page forgets the anchor.
-  const range = useRangeSelection({ selected, setSelected, resetKey: [search, status, sort, page].join('|') });
+  // Build five: Shift-click ticks a range of the suggestions on this page. Each load (a new search, filter, sort or
+  // page, or a refresh) forgets the anchor and drops ticked suggestions that are no longer listed.
+  const range = useRangeSelection({ selected, setSelected, resetKey: data });
   const panel = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -112,6 +113,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
   });
 
   const applySelected = () => run('apply', async () => {
+    range.clearAnchor();
     const ids = selected.slice();
     // One key per attempt: pressing again after a network error returns the first result rather than repeating it.
     if (!acceptKey.current) acceptKey.current = newKey();
