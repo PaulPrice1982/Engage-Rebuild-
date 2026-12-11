@@ -81,6 +81,26 @@ export async function fetchWebsiteText(raw:string,{lookup=addressesFor,read=(url
  return read(url);
 }
 
+// Build five website imports: the page's rendered HTML from the same extraction service (X-Return-Format: html). The site
+// import uses it only for what the readable text loses: the page's canonical link and its links. The knowledge text
+// still comes from readerPage. Same 2 MB cap and timeout; never used on the reply path.
+export async function readerHtml(url:URL,apiKey=readerKey()):Promise<PageResult>{
+ const response=await fetch('https://r.jina.ai/',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Accept:'application/json','X-Return-Format':'html',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({url:url.href}),signal:AbortSignal.timeout(45000)});
+ if(!response.ok)throw new Error(response.status===429?'Website extraction is busy. Please try again shortly.':'The public-page extraction service returned HTTP '+response.status+'.');
+ if(Number(response.headers.get('content-length')||0)>2000000)throw new Error('This page is too large. Add a smaller page.');
+ const stream=response.body?.getReader();if(!stream)throw new Error('The website returned no readable content.');
+ const parts:Uint8Array[]=[];let size=0;
+ while(true){const {done,value}=await stream.read();if(done)break;size+=value.length;if(size>2000000){await stream.cancel();throw new Error('This page is too large. Add a smaller page.');}parts.push(value);}
+ const bytes=new Uint8Array(size);let offset=0;for(const value of parts){bytes.set(value,offset);offset+=value.length;}
+ let result;try{result=JSON.parse(new TextDecoder().decode(bytes));}catch{throw new Error('The extraction service returned an invalid response.');}
+ if(result.code!==200||typeof result.data?.content!=='string')throw new Error('This page could not be read. It may block automated access or require sign-in.');
+ let final='';try{const reported=new URL(String(result.data.url||''));if(['http:','https:'].includes(reported.protocol))final=reported.href;}catch{}
+ return {html:result.data.content,...(final?{url:final}:{})};
+}
+export async function readPublicHtml(url:URL,addresses:string[]){
+ if(!addresses.length||addresses.some(ip=>!publicAddress(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
+ return readerHtml(url);
+}
 export async function readPublicPage(url:URL,addresses:string[]){
  if(!addresses.length||addresses.some(ip=>!publicAddress(ip)))throw new Error('Private or reserved website addresses cannot be imported.');
  return readerPage(url);
