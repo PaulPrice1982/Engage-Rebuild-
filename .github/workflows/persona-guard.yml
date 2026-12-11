@@ -1,0 +1,26 @@
+name: Persona and sector guard
+# Build five: fails when any sector's persona changes, on any channel. scripts/persona-snapshot.ts runs every sector in
+# server/shared/persona.ts through the real handlers with a recording model stub and compares what the model receives,
+# and the greeting, holding lines, instant replies and preset forms, with evaluation/persona-baseline.json.
+# A difference is a blocker unless the owner approves it; only then is the baseline rewritten (--write).
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  persona:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:persona
