@@ -28,7 +28,7 @@
 // After the pages are saved, a retrievability check asks the workspace's own knowledge search (the same search the
 // assistant uses, read only) each new or changed page's title and main heading, and reports whether that page comes
 // back. It changes nothing: ranking, chunking and what existing knowledge returns are untouched.
-import {fetchWebsite,fetchWebsiteText,websiteUrl} from './website.ts';
+import {fetchWebsite,fetchWebsiteText,readPublicHtml,websiteUrl} from './website.ts';
 import {saveWebsitePage} from './website-refresh.ts';
 import {cleanPageUrl,pageKey,sameSite,siteHost,activeSources,list} from './website-workflow.ts';
 import {pageMeta} from './cards.ts';
@@ -156,11 +156,13 @@ const SAFE=/^(Private or reserved|Use a public|Enter a valid|Too many website re
 const safeReason=(error:any)=>{const m=String(error?.message||'');return SAFE.test(m)?m.slice(0,200):'This page could not be read.';};
 const OUTCOME:Record<string,string>={imported:'imported',changed:'updated',awaiting_approval:'awaiting_approval',unchanged:'unchanged',existing:'unchanged',unreadable:'failed'};
 
-export type ImportDeps={yieldBetweenPages?:boolean,fetchPage?:(url:string)=>Promise<{url:string,html:string}>,fetchText?:(url:string)=>Promise<string>,wait?:(ms:number)=>Promise<void>,clock?:()=>number,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,env?:any};
+export type ImportDeps={yieldBetweenPages?:boolean,fetchPage?:(url:string)=>Promise<{url:string,html:string}>,fetchHead?:(url:string)=>Promise<{url:string,html:string}>,fetchText?:(url:string)=>Promise<string>,wait?:(ms:number)=>Promise<void>,clock?:()=>number,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,env?:any};
 
 export async function runWebsiteImport(service:any,workspace:any,job:any,context:any,deps:ImportDeps={}){
  const env=deps.env||process.env,limits=importLimits(env);
  const fetchPage=deps.fetchPage||((url:string)=>fetchWebsite(url));
+ // The rendered HTML, for the canonical link and links the readable text does not keep (same public-address checks).
+ const fetchHead=deps.fetchHead||((url:string)=>fetchWebsite(url,{read:readPublicHtml}));
  const fetchText=deps.fetchText||((url:string)=>fetchWebsiteText(url));
  const wait=deps.wait||sleep,clock=deps.clock||Date.now,lock=deps.lock||(async(_key:string,work:()=>Promise<any>)=>work());
  const payload=context.payload||job.payload||{},mode=['pages','refresh'].includes(payload.mode)?payload.mode:'site';
@@ -239,13 +241,20 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   try{final=cleanPageUrl(page.url||item.url).href;}catch(error){record({url:item.url,outcome:'failed',reason:safeReason(error)});await save('could not read '+item.url);continue;}
   if(mode==='site'&&!sameSite(final,cp.site)){record({url:item.url,outcome:'skipped',reason:'other_site',final_url:final});await save('skipping '+item.url);continue;}
   if(mode==='site'&&final!==cleanPageUrl(item.url).href){const finalRobots=await robotsFor(final);if(!robotsAllow(finalRobots,final)){record({url:item.url,outcome:'skipped',reason:'robots',final_url:final});await save('skipping '+item.url);continue;}}
-  // The page's own canonical address, when it names one on the same site.
+  // The page's own canonical address, when it names one on the same site. The reader's readable text has no <head>, so
+  // when the page came back without any <link> tag the rendered HTML is read too (a second reader request for the same
+  // page, made straight after; if it fails the page is kept under the address it was read from, as before).
+  let head=page.html;
+  if(mode!=='refresh'&&!/<link\b[^>]*\brel\s*=/i.test(page.html)){
+   try{const rendered=await fetchHead(final);if(typeof rendered?.html==='string'&&/<(head|link|a)\b/i.test(rendered.html))head=rendered.html;}
+   catch(error){if(error instanceof LeaseLost)throw error;}
+  }
   let address=final;
-  const canonical=pageMeta(page.html,final).canonical_url;
+  const canonical=pageMeta(head,final).canonical_url;
   if(canonical&&sameSite(canonical,final)){try{websiteUrl(canonical);address=cleanPageUrl(canonical).href;}catch{/* not a usable address: keep the address read */}}
   const key=pageKey(address);
   for(const k of [pageKey(final),key])if(k&&!cp.seen.includes(k))cp.seen.push(k);
-  if(mode==='site'&&item.depth<limits.maxDepth&&!(robots?.status==='unreadable'))for(const link of pageLinks(page.html,final,cp.site))enqueue(link,item.depth+1);
+  if(mode==='site'&&item.depth<limits.maxDepth&&!(robots?.status==='unreadable'))for(const link of new Set([...pageLinks(page.html,final,cp.site),...(head!==page.html?pageLinks(head,final,cp.site):[])]))enqueue(link,item.depth+1);
   if(mode==='site'&&looksLikeSitemap(final,page.html)){record({url:address,outcome:'sitemap'});await save('read sitemap '+address);continue;}
   if(cp.done_keys.includes(key)){record({url:item.url,outcome:'duplicate',same_as:address});await save('same page as '+address);continue;}
   cp.done_keys.push(key);
@@ -261,7 +270,7 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   const outcome=OUTCOME[result.status]||'failed';
   const readable=stripHtml(page.html,address);
   record({url:address,key,outcome,...(result.error?{reason:'Too little readable text on this page.'}:{}),source_id:result.source?.id||'',title:String(result.source?.title||readable.title||'').slice(0,160),
-   heading:mainHeading(page.html,address),approved:result.source?.approved===true,...(address!==cleanPageUrl(item.url).href?{requested_url:item.url}:{})});
+   heading:mainHeading(head,address)||mainHeading(page.html,address),approved:result.source?.approved===true,...(address!==cleanPageUrl(item.url).href?{requested_url:item.url}:{})});
   await save('saved '+address);
  }
 

@@ -18,6 +18,8 @@ const workflow=await import('../../server/shared/website-workflow.ts');
 const refresh=await import('../../server/shared/website-refresh.ts');
 const imp=await import('../../server/shared/website-import.ts');
 const {loadSource}=await import('./helpers/load-source.ts');
+const {pageMeta}=await import('../../server/shared/cards.ts');
+const pageMetaOf=(html:string)=>pageMeta(html,'https://bridal-fixture.co.uk/').canonical_url;
 const service={entities:store.entities('test')};
 test.after(async()=>{await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
 
@@ -40,8 +42,11 @@ function fixtureSite(pages:Record<string,any>,{privateHosts=['intranet-fixture.c
   return {html:entry.html,...(entry.url?{url:entry.url}:{})};
  };
  const fetchPage=(url:string)=>website.fetchWebsite(url,{lookup,read});
+ // The rendered-HTML request (X-Return-Format: html): entry.head when given, otherwise the page's own HTML.
+ const heads:string[]=[];
+ const fetchHead=(url:string)=>website.fetchWebsite(url,{lookup,read:async(u:URL)=>{heads.push(u.href);const entry=pages[u.href];if(!entry||entry.fail||entry.location)throw new Error('This page could not be read.');return {html:entry.head??entry.html};}});
  const fetchText=(url:string)=>website.fetchWebsiteText(url,{lookup,read:async(u:URL)=>{texts.push(u.href);const entry=pages[u.href];if(!entry||entry.fail)throw new Error('This file could not be read.');return entry.text;}});
- return {requests,texts,fetchPage,fetchText,pages};
+ return {requests,texts,heads,fetchPage,fetchHead,fetchText,pages};
 }
 // A fake clock: waiting moves it on, so the polite rate is checked without slowing the tests.
 function fakeTime(){let now=Date.parse('2026-12-11T09:00:00Z');const waits:number[]=[];return {waits,clock:()=>now,wait:async(ms:number)=>{waits.push(ms);now+=ms;},tick:(ms:number)=>{now+=ms;}};}
@@ -77,7 +82,7 @@ async function runJob(ws:any,payload:any,site:any,time:any,{env={ENGAGE_WEBSITE_
 }
 async function runClaimed(claimed:any,site:any,time:any,{env={ENGAGE_WEBSITE_IMPORT_DELAY_MS:'2000'},hooks={}}:{env?:any,hooks?:any}={}){
  return jobs.runCheckpointedJob(claimed,{service,owner:claimed.lease_owner,work:(workspace:any,context:any)=>imp.runWebsiteImport(service,workspace,claimed,context,{
-  fetchPage:async(url:string)=>{await hooks.beforePage?.(url);return site.fetchPage(url);},fetchText:site.fetchText,wait:time.wait,clock:time.clock,env,lock:(key:string,work:any)=>store.atomic(key,work)})});
+  fetchPage:async(url:string)=>{await hooks.beforePage?.(url);return site.fetchPage(url);},fetchHead:site.fetchHead,fetchText:site.fetchText,wait:time.wait,clock:time.clock,env,lock:(key:string,work:any)=>store.atomic(key,work)})});
 }
 const sourcesOf=async(id:string)=>(await service.entities.KnowledgeSource.filter({workspace_id:id,type:'website'},'created_date',500));
 const newWorkspace=(name:string,extra:any={})=>service.entities.Workspace.create({business_name:name,owner_email:owner.email,status:'active',...extra});
@@ -328,7 +333,7 @@ test('on the job lane a crawl reads one page per claim and gives the lane back, 
   await jobs.mutateJob(left.id,()=>({status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:''}));
  const {job}=await jobs.enqueueJob({workspace:ws,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices',SITE+'/opening-hours',SITE+'/about']},total:3});
  let now=Date.now();
- const deps={fetchPage:site.fetchPage,fetchText:site.fetchText,clock:()=>now,env:{ENGAGE_WEBSITE_IMPORT_DELAY_MS:'2000'},lock:(key:string,work:any)=>store.atomic(key,work)};
+ const deps={fetchPage:site.fetchPage,fetchHead:site.fetchHead,fetchText:site.fetchText,clock:()=>now,env:{ENGAGE_WEBSITE_IMPORT_DELAY_MS:'2000'},lock:(key:string,work:any)=>store.atomic(key,work)};
  let claimed=await jobs.claimNextJob({types:['website_import']});
  assert.equal(claimed.id,job.id);
  let row=await imp.runWebsiteImportJob(claimed,{service,owner:claimed.lease_owner,deps});
@@ -386,7 +391,7 @@ test('a crawl and a manual import of the same page at the same moment make one s
  const {job}=await jobs.enqueueJob({workspace:ws,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices']},total:1});
  const claimed=await jobs.claimNextJob({types:['website_import']});assert.equal(claimed.id,job.id);
  const crawl=jobs.runCheckpointedJob(claimed,{service,owner:claimed.lease_owner,work:(workspace:any,context:any)=>imp.runWebsiteImport(racing,workspace,claimed,context,{
-  fetchPage:async(url:string)=>{const p=await site.fetchPage(url);await gate;return p;},fetchText:site.fetchText,wait:time.wait,clock:time.clock,lock:(key:string,work:any)=>store.atomic(key,work)})});
+  fetchPage:async(url:string)=>{const p=await site.fetchPage(url);await gate;return p;},fetchHead:site.fetchHead,fetchText:site.fetchText,wait:time.wait,clock:time.clock,lock:(key:string,work:any)=>store.atomic(key,work)})});
  const {default:handler}=await loadSource('server/functions/manageWebsite/entry.ts',{
   '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:{...racing,atomic:store.atomic}})},'../../shared/pilot.ts':{requestUser:async()=>owner},
   '../../shared/access.ts':{authorizeWorkspace:async()=>({workspace:ws})}},{dynamic:true});
@@ -396,4 +401,46 @@ test('a crawl and a manual import of the same page at the same moment make one s
  assert.equal(done.status,'completed');assert.equal(response.status,200);
  const rows=(await sourcesOf(ws.id)).filter((s:any)=>!s.archived&&!s.replaces_source_id);
  assert.equal(rows.length,1,'one source for the page');
+});
+
+// What the extraction service really returns for a page: its title and the readable text as Markdown, no <head>, no
+// <link>. readerPage() wraps that as <title>..</title><main>escaped text</main>. The rendered HTML comes from a second
+// request with X-Return-Format: html. This fixture answers both ways, as the service does.
+const readerStyle=(title:string,markdown:string)=>{const esc=(v:string)=>v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');return '<title>'+esc(title)+'</title><main>'+esc(markdown)+'</main>';};
+test('reader-style pages: the canonical link comes from the rendered HTML, so two addresses of one page make one source',async()=>{
+ const ws=await newWorkspace('Reader style');
+ const words=' Alterations and fittings at Bridal Fixture are described here in plain words so the page has enough readable text.';
+ const rendered=(canonical:string,links='')=>'<html><head><title>Our services | Bridal Fixture</title><link rel="canonical" href="'+canonical+'"></head><body><h1>Our services</h1><p>'+words+'</p>'+links+'</body></html>';
+ const pages:any={
+  [SITE+'/robots.txt']:{text:'User-agent: *\nAllow: /\n'},
+  [SITE+'/']:{html:readerStyle('Bridal Fixture','# Welcome\n\nWelcome to Bridal Fixture, a bridal studio with plenty of readable words on its home page for visitors.'),
+   head:'<html><head><title>Bridal Fixture</title></head><body><a href="/services">Services</a> <a href="/our-services">Our services</a></body></html>'},
+  [SITE+'/services']:{html:readerStyle('Our services | Bridal Fixture','# Our services\n\n'+words),head:rendered(SITE+'/our-services')},
+  [SITE+'/our-services']:{html:readerStyle('Our services | Bridal Fixture','# Our services\n\n'+words),head:rendered(SITE+'/our-services')},
+ };
+ const site=fixtureSite(pages),time=fakeTime();
+ // Without the rendered HTML (the defect QA found) the two addresses would both be stored.
+ assert.equal(pageMetaOf(pages[SITE+'/services'].html),'','the readable text alone carries no canonical link');
+ const done=await runJob(ws,{mode:'site',start_url:SITE,max_pages:10},site,time);
+ assert.equal(done.status,'completed');
+ const stored=(await sourcesOf(ws.id)).map((s:any)=>s.source_url).sort();
+ assert.deepEqual(stored,[SITE+'/',SITE+'/our-services']);
+ assert.ok(done.result.pages.some((p:any)=>p.outcome==='duplicate'&&p.same_as===SITE+'/our-services'));
+ assert.ok(site.requests.length>=3&&site.heads.length>=3,'each page read twice: readable text and rendered HTML');
+ // The links found only in the rendered HTML were followed, and the stored text is the readable text.
+ const ourServices=(await sourcesOf(ws.id)).find((s:any)=>s.source_url===SITE+'/our-services');
+ const chunks=await service.entities.KnowledgeChunk.filter({workspace_id:ws.id,source_id:ourServices.id},'position',10);
+ assert.match(chunks[0].content,/# Our services/);
+ assert.equal(done.result.retrieval.pages.find((p:any)=>p.url===SITE+'/our-services').found,true);
+});
+
+test('reader-style pages: if the rendered HTML cannot be read, the page is still imported under the address read',async()=>{
+ const ws=await newWorkspace('Reader style fallback');
+ const pages:any={[SITE+'/robots.txt']:{text:'User-agent: *\nAllow: /\n'},
+  [SITE+'/prices']:{html:readerStyle('Gown prices','# Gown prices\n\nGowns start at £1,450 at Bridal Fixture, with fittings included for every bride.'),head:undefined}};
+ const site=fixtureSite(pages),time=fakeTime();
+ site.fetchHead=async()=>{throw new Error('The public-page extraction service returned HTTP 500.');};
+ const done=await runJob(ws,{mode:'pages',urls:[SITE+'/prices']},site,time);
+ assert.equal(done.result.counts.imported,1);
+ assert.equal((await sourcesOf(ws.id))[0].source_url,SITE+'/prices');
 });
