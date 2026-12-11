@@ -55,6 +55,12 @@ await closeDatabase();
 const states=(page,list)=>page.locator(list).evaluate(ul=>[...ul.querySelectorAll(':scope > li')].map(li=>{const box=li.querySelector('input[type="checkbox"],button[role="checkbox"]');return box?(box.tagName==='INPUT'?box.checked:box.getAttribute('aria-checked')==='true'):null;}));
 const rowBox=(page,list,n)=>page.locator(list+' > li').nth(n-1).locator('input[type="checkbox"],button[role="checkbox"]').first();
 const pattern=list=>list.map(on=>on?'x':'.').join('');
+// Every live region on the page (role status or alert, or aria-live) with its text, so a check can count how many a
+// single action changed. Regions are tagged on first sight so one that appears afterwards counts as changed.
+const liveRegions=page=>page.evaluate(()=>{let next=Number(globalThis.__liveId||0);const out={};
+ for(const el of document.querySelectorAll('[role="status"],[role="alert"],[aria-live]')){if(el.closest('[aria-live="off"]'))continue;if(!el.dataset.liveId)el.dataset.liveId=String(++next);out[el.dataset.liveId]=el.textContent.trim();}
+ globalThis.__liveId=next;return out;});
+const changedRegions=(before,after)=>Object.keys(after).filter(id=>after[id]!==(before[id]??'')&&after[id]!=='');
 
 // Expected pattern for the whole list: the given rows (1-based) ticked, every other row clear.
 const expect=(length,rows)=>Array.from({length},(_,i)=>rows.includes(i+1)?'x':'.').join('');
@@ -63,17 +69,23 @@ async function rangeChecks(page,name,list,{search}){
  await page.locator(list+' > li').nth(7).waitFor({timeout:30000});
  const total=(await states(page,list)).length;
  const is=async(rows,label)=>{const now=pattern(await states(page,list));return check(now===expect(total,rows),name+': '+label,now+' expected '+expect(total,rows));};
- const announcer=page.locator('[data-range-announcer]').first();
+ const announcer=page.locator('[data-selected-count]').first();
  await rowBox(page,list,2).click();
  await is([2],'a tick selects row 2 only');
+ const quiet=await liveRegions(page);
  await rowBox(page,list,6).click({modifiers:['Shift']});
  await is([2,3,4,5,6],'Shift-tick on row 6 selects rows 2 to 6 and nothing else');
+ await wait(150);
+ const changed=changedRegions(quiet,await liveRegions(page));
+ check(changed.length===1,name+': a range change updates exactly one live region',changed.length+' changed');
  check(await page.evaluate(()=>String(globalThis.getSelection?.()||'').trim()===''),name+': Shift-click leaves no page text selected');
- check(/^5 selected$/.test((await announcer.textContent())||''),name+': the range is announced to screen readers',await announcer.textContent());
- check(await page.locator('.ep-count').filter({hasText:/^5 selected$/}).count()===1,name+': the selected count reads 5');
+ check(/^5 selected$/.test((await announcer.textContent())||''),name+': the range is announced through the existing selected count',await announcer.textContent());
+ check(await announcer.getAttribute('role')==='status'&&await page.locator('[data-range-announcer]').count()===0,name+': the selected count is the only live region for selection, with no second announcer');
+ const beforeClear=await liveRegions(page);
  await rowBox(page,list,4).click({modifiers:['Shift']});
  await is([5,6],'Shift-untick on row 4 clears rows 2 to 4 (the anchor stays on row 2)');
  check(/^2 selected$/.test((await announcer.textContent())||''),name+': the cleared range is announced',await announcer.textContent());
+ check(changedRegions(beforeClear,await liveRegions(page)).length===1,name+': clearing a range also updates exactly one live region');
  // Keyboard: Space toggles the focused box and sets the anchor; Shift+Space extends from it.
  await rowBox(page,list,7).focus();await page.keyboard.press('Space');
  await is([5,6,7],'Space on a focused box ticks row 7');
@@ -81,8 +93,11 @@ async function rangeChecks(page,name,list,{search}){
  await is([5,6,7,8],'Shift+Space on row 8 extends the range from row 7');
  await rowBox(page,list,8).focus();await page.keyboard.press('Shift+Space');
  await is([5,6],'Shift+Space again on row 8 clears rows 7 to 8');
+ // A range that clears every ticked row is still announced, as 0 selected, in the same region.
+ await rowBox(page,list,5).click();await rowBox(page,list,5).click();await rowBox(page,list,6).click({modifiers:['Shift']});
+ await is([],'Shift-untick from row 5 to row 6 clears the last two rows');
+ check(/^0 selected$/.test((await announcer.textContent())||''),name+': clearing everything with a range is announced as 0 selected',await announcer.textContent());
  // A search forgets the anchor: a Shift-tick afterwards adds only the row clicked.
- await page.getByRole('button',{name:'Clear selection'}).click();
  // The anchor is a row that stays shown after the search, so only the reset can explain a single-row result.
  await page.locator(list+' > li').filter({hasText:'Synthetic'}).first().locator('input[type="checkbox"],button[role="checkbox"]').first().click();
  await page.locator(search).first().fill('Synthetic');

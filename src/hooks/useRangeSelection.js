@@ -50,8 +50,9 @@ export function useRangeSelection({selected,setSelected,resetKey=''}){
   anchor.current=result.anchor;
   latest.current=result.selected;
   setSelected(result.selected);
+  // Only a range change is announced here; a plain tick clears it so a stale count is never left behind.
+  setAnnouncement(result.range>1?result.selected.length+' selected':'');
   if(result.range>1){
-   setAnnouncement(result.selected.length+' selected');
    // A Shift-click can extend the browser's text selection; clear it so the page does not flash highlighted.
    try{globalThis.getSelection?.()?.removeAllRanges?.();}catch{/* nothing selected */}
   }
@@ -78,7 +79,12 @@ export function useRangeSelection({selected,setSelected,resetKey=''}){
  /** Props for the Radix Checkbox in components/ui/checkbox. */
  const radix=useCallback((id,ids)=>({...handlers(),onCheckedChange:()=>{toggle(id,ids,take());}}),[handlers,toggle]);
 
- return {toggle,input,radix,clearAnchor,announcement,anchor};
+ // For a list that already has a live "N selected" count: one persistent role="status" element whose text is the
+ // count, or, once a range has cleared everything, "0 selected". Using it instead of a second live region means each
+ // range change is announced once.
+ const countText=count=>count>0?count+' selected':announcement;
+
+ return {toggle,input,radix,clearAnchor,announcement,countText,anchor};
 }
 
 export const RANGE_TIP='Tip: tick one item, then hold Shift and tick another to select everything in between.';

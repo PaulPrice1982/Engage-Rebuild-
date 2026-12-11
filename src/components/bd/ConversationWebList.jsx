@@ -73,8 +73,8 @@ export default function ConversationWebList({workspace,rows,revision,liveVersion
   {panel}
   {rows.length>0&&<div className="ep-bulk">
    <label><input type="checkbox" className="ep-check" checked={allChosen} disabled={!visible.length} onChange={toggleAll}/>Select all</label>
-   {chosen.length>0&&<><span className="ep-count" role="status">{chosen.length} selected</span><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
-   <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
+   <span className={chosen.length?'ep-count':'sr-only'} role="status" data-selected-count="">{range.countText(chosen.length)}</span>
+   {chosen.length>0&&<><Button size="sm" variant="ghost" onClick={()=>setSelected([])}>Clear selection</Button></>}
   </div>}
   {!visible.length?<p className="ep-empty">{rows.length?'No records match these filters.':'No conversations yet. Start from Suggested flows, add one yourself, or upload example conversations.'}</p>:
    <ul aria-label="Conversations" className="ep-rows">{visible.map(row=>{const isChosen=chosen.includes(row.id),isOpen=!!openEntry&&row.entry===openEntry;return <li key={row.id} className="ep-row" data-selected={isChosen} data-open={isOpen||undefined}>
