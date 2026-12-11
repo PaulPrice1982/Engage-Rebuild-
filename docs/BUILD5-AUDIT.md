@@ -96,7 +96,7 @@ Verdict: **NO-GO** on fb31e8f, because of one HIGH (I-1). The MEDIUMs below shou
 ### Gates I ran myself (Node 24.22.3, SQLite, this container; SQL Server not available)
 - `pnpm test`: 1,682 tests, 1,682 pass, 0 fail, 0 skipped (base: 1,625).
 - `scripts/model-input-snapshot.ts`: PASS, model input identical to the committed baseline for 25 cases and 136 model requests (baseline file unchanged in this build).
-- `pnpm test:persona`: PASS, 256 cases (8 sectors, 32 each), 1,092 model requests, 16 workspaces and the non-model outputs. The baseline was committed in this build, so I am also running the harness against 86ac2ea directly (`--base 86ac2ea`); result below when it finishes.
+- `pnpm test:persona`: PASS, 256 cases (8 sectors, 32 each), 1,092 model requests, 16 workspaces and the non-model outputs. The baseline was committed in this build, so I also ran the harness against 86ac2ea directly (`--base 86ac2ea`): PASS, persona identical for all 256 cases and 1,092 model requests. The committed baseline therefore matches the pre-build behaviour.
 - `pnpm test:workflows`: exit 0. The "Speech prewarm failed" and "Answer warm-up failed" lines are the expected offline log lines with no provider keys, not test failures.
 - Targeted timing tests on the crawler's parsers (figures below).
 
