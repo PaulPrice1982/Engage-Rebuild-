@@ -8,6 +8,9 @@ export const flush=()=>new Promise(resolve=>setImmediate(resolve));
 // The harness strips imports, so a component that imports the shared randomId helper (src/lib/randomId.js) gets the
 // real helper evaluated in its own context: it then sees the crypto the test provides, or none at all.
 const withRandomId=source=>/import \{\s*randomId\s*\}/.test(source)?fs.readFileSync('src/lib/randomId.js','utf8').replace(/\bexport (?=function)/,'')+'\n'+source:source;
+// Build five: the visitor chat's branding helpers (src/components/widget/branding.js) are inlined the same way, so the
+// stripped import still finds them.
+const withBranding=source=>/from '\.\/branding';/.test(source)?fs.readFileSync('src/components/widget/branding.js','utf8').replace(/\bexport (?=const|function)/g,'')+'\n'+source:source;
 export function mount(file,name,globals){
  const slots=[];let cursor=0,effects=[];
  const changed=(old,deps)=>!old||!deps||deps.some((value,i)=>value!==old[i]);
@@ -18,7 +21,7 @@ export function mount(file,name,globals){
   useCallback(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps))slots[i]={deps,fn};return slots[i].fn;},
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
- const source=withRandomId(fs.readFileSync(file,'utf8')).replace(/^import [\s\S]*?;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
+ const source=withBranding(withRandomId(fs.readFileSync(file,'utf8'))).replace(/^import [\s\S]*?;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  const context=vm.createContext({...hooks,window:{addEventListener(){},removeEventListener(){}},setInterval:()=>0,clearInterval(){},...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};

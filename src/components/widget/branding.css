@@ -1,0 +1,5 @@
+/* Build five (widget branding): the business's colour in the visitor chat. The values come from branding.js
+   widgetTheme, set on the chat's root (.kb-branded), and already meet WCAG AA: the focus ring 3:1 on the chat's
+   background and links 4.5:1, with navy wherever the business's colour falls short. */
+.kb-branded :focus-visible{outline-color:var(--kb-focus,#0E1B2A)!important}
+.kb-branded a:not(.bg-primary){color:var(--kb-link,#0E1B2A)}
