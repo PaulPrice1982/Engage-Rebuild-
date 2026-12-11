@@ -153,15 +153,44 @@ On 4df7bf5 (the only change since e4b8847: the default wait after a reader 429 w
 ### Release head 10fce30 (4df7bf5 plus 5a620b5, QA-F1)
 The change: a website import whose pages were all refused or blocked by robots.txt is marked `retryable:false`, and `publicJob` and `retryJob` (`server/shared/jobs.ts`) then offer and accept no Retry. Only an explicit `false` hides Retry, so every other job type, and every job stored before this change, behaves as before. The store's `validate` keeps fields the schema does not declare, so no schema or migration change is needed. Gates on 10fce30: `pnpm test` 1,690 of 1,690 pass, none skipped; model-input snapshot PASS (25 cases, 136 requests); targeted job, website-import, users, widget and schema suites 83 of 83. Persona and workflows were last run on e4b8847. The 4df7bf5 and 10fce30 changes touch only website-import and job retry code, none of the persona inputs. **10fce30 is the audited head.**
 
-### QA final report
-Not yet published when this was written (`claude/build5-qa` does not exist yet). The GO below depends on it.
+### QA final report (read in full: `docs/BUILD5-QA.md` on `claude/build5-qa` at 6de8a53, which adds only that file on top of 10fce30)
+- **Verdict from QA:** GO on 10fce30. No open defects. All 11 defects raised (D1 to D5, I-1, QA-2, QA-3, U-4, the cross-tenant replace, QA-F1) are fixed and re-tested.
+- **Speed (condition 1): met.** The first three-run table flags some rows over +5%:
+  - 2 to 6 ms micro-rows: +5.7% to +25%;
+  - `typed_browser_buffered/instant`: +18%;
+  - `live_voice/instant`: +9.8%;
+  - `converse/instant`: +5.1%.
+
+  Every flagged row overlaps the base's own run-to-run range. On further alternating base/build pairs the three instant rows came out at +0.3%, -5.2% and -1.7% (medians). The coordinator's independent alternating run on 10fce30 agrees. Engage's own server time on those rows is 1 to 22 ms on base and build alike, and typed-path server time is 1,264 ms (base) against 1,265 ms (build). I accept this as no regression. It also matches the code: the only reply-path change is `stripHtml`, which runs only when cached knowledge search is rebuilt, and its output is byte-identical (my fuzz, above). Already failing on the base and unchanged: `live_voice/instant` against its 1 s target.
+- **Evaluation (condition 2): met.** Seller-eval identical (Before 67/100/100, After 97/100/100, seller 83). The 158 offline quality cases show no per-case change. Instant-reply hits 88.1% (74 of 84) and held-out 87.1% (27 of 31), both with 0 wrong answers, identical on base and every head. Model input is identical (25/136). Persona is identical in R's gate (256 cases) and in QA's independent 8-sector snapshot (40 cases, plus widget configuration). Branding saves and website imports changed no persona field (checked on the real store).
+- **No open HIGH or MEDIUM (condition 3): met.**
+- **Supporting evidence:**
+  - Hostile tests with the API and worker in one process (`ENGAGE_ROLE=all`, the worst case): chat replies, health checks and lead form saves stayed at normal speed during a hostile robots.txt crawl and a 1.8 MB hostile HTML import. On the pre-fix head fb31e8f the same robots.txt froze all three for 60 s.
+  - A worker killed with SIGKILL mid-crawl resumed with no page read twice.
+  - Another customer's upload completed in 1 to 2 s during a crawl.
+  - Cross-tenant user checks all pass.
+  - 429 requeue behaves as documented.
+  - e2e suites: layout 642/0, portal 456/0, staff 589/0, a11y 27/0, features 212/0, select 169/0, widget-branding 32/0.
 
 ### Verdict
-**Audit: no blocking finding on 4df7bf5.** Every HIGH and MEDIUM from phase 2 is fixed and verified. What remains is LOW: I-3's robots.txt 429 limit and I-7's residual `stripHtml` case, plus the pre-existing daily-check save under the workspace lock.
+**GO for release head 10fce30.**
 
-**Release decision for 10fce30: GO, conditional on QA's final report for the release head showing:**
-1. speed p95 within 5% of the base on every row;
-2. evaluation unchanged;
-3. no open HIGH or MEDIUM.
+All three conditions on QA's report are met (above). Every HIGH and MEDIUM from the audit is fixed and verified. No open defects from QA.
 
-If QA meets all three, this is GO. If it does not, NO-GO until it is resolved and re-checked. I will confirm here when the report is in.
+**Accepted LOW items (not blocking):**
+- I-3 remainder: a reader 429 on robots.txt makes that import read only its start page, and it says why.
+- I-7: `stripHtml` takes about 10 s on 2 MB of `<a ` followed by one `>`. No current caller passes it more than 400,000 characters of untrusted input.
+- Pre-existing: the daily website check still saves under the workspace lock, as before build five.
+
+**Before go-live on Dev (cannot be proven in these containers; QA lists the same items):**
+1. The reader with `X-Return-Format: html` returns full HTML including `<head>`, and `data.url` reports the address after redirects.
+2. Watch reader request volume and 429s on the shared `JINA_API_KEY`; whole-site imports make two requests per page.
+3. On SQL Server, confirm the `website-pages:<workspace>` lock, the user-list lock, and a crawl running beside lead forms and bookings.
+4. Uploaded-logo live refresh on an https `PUBLIC_ORIGIN`.
+5. Google sign-in refused for an expired or withdrawn invitation.
+
+**Release notes:**
+- The launcher colour fix lives in the embed code, so customers must copy the code again to get it.
+- Process: QA's report commit on `claude/build5-qa` is titled `2026.12.11v0.1`, the same version I used and then withdrew earlier. The coordinator owns versions; check for a clash when the release commit is numbered.
+
+Not run by me: SQL Server (not available), live reader requests (host blocked), the persona and workflow gates on 10fce30 (run on e4b8847; the later changes touch only website-import and job-retry code). QA ran `test:persona` on 10fce30: PASS.
