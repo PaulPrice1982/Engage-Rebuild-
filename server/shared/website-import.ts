@@ -35,7 +35,7 @@ import {pageMeta} from './cards.ts';
 import {stripHtml,readableChunks,decodeEntities} from './knowledge.ts';
 import {buildKnowledgeSearch,directKnowledgeSearch} from './knowledge-search.ts';
 import {workspaceKnowledgeChunks} from './knowledge-review.ts';
-import {LeaseLost} from './jobs.ts';
+import {LeaseLost,mutateJob,runCheckpointedJob} from './jobs.ts';
 
 export const WEBSITE_IMPORT='website_import';
 export const AGENT='DetentEngage';
@@ -148,12 +148,15 @@ export async function retrievalCheck(service:any,workspaceId:string,pages:{sourc
 }
 
 // ---------- the job ----------
+// Thrown between pages on the job lane. It is a LeaseLost, so runCheckpointedJob passes it up without finishing the job;
+// runWebsiteImportJob then puts the job back in the queue, due when the next request may be made.
+export class CrawlYield extends LeaseLost{constructor(readonly dueAt:number){super('website import waits for its next page');}}
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const SAFE=/^(Private or reserved|Use a public|Enter a valid|Too many website redirects|This page|Website extraction is busy|The public-page extraction service|The extraction service|The website returned no|Website lookup timed out)/;
 const safeReason=(error:any)=>{const m=String(error?.message||'');return SAFE.test(m)?m.slice(0,200):'This page could not be read.';};
 const OUTCOME:Record<string,string>={imported:'imported',changed:'updated',awaiting_approval:'awaiting_approval',unchanged:'unchanged',existing:'unchanged',unreadable:'failed'};
 
-export type ImportDeps={fetchPage?:(url:string)=>Promise<{url:string,html:string}>,fetchText?:(url:string)=>Promise<string>,wait?:(ms:number)=>Promise<void>,clock?:()=>number,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,env?:any};
+export type ImportDeps={yieldBetweenPages?:boolean,fetchPage?:(url:string)=>Promise<{url:string,html:string}>,fetchText?:(url:string)=>Promise<string>,wait?:(ms:number)=>Promise<void>,clock?:()=>number,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,env?:any};
 
 export async function runWebsiteImport(service:any,workspace:any,job:any,context:any,deps:ImportDeps={}){
  const env=deps.env||process.env,limits=importLimits(env);
@@ -216,7 +219,11 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   if(!robotsAllow(robots,item.url)){cp.queue.shift();record({url:item.url,outcome:'skipped',reason:'robots'});await save('skipping '+item.url);continue;}
   // Polite rate: wait out the gap since the last request (longer when the site's Crawl-delay, on either host, asks for it).
   const gap=Math.max(limits.delayMs,...Object.values(cp.robots).map((r:any)=>Number(r.crawlDelayMs)||0)),due=(Number(cp.last_request_at)||0)+gap-clock();
-  if(due>0)await wait(due);
+  if(due>0){
+   // On the job lane the job gives its lane back while it waits, so a crawl never holds up other customers' jobs.
+   if(deps.yieldBetweenPages){await save('waiting before the next page');throw new CrawlYield(clock()+due);}
+   await wait(due);
+  }
   await save('reading '+item.url);
   if(context.cancelled())break;
   cp.queue.shift();cp.read++;cp.last_request_at=clock();
@@ -290,4 +297,21 @@ export function importRequest(body:any,env:any=process.env){
  try{start=cleanPageUrl(raw&&!/^https?:\/\//i.test(raw)?'https://'+raw:raw).href;}catch(error:any){return {error:String(error?.message||'Use a public website address.')};}
  const max_pages=pageCap(body.maxPages,env);
  return {payload:{mode:'site',start_url:start,max_pages},total:max_pages};
+}
+
+// Build five: the job lane handler. Each claim reads at most one page per polite interval and then gives the lane back:
+// the job returns to the queue (available_at = when the next request may be made, attempts reset because it made
+// progress), so a long crawl never holds one of the platform's job lanes while it waits, and handover emails and
+// uploads for other customers are claimed in between. The checkpoint carries the crawl across claims and restarts.
+export async function runWebsiteImportJob(job:any,{service,owner,deps={}}:{service:any,owner:string,deps?:ImportDeps}){
+ try{
+  return await runCheckpointedJob(job,{service,owner,failure:'The website could not be imported. Pages already saved are kept; try again.',
+   work:(workspace:any,context:any)=>runWebsiteImport(service,workspace,job,context,{...deps,yieldBetweenPages:true})});
+ }catch(error){
+  if(!(error instanceof CrawlYield))throw error;
+  const now=new Date().toISOString();
+  return mutateJob(job.id,(row:any)=>row.lease_owner!==owner?null:row.status==='cancel_requested'
+   ?{status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:'',finished_at:now,event:{kind:'cancelled'}}
+   :{status:'queued',stage:row.stage,lease_owner:'',lease_expires_at:'',available_at:new Date(error.dueAt).toISOString(),queued_at:now,attempts:0});
+ }
 }

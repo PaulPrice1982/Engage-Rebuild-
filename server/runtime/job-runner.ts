@@ -19,7 +19,7 @@ import {runCustomerExport} from '../shared/customer-export.ts';
 import {runSellerJob} from '../shared/seller-import.ts';
 // v0.7 seller END
 import {runInstantReplyImport} from '../shared/instant-reply-import.ts';
-import {runWebsiteImport} from '../shared/website-import.ts';
+import {runWebsiteImportJob} from '../shared/website-import.ts';
 
 export type JobHandler=(job:any,context:{service:any,owner:string})=>Promise<any>;
 const handlers=new Map<string,JobHandler>();
@@ -58,9 +58,9 @@ registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{ser
 
 // Build five website imports: a whole site, selected pages, or Check for updates, read politely in the background
 // (shared/website-import.ts). The same workspace lock as the daily check guards each save.
+// Each claim reads one page and gives the lane back (see runWebsiteImportJob), so crawls never block other jobs.
 registerJobHandler('website_import',async(job,{service,owner})=>{
- const done=await runCheckpointedJob(job,{service,owner,failure:'The website could not be imported. Pages already saved are kept; try again.',
-  work:(workspace,context)=>runWebsiteImport(service,workspace,job,context,{lock:(key,work)=>atomic(key,work)})});
+ const done=await runWebsiteImportJob(job,{service,owner,deps:{lock:(key,work)=>atomic(key,work)}});
  if(done?.status==='completed'&&done.result?.approved_any)invalidateAnswerCache(job.workspace_id);
  return done;
 });

@@ -319,3 +319,39 @@ test('the single-page import checks a page it already has instead of copying it'
  assert.equal(replacement.replaces_source_id,first.source.id,'the change waits as a replacement');assert.equal(replacement.approved,false);
  assert.equal(replacement.source_url,'http://www.bridal-fixture.co.uk/fittings');
 });
+
+test('on the job lane a crawl reads one page per claim and gives the lane back, so other customers\' jobs run in between',async()=>{
+ const ws=await newWorkspace('Lane crawl'),other=await newWorkspace('Other customer');
+ const site=fixtureSite(BASE_PAGES());
+ // Jobs other tests left waiting are cleared, so the claims below are this test's own.
+ for(const left of await store.entity('BackgroundJob').filter({type:'website_import',status:{$in:['queued','processing','cancel_requested']}},'created_date',100))
+  await jobs.mutateJob(left.id,()=>({status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:''}));
+ const {job}=await jobs.enqueueJob({workspace:ws,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices',SITE+'/opening-hours',SITE+'/about']},total:3});
+ let now=Date.now();
+ const deps={fetchPage:site.fetchPage,fetchText:site.fetchText,clock:()=>now,env:{ENGAGE_WEBSITE_IMPORT_DELAY_MS:'2000'},lock:(key:string,work:any)=>store.atomic(key,work)};
+ let claimed=await jobs.claimNextJob({types:['website_import']});
+ assert.equal(claimed.id,job.id);
+ let row=await imp.runWebsiteImportJob(claimed,{service,owner:claimed.lease_owner,deps});
+ assert.equal(row.status,'queued','back in the queue after one page');assert.equal(site.requests.length,1);
+ assert.equal(Date.parse(row.available_at),now+2000,'due only when the next polite request may be made');
+ assert.equal(row.lease_owner,'');assert.equal(row.attempts,0);
+ assert.equal(jobs.publicJob(row).progress.done,1,'progress stays visible between pages');
+ // Meanwhile another customer's job is claimed at once: the crawl is not due yet.
+ const {job:otherJob}=await jobs.enqueueJob({workspace:other,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices']},total:1});
+ const next=await jobs.claimNextJob({types:['website_import']});
+ assert.equal(next.id,otherJob.id);
+ await jobs.mutateJob(otherJob.id,()=>({status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:''}));
+ for(let i=0;i<10&&row.status==='queued';i++){
+  now=Date.parse(row.available_at)+10;
+  claimed=await jobs.claimNextJob({types:['website_import'],at:now});
+  row=await imp.runWebsiteImportJob(claimed,{service,owner:claimed.lease_owner,deps});
+ }
+ assert.equal(row.status,'completed');assert.equal(row.result.counts.imported,3);assert.equal(site.requests.length,3);
+ // Cancel while it waits between pages: it stops at once and keeps what was saved.
+ const {job:third}=await jobs.enqueueJob({workspace:other,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/about',SITE+'/prices']},total:2});
+ now+=60_000;claimed=await jobs.claimNextJob({types:['website_import'],at:now});assert.equal(claimed.id,third.id);
+ row=await imp.runWebsiteImportJob(claimed,{service,owner:claimed.lease_owner,deps});
+ assert.equal(row.status,'queued');
+ assert.equal((await jobs.cancelJob(third.id)).status,'cancelled');
+ assert.equal((await sourcesOf(other.id)).length,1);
+});

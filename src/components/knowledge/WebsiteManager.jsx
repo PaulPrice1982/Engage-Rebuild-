@@ -20,6 +20,18 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
  saved.current=onSaved;
  const running=!!job&&['queued','processing','cancelling'].includes(job.state);
  useEffect(()=>{onBusyChange?.(busy);return ()=>onBusyChange?.(false);},[busy,onBusyChange]);
+ const call=async body=>{
+  const address=body.url||sources.find(s=>s.id===body.sourceId)?.source_url;
+  let extracted={};
+  if(address){try{const page=await readPublicPageInBrowser(address);extracted={content:page.text,title:page.title};}catch{/* Server extraction can use the configured dedicated Reader key. */}}
+  return (await base44.functions.invoke('manageWebsite',{workspaceId:workspace.id,...body,...extracted})).data;
+ };
+ const discover=async(address=url,expand=false)=>{
+  setBusy(true);setError('');
+  try{const data=await call({action:'discover',url:address});setPages(old=>expand?[...new Map([...old,...data.pages].map(p=>[p.url,p])).values()].slice(0,200):data.pages);setSelected([]);}
+  catch(e){setError(e?.response?.data?.error||'Discovery failed. Try a sitemap address or use single-page import.');}
+  finally{setBusy(false);}
+ };
  const poll=useCallback(async()=>{
   stop(timer.current);
   try{
@@ -45,21 +57,15 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
   try{await base44.functions.invoke('manageJobs',{workspaceId:workspace.id,action,jobId:job.id});await poll();}
   catch(e){setError(e?.response?.data?.error||'That did not work. Try again.');}
  };
- const discover=async(address=url,expand=false)=>{
-  setBusy(true);setError('');
-  try{
-   let extracted={};
-   try{const page=await readPublicPageInBrowser(address);extracted={content:page.text,title:page.title};}catch{/* The server reads it instead. */}
-   const data=(await base44.functions.invoke('manageWebsite',{workspaceId:workspace.id,action:'discover',url:address,...extracted})).data;
-   setPages(old=>expand?[...new Map([...old,...data.pages].map(p=>[p.url,p])).values()].slice(0,200):data.pages);setSelected([]);
-  }catch(e){setError(e?.response?.data?.error||'Discovery failed. Try a sitemap address or use single-page import.');}
-  finally{setBusy(false);}
- };
- const refreshable=sources.filter(s=>s.type==='website'&&!s.archived&&(!s.replaces_source_id||s.approved)).length;
+ const live=sources.filter(s=>s.type==='website'&&!s.archived&&!s.replaces_source_id);
+ const current=sources.filter(s=>s.type==='website'&&!s.archived&&s.approved);
+ const refresh=[...new Map([...live,...current].map(s=>[s.source_url,s])).values()];
  const result=job?.result,counts=result?.counts||{},retrieval=result?.retrieval;
  const missed=(retrieval?.pages||[]).filter(p=>!p.found);
+ // Between two pages a site import waits in the queue (it gives its job lane back); it is still reading.
+ const stateLabel=job&&job.state==='queued'&&job.progress.done>0?'Reading pages':STATE[job?.state]||job?.state;
  return <section className="space-y-4 rounded-lg border bg-card p-4">
-  <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold">Website pages</h3><p className="mt-1 text-sm text-muted-foreground">Import your website in the background. Imported pages are checked daily; changes wait for your approval.</p></div><Button variant="outline" disabled={busy||running||!refreshable} onClick={()=>start({action:'refresh_all'})}>Check for updates ({refreshable})</Button></div>
+  <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-semibold">Website pages</h3><p className="mt-1 text-sm text-muted-foreground">Imported pages are checked daily. Add pages or check now.</p></div><Button variant="outline" disabled={busy||running||!refresh.length} onClick={()=>start({action:'refresh_all'})}>Check for updates ({refresh.length})</Button></div>
   <div className="space-y-2"><p className="text-sm font-medium">Import a whole website</p>
    <div className="flex flex-wrap gap-2"><Input className="min-w-0 flex-1 basis-48" aria-label="Website address to import" autoComplete="off" value={site} onChange={e=>setSite(e.target.value)} placeholder="https://yourbusiness.com" disabled={busy||running}/>
     <label className="flex items-center gap-2 text-sm">Up to<select aria-label="Most pages to read" className="rounded-sm border bg-background p-2" value={maxPages} disabled={busy||running} onChange={e=>setMaxPages(Number(e.target.value))}>{PAGE_CHOICES.map(n=><option key={n} value={n}>{n} pages</option>)}</select></label>
@@ -67,9 +73,8 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
    <p className="text-xs text-muted-foreground">Engage follows links on this website only, reads one page every 2 seconds (longer if the site asks), and skips anything the site&apos;s robots.txt asks us not to read. The same page is never added twice.</p>
   </div>
   {notice&&<p role="status" className="text-sm">{notice}</p>}
-  {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   {job&&<div aria-label="Website import progress" className="space-y-2 rounded border p-3 text-sm">
-   <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-medium">{MODE[result?.mode]||'Website import'}: {STATE[job.state]||job.state}{job.waiting_long?' (taking longer than usual)':''}</p>
+   <div className="flex flex-wrap items-center justify-between gap-2"><p className="font-medium">{MODE[result?.mode]||'Website import'}: {stateLabel}{job.waiting_long?' (taking longer than usual)':''}</p>
     <div className="flex gap-2">{job.can_cancel&&<Button size="sm" variant="outline" onClick={()=>act('cancel')}>Cancel</Button>}{job.can_retry&&<Button size="sm" variant="outline" onClick={()=>act('retry')}>Retry</Button>}{job.can_remove&&<Button size="sm" variant="ghost" onClick={()=>act('remove')}>Remove</Button>}</div></div>
    <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress.percent} className="h-2 overflow-hidden rounded bg-muted"><div className="h-full bg-primary" style={{width:job.progress.percent+'%'}}/></div>
    {running?<p className="break-all text-xs text-muted-foreground">{job.progress.done} of {job.progress.total} pages read{job.stage&&job.stage!=='starting'?' · '+job.stage:''}</p>
@@ -79,11 +84,10 @@ export default function WebsiteManager({workspace,sources,onSaved,onBusyChange=u
     {missed.length>0&&<ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">{missed.slice(0,20).map(p=><li key={p.source_id} className="break-all">{p.title||p.url}: not found for “{p.query||p.title}”. Check the page has readable text about its title.</li>)}</ul>}</div>}
    {result?.pages?.length>0&&<details><summary className="cursor-pointer text-xs">Page by page ({result.pages.length})</summary><ul className="mt-2 max-h-56 space-y-1 overflow-auto text-xs">{result.pages.map((p,i)=><li key={p.url+i} className="break-all">{p.url}: {OUTCOME[p.outcome]||p.outcome}{p.reason?' ('+(REASON[p.reason]||p.reason)+')':''}</li>)}</ul></details>}
   </div>}
-  <details className="text-sm"><summary className="cursor-pointer">Choose pages yourself</summary>
-   <div className="mt-2 flex flex-wrap gap-2"><Input className="min-w-0 flex-1 basis-48" aria-label="Website or sitemap address" autoComplete="off" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://yourbusiness.com/sitemap.xml" disabled={busy}/><Button variant="outline" disabled={busy||!url.trim()} onClick={()=>discover()}>Discover pages</Button></div>
-   {!!pages.length&&<><div className="mt-2 flex flex-wrap items-center gap-3"><label className="flex gap-2"><input type="checkbox" disabled={busy} checked={selected.length>0&&selected.length===pages.filter(p=>!p.sitemap).length} onChange={e=>setSelected(e.target.checked?pages.filter(p=>!p.sitemap).map(p=>p.url):[])}/>Select all pages</label><span>{selected.length} selected</span><Button disabled={busy||running||!selected.length} onClick={()=>start({action:'import_pages',urls:selected})}>Import selected</Button></div>
-    <ul className="mt-2 max-h-64 divide-y overflow-auto rounded border px-3">{pages.map(p=><li key={p.url} className="flex items-center gap-3 py-3">{!p.sitemap&&<input type="checkbox" aria-label={'Select '+p.title} disabled={busy} checked={selected.includes(p.url)} onChange={e=>setSelected(old=>e.target.checked?[...old,p.url]:old.filter(x=>x!==p.url))}/>}<div className="min-w-0 flex-1"><p>{p.title}</p><p className="break-all text-xs text-muted-foreground">{p.url}</p></div>{p.sitemap&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>discover(p.url,true)}>Expand sitemap</Button>}</li>)}</ul></>}
-  </details>
+  <div className="flex flex-wrap gap-2"><Input className="min-w-0 flex-1 basis-48" aria-label="Website or sitemap address" autoComplete="off" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://yourbusiness.com/sitemap.xml" disabled={busy}/><Button disabled={busy||!url.trim()} onClick={()=>discover()}>Discover pages</Button></div>
   <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">How website imports work</summary><p className="mt-2">Imports run in the background, up to 200 pages at a time, one website job at a time. Pages are read through Jina Reader; availability and rate limits apply. Only public website addresses are read, and redirects to private addresses are refused. Imported pages are checked automatically every 24 hours while the Dev service is running. Check for updates checks every imported page now. {workspace.auto_approve_sources?'Automatic approval is on.':'New and changed pages need approval; your current approved version stays in use until then.'}</p></details>
+  {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+  {!!pages.length&&<><div className="flex flex-wrap items-center gap-3 text-sm"><label className="flex gap-2"><input type="checkbox" disabled={busy} checked={selected.length>0&&selected.length===pages.filter(p=>!p.sitemap).length} onChange={e=>setSelected(e.target.checked?pages.filter(p=>!p.sitemap).map(p=>p.url):[])}/>Select all pages</label><span>{selected.length} selected</span><Button disabled={busy||running||!selected.length} onClick={()=>start({action:'import_pages',urls:selected})}>Import selected</Button></div>
+   <ul className="max-h-64 divide-y overflow-auto rounded border px-3">{pages.map(p=><li key={p.url} className="flex items-center gap-3 py-3 text-sm">{!p.sitemap&&<input type="checkbox" aria-label={'Select '+p.title} disabled={busy} checked={selected.includes(p.url)} onChange={e=>setSelected(old=>e.target.checked?[...old,p.url]:old.filter(x=>x!==p.url))}/>}<div className="min-w-0 flex-1"><p>{p.title}</p><p className="break-all text-xs text-muted-foreground">{p.url}</p></div>{p.sitemap&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>discover(p.url,true)}>Expand sitemap</Button>}</li>)}</ul></>}
  </section>;
 }

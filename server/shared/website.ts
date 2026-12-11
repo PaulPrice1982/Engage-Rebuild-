@@ -43,8 +43,12 @@ export async function readerPage(url:URL,apiKey=readerKey()):Promise<PageResult>
 export async function readerText(url:URL,apiKey=readerKey()):Promise<string>{
  const response=await fetch('https://r.jina.ai/',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Accept:'application/json',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({url:url.href}),signal:AbortSignal.timeout(30000)});
  if(!response.ok)throw new Error(response.status===429?'Website extraction is busy. Please try again shortly.':'The public-page extraction service returned HTTP '+response.status+'.');
- const body=await response.text();
- if(body.length>2000000)throw new Error('This file is too large.');
+ if(Number(response.headers.get('content-length')||0)>2000000)throw new Error('This file is too large.');
+ const stream=response.body?.getReader();if(!stream)throw new Error('This file could not be read.');
+ const parts:Uint8Array[]=[];let size=0;
+ while(true){const {done,value}=await stream.read();if(done)break;size+=value.length;if(size>2000000){await stream.cancel();throw new Error('This file is too large.');}parts.push(value);}
+ const bytes=new Uint8Array(size);let offset=0;for(const value of parts){bytes.set(value,offset);offset+=value.length;}
+ const body=new TextDecoder().decode(bytes);
  let result;try{result=JSON.parse(body);}catch{throw new Error('The extraction service returned an invalid response.');}
  if(result.code!==200||typeof result.data?.content!=='string')throw new Error('This file could not be read.');
  return result.data.content;
