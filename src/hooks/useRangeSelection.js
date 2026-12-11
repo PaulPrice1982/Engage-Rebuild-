@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef} from 'react';
 
 // Build five: Shift-click range selection for every list with row checkboxes and bulk actions.
 // Behaviour matches email and file managers:
@@ -30,34 +30,57 @@ export function nextRangeSelection({selected,ids,anchor,target,shift}){
  return {selected:next,anchor,range:span.length,checked};
 }
 
+const sameSet=(a,b)=>{const x=Array.isArray(a)?a:[],y=Array.isArray(b)?b:[];if(x.length!==y.length)return false;const set=new Set(x);return y.every(id=>set.has(id));};
+
 /**
- * @param {{selected: string[], setSelected: (next: string[]) => void, resetKey?: unknown}} options
+ * @param {{selected: string[], setSelected: (next: string[]) => void, resetKey?: unknown, prune?: boolean}} options
+ * resetKey: changes when the rows shown change (search, filter, sort, page or a reload). The anchor is forgotten and,
+ * unless prune is false, selected rows that are no longer shown are dropped, as in Gmail.
  */
-export function useRangeSelection({selected,setSelected,resetKey=''}){
+export function useRangeSelection({selected,setSelected,resetKey='',prune=true}){
  const anchor=useRef(null);
  // The latest selection, so two quick ticks before React re-renders both count.
  const latest=useRef(selected);
+ // The selection this hook last produced. A selection that differs from it was changed some other way (Clear
+ // selection, Select all, a bulk action or a reload): the anchor and any range announcement are then out of date.
+ const own=useRef(selected);
+ const rangeText=useRef('');
+ // Once anything has been selected, the count always reads the real number, "0 selected" included.
+ const touched=useRef(false);
+ if(!sameSet(selected,own.current)){anchor.current=null;rangeText.current='';own.current=selected;}
  latest.current=selected;
+ if(Array.isArray(selected)&&selected.length)touched.current=true;
+ // Every row checkbox rendered in this render registers its id, so a view change can drop rows no longer shown.
+ const shown=useRef(new Set());
+ shown.current=new Set();
  const keyShift=useRef(false);
  const clickShift=useRef(false);
- const [announcement,setAnnouncement]=useState('');
- useEffect(()=>{anchor.current=null;setAnnouncement('');},[resetKey]);
+
+ const apply=useCallback((next,text)=>{latest.current=next;own.current=next;rangeText.current=text;setSelected(next);},[setSelected]);
+
+ const first=useRef(true);
+ useEffect(()=>{
+  if(first.current){first.current=false;return;}
+  anchor.current=null;rangeText.current='';
+  if(!prune)return;
+  const current=Array.isArray(latest.current)?latest.current:[];
+  const kept=current.filter(id=>shown.current.has(id));
+  if(kept.length!==current.length)apply(kept,kept.length+' selected');
+ },[resetKey]);
 
  const clearAnchor=useCallback(()=>{anchor.current=null;},[]);
 
  const toggle=useCallback((id,ids,shift=false)=>{
   const result=nextRangeSelection({selected:latest.current,ids,anchor:anchor.current,target:id,shift});
   anchor.current=result.anchor;
-  latest.current=result.selected;
-  setSelected(result.selected);
-  // Only a range change is announced here; a plain tick clears it so a stale count is never left behind.
-  setAnnouncement(result.range>1?result.selected.length+' selected':'');
+  // Only a range change is announced; a plain tick clears it so a stale count is never left behind.
+  apply(result.selected,result.range>1?result.selected.length+' selected':'');
   if(result.range>1){
    // A Shift-click can extend the browser's text selection; clear it so the page does not flash highlighted.
    try{globalThis.getSelection?.()?.removeAllRanges?.();}catch{/* nothing selected */}
   }
   return result;
- },[setSelected]);
+ },[apply]);
 
  // Handlers shared by native and Radix checkboxes. onClick runs before onChange (native) and before
  // onCheckedChange (Radix), so the Shift state is known by the time the selection changes.
@@ -75,14 +98,18 @@ export function useRangeSelection({selected,setSelected,resetKey=''}){
  const take=()=>{const shift=clickShift.current;clickShift.current=false;return shift;};
 
  /** Props for a native <input type="checkbox">. */
- const input=useCallback((id,ids)=>({...handlers(),onChange:()=>{toggle(id,ids,take());}}),[handlers,toggle]);
+ const input=(id,ids)=>{shown.current.add(id);return {...handlers(),onChange:()=>{toggle(id,ids,take());}};};
  /** Props for the Radix Checkbox in components/ui/checkbox. */
- const radix=useCallback((id,ids)=>({...handlers(),onCheckedChange:()=>{toggle(id,ids,take());}}),[handlers,toggle]);
+ const radix=(id,ids)=>{shown.current.add(id);return {...handlers(),onCheckedChange:()=>{toggle(id,ids,take());}};};
 
- // For a list that already has a live "N selected" count: one persistent role="status" element whose text is the
- // count, or, once a range has cleared everything, "0 selected". Using it instead of a second live region means each
- // range change is announced once.
- const countText=count=>count>0?count+' selected':announcement;
+ // For a list that already has a live "N selected" count: one persistent role="status" element whose text is always
+ // the real count (empty until something has been selected). Using it instead of a second live region means each
+ // change is announced once.
+ const countText=count=>count>0||touched.current?count+' selected':'';
+
+ // For a list with no count of its own: text for a polite live region, set by a range change or by rows being dropped
+ // when the view changes, and cleared by any other change.
+ const announcement=rangeText.current;
 
  return {toggle,input,radix,clearAnchor,announcement,countText,anchor};
 }
