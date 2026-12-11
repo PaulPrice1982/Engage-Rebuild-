@@ -21,6 +21,7 @@ import ConversationWebList,{AddConversationForm} from './ConversationWebList';
 import UploadAndGoPanel from './UploadAndGoPanel';
 import SuggestionsDrawer from '@/components/SuggestionsDrawer';
 import UploadJobs from '@/components/knowledge/UploadJobs';
+import {useRangeSelection} from '@/hooks/useRangeSelection';
 import {AMBER_BUTTON} from '@/components/InstantRepliesPanel';
 
 // CH10: customer editor for the Conversation Web. Review transcript proposals, edit steps, compare with the live
@@ -40,6 +41,8 @@ export default function ConversationWebPanel({workspace,page=false}){
  const [screen,setScreen]=useState('list'),[rarePercent,setRarePercent]=useState(10),[jobsKey,setJobsKey]=useState(0);
  // screen: what is open inside the page ('list' nothing, 'add', 'editor' or 'setup'); opened: the route being edited.
  const [opened,setOpened]=useState(''),[addError,setAddError]=useState('');
+ // Build five: Shift-click ticks a range of a transcript's proposed changes. Keys are import id plus item id.
+ const range=useRangeSelection({selected:Object.keys(chosen).filter(key=>chosen[key]),setSelected:keys=>setChosen(Object.fromEntries(keys.map(key=>[key,true]))),resetKey:mode});
  const panelRef=useRef(null);
  const call=(action,extra={})=>base44.functions.invoke('manageConversationWeb',{workspaceId:workspace.id,action,...extra}).then(({data})=>data);
  const load=async()=>{setError('');try{const data=await call('get');setView(data);setDraft(data.graph||{routes:[],nodes:[],edges:[]});return data;}catch(err){setError(err?.response?.data?.error||'The Conversation Web could not be loaded. Refresh to retry.');return null;}};
@@ -80,6 +83,7 @@ export default function ConversationWebPanel({workspace,page=false}){
    const report=(result?.data??result)?.generated;if(report?.failed)toast({title:report.written+' of '+report.requested+' conversations written. Try again for the rest.'});
   }finally{setProgress('');}
  };
+ const adoptable=job=>(job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>job.id+item.id);
  const selectRoutes=(job,value)=>setChosen(previous=>({...previous,...Object.fromEntries((job.proposal?.items||[]).filter(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id)).map(item=>[job.id+item.id,value]))}));
 
  // docked: worker A's SuggestionsDrawer docks beside the list instead of overlaying it. Passed by spread so this builds
@@ -141,6 +145,7 @@ export default function ConversationWebPanel({workspace,page=false}){
    </fieldset>:<p className="text-sm text-muted-foreground">Choose a step to review or edit it.</p>}
   </div>}
   {mode==='imports'&&<div className="space-y-4 text-sm">
+   <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
    <section className="space-y-2 rounded border p-3" aria-label="Build journeys from conversations"><p className="font-medium">Build step-by-step journeys from your conversations</p>
     <p className="text-xs text-muted-foreground">Each type of conversation becomes one journey: every kind of thing visitors say is a step, arrows follow the order the conversations happen, and real branches keep their condition. Conversations of the same type are merged. Everything is added to your draft as Not published.</p>
     <div className="flex flex-wrap items-center gap-3"><label className={'inline-flex cursor-pointer items-center gap-2 rounded border px-3 py-2 '+(busy||progress?'pointer-events-none opacity-50':'')}><Upload className="h-4 w-4"/>Upload conversations (.txt, .srt, .vtt, .docx, .xlsx, .xls or .csv; choose several at once)<input type="file" multiple className="sr-only" accept=".txt,.srt,.vtt,.docx,.xlsx,.xls,.csv" disabled={busy||!!progress} onChange={e=>{void uploadMany(e.target.files);e.target.value='';}}/></label>
@@ -158,7 +163,7 @@ export default function ConversationWebPanel({workspace,page=false}){
     {(job.proposal?.items||[]).some(item=>['add_route','extend_node'].includes(item.kind)&&!job.merged_items.includes(item.id))&&<p className="mt-1 text-xs">Tick the changes to adopt; anything left unticked is declined. After adding them, change any wording in Map or List before publishing. <button type="button" className="underline" onClick={()=>selectRoutes(job,true)}>Select all</button> · <button type="button" className="underline" onClick={()=>selectRoutes(job,false)}>Clear</button></p>}
     <p className="text-xs text-muted-foreground">Removed: {Object.entries(job.redaction?.counts||{}).map(([kind,count])=>count+' '+kind).join(', ')||'nothing'} · Flags: {(job.flags||[]).map(f=>f.kind.replaceAll('_',' ')).join(', ')||'none'}</p>
     <ul className="mt-2 space-y-1">{(job.proposal?.items||[]).map(item=><li key={item.id} className="flex items-start gap-2">
-     {['add_route','extend_node'].includes(item.kind)&&<input type="checkbox" aria-label={'Include '+item.label} disabled={job.merged_items.includes(item.id)} checked={!!chosen[job.id+item.id]||job.merged_items.includes(item.id)} onChange={e=>setChosen({...chosen,[job.id+item.id]:e.target.checked})}/>}
+     {['add_route','extend_node'].includes(item.kind)&&<input type="checkbox" aria-label={'Include '+item.label} disabled={job.merged_items.includes(item.id)} checked={!!chosen[job.id+item.id]||job.merged_items.includes(item.id)} {...range.input(job.id+item.id,adoptable(job))}/>}
      <span>{item.kind==='add_journey'?'Journey “'+item.label+'”: '+item.steps+' step'+(item.steps===1?'':'s')+', '+(item.branches||0)+' branch'+(item.branches===1?'':'es')+', from '+item.conversations+' conversation'+(item.conversations===1?'':'s')+(item.merged_into_existing?' (merged into the journey already in your draft)':' (added to your draft as Not published)')+(item.needs_facts?'. '+item.needs_facts+' step'+(item.needs_facts===1?' needs':'s need')+' a fact from approved knowledge.':'.'):item.kind==='conflict'?(item.reason==='claim_needs_confirmation'?'Check this promise with the business before relying on it ("'+item.claim+'"): '+(item.text||''):'Conflict: the transcript states '+(item.figures||[]).join(', ')+', which your approved knowledge does not contain.'):item.kind==='evidence_gap'?(item.reason==='fact_needed'?'Fact needed from the business: '+item.text+'. Add the real answer under Knowledge.':'Unanswered question: '+item.text):(item.kind==='extend_node'?'Extend ':'Add ')+item.label+' with '+item.phrases.length+' example phrases'}
       {item.kind==='conflict'&&!job.resolved_items.includes(item.id)&&<Button type="button" variant="outline" className="ml-2 h-7" disabled={busy} onClick={()=>run(()=>call('resolveConflict',{importId:job.id,itemId:item.id}),'Conflict marked resolved')}>Mark resolved</Button>}</span>
     </li>)}</ul>

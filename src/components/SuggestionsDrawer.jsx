@@ -3,6 +3,7 @@ import { Loader2, Pencil, Search, Sparkles, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { formatDate } from '@/lib/format';
+import { useRangeSelection } from '@/hooks/useRangeSelection';
 
 // Spec v3.1 QQ-01 to QQ-05 and FLOW-01 to FLOW-04: the Suggested quick replies and Suggested flows panel. Both come
 // from one analysis of real visitor conversations, which runs in the background.
@@ -52,6 +53,8 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
   const [edited, setEdited] = useState('');
   const [detail, setDetail] = useState({});
   const acceptKey = useRef('');
+  // Build five: Shift-click ticks a range of the suggestions on this page; a new search, filter, sort or page forgets the anchor.
+  const range = useRangeSelection({ selected, setSelected, resetKey: [search, status, sort, page].join('|') });
   const panel = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -96,7 +99,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
   const items = data?.items || [];
   const counts = data?.counts || {};
   const selectable = (item) => !gaps && item.status === 'ready';
-  const toggle = (id) => setSelected((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
+  const selectableIds = items.filter(selectable).map((item) => item.id);
   const run = async (label, work) => {
     setBusy(label); setError(''); setNotice('');
     try { return await work(); } catch (err) { setError(readError(err)); return null; } finally { setBusy(''); }
@@ -187,6 +190,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
           <span className="ep-count" role="status">{selected.length} selected</span>
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setSelected([])}>Clear selection</Button>
         </div>}
+        <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
       </div>
 
       <div className="ep-suggest-body">
@@ -201,7 +205,7 @@ export default function SuggestionsDrawer({ kind, open, onClose, call, listActio
                 return (
                   <li key={item.id} className="ep-suggestion" data-status={item.status} data-selected={chosen}>
                     <div className="flex items-start gap-3">
-                      <input type="checkbox" className="ep-check mt-0.5" aria-label={'Select ' + item.title} disabled={!selectable(item)} checked={chosen} onChange={() => toggle(item.id)} />
+                      <input type="checkbox" className="ep-check mt-0.5" aria-label={'Select ' + item.title} disabled={!selectable(item)} checked={chosen} {...range.input(item.id, selectableIds)} />
                       <div className="min-w-0 flex-1 space-y-1 text-sm">
                         <div className="flex flex-wrap items-center gap-2"><strong className="break-words">{item.title}</strong><span className="ep-badge">{STATUS_LABEL[item.status] || item.status}</span></div>
                         <p className="text-xs text-muted-foreground">Asked in {item.distinct_count} of {item.sample_count} conversations{item.imported_count ? ' (' + item.imported_count + ' uploaded)' : ''}{item.unanswered_count ? ', unanswered ' + item.unanswered_count + ' times' : ''}{item.date_range?.from ? ' · ' + formatDate(item.date_range.from) + ' to ' + formatDate(item.date_range.to) : ''}</p>
