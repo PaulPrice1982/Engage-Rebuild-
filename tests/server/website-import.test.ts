@@ -482,9 +482,9 @@ test('a reader rate limit (429) puts the page back, due after its Retry-After (c
  const again=await runJob(ws2,{mode:'pages',urls:[SITE+'/prices']},site,time);
  assert.equal(again.result.counts.failed,1);assert.match(again.result.pages[0].reason,/busy/);
  assert.equal(time.waits.slice(before).filter(ms=>ms===5_000).length,imp.MAX_PAGE_RETRIES);
- // The reader's own error carries Retry-After in milliseconds; 60 s when it gives none.
+ // The reader's own error carries Retry-After in milliseconds; 10 s when it gives none.
  assert.equal(website.readerError(new Response('',{status:429,headers:{'retry-after':'7'}})).retryAfterMs,7000);
- assert.equal(website.readerError(new Response('',{status:429})).retryAfterMs,60_000);
+ assert.equal(website.readerError(new Response('',{status:429})).retryAfterMs,10_000);
  assert.equal(website.readerError(new Response('',{status:500})).retryAfterMs,undefined);
 });
 

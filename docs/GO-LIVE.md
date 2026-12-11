@@ -96,7 +96,7 @@ The settings live in the `.env` file in the application folder. Start from `.env
 | `MICROSOFT_TENANT_ID` | Required: `common` | Lets any business's Microsoft 365 account connect (a multitenant app). |
 | `OUTLOOK_CONNECTOR_ID` | Required: `outlook` | The name Engage uses for the Outlook connection. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Optional | Google sign-in and Google Calendar connections. Not needed on day one. |
-| `JINA_API_KEY` | Optional; set it before customers import whole websites | The page reader key. Single pages work without it. Whole-site imports need it for reliable speed: without it the reader's keyless rate limit applies, and each rate-limited page waits (60 s, or the reader's Retry-After up to 120 s) and is tried again up to 5 times, so a 50-page import can take far longer. |
+| `JINA_API_KEY` | Optional; set it before customers import whole websites | The page reader key. Single pages work without it. Whole-site imports need it for reliable speed: without it the reader's keyless rate limit applies, and each rate-limited page waits (the reader's Retry-After, or 10 s when it gives none, at most 120 s) and is tried again up to 5 times, so a 50-page import can take far longer. |
 | `ENGAGE_WEBSITE_IMPORT_MAX_PAGES`, `ENGAGE_WEBSITE_IMPORT_DELAY_MS` | Optional | Website import limits: the most pages one import may read (default 200) and the wait between two page requests (default 2000 ms). Leave unset unless Detent agrees a change. |
 
 Must not be set in production: `DB_ENGINE`, `SQLITE_PATH` (the local copy only), `ENGAGE_PROVIDER_STUB` (the test simulator; it is ignored in production anyway), `LIVE_ENGINE=off` (switches ChatGPT Live off), `STREAM_ANSWERS`, `ELEVENLABS_API_KEY`.
