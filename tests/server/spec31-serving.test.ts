@@ -37,11 +37,17 @@ test('readiness, draining, request ids and operator metrics',async()=>{
 test('the per-address API limit holds across two serving processes',async()=>{
  const saved=process.env.ENGAGE_API_ADDRESS_LIMIT;process.env.ENGAGE_API_ADDRESS_LIMIT='300';
  let a:any,b:any;try{a=await start();b=await start();}finally{if(saved===undefined)delete process.env.ENGAGE_API_ADDRESS_LIMIT;else process.env.ENGAGE_API_ADDRESS_LIMIT=saved;}
+ // The API limit counts fixed one-minute windows (server/runtime/shared-rate-limit.ts; only credential limits slide).
+ // A burst that crossed a minute boundary started a fresh window and let up to 320 through, which happened when the
+ // suite ran under load and the burst took longer. The clock is held in the middle of one window for the burst.
+ const now=Date.now();test.mock.timers.enable({apis:['Date'],now:Math.floor(now/60000)*60000+30000});
  const statuses:number[]=[];
- for(let i=0;i<320;i+=20)statuses.push(...await Promise.all(Array.from({length:20},(_v,j)=>fetch(((i+j)%2?a:b).origin+'/api/settings',{headers:{'x-forwarded-for':'198.51.100.77'}}).then(r=>r.status))));
- assert.equal(statuses.filter(s=>s===200).length,300,'300 a minute in total, not 300 per process');
- assert.equal(statuses.filter(s=>s===429).length,20);
- assert.equal((await fetch(a.origin+'/api/settings',{headers:{'x-forwarded-for':'198.51.100.78'}})).status,200,'another visitor is unaffected');
+ try{
+  for(let i=0;i<320;i+=20)statuses.push(...await Promise.all(Array.from({length:20},(_v,j)=>fetch(((i+j)%2?a:b).origin+'/api/settings',{headers:{'x-forwarded-for':'198.51.100.77'}}).then(r=>r.status))));
+  assert.equal(statuses.filter(s=>s===200).length,300,'300 a minute in total, not 300 per process');
+  assert.equal(statuses.filter(s=>s===429).length,20);
+  assert.equal((await fetch(a.origin+'/api/settings',{headers:{'x-forwarded-for':'198.51.100.78'}})).status,200,'another visitor is unaffected');
+ }finally{test.mock.timers.reset();}
 });
 
 test('a live voice request that reaches the wrong process is forwarded once to the process that owns the call',async()=>{
