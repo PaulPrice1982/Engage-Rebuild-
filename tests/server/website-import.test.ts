@@ -444,3 +444,42 @@ test('reader-style pages: if the rendered HTML cannot be read, the page is still
  assert.equal(done.result.counts.imported,1);
  assert.equal((await sourcesOf(ws.id))[0].source_url,SITE+'/prices');
 });
+
+test('robots.txt matching takes linear time: 20 wildcards against a 2,000-character path finish in under 50 ms',()=>{
+ const hostile='/'+'*a'.repeat(20)+'b';
+ const path='/'+'a'.repeat(2000);
+ const robots=imp.parseRobots('User-agent: *\nDisallow: '+hostile+'\n');
+ const started=performance.now();
+ const allowed=imp.robotsAllow(robots,'https://a.co.uk'+path);
+ const took=performance.now()-started;
+ assert.equal(allowed,true,'the hostile rule does not match');
+ assert.ok(took<50,'took '+took.toFixed(1)+' ms');
+ // Same semantics as before: prefix match, '*' anywhere, '$' anchors the end.
+ assert.equal(imp.ruleMatch('/private','/private/x'),true);assert.equal(imp.ruleMatch('/private','/priv'),false);
+ assert.equal(imp.ruleMatch('/*.pdf$','/a/b.pdf'),true);assert.equal(imp.ruleMatch('/*.pdf$','/a/b.pdf?x'),false);
+ assert.equal(imp.ruleMatch('/*a*b','/xxaYYb/z'),true);assert.equal(imp.ruleMatch('/a*b$','/aXb'),true);assert.equal(imp.ruleMatch('/a*b$','/aXbc'),false);
+ assert.equal(imp.ruleMatch('/','/'),true);assert.equal(imp.ruleMatch('*','/anything'),true);assert.equal(imp.ruleMatch('/x.y','/xzy'),false,'no regular-expression meaning');
+ // Caps: an over-long rule is ignored, and at most 500 rules are kept.
+ assert.deepEqual(imp.parseRobots('User-agent: *\nDisallow: /'+'x'.repeat(600)+'\n').rules,[]);
+ assert.equal(imp.parseRobots('User-agent: *\n'+Array.from({length:800},(_,i)=>'Disallow: /p'+i).join('\n')).rules.length,imp.MAX_RULES);
+});
+
+test('a reader rate limit (429) is waited out once, for its Retry-After capped at 30 s, then the page is read',async()=>{
+ const ws=await newWorkspace('Rate limited');
+ const pages=BASE_PAGES(),site=fixtureSite(pages),time=fakeTime();
+ let busy=1;
+ const fetchPage=site.fetchPage;
+ site.fetchPage=async(url:string)=>{if(url===SITE+'/prices'&&busy-->0){const error:any=new Error('Website extraction is busy. Please try again shortly.');error.retryAfterMs=120_000;throw error;}return fetchPage(url);};
+ const done=await runJob(ws,{mode:'pages',urls:[SITE+'/prices',SITE+'/opening-hours']},site,time);
+ assert.equal(done.result.counts.imported,2);assert.equal(done.result.counts.failed,0);
+ assert.ok(time.waits.includes(30_000),'Retry-After capped at 30 s: '+JSON.stringify(time.waits));
+ // A second 429 for the same page is a failure, not an endless wait.
+ const ws2=await newWorkspace('Rate limited twice');
+ site.fetchPage=async(url:string)=>{if(url===SITE+'/prices'){const error:any=new Error('Website extraction is busy. Please try again shortly.');error.retryAfterMs=5_000;throw error;}return fetchPage(url);};
+ const again=await runJob(ws2,{mode:'pages',urls:[SITE+'/prices']},site,time);
+ assert.equal(again.result.counts.failed,1);assert.match(again.result.pages[0].reason,/busy/);
+ // The reader's own error carries Retry-After in milliseconds.
+ assert.equal(website.readerError(new Response('',{status:429,headers:{'retry-after':'7'}})).retryAfterMs,7000);
+ assert.equal(website.readerError(new Response('',{status:429})).retryAfterMs,10_000);
+ assert.equal(website.readerError(new Response('',{status:500})).retryAfterMs,undefined);
+});

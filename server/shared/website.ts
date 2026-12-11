@@ -39,12 +39,23 @@ export async function addressesFor(host:string):Promise<string[]>{
  let timer;try{return await Promise.race([Promise.all([settled(resolve4(host).then(dnsIPv4)),settled(resolve6(host))]).then(([a,b])=>[...a,...b]),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('Website lookup timed out.')),5000);})]);}
  finally{clearTimeout(timer);}
 }
+// Build five: the error for a reader response that is not OK. A rate limit (429) carries the reader's Retry-After in
+// milliseconds (seconds or an HTTP date; 10 s when absent), which the background site import waits out once; requests
+// made for a person (single-page import, discovery) show the message as before.
+export function readerError(response:Response){
+ if(response.status!==429)return new Error('The public-page extraction service returned HTTP '+response.status+'.');
+ const error:any=new Error('Website extraction is busy. Please try again shortly.');
+ const header=String(response.headers.get('retry-after')||'').trim();
+ const seconds=Number(header),date=Date.parse(header);
+ error.retryAfterMs=header&&Number.isFinite(seconds)?Math.max(0,seconds*1000):header&&Number.isFinite(date)?Math.max(0,date-Date.now()):10_000;
+ return error;
+}
 // The hosted platform rewrites numeric-IP HTTP requests and has no usable raw socket transport.
 // Only the fixed extraction-service URL is fetched here; supplied URLs never become our fetch destination.
 function readerKey(){try{return process.env.JINA_API_KEY?.trim();}catch{return undefined;}}
 export async function readerPage(url:URL,apiKey=readerKey()):Promise<PageResult>{
  const response=await fetch('https://r.jina.ai/',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Accept:'application/json',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({url:url.href}),signal:AbortSignal.timeout(45000)});
- if(!response.ok)throw new Error(response.status===429?'Website extraction is busy. Please try again shortly.':'The public-page extraction service returned HTTP '+response.status+'.');
+ if(!response.ok)throw readerError(response);
  if(Number(response.headers.get('content-length')||0)>2000000)throw new Error('This page is too large. Add a smaller page.');
  const stream=response.body?.getReader();if(!stream)throw new Error('The website returned no readable content.');
  const parts:Uint8Array[]=[];let size=0;
@@ -62,7 +73,7 @@ export async function readerPage(url:URL,apiKey=readerKey()):Promise<PageResult>
 // no minimum length. Throws when the service cannot read it; the caller decides what that means.
 export async function readerText(url:URL,apiKey=readerKey()):Promise<string>{
  const response=await fetch('https://r.jina.ai/',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Accept:'application/json',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({url:url.href}),signal:AbortSignal.timeout(30000)});
- if(!response.ok)throw new Error(response.status===429?'Website extraction is busy. Please try again shortly.':'The public-page extraction service returned HTTP '+response.status+'.');
+ if(!response.ok)throw readerError(response);
  if(Number(response.headers.get('content-length')||0)>2000000)throw new Error('This file is too large.');
  const stream=response.body?.getReader();if(!stream)throw new Error('This file could not be read.');
  const parts:Uint8Array[]=[];let size=0;
@@ -86,7 +97,7 @@ export async function fetchWebsiteText(raw:string,{lookup=addressesFor,read=(url
 // still comes from readerPage. Same 2 MB cap and timeout; never used on the reply path.
 export async function readerHtml(url:URL,apiKey=readerKey()):Promise<PageResult>{
  const response=await fetch('https://r.jina.ai/',{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json',Accept:'application/json','X-Return-Format':'html',...(apiKey?{Authorization:'Bearer '+apiKey}:{})},body:JSON.stringify({url:url.href}),signal:AbortSignal.timeout(45000)});
- if(!response.ok)throw new Error(response.status===429?'Website extraction is busy. Please try again shortly.':'The public-page extraction service returned HTTP '+response.status+'.');
+ if(!response.ok)throw readerError(response);
  if(Number(response.headers.get('content-length')||0)>2000000)throw new Error('This page is too large. Add a smaller page.');
  const stream=response.body?.getReader();if(!stream)throw new Error('The website returned no readable content.');
  const parts:Uint8Array[]=[];let size=0;

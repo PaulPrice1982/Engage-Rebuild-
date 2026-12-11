@@ -42,6 +42,9 @@ export const AGENT='DetentEngage';
 // The number of passages the assistant's knowledge lookup returns (live-brain.ts SEARCH_RESULTS); a test keeps them equal.
 export const SEARCH_RESULTS=10;
 export const MAX_CRAWL_DELAY_MS=10_000;
+export const MAX_RULE_CHARS=500,MAX_RULES=500;
+// A reader rate limit (HTTP 429) is waited out once per page, for its Retry-After, at most this long.
+export const MAX_RETRY_AFTER_MS=30_000;
 export const importLimits=(env:any=process.env)=>{
  const ceiling=Math.min(1000,Math.max(1,Math.floor(Number(env.ENGAGE_WEBSITE_IMPORT_MAX_PAGES))||200));
  return {
@@ -60,15 +63,16 @@ type Rule={allow:boolean,path:string};
 export type Robots={status:'read'|'unreadable',rules:Rule[],crawlDelayMs:number,sitemaps:string[]};
 export function parseRobots(text:string,agent=AGENT):Robots{
  const groups:{agents:string[],rules:Rule[],delay:number}[]=[];const sitemaps:string[]=[];
- let current:any=null,lastWasAgent=false;
- for(const raw of String(text||'').split(/\r?\n/)){
+ let current:any=null,lastWasAgent=false,ruleCount=0;
+ for(const raw of String(text||'').slice(0,500_000).split(/\r?\n/)){
   const line=raw.replace(/#.*$/,'').trim();if(!line)continue;
   const at=line.indexOf(':');if(at<0)continue;
   const field=line.slice(0,at).trim().toLowerCase(),value=line.slice(at+1).trim();
   if(field==='sitemap'){if(value)sitemaps.push(value);continue;}
   if(field==='user-agent'){if(!lastWasAgent||!current){current={agents:[],rules:[],delay:0};groups.push(current);}current.agents.push(value.toLowerCase());lastWasAgent=true;continue;}
   lastWasAgent=false;if(!current)continue;
-  if(field==='allow'||field==='disallow'){if(value)current.rules.push({allow:field==='allow',path:value});else if(field==='disallow'){/* "Disallow:" allows everything */}}
+  // Caps (belt and braces): rules longer than MAX_RULE_CHARS are ignored, and at most MAX_RULES rules are kept.
+  if(field==='allow'||field==='disallow'){if(value&&value.length<=MAX_RULE_CHARS&&ruleCount<MAX_RULES){ruleCount++;current.rules.push({allow:field==='allow',path:value});}else if(field==='disallow'){/* "Disallow:" allows everything */}}
   else if(field==='crawl-delay'){const seconds=Number(value);if(Number.isFinite(seconds)&&seconds>0)current.delay=Math.round(seconds*1000);}
  }
  const name=agent.toLowerCase();
@@ -76,11 +80,23 @@ export function parseRobots(text:string,agent=AGENT):Robots{
  const chosen=own.length?own:groups.filter(g=>g.agents.includes('*'));
  return {status:'read',rules:chosen.flatMap(g=>g.rules),crawlDelayMs:Math.min(MAX_CRAWL_DELAY_MS,Math.max(0,...chosen.map(g=>g.delay))),sitemaps:[...new Set(sitemaps)].slice(0,10)};
 }
-const ruleMatch=(pattern:string,path:string)=>{
+// Build five audit: no RegExp. A robots.txt comes from any site a customer enters, and a backtracking pattern such as
+// /*a*a*a*a*ab could hold the event loop for minutes. This is the two-pointer wildcard match (one backtrack point, the
+// last '*'), O(path x pattern) at worst: '*' matches any run of characters, a final '$' anchors the end, and without
+// '$' a rule matches any path that starts with it (as if it ended in '*').
+export function ruleMatch(pattern:string,path:string){
  const anchored=pattern.endsWith('$');
- const body=(anchored?pattern.slice(0,-1):pattern).split('*').map(part=>part.replace(/[.+?^${}()|[\]\\]/g,'\\$&')).join('.*');
- return new RegExp('^'+body+(anchored?'$':'')).test(path);
-};
+ const p=anchored?pattern.slice(0,-1):pattern+'*';
+ let i=0,j=0,star=-1,mark=0;
+ while(i<path.length){
+  if(j<p.length&&p[j]!=='*'&&p[j]===path[i]){i++;j++;}
+  else if(j<p.length&&p[j]==='*'){star=j++;mark=i;}
+  else if(star>=0){j=star+1;i=++mark;}
+  else return false;
+ }
+ while(j<p.length&&p[j]==='*')j++;
+ return j===p.length;
+}
 // Longest matching rule wins; Allow wins a tie; no matching rule means allowed.
 export function robotsAllow(robots:Robots|null|undefined,raw:string){
  if(!robots||robots.status!=='read')return true;
@@ -171,7 +187,7 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
  const client={asServiceRole:service};
 
  if(!cp.started){
-  let queue:{url:string,depth:number,source_id?:string}[]=[];
+  let queue:{url:string,depth:number,source_id?:string,retried?:boolean}[]=[];
   if(mode==='refresh'){
    const rows:any[]=[];for(let skip=0;;skip+=500){const batch=list(await service.entities.KnowledgeSource.filter({workspace_id:workspace.id,type:'website'},'-created_date',500,skip));rows.push(...batch);if(batch.length<500)break;}
    // The pages Check for updates has always covered: current versions and approved ones, once per address.
@@ -220,7 +236,7 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   if(mode==='site'&&robots?.status==='unreadable'&&item.depth>0){cp.queue.shift();record({url:item.url,outcome:'skipped',reason:'robots_unreadable'});continue;}
   if(!robotsAllow(robots,item.url)){cp.queue.shift();record({url:item.url,outcome:'skipped',reason:'robots'});await save('skipping '+item.url);continue;}
   // Polite rate: wait out the gap since the last request (longer when the site's Crawl-delay, on either host, asks for it).
-  const gap=Math.max(limits.delayMs,...Object.values(cp.robots).map((r:any)=>Number(r.crawlDelayMs)||0)),due=(Number(cp.last_request_at)||0)+gap-clock();
+  const gap=Math.max(limits.delayMs,...Object.values(cp.robots).map((r:any)=>Number(r.crawlDelayMs)||0)),due=Math.max((Number(cp.last_request_at)||0)+gap,Number(cp.not_before)||0)-clock();
   if(due>0){
    // On the job lane the job gives its lane back while it waits, so a crawl never holds up other customers' jobs.
    if(deps.yieldBetweenPages){await save('waiting before the next page');throw new CrawlYield(clock()+due);}
@@ -233,6 +249,9 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   try{page=await fetchPage(item.url);}
   catch(error){
    if(error instanceof LeaseLost)throw error;// this worker no longer holds the job: stop, another resumes it
+   // The reader is rate limiting (429): put the page back once and wait for its Retry-After (at most 30 s).
+   const retryAfter=Number((error as any)?.retryAfterMs);
+   if(Number.isFinite(retryAfter)&&!item.retried){cp.read--;cp.queue.unshift({...item,retried:true});cp.not_before=clock()+Math.min(MAX_RETRY_AFTER_MS,Math.max(0,retryAfter));await save('the reader is busy; trying again shortly');continue;}
    record({url:item.url,outcome:'failed',reason:safeReason(error),...(item.source_id?{source_id:item.source_id}:{})});
    if(item.source_id)await service.entities.KnowledgeSource.update(item.source_id,{last_checked_at:new Date(clock()).toISOString(),refresh_error:'Could not extract this public page. Retry shortly; the existing knowledge is retained.'}).catch(()=>{});
    await save('could not read '+item.url);continue;
