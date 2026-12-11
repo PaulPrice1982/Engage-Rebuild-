@@ -541,6 +541,10 @@ test('an import with pages that could not be read finishes partly failed, and Re
  const {job:only}=await jobs.enqueueJob({workspace:ws2,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/moved-away']},total:1});
  row=await run();
  assert.equal(row.id,only.id);assert.equal(row.status,'failed');assert.match(row.error,/not a public website address/);
+ // QA-F1: nothing in it can be retried, so no Retry is offered and a retry request changes nothing.
+ assert.equal(jobs.publicJob(row).can_retry,false);assert.equal(jobs.publicJob(row).can_remove,true);
+ assert.equal((await jobs.retryJob(only.id)).status,'failed');
+ assert.equal(jobs.publicJob(await store.entity('BackgroundJob').get(job.id)).can_retry,false,'the earlier job completed after its retry');
  assert.equal(imp.jobOutcome({imported:3}),null,'all read: completed');
  assert.equal(imp.jobOutcome({failed:2}).status,'failed','nothing read: failed');
 });

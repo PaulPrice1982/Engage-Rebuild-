@@ -80,7 +80,8 @@ export function publicJob(job:any,{at=Date.now(),env=process.env}:{at?:number,en
   counts:job.counts||{},progress:{done,total,percent:terminal?100:Math.min(99,Math.floor(done/total*100))},
   attempts:job.attempts||0,max_attempts:job.max_attempts||0,error:job.error||'',result:job.result||null,
   queued_at:job.queued_at||job.created_date,started_at:job.started_at||'',finished_at:job.finished_at||'',updated_date:job.updated_date,
-  can_cancel:['queued','processing'].includes(job.status),can_retry:['failed','partially_failed'].includes(job.status)&&job.dismissed!==true,
+  can_cancel:['queued','processing'].includes(job.status),can_retry:['failed','partially_failed'].includes(job.status)&&job.dismissed!==true&&job.retryable!==false,// retryable:false: nothing a retry could change (build five: website import with only refused pages)
+
   can_remove:TERMINAL.includes(job.status)&&job.dismissed!==true};
 }
 
@@ -326,7 +327,7 @@ export async function cancelJob(id:string){
 }
 export async function retryJob(id:string){
  return mutateJob(id,(job:any)=>{
-  if(!['failed','partially_failed'].includes(job.status)||job.dismissed===true)return null;
+  if(!['failed','partially_failed'].includes(job.status)||job.dismissed===true||job.retryable===false)return null;
   const files=(job.files||[]).map((f:any)=>f.stage==='failed'?{...f,stage:'queued',error:''}:f);
   return {status:'queued',stage:'queued',attempts:0,error:'',finished_at:'',files,progress:{done:files.filter((f:any)=>f.stage!=='queued').length,total:files.length+1},event:{kind:'retried'}};
  });

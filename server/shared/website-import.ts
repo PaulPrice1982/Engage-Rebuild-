@@ -386,14 +386,15 @@ export function importRequest(body:any,env:any=process.env){
 export function jobOutcome(counts:any={}){
  const good=['imported','updated','awaiting_approval','unchanged'].reduce((n,k)=>n+(Number(counts[k])||0),0);
  const failed=Number(counts.failed)||0,refused=(Number(counts.refused)||0)+(Number(counts.skipped)||0);
- if(failed)return {status:good?'partially_failed':'failed',error:failed+(failed===1?' page':' pages')+' could not be read. Retry reads '+(failed===1?'it':'them')+' again; pages already saved are kept.'};
- if(!good&&refused)return {status:'failed',error:'Nothing could be imported: the address is not a public website address, or the site\'s robots.txt asks us not to read it.'};
+ if(failed)return {status:good?'partially_failed':'failed',retryable:true,error:failed+(failed===1?' page':' pages')+' could not be read. Retry reads '+(failed===1?'it':'them')+' again; pages already saved are kept.'};
+ // QA-F1: nothing here can be retried (refused or robots-blocked pages only), so no Retry is offered.
+ if(!good&&refused)return {status:'failed',retryable:false,error:'Nothing could be imported: the address is not a public website address, or the site\'s robots.txt asks us not to read it.'};
  return null;
 }
 async function settleOutcome(done:any){
  const outcome=jobOutcome(done.result?.counts);
  if(!outcome)return done;
- return mutateJob(done.id,(row:any)=>row.status==='completed'?{status:outcome.status,stage:outcome.status,error:outcome.error,event:{kind:outcome.status}}:null);
+ return mutateJob(done.id,(row:any)=>row.status==='completed'?{status:outcome.status,stage:outcome.status,error:outcome.error,retryable:outcome.retryable,event:{kind:outcome.status}}:null);
 }
 
 // Build five: the job lane handler. Each claim reads at most one page per polite interval and then gives the lane back:
