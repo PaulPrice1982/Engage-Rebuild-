@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import SectorInsights from '@/components/conversations/SectorInsights';
+import { useRangeSelection } from '@/hooks/useRangeSelection';
 
 const ORIGIN = { client_learning: 'From your conversations', sector_learning: 'Shared sector guidance' };
 // The same limits the server applies when it saves a suggestion.
@@ -24,6 +25,8 @@ export default function LearningPanel({ workspace, asPanel = false, onClose = un
   const [editingGuidance, setEditingGuidance] = useState('');
   // Suggestions ticked for Adopt selected. Separate from the knowledge source selection.
   const [chosen, setChosen] = useState([]);
+  // Build five: Shift-click ticks a range of the suggestions shown.
+  const range = useRangeSelection({ selected: chosen, setSelected: setChosen });
   const wording = (item) => edits[item.id] || { title: item.title || '', guidance: item.guidance || '' };
   const change = (item, field, value) => setEdits((current) => ({ ...current, [item.id]: { ...(current[item.id] || { title: item.title || '', guidance: item.guidance || '' }), [field]: value } }));
 
@@ -122,6 +125,7 @@ export default function LearningPanel({ workspace, asPanel = false, onClose = un
       <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-heading text-sm font-medium">To review</h3>
         {!!suggested.length && <Button size="sm" variant="outline" disabled={!!busy || !ticked.length} onClick={adoptSelected}>{busy === 'adopt_selected' ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Adopt selected ({ticked.length})</Button>}
+        <span className="sr-only" aria-live="polite" data-range-announcer="">{range.announcement}</span>
       </div>
       {!suggested.length ? (
         <p className="mt-3 rounded-sm border border-dashed border-border p-4 text-sm text-muted-foreground">
@@ -132,7 +136,7 @@ export default function LearningPanel({ workspace, asPanel = false, onClose = un
           {suggested.map((item) => (
             <li key={item.id} className="ep-suggestion" data-selected={chosen.includes(item.id)}>
               <div className="flex flex-wrap items-start gap-3">
-                <input type="checkbox" className="ep-check mt-2.5" aria-label={'Choose suggestion ' + (wording(item).title || 'without a title')} checked={chosen.includes(item.id)} onChange={() => setChosen((current) => current.includes(item.id) ? current.filter((id) => id !== item.id) : [...current, item.id])} />
+                <input type="checkbox" className="ep-check mt-2.5" aria-label={'Choose suggestion ' + (wording(item).title || 'without a title')} checked={chosen.includes(item.id)} {...range.input(item.id, suggested.map((entry) => entry.id))} />
                 {!asPanel && <Lightbulb className="mt-2.5 h-4 w-4 shrink-0 text-muted-foreground" strokeWidth={1.6} />}
                 <div className="min-w-0 flex-1">
                   <Input aria-label="Suggestion title" maxLength={TITLE_LIMIT} value={wording(item).title} onChange={(event) => change(item, 'title', event.target.value)} />
