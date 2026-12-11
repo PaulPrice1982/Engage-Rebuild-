@@ -40,14 +40,14 @@ export async function addressesFor(host:string):Promise<string[]>{
  finally{clearTimeout(timer);}
 }
 // Build five: the error for a reader response that is not OK. A rate limit (429) carries the reader's Retry-After in
-// milliseconds (seconds or an HTTP date; 10 s when absent), which the background site import waits out once; requests
+// milliseconds (seconds or an HTTP date; 60 s when absent), which the background site import waits out; requests
 // made for a person (single-page import, discovery) show the message as before.
 export function readerError(response:Response){
  if(response.status!==429)return new Error('The public-page extraction service returned HTTP '+response.status+'.');
  const error:any=new Error('Website extraction is busy. Please try again shortly.');
  const header=String(response.headers.get('retry-after')||'').trim();
  const seconds=Number(header),date=Date.parse(header);
- error.retryAfterMs=header&&Number.isFinite(seconds)?Math.max(0,seconds*1000):header&&Number.isFinite(date)?Math.max(0,date-Date.now()):10_000;
+ error.retryAfterMs=header&&Number.isFinite(seconds)?Math.max(0,seconds*1000):header&&Number.isFinite(date)?Math.max(0,date-Date.now()):60_000;
  return error;
 }
 // The hosted platform rewrites numeric-IP HTTP requests and has no usable raw socket transport.

@@ -1,5 +1,5 @@
 import {runRetentionMaintenance,retentionEnabled,warnRetentionDisabled} from './retention.ts';
-import {entities,atomic} from './store.ts';
+import {entities,atomic,exclusive} from './store.ts';
 import {integrations} from './integrations.ts';
 import {fetchWebsite} from '../shared/website.ts';
 import {storeWebsitePage} from '../shared/website-refresh.ts';
@@ -23,7 +23,8 @@ export function startDailyMaintenance(){
  }
  const service={entities:entities('daily-maintenance'),integrations},client={asServiceRole:service};
  const jobs=[
-  ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>storeWebsitePage(client,ws,source,page,now),// Spec v3.1 MIG-01: once retirement starts no new behaviour updates or shared sector guidance are generated; the
+  ['website_and_learning',()=>runDailyMaintenance({service,readPage:fetchWebsite,lock:atomic,commitWebsite:(ws,source,page,now)=>exclusive('website-pages:'+ws.id,()=>storeWebsitePage(client,ws,source,page,now)),// Build five: the website pages lock (shared/website-import.ts websitePagesLock)
+// Spec v3.1 MIG-01: once retirement starts no new behaviour updates or shared sector guidance are generated; the
  // daily pass archives the workspace's records instead (a background job; repeating it is harmless).
  analyse:async ws=>(await guidanceStage(service))==='off'?analyseWorkspace(service,ws,'daily-maintenance'):(await enqueueJob({workspace:ws,type:'guidance_migration'}).catch(()=>null),Response.json({retired:true})),
  generate:async sector=>(await guidanceStage(service))==='off'?generateSectorDrafts(service,sector,'daily-maintenance'):Response.json({retired:true}),log:(event,id)=>console.error(JSON.stringify({event,id}))})],

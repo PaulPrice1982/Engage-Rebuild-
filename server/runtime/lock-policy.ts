@@ -48,6 +48,10 @@ export const UNLOCKED=new Set([
  // Listings catalogue: Refresh now reads a feed over the network, so writes take their own short 'catalogue:<workspace>'
  // lock (shared/catalogue.ts) instead of holding a transaction while the feed loads.
  'manageCatalogue',
+ // Build five website imports: discovery and single-page reads call the extraction service (up to 45 s); they ran
+ // inside the whole-workspace lock that lead forms and bookings use. Saves take 'website-pages:<workspace>' through
+ // exclusive(); site imports only queue a job.
+ 'manageWebsite',
 ]);
 // Feature-area locks. The key is '<area>:<workspace>' (or the narrower record named in the request).
 export const SCOPED:Record<string,string>={

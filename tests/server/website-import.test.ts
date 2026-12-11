@@ -19,6 +19,7 @@ const refresh=await import('../../server/shared/website-refresh.ts');
 const imp=await import('../../server/shared/website-import.ts');
 const {loadSource}=await import('./helpers/load-source.ts');
 const {pageMeta}=await import('../../server/shared/cards.ts');
+const {stripHtml:stripHtmlOf}=await import('../../server/shared/knowledge.ts');
 const pageMetaOf=(html:string)=>pageMeta(html,'https://bridal-fixture.co.uk/').canonical_url;
 const service={entities:store.entities('test')};
 test.after(async()=>{await store.closeDatabase();rmSync(dir,{recursive:true,force:true});});
@@ -391,9 +392,9 @@ test('a crawl and a manual import of the same page at the same moment make one s
  const {job}=await jobs.enqueueJob({workspace:ws,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices']},total:1});
  const claimed=await jobs.claimNextJob({types:['website_import']});assert.equal(claimed.id,job.id);
  const crawl=jobs.runCheckpointedJob(claimed,{service,owner:claimed.lease_owner,work:(workspace:any,context:any)=>imp.runWebsiteImport(racing,workspace,claimed,context,{
-  fetchPage:async(url:string)=>{const p=await site.fetchPage(url);await gate;return p;},fetchHead:site.fetchHead,fetchText:site.fetchText,wait:time.wait,clock:time.clock,lock:(key:string,work:any)=>store.atomic(key,work)})});
+  fetchPage:async(url:string)=>{const p=await site.fetchPage(url);await gate;return p;},fetchHead:site.fetchHead,fetchText:site.fetchText,wait:time.wait,clock:time.clock,lock:(key:string,work:any)=>store.exclusive(key,work)})});
  const {default:handler}=await loadSource('server/functions/manageWebsite/entry.ts',{
-  '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:{...racing,atomic:store.atomic}})},'../../shared/pilot.ts':{requestUser:async()=>owner},
+  '../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:{...racing,atomic:store.atomic,exclusive:store.exclusive}})},'../../shared/pilot.ts':{requestUser:async()=>owner},
   '../../shared/access.ts':{authorizeWorkspace:async()=>({workspace:ws})}},{dynamic:true});
  const manual=handler(new Request('https://engage.example/api/functions/manageWebsite',{method:'POST',body:JSON.stringify({workspaceId:ws.id,action:'import',url:SITE+'/prices/',content:'Gown prices at Bridal Fixture is described here in plain words so the page has enough readable text to keep.',title:'Gown prices | Bridal Fixture'})}));
  release();
@@ -464,22 +465,173 @@ test('robots.txt matching takes linear time: 20 wildcards against a 2,000-charac
  assert.equal(imp.parseRobots('User-agent: *\n'+Array.from({length:800},(_,i)=>'Disallow: /p'+i).join('\n')).rules.length,imp.MAX_RULES);
 });
 
-test('a reader rate limit (429) is waited out once, for its Retry-After capped at 30 s, then the page is read',async()=>{
+
+test('a reader rate limit (429) puts the page back, due after its Retry-After (capped at 120 s), up to 5 times, never counted as read',async()=>{
  const ws=await newWorkspace('Rate limited');
  const pages=BASE_PAGES(),site=fixtureSite(pages),time=fakeTime();
- let busy=1;
+ let busy=2;
  const fetchPage=site.fetchPage;
- site.fetchPage=async(url:string)=>{if(url===SITE+'/prices'&&busy-->0){const error:any=new Error('Website extraction is busy. Please try again shortly.');error.retryAfterMs=120_000;throw error;}return fetchPage(url);};
+ site.fetchPage=async(url:string)=>{if(url===SITE+'/prices'&&busy-->0){const error:any=new Error('Website extraction is busy. Please try again shortly.');error.retryAfterMs=600_000;throw error;}return fetchPage(url);};
  const done=await runJob(ws,{mode:'pages',urls:[SITE+'/prices',SITE+'/opening-hours']},site,time);
- assert.equal(done.result.counts.imported,2);assert.equal(done.result.counts.failed,0);
- assert.ok(time.waits.includes(30_000),'Retry-After capped at 30 s: '+JSON.stringify(time.waits));
- // A second 429 for the same page is a failure, not an endless wait.
- const ws2=await newWorkspace('Rate limited twice');
+ assert.equal(done.result.counts.imported,2);assert.equal(done.result.counts.failed,0);assert.equal(done.result.counts.pages_read,2,'a rate-limited attempt is not a page read');
+ assert.equal(time.waits.filter(ms=>ms===120_000).length,2,'Retry-After capped at 120 s, twice: '+JSON.stringify(time.waits));
+ // After 5 retries the page is a failure, not an endless wait.
+ const ws2=await newWorkspace('Rate limited always');
  site.fetchPage=async(url:string)=>{if(url===SITE+'/prices'){const error:any=new Error('Website extraction is busy. Please try again shortly.');error.retryAfterMs=5_000;throw error;}return fetchPage(url);};
+ const before=time.waits.length;
  const again=await runJob(ws2,{mode:'pages',urls:[SITE+'/prices']},site,time);
  assert.equal(again.result.counts.failed,1);assert.match(again.result.pages[0].reason,/busy/);
- // The reader's own error carries Retry-After in milliseconds.
+ assert.equal(time.waits.slice(before).filter(ms=>ms===5_000).length,imp.MAX_PAGE_RETRIES);
+ // The reader's own error carries Retry-After in milliseconds; 60 s when it gives none.
  assert.equal(website.readerError(new Response('',{status:429,headers:{'retry-after':'7'}})).retryAfterMs,7000);
- assert.equal(website.readerError(new Response('',{status:429})).retryAfterMs,10_000);
+ assert.equal(website.readerError(new Response('',{status:429})).retryAfterMs,60_000);
  assert.equal(website.readerError(new Response('',{status:500})).retryAfterMs,undefined);
+});
+
+test('hostile markup: 300 KB of broken or deeply repeated tags is parsed in under 200 ms, and only the first 300 KB is read',()=>{
+ const size=300_000;
+ const hostile=['<a href="','<a ','<h1 ','<h1>','<link rel="canonical" ','<head','<script','<!--','<title','<','[x','<loc>','](/','<a\n'].map(unit=>unit.repeat(Math.ceil(size/unit.length)).slice(0,size));
+ hostile.push('<a '+'x'.repeat(size)+'>');
+ for(const html of hostile){
+  const started=performance.now();
+  imp.pageLinks(html,SITE+'/',SITE);imp.mainHeading(html,SITE+'/');imp.canonicalLink(html,SITE+'/');
+  const took=performance.now()-started;
+  assert.ok(took<200,JSON.stringify(html.slice(0,12))+' took '+took.toFixed(1)+' ms');
+ }
+ // stripHtml (knowledge.ts) is linear too: 2 MB of the same hostile text, well under a second.
+ for(const unit of ['<head','<','<a href="','<title','<!--','<script']){
+  const html=unit.repeat(Math.ceil(2_000_000/unit.length));
+  const started=performance.now();stripHtmlOf(html,'');const took=performance.now()-started;
+  assert.ok(took<1000,unit+' x 2 MB took '+took.toFixed(1)+' ms');
+ }
+ // Normal pages still give their canonical link, links and heading.
+ const normal='<html><head><link href="/our-services" rel="alternate canonical"></head><body><h1>Our <em>services</em></h1><a href="/a">A</a> <a href=\'/b\'>B</a> <a href=/c>C</a> <a href="#top">Top</a></body></html>';
+ assert.equal(imp.canonicalLink(normal,SITE+'/x'),SITE+'/our-services');
+ assert.deepEqual(imp.pageLinks(normal,SITE+'/x',SITE),[SITE+'/a',SITE+'/b',SITE+'/c']);
+ assert.equal(imp.mainHeading(normal,SITE+'/x'),'Our services');
+ // Beyond the first 300 KB nothing is parsed.
+ assert.equal(imp.canonicalLink(' '.repeat(imp.MAX_PARSE_CHARS)+'<link rel="canonical" href="/late">',SITE+'/'),'');
+});
+
+test('an import with pages that could not be read finishes partly failed, and Retry reads only those pages again',async()=>{
+ const ws=await newWorkspace('Partly failed');
+ const pages=BASE_PAGES();pages[SITE+'/opening-hours']={fail:'The public-page extraction service returned HTTP 503.'};
+ const site=fixtureSite(pages);
+ const deps={fetchPage:site.fetchPage,fetchHead:site.fetchHead,fetchText:site.fetchText,env:{ENGAGE_WEBSITE_IMPORT_DELAY_MS:'0'},lock:(key:string,work:any)=>store.atomic(key,work)};
+ const run=async()=>{const claimed=await jobs.claimNextJob({types:['website_import'],at:Date.now()+600_000});return imp.runWebsiteImportJob(claimed,{service,owner:claimed.lease_owner,deps});};
+ for(const left of await store.entity('BackgroundJob').filter({type:'website_import',status:{$in:['queued','processing','cancel_requested']}},'created_date',100))
+  await jobs.mutateJob(left.id,()=>({status:'cancelled',stage:'cancelled',lease_owner:'',lease_expires_at:''}));
+ const {job}=await jobs.enqueueJob({workspace:ws,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/prices',SITE+'/opening-hours',SITE+'/moved-away']},total:3});
+ let row=await run();
+ assert.equal(row.id,job.id);assert.equal(row.status,'partially_failed');
+ const view=jobs.publicJob(row);
+ assert.equal(view.state,'partly_failed');assert.equal(view.can_retry,true);assert.match(row.error,/1 page could not be read/);
+ assert.equal(row.result.counts.refused,1,'the private address is refused, not failed');
+ // The page comes back; Retry reads only the failed page (not the refused one, not the saved one).
+ pages[SITE+'/opening-hours']={html:page('Opening hours | Bridal Fixture',filler('Opening hours'))};
+ const readBefore=site.requests.length;
+ await jobs.retryJob(job.id);
+ row=await run();
+ assert.equal(row.status,'completed');
+ assert.deepEqual(site.requests.slice(readBefore),[SITE+'/opening-hours']);
+ assert.equal(row.result.counts.imported,2);assert.equal(row.result.counts.refused,1);assert.equal(row.result.counts.failed,0);
+ assert.equal((await sourcesOf(ws.id)).length,2);
+ // Only refused pages: the job fails with the reason, and nothing is retried.
+ const ws2=await newWorkspace('Only refused');
+ const {job:only}=await jobs.enqueueJob({workspace:ws2,user:owner,type:'website_import',payload:{mode:'pages',urls:[SITE+'/moved-away']},total:1});
+ row=await run();
+ assert.equal(row.id,only.id);assert.equal(row.status,'failed');assert.match(row.error,/not a public website address/);
+ assert.equal(imp.jobOutcome({imported:3}),null,'all read: completed');
+ assert.equal(imp.jobOutcome({failed:2}).status,'failed','nothing read: failed');
+});
+
+test('Check for updates: a changed page waiting for approval is reported as waiting, not as updated',async()=>{
+ const ws=await newWorkspace('Refresh wording');
+ const pages=BASE_PAGES(),site=fixtureSite(pages),time=fakeTime();
+ await runJob(ws,{mode:'pages',urls:[SITE+'/prices']},site,time);
+ for(const source of await sourcesOf(ws.id))await workflow.approveSource(service,source,owner.email);
+ pages[SITE+'/prices']={html:page('Gown prices | Bridal Fixture',filler('Gown prices')+'<p>Gowns start at £1,650.</p>')};
+ time.tick(60_000);
+ const done=await runJob(ws,{mode:'refresh'},site,time);
+ assert.equal(done.result.counts.awaiting_approval,1);assert.equal(done.result.counts.updated,0);
+ assert.equal(done.result.pages[0].outcome,'awaiting_approval');
+ // With automatic approval the new version is in use, and only then is it 'updated'.
+ const auto=await newWorkspace('Refresh wording auto',{auto_approve_sources:true});
+ await runJob(auto,{mode:'pages',urls:[SITE+'/opening-hours']},site,time);
+ pages[SITE+'/opening-hours']={html:page('Opening hours | Bridal Fixture',filler('Opening hours')+'<p>Now open on Mondays.</p>')};
+ time.tick(60_000);
+ const autoDone=await runJob(auto,{mode:'refresh'},site,time);
+ assert.equal(autoDone.result.counts.updated,1);assert.equal(autoDone.result.counts.awaiting_approval,0);
+});
+
+test('a page save holding the website lock never makes a lead request or booking wait',async()=>{
+ const ws=await newWorkspace('Lock split');
+ assert.equal(imp.websitePagesLock(ws.id),'website-pages:'+ws.id);
+ let release:any;const held=new Promise(resolve=>{release=resolve;});
+ let saving=false;
+ const save=store.exclusive(imp.websitePagesLock(ws.id),async()=>{saving=true;await held;});
+ while(!saving)await new Promise(r=>setTimeout(r,1));
+ // manageLeadRequest, calendarBooking and manageVisitorMemory run under the workspace key (runtime/lock-policy.ts).
+ const {lockKeyFor}=await import('../../server/runtime/lock-policy.ts');
+ for(const name of ['manageLeadRequest','calendarBooking','manageVisitorMemory'])assert.equal(lockKeyFor(name,{workspaceId:ws.id},'x'),ws.id,name);
+ const started=performance.now();
+ const lead=await Promise.race([store.atomic(ws.id,async()=>'lead saved'),new Promise(r=>setTimeout(()=>r('blocked'),1000))]);
+ assert.equal(lead,'lead saved');assert.ok(performance.now()-started<200);
+ // A second website save does wait for the first (one source per page).
+ let second=false;const next=store.exclusive(imp.websitePagesLock(ws.id),async()=>{second=true;});
+ await new Promise(r=>setTimeout(r,30));assert.equal(second,false);
+ release();await save;await next;assert.equal(second,true);
+ // manageWebsite no longer runs inside the workspace lock: its reads call the extraction service.
+ assert.equal(lockKeyFor('manageWebsite',{workspaceId:ws.id},'x'),null);
+});
+
+// I-5: the linear stripHtml must give exactly what the regular-expression version gave. The previous implementation is
+// kept here as the reference and both are run over random markup built from the awkward pieces.
+const {decodeEntities}=await import('../../server/shared/knowledge.ts');
+function stripHtmlBefore(html:any, baseUrl:any) {
+  let body = String(html || '');
+  const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeEntities(titleMatch[1]).replace(/\s+/g, ' ').trim() : '';
+
+  body = body
+    .replace(/<head\b[\s\S]*?<\/head>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ');
+
+  const links:string[] = [];
+  const linkPattern = /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>/gi;
+  let match;
+  while ((match = linkPattern.exec(body))) {
+    try {
+      links.push(new URL(match[1], baseUrl).toString());
+    } catch {
+      // ignore malformed links
+    }
+  }
+
+  const text = decodeEntities(
+    body
+      .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { title, text, links };
+}
+test('stripHtml is byte-identical to the previous implementation on random markup',()=>{
+ const parts=['<','>','<a ','<a href="/x">','href=','"',"'",'#','<head>','</head>','<HEAD x>','<title>','</title>','<TiTle a=1>','<script>','</script>','<style>','</style>','<noscript>','<svg>','</svg>','<nav>','</nav>','<navbar>','<header>','</footer>','<!--','-->','<br/>','</p>','<p>','</div>','</h2>','text ',' ','\n','\t','&amp;','&nbsp;','&#39;','x','<a\nhref = \'/y\'>','<>','<<','\u00a0','http://a.b/c'];
+ let seed=11;const rnd=(n:number)=>{seed=(seed*1103515245+12345)%2147483648;return seed%n;};
+ for(let i=0;i<20000;i++){
+  let html='';for(let k=1+rnd(30);k>0;k--)html+=parts[rnd(parts.length)];
+  assert.deepEqual(stripHtmlOf(html,SITE+'/'),stripHtmlBefore(html,SITE+'/'),JSON.stringify(html));
+ }
 });

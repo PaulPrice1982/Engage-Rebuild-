@@ -63,37 +63,80 @@ export function decodeEntities(value) {
     .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
 }
 
+// Build five audit (I-5): the same output as the regular-expression chain this replaced, byte for byte, in linear time.
+// The old lazy patterns (<head[\s\S]*?</head>, <[^>]+>, <a[^>]*href...) rescanned to the end of the text from every
+// unclosed opening, so hostile or broken markup took seconds. Each pass below finds an opening, then its closing with a
+// forward search; when there is no closing no later opening can match either, so the pass stops. A link tag longer
+// than LINK_TAG_LIMIT characters before its first '>' is skipped (real pages never come close).
+const LINK_TAG_LIMIT = 4000;
+function removeBlocks(text, open, close) {
+  const opener = new RegExp(open, 'gi'), closer = new RegExp(close, 'gi');
+  let out = '', from = 0;
+  for (;;) {
+    opener.lastIndex = from;
+    const found = opener.exec(text);
+    if (!found) break;
+    closer.lastIndex = found.index + found[0].length;
+    const end = closer.exec(text);
+    if (!end) break;
+    out += text.slice(from, found.index) + ' ';
+    from = end.index + end[0].length;
+  }
+  return out + text.slice(from);
+}
+function replaceTags(text) {
+  // /<[^>]+>/g -> ' '
+  let out = '', from = 0, at = 0;
+  for (;;) {
+    const lt = text.indexOf('<', at);
+    if (lt < 0) break;
+    const gt = text.indexOf('>', lt + 1);
+    if (gt < 0) break;
+    if (gt === lt + 1) { at = lt + 1; continue; }
+    out += text.slice(from, lt) + ' ';
+    from = at = gt + 1;
+  }
+  return out + text.slice(from);
+}
 export function stripHtml(html, baseUrl) {
   let body = String(html || '');
-  const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch ? decodeEntities(titleMatch[1]).replace(/\s+/g, ' ').trim() : '';
+  let title = '';
+  const titleStart = /<title/i.exec(body);
+  if (titleStart) {
+    const gt = body.indexOf('>', titleStart.index);
+    if (gt >= 0) {
+      const closer = /<\/title>/gi;
+      closer.lastIndex = gt + 1;
+      const end = closer.exec(body);
+      if (end) title = decodeEntities(body.slice(gt + 1, end.index)).replace(/\s+/g, ' ').trim();
+    }
+  }
 
-  body = body
-    .replace(/<head\b[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
-    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
-    .replace(/<header[\s\S]*?<\/header>/gi, ' ')
-    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ');
+  for (const [open, close] of [['<head\\b', '<\\/head>'], ['<script', '<\\/script>'], ['<style', '<\\/style>'], ['<noscript', '<\\/noscript>'], ['<svg', '<\\/svg>'], ['<nav', '<\\/nav>'], ['<header', '<\\/header>'], ['<footer', '<\\/footer>'], ['<!--', '-->']])
+    body = removeBlocks(body, open, close);
 
   const links = [];
-  const linkPattern = /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>/gi;
-  let match;
-  while ((match = linkPattern.exec(body))) {
+  const linkStart = /<a\b/gi, linkTag = /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>/iy;
+  for (let at = 0; ;) {
+    linkStart.lastIndex = at;
+    const found = linkStart.exec(body);
+    if (!found) break;
+    const gt = body.indexOf('>', found.index);
+    if (gt < 0) break;
+    if (gt - found.index > LINK_TAG_LIMIT) { at = found.index + 1; continue; }
+    linkTag.lastIndex = found.index;
+    const match = linkTag.exec(body);
+    if (!match) { at = found.index + 1; continue; }
     try {
       links.push(new URL(match[1], baseUrl).toString());
     } catch {
       // ignore malformed links
     }
+    at = found.index + match[0].length;
   }
 
   const text = decodeEntities(
-    body
-      .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\s*\/?>/gi, '\n')
-      .replace(/<[^>]+>/g, ' ')
+    replaceTags(body.replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr|\/section|\/article)\s*\/?>/gi, '\n'))
   )
     .replace(/[ \t\u00a0]+/g, ' ')
     .replace(/\n[ \t]+/g, '\n')

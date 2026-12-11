@@ -46,8 +46,10 @@ export default async function (req) {
     // v0.7 uploads: a resent save with the same request id returns the first source instead of a second copy.
     // Build five: under the same workspace lock as the website import job and the daily check, so a manual import and a
     // crawl of the same page at the same moment cannot both add it.
-    const lock = typeof base44.asServiceRole.atomic === 'function' ? base44.asServiceRole.atomic : (_key, run) => run();
-    const {response, repeated} = await lock(auth.workspace.id, () => idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_website', body.requestId, async () => {
+    // Build five audit (I-4): the website pages lock, which holds even inside this request's own transaction.
+    const pagesLock = base44.asServiceRole.exclusive || base44.asServiceRole.atomic;
+    const lock = typeof pagesLock === 'function' ? pagesLock : (_key, run) => run();
+    const {response, repeated} = await lock('website-pages:' + auth.workspace.id, () => idempotentSave(base44.asServiceRole, auth.workspace.id, 'ingest_website', body.requestId, async () => {
       // Build five website imports: a page that is already stored (the same page under another address form, see
       // pageKey) is checked instead of copied: unchanged text keeps the source as it is, changed text becomes a
       // replacement that waits for approval, exactly as Check for updates does.

@@ -31,20 +31,24 @@
 import {fetchWebsite,fetchWebsiteText,readPublicHtml,websiteUrl} from './website.ts';
 import {saveWebsitePage} from './website-refresh.ts';
 import {cleanPageUrl,pageKey,sameSite,siteHost,activeSources,list} from './website-workflow.ts';
-import {pageMeta} from './cards.ts';
 import {stripHtml,readableChunks,decodeEntities} from './knowledge.ts';
 import {buildKnowledgeSearch,directKnowledgeSearch} from './knowledge-search.ts';
 import {workspaceKnowledgeChunks} from './knowledge-review.ts';
 import {LeaseLost,mutateJob,runCheckpointedJob} from './jobs.ts';
 
 export const WEBSITE_IMPORT='website_import';
+// Build five audit (I-4): every website page save (this job, the single-page import, manageWebsite and the daily check)
+// takes this lock through exclusive(), never the workspace key that lead forms, bookings and visitor memory use, so a
+// crawl never makes a visitor wait. exclusive() locks even inside an open request transaction.
+export const websitePagesLock=(workspaceId:string)=>'website-pages:'+workspaceId;
 export const AGENT='DetentEngage';
 // The number of passages the assistant's knowledge lookup returns (live-brain.ts SEARCH_RESULTS); a test keeps them equal.
 export const SEARCH_RESULTS=10;
 export const MAX_CRAWL_DELAY_MS=10_000;
 export const MAX_RULE_CHARS=500,MAX_RULES=500;
-// A reader rate limit (HTTP 429) is waited out once per page, for its Retry-After, at most this long.
-export const MAX_RETRY_AFTER_MS=30_000;
+// A reader rate limit (HTTP 429) puts the page back in the queue, due after the reader's Retry-After (at most
+// MAX_RETRY_AFTER_MS; 60 s when it gives none), up to MAX_PAGE_RETRIES times. It is not counted as a page read.
+export const MAX_RETRY_AFTER_MS=120_000,MAX_PAGE_RETRIES=5;
 export const importLimits=(env:any=process.env)=>{
  const ceiling=Math.min(1000,Math.max(1,Math.floor(Number(env.ENGAGE_WEBSITE_IMPORT_MAX_PAGES))||200));
  return {
@@ -113,9 +117,35 @@ export function robotsAllow(robots:Robots|null|undefined,raw:string){
 const ASSET=/\.(png|jpe?g|gif|svg|webp|avif|ico|bmp|tiff?|css|js|mjs|json|pdf|zip|gz|rar|7z|mp4|mov|avi|webm|mp3|wav|ogg|woff2?|ttf|eot|docx?|xlsx?|pptx?|csv|txt|rss|atom|dmg|exe)$/i;
 export const isSitemap=(raw:string)=>{try{return /\.xml$/i.test(new URL(raw).pathname);}catch{return false;}};
 // Links on a page (HTML links, the reader's Markdown links, sitemap <loc> entries and plain addresses) on the same site.
+// Build five audit (I-2): a site's rendered HTML is hostile input. Only its first MAX_PARSE_CHARS characters are parsed,
+// tags are found with forward searches (no pattern rescans the text from every unclosed '<'), and a tag longer than
+// MAX_TAG_CHARS before its '>' is ignored. Linear in the text.
+export const MAX_PARSE_CHARS=300_000,MAX_TAG_CHARS=2000;
+function* tagsNamed(html:string,name:string){
+ const opener=new RegExp('<'+name+'\\b','gi');
+ for(let at=0;;){
+  opener.lastIndex=at;const found=opener.exec(html);if(!found)return;
+  const gt=html.indexOf('>',found.index);if(gt<0)return;
+  at=found.index+1;
+  if(gt-found.index<=MAX_TAG_CHARS)yield {tag:html.slice(found.index,gt+1),end:gt+1};
+ }
+}
+const attribute=(tag:string,name:string)=>{const m=new RegExp('\\s'+name+'\\s*=\\s*(?:"([^"]{0,2000})"|\'([^\']{0,2000})\'|([^\\s>]{1,2000}))','i').exec(tag);return m?decodeEntities(m[1]??m[2]??m[3]??'').trim():'';};
+// The page's canonical link (<link rel="canonical" href="...">), resolved against the page address; '' when none.
+export function canonicalLink(html:string,base:string){
+ const text=String(html||'').slice(0,MAX_PARSE_CHARS);
+ for(const {tag} of tagsNamed(text,'link')){
+  if(!/(^|\s)canonical(\s|$)/i.test(attribute(tag,'rel')))continue;
+  const href=attribute(tag,'href');if(!href)return '';
+  try{const url=new URL(href,base);return /^https?:$/.test(url.protocol)&&url.href.length<=600?url.href:'';}catch{return '';}
+ }
+ return '';
+}
+// Links on a page (HTML links, the reader's Markdown links, sitemap <loc> entries and plain addresses) on the same site.
 export function pageLinks(html:string,base:string,site:string){
  const found=new Map<string,string>();
- const text=stripHtml(html,base).text;
+ const source=String(html||'').slice(0,MAX_PARSE_CHARS);
+ const text=stripHtml(source,base).text;
  const add=(raw:string)=>{
   try{
    const url=new URL(decodeEntities(String(raw||'').trim()),base);
@@ -124,19 +154,24 @@ export function pageLinks(html:string,base:string,site:string){
    if(key&&!found.has(key))found.set(key,clean.href);
   }catch{/* not a usable address */}
  };
- for(const m of String(html||'').matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"'#][^"']*)["']/gi))add(m[1]);
- for(const m of text.matchAll(/\[[^\]]*\]\(((?:https?:\/\/|\/)[^\s)]+)\)/g))add(m[1]);
- for(const m of text.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi))add(m[1]);
- for(const m of text.matchAll(/https?:\/\/[^\s<>"'\])]+/g))add(m[0]);
+ for(const {tag} of tagsNamed(source,'a')){const href=attribute(tag,'href');if(href&&!href.startsWith('#'))add(href);}
+ for(const m of text.matchAll(/\]\(((?:https?:\/\/|\/)[^\s()[\]]{1,2000})\)/g))add(m[1]);
+ for(const m of text.matchAll(/<loc>\s*([^<\s]{1,2000})\s*<\/loc>/gi))add(m[1]);
+ for(const m of text.matchAll(/https?:\/\/[^\s<>"'\])]{1,2000}/g))add(m[0]);
  return [...found.values()];
 }
-const looksLikeSitemap=(raw:string,html:string)=>isSitemap(raw)||/<(urlset|sitemapindex)\b/i.test(stripHtml(html,raw).text.slice(0,2000));
+const looksLikeSitemap=(raw:string,html:string)=>isSitemap(raw)||/<(urlset|sitemapindex)\b/i.test(stripHtml(String(html||'').slice(0,2000),raw).text);
 
-// The heading a visitor would most likely ask about: the first Markdown heading or <h1>, else ''.
+// The heading a visitor would most likely ask about: the first <h1> with a closing tag, else the first Markdown
+// heading, else ''.
 export function mainHeading(html:string,base:string){
- const h1=/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(String(html||''));
- if(h1)return decodeEntities(h1[1].replace(/<[^>]+>/g,' ')).replace(/\s+/g,' ').trim().slice(0,160);
- const md=/^#{1,2}\s+(.+)$/m.exec(stripHtml(html,base).text);
+ const text=String(html||'').slice(0,MAX_PARSE_CHARS);
+ for(const {end} of tagsNamed(text,'h1')){
+  const closer=/<\/h1>/gi;closer.lastIndex=end;const close=closer.exec(text);if(!close)break;
+  const inner=text.slice(end,Math.min(close.index,end+2000));
+  return decodeEntities(inner.replace(/<[^>]{0,2000}>/g,' ')).replace(/\s+/g,' ').trim().slice(0,160);
+ }
+ const md=/^#{1,2}\s+(.+)$/m.exec(stripHtml(text,base).text);
  return md?md[1].replace(/[#*_`]/g,'').trim().slice(0,160):'';
 }
 // A title without the site name after it ("Opening hours | Example Bridal" -> "Opening hours").
@@ -170,6 +205,9 @@ export class CrawlYield extends LeaseLost{constructor(readonly dueAt:number){sup
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const SAFE=/^(Private or reserved|Use a public|Enter a valid|Too many website redirects|This page|Website extraction is busy|The public-page extraction service|The extraction service|The website returned no|Website lookup timed out)/;
 const safeReason=(error:any)=>{const m=String(error?.message||'');return SAFE.test(m)?m.slice(0,200):'This page could not be read.';};
+// A page refused by policy (not a public address) is reported, never retried; any other read failure is retried by Retry.
+const REFUSED=/^(Private or reserved|Use a public|Enter a valid)/;
+const failedOutcome=(error:any)=>REFUSED.test(String(error?.message||''))?'refused':'failed';
 const OUTCOME:Record<string,string>={imported:'imported',changed:'updated',awaiting_approval:'awaiting_approval',unchanged:'unchanged',existing:'unchanged',unreadable:'failed'};
 
 export type ImportDeps={yieldBetweenPages?:boolean,fetchPage?:(url:string)=>Promise<{url:string,html:string}>,fetchHead?:(url:string)=>Promise<{url:string,html:string}>,fetchText?:(url:string)=>Promise<string>,wait?:(ms:number)=>Promise<void>,clock?:()=>number,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,env?:any};
@@ -187,7 +225,7 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
  const client={asServiceRole:service};
 
  if(!cp.started){
-  let queue:{url:string,depth:number,source_id?:string,retried?:boolean}[]=[];
+  let queue:{url:string,depth:number,source_id?:string,retries?:number}[]=[];
   if(mode==='refresh'){
    const rows:any[]=[];for(let skip=0;;skip+=500){const batch=list(await service.entities.KnowledgeSource.filter({workspace_id:workspace.id,type:'website'},'-created_date',500,skip));rows.push(...batch);if(batch.length<500)break;}
    // The pages Check for updates has always covered: current versions and approved ones, once per address.
@@ -202,7 +240,19 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   cp={started:true,mode,site:mode==='site'?queue[0]?.url||'':'',queue,seen:queue.map(q=>pageKey(q.url)),done_keys:[],pages:[],robots:{},read:0,last_request_at:0,phase:'reading'};
   await context.step('starting',{done:0,total:Math.max(1,Math.min(cap,queue.length)),checkpoint:cp});
  }
- const counts=()=>{const c:any={pages_read:cp.read,imported:0,updated:0,awaiting_approval:0,unchanged:0,skipped:0,failed:0,duplicates:0};for(const p of cp.pages)if(c[p.outcome]!==undefined)c[p.outcome]++;else if(p.outcome==='duplicate')c.duplicates++;return c;};
+ // Retry (QA-2): a finished import that had failed pages runs again for those pages only. Refused pages are not retried.
+ if(cp.started&&cp.phase==='done'){
+  const again=cp.pages.filter((p:any)=>p.outcome==='failed');
+  cp.pages=cp.pages.filter((p:any)=>p.outcome!=='failed');
+  for(const p of again){
+   const url=p.requested_url||p.url,key=pageKey(url);
+   cp.done_keys=cp.done_keys.filter((k:string)=>k!==key&&k!==p.key);
+   cp.queue.push({url,depth:Number(p.depth)||0,...((p.source_id||p.refresh_source_id)&&mode==='refresh'?{source_id:p.refresh_source_id||p.source_id}:{})});
+  }
+  cp.read=Math.max(0,cp.read-again.length);cp.phase='reading';cp.retried=(Number(cp.retried)||0)+1;
+  await context.step('retrying '+again.length+' pages',{done:cp.read,total:Math.max(1,cp.read+cp.queue.length),checkpoint:cp});
+ }
+ const counts=()=>{const c:any={pages_read:cp.read,imported:0,updated:0,awaiting_approval:0,unchanged:0,skipped:0,refused:0,failed:0,duplicates:0};for(const p of cp.pages)if(c[p.outcome]!==undefined)c[p.outcome]++;else if(p.outcome==='duplicate')c.duplicates++;return c;};
  const total=()=>Math.max(1,Math.min(cap,cp.read+cp.queue.length));
  const save=(stage:string)=>context.step(stage,{done:Math.min(cp.read,total()),total:total(),checkpoint:cp});
  const record=(page:any)=>{cp.pages.push(page);if(cp.pages.length>limits.ceiling*3)cp.pages=cp.pages.slice(-limits.ceiling*3);};
@@ -249,15 +299,16 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   try{page=await fetchPage(item.url);}
   catch(error){
    if(error instanceof LeaseLost)throw error;// this worker no longer holds the job: stop, another resumes it
-   // The reader is rate limiting (429): put the page back once and wait for its Retry-After (at most 30 s).
+   // The reader is rate limiting (429): the page goes back to the front of the queue, due after the reader's
+   // Retry-After; it is not a page read and not a failure until MAX_PAGE_RETRIES are used.
    const retryAfter=Number((error as any)?.retryAfterMs);
-   if(Number.isFinite(retryAfter)&&!item.retried){cp.read--;cp.queue.unshift({...item,retried:true});cp.not_before=clock()+Math.min(MAX_RETRY_AFTER_MS,Math.max(0,retryAfter));await save('the reader is busy; trying again shortly');continue;}
-   record({url:item.url,outcome:'failed',reason:safeReason(error),...(item.source_id?{source_id:item.source_id}:{})});
+   if(Number.isFinite(retryAfter)&&(Number(item.retries)||0)<MAX_PAGE_RETRIES){cp.read--;cp.queue.unshift({...item,retries:(Number(item.retries)||0)+1});cp.not_before=clock()+Math.min(MAX_RETRY_AFTER_MS,Math.max(0,retryAfter));await save('the reader is busy; trying again shortly');continue;}
+   record({url:item.url,outcome:failedOutcome(error),reason:safeReason(error),depth:item.depth,...(item.source_id?{source_id:item.source_id}:{})});
    if(item.source_id)await service.entities.KnowledgeSource.update(item.source_id,{last_checked_at:new Date(clock()).toISOString(),refresh_error:'Could not extract this public page. Retry shortly; the existing knowledge is retained.'}).catch(()=>{});
    await save('could not read '+item.url);continue;
   }
   let final:string;
-  try{final=cleanPageUrl(page.url||item.url).href;}catch(error){record({url:item.url,outcome:'failed',reason:safeReason(error)});await save('could not read '+item.url);continue;}
+  try{final=cleanPageUrl(page.url||item.url).href;}catch(error){record({url:item.url,outcome:failedOutcome(error),reason:safeReason(error),depth:item.depth});await save('could not read '+item.url);continue;}
   if(mode==='site'&&!sameSite(final,cp.site)){record({url:item.url,outcome:'skipped',reason:'other_site',final_url:final});await save('skipping '+item.url);continue;}
   if(mode==='site'&&final!==cleanPageUrl(item.url).href){const finalRobots=await robotsFor(final);if(!robotsAllow(finalRobots,final)){record({url:item.url,outcome:'skipped',reason:'robots',final_url:final});await save('skipping '+item.url);continue;}}
   // The page's own canonical address, when it names one on the same site. The reader's readable text has no <head>, so
@@ -269,7 +320,7 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
    catch(error){if(error instanceof LeaseLost)throw error;}
   }
   let address=final;
-  const canonical=pageMeta(head,final).canonical_url;
+  const canonical=canonicalLink(head,final);
   if(canonical&&sameSite(canonical,final)){try{websiteUrl(canonical);address=cleanPageUrl(canonical).href;}catch{/* not a usable address: keep the address read */}}
   const key=pageKey(address);
   for(const k of [pageKey(final),key])if(k&&!cp.seen.includes(k))cp.seen.push(k);
@@ -279,16 +330,17 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   cp.done_keys.push(key);
   let result:any;
   try{
-   result=await lock(workspace.id,async()=>{
+   result=await lock(websitePagesLock(workspace.id),async()=>{
     const original=item.source_id?await service.entities.KnowledgeSource.get(item.source_id).catch(()=>null):null;
     if(item.source_id&&(!original||original.archived||original.workspace_id!==workspace.id))return {status:'gone'};
     return saveWebsitePage(client,workspace,original,{url:address,html:page.html},new Date(clock()).toISOString(),{matchExisting:true});
    });
   }catch(error){if(error instanceof LeaseLost)throw error;result={status:'unreadable',error:safeReason(error)};}
   if(result.status==='gone'){record({url:address,outcome:'skipped',reason:'removed'});await save('skipping '+address);continue;}
-  const outcome=OUTCOME[result.status]||'failed';
+  // A changed page is 'updated' only when its new version is in use; a replacement waiting for approval says so.
+  const outcome=result.status==='changed'&&result.source?.approved!==true?'awaiting_approval':OUTCOME[result.status]||'failed';
   const readable=stripHtml(page.html,address);
-  record({url:address,key,outcome,...(result.error?{reason:'Too little readable text on this page.'}:{}),source_id:result.source?.id||'',title:String(result.source?.title||readable.title||'').slice(0,160),
+  record({url:address,key,outcome,depth:item.depth,...(item.source_id?{refresh_source_id:item.source_id}:{}),...(result.error?{reason:'Too little readable text on this page.'}:{}),source_id:result.source?.id||'',title:String(result.source?.title||readable.title||'').slice(0,160),
    heading:mainHeading(head,address)||mainHeading(page.html,address),approved:result.source?.approved===true,...(address!==cleanPageUrl(item.url).href?{requested_url:item.url}:{})});
   await save('saved '+address);
  }
@@ -302,6 +354,7 @@ export async function runWebsiteImport(service:any,workspace:any,job:any,context
   retrieval=await retrievalCheck(service,workspace.id,fresh).catch(()=>({checked:0,found:0,pages:[],error:'The check could not run.'}));
   if(retrieval.checked)console.log(JSON.stringify({event:'website_import_retrieval',workspace:workspace.id,job:job.id,checked:retrieval.checked,found:retrieval.found}));
  }
+ cp.phase='done';await save(cancelled?'cancelled':'finished');
  const robotsNote=Object.values(cp.robots).some((r:any)=>r.status==='unreadable')?'robots_unreadable':'';
  return {mode,start_url:cp.site,max_pages:mode==='refresh'?null:cap,delay_ms:limits.delayMs,
   pages:cp.pages.map(({heading:_h,...p}:any)=>p),cap_reached:mode!=='refresh'&&cp.read>=cap&&unread>0,not_read:unread,robots:robotsNote,retrieval,
@@ -327,14 +380,31 @@ export function importRequest(body:any,env:any=process.env){
  return {payload:{mode:'site',start_url:start,max_pages},total:max_pages};
 }
 
+// QA-2: an import with pages that could not be read finishes as partly failed (Retry reads those pages again), or as
+// failed when nothing could be imported; a job whose only pages were refused (not a public address, or robots.txt)
+// finishes as failed with that reason. Otherwise it stays completed.
+export function jobOutcome(counts:any={}){
+ const good=['imported','updated','awaiting_approval','unchanged'].reduce((n,k)=>n+(Number(counts[k])||0),0);
+ const failed=Number(counts.failed)||0,refused=(Number(counts.refused)||0)+(Number(counts.skipped)||0);
+ if(failed)return {status:good?'partially_failed':'failed',error:failed+(failed===1?' page':' pages')+' could not be read. Retry reads '+(failed===1?'it':'them')+' again; pages already saved are kept.'};
+ if(!good&&refused)return {status:'failed',error:'Nothing could be imported: the address is not a public website address, or the site\'s robots.txt asks us not to read it.'};
+ return null;
+}
+async function settleOutcome(done:any){
+ const outcome=jobOutcome(done.result?.counts);
+ if(!outcome)return done;
+ return mutateJob(done.id,(row:any)=>row.status==='completed'?{status:outcome.status,stage:outcome.status,error:outcome.error,event:{kind:outcome.status}}:null);
+}
+
 // Build five: the job lane handler. Each claim reads at most one page per polite interval and then gives the lane back:
 // the job returns to the queue (available_at = when the next request may be made, attempts reset because it made
 // progress), so a long crawl never holds one of the platform's job lanes while it waits, and handover emails and
 // uploads for other customers are claimed in between. The checkpoint carries the crawl across claims and restarts.
 export async function runWebsiteImportJob(job:any,{service,owner,deps={}}:{service:any,owner:string,deps?:ImportDeps}){
  try{
-  return await runCheckpointedJob(job,{service,owner,failure:'The website could not be imported. Pages already saved are kept; try again.',
+  const done=await runCheckpointedJob(job,{service,owner,failure:'The website could not be imported. Pages already saved are kept; try again.',
    work:(workspace:any,context:any)=>runWebsiteImport(service,workspace,job,context,{...deps,yieldBetweenPages:true})});
+  return done?.status==='completed'?settleOutcome(done):done;
  }catch(error){
   if(!(error instanceof CrawlYield))throw error;
   const now=new Date().toISOString();
