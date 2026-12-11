@@ -124,3 +124,28 @@ Verdict: **NO-GO** on fb31e8f, because of one HIGH (I-1). The MEDIUMs below shou
 - **Schema and data.** The `website_import` value on the BackgroundJob type enum is JSON-schema only; `database/` is byte-identical to base and the generator reproduces it under any directory order and locale. No new table, so no numbered migration is needed. `.gitattributes` keeps SQL line endings as committed (CRLF).
 - **Help.** Plain UK English, no em dashes, the new `customer-users` article, and the website article matches the code (caps, rate, robots.txt, double read, resume, cancel).
 - **Tests and secrets.** New behaviour is covered. The `tenant-users` change ages links to pass the new cooldown, and the `spec31-serving` change pins the clock inside one rate-limit window; both have stated reasons and no assertion was loosened. No credentials were added: the e2e scripts print a seeded scratch password, as before, and the persona harness uses a dummy `sk-persona-not-a-key`.
+
+## Re-audit of e4b8847 (fixes for I-1 to I-6, QA-2, QA-3, U-4)
+
+### Findings from phase 2, rechecked
+- **I-1 (HIGH): fixed.** `ruleMatch` (`server/shared/website-import.ts`) is now a two-pointer wildcard match with no RegExp. Rules are capped at 500 per file and 500 characters each, and robots.txt at 500 KB. My adversarial run: 500 rules of 240 wildcards each against a 2,000-character path took 14 ms in total (fb31e8f: 6 wildcards on a 200-character path ran past 60 s).
+- **I-2 (MEDIUM): fixed.** Link, heading and canonical parsing take only the first 300 KB, find tags with forward searches, and skip tags over 2,000 characters. Hostile inputs with one `>` at the very end (my case, not in the builder's tests): `pageLinks` 6 ms, `mainHeading` 8 ms and `canonicalLink` 1 ms at 2 MB, and `stripHtml` 163 ms at the 300 KB the crawl passes it.
+- **I-3 (MEDIUM): fixed.** A reader 429 carries `retryAfterMs` (Retry-After, or 60 s), and the page goes back to the front of the queue without being counted, at most 5 times, each wait capped at 120 s. The job gives its lane back while it waits. GO-LIVE and help say whole-site import needs `JINA_API_KEY`. Remaining limit, accepted as LOW: a 429 on robots.txt still counts as unreadable, so that import reads only its start page and says why.
+- **I-4 (MEDIUM): fixed.** Every website page save (crawl, `ingestWebsite`, `manageWebsite`, daily check) takes `exclusive('website-pages:<workspace>')`. My check on the real store (SQLite): with that lock held, the lock keys of `manageLeadRequest`, `calendarBooking` and `manageVisitorMemory` (the workspace id, from `lockKeyFor`) were taken in 0.4, 0.1 and 0.0 ms, and a second page save waited until release. On SQL Server the two keys are separate `sp_getapplock` resources, and `exclusive()` uses the same resource inside or outside a request transaction, so the single-page import and the crawl now truly exclude each other (checked by reading; SQL Server not available here).
+  - **`manageWebsite` moved to UNLOCKED: accepted.** Every write it makes keeps a lock of its own. Queuing a job takes `job-enqueue:<workspace>` and checks for an active job. A single-page save takes the website pages lock. A refresh-error note is a one-row update, under that row's own lock. Before this change, discovery and single-page refresh held the whole-workspace lock (which lead forms and bookings also use) across a reader call of up to 45 s, so this is a strict improvement for visitor flows. The staff audit of a started import now runs outside a transaction; it was already best effort (`.catch`).
+- **I-5 (LOW, pre-existing): fixed, with one residual case.** `stripHtml` (`server/shared/knowledge.ts`) is rewritten with forward searches. My own differential fuzz against the old implementation: 100,000 random tag-heavy inputs, 0 differences. 2 MB hostile inputs: 9 to 155 ms for unclosed `<head`, `<title`, `<!--`, `<` and `<a`. **Residual (LOW, new note I-7):** the link loop calls `indexOf('>')` from every `<a` opener, so 2 MB of `<a ` followed by one `>` still takes 9.8 s. No current caller passes it more than 400,000 characters of untrusted input: the crawl passes at most 300 KB (163 ms), and pasted content in `ingestText` and `ingestWebsite` is capped at 400,000 characters and needs a signed-in customer (about 0.3 s). Fix when convenient: remember the last `>` found and reuse it while it is past the opener.
+- **I-6 (LOW): fixed.** Help says "Check for updates checks up to 1,000 imported pages".
+- **U-4: fixed.** "Resent" is judged per business, so a first invitation from one business is not recorded as a resend because another business invited the same person.
+
+### Owner constraint, rechecked
+- `stripHtml` runs when knowledge search is built for legacy HTML chunks (`readableChunks`, `knowledge-search.ts`), once per knowledge revision and cached, not per visitor turn. Output is byte-identical (fuzz above). Speed on ordinary content: 1 KB chunk 15 µs to 17 µs, 26 KB page 345 µs to 375 µs, about 10% slower, and only on a cache rebuild. QA's speed re-run on e4b8847 is the deciding measurement.
+- No persona, sector, greeting, holding-line or instant-reply file is changed. Gates below.
+
+### Gates on e4b8847 (Node 24.22.3, SQLite)
+R2_GATES_PENDING
+
+### QA final report
+R2_QA_PENDING
+
+### Verdict
+R2_VERDICT_PENDING
