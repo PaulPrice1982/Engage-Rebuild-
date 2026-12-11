@@ -23,6 +23,8 @@ import { widgetHostOrigin } from '@/lib/widget-origin';
 import { readMemoryToken, createMemoryToken, clearMemoryToken } from './visitorMemory';
 import { unlockAudio } from '@/lib/audioUnlock';
 import { notifyOff } from '@/lib/widgetSwitch';
+import { BRANDING_CHECK_MS, DEFAULT_AVATAR, logoSource, mergeBranding, showsLogo, widgetTheme } from './branding';
+import './branding.css';
 
 // Spec v3.2 C1: the one line a visitor sees and hears when the assistant is switched off during a conversation.
 export const SWITCHED_OFF_LINE = 'Sorry, this chat has been switched off.';
@@ -32,7 +34,6 @@ function sayLine(text){try{const speech=globalThis.speechSynthesis,Utterance=glo
 import { listenProactive, recordProactive, leadSaved } from './proactiveBridge';
 
 const APPOINTMENT_CLOSE_DELAY_MS = 10_000;
-const DEFAULT_AVATAR = '/brand/assistant-avatar-default.svg';
 const isConfirmedAppointment = data => {
   const form = data?.bd?.voiceForm;
   return form?.kind === 'appointment' && form.phase === 'complete' &&
@@ -191,6 +192,38 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
     if (framed) notifyOff();
   };
   const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else setError(message); };
+  // Build five (widget branding): the business's colour and logo as last reported. They start from the configuration
+  // the chat opened with and follow a newly saved colour or logo without a page reload (see the refresh below).
+  const [branding, setBranding] = useState(() => ({ accentColour: config.accentColour, logoUrl: config.logoUrl }));
+  useEffect(() => { setBranding({ accentColour: config.accentColour, logoUrl: config.logoUrl }); }, [config.accentColour, config.logoUrl]);
+  const theme = widgetTheme(branding.accentColour);
+  // A logo that fails to load (moved, deleted, blocked) falls back to the default avatar everywhere, as the launcher does.
+  const [brokenLogo, setBrokenLogo] = useState('');
+  const logo = logoSource(branding.logoUrl, brokenLogo, (() => { try { return window.location.origin; } catch { return ''; } })());
+  // The failed image switches at once; the state keeps every other logo in the chat on the default too. The default
+  // itself is never retried in a loop.
+  const logoFailed = event => { const image = event?.currentTarget; if (image && !String(image.src || '').endsWith(DEFAULT_AVATAR)) image.src = DEFAULT_AVATAR; if (branding.logoUrl) setBrokenLogo(branding.logoUrl); };
+  // Branding refresh: while the chat is open and its tab is visible, at most once every BRANDING_CHECK_MS (60 s) the
+  // chat reads the public widget configuration, the same cached GET the embed script already makes every 20 seconds
+  // on every page, which reports the saved colour and logo. Nothing is added to a reply or a message. A closed chat (the
+  // frame has no size) or a hidden tab sends nothing; returning to the tab checks at once if the last check is a
+  // minute old. The staff test chat (testHarness) does not check.
+  useEffect(() => {
+    if (testHarness || switchedOff || typeof fetch !== 'function' || typeof document === 'undefined' || typeof window === 'undefined') return undefined;
+    let stopped = false, last = now();
+    const open = () => !framed || (window.innerWidth > 0 && window.innerHeight > 0);
+    const check = () => {
+      if (stopped || document.visibilityState === 'hidden' || !open() || now() - last < BRANDING_CHECK_MS) return;
+      last = now();
+      fetch('/api/widget-config?key=' + encodeURIComponent(workspaceKey), { credentials: 'omit' })
+        .then(response => response.ok ? response.json() : null)
+        .then(data => { if (!stopped) setBranding(current => mergeBranding(current, data)); })
+        .catch(() => {});
+    };
+    const timer = setInterval(check, BRANDING_CHECK_MS / 4);
+    document.addEventListener('visibilitychange', check);
+    return () => { stopped = true; clearInterval(timer); document.removeEventListener('visibilitychange', check); };
+  }, [testHarness, switchedOff, framed, workspaceKey]);
   // v0.7 Proactive messages: the message the visitor engaged with on the page (if any), so the first reply and any lead
   // are counted once against its A/B variant, and a linked Conversation Web journey starts on the first turn.
   const proactiveRef = useRef(null);
@@ -416,7 +449,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   useEffect(()=>{
     if(!voiceActive||switchedOff||typeof fetch!=='function')return undefined;
     let stopped=false;
-    const check=()=>fetch('/api/widget-config?fresh=1&key='+encodeURIComponent(workspaceKey),{cache:'no-store',credentials:'omit'}).then(response=>response.ok?response.json():null).then(data=>{if(!stopped&&data?.status==='off')switchOff();}).catch(()=>{});
+    // The same answer carries the saved colour and logo, so a call also picks up new branding (no extra request).
+    const check=()=>fetch('/api/widget-config?fresh=1&key='+encodeURIComponent(workspaceKey),{cache:'no-store',credentials:'omit'}).then(response=>response.ok?response.json():null).then(data=>{if(stopped)return;if(data?.status==='off')switchOff();else setBranding(current=>mergeBranding(current,data));}).catch(()=>{});
     const timer=setInterval(check,VOICE_SWITCH_CHECK_MS);
     return ()=>{stopped=true;clearInterval(timer);};
   },[voiceActive,switchedOff,workspaceKey]);
@@ -615,13 +649,15 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   </div>;
 
   return (
-    <div className="flex h-full flex-col bg-background">
+    // Build five: the business's colour reaches every button, the visitor's messages, focus rings and links through the
+    // --primary, --ring and --kb-* variables (branding.js widgetTheme, branding.css).
+    <div className="kb-branded flex h-full flex-col bg-background" style={theme.style} data-accent={theme.accent} data-accent-fallback={theme.fallback?'true':undefined} data-accent-adjusted={theme.adjusted?'true':undefined}>
       {/* The header stays at the top of the chat's scrolling page (sticky, opaque), so on a very short sheet that scrolls
           the "AI assistant" disclosure is still on screen (audit, 09/12). */}
-      <header style={{borderTop:'3px solid '+(config.accentColour || '#0E1B2A')}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
+      <header style={{borderTop:'3px solid '+(theme.requested || theme.accent)}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
           {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
-          {<img src={config.logoUrl || DEFAULT_AVATAR} alt="" onError={event=>{const image=event.currentTarget;if(image&&!String(image.src||'').endsWith(DEFAULT_AVATAR))image.src=DEFAULT_AVATAR;}} className="h-9 w-9 rounded-full bg-white object-contain"/>}
+          {<img src={logo} alt="" data-header-logo="" onError={logoFailed} className="h-9 w-9 rounded-full bg-white object-contain"/>}
         </span>
         <div className="min-w-0 flex-1">
           <p className="truncate font-heading text-sm font-semibold leading-tight text-foreground">{config.agentName}</p>
@@ -669,8 +705,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       <div className="relative min-h-[max(96px,min(160px,22vh))] flex-1">
       <div ref={historyRef} role="log" aria-live="polite" aria-label="Conversation" onScroll={event=>{const box=event.currentTarget;if(!box.clientHeight)return;const up=box.scrollHeight-box.scrollTop-box.clientHeight>80;atLatestRef.current=!up;setScrolledUp(up);}} className="kb-scroll kb-history h-full space-y-4 overflow-y-scroll overscroll-contain px-4 py-4">
         {messages.map((message, index) => (
-          <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex justify-start'}>
-            <div className="max-w-[86%]">
+          <div key={index} className={message.role === 'visitor' ? 'flex justify-end' : 'flex items-start justify-start gap-2'}>
+            {/* Build five: the business logo beside each of the assistant's messages (decorative: the log already says who
+                is speaking). A live team member's message keeps its own look, with their name and no logo. */}
+            {showsLogo(message) && <img src={logo} alt="" aria-hidden="true" data-message-logo="" onError={logoFailed} className="mt-0.5 h-7 w-7 shrink-0 rounded-full border border-border bg-white object-contain"/>}
+            <div className="min-w-0 max-w-[86%]">
               <div
                 className={cn(
                   'whitespace-pre-wrap rounded-lg px-3.5 py-2.5 text-sm leading-relaxed',
@@ -701,8 +740,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
 
         {/* L8: no live region of its own: the conversation log around it already announces it once, as it appears. */}
         {busy && (restoring || slowReply) && (
-          <div data-holding="" className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
-            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
+          <div data-holding="" className="flex items-start gap-2">
+            <img src={logo} alt="" aria-hidden="true" data-message-logo="" onError={logoFailed} className="mt-0.5 h-7 w-7 shrink-0 rounded-full border border-border bg-white object-contain"/>
+            <div className="flex max-w-[85%] items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
+              <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" /> {restoring?'Restoring your conversation…':holdingLine}
+            </div>
           </div>
         )}
       </div>
@@ -756,7 +798,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
         </section>}
         {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}
-        <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[#0E1B2A]">
+        <div className="flex items-end gap-2 rounded-md border border-input px-3 py-2 focus-within:border-foreground focus-within:ring-2 focus-within:ring-[color:var(--kb-focus,#0E1B2A)]">
           {/* The message wraps onto new lines and the box grows upwards as you type (up to about six lines, then it
               scrolls), so the whole message stays visible. Enter sends; Shift+Enter starts a new line. */}
           <textarea
