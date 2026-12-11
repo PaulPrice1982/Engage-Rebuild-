@@ -13,6 +13,13 @@ Status: phase 1 complete (base studied, risks listed). Phase 2 verdict pending t
 - Widget: colour is validated on save (`/^#[0-9a-f]{6}$/i`) but `getWidgetConfig` returns `workspace.accent_colour` unvalidated; React applies it through a style object. Logo URL must be `https://` (`effectiveLogoUrl`); uploaded SVGs are sanitised in `shared/workspace-logo.ts`. The embed snippet revalidates both (`buildSnippet.js`).
 - Reply path: the static and dynamic import closure of converseWithAgent, chatWithAgent, visitorLive, live voice and instant replies is 200 files and includes `knowledge.ts`, `knowledge-search.ts`, `website.ts`, `website-workflow.ts`, `jobs.ts`, `access.ts`, `pilot.ts`, `staff-governance.ts`. A change in one of these is read at function level, not passed or failed by file name.
 
+## Base measurements (86ac2ea, Node 24.22.3, SQLite, this container)
+
+- `pnpm test`: 1,625 tests, 1,625 pass, 0 fail, 0 skipped (410 s).
+- `node --import tsx scripts/model-input-snapshot.ts`: PASS, model input identical to `evaluation/model-input-baseline.json` for 25 cases and 136 model requests.
+
+These are the reference figures for phase 2. A lower test count or a skipped test in the merged build needs a stated reason.
+
 ## Risks I will check in phase 2
 
 ### Owner's hard constraint (conversation speed, quality, knowledge use, flows, instant replies)
