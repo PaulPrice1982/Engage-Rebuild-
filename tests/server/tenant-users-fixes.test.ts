@@ -123,3 +123,19 @@ test('concurrent changes are serialised and re-read: a removed user stays remove
  assert.deepEqual([...saved.member_emails].sort(),['joiner3@users.invalid','p1@users.invalid']);assert.deepEqual(saved.admin_emails,['p2@users.invalid']);
  const kinds=(await events(ws.id)).map((e:any)=>e.action).sort();assert.deepEqual(kinds,['customer.user_added','customer.user_removed','customer.user_role_changed']);
 });
+
+// build5 fix U-4: a first invitation from a business is not a resend, even when another business has invited the person.
+test('a first invitation from a second business says sent, not sent again, and is audited as a first invitation',async()=>{
+ const email='first.from.b@users.invalid';const a=await customer({member_emails:[email]}),b=await customer({member_emails:[email]});
+ const adminA=await signIn(a.owner),adminB=await signIn(b.owner);
+ assert.equal((await tenant(adminA,{workspaceId:a.ws.id,action:'invite',email})).status,200);const linkA=tokenFrom(lastMailTo(email));
+ const r=await tenant(adminB,{workspaceId:b.ws.id,action:'invite',email});assert.equal(r.status,200);
+ assert.match(r.data.notice,/^Invitation sent\./);assert.doesNotMatch(r.data.notice,/again|no longer works/);
+ const event=(await events(b.ws.id)).find((e:any)=>e.action==='customer.user_invited');
+ assert.equal(detail(event).after.resent,false);assert.equal(detail(event).before,null);
+ assert.equal((await status(linkA)).status,'valid','A\'s link still works');
+ // A real resend from B is still reported as one.
+ await age(email);const again=await tenant(adminB,{workspaceId:b.ws.id,action:'invite',email});
+ assert.match(again.data.notice,/sent again/);const last=(await events(b.ws.id)).filter((e:any)=>e.action==='customer.user_invited').at(-1);
+ assert.equal(detail(last).after.resent,true);assert.equal(detail(last).before.invitation,'pending');
+});

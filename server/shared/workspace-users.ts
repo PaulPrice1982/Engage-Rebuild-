@@ -123,8 +123,11 @@ async function run(ctx:{base44:any,user:any,workspace:any,body:any,actor:UsersAc
   const stateBefore=registered?workspaceInvitationState(registered,mine,workspace.id):'none';
   const result=await base44.users.inviteUser(email,'user',{workspaceId:workspace.id,invitedBy:me,businessName:workspace.business_name});
   const before=registered?{email,invitation:stateBefore}:null;
-  await audit('customer.user_invited',before,{email,resent:!!registered,invitation:'pending',expires_at:result?.expires_at||''});
-  return json({notice:(registered?'Invitation sent again. The earlier invitation link no longer works.':'Invitation sent. The recipient follows the link in the email to set their password, then signs in with this email.')+' The link lasts '+INVITATION_DAYS+' days.'});
+  // build5 fix U-4: "resent" is judged for this business only. A first invitation from this business is not a resend,
+  // even when another business has already invited the same person (whose link keeps working).
+  const resent=stateBefore!=='none';
+  await audit('customer.user_invited',resent?before:null,{email,resent,invitation:'pending',expires_at:result?.expires_at||''});
+  return json({notice:(resent?'Invitation sent again. The earlier invitation link no longer works.':'Invitation sent. The recipient follows the link in the email to set their password, then signs in with this email.')+' The link lasts '+INVITATION_DAYS+' days.'});
  }
 
  if(action==='withdraw'){
