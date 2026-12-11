@@ -125,7 +125,7 @@ Verdict: **NO-GO** on fb31e8f, because of one HIGH (I-1). The MEDIUMs below shou
 - **Help.** Plain UK English, no em dashes, the new `customer-users` article, and the website article matches the code (caps, rate, robots.txt, double read, resume, cancel).
 - **Tests and secrets.** New behaviour is covered. The `tenant-users` change ages links to pass the new cooldown, and the `spec31-serving` change pins the clock inside one rate-limit window; both have stated reasons and no assertion was loosened. No credentials were added: the e2e scripts print a seeded scratch password, as before, and the persona harness uses a dummy `sk-persona-not-a-key`.
 
-## Re-audit of e4b8847 (fixes for I-1 to I-6, QA-2, QA-3, U-4)
+## Re-audit of the release candidate 4df7bf5 (e4b8847 plus bd612e7; fixes for I-1 to I-6, QA-2, QA-3, U-4)
 
 ### Findings from phase 2, rechecked
 - **I-1 (HIGH): fixed.** `ruleMatch` (`server/shared/website-import.ts`) is now a two-pointer wildcard match with no RegExp. Rules are capped at 500 per file and 500 characters each, and robots.txt at 500 KB. My adversarial run: 500 rules of 240 wildcards each against a 2,000-character path took 14 ms in total (fb31e8f: 6 wildcards on a 200-character path ran past 60 s).
@@ -141,11 +141,24 @@ Verdict: **NO-GO** on fb31e8f, because of one HIGH (I-1). The MEDIUMs below shou
 - `stripHtml` runs when knowledge search is built for legacy HTML chunks (`readableChunks`, `knowledge-search.ts`), once per knowledge revision and cached, not per visitor turn. Output is byte-identical (fuzz above). Speed on ordinary content: 1 KB chunk 15 µs to 17 µs, 26 KB page 345 µs to 375 µs, about 10% slower, and only on a cache rebuild. QA's speed re-run on e4b8847 is the deciding measurement.
 - No persona, sector, greeting, holding-line or instant-reply file is changed. Gates below.
 
-### Gates on e4b8847 (Node 24.22.3, SQLite)
-R2_GATES_PENDING
+### Gates (Node 24.22.3, SQLite; SQL Server not available)
+On e4b8847:
+- `pnpm test`: 1,690 tests, 1,690 pass, 0 fail, 0 skipped (fb31e8f 1,682; base 1,625).
+- `scripts/model-input-snapshot.ts`: PASS, 25 cases, 136 model requests, identical to the committed baseline.
+- `scripts/persona-snapshot.ts --base 86ac2ea`: PASS, persona identical to the pre-build commit for 256 cases (8 sectors), 1,092 model requests and the non-model outputs.
+- `pnpm test:workflows`: exit 0, no FAIL line.
+
+On 4df7bf5 (the only change since e4b8847: the default wait after a reader 429 with no Retry-After drops from 60 s to 10 s, still capped at 120 s and 5 retries; website-import code only, off the reply path; matching help, GO-LIVE and test wording, no em dashes): website-import, tenant-users, tenant-users-fixes, widget-branding and schema-determinism suites, 55 tests, 55 pass.
 
 ### QA final report
-R2_QA_PENDING
+Not yet published when this was written (`claude/build5-qa` does not exist yet). The GO below depends on it.
 
 ### Verdict
-R2_VERDICT_PENDING
+**Audit: no blocking finding on 4df7bf5.** Every HIGH and MEDIUM from phase 2 is fixed and verified. What remains is LOW: I-3's robots.txt 429 limit and I-7's residual `stripHtml` case, plus the pre-existing daily-check save under the workspace lock.
+
+**Release decision: GO, conditional on QA's final report for 4df7bf5 showing:**
+1. speed p95 within 5% of the base on every row;
+2. evaluation unchanged;
+3. no open HIGH or MEDIUM.
+
+If QA meets all three, this is GO. If it does not, NO-GO until it is resolved and re-checked. I will confirm here when the report is in.
