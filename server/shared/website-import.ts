@@ -47,7 +47,7 @@ export const SEARCH_RESULTS=10;
 export const MAX_CRAWL_DELAY_MS=10_000;
 export const MAX_RULE_CHARS=500,MAX_RULES=500;
 // A reader rate limit (HTTP 429) puts the page back in the queue, due after the reader's Retry-After (at most
-// MAX_RETRY_AFTER_MS; 60 s when it gives none), up to MAX_PAGE_RETRIES times. It is not counted as a page read.
+// MAX_RETRY_AFTER_MS; 10 s when it gives none), up to MAX_PAGE_RETRIES times. It is not counted as a page read.
 export const MAX_RETRY_AFTER_MS=120_000,MAX_PAGE_RETRIES=5;
 export const importLimits=(env:any=process.env)=>{
  const ceiling=Math.min(1000,Math.max(1,Math.floor(Number(env.ENGAGE_WEBSITE_IMPORT_MAX_PAGES))||200));
