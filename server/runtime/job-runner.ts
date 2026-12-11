@@ -1,7 +1,7 @@
 // Spec v3.1 UP-01b: runs background jobs, in server/worker.ts (separate worker processes) or, when ENGAGE_ROLE is
 // 'all' (one process, the pre-v3.1 layout), inside the API process. Bounded: ENGAGE_WORKER_CONCURRENCY jobs at once in
 // this process (default 1), on top of the per-customer and global limits enforced when a job is claimed.
-import {entities,atomic} from './store.ts';
+import {entities,exclusive} from './store.ts';
 import {integrations,extractDocument} from './integrations.ts';
 import {randomBytes} from 'node:crypto';
 import {PROCESS_ID} from './coordination.ts';
@@ -60,7 +60,7 @@ registerJobHandler('handover',(job,{service,owner})=>runCheckpointedJob(job,{ser
 // (shared/website-import.ts). The same workspace lock as the daily check guards each save.
 // Each claim reads one page and gives the lane back (see runWebsiteImportJob), so crawls never block other jobs.
 registerJobHandler('website_import',async(job,{service,owner})=>{
- const done=await runWebsiteImportJob(job,{service,owner,deps:{lock:(key,work)=>atomic(key,work)}});
+ const done=await runWebsiteImportJob(job,{service,owner,deps:{lock:(key,work)=>exclusive(key,work)}});
  if(done?.status==='completed'&&done.result?.approved_any)invalidateAnswerCache(job.workspace_id);
  return done;
 });

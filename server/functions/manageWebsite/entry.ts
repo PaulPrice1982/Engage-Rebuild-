@@ -49,7 +49,7 @@ export default async function(req,{enqueue=null}:{enqueue?:any}={}){
    return Response.json({error:'Could not extract this public page. It may block extraction or the service may be rate limited. Retry shortly or use single-page pasted content.'},{status:422});
   }
   // Build five: the same workspace lock as the website import job and the daily check (one source per page).
-  const lock=typeof service.atomic==='function'?service.atomic:(_key,run)=>run();
-  return lock(ws.id,()=>storeWebsitePage(base44,ws,original,page,now));
+  const pagesLock=service.exclusive||service.atomic,lock=typeof pagesLock==='function'?pagesLock:(_key,run)=>run();
+  return lock('website-pages:'+ws.id,()=>storeWebsitePage(base44,ws,original,page,now));
  }catch{return Response.json({error:'Website operation failed. Your existing knowledge has been retained.'},{status:500});}
 }
