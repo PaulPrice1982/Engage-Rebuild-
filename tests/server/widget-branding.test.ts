@@ -1,6 +1,7 @@
 // Build five (widget branding): the business's colour and logo across the visitor chat.
-// - widgetTheme: text on the accent always reaches WCAG AA (4.5:1); a colour that cannot is replaced by the navy
-//   default; links (4.5:1) and the focus ring (3:1) are checked against the chat's background.
+// - widgetTheme: text on the accent always reaches WCAG AA (4.5:1); a colour that cannot is darkened (same hue and
+//   saturation) until white text does; links (4.5:1) and the focus ring (3:1) are darkened the same way against the
+//   chat's background when the colour is too pale. Navy only when no valid colour is saved.
 // - mergeBranding: how the chat applies a /api/widget-config answer to the colour and logo it is showing.
 // - The chat (WidgetChat.jsx): the logo beside the assistant's messages with the default avatar on a load error, a live
 //   team member's messages without it, and the branding refresh kept off the reply path (one cached GET, at most once a
@@ -12,7 +13,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {AA_NON_TEXT,AA_TEXT,BRANDING_CHECK_MS,DEFAULT_ACCENT,DEFAULT_AVATAR,contrast,hslChannels,logoSource,mergeBranding,showsLogo,textOn,widgetTheme} from '../../src/components/widget/branding.js';
+import {AA_NON_TEXT,AA_TEXT,BRANDING_CHECK_MS,DEFAULT_ACCENT,DEFAULT_AVATAR,contrast,hslChannels,logoSource,safeLogoUrl,toHsl,fromHsl,mergeBranding,showsLogo,textOn,widgetTheme} from '../../src/components/widget/branding.js';
 
 const BACKGROUND='#F9FAFB';
 
@@ -33,19 +34,29 @@ test('widgetTheme: a dark brand colour keeps white text, a bright one gets navy 
  const yellow=widgetTheme('#FFD400');
  assert.equal(yellow.accent,'#FFD400');assert.equal(yellow.text,DEFAULT_ACCENT);assert.equal(yellow.fallback,false);
  assert.ok(contrast(yellow.accent,yellow.text)>=AA_TEXT);
- assert.equal(yellow.link,DEFAULT_ACCENT,'yellow links would be unreadable on white: navy');
- assert.equal(yellow.focus,DEFAULT_ACCENT,'a yellow ring would not reach 3:1: navy');
+ assert.equal(yellow.adjusted,false,'the buttons keep the yellow itself');
+ for(const [use,min] of [['link',AA_TEXT],['focus',AA_NON_TEXT]] as const){
+  assert.notEqual(yellow[use],'#FFD400',use+': yellow on white would be unreadable');
+  assert.notEqual(yellow[use],DEFAULT_ACCENT,use+': a darker yellow, not navy');
+  assert.ok(contrast(yellow[use],BACKGROUND)>=min,use);
+  assert.ok(Math.abs(toHsl(yellow[use]).h-toHsl('#FFD400').h)<=2,use+': same hue');
+ }
  assert.equal(yellow.style['--primary'],hslChannels('#FFD400'));
  assert.equal(yellow.style['--primary-foreground'],hslChannels(DEFAULT_ACCENT));
 });
 
-test('widgetTheme: a colour that cannot reach 4.5:1 with white or navy text falls back to the navy default',()=>{
- for(const grey of ['#777777','#7F7F7F','#E0457B']){
-  assert.ok(contrast(grey,'#FFFFFF')<AA_TEXT&&contrast(grey,DEFAULT_ACCENT)<AA_TEXT,grey+' is a true mid tone');
-  const theme=widgetTheme(grey);
-  assert.equal(theme.fallback,true,grey);assert.equal(theme.accent,DEFAULT_ACCENT);assert.equal(theme.text,'#FFFFFF');
-  assert.equal(theme.requested,grey.toUpperCase(),'the header border still shows the configured colour');
+test('widgetTheme: a mid colour that cannot reach 4.5:1 with white or navy text is darkened, keeping its hue; navy only when none is saved',()=>{
+ for(const mid of ['#777777','#7F7F7F','#E0457B']){
+  assert.ok(contrast(mid,'#FFFFFF')<AA_TEXT&&contrast(mid,DEFAULT_ACCENT)<AA_TEXT,mid+' is a true mid tone');
+  const theme=widgetTheme(mid),before=toHsl(mid),after=toHsl(theme.accent);
+  assert.equal(theme.fallback,false,mid);assert.equal(theme.adjusted,true,mid);assert.equal(theme.text,'#FFFFFF');
+  assert.notEqual(theme.accent,DEFAULT_ACCENT,mid+': a darker shade of the colour, not navy');
+  assert.ok(contrast(theme.accent,'#FFFFFF')>=AA_TEXT,mid);
+  assert.ok(Math.abs(after.h-before.h)<=2&&Math.abs(after.s-before.s)<=0.03,mid+': same hue and saturation '+JSON.stringify({before,after}));
+  assert.ok(after.l<before.l&&before.l-after.l<=0.08,mid+': only slightly darker ('+theme.accent+')');
+  assert.equal(theme.requested,mid.toUpperCase(),'the header border still shows the configured colour');
  }
+ assert.equal(widgetTheme('#7F7F7F').accent,'#757575');
  for(const bad of [undefined,'','red','#12345','#GGGGGG','javascript:alert(1)','#0E1B2A;background:url(x)']){
   const theme=widgetTheme(bad);
   assert.equal(theme.accent,DEFAULT_ACCENT,String(bad));assert.equal(theme.fallback,true);assert.equal(theme.requested,'');
@@ -62,6 +73,12 @@ test('widgetTheme: every colour in a sweep meets AA for text on the accent, link
   assert.ok(contrast(theme.link,BACKGROUND)>=AA_TEXT,'link for #'+r+g+b);
   assert.ok(contrast(theme.focus,BACKGROUND)>=AA_NON_TEXT,'focus ring for #'+r+g+b);
   assert.equal(theme.text,textOn(theme.accent));
+  assert.equal(theme.fallback,false,'a valid colour never falls back to navy');
+  // The browser draws exactly the checked colour: the HSL variables convert back to the same #rrggbb.
+  for(const [name,hex] of [['--primary',theme.accent],['--primary-foreground',theme.text],['--ring',theme.focus]] as const){const [h,sat,l]=String((theme.style as any)[name]).replace(/%/g,'').split(' ').map(Number);assert.equal(fromHsl({h,s:sat/100,l:l/100}),hex,name+' for #'+r+g+b);}
+  const requested='#'+r+g+b;
+  if(contrast(requested,'#FFFFFF')>=AA_TEXT||contrast(requested,DEFAULT_ACCENT)>=AA_TEXT)assert.equal(theme.accent,requested,'a readable colour is kept as it is: '+requested);
+  else{assert.equal(theme.adjusted,true);assert.ok(toHsl(theme.accent).l<toHsl(requested).l,'darker: '+requested);}
  }
  assert.equal(checked,1000);
 });
@@ -72,6 +89,11 @@ test('logoSource and showsLogo: the logo with the default avatar after a load er
  assert.equal(logoSource(url,url),DEFAULT_AVATAR,'a broken logo falls back to the default avatar');
  assert.equal(logoSource('https://cdn.example.invalid/new.png',url),'https://cdn.example.invalid/new.png','a new logo is tried again');
  assert.equal(logoSource('',''),DEFAULT_AVATAR);
+ // Only https, an Engage path or the chat's own origin is ever drawn.
+ for(const bad of ['javascript:alert(1)','data:image/svg+xml,<svg onload=alert(1)>','http://evil.example/x.png','//evil.example/x.png',' vbscript:x'])assert.equal(logoSource(bad,''),DEFAULT_AVATAR,bad);
+ assert.equal(safeLogoUrl('/api/logo/w1/'+'a'.repeat(32)+'.png'),'/api/logo/w1/'+'a'.repeat(32)+'.png');
+ assert.equal(safeLogoUrl('http://localhost:5173/api/logo/w1/x.png','http://localhost:5173'),'http://localhost:5173/api/logo/w1/x.png','the local copy\'s own origin');
+ assert.equal(safeLogoUrl('http://localhost:9999/x.png','http://localhost:5173'),'');
  assert.equal(showsLogo({role:'agent',content:'Hello'}),true);
  assert.equal(showsLogo({role:'agent',content:'Hi, I am Sam',author:'Sam',liveId:'m1'}),false,'a live team member keeps their own treatment');
  assert.equal(showsLogo({role:'agent',content:'Sam has joined',author:'',liveId:'m2'}),false,'live handover notices too');

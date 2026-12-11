@@ -9,8 +9,9 @@
 // the machine. Checks:
 //  - every assistant message (greeting, disclosure, reply, holding line) has the logo beside it, and the visitor's
 //    messages do not; nothing overflows sideways at 390px; a logo that fails to load shows the default avatar;
-//  - the visitor's bubble and Send use the colour with text of at least 4.5:1, the focus outline follows it, and a
-//    colour that cannot reach 4.5:1 is replaced by navy;
+//  - the visitor's bubble and Send use the colour with text of at least 4.5:1 and the focus outline follows it; a mid
+//    colour that cannot reach 4.5:1 (#7F7F7F, #E0457B) is shown slightly darker with white text, and a pale one
+//    (#FFD400) keeps its colour with navy text while the focus outline uses a darker shade of it;
 //  - after staff save a new colour and logo, the open chat shows them at its next check (the browser clock is moved
 //    on, not waited for), with no request to the configuration during a reply and no check more often than once a
 //    minute.
@@ -23,7 +24,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {contrast,DEFAULT_ACCENT} from '../src/components/widget/branding.js';
+import {contrast,widgetTheme} from '../src/components/widget/branding.js';
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const apiPort=Number(process.env.E2E_API_PORT||3134),webPort=Number(process.env.E2E_WEB_PORT||5234);
@@ -105,7 +106,7 @@ try{
 
  // 2. The colour: the visitor's bubble, Send and the focus outline; readable text.
  const colours=async()=>page.evaluate(()=>{const visitor=document.querySelector('.rounded-br-sm'),send=document.querySelector('button[aria-label="Send"]'),root=document.querySelector('.kb-branded');
-  return {bubble:getComputedStyle(visitor).backgroundColor,bubbleText:getComputedStyle(visitor).color,send:getComputedStyle(send).backgroundColor,accent:root.getAttribute('data-accent'),fallback:root.getAttribute('data-accent-fallback'),header:document.querySelector('header').style.borderTopColor};});
+  return {bubble:getComputedStyle(visitor).backgroundColor,bubbleText:getComputedStyle(visitor).color,send:getComputedStyle(send).backgroundColor,accent:root.getAttribute('data-accent'),fallback:root.getAttribute('data-accent-fallback'),adjusted:root.getAttribute('data-accent-adjusted'),header:document.querySelector('header').style.borderTopColor};});
  let seen=await colours();
  check(seen.bubble===rgb('#7A1F3D')&&seen.send===rgb('#7A1F3D'),'the visitor\'s bubble and Send use the business colour',JSON.stringify(seen));
  check(contrast(hexOf(seen.bubble),hexOf(seen.bubbleText))>=4.5,'text on the colour is at least 4.5:1',seen.bubbleText);
@@ -113,28 +114,38 @@ try{
  const outline=await page.evaluate(()=>getComputedStyle(document.activeElement).outlineColor);
  check(outline===rgb('#7A1F3D'),'the keyboard focus outline follows the colour',outline);
 
- // 3. Staff save a pale grey that cannot reach 4.5:1 and a new logo: the open chat follows at its next check.
+ // 3. Staff save a mid grey that cannot reach 4.5:1 and a new logo: the open chat follows at its next check.
  await save(seeded.id,{accent_colour:'#7F7F7F',logo_url:LOGO_B});
  await wait(1500);// the configuration cache's epoch is read at most once a second
  const before=configChecks.length;
  await page.clock.runFor(30_000);await wait(300);
  check(configChecks.length===before,'no check sooner than a minute after the chat opened');
  await page.clock.runFor(46_000);
- await until(async()=>(await colours()).accent===DEFAULT_ACCENT,15000,'the new colour').catch(()=>{});
+ await until(async()=>(await colours()).accent===widgetTheme('#7F7F7F').accent,15000,'the new colour').catch(()=>{});
  seen=await colours();
  check(configChecks.length-before===1&&!configChecks[configChecks.length-1].url.includes('fresh=1'),'one cached configuration check after a minute',configChecks.slice(before).map(c=>c.url).join(' '));
- check(seen.fallback==='true'&&seen.bubble===rgb(DEFAULT_ACCENT)&&seen.header===rgb('#7F7F7F'),'a colour that cannot reach 4.5:1 falls back to navy (the header line keeps the saved colour)',JSON.stringify(seen));
+ const midCheck=(hex,label)=>{const want=widgetTheme(hex).accent;check(seen.adjusted==='true'&&!seen.fallback&&want!=='#0E1B2A'&&seen.bubble===rgb(want)&&seen.send===rgb(want)&&contrast(hexOf(seen.bubble),hexOf(seen.bubbleText))>=4.5&&seen.header===rgb(hex),label+' '+hex+' is shown slightly darker ('+want+') with white text of at least 4.5:1, not navy; the header line keeps the saved colour',JSON.stringify(seen));};
+ midCheck('#7F7F7F','a mid grey');
  await until(async()=>page.evaluate(()=>[...document.querySelectorAll('[data-message-logo]')].every(i=>i.getAttribute('src')==='https://logo.example.invalid/second.svg'&&i.complete&&i.naturalWidth>0)),15000,'the new logo').then(()=>check(true,'the new logo replaces the old one beside every message, with no reload'),error=>check(false,'the new logo replaces the old one beside every message, with no reload',error.message));
  await shot('refreshed');
 
- // 4. A logo that fails to load: the default avatar everywhere, without a loop.
- await save(seeded.id,{accent_colour:'#7A1F3D',logo_url:LOGO_BROKEN});
- await wait(21_500);// past the 20-second browser cache of the configuration answer
- await page.clock.runFor(76_000);
+ // 4. A mid pink and a logo that fails to load: the default avatar everywhere, without a loop.
+ const nextCheck=async fields=>{await save(seeded.id,fields);await wait(21_500);/* past the 20-second browser cache of the configuration answer */await page.clock.runFor(76_000);};
+ await nextCheck({accent_colour:'#E0457B',logo_url:LOGO_BROKEN});
+ await until(async()=>(await colours()).accent===widgetTheme('#E0457B').accent,15000,'the pink').catch(()=>{});
+ seen=await colours();midCheck('#E0457B','a mid pink');
  await until(async()=>page.evaluate(()=>[...document.querySelectorAll('[data-message-logo],[data-header-logo]')].every(i=>i.getAttribute('src')==='/brand/assistant-avatar-default.svg')),15000,'the default avatar').then(()=>check(true,'a logo that fails to load shows the default avatar in the header and beside every message'),error=>check(false,'a logo that fails to load shows the default avatar in the header and beside every message',error.message));
- seen=await colours();
- check(seen.bubble===rgb('#7A1F3D'),'a readable colour saved again is applied again',JSON.stringify(seen));
  await shot('fallback-logo');
+ // 5. A pale yellow: the buttons keep it with navy text; the focus outline is a darker yellow that reaches 3:1.
+ await nextCheck({accent_colour:'#FFD400'});
+ await until(async()=>(await colours()).accent==='#FFD400',15000,'the yellow').catch(()=>{});
+ seen=await colours();
+ const yellow=widgetTheme('#FFD400');
+ check(seen.bubble===rgb('#FFD400')&&seen.send===rgb('#FFD400')&&seen.bubbleText===rgb('#0E1B2A')&&!seen.adjusted&&contrast('#FFD400',hexOf(seen.bubbleText))>=4.5,'a pale yellow keeps its colour on the buttons with navy text',JSON.stringify(seen));
+ await page.locator('button[aria-label="Talk to a person"]').focus();await page.keyboard.press('Shift+Tab');await page.keyboard.press('Tab');
+ const paleOutline=await page.evaluate(()=>getComputedStyle(document.activeElement).outlineColor);
+ check(paleOutline===rgb(yellow.focus)&&yellow.focus!=='#0E1B2A'&&contrast(yellow.focus,'#F9FAFB')>=3,'the focus outline is a darker yellow ('+yellow.focus+') that reaches 3:1, not navy',paleOutline);
+ await shot('yellow');
  await context.close();
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}
 finally{await browser?.close().catch(()=>{});await stopAll();rmSync(dir,{recursive:true,force:true});}

@@ -3,9 +3,10 @@
 //
 // Colour: the configured accent colour fills the buttons and the visitor's message bubbles, draws the focus ring and
 // colours links. Text on the accent is white or navy, whichever contrasts more, and must reach WCAG AA (4.5:1). A colour
-// that cannot reach 4.5:1 with either is replaced by the navy default for every use, so no text becomes hard to read.
-// The focus ring needs 3:1 against the chat's background and links need 4.5:1; where the accent falls short of those
-// (a pale colour) that one use stays navy while the buttons still take the accent.
+// that cannot reach 4.5:1 with either (a mid grey, a mid pink) is darkened in small steps, keeping its hue and
+// saturation, until white text on it reaches 4.5:1. Links need 4.5:1 and the focus ring 3:1 against the chat's
+// background; a colour too pale for those (a yellow) is darkened the same way for that use only, while the buttons keep
+// the colour itself with navy text. The navy default is used only when no valid #rrggbb colour is saved.
 export const DEFAULT_ACCENT = '#0E1B2A';
 export const DEFAULT_AVATAR = '/brand/assistant-avatar-default.svg';
 export const AA_TEXT = 4.5;
@@ -42,32 +43,58 @@ export function textOn(accent) {
   return contrast(accent, WHITE) >= contrast(accent, DEFAULT_ACCENT) ? WHITE : DEFAULT_ACCENT;
 }
 
-// "H S% L%" for Tailwind's hsl(var(--primary)) variables.
-export function hslChannels(hex) {
+// Hue (degrees), saturation and lightness (0 to 1) of a #rrggbb colour.
+export function toHsl(hex) {
   const [r, g, b] = channels(hex).map(c => c / 255);
   const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
   let h = 0, s = 0;
   if (d) {
     s = d / (1 - Math.abs(2 * l - 1));
     h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-    h = Math.round(h * 60); if (h < 0) h += 360;
+    h *= 60; if (h < 0) h += 360;
   }
-  const round = value => Math.round(value * 1000) / 10;
-  return `${h} ${round(s)}% ${round(l)}%`;
+  return { h, s, l };
 }
 
-// Everything the chat draws from the configured colour. `fallback` is true when the configured colour was missing,
-// malformed or could not reach 4.5:1 with either text colour, and the navy default is used instead.
+export function fromHsl({ h, s, l }) {
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return '#' + [r, g, b].map(v => Math.round(Math.min(1, Math.max(0, v + m)) * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+// "H S% L%" for Tailwind's hsl(var(--primary)) variables, precise enough that the browser draws exactly the #rrggbb
+// whose contrast was checked (a darkened colour sits just over 4.5:1, so a rounding step could take it under).
+export function hslChannels(hex) {
+  const { h, s, l } = toHsl(hex);
+  const round = value => Math.round(value * 1000) / 1000;
+  return `${round(h % 360)} ${round(s * 100)}% ${round(l * 100)}%`;
+}
+
+// The colour itself if `passes` already holds, else the same hue and saturation made darker one lightness point at a
+// time until it does. Darker always contrasts more with white and the near-white background, so this ends by black.
+export function darkenUntil(hex, passes) {
+  if (passes(hex)) return hex;
+  const hsl = toHsl(hex);
+  for (let l = Math.round(hsl.l * 100) - 1; l >= 0; l--) {
+    const candidate = fromHsl({ ...hsl, l: l / 100 });
+    if (passes(candidate)) return candidate;
+  }
+  return '#000000';
+}
+
+// Everything the chat draws from the configured colour. `fallback` is true only when no valid colour is saved (the
+// navy default is used); `adjusted` is true when the buttons use a darker shade of the colour for readable text.
 export function widgetTheme(configured) {
   const requested = validAccent(configured) ? String(configured).trim().toUpperCase() : '';
+  const fallback = !requested;
   let accent = requested || DEFAULT_ACCENT;
   let text = textOn(accent);
-  const fallback = !requested || contrast(accent, text) < AA_TEXT;
-  if (fallback) { accent = DEFAULT_ACCENT; text = WHITE; }
-  const link = contrast(accent, CHAT_BACKGROUND) >= AA_TEXT ? accent : DEFAULT_ACCENT;
-  const focus = contrast(accent, CHAT_BACKGROUND) >= AA_NON_TEXT ? accent : DEFAULT_ACCENT;
+  const adjusted = contrast(accent, text) < AA_TEXT;
+  if (adjusted) { accent = darkenUntil(accent, colour => contrast(colour, WHITE) >= AA_TEXT); text = WHITE; }
+  const link = darkenUntil(accent, colour => contrast(colour, CHAT_BACKGROUND) >= AA_TEXT);
+  const focus = darkenUntil(accent, colour => contrast(colour, CHAT_BACKGROUND) >= AA_NON_TEXT);
   return {
-    accent, text, link, focus, fallback, requested,
+    accent, text, link, focus, fallback, adjusted, requested,
     // CSS custom properties for the chat's root element (typed for React's style prop).
     style: /** @type {import('react').CSSProperties} */ ({
       '--primary': hslChannels(accent), '--primary-foreground': hslChannels(text), '--ring': hslChannels(focus),
@@ -76,8 +103,16 @@ export function widgetTheme(configured) {
   };
 }
 
-// The logo to draw: the configured one unless it failed to load, else the default avatar.
-export const logoSource = (logoUrl, broken) => (logoUrl && logoUrl !== broken ? logoUrl : DEFAULT_AVATAR);
+// Only an https address, a path on Engage itself or an address on the chat's own origin is drawn (the server sends
+// nothing else; this is a second guard so a stored value can never become a script or data address in the chat).
+export function safeLogoUrl(value, origin = '') {
+  const url = String(value || '').trim();
+  if (/^https:\/\//i.test(url) || /^\/(?!\/)/.test(url)) return url;
+  try { return origin && new URL(url).origin === origin ? url : ''; } catch { return ''; }
+}
+
+// The logo to draw: the configured one (if safe) unless it failed to load, else the default avatar.
+export const logoSource = (logoUrl, broken, origin = '') => { const safe = safeLogoUrl(logoUrl, origin); return safe && safe !== broken ? safe : DEFAULT_AVATAR; };
 
 // Messages that carry the business logo: the assistant's own replies and notices. A live team member's message (it has
 // an author and arrives through the live handover) keeps its own treatment, with the person's name and no logo.
