@@ -15,10 +15,13 @@ export const SWITCHED_OFF_LINE='Sorry, this chat has been switched off.';
 export const SWITCHED_OFF_ERROR=SWITCHED_OFF_LINE;
 export const DETENT_CONTACT='Contact your Detent account manager to switch it back on.';
 export const PLATFORM_SWITCH='assistant_platform_switch';
-// The public widget configuration may be cached for this long; the embed script re-checks on a shorter cycle and when
-// the launcher is opened, so a change reaches the website well inside the 60 seconds the specification allows.
-export const WIDGET_CONFIG_MAX_AGE_S=20;
-export const EMBED_RECHECK_MS=20_000;
+// The public widget configuration may be cached for this long. Build six (15/12/2026): the cache (10 s) is shorter than
+// the embed script's re-check (15 s, buildSnippet.js CHECK_MS), so every re-check reaches the server. Before, both were
+// 20 s, so one cached answer could be reused and a change could take two cycles (up to about 40 s). A switch now
+// reaches a page within about 15 s, and within about 20 s for code copied earlier (it re-checks every 20 s). Each open
+// page makes one request every 15 s, against one every 20 to 40 s before.
+export const WIDGET_CONFIG_MAX_AGE_S=10;
+export const EMBED_RECHECK_MS=15_000;
 // Each serving process keeps the platform switch for at most this long, so one database read serves a burst of turns.
 const PLATFORM_TTL_MS=2_000;
 const REASON_MAX=500;

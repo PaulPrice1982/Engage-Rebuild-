@@ -32,7 +32,17 @@ try{
  const vite=await createVite({configFile:new URL('../vite.config.js',import.meta.url).pathname,logLevel:'error',server:{host:'127.0.0.1',port:VITE_PORT,strictPort:true,proxy:{'/api':`http://127.0.0.1:${API_PORT}`}}});
  await vite.listen();stops.push(()=>vite.close());
  // The customer's website: a plain page on its own origin with the embed snippet.
- const site=createHttpServer((req,res)=>{res.setHeader('content-type','text/html');res.end('<!doctype html><html><head><title>Customer site</title></head><body><h1>Customer website</h1>'+buildSnippet(APP,workspace.embed_key)+'</body></html>');});
+ // Build six (15/12/2026): /old serves the embed code as copied before the switch-off timing change (re-check every
+ // 20 s; an open chat keeps its launcher until it is closed), rebuilt from today's code by putting back the three
+ // changed parts. Each replacement must match exactly once, so this fails loudly if the snippet changes again.
+ const oldSnippet=()=>{let code=buildSnippet(APP,workspace.embed_key);
+  for(const [now,then] of [['var CHECK_MS = 15000;','var CHECK_MS = 20000;'],
+   ["function apply(state, fromChat) {\nif (state === 'on') { removeOnClose = false; if (offSeen) { offSeen = false; layout(); } draw(); }\nelse if (state === 'off' && host) { if (open) { removeOnClose = true; offSeen = true; layout(); if (!fromChat) post('detent:off'); } else remove(); }","function apply(state) {\nif (state === 'on') { removeOnClose = false; draw(); }\nelse if (state === 'off' && host) { if (open) { removeOnClose = true; post('detent:off'); } else remove(); }"],
+   ["if (e.data === 'detent:off') apply('off', true);","if (e.data === 'detent:off') apply('off');"],
+   ["button.style.display=offSeen||s||m?'none':'flex';","button.style.display=s||m?'none':'flex';"]]){
+   const parts=code.replace(/\r\n/g,'\n').split(now);assert.equal(parts.length,2,'old embed code: '+now.slice(0,40));code=parts.join(then);}
+  return code;};
+ const site=createHttpServer((req,res)=>{res.setHeader('content-type','text/html');res.end('<!doctype html><html><head><title>Customer site</title></head><body><h1>Customer website</h1>'+(req.url==='/old'?oldSnippet():buildSnippet(APP,workspace.embed_key))+'</body></html>');});
  site.listen(0,'127.0.0.1');await new Promise(r=>site.once('listening',r));stops.push(()=>new Promise(r=>site.close(r)));
  const SITE='http://127.0.0.1:'+site.address().port;
  const workspace=await store.entity('Workspace').create({business_name:'Browser kill switch customer',owner_email:'owner@example.invalid',contact_email:'owner@example.invalid',embed_key:'kb_browserkillswitch0001',status:'active',customer_state:'active',access_mode:'public',allowed_origins:[SITE],voice_enabled:true,voice_provider:'openai',agent_name:'Assistant',greeting:'Hello, how can I help?',placeholder:'Ask a question…'});
@@ -82,7 +92,10 @@ try{
    const r=await apiCall(name,body);check(r.status===403&&r.data.switchedOff===true,label+': '+name+' refuses');
   }
   // Closing the switched-off chat removes the launcher at once; it never comes back while off.
-  await launcher.click();
+  // Changed 15/12/2026 (build six switch-off timing): the launcher is now hidden as soon as the switch is seen, as the
+  // coordinator asked, so it can no longer be pressed to close the chat; the chat's own Close chat button is used.
+  check(!(await launcher.isVisible()),label+': the launcher is hidden as soon as the chat is switched off');
+  await frame.getByRole('button',{name:'Close chat'}).click();
   const gone=Date.now()-offAt;await waitFor(launcherGone,label+': launcher removed');
   check(gone<=60_000,label+': the launcher disappeared '+Math.round((Date.now()-offAt)/1000)+' s after switching off');
   await page.waitForTimeout(1500);check(await launcherGone(),label+': nothing is drawn while off (no button, no box, no error)');
@@ -100,6 +113,53 @@ try{
  const offAt=Date.now();await switches[0][1](false);
  await waitFor(launcherGone,'idle launcher removed');check(Date.now()-offAt<=60_000,'an idle launcher disappears '+Math.round((Date.now()-offAt)/1000)+' s after switching off, with no visitor action');
  await switches[0][1](true);await waitFor(launcherShown,'idle launcher restored');check(true,'and returns when switched back on');
+ // Build six (15/12/2026): switch-off timing with a typed chat open and with no chat, for today's embed code and for
+ // code copied earlier. Each case switches off just after the page's own re-check (the worst moment), so the times are
+ // close to the longest a visitor can see. Go-live promises about 20 seconds.
+ const timings=[];
+ const afterRecheck=async(p)=>{await p.waitForRequest(r=>r.url().includes('/api/widget-config?')&&!r.url().includes('fresh=1'),{timeout:30_000});};
+ const timed=async(p,fn,label,limitMs)=>{const started=Date.now();while(Date.now()-started<limitMs){if(await fn().catch(()=>false))return Date.now()-started;await p.waitForTimeout(100);}throw Error(label+' did not happen within '+limitMs+' ms');};
+ for(const [code,path,recheck] of [['today\'s embed code','/',kill.EMBED_RECHECK_MS],['embed code copied before 15/12/2026','/old',20_000]]){
+  const p=await context.newPage();await p.goto(SITE+path);
+  const button=p.locator('#detent-engage-widget button'),chat=p.frameLocator('#detent-engage-chat-panel iframe');
+  const gone=async()=>(await p.locator('#detent-engage-widget').count())===0;
+  await timed(p,()=>button.isVisible(),code+': launcher',30_000);
+  // A typed chat open (no voice).
+  await button.click();await chat.getByLabel('Your question').waitFor({timeout:30_000});
+  await afterRecheck(p);let offAt=Date.now();await switches[0][1](false);
+  const [line,hidden]=await Promise.all([timed(p,async()=>(await chat.getByText(kill.SWITCHED_OFF_LINE).count())>0,code+': switched-off line',recheck+10_000),
+   path==='/'?timed(p,async()=>!(await button.isVisible()),code+': launcher hidden',recheck+10_000):Promise.resolve(null)]);
+  check(line<=recheck+2_000,code+', typed chat open: "'+kill.SWITCHED_OFF_LINE+'" shown '+(line/1000).toFixed(1)+' s after switching off');
+  if(path==='/'){
+   check(hidden<=recheck+2_000,code+', typed chat open: launcher hidden '+(hidden/1000).toFixed(1)+' s after switching off');
+   timings.push([code,'typed chat open',line,hidden]);
+  }else{
+   check(await button.isVisible(),code+', typed chat open: the launcher stays until the chat is closed, as before');
+   timings.push([code,'typed chat open',line,null]);
+  }
+  await chat.getByRole('button',{name:'Close chat'}).click();
+  const removed=await timed(p,gone,code+': removed on close',5_000);check(removed<=2_000,code+': closing the switched-off chat removes everything in '+removed+' ms');
+  await switches[0][1](true);await timed(p,()=>button.isVisible(),code+': launcher restored',recheck+10_000);
+  // The chat learns first: the visitor sends a message just after the page's re-check. The refusal shows the line and
+  // the chat tells the snippet (detent:off from its own frame), so today's code hides the launcher at once.
+  await button.click();await chat.getByLabel('Your question').waitFor({timeout:30_000});
+  await afterRecheck(p);offAt=Date.now();await switches[0][1](false);
+  await chat.getByLabel('Your question').fill('Are you open today?');await chat.getByLabel('Your question').press('Enter');
+  const pressedAt=Date.now()-offAt;await timed(p,async()=>(await chat.getByText(kill.SWITCHED_OFF_LINE).count())>0,code+': line after a message',10_000);const learned=Date.now()-offAt;
+  if(path==='/'){await timed(p,async()=>!(await button.isVisible()),code+': launcher hidden after a message',10_000);const hid=Date.now()-offAt;
+   check(hid-pressedAt<=3_000,code+', the chat learned first (a message sent '+(pressedAt/1000).toFixed(1)+' s after switching off, refused): line '+(learned/1000).toFixed(1)+' s, launcher hidden '+(hid/1000).toFixed(1)+' s after switching off');timings.push([code,'typed chat open, chat learns first',learned,hid]);}
+  else{check(learned-pressedAt<=3_000&&await button.isVisible(),code+', the chat learned first: line '+(learned/1000).toFixed(1)+' s; the launcher stays until the chat is closed, as before');timings.push([code,'typed chat open, chat learns first',learned,null]);}
+  await chat.getByRole('button',{name:'Close chat'}).click();await timed(p,gone,code+': removed on close (2)',5_000);
+  await switches[0][1](true);await timed(p,()=>button.isVisible(),code+': launcher restored (2)',recheck+10_000);
+  // No chat open.
+  await afterRecheck(p);offAt=Date.now();await switches[0][1](false);
+  const idle=await timed(p,gone,code+': idle launcher removed',recheck+10_000);
+  check(idle<=recheck+2_000,code+', no chat open: launcher removed '+(idle/1000).toFixed(1)+' s after switching off');
+  timings.push([code,'no chat open',null,idle]);
+  await switches[0][1](true);await timed(p,()=>button.isVisible(),code+': launcher restored again',recheck+10_000);
+  await p.close();
+ }
+ for(const [code,c,line,launcherMs] of timings)console.log('  timing | '+code+' | '+c+' | switched-off line '+(line===null?'n/a':(line/1000).toFixed(1)+' s')+' | launcher '+(launcherMs===null?'until the chat is closed':(launcherMs/1000).toFixed(1)+' s'));
  console.log(checks+' kill switch browser checks passed.');
 }finally{
  for(const stop of stops)await Promise.resolve().then(stop).catch(()=>{});
