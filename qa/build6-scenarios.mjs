@@ -202,7 +202,7 @@ try{
   const voice=frame.getByRole('button',{name:'Start voice conversation'}).first();
   note('voice buttons: '+JSON.stringify(await frame.locator('button').evaluateAll(bs=>bs.filter(b=>/voice|mic/i.test((b.getAttribute('aria-label')||'')+(b.title||'')+b.textContent)).map(b=>({label:b.getAttribute('aria-label'),title:b.title,text:b.textContent.trim().slice(0,40),w:b.offsetWidth,h:b.offsetHeight,visible:!!b.offsetParent,disabled:b.disabled})))));
   const vb=await voice.boundingBox().catch(()=>null);
-  check(vb&&vb.width>=200&&vb.height>=44,'visitor (phone): a prominent "Start voice conversation" button',JSON.stringify(vb));
+  check(!vb&&(await frame.locator('button[title="Voice awaiting setup"]').isDisabled()),'visitor (phone, voice not set up): no voice button is offered, the microphone says Voice awaiting setup and is disabled',JSON.stringify(vb));
   const box=frame.locator('textarea[aria-label="Your question"]');
   await box.fill('Do you do alterations?');await box.press('Enter');
   const want=TDR.find(m=>m.id==='tdr-alterations');
@@ -230,7 +230,7 @@ try{
  // Voice ready (no OpenAI key here, so voiceReady is set in the browser's copy of the configuration only): the labelled button.
  for(const [vp,label] of [[phone,'phone 390x844'],[{width:375,height:667},'phone 375x667'],[{width:1280,height:800},'desktop']]){
   const {ctx,p}=await visitor({viewport:vp,mobile:vp.width<700});
-  await ctx.route('**/api/functions/getWidgetConfig',async r=>{const res=await r.fetch();const j=await res.json();const patch=o=>({...o,voiceEnabled:true,voiceReady:true});await r.fulfill({response:res,json:j&&j.data?{...j,data:patch(j.data)}:patch(j)});});
+  await ctx.route('**/api/functions/getWidgetConfig',async r=>{const res=await r.fetch();const j=await res.json();const patch=o=>({...o,voiceEnabled:true,voiceReady:true});const fix=o=>o&&o.config?{...o,config:patch(o.config)}:o;await r.fulfill({response:res,json:j&&j.data?{...j,data:fix(j.data)}:fix(j)});});
   await p.reload();const btn=launcher(p);await btn.waitFor({timeout:60000});await btn.click();
   const frame=p.frameLocator('iframe').first();await frame.locator('textarea[aria-label="Your question"]').waitFor({timeout:60000});
   const v=frame.getByRole('button',{name:'Start voice conversation'}).first();
