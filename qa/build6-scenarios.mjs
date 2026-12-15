@@ -108,7 +108,8 @@ try{
    if(step){
     const links=(want.message.match(/https?:\/\/\S+/g)||[]);
     check(links.every(l=>step.text.includes(l)),`${channel}: "${want.name}" keeps its ${links.length} link(s)`);
-    if(channel!=='typed')check(!/https?:|www\./i.test(step.spoken||''),`${channel}: the spoken version of "${want.name}" carries no web address`,step.spoken);
+    if(channel!=='typed')check(!/https?:|www\.|\b[a-z0-9-]+\.(?:co\.uk|com|uk|org|net)\b|@/i.test(step.spoken||''),`${channel}: the spoken version of "${want.name}" carries no web address, domain or email`,step.spoken);
+    check(!/\b(?:at|on|visit)\s*[,.]/i.test(step.spoken||''),`${channel}: the spoken version of "${want.name}" has no hole where an address was`,step.spoken);
     check(last.body.answer&&last.body.answer!==step.text,`${channel}: the question is answered first, then "${want.name}"`,last.body.answer);
    }
   }
