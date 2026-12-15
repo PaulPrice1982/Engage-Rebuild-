@@ -777,3 +777,141 @@ Prompts, using the seeded garden-room business (change the wording to fit the De
 
 Report each as passed, failed (with the figure) or not attempted, and put Engage and ChatGPT figures in one table per
 reply type: median and p95 time to first audio, and for slow_first also time to the start of the answer.
+
+## Build six: Live voice speed and start-up (15/12/2026, claude/build6-speed)
+
+Targets (p95, from the visitor's last word to the first audio they hear): an instant reply under 1 s; a holding line
+heard within 1 s whenever the answer takes longer; a checked answer under 2 s. Voice start-up under 4 s from pressing
+Start voice conversation. The bench profile's provider timings were not changed to reach them.
+
+### What changed
+
+- **Holding lines from the browser.** Twelve short holding lines (five words or fewer, `localHoldingLines()` in
+  `server/shared/holding-lines.mjs`) are recorded in the call's own voice by the speech prewarm, in the workspace's own
+  speech cache (approved platform wording only, per tenant, purged with the tenant). They are sent to the browser once
+  per call on the status poll. 50 ms after the visitor stops talking, when Live has not begun, the server cues one
+  (`holdingCue`) and the browser plays it at once. The rotation repeats none until all twelve are used.
+- **Instant replies from their recordings.** A confirmed instant reply whose every segment is recorded in the call's
+  voice is played from the recording, word for word, with Live's own reply cancelled; the words are added to Live's
+  conversation so it knows what was said. Not recorded: forced through Live exactly as before.
+- **Start-up.** The session reads its settings in parallel, the server's side connection to Live opens off the
+  critical path (history and greeting wait for it), the browser describes the device while the offer is made, and the
+  widget switches the conversation to voice alongside microphone and connection set-up.
+- **Not changed:** the loudspeaker end-of-speech silence stays 650 ms. 500 ms (OpenAI's default) measured about 0.15 s
+  faster on the bench and passed every first-heard target, but it can cut off a visitor who pauses mid-sentence on a
+  loudspeaker. `LIVE_VOICE_SILENCE_MS` (400 to 1200) lets Dev trial it on real devices first.
+
+### Every new path fails safe
+
+| Failure | What the visitor hears |
+|---|---|
+| No holding clips recorded yet (before the first prewarm), switched off (`LIVE_VOICE_LOCAL_CLIPS=off`) or an old widget | Live says the holding line, as before (700 ms timer) |
+| A holding clip cannot be decoded, is blocked or is missing in the browser | The browser reports `holdingFailed`; Live says this turn's line if nothing has been heard yet, and every later line; clips are not offered again in that call |
+| An instant clip fails to play (load or decode error) | Live says the same approved words (out of band, not added twice to its conversation); no error is shown |
+| The visitor talks over a clip | It stops at once in the browser; an instant reply is marked as not heard (not counted as a use) and never repeated |
+| Live starts speaking, a reply clip arrives, a guard (stop, safeguarding, card number) fires, the kill switch or the call ends | The holding clip stops at once; guard wording is still forced through Live |
+
+### Hooks for QA (browser-observable)
+
+- Start-up: `performance.mark('detent:voice-start')` when Start voice conversation is pressed; `detent:voice-ready`
+  when Live's session is created (the visitor can speak and be heard); `detent:voice-greeting` when the first
+  assistant audio starts. Each fires a `detent:voice-startup` CustomEvent on `window` with `{name, ms}` (ms from the
+  press). `data-voice-state` on `<html>` is `starting`, then `ready`, then `idle` after the call.
+- Local clips: `data-voice-clip` on `<html>` is `holding` or `reply` while a local clip plays (removed when it stops),
+  and a `detent:voice-clip` CustomEvent on `window` has `{kind: 'holding'|'reply', state: 'start'|'end'|'interrupted',
+  reason: 'visitor'|'assistant'|'reply'|'server'|'failed'|..., at}`. Barge-in latency is `at` of `interrupted` with
+  reason `visitor` minus the visitor's speech start.
+
+### Measured on the bench (20 samples, default profile, `scripts/latency-bench.ts`)
+
+The bench runs the real API, `manageLiveVoice` and `live-voice.ts` in process, with the provider's events replayed from
+the default profile (lognormal jitter). The browser side is modelled: the status long-poll with half the round trip
+each way, clip transfer at 8 Mbit/s and 80 ms to start a local clip. New profile entries, each with its reason in the
+script: `network.downlink_kbps`, `live_voice.local_clip_start_ms`, the `voice_startup` stages (microphone, address
+gathering, call creation, side connection, WebRTC connection, session created, greeting first audio), and
+`live_voice.vad_silence_ms` now read from the product's own turn detection (a product setting, not a provider timing).
+Before is the unchanged build six head (3863e8b) on the same bench.
+
+| Live voice row | Before first heard p50 / p95 | After first heard p50 / p95 | Before useful p95 | After useful p95 |
+|---|---|---|---|---|
+| Instant reply | 1.25 / 1.43 s | 0.88 / 1.05 s | 1.43 s | 1.05 s |
+| Reply to the assistant's question | 1.20 / 1.47 s | 0.89 / 1.18 s | 1.47 s | 1.55 s |
+| Plain new question | 1.72 / 1.92 s | 0.90 / 1.11 s | 2.11 s | 2.33 s |
+| Checked question | 1.74 / 2.01 s | 0.85 / 1.12 s | 2.31 s | 2.27 s |
+| Slow first Live round | 2.01 / 2.12 s | 0.95 / 1.22 s | 4.54 s | 5.07 s |
+| Start-up, press to ready | 2.15 / 2.62 s | 1.83 / 2.28 s | | |
+| Start-up, press to greeting heard | 3.17 / 3.60 s | 2.85 / 3.29 s | | |
+
+Useful-answer p95 moves by up to about 0.3 s between runs of the same code (jitter on two Live rounds); it is not
+changed by this work. converseWithAgent (recorded voice) was not changed: instant 0.99 s, first response 0.99 to 1.03 s
+p95, checked useful answer about 5 s (an answer and a separate check, in sequence).
+
+**Still over target on the bench:** first heard p95 1.11 to 1.22 s (target 1 s) and instant 1.05 s, because the 650 ms
+silence is kept; checked useful 2.27 s (two Live rounds, lookup then answer); converse checked useful about 5 s. These
+need Dev measurement, not bench tuning.
+
+### Browser-led holding (v0.21): built, measured, left off by default
+
+The widget can start the holding line itself when OpenAI's data channel says the visitor has stopped
+(`input_audio_buffer.speech_stopped`), with no trip through the server, after a short local delay. It uses the same
+twelve lines in the server's rotation order (`holdingOrder`, every line once before any repeats, never the same line
+twice running) and the same stop rules: nothing starts, or what has started stops, if the visitor speaks again, Live's
+audio starts, a reply clip arrives or the server sends a stop (before an instant or safety reply). The server then sends
+no cue and no model line, only stops; the widget tells it when a line started (`holdingPlayed`) so the holding sample
+is kept, and a clip that fails is reported as before and Live says the line instead. It is switched on with
+`LIVE_VOICE_BROWSER_HOLDING_MS` (0 to 2000 ms); unset, the server cues the line as in v0.17.
+
+The bench (20 samples, 650 ms silence unchanged, same seed) models it as the widget does: the browser hears
+speech_stopped half a round trip after OpenAI sends it. Two new stated profile entries: `live_voice.holding_clip_ms`
+(1,200 ms, a typical recorded line, used only to report cuts) and `live_voice.transcript_ms` (0, the assumption the bench
+always made; a 300 ms sensitivity run is shown). First heard p50 / p95:
+
+| Live voice row | Server cue (default) | Browser, 50 ms | Browser, 150 ms | Browser, 250 ms |
+|---|---|---|---|---|
+| Instant reply | 0.88 / 1.23 s | 0.87 / 1.10 s | 0.86 / 1.03 s | 0.94 / 1.09 s |
+| Reply to the assistant's question | 0.91 / 1.08 s | 0.82 / 1.14 s | 0.92 / 1.16 s | 0.97 / 1.18 s |
+| Plain new question | 1.00 / 1.21 s | 0.84 / 1.00 s | 0.94 / 1.20 s | 1.04 / 1.30 s |
+| Checked question | 0.84 / 0.97 s | 0.81 / 1.06 s | 0.93 / 1.18 s | 1.03 / 1.28 s |
+| Slow first Live round | 0.90 / 1.12 s | 0.77 / 0.92 s | 0.95 / 1.22 s | 1.12 / 1.44 s |
+
+Holding lines cut short by the answer (browser-led, of 20 turns; how much was heard before the cut, p50 / p95):
+
+| Row | 50 ms | 150 ms | 150 ms with a 300 ms transcript |
+|---|---|---|---|
+| Instant reply | 7 cut after 0.06 / 0.08 s | none started | 20 cut after 0.24 / 0.36 s |
+| Reply to the assistant's question | 20 cut after 0.37 / 0.50 s | 20 cut after 0.33 / 0.51 s | 20 cut after 0.30 / 0.47 s |
+| Plain new question | 13 of 20 | 17 of 20 | 15 of 20 |
+| Checked question | 12 of 20 | 17 of 20 | 11 of 20 |
+
+Findings:
+
+- No delay brings first heard p95 under 1.0 s on every row at the 650 ms silence. The bench draws the silence itself
+  with the profile's spread (1.35), so the silence alone is about 0.88 s at p95, before the half round trip and the
+  80 ms clip start. Any path that waits for the silence has a floor of about 1.0 s here. That spread on a fixed product
+  setting is an assumption, left unchanged: Dev must measure it.
+- At 150 ms the browser path is no faster than the server cue (the long-poll is already open, so the cue costs about
+  one half round trip, the same as the data channel). At 50 ms it is faster by about 0.1 s but starts a line before 7
+  of 20 instant replies and cuts it after 60 ms: an audible blip. That is not acceptable.
+- A reply to the assistant's own question is answered by Live in about 1.2 s, so a holding line starts and is cut
+  after about 0.3 to 0.5 s on every path, server cue included. This was already true in v0.17.
+- If transcription takes about 300 ms (not yet measured), every instant reply is preceded by a holding line cut after
+  about a quarter of a second, on the server cue too (the server-cue run with 300 ms gave instant first heard
+  0.87 / 1.01 s with a holding line on all 20). The line is started before the words are known, so neither path can
+  tell an instant reply is coming. Waiting for the transcript would remove this but adds the transcript time to every
+  holding line. This needs the Dev transcription figure before deciding.
+- An instant reply cued from the browser was not built. Guards (stop, safeguarding, card numbers) and the instant reply
+  gating run on the server on the transcript; moving them to the browser would trade safety for speed. The only saving
+  left is the clip transfer (about 24 KB, about 25 ms at 8 Mbit/s); preloading every instant clip would cost up to
+  4 MB per call.
+
+Decision: browser-led holding stays in the build, tested, but off by default. Turn it on on Dev with
+`LIVE_VOICE_BROWSER_HOLDING_MS=150` only to compare against the server cue on a real phone network, where the long-poll
+may be slower than the bench assumes.
+
+### Must be measured on Dev and a real iPhone (20 turns or more of each type)
+
+Transcription time (an instant reply waits for the visitor's words), real clip decode and start on iOS Safari, whether
+a local clip played through the loudspeaker is heard by the microphone (echo cancellation of page audio varies by
+browser; a self-triggered barge-in would stop the clip), 650 ms against 500 ms silence for cut-offs, the timbre match
+between the recorded lines (gpt-4o-mini-tts in the call's voice) and Live's own voice, a quick answer cutting a holding
+line short, and start-up on mobile networks.

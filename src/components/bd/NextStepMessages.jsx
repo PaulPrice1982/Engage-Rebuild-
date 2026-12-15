@@ -89,17 +89,21 @@ function Coverage({call,disabled,onAddTrigger}){
 }
 
 function Report({call,messages,base}){
- const [days,setDays]=useState(30),[rows,setRows]=useState(null),[error,setError]=useState('');
+ // Build six fix (15/12/2026): the figures shown always belong to the period selected. They are kept with the period
+ // they were loaded for, so after choosing another period the previous period's figures are never shown under the new
+ // button (they were, for a moment, until the effect below had run: "7 days" pressed above the 30-day figures).
+ const [days,setDays]=useState(30),[loaded,setLoaded]=useState({days:0,rows:null}),[error,setError]=useState('');
+ const rows=days===30&&base?base:loaded.days===days?loaded.rows:null;
  useEffect(()=>{
-  if(days===30&&base){setRows(base);return undefined;}
-  let current=true;setRows(null);setError('');
-  call('report',{days}).then(data=>{if(current)setRows(Array.isArray(data?.per_message)?data.per_message:[]);}).catch(err=>{if(current)setError(readError(err));});
+  if(days===30&&base)return undefined;
+  let current=true;setError('');
+  call('report',{days}).then(data=>{if(current)setLoaded({days,rows:Array.isArray(data?.per_message)?data.per_message:[]});}).catch(err=>{if(current)setError(readError(err));});
   return()=>{current=false;};
  },[days,call,base]);
  const named=id=>messages.find(m=>m.id===id)?.name;
  return <section className="ep-card md:p-6" aria-label="Next-step message report" data-next-step-report="">
   <h3 className="ep-ns-h3">Report</h3>
-  <div className="ep-ns-days" role="group" aria-label="Report period">{[7,30,90].map(n=><button key={n} type="button" className="ep-ns-day" aria-pressed={days===n} onClick={()=>setDays(n)}>{n} days</button>)}</div>
+  <div className="ep-ns-days" role="group" aria-label="Report period">{[7,30,90].map(n=><button key={n} type="button" className="ep-ns-day" aria-pressed={days===n} onClick={()=>{setDays(n);setError('');}}>{n} days</button>)}</div>
   {error&&<p role="alert" className="ep-error mt-3">{error}</p>}
   {!rows&&!error&&<p role="status" className="ep-ns-hint mt-3">Loading the report…</p>}
   {rows&&(rows.length?<div className="ep-ns-table-wrap"><table className="ep-ns-table">

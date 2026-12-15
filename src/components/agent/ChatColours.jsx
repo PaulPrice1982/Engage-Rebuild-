@@ -2,7 +2,7 @@
 // with a live contrast check and a preview of the chat panel. The rule and the suggested colours come from
 // server/shared/widget-colours.mjs, the same code the API uses to refuse a failing combination and the chat uses to
 // draw it, so what the preview shows is what visitors see.
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ArrowUp, Mic, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -19,8 +19,12 @@ export const CHAT_COLOUR_FIELDS = [
 ];
 
 function ColourField({ spec, value, theme, disabled, onChange }) {
+  // Build six fix (15/12/2026): the text box follows a new value in the same render (Reset to default, a suggested
+  // colour, a saved setting). It followed in an effect after the screen had updated, so for a moment the box still
+  // showed the old colour and a read straight after Reset to default could see it.
   const [draft, setDraft] = useState(value);
-  useEffect(() => { setDraft(value); }, [value]);
+  const [shownFor, setShownFor] = useState(value);
+  if (value !== shownFor) { setShownFor(value); setDraft(value); }
   const id = 'chat_' + spec.field, shown = value || spec.fallback(theme);
   const typed = draft.trim(), invalid = typed !== '' && !validColour(typed);
   return (

@@ -233,3 +233,33 @@ test('approving, withdrawing, archiving or deleting knowledge schedules a speech
  const bulk=source.indexOf("if(body.action==='deleteMany')await");
  assert.ok(source.slice(bulk,source.indexOf("const source = await service.entities.KnowledgeSource.get")).includes('refreshSpeech(service,auth.workspace)'),'bulk archive, restore and delete refresh');
 });
+
+// Build six speed (2026.12.15): the clips a Live call plays in the browser come only from the workspace's own recorded
+// approved or platform wording; anything not recorded is left to Live, and a store that fails never breaks the call.
+import {createLocalClips,localHoldingLines} from '../../server/shared/local-voice-clips.ts';
+test('build six speed: local call clips use only this tenant\'s recordings, every segment or none, and fail safe',async()=>{
+ const workspace={id:'tenant-a'},voice=speechVoice(workspace,{realtime:true})!,store=memorySpeechStore();
+ const record=async(id:string,text:string)=>{for(const segment of speechSegments(text))await store.write(id,speechCacheKey(id,voice,segment)+'.mp3',Buffer.from('mp3:'+segment));};
+ const lines=localHoldingLines();
+ assert.ok(lines.length>=6&&lines.length<=12,'A rotation of short lines');assert.ok(lines.every((l:string)=>l.split(/\s+/).length<=5));
+ assert.ok(approvedSpeech({id:'tenant-a'}).includes(lines[0]),'The holding lines are platform wording the prewarm records');
+ await record('tenant-a',lines[0]);await record('tenant-a',lines[1]);await record('tenant-b',lines[2]);
+ const answer='We open at nine. Our showroom is on the high street.';await record('tenant-a',answer);
+ await record('tenant-b','We close at five.');
+ const clips=createLocalClips(workspace,{store,enabled:true});await clips.holdingReady;
+ assert.deepEqual(clips.lines(),[lines[0],lines[1]],'Only lines recorded for this tenant; another tenant\'s recording is never used');
+ assert.equal(Buffer.from(clips.holding()[0].audio,'base64').toString(),'mp3:'+lines[0]);
+ await clips.refresh([answer,'We close at five.','An answer with no recording.']);
+ assert.deepEqual(clips.instant(answer)!.map(c=>c.text),speechSegments(answer),'Every segment, word for word');
+ assert.equal(clips.instant('We close at five.'),null,'Recorded for another tenant only: not used');
+ assert.equal(clips.instant('An answer with no recording.'),null);
+ // A reply with one segment missing is not played in part.
+ const partial='Yes, we do. Please book a fitting.';await record('tenant-a','Yes, we do.');
+ await clips.refresh([partial]);assert.equal(clips.instant(partial),null);
+ // Switched off: nothing, so every line is said by Live as before.
+ const off=createLocalClips(workspace,{store,enabled:false});assert.deepEqual(await off.holdingReady,[]);await off.refresh([answer]);assert.equal(off.instant(answer),null);
+ // A store that throws: no clips and no error.
+ const broken={...store,read:async()=>{throw Error('disk unavailable');}} as any;
+ const failing=createLocalClips(workspace,{store:broken,enabled:true});
+ assert.deepEqual(await failing.holdingReady,[]);await failing.refresh([answer]);assert.equal(failing.instant(answer),null);
+});

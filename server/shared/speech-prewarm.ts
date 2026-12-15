@@ -12,6 +12,7 @@ import {openAIRequest} from './voice.ts';
 import {recordSpeechUsage} from './usage.ts';
 import {approvedSpeech,prewarmSpeech,speechVoice,defaultSpeechStore,SPEECH_CACHE_CAP,type SpeechStore} from './speech-cache.ts';
 import {realtimeRenderer,checkedRender,audioTranscriber,nativeRenderable,NATIVE_CLAIMS_CAPABILITY} from './native-claims.ts';
+import {liveEngineEnabled} from './live-switch.ts';
 import {defaultAnswerStore,evidenceFingerprint,invalidateAnswerCache,listAnswers,recentQuestionCounts,spokenAnswers} from './answer-cache.ts';
 
 // Must match the instructions server/runtime/live-voice.ts sends with gpt-4o-mini-tts, or cached audio would differ
@@ -51,6 +52,10 @@ export function prewarmVoices(service:any,workspace:any,{env=process.env}:{env?:
    }});
   }else voices.push(openai(speechVoice(workspace,{realtime:true})!));
  }
+ // Build six speed (2026.12.15): Live voice calls play pre-recorded holding lines and instant replies in the call's own
+ // voice name (local-voice-clips.ts), so that voice is recorded too whenever ChatGPT Live voice is on.
+ const live=apiKey&&liveEngineEnabled(env)?speechVoice(workspace,{realtime:true}):null;
+ if(live&&!voices.some(v=>v.provider===live.provider&&v.model===live.model&&v.voice===live.voice))voices.push(openai(live));
  return voices;
 }
 

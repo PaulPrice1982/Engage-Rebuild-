@@ -10,10 +10,11 @@ export default function useLiveVoiceConversation(options){
  const handover=async()=>{const connection_=connection.current;if(!connection_?.handover){stop();return null;}setPhase('switching');epoch.current++;connection.current=null;starting.current=false;
   let data=null;try{data=await connection_.handover();}finally{setPhase('idle');setCaption('');}
   latest.current.onHandover?.(data);return data;};
- const start=async()=>{
+ // before: work the widget must finish before the voice session is requested; it runs alongside the connection setup.
+ const start=async(before=null)=>{
   if(starting.current||connection.current)return;starting.current=true;setCaption('');lines.current=[];const version=++epoch.current;abort.current=new AbortController();
   try{
-   const result=await connectLiveVoice({signal:abort.current.signal,invoke:base44.functions.invoke,session:()=>latest.current.session(),voiceProvider:latest.current.voiceProvider,onSession:result=>{if(version===epoch.current)latest.current.onSession(result);},onTurn:turn=>{if(version===epoch.current)latest.current.onTurn(turn);},
+   const result=await connectLiveVoice({signal:abort.current.signal,invoke:base44.functions.invoke,session:()=>latest.current.session(),voiceProvider:latest.current.voiceProvider,before,onSession:result=>{if(version===epoch.current)latest.current.onSession(result);},onTurn:turn=>{if(version===epoch.current)latest.current.onTurn(turn);},
     onVisitorSpeech:()=>{if(version===epoch.current)latest.current.onVisitorSpeech?.();},
     onState:value=>{if(version===epoch.current){setPhase(value);if(value==='idle')connection.current=null;}},
     onCaption:(who,text,partial=false,id='')=>{

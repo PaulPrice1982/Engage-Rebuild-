@@ -161,3 +161,141 @@ test('P2-03 a pilot session ducks playback on visitor speech, restores it after 
  assert.deepEqual(log,['duck','restore','duck','stop'],'Speech still going after the confirmation window stops playback');
  }finally{connection.close();}
 });
+
+// Build six speed (2026.12.15): pre-recorded holding lines and instant reply clips played in the browser, and what
+// happens when one cannot play. Synthetic audio only.
+function localClips({statuses,holdingPlayer,clipPlayer}){
+ const {state,deps,options}=fixture(),events=[],attrs={};let status=0;
+ options.voiceProvider='openai-realtime';
+ options.invoke=async(name,body)=>{state.calls.push({name,body});
+  if(body.action==='start')return {data:{id:'lease',secret:'lease-secret',conversationId:'conversation-a',sessionToken:'chat-secret',sdp:'synthetic-answer',voiceProvider:'openai-realtime'}};
+  if(body.action==='status'&&body.waitMs!==undefined){const data=statuses[status++]||{};return {data:{turns:[],audioGeneration:0,audioClips:[],...data}};}
+  return {data:{turns:[]}};};
+ deps.document={documentElement:{setAttribute(name,value){attrs[name]=value;},removeAttribute(name){delete attrs[name];}}};
+ deps.eventTarget={dispatchEvent(event){events.push(event);return true;}};
+ deps.CustomEvent=class{constructor(type,init){this.type=type;this.detail=init?.detail;}};
+ deps.createHoldingPlayer=callbacks=>holdingPlayer(callbacks);
+ if(clipPlayer)deps.createClipPlayer=callbacks=>clipPlayer(callbacks);
+ const statusCalls=()=>state.calls.filter(call=>call.body?.action==='status');
+ const clipEvents=()=>events.filter(event=>event.type==='detent:voice-clip').map(event=>event.detail);
+ return {state,deps,options,attrs,statusCalls,clipEvents};
+}
+const holdingStub=(log,fail=false)=>callbacks=>{let active=false;return {
+ enqueue(clip){log.push(clip);if(fail){callbacks.onError('could not play');return;}active=true;callbacks.onStart();},
+ interrupt(){const was=active;active=false;return was;},get playing(){return active;},close(){active=false;}};};
+const tick=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const HOLDING={holdingClips:[{n:0,audio:'SUQz',mimeType:'audio/mpeg'},{n:1,audio:'SUQz',mimeType:'audio/mpeg'}]};
+
+test('build six speed: a holding clip plays on its cue and stops at once when the visitor speaks; the hooks show both',async()=>{
+ const played=[];const c=localClips({statuses:[HOLDING,{holdingCue:{seq:1,n:1}}],holdingPlayer:holdingStub(played)});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ c.state.peer.channel.onmessage({data:JSON.stringify({type:'session.created'})});
+ await tick(700);
+ assert.equal(played.length,1,'The cued clip played');assert.equal(c.attrs['data-voice-clip'],'holding');
+ assert.ok(c.statusCalls().some(call=>call.body.holdingLoaded===true),'The browser tells the server it holds the clips');
+ c.state.peer.channel.onmessage({data:JSON.stringify({type:'input_audio_buffer.speech_started'})});
+ assert.equal(c.attrs['data-voice-clip'],undefined,'Cut off at once');
+ assert.deepEqual(c.clipEvents().map(e=>[e.kind,e.state,e.reason]),[['holding','start',''],['holding','interrupted','visitor']]);
+ assert.equal(c.attrs['data-voice-state'],'ready');
+ connection.close();assert.equal(c.attrs['data-voice-state'],'idle');
+});
+
+test('build six speed: a holding clip is never played over the visitor or the assistant\'s own voice',async()=>{
+ const played=[];const c=localClips({statuses:[HOLDING,{},{holdingCue:{seq:1,n:0}},{},{holdingCue:{seq:2,n:1}}],holdingPlayer:holdingStub(played)});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ const emit=type=>c.state.peer.channel.onmessage({data:JSON.stringify({type})});
+ emit('session.created');emit('input_audio_buffer.speech_started');
+ await tick(900);assert.equal(played.length,0,'Not while the visitor is speaking');
+ emit('input_audio_buffer.speech_stopped');emit('output_audio_buffer.started');
+ await tick(700);assert.equal(played.length,0,'Not while Live is speaking');
+ connection.close();
+});
+
+test('build six speed: a holding clip that cannot play is reported at once, never retried, and clips stop for the call',async()=>{
+ const played=[];const c=localClips({statuses:[HOLDING,{holdingCue:{seq:1,n:0}},{holdingCue:{seq:2,n:1}}],holdingPlayer:holdingStub(played,true)});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ c.state.peer.channel.onmessage({data:JSON.stringify({type:'session.created'})});
+ await tick(1100);
+ assert.equal(played.length,1,'The failed clip is not tried again, and later cues are ignored');
+ const failed=c.statusCalls().filter(call=>call.body.holdingFailed===true);
+ assert.ok(failed.length>=1,'The server is told');assert.equal(failed[0].body.holdingLoaded,false);
+ assert.ok(c.clipEvents().some(e=>e.kind==='holding'&&e.state==='interrupted'&&e.reason==='failed'));
+ assert.deepEqual(c.state.errors,[],'No error is shown to the visitor: Live says the line instead');
+ assert.equal(connection.closed,false,'The call carries on');
+ connection.close();
+});
+
+test('build six speed: holding clips that arrive unusable are reported as failed, and a cue for a missing clip too',async()=>{
+ let c=localClips({statuses:[{holdingClips:[{n:0,audio:''},{n:'x',audio:'SUQz'}]}],holdingPlayer:holdingStub([])});
+ let connection=await connectLiveVoice(c.options,c.deps);await tick(450);
+ assert.ok(c.statusCalls().some(call=>call.body.holdingFailed===true));assert.equal(connection.closed,false);connection.close();
+ const played=[];c=localClips({statuses:[HOLDING,{holdingCue:{seq:1,n:7}}],holdingPlayer:holdingStub(played)});
+ connection=await connectLiveVoice(c.options,c.deps);await tick(700);
+ assert.equal(played.length,0);assert.ok(c.statusCalls().some(call=>call.body.holdingFailed===true),'A cue the browser cannot play is reported');connection.close();
+});
+
+test('build six speed: an instant reply clip that fails to play is reported as failed (the server has Live say it); other clip failures still show an error',async()=>{
+ const failing=callbacks=>({enqueue(clip){callbacks.onReceipt({seq:clip.seq,generation:clip.generation,status:'unplayed',playedMs:0});callbacks.onError('The spoken audio was invalid. Your conversation is saved.');},interrupt(){return false;},close(){}});
+ let c=localClips({statuses:[{audioClips:[{seq:1,generation:0,audio:'SUQz',text:'We open at nine.',kind:'instant'}]}],holdingPlayer:holdingStub([]),clipPlayer:failing});
+ let connection=await connectLiveVoice(c.options,c.deps);await tick(450);
+ const receipts=c.statusCalls().flatMap(call=>call.body.receipts||[]);
+ assert.deepEqual(receipts.map(r=>[r.seq,r.status,r.failed]),[[1,'unplayed',true]],'Sent at once, marked as a failure (not an interruption)');
+ assert.deepEqual(c.state.errors,[]);connection.close();
+ c=localClips({statuses:[{audioClips:[{seq:1,generation:0,audio:'SUQz',text:'Exact wording.'}]}],holdingPlayer:holdingStub([]),clipPlayer:failing});
+ connection=await connectLiveVoice(c.options,c.deps);await tick(450);
+ assert.deepEqual(c.state.errors,['The spoken audio was invalid. Your conversation is saved.']);connection.close();
+});
+
+test('build six speed: a visitor who talks over an instant reply clip is reported as an interruption, not a failure',async()=>{
+ let receipt;const interrupting=callbacks=>{let active=false,current;return {enqueue(clip){current=clip;active=true;callbacks.onStart(clip.text);},
+  interrupt(){if(!active)return false;active=false;callbacks.onReceipt({seq:current.seq,generation:current.generation,status:'interrupted',playedMs:300});return true;},get playing(){return active;},close(){}};};
+ const c=localClips({statuses:[{audioClips:[{seq:1,generation:0,audio:'SUQz',text:'We open at nine.',kind:'instant'}]}],holdingPlayer:holdingStub([]),clipPlayer:interrupting});
+ const connection=await connectLiveVoice(c.options,c.deps);await tick(450);
+ c.state.peer.channel.onmessage({data:JSON.stringify({type:'input_audio_buffer.speech_started'})});
+ assert.ok(c.clipEvents().some(e=>e.kind==='reply'&&e.state==='interrupted'&&e.reason==='visitor'));
+ await tick(400);receipt=c.statusCalls().flatMap(call=>call.body.receipts||[])[0];
+ assert.equal(receipt.status,'interrupted');assert.equal(receipt.failed,undefined);
+ connection.close();
+});
+
+// Build six speed v0.21: browser-led holding (opt-in on the server with LIVE_VOICE_BROWSER_HOLDING_MS). The widget starts
+// the line itself on speech_stopped, after the delay it was sent, in the server's rotation order.
+const LED={holdingClips:[{n:0,audio:'QUFB',mimeType:'audio/mpeg'},{n:1,audio:'QkJC',mimeType:'audio/mpeg'},{n:2,audio:'Q0ND',mimeType:'audio/mpeg'}],holdingOrder:[2,0,1,1,2,0],holdingAfterMs:60};
+const ledCall=async(statuses,player)=>{const c=localClips({statuses,holdingPlayer:player});const connection=await connectLiveVoice(c.options,c.deps);
+ const emit=type=>c.state.peer.channel.onmessage({data:JSON.stringify({type})});emit('session.created');await tick(450);return {c,connection,emit};};
+
+test('build six speed v0.21: browser-led: the line starts on speech_stopped after the delay, in the rotation order, and the server is told',async()=>{
+ const played=[];const {c,connection,emit}=await ledCall([LED],holdingStub(played));
+ try{
+ emit('input_audio_buffer.speech_stopped');await tick(20);assert.equal(played.length,0,'Not before the delay');
+ await tick(80);assert.deepEqual(played.map(p=>p.audio),['Q0ND'],'First in the order');
+ assert.ok(c.statusCalls().some(call=>call.body.holdingPlayed===true&&call.body.holdingLed===true),'The server hears it started, from a widget that leads');
+ for(const want of ['QUFB','QkJC','QkJC']){emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');await tick(100);assert.equal(played.at(-1).audio,want);}
+ assert.equal(c.attrs['data-voice-clip'],'holding');
+ }finally{connection.close();}
+});
+
+test('build six speed v0.21: browser-led: nothing starts if the visitor speaks again, Live or a reply clip is heard, or the server says stop',async()=>{
+ let played=[];let r=await ledCall([LED],holdingStub(played));
+ r.emit('input_audio_buffer.speech_stopped');r.emit('input_audio_buffer.speech_started');await tick(100);
+ assert.equal(played.length,0,'The visitor carried on');
+ r.emit('input_audio_buffer.speech_stopped');r.emit('output_audio_buffer.started');await tick(100);
+ assert.equal(played.length,0,'Live answered first');r.connection.close();
+ // A stop cue from the server reaches the widget before the (here long) delay ends: the pending line is cancelled.
+ played=[];const statuses:any[]=[{...LED,holdingAfterMs:1500}];r=await ledCall(statuses,holdingStub(played));
+ try{r.emit('input_audio_buffer.speech_stopped');for(let i=1;i<60;i++)if(!statuses[i])statuses[i]={holdingCue:{seq:1,n:-1}};
+ await tick(1800);assert.equal(played.length,0,'The server stopped it');}finally{r.connection.close();}
+});
+
+test('build six speed v0.21: browser-led: a clip that fails is reported once and never led again; without an order the server cues as before',async()=>{
+ const played=[];const {c,connection,emit}=await ledCall([LED],holdingStub(played,true));
+ emit('input_audio_buffer.speech_stopped');await tick(100);
+ assert.equal(played.length,1);assert.ok(c.statusCalls().some(call=>call.body.holdingFailed===true),'The server is told (Live says the line)');
+ emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');await tick(100);
+ assert.equal(played.length,1,'Not tried again');assert.equal(connection.closed,false,'The call carries on');
+ assert.deepEqual(c.state.errors,[]);connection.close();
+ // No order sent (the default): the widget does not lead and plays only on the server's cue.
+ const p2=[];const r=await ledCall([HOLDING,{holdingCue:{seq:1,n:0}}],holdingStub(p2));
+ assert.equal(r.c.statusCalls().some(call=>call.body.holdingLed===true),false,'It does not claim to lead');
+ r.emit('input_audio_buffer.speech_stopped');await tick(300);assert.equal(p2.length,1,'The cue alone played it');r.connection.close();
+});

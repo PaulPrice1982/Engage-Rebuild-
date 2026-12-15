@@ -21,7 +21,27 @@ async function handOver({invoke,session,lease,stopAudio,busy=()=>false,flushRece
  close();
  return data;
 }
-export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,onNotice=(_notice)=>{},signal,voiceProvider='openai'},dependencies={}){
+// Build six speed (2026.12.15): browser-observable hooks for QA, with no visitor content in them.
+//  - Start-up: data-voice-state on the document element ('starting', then 'ready' once the visitor can speak and be
+//    heard: the voice session has started on the audio connection; 'idle' when voice ends), and performance marks
+//    detent:voice-start (the press, set by the widget), detent:voice-ready and detent:voice-greeting (the first audio the
+//    assistant plays), each also sent as a 'detent:voice-startup' event with {name, ms} from the press.
+//  - Local clips: data-voice-clip on the document element ('holding' or 'reply' while one plays) and a 'detent:voice-clip'
+//    event {kind, state: 'start' | 'end' | 'interrupted', reason, at} whenever one starts, ends or is cut off.
+export const VOICE_START_MARK='detent:voice-start';
+function voiceHooks(dependencies={}){
+ const doc=dependencies.document||globalThis.document,perf=dependencies.performance||globalThis.performance,target=dependencies.eventTarget||globalThis;
+ const fire=(name,detail)=>{try{const Event=dependencies.CustomEvent||globalThis.CustomEvent;if(Event&&target?.dispatchEvent)target.dispatchEvent(new Event(name,{detail}));}catch{}};
+ const attr=(name,value)=>{try{if(!doc?.documentElement)return;if(value)doc.documentElement.setAttribute(name,value);else doc.documentElement.removeAttribute(name);}catch{}};
+ const since=()=>{try{const start=perf?.getEntriesByName?.(VOICE_START_MARK)?.at?.(-1);return start?Math.round(perf.now()-start.startTime):null;}catch{return null;}};
+ const marked=new Set();
+ return {
+  state(value){attr('data-voice-state',value);},
+  startup(name){if(marked.has(name))return;marked.add(name);try{perf?.mark?.('detent:voice-'+name);}catch{}fire('detent:voice-startup',{name,ms:since()});},
+  clip(kind,state,reason=''){attr('data-voice-clip',state==='start'?kind:'');fire('detent:voice-clip',{kind,state,reason,at:(()=>{try{return perf.now();}catch{return Date.now();}})()});},
+ };
+}
+export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,onNotice=(_notice)=>{},signal,voiceProvider='openai',before=null},dependencies={}){
  if(voiceProvider==='elevenlabs-speech-engine'){
   const {connectSpeechEngine}=await import('./speechEngineVoice.js');
   return connectSpeechEngine({invoke,session,onSession,onTurn,onState,onCaption,onVisitorSpeech,onError,signal});
@@ -69,15 +89,56 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  // v0.7 limits: the server warns two minutes before the call's limit and ends it gracefully; notices arrive on status.
  let noticeSeen='',timeUp=false,endsAt=0;
  let peer,stream,channel,player,lease,pollTimer,limitTimer,clips,onset,bargeIn=null,detachVisibility=()=>{},audioAfter=0,audioGeneration=0,playing=false,audioError='',closed=false,after=0,polling=false,greetingRequested=false,providerStarted=false,statusFailures=0,receipts=[];
+ // Build six speed: the pre-recorded holding lines this call can play (by number, from the server), the holding player,
+ // and the last holding cue seen. A clip only plays while nothing else is heard; anything else stops it at once.
+ const hooks=voiceHooks(dependencies);let holdingClips=null,holdingPlayer=null,makeHoldingPlayer=null,cueAfter=0,visitorSpeaking=false,nativePlaying=false;
+ // holdingFailed: a holding clip could not be played (missing, undecodable or blocked). The server is told at once and
+ // has Live say the holding line instead, for this turn if nothing has been heard yet and for the rest of the call.
+ // localInstantSeqs: reply clips that are an instant reply played from recordings (the server has Live say the words
+ // if they fail to play, so no playback error is shown for them).
+ let holdingFailed=false,reportFailure=()=>{},reportPlayed=()=>{};const localInstantSeqs=new Set();
+ // Browser-led holding (build six speed, 15/12/2026): the widget starts the holding line itself when OpenAI says the
+ // visitor has stopped (speech_stopped on this data channel), holdingAfterMs later, unless the visitor speaks again,
+ // Live's audio or a reply clip starts, or the server sends a stop first. The lines play in the server's rotation order
+ // (holdingOrder: none repeated until all have been used). The server is told each time one starts (holdingPlayed).
+ let holdingOrder=[],holdingNext=0,holdingAfterMs=150,holdingTimer=null;
+ const cancelPendingHolding=()=>{if(holdingTimer){clearTimeout(holdingTimer);holdingTimer=null;}};
+ const browserLed=()=>holdingLoaded()&&holdingOrder.length>0&&!!holdingPlayer;
+ const startLocalHolding=()=>{holdingTimer=null;
+  if(closed||holdingFailed||!browserLed()||visitorSpeaking||nativePlaying||clips?.playing||holdingPlayer.playing)return;
+  const n=holdingOrder[holdingNext%holdingOrder.length];holdingNext++;const clip=holdingClips.get(n);
+  if(!clip){failHolding();return;}
+  try{holdingPlayer.enqueue({...clip,text:''});}catch{failHolding();}};
+ const holdingLoaded=()=>!!holdingClips&&holdingClips.size>0&&!holdingFailed;
+ const failHolding=()=>{if(holdingFailed)return;holdingFailed=true;cancelPendingHolding();holdingPlayer?.interrupt();hooks.clip('holding','interrupted','failed');reportFailure();};
+ const stopHolding=reason=>{cancelPendingHolding();if(holdingPlayer?.interrupt())hooks.clip('holding','interrupted',reason);};
+ const stopClips=reason=>{stopHolding(reason);const active=!!clips?.interrupt();if(active)hooks.clip('reply','interrupted',reason);return active;};
  // CH05: stop application speech locally the moment the visitor speaks; the server reconciles the turn.
- const stopForVisitor=()=>{if(clips?.interrupt()){playing=false;onset?.stop();onState('listening');}};
+ const stopForVisitor=()=>{if(stopClips('visitor')){playing=false;onset?.stop();onState('listening');}};
+ const receiveHolding=data=>{
+  if(Array.isArray(data.holdingClips)&&!holdingClips&&!holdingFailed){holdingClips=new Map();for(const clip of data.holdingClips.slice(0,24))if(Number.isInteger(clip?.n)&&typeof clip.audio==='string'&&clip.audio.length>0&&clip.audio.length<=1000000)holdingClips.set(clip.n,{audio:clip.audio,mimeType:String(clip.mimeType||'audio/mpeg')});
+   if(holdingClips.size&&!holdingPlayer&&makeHoldingPlayer&&!closed){try{holdingPlayer=makeHoldingPlayer();}catch{holdingPlayer=null;}}
+   if(!closed&&(!holdingClips.size||!holdingPlayer))failHolding();
+   else{holdingOrder=(Array.isArray(data.holdingOrder)?data.holdingOrder:[]).slice(0,96).filter(n=>holdingClips.has(n));
+    const after=Number(data.holdingAfterMs);if(Number.isFinite(after)&&after>=0&&after<=2000)holdingAfterMs=after;}}
+  const cue=data.holdingCue;if(!cue||!(Number(cue.seq)>cueAfter))return;cueAfter=Number(cue.seq);
+  // A reply clip in the same answer replaces the holding line.
+  if((data.audioClips||[]).some(clip=>clip.seq>audioAfter&&clip.generation===data.audioGeneration))return;
+  if(cue.n<0){stopHolding('server');return;}
+  if(holdingFailed||closed)return;
+  const clip=holdingClips?.get(cue.n);
+  // A cue for a clip this browser does not hold: the line is said by Live instead.
+  if(!clip||!holdingPlayer){failHolding();return;}
+  // Never over the visitor, the assistant's own voice or a reply clip.
+  if(visitorSpeaking||nativePlaying||clips?.playing||holdingPlayer.playing)return;
+  try{holdingPlayer.enqueue({...clip,text:''});}catch{failHolding();}};
  const greet=async()=>{if(closed||!lease||!providerStarted||greetingRequested||channel?.readyState!=='open')return;greetingRequested=true;try{const {data}=await invoke('manageLiveVoice',{action:'ready',...voiceSession(),...lease});if(data.error)throw Error(data.error);}catch{greetingRequested=false;}};
  const receive=data=>{for(const turn of data.turns||[]){if(turn.seq<=after)continue;after=turn.seq;onTurn(turn);}};
- const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;clips?.interrupt();}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;clips?.enqueue(clip);}};
+ const receiveAudio=data=>{if(data.audioGeneration!==audioGeneration){audioGeneration=data.audioGeneration;playing=false;stopClips('replaced');}for(const clip of data.audioClips||[]){if(clip.seq<=audioAfter||clip.generation!==audioGeneration)continue;audioAfter=clip.seq;stopHolding('reply');if(clip.kind==='instant'){localInstantSeqs.add(clip.seq);if(localInstantSeqs.size>64)localInstantSeqs.delete(localInstantSeqs.values().next().value);}clips?.enqueue(clip);}};
  const close=()=>{
   if(closed)return;closed=true;clearInterval(pollTimer);clearTimeout(limitTimer);detachVisibility();
   signal?.removeEventListener('abort',close);
-  stream?.getTracks().forEach(track=>track.stop());onset?.dispose();clips?.close();player?.pause();if(player)player.srcObject=null;
+  stream?.getTracks().forEach(track=>track.stop());onset?.dispose();cancelPendingHolding();if(holdingPlayer?.playing)hooks.clip('holding','interrupted','closed');if(clips?.playing)hooks.clip('reply','interrupted','closed');holdingPlayer?.close();clips?.close();player?.pause();if(player)player.srcObject=null;hooks.state('idle');
   if(!realtime&&channel?.readyState==='open')channel.send(JSON.stringify({type:'session.close'}));
   if(lease)invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease}).catch(()=>{});
   // Allow the terminal event to arrive after microphone and playback stop.
@@ -88,7 +149,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
  // At (or after) the time limit a closing connection is the planned end, not a fault: no error is shown.
  const fail=message=>{if(timeUp||(endsAt&&Date.now()>=endsAt-5000)){endForTime();return;}close();onError(message);};
  const api={close,
-  handover:()=>closed?Promise.resolve(null):handOver({invoke,session:voiceSession,lease,stopAudio:()=>{clips?.interrupt();playing=false;stream?.getTracks().forEach(track=>track.enabled=false);},
+  handover:()=>closed?Promise.resolve(null):handOver({invoke,session:voiceSession,lease,stopAudio:()=>{stopClips('handover');playing=false;stream?.getTracks().forEach(track=>track.enabled=false);},
    flushReceipts:async()=>{const sent=receipts.splice(0);if(sent.length&&lease)await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,receipts:sent});},close}),
   async edit(fieldEdits,formVersion){if(closed||!lease)throw Error('Start voice again to continue.');const {data}=await invoke('manageLiveVoice',{action:'edit',...voiceSession(),...lease,fieldEdits,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},async answer(message,formVersion){if(closed||!lease)throw Error('Start voice again to continue your request.');const {data}=await invoke('manageLiveVoice',{action:'answer',...voiceSession(),...lease,message,formVersion,after});if(closed)return;if(data.error)throw Error(data.error);receive(data);},get closed(){return closed;}};
  signal?.addEventListener('abort',close,{once:true});
@@ -98,7 +159,7 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   const support=(dependencies.deviceSupport||deviceSupport)({...dependencies,media,Peer,AudioPlayer});
   const missing=missingForVoice(support);
   if(missing.length)throw Object.assign(Error(unsupportedMessage(missing)),{name:'UnsupportedDevice',missing});
-  onState('starting');
+  onState('starting');hooks.state('starting');
   stream=await media.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   if(closed){stream.getTracks().forEach(track=>track.stop());return api;}
   peer=new Peer();player=new AudioPlayer();player.autoplay=true;
@@ -117,10 +178,13 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(event.type==='session.closed'){if(!closed)fail('The voice connection paused. Your conversation is still open. Start voice again to continue.');channel.close();peer.close();return;}
    if(closed)return;
    if(realtime){
-    if(event.type==='session.created'){providerStarted=true;onState('listening');void greet();}
+    if(event.type==='session.created'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');void greet();}
     // P2-03: in a semantic session, speech start ducks the reply; only a confirmed interruption stops it.
-    if(event.type==='input_audio_buffer.speech_started'){if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
-    if(event.type==='input_audio_buffer.speech_stopped')bargeIn?.speechStopped();
+    // Build six speed: a holding clip always stops at once when the visitor speaks.
+    if(event.type==='input_audio_buffer.speech_started'){visitorSpeaking=true;stopHolding('visitor');if(bargeIn)bargeIn.speechStarted();else stopForVisitor();playing=false;onVisitorSpeech?.();onState('listening');}
+    if(event.type==='input_audio_buffer.speech_stopped'){visitorSpeaking=false;bargeIn?.speechStopped();
+     // Browser-led holding: the line starts here, without a trip through the server, unless something is heard first.
+     if(browserLed()&&!holdingFailed){cancelPendingHolding();holdingTimer=setTimeout(startLocalHolding,holdingAfterMs);}}
     if(event.type==='conversation.item.input_audio_transcription.delta'&&event.item_id&&event.delta){
      const line=(partialTranscripts.get(event.item_id)||'')+event.delta;
      partialTranscripts.set(event.item_id,line);
@@ -132,17 +196,19 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
      onCaption('You',event.transcript.trim(),false,event.item_id);
     }
     // P2-01: the latest owner wins; native speech starting means any queued exact clip is out of date.
-    if(event.type==='output_audio_buffer.started'){clips?.interrupt();if(player)player.muted=false;playing=true;onState('speaking');}
-    if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){playing=false;onState('listening');}
+    if(event.type==='output_audio_buffer.started'){stopClips('assistant');nativePlaying=true;hooks.startup('greeting');if(player)player.muted=false;playing=true;onState('speaking');}
+    if(event.type==='output_audio_buffer.stopped'||event.type==='output_audio_buffer.cleared'){nativePlaying=false;playing=false;onState('listening');}
     return;
    }
-   if(event.type==='session.started'){providerStarted=true;onState('listening');greet();}
+   if(event.type==='session.started'){providerStarted=true;hooks.state('ready');hooks.startup('ready');onState('listening');greet();}
    if(event.type==='error'){fail('Live voice is unavailable. Please try again or type your question.');return;}
    if(event.type==='session.input_transcript.delta'){if(String(event.delta||'').trim())stopForVisitor();onCaption('You',event.delta||'',true);}
    // Never expose the live model's unverified speech or transcript. Spoken
    // answers and captions come only from the trusted application commentary.
   };
   channel.onclose=()=>{if(!closed)fail('The voice connection ended. You can start it again.');};
+  // Build six speed: the device description runs alongside the connection offer and address gathering.
+  const describing=realtime?Promise.resolve().then(()=>(dependencies.describeDevice||describeDevice)({...dependencies,stream})).catch(()=>null):Promise.resolve(null);
   const offer=await peer.createOffer();await peer.setLocalDescription(offer);
   if(peer.iceGatheringState!=='complete')await new Promise((resolve,reject)=>{
    const timeout=setTimeout(()=>{peer.removeEventListener('icegatheringstatechange',ready);reject(Error('The voice connection timed out. Please try again.'));},10000);
@@ -150,8 +216,12 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    peer.addEventListener('icegatheringstatechange',ready);ready();
   });
   if(closed)return api;
-  const described=realtime?await (dependencies.describeDevice||describeDevice)({...dependencies,stream}).catch(()=>null):null;
+  const described=await describing;
   const device={...(described||{}),support:Object.fromEntries(OPTIONAL.map(key=>[key,support[key]===true]))};
+  // Build six speed: anything the widget must finish first (switching a typed conversation to voice) ran alongside the
+  // microphone and connection setup; it is awaited only here, just before the voice session is requested.
+  if(before)await Promise.resolve(before).catch(()=>{});
+  if(closed)return api;
   const result=(await invoke('manageLiveVoice',{action:'start',...voiceSession(),sdp:peer.localDescription.sdp,device})).data;
   if(result.error)throw Error(result.error);
   lease={id:result.id,secret:result.secret};
@@ -163,7 +233,26 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
   // Recommendation 5: the interruption window comes from the server's tuning, kept within safe limits here too.
   const confirmMs=Math.min(800,Math.max(200,Number(result.tuning?.confirm_ms)||350));
   if(realtime&&result.semanticTurns===true)bargeIn=createSemanticBargeIn({confirmMs,duck:()=>clips?.duck?.(),restore:()=>clips?.restore?.(),stop:()=>stopForVisitor()});
-  clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{ownPlayback(false);playing=false;onset?.stop();if(!closed)onState('listening');},onError:message=>{ownPlayback(false);playing=false;onset?.stop();if(!closed){onState('listening');onError(message);}},onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();}},dependencies);
+  // Build six speed: a reply clip that ends sends its receipt at once (not with the next long status request), so the
+  // server knows the reply has been heard and the call is listening again.
+  const sendReceipts=()=>{if(closed||!lease||!realtime)return;const sent=receipts.splice(0);if(sent.length)void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,cueAfter,holdingLoaded:holdingLoaded(),...(browserLed()?{holdingLed:true}:{}),...(holdingFailed?{holdingFailed:true}:{}),receipts:sent}).catch(()=>{receipts.unshift(...sent);});};
+  // A holding clip that could not play is reported at once, so Live can say the line while it is still needed.
+  reportPlayed=()=>{if(closed||!lease||!realtime||!browserLed())return;void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,cueAfter,holdingLoaded:holdingLoaded(),...(browserLed()?{holdingLed:true}:{}),holdingPlayed:true}).catch(()=>{});};
+  reportFailure=()=>{if(closed||!lease||!realtime)return;void invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,cueAfter,holdingLoaded:false,holdingFailed:true}).catch(()=>{});};
+  // Receipts from the clip that has just failed (they are reported in the same moment as the error), marked failed so the
+  // server can tell a playback failure from the visitor talking over the clip.
+  let justReported=[];
+  clips=(dependencies.createClipPlayer||createVoiceClipPlayer)({onStart:text=>{if(!closed){hooks.clip('reply','start');hooks.startup('greeting');ownPlayback(true);playing=true;onset?.start();onState('speaking');onCaption('Assistant',text);}},onEnd:()=>{hooks.clip('reply','end');ownPlayback(false);playing=false;onset?.stop();if(!closed)onState('listening');sendReceipts();},
+   onError:message=>{const failed=justReported.filter(receipt=>receipt.status==='unplayed');for(const receipt of failed)receipt.failed=true;justReported=[];
+    const fallback=realtime&&failed.length>0&&failed.every(receipt=>localInstantSeqs.has(receipt.seq));
+    ownPlayback(false);playing=false;onset?.stop();if(failed.length)hooks.clip('reply','interrupted','failed');if(!closed){onState('listening');if(!fallback)onError(message);}if(failed.length)sendReceipts();},
+   onReceipt:receipt=>{receipts.push(receipt);if(receipts.length>50)receipts.shift();justReported.push(receipt);if(justReported.length===1)queueMicrotask(()=>{justReported=[];});}},dependencies);
+  // The holding player, made when the call's holding clips arrive: no caption (a holding line is not part of the
+  // conversation), no receipts and no error shown to the visitor (a holding line that cannot play is simply not heard;
+  // the answer follows as normal).
+  // A holding clip that cannot play (load or decode error, or playback blocked) is never retried later, when it would
+  // be out of date: the player is stopped and the server is told (failHolding), so Live says the line instead.
+  makeHoldingPlayer=()=>(dependencies.createHoldingPlayer||createVoiceClipPlayer)({onStart:()=>{if(!closed){hooks.clip('holding','start');ownPlayback(true);reportPlayed();}},onEnd:()=>{hooks.clip('holding','end');if(!nativePlaying)ownPlayback(false);},onError:()=>{if(!nativePlaying)ownPlayback(false);failHolding();}},dependencies);
   if(closed){invoke('manageLiveVoice',{action:'stop',...voiceSession(),...lease,conversationId:result.conversationId,sessionToken:result.sessionToken}).catch(()=>{});return api;}
   onSession(result);
   await peer.setRemoteDescription({type:'answer',sdp:result.sdp});await greet();
@@ -171,10 +260,10 @@ export async function connectLiveVoice({invoke,session,onSession,onTurn,onState,
    if(closed||polling)return false;polling=true;await greet();let waited=false;
    try{
     const sent=receipts.splice(0);
-    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(sent.length?{receipts:sent}:{})});
+    const {data}=await invoke('manageLiveVoice',{action:'status',clientNow:Date.now(),...voiceSession(),...lease,after,audioAfter,audioGeneration,waitMs:STATUS_WAIT_MS,...(realtime?{holdingLoaded:holdingLoaded(),...(browserLed()?{holdingLed:true}:{}),cueAfter,...(holdingFailed?{holdingFailed:true}:{})}:{}),...(sent.length?{receipts:sent}:{})});
     waited=data?.waited===true;
     if(closed)return;
-    receive(data);
+    receive(data);if(realtime)receiveHolding(data);
     if(data.notice&&data.notice.id!==noticeSeen){noticeSeen=data.notice.id;if(data.notice.kind==='time_up')timeUp=true;onNotice(data.notice);}
     if(data.closed&&(timeUp||data.endReason==='time_limit')){endForTime();return;}
     if(data.error){fail(data.error);return;}
