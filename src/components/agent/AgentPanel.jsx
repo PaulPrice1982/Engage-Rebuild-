@@ -1,7 +1,7 @@
 import VoiceNoteButton from '@/components/agent/VoiceNoteButton';
 import AssistantBehaviourFields from './AssistantBehaviourFields';
 import {assistantBehaviour} from '../../../server/shared/assistant-behaviour.mjs';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -74,7 +74,10 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     catch{setLogo(previous=>({...previous,error:'This image could not be read. Choose another file.'}));}
   };
 
-  useEffect(() => {
+  // Build six fix (15/12/2026): the form takes a saved workspace before the screen updates (a layout effect). As a
+  // passive effect it ran after the Save button was enabled again, so a change made in that moment, such as Reset to
+  // default, was overwritten by the saved values.
+  useLayoutEffect(() => {
     setEditedBehaviour({});
     setLogo({pending:null,remove:false,error:''});
     setForm({
