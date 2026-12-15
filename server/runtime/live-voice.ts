@@ -60,7 +60,7 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs,liveVoiceBrowserHoldingMs} from './live-brain-voice.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
 // Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
 import {createLocalClips} from '../shared/local-voice-clips.ts';
@@ -524,14 +524,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // holdingClips: the recorded holding lines, sent once; clipsDelivered: the browser has said it holds them.
   // holdingCue: the latest holding cue ({seq, n}: n is the clip to play, -1 to stop). localInstant: instant clip seqs.
   generation:0,holdingClips:[],clipsDelivered:false,holdingCue:null,cueSeq:0,clipSeq:0,localInstant:new Set<number>()};
- void clips.holdingReady.then(list=>{entry.holdingClips=list.map((clip,n)=>({n,audio:clip.audio,mimeType:clip.mimeType}));
-   // Browser-led holding: the order the browser plays the lines in, from the same rotation (none repeated until all
-   // have been used, never two in a row starting with the same word), for four rounds; then it starts again.
-   const lines=list.map(clip=>clip.text),used:string[]=[];
-   const browserMs=liveVoiceBrowserHoldingMs();
-   entry.holdingOrder=browserMs!==null&&lines.length?Array.from({length:lines.length*4},()=>{const line=nextHoldingLine(used,{lines});used.push(line);return lines.indexOf(line);}):[];
-   entry.holdingAfterMs=browserMs??undefined;
-   if(list.length)entry.notify?.();});
+ void clips.holdingReady.then(list=>{entry.holdingClips=list.map((clip,n)=>({n,audio:clip.audio,mimeType:clip.mimeType}));if(list.length)entry.notify?.();});
  const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
  sessions.set(id,entry);
  return dbContext.run(undefined,async()=>{
@@ -585,9 +578,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const localReady=()=>entry.clipsDelivered===true&&!entry.holdingFailed&&clips.lines().length>0&&!entry.closed;
   const holdingLine=()=>{const lines=localReady()?clips.lines():VOICE_HOLDING_LINES;const line=nextHoldingLine(holdingUsed.filter(l=>lines.includes(l)),{lines});holdingUsed.push(line);if(holdingUsed.length>200)holdingUsed.shift();return line;};
   const cue=(n:number)=>{entry.cueSeq=(entry.cueSeq||0)+1;entry.holdingCue={seq:entry.cueSeq,n};entry.notify();};
-  // led: the browser starts the line itself (it said holdingLed); the server only sends stop cues, which a browser-led
-  // widget also uses to cancel a line it is about to start.
-  const localHolding={ready:localReady,ms:liveVoiceLocalHoldingMs(),led:()=>entry.holdingLed===true,stop:()=>{if(entry.holdingLed===true||entry.holdingCue?.n>=0)cue(-1);},
+  const localHolding={ready:localReady,ms:liveVoiceLocalHoldingMs(),stop:()=>{if(entry.holdingCue?.n>=0)cue(-1);},
    play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);return true;}};
   // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
   const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
@@ -708,7 +699,6 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();}};
   // Build six speed: the browser could not play a holding clip. Clips are not used again in this call (the holding line
   // is said by Live, as before), and this turn's line is said by Live if nothing has been heard yet.
-  entry.holdingPlayedNow=()=>{try{brain.localHoldingPlayed();}catch{}};
   entry.holdingFailedNow=()=>{if(entry.holdingFailed)return;entry.holdingFailed=true;entry.clipsDelivered=false;try{brain.localHoldingFailed();}catch{}};
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);

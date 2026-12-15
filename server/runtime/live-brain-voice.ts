@@ -152,18 +152,7 @@ export const liveVoiceHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_HOL
 export const LOCAL_HOLDING_AFTER_MS=50;
 export const liveVoiceLocalHoldingMs=()=>{const raw=String(process.env.LIVE_VOICE_LOCAL_HOLDING_MS??'').trim();const n=Number(raw);
  return raw&&Number.isFinite(n)&&n>=0&&n<=2000?Math.round(n):LOCAL_HOLDING_AFTER_MS;};
-// Build six speed, browser-led holding (15/12/2026): a widget that holds the clips starts the holding line itself when
-// OpenAI tells it the visitor has stopped (input_audio_buffer.speech_stopped on its own data channel), after this many
-// milliseconds unless Live's audio, an instant reply or a stop has come first. That saves the trip through the server.
-// Browser-led holding is off by default (null: the server cues the line, as in v0.17). The bench measured no gain from it
-// at the 650 ms silence (docs/RESPONSIVENESS.md, browser-led holding), so it is kept for measuring on Dev and iPhone:
-// LIVE_VOICE_BROWSER_HOLDING_MS (0 to 2000) turns it on with that delay; 150 is the value the bench was run with.
-export const BROWSER_HOLDING_AFTER_MS=150;
-export const liveVoiceBrowserHoldingMs=():number|null=>{const raw=String(process.env.LIVE_VOICE_BROWSER_HOLDING_MS??'').trim();const n=Number(raw);
- return raw&&Number.isFinite(n)&&n>=0&&n<=2000?Math.round(n):null;};
-// led(): the browser starts the line itself (browser-led); the server then only sends stop cues (stop()) and hears back
-// that a line was played (localHoldingPlayed) or could not be (localHoldingFailed).
-export type LocalHolding={ready:()=>boolean,play:(line:string)=>boolean,stop:()=>void,ms?:number,led?:()=>boolean};
+export type LocalHolding={ready:()=>boolean,play:(line:string)=>boolean,stop:()=>void,ms?:number};
 // localInstant: plays an approved instant reply, word for word, from its pre-recorded clips (every segment must be
 // recorded in this voice); returns false when it cannot, and the reply is then forced through Live as before.
 export type LocalInstant=(said:string)=>boolean;
@@ -220,11 +209,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   holdingCancelled=true;if(!holdingDone)send({type:'response.cancel',response_id:holdingId,event_id:holdingEvent+'_cancel'});
   if(clear&&(holdingPlaying||!holdingDone))send({type:'output_audio_buffer.clear',event_id:holdingEvent+'_clear'});holdingPlaying=false;};
  const arm=()=>{disarm();holdingSent=false;holdingHeard=false;holdingId='';holdingWanted=false;holdingCancelled=false;holdingDone=false;holdingPlaying=false;holdingEvent='';holdingLocal=false;
-  if(!holdingLine||!(holdingMs>0))return;
-  // Browser-led: the line is the browser's to start; it counts as sent (locally), so Live is never asked for one too,
-  // unless the browser reports it could not play (localHoldingFailed).
-  if(localReady()&&(()=>{try{return !!localHolding?.led?.();}catch{return false;}})()){holdingSent=true;holdingLocal=true;return;}
-  const turn=speechStopped,wait=localReady()?Math.max(0,Number(localHolding?.ms??LOCAL_HOLDING_AFTER_MS)):holdingMs;
+  if(!holdingLine||!(holdingMs>0))return;const turn=speechStopped,wait=localReady()?Math.max(0,Number(localHolding?.ms??LOCAL_HOLDING_AFTER_MS)):holdingMs;
   holdingTimer=setTimeout(()=>sayHolding(turn),wait);holdingTimer.unref?.();};
  const sayHolding=(turn:number)=>{disarm();if(closed||turn!==speechStopped||turnSpoke||turnForced||firstAudio||holdingSent||!holdingLine||!(holdingMs>0))return;
   let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(!line)return;
@@ -357,8 +342,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      const id=String(event.response_id||'');
      // The holding line's own audio: timed as the holding sample; it is not Live's reply, so it neither counts as the
      // answer's first audio nor stops a forced instant reply.
-     // A holding line played in the browser (holdingLocal) has no audio here: any audio is Live's.
-     if(holdingSent&&!holdingLocal&&(id?id===holdingId:!holdingHeard&&!holdingCancelled&&!instantAudio)){if(!holdingHeard&&!holdingCancelled){holdingHeard=true;holdingPlaying=true;if(speechStopped)keep(samples.holding,now()-speechStopped);onState('speaking');}break;}
+     if(holdingSent&&(id?id===holdingId:!holdingHeard&&!holdingCancelled&&!instantAudio)){if(!holdingHeard&&!holdingCancelled){holdingHeard=true;holdingPlaying=true;if(speechStopped)keep(samples.holding,now()-speechStopped);onState('speaking');}break;}
      // Live's own audio for this turn has started: a holding line not yet heard is cancelled (not cleared, so Live's
      // answer is not cut).
      if(holdingSent&&!holdingCancelled&&(!id||(!forcedIds.has(id)&&thisTurn(id)))&&!(instantAudio&&(!id||id===instantResponse)))cancelHolding(false);
@@ -451,13 +435,8 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
    if(!sent){instantAudio=false;cancelInstant(pendingInstant);pendingInstant=null;}},
   // Build six speed: the browser could not play this turn's holding clip. If nothing has been heard for the turn yet,
   // the holding line is said by Live instead, as it was before clips (the caller stops offering clips for the call).
-  // Build six speed, browser-led holding: the browser has started this turn's holding line (its sample is the time the
-  // report reaches the server, a little later than the visitor heard it).
-  localHoldingPlayed(){if(!holdingLocal||!holdingSent||holdingHeard||!speechStopped)return;holdingHeard=true;keep(samples.holding,now()-speechStopped);},
   localHoldingFailed(){if(!holdingLocal||!holdingSent)return;const wasCancelled=holdingCancelled;
-   const heard=holdingHeard;holdingLocal=false;holdingSent=false;holdingHeard=false;holdingCancelled=false;
-   // Only a line counted as heard is taken back (browser-led lines are counted when the browser says one started).
-   if(heard)samples.holding.pop();
+   holdingLocal=false;holdingSent=false;holdingHeard=false;holdingCancelled=false;samples.holding.pop();
    if(wasCancelled||closed||turnSpoke||turnForced||firstAudio||!speechStopped||!holdingLine||!(holdingMs>0))return;
    let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(line)sayModelHolding(line);},
   // simple_samples and grounded_samples feed the latency budgets (latency-budgets.ts): instant replies are simple,

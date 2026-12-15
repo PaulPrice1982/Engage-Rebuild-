@@ -698,34 +698,3 @@ test('build six speed: an approved instant reply plays from its recordings word 
  assert.ok(forced.response.instructions.includes(JSON.stringify('Appointments are free.')),'The same approved words');assert.equal(forced.response.conversation,'none');
  await c.stop();
 });
-
-test('build six speed v0.21: browser-led holding is off by default; with LIVE_VOICE_BROWSER_HOLDING_MS the widget leads, the server only stops',async()=>{
- const {localHoldingLines}=await import('../../server/shared/local-voice-clips.ts');
- const lines=localHoldingLines();const before=process.env.LIVE_VOICE_BROWSER_HOLDING_MS;
- const workspace=await plainWorkspace();await recordFor(workspace,lines);
- // Default: no order is sent, so the widget cannot lead (the server cues the line, as tested above).
- delete process.env.LIVE_VOICE_BROWSER_HOLDING_MS;
- const plain=await startCall(visitor(workspace.embed_key));
- const plainOffer=await until(async()=>{const r=await plain.status({holdingLoaded:false});return r.data.holdingClips?.length?r.data:null;},4000,'the holding clips');
- assert.deepEqual(plainOffer.holdingOrder,[]);assert.equal(plainOffer.holdingAfterMs,undefined);await plain.stop();
- try{
-  process.env.LIVE_VOICE_BROWSER_HOLDING_MS='150';
-  const c=await startCall(visitor(workspace.embed_key));assert.equal(c.started.status,200);
-  const offered=await until(async()=>{const r=await c.status({holdingLoaded:false});return r.data.holdingClips?.length?r.data:null;},4000,'the holding clips');
-  assert.equal(offered.holdingAfterMs,150);assert.equal(offered.holdingOrder.length,lines.length*4);
-  // The same rotation as the server's: every line once before any repeats, and never the same line twice running.
-  for(let i=0;i<offered.holdingOrder.length;i+=lines.length)assert.equal(new Set(offered.holdingOrder.slice(i,i+lines.length)).size,lines.length,'No repeats within a round');
-  for(let i=1;i<offered.holdingOrder.length;i++)assert.notEqual(offered.holdingOrder[i],offered.holdingOrder[i-1]);
-  // The widget says it leads: a slow turn gets no cue and no model line from the server.
-  await c.status({holdingLoaded:true,holdingLed:true,cueAfter:0});
-  c.event({type:'input_audio_buffer.speech_started'});c.event({type:'input_audio_buffer.speech_stopped'});await sleep(900);
-  const quiet=await c.status({holdingLoaded:true,holdingLed:true,cueAfter:0});
-  assert.ok(!(quiet.data.holdingCue?.n>=0),'No cue: the widget starts the line');assert.equal(holdsSent(c).length,0,'No model holding line');
-  const played=await c.status({holdingLoaded:true,holdingLed:true,holdingPlayed:true,cueAfter:0});assert.equal(played.status,200);
-  // The visitor speaks again: the widget is still sent the stop.
-  c.event({type:'input_audio_buffer.speech_started'});
-  const stop=await until(async()=>{const r=await c.status({holdingLoaded:true,holdingLed:true,cueAfter:0});return r.data.holdingCue;},2000,'a stop cue');
-  assert.equal(stop.n,-1);
-  await c.stop();
- }finally{if(before===undefined)delete process.env.LIVE_VOICE_BROWSER_HOLDING_MS;else process.env.LIVE_VOICE_BROWSER_HOLDING_MS=before;}
-});
