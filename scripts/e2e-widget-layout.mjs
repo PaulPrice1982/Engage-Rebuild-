@@ -457,7 +457,7 @@ try{
   check(box&&frameBox&&box.y>=frameBox.y-1&&box.y+box.height<=frameBox.y+frameBox.height+1,label+': the Privacy panel fits inside the chat');
   // Build six: Detent's ICO registration closes the privacy notice, in small muted text.
   const ico=panel.locator('[data-ico-registration]');
-  check(await ico.isVisible()&&(await ico.textContent())==="Detent Gtm Os Ltd is registered with the Information Commissioner's Office, registration number ZC321666."&&await ico.evaluate(e=>getComputedStyle(e).fontSize==='12px'),label+': the privacy notice ends with Detent\'s ICO registration, ZC321666');
+  check(await ico.isVisible()&&(await ico.textContent())==="Detent GTM OS Ltd is registered with the Information Commissioner's Office, registration number ZC321666."&&await ico.evaluate(e=>getComputedStyle(e).fontSize==='12px'),label+': the privacy notice ends with Detent\'s ICO registration, ZC321666');
   if(name==='1280x720')await shot(p,'fold-1280x720-privacy');
   await p.keyboard.press('Escape');
   check(!(await panel.isVisible())&&await frame.evaluate(()=>document.activeElement?.textContent==='Privacy'),label+': Escape closes the panel and returns focus to Privacy');

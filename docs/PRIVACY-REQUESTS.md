@@ -14,7 +14,7 @@ leaves to a person (step 4 and the customer-user records in section 3).
   processor. A request from a visitor normally comes to us through the customer. If it comes to Detent directly, tell
   the customer the same day and act on their instruction, unless the request concerns Detent's own records (staff,
   customer users).
-- **Detent's ICO registration:** Detent Gtm Os Ltd, 2 Whittle Court, Knowlhill, Milton Keynes MK5 8FT, is registered
+- **Detent's ICO registration:** Detent GTM OS Ltd, 2 Whittle Court, Knowlhill, Milton Keynes MK5 8FT, is registered
   with the Information Commissioner's Office as a data controller, reference **ZC321666** (Tier 1), registered
   04/12/2026, expires 03/12/2027. Other names on the entry: Detent Engage, Detent Recover, Revenue Office. Public
   entry: https://ico.org.uk/ESDWebPages/Entry/ZC321666. Quote this reference in any reply to a regulator or in a
