@@ -188,6 +188,10 @@ export function readNextStepState(conversation:any):NextStepState{
 }
 // conversation: the stored conversation (next_step_state, booking and request fields); turn: this visitor turn's number;
 // blocked: what the caller knows about this turn (a form, booking or payment step open, a booking made).
+// The conversation states in which nothing is offered or sent: a stop or other visitor control, or a safeguarding signal
+// (which includes a visitor who may be under 18, safeguarding.category 'minor').
+export const blockedConversation=(conversation:any)=>!!(conversation?.safeguarding||conversation?.visitor_control);
+
 export function chooseNextStep(workspace:any,conversation:any,visitorText:any,{now=Date.now(),channel='text',turn=0,includeDrafts=false,formOpen=false,booked=false}:
  {now?:number|Date|string,channel?:string,turn?:number,includeDrafts?:boolean,formOpen?:boolean,booked?:boolean}={}){
  const state=readNextStepState(conversation);
@@ -201,6 +205,9 @@ export function chooseNextStep(workspace:any,conversation:any,visitorText:any,{n
  for(const entry of matched)counts[entry.message.id]=(counts[entry.message.id]||0)+1;
  const next:NextStepState={sent:state.sent,matches:counts};
  const changed=matched.length>0;
+ // Never after a stop or other visitor control, a safeguarding signal or a visitor who may be under 18 (the same rule as
+ // conversation-threads.ts offersAllowed). Applies on every path: typed, converse, Live typed and Live voice.
+ if(blockedConversation(conversation))return none('No next-step message: the visitor asked the assistant to stop, or a safeguarding signal is on this conversation.',{state:next,changed});
  const sentIds=new Set(state.sent.map(s=>s.id));
  const finishing=finishingSignal(visitorText);
  const madeBooking=booked||!!conversation?.lead_id||(Array.isArray(conversation?.callback_request_ids)&&conversation.callback_request_ids.length>0)||conversation?.bd_state==='requested'||!!conversation?.booking_link_clicked_at||!!conversation?.calendar_booking_id;

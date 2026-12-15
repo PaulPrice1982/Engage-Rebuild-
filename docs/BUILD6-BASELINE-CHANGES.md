@@ -76,6 +76,22 @@ the TOPICS IN THIS CONVERSATION block:
 Because of these changes, the plain baseline is no longer byte identical to 3e6eab9. It is identical apart from these
 topic names.
 
+Live voice instructions also gained one line in the TOPICS IN THIS CONVERSATION block:
+
+- Name a topic only in the words listed here. Never say the name of a document, file or page.
+
+## Audit fixes (2026.12.15v0.12): stop, safeguarding and website endings
+
+- Finding 13: no next-step message is chosen, sent or spoken once the visitor has asked the assistant to stop
+  (conversation.visitor_control), or once a safeguarding signal is on the conversation (conversation.safeguarding,
+  which includes a visitor who may be under 18). The check is in chooseNextStep, which serves typed chat, converse,
+  Live typed and Live voice.
+- Finding 14: a website name with any ending of 2 to 24 letters (thedressingrooms.bridal, tdr.travel/offers) is
+  never spoken and cannot be saved as a spoken version. Abbreviations (e.g., i.e., St., a.m., p.m., etc.) and
+  decimals (9.30, £1.50) are ordinary speech. The fallback sentence splitter no longer splits after St., Dr., e.g.
+  and similar abbreviations.
+- No instruction text changed, so no baseline was regenerated.
+
 ## Tests changed
 
 - tests/server/early-answer.test.ts: the expected early-answer payload no longer carries `sources`. This is a new

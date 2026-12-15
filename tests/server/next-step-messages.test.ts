@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
+import {blockedConversation,normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
  nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
 import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck} from '../../server/shared/pace.ts';
 import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields,heardVoiceNextStep,nextStepAfter} from '../../server/shared/next-step-turn.ts';
@@ -21,7 +21,7 @@ import {fixture,withNonGuidedOrigin,PASSAGE} from './helpers/chat-fixture.ts';
 import {emptyThreads,settleThreads,voiceThreadsTurn,threadsInstructions,readThreads} from '../../server/shared/conversation-threads.ts';
 import {useLiveTurn} from '../../server/shared/live-chat.ts';
 import {earlyAnswerPayload} from '../../server/shared/early-answer.ts';
-import {hasAddress} from '../../server/shared/spoken-address.mjs';
+import {hasAddress,withoutAddresses,spokenFor} from '../../server/shared/spoken-address.mjs';
 import {messageSourceLabel} from '../../server/shared/message-source.mjs';
 import {defaultSpoken,validateNextStep} from '../../src/lib/nextStepMessages.js';
 import {visitorSafe,visitorSafeResponse,consoleRequest} from '../../server/shared/visitor-safe.ts';
@@ -261,6 +261,65 @@ test('Live voice: a matching turn saves the message, speaks it once the reply ha
  assert.equal(sent.length,1);assert.ok(!/https?:|www\./.test(JSON.stringify(sent[0])));assert.ok(JSON.stringify(sent[0]).includes('Huge congratulations'));
  assert.equal(tables.Conversation[0].message_count,3);
  assert.equal(await nextStep('Do you do alterations?'),null,'Within 3 visitor turns of the last one');
+});
+
+// --- Stop and safeguarding (audit finding 13) ----------------------------------------------------------------------
+
+const BLOCKS:[string,any][]=[['a stop request',{visitor_control:{request:'stop'}}],['a safeguarding signal',{safeguarding:{category:'distress'}}],['a visitor who may be under 18',{safeguarding:{category:'minor'}}]];
+
+test('finding 13: no next-step message is chosen after a stop, a safeguarding signal or the minor-visitor flag',()=>{
+ const ws={next_step_messages:[msg()]};
+ assert.equal(chooseNextStep(ws,{},'Do you do alterations?',{now:NOW,turn:1}).message?.id,'m1','Control: it fires without a flag');
+ for(const [what,flags] of BLOCKS){
+  assert.equal(blockedConversation(flags),true,what);
+  const choice=chooseNextStep(ws,flags,'Do you do alterations?',{now:NOW,turn:1});
+  assert.equal(choice.message,null,what);assert.match(choice.reason,/asked the assistant to stop, or a safeguarding signal/,what);
+ }
+});
+
+test('finding 13: typed chat, converse, Live typed and Live voice send nothing after a stop, safeguarding or the minor flag',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;
+ try{
+  for(const [what,flags] of BLOCKS){
+   for(const path of ['typed','converse','live_typed']){
+    if(path==='live_typed'){process.env.OPENAI_API_KEY='test-key';useLiveTurn(async()=>({reply:'Yes, our in-house team does alterations.',calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}}));}
+    else{delete process.env.OPENAI_API_KEY;useLiveTurn(null);}
+    const ctx=await fixture({workspaceExtra:{next_step_messages:live(TDR_NEXT_STEP_MESSAGES)}});
+    const inputMode=path==='converse'?'voice':'text';
+    const first=await (await ctx.post(ctx.chat,{message:'Hello',inputMode})).json();
+    Object.assign(ctx.tables.Conversation.find((c:any)=>c.id===first.conversationId),flags);
+    const body=await (await ctx.post(ctx.chat,{message:'Do you do alterations?',inputMode,conversationId:first.conversationId,sessionToken:first.sessionToken})).json();
+    assert.equal(body.nextStep,undefined,path+', '+what);
+    assert.ok(!ctx.tables.Message.some((m:any)=>m.next_step),path+', '+what+': nothing stored');
+   }
+   const {service,tables}=memoryService({Workspace:[{id:'ws-b',owner_email:'o@example.invalid',...tdr()}],Conversation:[{id:'c-b',workspace_id:'ws-b',message_count:2,input_revision:0,...flags}],Message:[]});
+   const sent:any[]=[];
+   const nextStep=createVoiceNextStep({workspace:()=>tables.Workspace[0],conversation:{id:'c-b'},store:(name:string)=>service.entities[name],lock:async(_k,work)=>work(),service,
+    formOpen:()=>false,send:e=>sent.push(e),voiceState:()=>'listening',visitorAt:()=>Date.now()});
+   assert.equal(await nextStep('Do you do alterations?'),null,'Live voice, '+what);
+   await new Promise(r=>setTimeout(r,50));
+   assert.equal(sent.length,0,'Live voice, '+what+': nothing spoken');assert.equal(tables.Message.length,0,'Live voice, '+what+': nothing stored');
+  }
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+// --- Any website ending (audit finding 14) and abbreviations ------------------------------------------------------
+
+test('finding 14: an address with any ending is never spoken and cannot be saved as the spoken version',()=>{
+ for(const text of ['Visit thedressingrooms.bridal for more.','Plan your trip at tdr.travel today.','Our offers are at tdr.beauty/offers.']){
+  assert.equal(hasAddress(text),true,text);
+  assert.ok(!/\.(bridal|travel|beauty)/.test(withoutAddresses(text)),text);
+  assert.ok(!/\.(bridal|travel|beauty)/.test(spokenFor({message:text})),text);
+  assert.match(validateNextStep({...msg(),spoken:text}).spoken||'',/leave out web addresses/,'Save refuses a spoken version with '+text);
+  assert.equal(validateNextStep({...msg(),spoken:'Visit us in St. Albans, e.g. on a Saturday.'}).spoken,undefined,'Ordinary speech saves');
+ }
+});
+
+test('finding 14: abbreviations and decimals are ordinary speech, not addresses, and do not split a sentence',()=>{
+ for(const text of ['Bring shoes, e.g. heels or flats.','The fitting, i.e. the first one, takes an hour.','We are on St. Albans Road.','Open 9.30 a.m. to 5 p.m. daily.','Veils, belts, etc. are in store.','We open at 9.30.','Steaming costs £1.50 a minute.','Ask for Dr. Patel or Mrs. Khan.','Our studio is at No. 5 St.Albans Road.']){
+  assert.equal(hasAddress(text),false,text);assert.equal(withoutAddresses(text),text,text);
+ }
+ assert.equal(spokenFor({message:'Find us on St. Albans Road. Book at thedressingrooms.bridal/book now.'}),'Find us on St. Albans Road. I\'ve put the details on screen.','The splitter keeps "St. Albans Road" in one sentence');
 });
 
 // --- Helpful first ------------------------------------------------------------------------------------------------
