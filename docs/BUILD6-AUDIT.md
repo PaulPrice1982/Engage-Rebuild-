@@ -131,7 +131,7 @@ Targets: instant replies under 1 s, checked replies under 2 s (target 1.5 s), ho
 
 These are already in the base. They are raised now so the builds can fix them or the coordinator can rule on them.
 
-**B1. HIGH. Knowledge source titles are shown to visitors.**
+**B1. HIGH, open. Knowledge source titles are shown to visitors.** The coordinator has put the fix in build six scope; verify every path below on the merged SHA.
 `src/components/widget/WidgetChat.jsx:724-735` renders `message.sources` as chips under each agent reply. The server
 fills `sources` for visitors on several paths: `server/functions/chatWithAgent/entry.ts:483` (cache hit), `:547`,
 `:642`, `:644` (streamed and early answers), `:585` (checked answer), `:704` (Conversation Web variant), and
@@ -140,12 +140,12 @@ shown to visitors". Fix: stop sending `sources` in every visitor response and st
 drop the field), remove the chips from the widget, and keep `sources` and `knowledge_used` on the stored `Message`
 for the console audit trail. Add a test that every visitor response path returns no source titles.
 
-**B2. Clarification. Embed key stored in plain text.**
+**B2. Resolved 15/12/2026 by the coordinator: the digest rule covers secret keys only; the public embed key stays as it is.**
 `server/shared/access.ts:20` looks up `Workspace.embed_key` by its plain value. The embed key is public by design (it
 is in the snippet), so this may be outside the "keys stored only as SHA-256 digests" rule. Coordinator to confirm the
 rule covers secret keys only. Any new secret key in builds six to eight must be stored as a digest.
 
-**B3. Clarification. "SET LOCAL app.tenant_id only" does not match this stack.**
+**B3. Resolved 15/12/2026 by the coordinator: on SQL Server and SQLite, check that no connection-wide tenant setting is added and every new query is scoped by workspace_id.**
 Production is SQL Server and the local copy is SQLite; no code uses `SET LOCAL` or a session tenant context. Tenant
 isolation is by `workspace_id` filters in `server/runtime/store.ts`. Coordinator to confirm how this rule applies.
 Until then the check is: no new connection-wide tenant setting, and every new query is workspace-scoped.
@@ -154,4 +154,4 @@ Until then the check is: no new connection-wide tenant setting, and every new qu
 
 | Build | SHA audited | Findings (H/M/L) | Result |
 |---|---|---|---|
-| Base | 3e6eab9 | 1 HIGH (B1), 2 clarifications | Baseline only |
+| Base | 3e6eab9 | 1 HIGH (B1, in build six scope); B2 and B3 resolved | Baseline only |
