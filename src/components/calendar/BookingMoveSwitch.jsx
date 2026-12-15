@@ -18,7 +18,8 @@ export default function BookingMoveSwitch({workspace,enabled,changed=null,readOn
   try{
    const {data}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'setMoveSwitch',on:next});
    await onSaved?.(data.enabled===true,data.changed||null);
-   setNotice(data.enabled?'Saved. Owners and admins can move bookings again.':'Saved. Move booking is hidden on Calendar and Leads, and no booking can be moved.');
+   // 15/12/2026 QA: just "Saved." either way, as the On or Off line above it already says what the switch does now.
+   setNotice('Saved.');
   }catch(e){setError(e?.response?.data?.error||'The change could not be saved. Please retry.');}
   finally{setBusy(false);}
  };

@@ -803,7 +803,10 @@ const PHASES=[
   check((await card.innerText()).includes('Owners and admins can move a confirmed booking to another free time, and the visitor is emailed the new time.'),'the switch is explained in one line');
   await toggle.click();
   await card.getByRole('status').filter({hasText:'Saved.'}).waitFor({timeout:15000}).catch(()=>{});
-  check(!(await toggle.isChecked())&&/Saved\. Move booking is hidden on Calendar and Leads, and no booking can be moved\./.test(await card.innerText()),'switching it off is saved and confirmed',(await card.innerText()).replace(/\s+/g,' ').slice(0,200));
+  // Changed (15/12/2026 QA, item 1): this asserted "Saved." followed by the Off sentence, which repeated the Off line
+  // directly above it. The confirmation is now just "Saved." and the effect is said once, by the Off line.
+  const offText=await card.innerText();
+  check(!(await toggle.isChecked())&&(await card.getByRole('status').innerText()).trim()==='Saved.'&&/Off: Move booking is hidden on Calendar and Leads, and no booking can be moved\./.test(offText)&&offText.split('no booking can be moved.').length===2,'switching it off is saved, confirmed with just "Saved." and the effect is said once',offText.replace(/\s+/g,' ').slice(0,200));
   check((await listed()).moveEnabled===false,'the server holds the switch off');
   await shot(other,'move-switch-off');
   textChecks('Calendar with the switch off',await other.locator('[data-section="calendar"]').innerText());

@@ -1263,10 +1263,18 @@ console.log('9 small talk staff rule checks passed.');
    ok(input().props['aria-describedby']&&calNodes(st).some(n=>n.props?.id===input().props['aria-describedby']),'the explanation is linked to the switch for screen readers');
    await input().props.onChange({target:{checked:false}});st=switchView.render(sp);
    ok(sent.at(-1)?.name==='manageInternalCalendar'&&sent.at(-1).action==='setMoveSwitch'&&sent.at(-1).on===false&&sent.at(-1).workspaceId===ws.id,'switching it off is saved through the calendar');
-   ok(savedWith.at(-1)?.enabled===false&&calWords(st).includes('Saved. Move booking is hidden on Calendar and Leads, and no booking can be moved.'),'the change is passed on and confirmed');
+   // Changed (15/12/2026 QA, item 1): the confirmation was "Saved." plus the same sentence as the Off line directly above
+   // it, so the card said it twice. The test asserted that duplicated wording, so it was wrong; the confirmation is
+   // now just "Saved." and the effect is said once, by the On or Off line.
+   const notice=()=>calNodes(st).find(n=>n.props?.role==='status');
+   st=switchView.render({...sp,enabled:false});
+   ok(savedWith.at(-1)?.enabled===false&&calWords(notice())==='Saved.'&&calWords(st).split('Move booking is hidden on Calendar and Leads, and no booking can be moved.').length===2,'the change is passed on and confirmed with just "Saved.", and the effect is said once');
    refuse='Only the business\'s owner or an admin can switch moving bookings on or off.';
    await input().props.onChange({target:{checked:false}});st=switchView.render(sp);
    ok(calNodes(st).some(n=>n.props?.role==='alert'&&calWords(n)===refuse)&&savedWith.length===1,'a refused change is shown as an alert and nothing is passed on');
+   refuse='';
+   await input().props.onChange({target:{checked:true}});st=switchView.render({...sp,enabled:true});
+   ok(savedWith.at(-1)?.enabled===true&&calWords(notice())==='Saved.'&&calWords(st).split('Move booking is offered on Calendar and Leads').length===2,'switching it back on is confirmed with just "Saved." too');
    const ro=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{base44:{functions:{invoke:async()=>assert.fail('read-only never saves')}}});
    const rt=ro.render({workspace:ws,enabled:false,readOnly:true});const roInput=calNodes(rt).find(n=>n.type==='input'&&n.props.role==='switch');
    ok(roInput?.props.disabled===true&&roInput.props.checked===false&&calWords(rt).includes('This is the customer\'s choice. Only the business\'s owner or an admin can change it.')&&calWords(rt).includes('Off: Move booking is hidden on Calendar and Leads'),'read-only (Detent staff): the switch shows the customer\'s setting, cannot be changed and says why');}
