@@ -155,3 +155,21 @@ Until then the check is: no new connection-wide tenant setting, and every new qu
 | Build | SHA audited | Findings (H/M/L) | Result |
 |---|---|---|---|
 | Base | 3e6eab9 | 1 HIGH (B1, in build six scope); B2 and B3 resolved | Baseline only |
+| Build six | 18bbfbb | 2 HIGH (1 voice reads bare domains and emails; 11 test:workflows red on ICO_NUMBER), 5 MEDIUM (2, 3, 4, 5, 6), 5 LOW (7 to 10, 12) | NO GO. Fixes expected around 19:00 on 15/12/2026 |
+
+### Build six findings at 18bbfbb (sent to the coordinator in batches 1 to 3)
+
+1. HIGH. `server/shared/next-step-messages.ts` withoutUrls leaves bare domains and email addresses in spoken text (reproduced).
+2. MEDIUM. The Live voice next step relies on the model saying the text word for word, and nothing checks it.
+3. LOW. The spoken fallback leaves broken sentences once a link is removed.
+4. MEDIUM. `chatWithAgent` instant path reads history for workspaces with no saved pace (guard should be helpfulFirst).
+5. MEDIUM. The server does not enforce length or spoken-version rules (silent truncation, URLs accepted).
+6. MEDIUM. `tests/server/booking-options.test.ts` loosened without a stated reason.
+7. LOW (accepted). Commit ea13b84 has no version, and tags are local by standing agreement.
+8. LOW. The new e2e scripts are not CI gates, and widget-branding has no package script.
+9. LOW. The TDR seed runs on Dev only, so the Live setup is on the go-live checklist.
+10. Passed. The report shows link clicks separately from leads.
+11. HIGH. `pnpm test:workflows` fails: `tests/workspace-navigation.mjs` cannot resolve ICO_NUMBER.
+12. LOW. Confirm the registered company name and number in `src/lib/icoRegistration.js`.
+
+Gates at 18bbfbb: pnpm test pass (1738/1738), pnpm build pass, pnpm test:workflows FAIL.
