@@ -9,10 +9,14 @@ import BdHandoffSettings from './BdHandoffSettings';
 import ConversationWebPanel from './ConversationWebPanel';
 import QualificationCriteria from './QualificationCriteria';
 import QualificationQuestions from './QualificationQuestions';
+import PaceSetting from './PaceSetting';
+import NextStepMessages,{useNextStepMessages} from './NextStepMessages';
 import {loadBackendCapabilities,workflowAvailable,readinessUnreachable,workspaceHas} from '@/lib/backendCapabilities';
 
 export default function BdSetupPanel({workspace}){
  const {toast}=useToast();
+ // Build six: next-step messages and the booking pace share one load (manageNextStepMessages list).
+ const nextStep=useNextStepMessages(workspace.id);
  const [meta,setMeta]=useState(null),[version,setVersion]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{
   let current=true;
@@ -41,6 +45,9 @@ export default function BdSetupPanel({workspace}){
  // The Conversation Web has its own page; Enquiry setup only links to it.
  const loading=!meta&&!error&&<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Loading enquiry settings…</p>;
  return <div className="ep-enquiry space-y-5">
+  {/* Build six: how hard the assistant works towards a booking, beside the booking choices. Unnumbered, so the five
+      numbered cards stay as they are. */}
+  {nextStep.data&&<PaceSetting workspace={workspace} pace={nextStep.data.pace} call={nextStep.call} onSaved={pace=>nextStep.setData(current=>current&&{...current,pace})}/>}
   <form onSubmit={event=>{event.preventDefault();persist(meta);}} aria-label="Enquiry setup" className="ep-card md:p-6">
    <h2 className="ep-step-title"><span className="ep-step-no" aria-hidden="true">1</span>How visitors book</h2>
    {error&&<p role="alert" className="ep-error mt-3">{error}</p>}
@@ -53,6 +60,7 @@ export default function BdSetupPanel({workspace}){
   <section className="ep-card md:p-6" aria-label="Team routing">
    {meta?<fieldset disabled={busy}><BdHandoffSettings part="routing" workspace={workspace} meta={meta} onChange={setMeta} onSaveTeam={team_handover=>persist({...meta,team_handover},'Team routing saved')}/></fieldset>:loading||<p className="text-sm text-muted-foreground">Team routing is shown once enquiry setup has loaded.</p>}
   </section>
+  <NextStepMessages store={nextStep}/>
   <p className="ep-enq-aside">Guided journeys and example conversations are set up on the <Link to={{search:'?section=flows'}}>Conversation Web</Link> page.</p>
  </div>;
 }
