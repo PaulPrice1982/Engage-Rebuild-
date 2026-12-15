@@ -34,6 +34,9 @@ export default async function(req){
     if(owner?.meta?.url)return forwardVoice(owner.meta.url,req,body);
     return Response.json({error:'This voice session has ended.'},{status:403});
    }
+   // The clip generation: the application voice's, or (Live voice, no application voice) the call's own.
+   // Unchanged for the other voice paths: with no application voice, no clip matches (clipGeneration undefined).
+   const clipGeneration=()=>entry.speech?entry.speech.generation:entry.live?Number(entry.generation)||0:undefined,generation=()=>clipGeneration()||0;
    if(body.action==='stop')entry.close();
    if(body.action==='ready'&&!entry.closed&&!speech)entry.controller.ready();
    if(body.action==='transcript'){if(entry.closed||typeof body.message!=='string'||!body.message.trim()||body.message.length>1200)return Response.json({error:'This voice turn could not be processed.'},{status:400});if(speech||entry.realtime||auth.workspace.voice_provider!=='elevenlabs')return Response.json({error:'This action is unavailable for the selected voice provider.'},{status:400});await entry.controller.transcript(body.message);}
@@ -45,10 +48,18 @@ export default async function(req){
     const clientNow=Number(body.clientNow),offset=Number.isFinite(clientNow)&&Math.abs(Date.now()-clientNow)<86_400_000?Date.now()-clientNow:undefined;
     if(body.receipts!==undefined)await entry.receive?.(body.receipts,offset);
     const waitMs=Math.min(8000,Math.max(0,Number(body.waitMs)||0));
-    const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==(entry.speech?.generation||0));
+    // Build six speed (Live voice): the browser says it holds the recorded holding clips (holdingLoaded) and which
+    // holding cue it has seen (cueAfter). Clips not yet held, and a new cue, end the wait at once.
+    // holdingFailed: a holding clip could not play in the browser; clips are not offered again in this call.
+    if(body.holdingFailed===true&&entry.live)entry.holdingFailedNow?.();
+    if(body.holdingLoaded===true&&entry.live&&!entry.holdingFailed&&(entry.holdingClips||[]).length)entry.clipsDelivered=true;
+    const offerClips=body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length>0;
+    const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration())||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==generation())
+     ||(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0))||offerClips;
     if(waitMs&&entry.wait&&!fresh()){await entry.wait(waitMs);body.waited=true;}
    }
-   return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,notice:entry.notice||null,endReason:entry.endReason||'',switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:entry.speech?.generation||0,audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===entry.speech?.generation)});
+   const local=body.action==='status'&&entry.live?{...(body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length?{holdingClips:entry.holdingClips}:{}),...(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0)?{holdingCue:entry.holdingCue}:{})}:{};
+   return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,notice:entry.notice||null,endReason:entry.endReason||'',switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:generation(),audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration()),...local});
   }
   if((realtime||(!engine&&auth.workspace.voice_provider!=='elevenlabs'))&&(typeof body.sdp!=='string'||body.sdp.length>64000||!body.sdp.startsWith('v=0')||!body.sdp.includes('m=audio')||!body.sdp.includes('m=application')))return Response.json({error:'A valid audio connection is required.'},{status:400});
   // v0.7 limits: recorded, never refused; simultaneous-call limits govern voice capacity (startLiveVoice).

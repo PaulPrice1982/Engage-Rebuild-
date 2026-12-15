@@ -59,6 +59,12 @@ export const HOLDING_SET = [
 ];
 export const ALL_HOLDING_LINES = HOLDING_SET.map(([line]) => line);
 export const VOICE_HOLDING_LINES = HOLDING_SET.filter(([, tags]) => tags.includes('voice')).map(([line]) => line);
+// Build six speed (2026.12.15): the spoken lines a Live voice call plays from pre-recorded clips in the browser
+// (server/shared/local-voice-clips.ts): five words or fewer, at most 12, so the set reaches the browser quickly and a line
+// that Live's answer cuts short is cut early.
+export const LOCAL_HOLDING_MAX = 12;
+export const LOCAL_HOLDING_WORDS = 5;
+export const localHoldingLines = (lines = VOICE_HOLDING_LINES) => lines.filter((line) => String(line).trim().split(/\s+/).length <= LOCAL_HOLDING_WORDS).slice(0, LOCAL_HOLDING_MAX);
 
 const firstWord = (line) => String(line || '').trim().split(/\s+/)[0].replace(/[^A-Za-z']/g, '').toLowerCase();
 

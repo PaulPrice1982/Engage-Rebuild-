@@ -253,3 +253,112 @@ test('H-RC21-3: with the default (flag) nothing is cut, even for a figure nothin
  assert.deepEqual(sent,[],'No cancel, no clear, no correction');
  assert.equal(agent[0].text,reply);assert.equal(agent[0].figureCut,undefined);
 });
+
+// Build six speed (2026.12.15): pre-recorded holding lines and instant replies played in the browser, the fallbacks
+// when a clip cannot play, and the loudspeaker silence. Live is simulated; synthetic data only.
+const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+function localBrain(extra:any={}){
+ const sent:any[]=[],cues:string[]=[],cancelled:string[]=[],states:string[]=[],turns:any[]=[];let ready=true,playOk=true,instantOk=true;
+ const localHolding={ready:()=>ready,ms:10,play:(line:string)=>{if(!playOk)return false;cues.push(line);return true;},stop:()=>{cues.push('stop');}};
+ const brain:any=createLiveVoiceBrain({send:e=>sent.push(e),tools:async()=>({}),saveVisitor:async()=>({id:'m1'}),saveAgent:async()=>({}),onTurn:t=>turns.push(t),
+  onState:s=>states.push(s),onInstantCancelled:id=>cancelled.push(id),holdingLine:()=>'One moment while I check.',holdingMs:200,localHolding,
+  localInstant:()=>instantOk,instant:(text:string)=>/hours/.test(text)?{answer:'We open at nine.',said:'We open at nine.'}:null,saveInstant:async()=>({messageId:'instant-1'}),...extra});
+ const modelHolds=()=>sent.filter(e=>e.type==='response.create'&&e.response?.metadata?.kind==='holding');
+ const forcedInstant=()=>sent.filter(e=>e.type==='response.create'&&e.response?.metadata?.kind==='instant');
+ return {brain,sent,cues,cancelled,states,turns,modelHolds,forcedInstant,set:(o:any)=>{if('ready' in o)ready=o.ready;if('playOk' in o)playOk=o.playOk;if('instantOk' in o)instantOk=o.instantOk;}};
+}
+
+test('build six speed: the holding line is a local clip cued straight away, cut at once when the visitor speaks, and never a model response',async()=>{
+ const c=localBrain();
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ assert.deepEqual(c.cues,['One moment while I check.'],'Cued after the short local wait, not the 200 ms model wait');
+ assert.equal(c.modelHolds().length,0);assert.equal(c.brain.stats().holding_samples.length,1);
+ await c.brain.handle({type:'input_audio_buffer.speech_started'});
+ assert.deepEqual(c.cues,['One moment while I check.','stop'],'The visitor talking stops the clip');
+ // Live answering quickly: no clip at all.
+ const quick=localBrain();await quick.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await quick.brain.handle({type:'response.output_audio_transcript.delta',response_id:'r1',delta:'Yes'});await pause(40);
+ assert.deepEqual(quick.cues,[]);
+});
+
+test('build six speed: without clips (none recorded, or the browser has not got them) Live says the holding line as before',async()=>{
+ const c=localBrain();c.set({ready:false});
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ assert.equal(c.modelHolds().length,0,'The model line keeps its own 200 ms wait');await pause(220);
+ assert.equal(c.modelHolds().length,1);assert.deepEqual(c.cues,[]);
+ const refused=localBrain();refused.set({playOk:false});
+ await refused.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ assert.equal(refused.modelHolds().length,1,'A clip that cannot be cued falls back to Live at once');
+});
+
+test('build six speed: a holding clip that fails in the browser is said by Live if nothing has been heard yet, and not otherwise',async()=>{
+ const c=localBrain();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ c.set({ready:false});c.brain.localHoldingFailed();
+ assert.equal(c.modelHolds().length,1,'Live says the line instead');assert.equal(c.brain.stats().holding_samples.length,0,'The failed clip is not counted as heard');
+ c.brain.localHoldingFailed();assert.equal(c.modelHolds().length,1,'Only once');
+ const late=localBrain();await late.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ await late.brain.handle({type:'output_audio_buffer.started',response_id:'r1'});await late.brain.handle({type:'response.output_audio_transcript.delta',response_id:'r1',delta:'Yes'});
+ late.set({ready:false});late.brain.localHoldingFailed();
+ assert.equal(late.modelHolds().length,0,'Live is already answering: no line is added');
+ const spoke=localBrain();await spoke.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ await spoke.brain.handle({type:'input_audio_buffer.speech_started'});spoke.set({ready:false});spoke.brain.localHoldingFailed();
+ assert.equal(spoke.modelHolds().length,0,'The visitor is talking: nothing is said over them');
+});
+
+test('build six speed: an instant reply plays from its clips word for word; Live\'s own reply is cancelled and Live is told what was said',async()=>{
+ const c=localBrain();
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await c.brain.handle({type:'input_audio_buffer.committed'});
+ await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ assert.equal(c.forcedInstant().length,0,'No model round for the words');
+ const item=c.sent.find(e=>e.type==='conversation.item.create');
+ assert.deepEqual(item.item.content,[{type:'output_text',text:'We open at nine.'}]);assert.equal(item.item.role,'assistant');
+ await c.brain.handle({type:'response.created',response:{id:'live-own'}});
+ assert.ok(c.sent.some(e=>e.type==='response.cancel'&&e.response_id==='live-own'),'Live starting its own reply afterwards is cancelled');
+ assert.equal(c.brain.stats().instant_samples.length,1);await pause(5);assert.equal(c.turns[0].reply.answer,'We open at nine.');
+ // Not recorded in this voice: forced through Live exactly as before.
+ const unrecorded=localBrain();unrecorded.set({instantOk:false});
+ await unrecorded.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await unrecorded.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ assert.equal(unrecorded.forcedInstant().length,1);assert.ok(unrecorded.forcedInstant()[0].response.instructions.includes(JSON.stringify('We open at nine.')));
+});
+
+test('build six speed: an instant clip that fails to play is said by Live out of band; one the visitor talked over is not repeated',async()=>{
+ const c=localBrain();
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ c.brain.localInstantFailed();
+ assert.equal(c.forcedInstant().length,1,'The same approved words, forced through Live');const forced=c.forcedInstant()[0].response;
+ assert.ok(forced.instructions.includes(JSON.stringify('We open at nine.')));assert.equal(forced.conversation,'none','Not added to Live\'s conversation a second time');
+ c.brain.localInstantFailed();assert.equal(c.forcedInstant().length,1,'Only once');
+ // The visitor has moved on to a new turn: nothing is replayed, and the saved reply is marked as not heard.
+ const moved=localBrain();
+ await moved.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await moved.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ await moved.brain.handle({type:'input_audio_buffer.speech_started'});await moved.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ moved.brain.localInstantFailed();await pause(5);
+ assert.equal(moved.forcedInstant().length,0);assert.deepEqual(moved.cancelled,['instant-1']);
+ // Talked over: marked as cancelled, never repeated.
+ const cut=localBrain();
+ await cut.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ await cut.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'What are your hours?'});
+ cut.brain.localInstantCut();await pause(5);assert.equal(cut.forcedInstant().length,0);assert.deepEqual(cut.cancelled,['instant-1']);
+});
+
+test('build six speed: guards still win over local clips (safeguarding wording is forced through Live, the holding clip is stopped)',async()=>{
+ const c=localBrain({screen:(raw:string)=>/15/.test(raw)?{kind:'safeguarding',reply:'Approved safeguarding wording.'}:null,saveGuard:async()=>null});
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'I am 15'});
+ assert.equal(c.cues.at(-1),'stop');
+ const guard=c.sent.find(e=>e.type==='response.create'&&e.response?.metadata?.kind==='guard');
+ assert.ok(guard.response.instructions.includes(JSON.stringify('Approved safeguarding wording.')));
+ assert.equal(c.sent.some(e=>e.type==='conversation.item.create'),false);
+});
+
+test('build six speed: the loudspeaker silence stays 650 ms unless Dev sets LIVE_VOICE_SILENCE_MS within 400 to 1200 ms',()=>{
+ const before=process.env.LIVE_VOICE_SILENCE_MS;
+ try{delete process.env.LIVE_VOICE_SILENCE_MS;assert.equal((liveTurnDetection('speakerphone') as any).silence_duration_ms,650);
+  process.env.LIVE_VOICE_SILENCE_MS='500';assert.equal((liveTurnDetection('speakerphone') as any).silence_duration_ms,500);
+  process.env.LIVE_VOICE_SILENCE_MS='100';assert.equal((liveTurnDetection('speakerphone') as any).silence_duration_ms,650,'Out of range: the default');
+  assert.equal(liveTurnDetection('wired_headset').type,'semantic_vad');}
+ finally{if(before===undefined)delete process.env.LIVE_VOICE_SILENCE_MS;else process.env.LIVE_VOICE_SILENCE_MS=before;}
+});

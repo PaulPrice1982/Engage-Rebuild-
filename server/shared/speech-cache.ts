@@ -23,6 +23,7 @@ import {tenantAI,validateAI} from './ai.ts';
 import {BRIDAL_REALTIME_MODEL} from './speech-engine.ts';
 import {instantReplies} from './instant-replies.ts';
 import {supportedNow} from './answer-first.ts';
+import {localHoldingLines} from './holding-lines.mjs';
 
 // Bumped when the way audio is produced changes (for example the speaking instructions), so old audio is not reused.
 export const SPEECH_CACHE_VERSION='1';
@@ -165,6 +166,9 @@ export function approvedSpeech(workspace:any,{opening='',callback=null,questions
  push(handoffOffer('appointment','internal'));push(handoffOffer('appointment','manual'));push(handoffOffer('callback',''));
  push(SCOPE_BOUNDARY);push(MISSING_KNOWLEDGE);
  for(const options of [OPERATIONS,LATE_OPERATIONS])for(const list of Object.values(options))for(const text of list)push(text);
+ // Build six speed (2026.12.15): the short spoken holding lines a Live voice call plays in the browser
+ // (local-voice-clips.ts). Platform-fixed wording with no visitor data.
+ for(const text of localHoldingLines())push(text);
  // Fast first words: the most-asked cached answers, so a repeat question is heard as soon as it is answered.
  for(const text of answers||[])push(text);
  for(const text of formWordings(callback))push(text);

@@ -60,8 +60,10 @@ import {instantReplyDigest} from '../shared/usage-hits.ts';
 import {createVoiceNextStep} from '../shared/next-step-turn.ts';
 import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
-import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs} from './live-brain-voice.ts';
+import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs,liveVoiceLocalHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
+// Build six speed: pre-recorded holding lines and instant replies played in the visitor's browser.
+import {createLocalClips} from '../shared/local-voice-clips.ts';
 import {handoffConfig} from '../shared/handoff.ts';
 import {applyDetentMemory} from '../shared/detent-memory.ts';
 import {adoptedGuidance} from '../shared/persona.ts';
@@ -450,6 +452,13 @@ export const useLiveVoiceTransport=(transport:any)=>{liveTransport=transport||nu
 const testTransport=()=>process.env.NODE_ENV==='production'?null:liveTransport;
 async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,dependencies:any,reservation:any){
  const service=createClientFromRequest(req).asServiceRole,workspace=auth.workspace,Socket=dependencies.Socket||testTransport()?.Socket||WebSocket;
+ // Build six speed (voice start-up): reads that do not depend on each other start together, here, instead of one after
+ // another below. Each is awaited where it was before; what the call is given is unchanged.
+ const knownEarly=Number(conversation.message_count)>0?knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},workspace.id,conversation.id).catch(()=>({map:{}})):Promise.resolve({map:{}});
+ const coreEarly=liveCorePack(service,workspace.id).catch(()=>'');
+ let approvedChangedEarly=()=>{};
+ const approvedEarly=liveApprovedTracker(service,workspace,()=>approvedChangedEarly());
+ approvedEarly.catch(()=>{});
  // v0.7 (auditor B-1): the platform guardrails reach Live voice too (read in parallel with the behaviour).
  const [behaviour,guardrails]=await Promise.all([readAssistantBehaviour(service,workspace),platformGuardrails.active().catch(()=>null)]);
  const [engagement,guidanceRows,calendar]=await Promise.all([
@@ -477,18 +486,23 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  // knows what the visitor already asked and was told and does not greet them as a new visitor (read in parallel).
  const earlier=Number(conversation.message_count)>0?service.entities.Message.filter({workspace_id:workspace.id,conversation_id:conversation.id},{sort:'-created_date',limit:HISTORY_REPLAY})
   .then((rows:any)=>(Array.isArray(rows)?rows:rows?.items||[]).filter((m:any)=>m?.role==='visitor'||m?.role==='agent').reverse()).catch(()=>[]):Promise.resolve([]);
- const known=Number(conversation.message_count)>0?(await knownAnswers({entities:{LeadAnswer:entity('LeadAnswer')}},workspace.id,conversation.id).catch(()=>({map:{}}))).map:{};
+ const known=Number(conversation.message_count)>0?(await knownEarly).map:{};
  const opening=withVoiceDisclosure(voiceOpening(conversation,{formQuestion:'',greeting:assistantOpening(behaviour),known}),behaviour);
  // H-REL-2: the earlier messages also count as support for a figure Live repeats from them.
  let historyTexts:string[]=[];
  const guidance=(Array.isArray(guidanceRows)?guidanceRows:[]).map((row:any)=>String(row?.guidance||'')).filter(Boolean);
- const core=await liveCorePack(service,workspace.id).catch(()=>'');
+ const core=await coreEarly;
  // Spec v3.1 RT-01c: approved answers are re-checked against approved knowledge before Live is given them.
  // Instant first (2026.12.09): kept up to date during the call. When the knowledge revision or the accepted instant
  // replies change (checked after each thing the visitor says and on the 15 second heartbeat), the answers are checked
  // again and Live's instructions updated, so an edited or withdrawn reply applies part-way through a call.
- let approvedChanged=()=>{};
- const approvedNow=await liveApprovedTracker(service,workspace,()=>approvedChanged());
+ let approvedChanged=()=>{};approvedChangedEarly=()=>approvedChanged();
+ const approvedNow=await approvedEarly;
+ // Build six speed: this call's pre-recorded clips (holding lines and the approved instant replies), read from this
+ // workspace's own speech cache while the call opens; refreshed when the approved replies change during the call.
+ const clips=createLocalClips(workspace,{...(dependencies.speechCacheStore?{store:dependencies.speechCacheStore}:{})});
+ const instantAnswers=()=>approvedNow.approved().map((a:any)=>String(a?.answer||''));
+ void clips.refresh(instantAnswers());
  const refreshApproved=approvedNow.refresh;
  const instantWorkspace=()=>approvedNow.workspace();
  const toolDefinitions=[...await actionTools,...await cardTools];
@@ -505,7 +519,12 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
  const {id,secret}=reservation;
  const callLimitMs=voiceCallLimitMs(workspace);// v0.7 limits
  const entry:any={id,secret,realtime:true,live:true,issued:new Map(),workspaceId:workspace.id,conversationId:conversation.id,closed:false,turns:[],seq:0,error:'',audioError:'',voiceState:'listening',
-  audio:[],speech:null,controller:{ready(){}},receive:async()=>{}};
+  audio:[],speech:null,controller:{ready(){}},receive:async()=>{},
+  // Build six speed: local clips. generation: the clip generation for audioClips (no application voice on this path).
+  // holdingClips: the recorded holding lines, sent once; clipsDelivered: the browser has said it holds them.
+  // holdingCue: the latest holding cue ({seq, n}: n is the clip to play, -1 to stop). localInstant: instant clip seqs.
+  generation:0,holdingClips:[],clipsDelivered:false,holdingCue:null,cueSeq:0,clipSeq:0,localInstant:new Set<number>()};
+ void clips.holdingReady.then(list=>{entry.holdingClips=list.map((clip,n)=>({n,audio:clip.audio,mimeType:clip.mimeType}));if(list.length)entry.notify?.();});
  const waiter=createWaiter();entry.notify=()=>waiter.notify();entry.wait=(ms:number)=>waiter.wait(ms);
  sessions.set(id,entry);
  return dbContext.run(undefined,async()=>{
@@ -521,7 +540,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const sendProvider=(event:any)=>{if(socket?.readyState===WebSocket.OPEN)socket.send(JSON.stringify({...event,event_id:'engage_'+leaseToken()}));};
   // v0.7 (auditor B5): the form block reaches the call the moment booking_options opens a form, before Live's next words.
   const refreshInstructions=()=>sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});
-  approvedChanged=()=>{if(!entry.closed)refreshInstructions();};
+  approvedChanged=()=>{if(!entry.closed){refreshInstructions();void clips.refresh(instantAnswers());}};
   const voiceTools=async(name:string,args:any)=>{const result=await live.run(name,args);if(name==='booking_options'&&live.formDirty)refreshInstructions();return result;};
   // A form opened, changed or sent from typed chat in this conversation is read back and given to the call at once.
   const formFromChat=async()=>{if(entry.closed||live.formDirty)return;const local=live.form;const fresh:any=await entity('Conversation').get(conversation.id).catch(()=>null);
@@ -553,8 +572,22 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText)});
    paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();Object.assign(conversation,fields);return fields;};
   const holdingUsed:string[]=[];
-  const holdingLine=()=>{const line=nextHoldingLine(holdingUsed,{lines:VOICE_HOLDING_LINES});holdingUsed.push(line);return line;};
-  const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,holdingLine,holdingMs:liveVoiceHoldingMs(),classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
+  // Build six speed: while the browser holds the recorded holding clips, the rotation runs over those lines (none
+  // repeated until all have been used) and the chosen line is cued to play in the browser (localHolding). Otherwise the
+  // full spoken rotation is said by Live as before.
+  const localReady=()=>entry.clipsDelivered===true&&!entry.holdingFailed&&clips.lines().length>0&&!entry.closed;
+  const holdingLine=()=>{const lines=localReady()?clips.lines():VOICE_HOLDING_LINES;const line=nextHoldingLine(holdingUsed.filter(l=>lines.includes(l)),{lines});holdingUsed.push(line);if(holdingUsed.length>200)holdingUsed.shift();return line;};
+  const cue=(n:number)=>{entry.cueSeq=(entry.cueSeq||0)+1;entry.holdingCue={seq:entry.cueSeq,n};entry.notify();};
+  const localHolding={ready:localReady,ms:liveVoiceLocalHoldingMs(),stop:()=>{if(entry.holdingCue?.n>=0)cue(-1);},
+   play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);return true;}};
+  // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
+  const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
+   const response=(entry.localResponse=(entry.localResponse||0)+1);
+   list.forEach((clip,index)=>{const seq=(entry.clipSeq=(entry.clipSeq||0)+1);entry.localInstant.add(seq);
+    entry.audio.push({...clip,generation:entry.generation,seq,response,segment:index,segments:list.length,kind:'instant'});});
+   while(entry.audio.length>24)entry.audio.shift();if(entry.localInstant.size>64)entry.localInstant.delete(entry.localInstant.values().next().value);
+   entry.notify();return true;};
+  const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,holdingLine,holdingMs:liveVoiceHoldingMs(),localHolding,localInstant,classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
    // RC2.1 item 2: while a form is on screen, a reply that starts to ask for one of its fields is stopped as its words
    // stream in, before most of the question is heard, and the correction is said at once (no reply waits on this).
    formCut:(spokenSoFar:string)=>formQuestionSoFar(spokenSoFar,live.form),onFormCut:()=>sendProvider(sayExactly(VOICE_FORM_CORRECTION)),
@@ -656,6 +689,17 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
     return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved?{answer:text}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
    onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
+  // Build six speed: receipts for instant clips played in the browser. A clip cut off by the visitor marks the saved
+  // instant reply as cancelled (not counted as a use). A clip the browser could not play (failed: a load or decode
+  // error) has the same words said by Live instead. Once every clip has been reported the call is listening again.
+  entry.receive=async(receipts:any)=>{let cut=false,failed=false;
+   for(const receipt of (Array.isArray(receipts)?receipts:[]).slice(0,50)){const seq=Number(receipt?.seq);if(!entry.localInstant.has(seq))continue;
+    entry.localInstant.delete(seq);if(receipt?.status==='unplayed'&&receipt?.failed===true)failed=true;else if(receipt?.status==='interrupted'||receipt?.status==='unplayed')cut=true;}
+   if(failed&&!cut){entry.localInstant.clear();brain.localInstantFailed();}else if(cut||failed)brain.localInstantCut();
+   if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();}};
+  // Build six speed: the browser could not play a holding clip. Clips are not used again in this call (the holding line
+  // is said by Live, as before), and this turn's line is said by Live if nothing has been heard yet.
+  entry.holdingFailedNow=()=>{if(entry.holdingFailed)return;entry.holdingFailed=true;entry.clipsDelivered=false;try{brain.localHoldingFailed();}catch{}};
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);
    // v0.7 billing: the call length is connected call time, so these minutes count as voice (they were "Unclassified usage").
@@ -670,13 +714,19 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    void brain.handle(event).catch(()=>{});void nextStep.heard(event).catch(()=>{});});
   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());
   try{
-   await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
+   // Build six speed (voice start-up): the side connection opens while the visitor's browser completes its own audio
+   // connection, instead of before the start reply is sent. The earlier messages still go into the call, and the
+   // greeting is still asked for, only once it is open (prepared). If it cannot open, the call ends with the same error
+   // the visitor saw before (socket 'error' above), on the next status request.
+   const opened=new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});
    // v0.7 live: the earlier messages go into the call before the greeting.
-   const replayed=await earlier;historyTexts=(Array.isArray(replayed)?replayed:[]).map((m:any)=>String(m?.content||''));
-   for(const event of historyEvents(replayed))sendProvider(event);
+   const prepared=opened.then(async()=>{const replayed=await earlier;historyTexts=(Array.isArray(replayed)?replayed:[]).map((m:any)=>String(m?.content||''));
+    if(!entry.closed)for(const event of historyEvents(replayed))sendProvider(event);});
+   prepared.catch(()=>{if(!entry.closed){entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();}});
    // Live greets in its own voice, from the business's opening, once the visitor's browser reports its audio link is
    // ready (the widget's "ready" call), so the first words are never lost; a fallback greets after 4 s regardless.
-   let greeted=false;const greet=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening+' Always say that you are an AI assistant.'}});};
+   let greeted=false;const greetNow=()=>{if(greeted||entry.closed||!opening)return;greeted=true;sendProvider({type:'response.create',response:{instructions:'Greet the visitor now, naturally and briefly, in your own words based on: '+opening+' Always say that you are an AI assistant.'}});};
+   const greet=()=>{void prepared.then(greetNow,()=>{});};
    entry.controller={ready:greet};const fallbackGreet=setTimeout(greet,4000);fallbackGreet.unref?.();
    // v0.7 limits START: the call length is the customer's (default 20 minutes). Two minutes before the end the assistant
    // says so and the visitor sees it on screen; at the end it says goodbye with the offer of typed chat or leaving

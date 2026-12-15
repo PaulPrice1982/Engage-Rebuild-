@@ -21,6 +21,7 @@ import ShopPanel from './ShopPanel';
 import ChatCards from './ChatCards';
 import useVoiceConversation from './useVoiceConversation';
 import useLiveVoiceConversation from './useLiveVoiceConversation';
+import { VOICE_START_MARK } from '@/lib/liveVoice';
 import { widgetHostOrigin } from '@/lib/widget-origin';
 import { readMemoryToken, createMemoryToken, clearMemoryToken } from './visitorMemory';
 import { unlockAudio } from '@/lib/audioUnlock';
@@ -636,7 +637,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const voicePrivacyText=<>{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</>;
   const VOICE_NOTICE_KEY='detent_voice_notice_'+workspaceKey;
   const voiceNoticeSeen=()=>{try{return sessionStorage.getItem(VOICE_NOTICE_KEY)==='1';}catch{return false;}};
-  const startVoice=async()=>{unlockAudio({recording:true});cancelAppointmentClose();setError('');if(naturalVoice&&conversationRef.current)await base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{});voice.start();};
+  // Build six speed: the press is marked for the start-up timing (liveVoice.js VOICE_START_MARK), and switching a typed
+  // conversation to voice runs alongside the microphone and connection setup instead of before it.
+  const startVoice=async()=>{try{performance.clearMarks?.(VOICE_START_MARK);performance.mark?.(VOICE_START_MARK);}catch{}unlockAudio({recording:true});cancelAppointmentClose();setError('');
+    const switching=naturalVoice&&conversationRef.current?base44.functions.invoke('switchConversationMode',{to:'voice',key:workspaceKey,hostOrigin,conversationId:conversationRef.current,sessionToken:tokenRef.current}).catch(()=>{}):null;
+    if(naturalVoice)liveVoice.start(switching);else voice.start();};
   // The microphone button: on an insecure page nothing can start; the first time in this session the voice privacy
   // notice opens instead (the microphone is not requested); after that it starts voice straight away.
   const pressMic=async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}if(!voiceNoticeSeen()){setPrivacyOpen('voice');return;}await startVoice();};
