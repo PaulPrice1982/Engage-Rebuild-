@@ -810,11 +810,16 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
             the labelled Start voice conversation button above is shown, and the microphone only on short screens. */}
         {config.voiceEnabled && !switchedOff && voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
         {config.voiceEnabled && !switchedOff && voiceActive && <section className="kb-voice mb-2 rounded-sm bg-muted/40 px-3 py-2" aria-label="Voice conversation">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="flex gap-3">
-          {!naturalVoice&&voice.phase==='listening'&&<button type="button" className="text-xs underline" onClick={voice.sendNow}>Send now</button>}
-          {!naturalVoice&&voice.phase==='speaking'&&<button type="button" className="flex items-center gap-1 text-xs underline" onClick={voice.interrupt}><Volume2 className="h-3 w-3"/>Interrupt</button>}
-          <button type="button" ref={endVoiceRef} className="flex items-center gap-1 text-xs underline" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-3 w-3"/>End voice</button>
-        </div></div>
+        {/* F10 (build six, 15 Dec 2026): the call controls are 44 px touch targets. End voice is a full-width button in
+            the chat's brand colours (the accent, contrast-checked in widget-colours.mjs), not a small text link. */}
+        <p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p>
+        <div className="kb-voice-controls mt-2 flex flex-col gap-2">
+          {!naturalVoice&&(voice.phase==='listening'||voice.phase==='speaking')&&<div className="flex gap-2">
+          {voice.phase==='listening'&&<button type="button" className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2 text-sm font-medium" onClick={voice.sendNow}>Send now</button>}
+          {voice.phase==='speaking'&&<button type="button" className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md border border-input bg-background px-4 py-2 text-sm font-medium" onClick={voice.interrupt}><Volume2 className="h-4 w-4" aria-hidden="true"/>Interrupt</button>}
+          </div>}
+          <button type="button" ref={endVoiceRef} data-voice-end="" className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90" onClick={naturalVoice?()=>{void liveVoice.handover();}:voice.stop}><Square className="h-4 w-4" aria-hidden="true"/>End voice</button>
+        </div>
         {naturalVoice&&voiceActive&&liveVoice.caption&&<p aria-live="off" className="mt-2 whitespace-pre-line text-xs text-muted-foreground">{liveVoice.caption.split('\n').map(line=>emailCaption(line,bd?.voiceForm)).join('\n')}</p>}
         </section>}
         {detailsOffer && !personOpen && !voiceActive && <p className="mb-2 flex flex-wrap items-center gap-2 text-xs"><span>Carry on typing below, or</span><button type="button" className="underline" disabled={busy} onClick={()=>{setDetailsOffer(false);void requestPerson();}}>leave your details</button></p>}

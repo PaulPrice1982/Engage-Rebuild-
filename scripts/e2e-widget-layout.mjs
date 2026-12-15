@@ -497,6 +497,43 @@ try{
   await shot(p,'voice-'+name.replace(/\W+/g,'-').toLowerCase());
   await context.close();
  }
+ // F10 (build six, 15 Dec 2026): during a call the controls are real touch targets on phones. End voice is a full-width
+ // button at least 44px tall in the chat's brand colours, and Send now is 44px tall too. The call is the standard
+ // (recorded) voice, which needs only the microphone (a fake one here), so no voice provider is used; the Live call
+ // shows the same End voice button. Chromium only: it is the engine with a fake microphone.
+ if(kind==='chromium'){
+  const callBrowser=await pw.chromium.launch({args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
+  try{
+   for(const [name,device] of [['iPhone 13',devices['iPhone 13']],['iPhone SE',devices['iPhone SE']],['320x568',{viewport:{width:320,height:568},hasTouch:true,isMobile:true}]]){
+    const label='voice call controls, '+name;
+    const context=await callBrowser.newContext({...device,permissions:['microphone']});
+    await context.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const json=await response.json();if(json?.config){json.config.voiceEnabled=true;json.config.voiceReady=true;json.config.liveVoiceEnabled=false;}await route.fulfill({response,json});});
+    const p=await context.newPage();
+    await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(800);
+    await frame.locator('.kb-voice-start button').click();
+    await frame.getByRole('button',{name:'Continue and start voice'}).click({timeout:5000}).catch(()=>{});
+    const open=await frame.locator('button[data-voice-end]').waitFor({timeout:15000}).then(()=>true).catch(()=>false);
+    check(open,label+': a call is open');
+    await frame.getByRole('button',{name:'Send now'}).waitFor({timeout:10000}).catch(()=>{});
+    const v=await frame.evaluate(()=>{const box=el=>{const r=el?.getBoundingClientRect();return r?{h:Math.round(r.height),w:Math.round(r.width),bottom:r.bottom,right:r.right}:null;};
+     const end=document.querySelector('button[data-voice-end]'),send=[...document.querySelectorAll('.kb-voice-controls button')].find(b=>b.textContent.trim()==='Send now');
+     const form=end?.closest('.kb-voice')?.getBoundingClientRect();const style=end?getComputedStyle(end):null;
+     return {end:box(end),send:box(send),section:form?Math.round(form.width):0,bg:style?.backgroundColor||'',fg:style?.color||'',width:window.innerWidth,innerHeight:window.innerHeight,scroll:document.querySelector('.kb-widget').scrollWidth};});
+    const lum=c=>{const m=String(c).match(/\d+(\.\d+)?/g)||[];const [r,g,b]=m.slice(0,3).map(Number).map(x=>{x/=255;return x<=0.03928?x/12.92:((x+0.055)/1.055)**2.4;});return 0.2126*r+0.7152*g+0.0722*b;};
+    const ratio=v.bg&&v.fg?((Math.max(lum(v.bg),lum(v.fg))+0.05)/(Math.min(lum(v.bg),lum(v.fg))+0.05)):0;
+    check(v.end&&v.end.h>=44,label+': End voice is '+(v.end?.h||0)+'px tall (44px or more)',JSON.stringify(v));
+    check(v.end&&v.section&&v.end.w>=v.section-40,label+': End voice spans the voice panel ('+(v.end?.w||0)+' of '+v.section+'px)',JSON.stringify(v));
+    check(ratio>=4.5,label+': End voice text contrast is '+ratio.toFixed(2)+':1 (4.5:1 or more)',JSON.stringify(v));
+    check(v.send&&v.send.h>=44,label+': Send now is '+(v.send?.h||0)+'px tall (44px or more)',JSON.stringify(v));
+    check(v.end&&v.end.bottom<=v.innerHeight&&v.end.right<=v.width&&v.scroll<=v.width,label+': in view, and nothing scrolls sideways',JSON.stringify(v));
+    await shot(p,'voice-call-'+name.replace(/\W+/g,'-').toLowerCase());
+    // Ending the call from the button closes it cleanly.
+    await frame.locator('button[data-voice-end]').click();
+    check(await frame.locator('button[data-voice-end]').waitFor({state:'detached',timeout:5000}).then(()=>true).catch(()=>false),label+': End voice ends the call');
+    await context.close();
+   }
+  }finally{await callBrowser.close();}
+ }
  // Build six (phone full screen): under 700px wide the open chat fills the screen, the launcher is hidden, the page
  // behind it does not scroll, and the close X is top right, 44px and readable on the banner colour. The X returns the
  // visitor to the page where they were, with its scroll and focus restored, and the conversation is kept. With the
