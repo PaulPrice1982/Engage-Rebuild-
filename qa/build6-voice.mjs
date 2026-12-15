@@ -42,7 +42,8 @@ try{
  site.listen(SITEPORT,'127.0.0.1');stops.push(()=>new Promise(r=>site.close(r)));
  const browser=await chromium.launch({args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--use-file-for-fake-audio-capture='+silence]});stops.push(()=>browser.close());
  for(const [label,viewport,mobile] of [['phone 390x844',{width:390,height:844},true],['phone 375x667',{width:375,height:667},true],['desktop 1280x800',{width:1280,height:800},false]]){
-  const ctx=await browser.newContext({viewport,isMobile:mobile,hasTouch:mobile,permissions:['microphone']});const page=await ctx.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message.slice(0,200)));
+  const ctx=await browser.newContext({viewport,isMobile:mobile,hasTouch:mobile,permissions:['microphone']});await ctx.addInitScript(()=>{window.__qaVoice=[];for(const n of ['detent:voice-startup','detent:voice-clip'])window.addEventListener(n,e=>window.__qaVoice.push({type:n,...(e.detail||{})}));});
+  const page=await ctx.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message.slice(0,200)));
   await page.goto(SITE);const launcher=page.locator('#detent-engage-widget').locator('button').filter({hasText:/Chat/}).first();await launcher.waitFor({timeout:60000});await launcher.click();
   const frame=page.frameLocator('#detent-engage-widget iframe').first();
   const start=frame.getByRole('button',{name:'Start voice conversation'}).first();
@@ -63,7 +64,11 @@ try{
   check(listening!==null,`${label}: the call opens and shows Listening`);
   if(listening!==null){note(`${label}: Continue to Listening ${(listening/1000).toFixed(2)} s (local start-up only, no provider)`);check(listening<4000,`${label}: local voice start-up under 4 s`,listening+' ms');}
   if(shots)await page.screenshot({path:join(shots,'voice-listening-'+label.replace(/\W+/g,'-')+'.png')});
-  const end=frame.getByRole('button',{name:/End voice/}).first();
+  const widget=page.frames().find(f=>/\/widget/.test(f.url()));
+  const evs=widget?await widget.evaluate(()=>({events:window.__qaVoice||[],state:document.documentElement.getAttribute('data-voice-state'),clip:document.documentElement.getAttribute('data-voice-clip')})).catch(()=>null):null;
+  note(`${label}: voice hooks seen: `+JSON.stringify(evs));
+  const end=frame.locator('[data-voice-end]').first();
+  check(await end.count()===1,`${label}: End voice carries data-voice-end`);
   const endBox=await end.boundingBox().catch(()=>null);
   check(endBox&&endBox.height>=44&&endBox.width>=44,`${label}: End voice is at least 44 by 44`,JSON.stringify(endBox));
   const sendNow=frame.getByRole('button',{name:/Send now/}).first();const sendBox=await sendNow.boundingBox().catch(()=>null);
