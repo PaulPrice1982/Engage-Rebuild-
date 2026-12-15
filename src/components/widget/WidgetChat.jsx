@@ -634,7 +634,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const privacyMemory=extra=>!testHarness && <details className={cn('text-xs text-muted-foreground',extra)}><summary className="cursor-pointer py-1">Privacy and memory</summary>
           {privacyMemoryBody}
         </details>;
-  const voicePrivacyText=<>{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Provider account retention settings apply. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</>;
+  const voicePrivacyText=<>{voiceProvider?.startsWith('elevenlabs')?'ElevenLabs processes speech input and generates the spoken voice.':'OpenAI processes speech input and generates the spoken voice.'} Engage handles answers and actions using this business’s approved knowledge and settings. Engage saves text conversations and keeps audio out of conversation history. Sessions last up to fifteen minutes. You can restart voice to continue an unfinished request.</>;
   const VOICE_NOTICE_KEY='detent_voice_notice_'+workspaceKey;
   const voiceNoticeSeen=()=>{try{return sessionStorage.getItem(VOICE_NOTICE_KEY)==='1';}catch{return false;}};
   // Build six speed: the press is marked for the start-up timing (liveVoice.js VOICE_START_MARK), and switching a typed
