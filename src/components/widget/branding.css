@@ -7,3 +7,26 @@
    the darker shade, so buttons and the visitor's bubble keep a visible edge (WCAG 1.4.11). Drawn inside the element
    (no size change) and left off while it shows its focus outline. */
 .kb-pale .bg-primary:not(:focus-visible){box-shadow:inset 0 0 0 1px var(--kb-edge,#0E1B2A)}
+/* Build six (chat colours). Nothing below applies unless the business sets a banner or background colour: without
+   them the chat has no data-banner or data-chat-background attribute. Text and background reach the chat through the
+   --foreground, --background and related variables set by widgetTheme on the root.
+   Banner: the header is filled with the banner colour; its name, business name, buttons and focus ring use the banner
+   text colour (4.5:1 or more on the banner). The short-screen More menu opens on the chat background, so it gets the
+   chat's own colours back. */
+[data-banner] .kb-head{background-color:var(--kb-banner);color:var(--kb-on-banner);--foreground:var(--kb-on-banner-hsl);--muted-foreground:var(--kb-on-banner-hsl);--ring:var(--kb-on-banner-hsl);--kb-focus:var(--kb-on-banner)}
+[data-banner] .kb-head details>div{--foreground:var(--kb-fg);--muted-foreground:var(--kb-muted-fg);--ring:var(--kb-chat-ring);--kb-focus:var(--kb-chat-focus);color:hsl(var(--muted-foreground))}
+/* A background colour: the assistant's bubble is drawn a little lighter (dark text) or darker (light text) than the
+   background, so it gets a quiet 1px line to stay visible; the error line uses a red readable on the background. */
+[data-chat-background] .kb-history .rounded-bl-sm{box-shadow:inset 0 0 0 1px hsl(var(--border))}
+[data-chat-background] .text-rose-600{color:var(--kb-error)}
+/* The labelled voice button: the brand fill, at least 44px tall. On a short screen (400px tall or less) it gives way to
+   the microphone beside Send, so the short sheet keeps the height the folded footer reclaimed. */
+.kb-voice-compact{display:none!important}
+@media (max-height:400px){.kb-voice-start{display:none!important}.kb-voice-compact{display:flex!important}}
+/* Build six: full screen on a phone (the launcher reports it), the header and the question box keep clear of a notch or
+   home bar where the page exposes the safe areas; elsewhere env() is 0 and the padding is as before. */
+[data-mobile-full] .kb-head{padding-top:max(12px,env(safe-area-inset-top))}
+[data-mobile-full] .kb-chat-form{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+@media (max-height:480px){[data-mobile-full] .kb-head{padding-top:max(6px,env(safe-area-inset-top))}[data-mobile-full] .kb-chat-form{padding-bottom:max(8px,env(safe-area-inset-bottom))}}
+[data-mobile-full] .kb-head [data-close-chat]{width:44px;height:44px;color:hsl(var(--foreground))}
+[data-mobile-full] .kb-head [data-close-chat] svg{width:24px;height:24px}

@@ -86,7 +86,10 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  // Changed 11/12/2026 (build five widget branding, QA D1/D2): raised from 25,500 to 28,500 characters. The chat button's
  // label and outline now follow the same contrast rule as the chat (WCAG AA 4.5:1 label, 3:1 edge for a pale colour on
  // a white page), carried as the shared brandColours function from src/components/widget/branding.js: about 2,800 characters.
- assert.ok(html.length<28500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
+ // Changed 15/12/2026 (build six): raised from 28,500 to 29,500 characters. The launcher now shows the customer's logo
+ // live, with a white backing on a dark button (about 300 characters), and under 700px wide the open chat fills the
+ // screen, the launcher hides and the page behind it stops scrolling until it closes (about 600 characters).
+ assert.ok(html.length<29500,'The snippet stays small, even unminified ('+html.length+' characters; the production build is minified)');
  console.log('9 proactive message embed checks passed.');
 }
 // Widget size (09/12/2026): from 700px wide the panel is 420x680, and the chat can ask (only from its own frame and the
@@ -96,7 +99,7 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  const sizeNodes=[],on={};let host=null;
  const store=new Map(),sessionStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
  const make=tag=>{const e={tag,style:{},children:[],attrs:{},appendChild(c){this.children.push(c);},setAttribute(k,v){this.attrs[k]=v;},focus(){}};sizeNodes.push(e);return e;};
- const doc={body:{appendChild:e=>{host=e;}},createElement:make,getElementById:()=>null,addEventListener:(n,f)=>{on['doc:'+n]=f;}};
+ const doc={documentElement:{style:{overflow:'scroll'}},body:{style:{overflow:''},appendChild:e=>{host=e;}},createElement:make,getElementById:()=>null,addEventListener:(n,f)=>{on['doc:'+n]=f;}};
  const win={innerWidth:1280,innerHeight:720,sessionStorage,addEventListener:(n,f)=>{on[n]=f;}};
  vm.runInNewContext(js,{document:doc,window:win,encodeURIComponent,setInterval:()=>0});
  const frame=sizeNodes.find(n=>n.tag==='iframe'),panel=sizeNodes.find(n=>n.attrs.role==='dialog'),launcher=sizeNodes.find(n=>n.tag==='button');
@@ -122,16 +125,27 @@ console.log('21 embed-loader, floating-window and kill switch checks passed.');
  assert.ok(css().includes('height:calc(100dvh/1.25 - 120px);')&&css().includes('max-height:calc(100dvh/1.25 - 120px)'),'Zoomed page: the expanded height is divided by the zoom');
  assert.ok(css().includes('max-width:calc(100vw/1.25 - 40px)'),'Zoomed page: the width cap is divided by the zoom too, so the panel cannot pass the left edge');
  host.currentCSSZoom=1;from({type:'detent:size',expanded:false});
- // A phone (390px wide): today's 380x600, no expand offered, and an expand request changes nothing.
+ // A phone (390px wide): no expand offered, and an expand request changes nothing.
+ // Changed 15/12/2026 (build six): this asserted the 380x600 floating panel on a phone. The product owner now wants the
+ // open chat to fill a phone screen (under 700px wide), with the launcher hidden and the page behind it not scrolling,
+ // so the old size is wrong. The checks below replace it; wide screens are unchanged and still checked above.
  win.innerWidth=390;win.innerHeight=844;on.resize();
- assert.ok(css().includes('width:380px;height:600px;'),'Phone: 380x600 as before ('+css()+')');assert.equal(lastState().m.available,false,'Phone: no expand control is offered');
- from({type:'detent:size',expanded:true});assert.ok(css().includes('width:380px;height:600px;'),'Phone: an expand request leaves the size unchanged');
+ const phoneFull=()=>css().includes('position:fixed;left:0;right:0;top:0px;height:844px;border-radius:0;box-shadow:none;')&&!css().includes('380px');
+ assert.ok(phoneFull(),'Phone: the open chat fills the screen ('+css()+')');assert.equal(lastState().m.available,false,'Phone: no expand control is offered');
+ assert.equal(lastState().m.mobile,true,'Phone: the chat is told it is full screen');assert.equal(launcher.style.display,'none','Phone: the launcher is hidden while the chat is open');
+ assert.ok(doc.documentElement.style.overflow==='hidden'&&doc.body.style.overflow==='hidden','Phone: the page behind the chat does not scroll');
+ from({type:'detent:size',expanded:true});assert.ok(phoneFull(),'Phone: an expand request leaves the size unchanged');
  assert.equal(store.has('detent_size_public-demo-key'),false,'Phone: an expand request is ignored, not stored');
  win.innerWidth=1280;on.resize();assert.ok(css().includes('width:420px;height:680px;'),'Back on a wide screen the ignored request has not expanded the panel');
+ assert.ok(doc.documentElement.style.overflow==='scroll'&&doc.body.style.overflow==='','Back on a wide screen the page scrolls again, with its own values restored');
+ assert.equal(lastState().m.mobile,undefined,'A wide screen is never told it is full screen');
+ win.innerWidth=390;on.resize();from('detent:close');
+ assert.ok(doc.documentElement.style.overflow==='scroll'&&doc.body.style.overflow===''&&launcher.style.display==='flex','Phone: closing restores the page scroll and the launcher');
+ launcher.onclick();await settle();assert.ok(phoneFull(),'Phone: reopened full screen');win.innerWidth=1280;on.resize();
  // A short screen: the full-height sheet as before, no expand offered.
  win.innerWidth=1280;win.innerHeight=450;on.resize();
  assert.ok(css().includes('position:fixed;left:8px;right:8px;')&&!css().includes('640px'),'Short screen: the full-height sheet, never expanded');assert.equal(lastState().m.available,false);
  from({type:'detent:size',expanded:true});assert.equal(store.has('detent_size_public-demo-key'),false,'Short screen: an expand request is ignored, not stored');
  win.innerHeight=720;on.resize();assert.ok(css().includes('width:420px;height:680px;'),'Leaving the short sheet, the ignored request has not expanded the panel');
- console.log('24 widget size checks passed.');
+ console.log('31 widget size checks passed.');
 }

@@ -9,9 +9,16 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/use-toast';
+import ChatColours from './ChatColours';
+import { colourProblems } from '../../../server/shared/widget-colours.mjs';
 
 const EMPTY = {
   accent_colour: '#0E1B2A',
+  // Build six: '' means not set (the standard look).
+  banner_colour: '',
+  banner_text_colour: '',
+  background_colour: '',
+  text_colour: '',
   logo_url: '',
   agent_name: '',
   placeholder: '',
@@ -72,6 +79,10 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     setLogo({pending:null,remove:false,error:''});
     setForm({
       accent_colour: workspace.accent_colour || '#0E1B2A',
+      banner_colour: workspace.banner_colour || '',
+      banner_text_colour: workspace.banner_text_colour || '',
+      background_colour: workspace.background_colour || '',
+      text_colour: workspace.text_colour || '',
       logo_url: workspace.logo_url || '',
       agent_name: workspace.agent_name || 'Assistant',
       placeholder: workspace.placeholder || 'Ask a question…',
@@ -110,6 +121,9 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
   const save = async (event) => {
     event.preventDefault();
     setError('');
+    // Build six: a colour combination that fails WCAG AA is never sent (the API refuses it too).
+    const colourProblem=colourProblems(form)[0];
+    if(colourProblem){setError(colourProblem.message+' Use the suggested colour or choose another.');return;}
     setSaving(true);
     try {
       const {assistant_behaviour,...fields}=form;
@@ -168,6 +182,10 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
           {logo.remove && !logo.pending && <p role="status" className="text-xs">The uploaded logo will be removed when you select Save assistant{form.logo_url ? '. The Logo URL will be used instead.' : '. The default logo will be used.'}</p>}
           {logo.error && <p role="alert" className="text-sm text-rose-600">{logo.error}</p>}
         </div>
+        <ChatColours values={{banner_colour:form.banner_colour,banner_text_colour:form.banner_text_colour,background_colour:form.background_colour,text_colour:form.text_colour}} accent={form.accent_colour} disabled={saving}
+          logo={logo.pending?.preview || (!logo.remove && uploadedLogo(workspace)) || (/^https:\/\//i.test(form.logo_url) ? form.logo_url : '') || '/brand/assistant-avatar-default.svg'}
+          agentName={form.agent_name} businessName={workspace.business_name}
+          onChange={(field,value)=>setForm(prev=>({...prev,[field]:value,...(field==='banner_colour'&&!value?{banner_text_colour:''}:{})}))}/>
         {loadingBehaviour?<p role="status" className="text-sm text-muted-foreground">Loading conversation behaviour…</p>:<AssistantBehaviourFields value={form.assistant_behaviour} onChange={(assistant_behaviour,key)=>{
           setForm(prev=>({...prev,assistant_behaviour}));
           setEditedBehaviour(prev=>({...prev,[key]:true}));
@@ -215,7 +233,7 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
 
         {error && <p className="text-sm text-rose-600">{error}</p>}
 
-        <Button type="submit" disabled={saving||loadingBehaviour}>
+        <Button type="submit" disabled={saving||loadingBehaviour||colourProblems(form).length>0}>
           {saving ? 'Saving…' : 'Save assistant'}
         </Button>
       </form>
