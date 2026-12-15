@@ -1,4 +1,6 @@
 import ReleaseVersion from './ReleaseVersion';
+// Build six: Detent's ICO registration in the console footer (customer portal and staff command centre).
+import {ICO_NUMBER} from '@/lib/icoRegistration';
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {loadBackendCapabilities} from '@/lib/backendCapabilities';
 import {Link,NavLink,Outlet,useLocation} from 'react-router-dom';
@@ -79,7 +81,7 @@ export default function ConsoleLayout(){
       :<div key={group.id} className="ep-nav-group"><p className="ep-nav-label">{group.label}</p>{links}</div>;}),<div key="help" className="ep-nav-group"><p className="ep-nav-label">Help</p><NavLink to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink></div>]
      :<div className="ep-nav-group"><NavLink to="/portal" aria-label="My workspace" title="My workspace" className="ep-nav-link"><MessageSquare aria-hidden="true" strokeWidth={1.75}/><span>My workspace</span></NavLink><NavLink to="/ask-detent" aria-label="Ask Detent" title="Ask Detent" className="ep-nav-link"><CircleHelp aria-hidden="true" strokeWidth={1.75}/><span>Ask Detent</span></NavLink></div>}
     </nav>
-    <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p></div>
+    <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p><p className="ep-ico mt-2 text-[10px] leading-relaxed text-[#A4B6C7]" data-testid="ico-registration">ICO registration {ICO_NUMBER}</p></div>
     <div className="ep-sidebar-art" aria-hidden="true"/>
    </aside>
    <main id="console-main" className="ep-main">
@@ -138,7 +140,7 @@ export default function ConsoleLayout(){
     <div className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={platformOpen} aria-controls="ep-platform-links" onClick={()=>setPlatformChoice(!platformOpen)}>Platform settings<span aria-hidden="true">{platformOpen?'−':'+'}</span></button><div id="ep-platform-links" hidden={!platformOpen}>{platformItems.map(ccLink)}</div></div>
     <div className="ep-nav-group"><button type="button" className="ep-settings-toggle" aria-expanded={governanceOpen} aria-controls="ep-governance-links" onClick={()=>setGovernanceChoice(!governanceOpen)}>Governance<span aria-hidden="true">{governanceOpen?'−':'+'}</span></button><div id="ep-governance-links" hidden={!governanceOpen}>{governanceItems.map(ccLink)}</div></div>
    </nav>}
-   <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p></div>
+   <div className="ep-sidebar-foot"><ReleaseVersion/><p title={user?.email}>{user?.email}</p><p className="ep-ico mt-2 text-[10px] leading-relaxed text-[#A4B6C7]" data-testid="ico-registration">ICO registration {ICO_NUMBER}</p></div>
    <div className="ep-sidebar-art" aria-hidden="true"/>
   </aside>
   <main id="console-main" className="ep-main">
