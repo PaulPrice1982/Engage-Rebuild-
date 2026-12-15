@@ -199,3 +199,15 @@ F7: flaky test, not a race (no booking code changed; the server no-double-bookin
 F9: noise. A live_voice-only bench run, seed 1, gives first-response p95 base and release candidate of 1.46/1.46, 1.40/1.41, 1.96/1.96, 1.87/1.99 and 2.31/2.19 s, with server p95 of 1 to 2 ms at both. The shared seeded random stream explains the shift QA saw in every run.
 Conditions (owner actions): Paul accepts F4; TDR re-copies the embed code; TDR's pace and next-step messages are entered on Live; tags are pushed for release v0.15.
 Result: FINAL GO for build six at 3863e8bc193f3388a115704fa270a94db8d15a62.
+
+### Change of plan (15/12/2026, about 17:25): FINAL GO WITHDRAWN, status HOLD
+
+Paul has ruled that F4 (voice speed) must be fixed in build six. The work is on claude/build6-speed, off 3863e8b. Targets: instant voice reply under 1 s, holding line heard within 1 s, checked answer under 2 s, voice start-up under 4 s.
+The FINAL GO above is withdrawn. The merged speed release candidate needs a full audit.
+F7 ruled a flaky test (QA log shows "no message"; the server invariant held; no booking code changed).
+Speed audit focus:
+- real measurements, not changed bench assumptions;
+- holding lines that are real audio;
+- no checks or prompt rules removed;
+- tenant-safe, kill-switch-aware pre-warming;
+- help that states only measured speeds.
