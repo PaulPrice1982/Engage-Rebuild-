@@ -1,143 +1,196 @@
 # Build six QA: Detent Engage
 
-QA for build six on `claude/build6-int`, for TDR Bridal going live on 17/12/2026. Written by the QA agent for the coordinator and the auditor.
+QA report for build six on `claude/build6-int` / `claude/build6-rc-int`, for TDR Bridal going live on 17/12/2026. Written by the QA agent for the coordinator, the auditor and Paul.
 
-**Verdict on 3863e8b: GO for build six**, with the conditions in section 7. The speed gate for Live voice is not met, at base or at build six (F4); that is an owner decision, not a build six regression.
+## Verdict
+
+**GO for build six at `claude/build6-rc-int` beaefd6 (2026.12.15v0.51)**, which is the final release candidate 920efc8 (v0.50) plus the visitor date-words delta (v0.51). The conditions and open items are in section 7.
+
+What GO rests on:
+- On 920efc8, every gate passes, and every browser suite ran twice with no failures. Widget branding ran five times with no failures.
+- All QA scripts pass: scenarios 119/119, voice journey 42/42, and the Move booking switch 58/58.
+- On beaefd6, the agreed delta checks pass.
+- Every HIGH and MEDIUM finding is fixed and re-proved, except speed (F4). F4 is partly fixed, and Paul has accepted the remaining 0.04 to 0.10 s over the 1 s voice gate at p95.
 
 | | Commit |
 |---|---|
 | Baseline (before build six) | `3e6eab9` (2026.12.11v0.1) |
-| First merged build | `18bbfbb` (2026.12.15v0.5), with test harness fix `4732b3e` (v0.7) |
-| Fix candidate | `bd93c41` (v0.10 merged) |
-| Release candidate | `3863e8b` (v0.12) |
+| First merged build | `18bbfbb` (v0.5), harness fix `4732b3e` (v0.7) |
+| Earlier GO candidate | `3863e8b` (v0.12) |
+| Combined RC | `aa11d4f` (v0.43), polish `d6c580d` (v0.49) |
+| Final RC | `920efc8` (v0.50) |
+| Final RC plus delta | `beaefd6` (v0.51) |
 
-Environment: cloud container, 4 CPU, Node 24.22.3, pnpm 11.25.0, Chromium through the pre-installed Playwright. SQLite local store, provider stub (no model calls, no keys). WebKit/Safari is not installed here.
+Environment:
+- Cloud container: 4 CPU, Node 24.22.3, pnpm 11.25.0, and Chromium through the pre-installed Playwright.
+- SQLite local store and the provider stub. No model calls were made. An outbound-request probe confirmed that the voice scripts never reach OpenAI.
+- WebKit/Safari is not installed.
 
 ## 1. How each audience was tested
 
-- **Customer console** (the business): owner of the TDR demo workspace signs in at `/login` and uses Assistant settings (`?section=agent`), Enquiry setup (`?section=bd`), Knowledge and the assistant switch, all against the real API.
-- **Staff console** (Detent staff): a staff owner signs in and opens the same customer at `/admin/customers/<id>` (same sections), plus the Dashboard status.
-- **Website visitor**: a host page on a second origin carrying the embed code, opened at 390x844 and 375x667 (phone, touch) and 1280x800 (desktop). Run once with the new embed code and once with the code copied before build six (generated from `3e6eab9`). Visitor API calls are also made directly over HTTP to read every response body.
+- **Customer console:** the TDR demo workspace owner signs in through `/login`. The owner uses Assistant settings, Enquiry setup (pace and next-step messages), Calendar (Move booking switch), Leads, Knowledge and the assistant switch, all against the real API.
+- **Staff console:** a staff owner opens the same customer at `/admin/customers/<id>`. The sideways-scroll check covers 32 customer sections at 1360 and 390 wide. The Staff controls card is checked, along with read-only settings and API refusals.
+- **Website visitor:** a host page on a second origin carries the embed code. It runs at 390x844 and 375x667 (phone, touch) and 1280x800 (desktop), once with the new embed code and once with code copied before build six. Every visitor API response is also read directly.
 
-The scenario script is `qa/build6-scenarios.mjs` (this branch). It runs with the production `ENGAGE_CAPABILITIES` list from docs/GO-LIVE.md, so `voice_forms` is on and widget turns go through `converseWithAgent` as they will on Live. Unlike the builders' next-step console e2e, it uses no in-browser stand-in for the API.
+QA scripts are on the `claude/build6-qa` branch:
+- `qa/build6-scenarios.mjs`: the three audiences, run with the production `ENGAGE_CAPABILITIES` list.
+- `qa/build6-voice.mjs`: the voice journey with Chromium's fake microphone.
+- `qa/build6-moveswitch.mjs`: the Move booking switch, the stale-tab case and the staff sweep.
 
 ## 2. Gate results
 
-Times are wall-clock seconds on this container. "Base" is `3e6eab9`.
+Times are wall-clock seconds. Base is 3e6eab9.
 
-| Gate | Base 3e6eab9 | 18bbfbb | bd93c41 | 3863e8b (RC) |
+| Gate | Base 3e6eab9 | 3863e8b | aa11d4f | 920efc8 (final) |
 |---|---|---|---|---|
-| `pnpm lint` | pass (5) | pass (5) | pass (9) | pass (6) |
-| `pnpm typecheck` | pass (13) | pass (14) | pass (14) | pass (14) |
-| `pnpm test` | 1690/1690 (489) | 1738/1738 (510) | 1743/1743 (522) | 1747/1747 (510) |
-| `pnpm test:workflows` | pass (20) | **FAIL** (F1) | pass (20) | pass (21) |
-| `pnpm build` | pass (4) | pass (4) | pass (4) | pass (4) |
-| `test:persona` (256 cases) | identical (20) | identical (21) | identical (19) | identical (21) |
-| model-input snapshot, plain | identical, 25 cases (3) | identical (4) | identical (4) | identical (4) |
-| model-input `--pace book_actively` | n/a | identical | identical | identical |
-| model-input `--pace helpful_first` | n/a | identical | identical | identical |
+| lint, typecheck | pass | pass | pass | pass (5, 13) |
+| `pnpm test` | 1690/1690 | 1747/1747 | 1772/1772 | 1771/1771 (652) [1] |
+| `test:workflows` | pass | pass | pass | pass (19) |
+| build | pass | pass | pass | pass (3) |
+| persona (256), model-input plain / book_actively / helpful_first | identical | identical | identical | identical |
 | seller-eval (simulated) | style 67% to 97%, facts 100% | same | same | same |
-| latency bench | see section 4 (503) | see section 4 (516) | see section 4 (492) | see section 4 (522) |
-| `tests/kill-switch-browser.mjs` | not run | pass (84) | pass (104) | pass (83) |
-| e2e next-step console | n/a | pass (16) | 68/69 (F7) | 69/69 (17), twice |
-| e2e widget layout | 642/642 (140) | pass (157) | 710/710 (153) | 710/710 (156) |
-| e2e portal | 456/456 (173) | 456/456 (172) | 456/456 (165) | 456/456 (168) |
-| e2e staff | 589/589 (222) | stopped (superseded) | 589/589 (220) | 589/589 (220) |
-| e2e a11y | 27/27 (14) | not reached | 32/32 (13) | 32/32 (14) |
-| e2e features | 212/212 (101) | not reached | 206/207 (F7) | 212/212 (99) |
-| e2e select | 169/169 (19) | not reached | 169/169 (22) | 169/169 (20) |
-| e2e widget branding | 32/32 (132) | not reached | 84/84 (205) | 84/84 (204) |
-| QA scenarios (`qa/build6-scenarios.mjs`) | n/a | 15 fail (F2, F3, harness) | n/a | 104/104 |
+| kill-switch browser test | not run | pass | 42/42 x2 | 55/55 x2 |
+| e2e next-step console | n/a | 69/69 | 69/69 x2 | 69/69 x2 |
+| e2e widget layout | 642/642 | 710/710 | 731/731 x2 | 731/731 x2 |
+| e2e portal | 456/456 | 456/456 | 456/456 x2 | 457/457 x2 |
+| e2e staff | 589/589 | 589/589 | 589/589 x2 | 649/649 x2 |
+| e2e a11y | 27/27 | 32/32 | 32/32 x2 | 32/32 x2 |
+| e2e features | 212/212 | 212/212 | 237/237 x2 | 247/247 x2 |
+| e2e select | 169/169 | 169/169 | 169/169 x2 | 169/169 x2 |
+| e2e widget branding | 32/32 | 84/84 | 84/84 x2 | 84/84 x5 |
+| QA scenarios | n/a | 104/104 | 117/119 (F11) | 119/119 |
+| QA voice journey | n/a | 30/33 (F10) | 42/42 | 42/42 |
+| QA Move booking switch | n/a | n/a | 46/46 | 58/58 |
 
-Baseline pre-existing failures: none. Every baseline gate passed, so any later failure belongs to build six or to timing.
+[1] One fewer unit test than aa11d4f, checked: the v0.21 revert removed five tests and S1 added four.
+
+**v0.51 delta on beaefd6:**
+- `test:workflows` passes, including the four new customer-ui date-words checks.
+- e2e widget layout passes 731/731 twice.
+- QA scenarios pass 107/107. These are the visitor and console checks; the console screenshot sweep runs only with screenshots on.
+
+Every e2e failure seen on any run is listed in section 3, even where it did not happen again. On aa11d4f and 920efc8 there were none.
 
 ## 3. Findings
 
-Severity: HIGH blocks go-live, MEDIUM should be fixed or accepted by the owner before go-live, LOW can follow.
-
 | # | Severity | Finding | Status |
 |---|---|---|---|
-| F1 | HIGH | `pnpm test:workflows` failed at 18bbfbb: `tests/workspace-navigation.mjs` "ICO_NUMBER is not defined" (ConsoleLayout.jsx:3) and `tests/customer-ui.mjs` "useNextStepMessages is not defined". The runner stops at the first failure, so customer-ui was hidden behind it. Repro: `node tests/workspace-navigation.mjs`; `node tests/customer-ui.mjs`. | Fixed in 4732b3e, passes at bd93c41 |
-| F2 | HIGH | Knowledge source titles reached the visitor in the answer text through the "go back to an earlier topic" offer: "...Happy to keep going with Opening hours and appointments, or shall we go back to QA-Sentinel alterations price list.pdf?" (typed chat, third turn of: "Do you do alterations?", "How much do alterations cost?", "What happens at an appointment?"). `visitorSafe` strips keys only, not text. The same topic data fed Live voice (server/runtime/live-voice.ts:622). | Fixed in 4d49424 (topics named in the visitor's words). Sentinel clean on 3863e8b |
-| F3 | MEDIUM | On the checked-answer path (spoken turns through `converseWithAgent`, and typed turns when Live is off) a next-step message was sent only if the answer status was "answered" (chatWithAgent/entry.ts:975), so a trigger the knowledge could not answer got no message. Live typed did not have that rule. | Fixed in 4d49424 (`nextStepAfter`). All six spoken cases including Christmas hours pass on 3863e8b |
-| F4 | MEDIUM | Speed gate: Live voice misses the 1 s instant-reply gate and the 1 s holding-line gate, at base and at build six alike (section 4). Build six did not make it worse. These are bench estimates on the replay profile, not Dev measurements. | Pre-existing. Owner decision |
-| F5 | LOW | Process: ea13b84 has no version label in its subject (accepted by coordinator). Origin holds no tags for any 2026.12.15 version: in this environment tag pushes are cut off by the git proxy while branch pushes work. CI requires a matching tag per commit. | Open: tags must be pushed from a machine that can |
-| F6 | LOW | Old embed code keeps working (launcher, chat, next-step messages, kill switch) but on a phone the chat stays a 350x600 floating panel, not full screen. The new launcher logo refresh and full screen need the code re-copied. TDR must re-copy the embed code before go-live to get phone full screen. | Expected; action for TDR set-up |
-| F7 | LOW | Two e2e checks failed once at bd93c41 and did not recur on 3863e8b (timing): next-step console "report: 7 days shows fired counts and clicks per link" (5 s wait) and features "the window says the time has just been taken" (Move booking; no calendar code changed; the server-side no-double-booking check passed). Both passed on 3863e8b (next-step 69/69 twice, features 212/212). | Not reproduced; watch on Dev |
-| F9 | LOW | Live voice first response is about 0.1 s later in all three build six bench runs than at base (holding rows 1.90 s at base; 1.98, 2.06 and 1.99 s at build six; instant 1.45 s at base, 1.54 to 1.56 s at 18bbfbb and bd93c41, 1.47 s at 3863e8b). Within the spread of single runs, but always in the same direction. The Live voice turn now also checks next-step messages and spoken addresses. | Confirm on Dev |
-| F8 | LOW | ICO line: was "Detent Gtm Os Ltd", now "Detent GTM OS Ltd ... registration number ZC321666". QA cannot verify the registered company name or the ICO number from here. | Coordinator checking with Paul |
+| F1 | HIGH | `test:workflows` failed at 18bbfbb: workspace-navigation "ICO_NUMBER is not defined" and customer-ui "useNextStepMessages is not defined". | Fixed 4732b3e |
+| F2 | HIGH | Knowledge source titles reached visitors in the "go back to an earlier topic" offer, e.g. "...or shall we go back to QA-Sentinel alterations price list.pdf?". | Fixed 4d49424. The sentinel title has been clean ever since |
+| F3 | MEDIUM | A spoken next-step message only fired when the knowledge could answer (chatWithAgent/entry.ts:975). | Fixed 4d49424. All six spoken TDR cases pass |
+| F4 | MEDIUM | Live voice speed: see section 4. | Partly fixed. Remaining p95 overrun accepted by Paul, with a Dev trial of 500 ms silence |
+| F5 | LOW | No 2026.12.15 version tags are on origin. Tag pushes are cut off by this environment's git proxy; branch pushes work. QA commits carry local tags v0.6, v0.11, v0.13 to v0.15 and v0.90 to v0.95. | Open. **Recommendation:** push every annotated tag from a machine with tag rights before CI and packaging, then run `node scripts/commit-version.mjs` on the release commit |
+| F6 | LOW | Old embed code does not give full screen on a phone. | Closed: TDR is a first install with no old code |
+| F7 | LOW | At bd93c41, e2e-features failed once with exactly: "FAIL the window says the time has just been taken (no message)". The window stayed open with no message within 15 s, and the server-side no-double-booking check passed in the same run. | Fixed by F7-R (v0.40). Passed in all 6 later runs |
+| F8 | LOW | The ICO line needed checking. | Closed: Paul confirmed "Detent GTM OS Ltd", ZC321666 |
+| F9 | LOW | Live voice first response drifted about 0.1 s in the 3863e8b-era runs. | Superseded by the speed work (section 4) |
+| F10 | MEDIUM | "End voice" was a 71x16 px text link. | Fixed: full-width 44 px brand-colour button. Send now is 44 px |
+| F11 | MEDIUM | The staff view of Enquiry setup scrolled sideways: 24 px at 1360, and the page laid out 442 px wide at 390. This predates build six. | Fixed v0.48. No sideways scroll on 32 sections at either width, and e2e-staff now checks this |
+| N1 | (auditor) | A stale tab could still offer Move booking after the switch went off. | Fixed. QA two-tab check passes at 1360 and 390 |
 
-Not reproduced, recorded for the record: adding `workspaceId` to a visitor call (`resumeConversation`, `chatWithAgent`) does not bypass the visitor source filter. Saving Book actively explicitly adds an ASSISTANT SETTINGS block with "Tone: friendly"; this is pre-existing behaviour of saving assistant settings (generated on 3e6eab9) and is documented in docs/BUILD6-BASELINE-CHANGES.md.
-
-The fix commit regenerated all four model-input and persona baselines. QA compared each with 4732b3e, with the persona text ids resolved: the only differences are inside the TOPICS IN THIS CONVERSATION block, as documented.
+**Reads badly or could be better, each fixed or with a recommendation:**
+- **Voice notice "Provider account retention settings apply.":** removed at Paul's decision. Fixed.
+- **Move booking switch said "Saved." twice:** fixed. The reason now links to the switch, the switch is the console toggle with a 44 px label, and dates are shown in words beside every native date field (console v0.47, visitor v0.51).
+- **Native date fields follow the browser's language, not the page.** A UK user with an English (United States) browser sees 12/22/2026. The words beside the field remove the ambiguity, so this is closed. The e2e suites now start Chromium in UK English.
+- **Switch-off timing with a chat open, re-timed on 920efc8 with a 390x844 phone:**
+  - The open typed chat said "Sorry, this chat has been switched off." after 13.2 s, which matches the builder's ~15 s.
+  - Separate pages with only the launcher showing lost it after 43.2 s, with new and old code alike. That is within the 60 s specification, but slower than the 15 to 20 s the builder measured.
+  - **Recommendation:** time it once on Dev with a stopwatch: open the site in two tabs, one with the chat open, switch the assistant off, and note both times. Treat anything over 60 s as a defect.
+- **Checked Live voice answers:** p95 is 2.37 s on 920efc8, against Paul's acceptance of about 2.3 s. Each is behind a holding line heard by 1.04 s. **Recommendation:** include this row in the Dev measurement below.
 
 ## 4. Speed
 
-Bench: `scripts/latency-bench.ts`, 20 samples per row, default timing profile (OpenAI calls replayed with assumed delays). Answer = first useful answer on screen or heard; first response = first thing the visitor sees or hears (the holding line when one is needed). Gate: instant under 1 s; other replies under 2 s (target 1.5 s), otherwise a holding line within 1 s.
+Bench: `scripts/latency-bench.ts`, 20 samples per row, default timing profile. Provider calls are replayed with assumed delays, so these are estimates until measured on Dev.
 
-Base 3e6eab9 against the release candidate 3863e8b (bd93c41 and 18bbfbb runs are in the QA logs and show the same pattern):
+Gate: instant replies under 1 s; checked answers under 2 s, or a holding line within 1 s. Paul's decisions: start-up under 4 s; 650 ms silence kept, with "first heard" just over 1 s accepted pending the 500 ms trial; checked voice answers about 2.3 s behind the holding line accepted.
 
-| Path | Reply type | Answer p95 base 3e6eab9 | Answer p95 build six | Change | First response p95 base / build six | Gate result (build six) |
+**Live voice, first heard p95 (instant row: answer):**
+
+| Reply type | Base 3e6eab9 | 3863e8b | aa11d4f | 920efc8 |
+|---|---|---|---|---|
+| Instant | 1.45 s | 1.47 s | 1.12 s | 1.08 s (gate 1 s) |
+| Reply to the assistant's question | 1.36 s | 1.50 s | 1.20 s | 1.06 s |
+| Plain new question | 1.90 s | 2.06 s | 1.09 s | 1.10 s |
+| Checked question | 1.90 s | 1.99 s | 0.98 s | 1.04 s (answer 2.37 s) |
+| Slow first round | 2.06 s | 2.15 s | 1.17 s | 1.07 s |
+| Start-up to ready / greeting heard | n/a | n/a | 2.11 / 3.38 s | 2.16 / 3.37 s (gate 4 s) PASS |
+
+**Full table, base against 920efc8:**
+
+| Path | Reply type | Answer p95 base | Answer p95 920efc8 | Change | First response p95 base / 920efc8 | Gate (920efc8) |
 |---|---|---|---|---|---|---|
-| Typed, Chromium | Instant (pre-answered) | 0.17 s | 0.18 s | +18 ms | 0.17 / 0.18 s | PASS |
-| Typed, Chromium | Reply to the assistant's question | 1.48 s | 1.56 s | +83 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
-| Typed, Chromium | Plain new question | 2.88 s | 3.04 s | +164 ms | 0.53 / 0.54 s | PASS via holding line |
-| Typed, Chromium | Checked question (price, date, condition) | 3.07 s | 2.74 s | -334 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, Chromium | Slow first Live round (over 2 s) | 5.34 s | 5.51 s | +173 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, buffering proxy | Instant (pre-answered) | 0.18 s | 0.17 s | -4 ms | 0.18 / 0.17 s | PASS |
-| Typed, buffering proxy | Reply to the assistant's question | 1.66 s | 1.64 s | -24 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
-| Typed, buffering proxy | Plain new question | 3.01 s | 3.05 s | +43 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, buffering proxy | Checked question (price, date, condition) | 3.22 s | 3.02 s | -204 ms | 0.53 / 0.54 s | PASS via holding line |
-| Typed, buffering proxy | Slow first Live round (over 2 s) | 5.41 s | 5.26 s | -145 ms | 0.53 / 0.54 s | PASS via holding line |
-| Typed, no browser | Instant (pre-answered) | 0.14 s | 0.15 s | +5 ms | 0.14 / 0.15 s | PASS |
-| Typed, no browser | Reply to the assistant's question | 1.75 s | 1.77 s | +12 ms | 0.54 / 0.54 s | PASS (over 1.5 s target) |
-| Typed, no browser | Plain new question | 2.93 s | 3.05 s | +120 ms | 0.54 / 0.54 s | PASS via holding line |
-| Typed, no browser | Checked question (price, date, condition) | 2.90 s | 2.86 s | -34 ms | 0.54 / 0.54 s | PASS via holding line |
-| Typed, no browser | Slow first Live round (over 2 s) | 5.39 s | 5.30 s | -84 ms | 0.55 / 0.55 s | PASS via holding line |
-| Voice, converseWithAgent | Instant (pre-answered) | 0.99 s | 0.98 s | -11 ms | 0.99 / 0.98 s | PASS |
-| Voice, converseWithAgent | Reply to the assistant's question | 6.90 s | 6.58 s | -321 ms | 1.00 / 1.01 s | FAIL (no holding line within 1 s) |
-| Voice, converseWithAgent | Plain new question | 7.25 s | 6.36 s | -892 ms | 1.00 / 1.01 s | FAIL (no holding line within 1 s) |
-| Voice, converseWithAgent | Checked question (price, date, condition) | 5.53 s | 5.07 s | -468 ms | 1.01 / 0.99 s | PASS via holding line |
-| Voice, Live | Instant (pre-answered) | 1.45 s | 1.47 s | +13 ms | 1.45 / 1.47 s | FAIL (instant over 1 s) |
-| Voice, Live | Reply to the assistant's question | 1.36 s | 1.50 s | +142 ms | 1.36 / 1.50 s | PASS (over 1.5 s target) |
-| Voice, Live | Plain new question | 2.29 s | 2.42 s | +131 ms | 1.90 / 2.06 s | FAIL (no holding line within 1 s) |
-| Voice, Live | Checked question (price, date, condition) | 2.26 s | 2.18 s | -76 ms | 1.90 / 1.99 s | FAIL (no holding line within 1 s) |
-| Voice, Live | Slow first Live round (over 2 s) | 5.28 s | 4.89 s | -383 ms | 2.06 / 2.15 s | FAIL (no holding line within 1 s) |
+| Typed, Chromium | Instant | 0.17 s | 0.19 s | +22 ms | 0.17 / 0.19 s | PASS |
+| Typed, Chromium | Reply to the assistant's question | 1.48 s | 1.70 s | +215 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
+| Typed, Chromium | Plain new question | 2.88 s | 3.07 s | +190 ms | 0.53 / 0.52 s | PASS via holding line |
+| Typed, Chromium | Checked question | 3.07 s | 2.94 s | -135 ms | 0.53 / 0.52 s | PASS via holding line |
+| Typed, Chromium | Slow first Live round | 5.34 s | 5.31 s | -32 ms | 0.53 / 0.52 s | PASS via holding line |
+| Typed, buffering proxy | Instant | 0.18 s | 0.15 s | -23 ms | 0.18 / 0.15 s | PASS |
+| Typed, buffering proxy | Reply to the assistant's question | 1.66 s | 1.73 s | +73 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
+| Typed, buffering proxy | Plain new question | 3.01 s | 2.97 s | -36 ms | 0.53 / 0.53 s | PASS via holding line |
+| Typed, buffering proxy | Checked question | 3.22 s | 3.10 s | -123 ms | 0.53 / 0.52 s | PASS via holding line |
+| Typed, buffering proxy | Slow first Live round | 5.41 s | 5.95 s | +538 ms | 0.53 / 0.52 s | PASS via holding line |
+| Typed, no browser | Instant | 0.14 s | 0.14 s | -5 ms | 0.14 / 0.14 s | PASS |
+| Typed, no browser | Reply to the assistant's question | 1.75 s | 1.71 s | -41 ms | 0.54 / 0.54 s | PASS (over 1.5 s target) |
+| Typed, no browser | Plain new question | 2.93 s | 3.01 s | +76 ms | 0.54 / 0.54 s | PASS via holding line |
+| Typed, no browser | Checked question | 2.90 s | 2.93 s | +39 ms | 0.54 / 0.54 s | PASS via holding line |
+| Typed, no browser | Slow first Live round | 5.39 s | 5.23 s | -156 ms | 0.55 / 0.54 s | PASS via holding line |
+| Voice, converseWithAgent | Instant | 0.99 s | 0.92 s | -75 ms | 0.99 / 0.92 s | PASS |
+| Voice, converseWithAgent | Reply to the assistant's question | 6.90 s | 7.10 s | +203 ms | 1.00 / 0.99 s | PASS via holding line |
+| Voice, converseWithAgent | Plain new question | 7.25 s | 7.11 s | -140 ms | 1.00 / 0.97 s | PASS via holding line |
+| Voice, converseWithAgent | Checked question | 5.53 s | 5.47 s | -59 ms | 1.01 / 0.98 s | PASS via holding line |
+| Voice, Live | Instant | 1.45 s | 1.08 s | -373 ms | 1.45 / 1.08 s | Over 1 s (accepted) |
+| Voice, Live | Reply to the assistant's question | 1.36 s | 1.37 s | +9 ms | 1.36 / 1.06 s | PASS |
+| Voice, Live | Plain new question | 2.29 s | 2.22 s | -68 ms | 1.90 / 1.10 s | Holding line 0.10 s over (accepted) |
+| Voice, Live | Checked question | 2.26 s | 2.37 s | +111 ms | 1.90 / 1.04 s | Holding line 0.04 s over (accepted) |
+| Voice, Live | Slow first Live round | 5.28 s | 5.00 s | -283 ms | 2.06 / 1.07 s | Holding line 0.07 s over (accepted) |
 
-Reading: apart from F9, no row moves outside run-to-run noise (the same row moves by up to about 0.4 s between runs; three build six runs were taken). The converseWithAgent first response sits at 0.99 to 1.01 s in every run, base included, so it passes or fails the 1 s line by chance. Typed checked answers do not reach the 2 s answer gate at any commit; they pass only because the holding line arrives in about 0.5 s.
+**Reading the table:**
+- Typed chat meets every gate. Instant replies take 0.14 to 0.19 s, and the holding line arrives in 0.52 to 0.54 s. Typed rows move by up to about 0.5 s between runs of the same code, so the +0.2 to +0.5 s rows are within noise. Every typed checked answer passes only because the holding line arrives within 1 s.
+- Live voice is roughly twice as fast as at base for the first thing heard. It still sits 0.04 to 0.10 s over 1 s at p95; p50 is 0.82 to 0.94 s.
+- On converseWithAgent the first response sits on the 1 s line in every run, base included.
 
 ## 5. Parity matrix (new or changed settings)
 
 | Setting | Customer edits it | Staff see it | Visitor experiences | Proved by |
 |---|---|---|---|---|
-| Pace (Helpful first / Book actively) | Enquiry setup, pace setting (`[data-next-step-pace]`) | Same screen on the customer's record, reads the customer's value | Helpful first: no qualifying question until buying intent, at most one booking offer, booking always served when asked. Book actively: unchanged from before build six | Scenario: TDR reads Helpful first for customer and staff. Model-input snapshots per pace (identical to reviewed baselines). Unit tests (pace rules 1 to 6). e2e next-step (save) |
-| Existing workspace default pace | none (no pace saved) | shown as Book actively | Exactly as before build six | Plain model-input and persona snapshots identical apart from F2 topic names |
-| Next-step messages (text, spoken version, triggers, timing, dates, status) | Enquiry setup, Next-step messages list and editor | Same list on the customer's record | Sent word for word as its own bubble after the answer, with real links; spoken version read aloud with no address | Scenario: six TDR messages listed for customer and staff; each fires word for word with links, typed and spoken, including when knowledge cannot answer; once per conversation and 3-turn gap. e2e next-step (editor, validation, publish, report, staff) |
-| Banner, banner text, background, text colours | Assistant settings, chat colours with preview | Same fields on the customer's record read back the saved values | Banner fill, chat background and text colours in the widget | Scenario: saved via console, staff read back #1F3A5F, values in widget configuration, screenshot. e2e widget branding (contrast) |
-| Launcher logo | Assistant settings logo | Same | Logo left of "Chat" on the launcher, 22px tall, refreshed from configuration | Scenario (new code). Old code shows the logo from the copied code only |
-| Voice button | Voice on in settings | Same | Labelled "Start voice conversation", full width, 44px tall when voice is ready; disabled "Voice awaiting setup" microphone otherwise | Scenario (voice ready set in the browser's copy of the configuration; no key here): 358x44 at 390x844, 343x44 at 375x667, 388x44 desktop |
-| Knowledge sources | Knowledge page lists them | Same | Never shown: no source chip, field or title in any response or on screen | Scenario: no source keys or titles in typed, spoken, resume responses or on screen; sentinel F2 clean. Console still lists the source |
-| Phone full screen and close X | Embed code (re-copy needed) | n/a | Under 700px wide the chat fills the screen, launcher hidden, page stops scrolling; X 44x44 top right closes and restores the page | Scenario at 390x844 (new code); desktop stays floating; old code stays floating on phone (F6) |
-| ICO line | n/a (Detent's) | Console footer | Privacy notice: "Detent GTM OS Ltd is registered with the Information Commissioner's Office, registration number ZC321666." | Scenario reads the line from the privacy notice (F8) |
-| Assistant switch (existing, re-checked) | Dashboard / Embed, Assistant on website | Dashboard shows the customer switched it off | Launcher hidden; chat refused | Scenario: launcher gone in 1.0 to 1.6 s with new and old code. `kill-switch-browser.mjs` |
+| Pace (Helpful first / Book actively) | Enquiry setup, pace setting | Same screen, read from the customer | Helpful first: no qualifying question until buying intent, one booking offer, booking always served. Book actively: unchanged | Scenarios; model-input per pace; unit tests; e2e next-step |
+| Existing workspace pace | none saved | Book actively | Exactly as before build six | Plain model-input and persona identical, apart from F2 topic names |
+| Next-step messages | Enquiry setup list and editor | Same list | Word for word as their own bubble after the answer, with clickable links; spoken version has no address | Scenarios (six TDR messages, typed and spoken, including when knowledge cannot answer; once per chat; 3-turn gap); e2e next-step |
+| Banner, banner text, background and text colours | Assistant settings with preview | Same fields read back | Banner fill, background and text in the widget | Scenarios; e2e branding x5 |
+| Launcher logo | Assistant settings | Same | Logo left of "Chat", 22 px tall | Scenarios |
+| Voice button and End voice | Voice on | Same | "Start voice conversation" full width, 44 px; End voice full width, 44 px, brand colour; Send now 44 px | Voice journey, 3 screens |
+| Knowledge sources | Knowledge page lists them | Same | Never shown in any response, offer or screen | Scenarios (sentinel title) |
+| Phone full screen and close X | Embed code | n/a | Under 700 px wide: full screen, launcher hidden, page stops scrolling, X 44x44 top right | Scenarios |
+| Privacy notice | n/a | Console footer shows ICO | ICO line "Detent GTM OS Ltd ... ZC321666"; voice notice without the retention line; no em dash | Scenarios; voice journey |
+| Move booking switch | Calendar, Moving bookings (owner and admins) | Read-only on Calendar and in Staff controls; staff change refused | (team-facing) Off: Move booking hidden on Calendar and leads with the reason and a link; API refuses; stale tab shows the reason | Switch script 58/58; e2e features x2 |
+| Dates in words | Every console date field; visitor forms (v0.51) | Same | Visitor date fields show UK words under the box | Switch script; customer-ui (v0.51) |
+| Assistant switch (re-checked) | Dashboard / Embed | Dashboard shows "switched off" | Launcher hidden; open chat told; voice call ended within 5 s; chat refused | kill-switch browser test x2; scenarios; voice journey |
 
-## 6. Not covered
+## 6. Not verified here, with the exact check needed
 
-- WebKit / Safari and real phones (iOS `overflow: hidden` scroll lock, safe-area insets, on-screen keyboard with `visualViewport`).
-- Real model answers: the provider stub answers typed Live turns only; spoken checked answers fall back to "I couldn't check that right now" locally, so spoken answer quality and real latency are not measured.
-- Live voice over WebSocket end to end (unit tests only).
-- The voice button with a real key (layout checked with voice marked ready in the browser's copy of the configuration only).
-- Dev or Live deployment, published help refresh.
+1. **Safari and real iPhone (iOS 17 or later):**
+   - Open the TDR site and tap Chat. Confirm the chat fills the screen, the X is reachable top right, and the page behind does not scroll. iOS can ignore `overflow: hidden`.
+   - Tap the question box. Confirm the keyboard does not cover it.
+   - Rotate the phone. Confirm the chat recovers.
+   - Start voice. Confirm the microphone prompt, "Listening", End voice, and that speaking over the assistant stops it at once.
+2. **Real Android phone in Chrome:** the same steps as the iPhone, plus the native date field's own format on a UK device.
+3. **Real model answers and latency on Dev (TDR workspace), ten turns each:**
+   - Typed instant, checked and plain questions.
+   - Live voice: instant, plain and checked questions, plus start-up.
+   - Read `AgentUsage.voice_timing` and the console speed panel.
+   - Pass marks: instant under 1 s; first heard under 1 s (with `LIVE_VOICE_SILENCE_MS=500` trialled); checked answer about 2.3 s or less; start-up under 4 s.
+4. **Barge-in on a real device:** while a holding or reply clip plays, speak. Then:
+   - Check that `data-voice-clip` clears and a `detent:voice-clip` event with state "interrupted" fires within 0.2 s.
+   - Check that the holding line is never repeated in that conversation.
+5. **Every TDR next-step message on Dev with the real model:**
+   - Typed and spoken: the six triggers from `server/content/tdr-next-step-messages.json`.
+   - Confirm the text is word for word and the links open the right TDR pages.
+   - Confirm the spoken version reads no address.
+6. **Switch-off timing on Dev:** use two tabs, one with the chat open. Switch off, then note when the open chat says it is switched off and when the other tab's launcher goes. Both must be 60 s or less.
+7. **Deployment and help publication:** confirm the published Ask Detent help refresh on Dev, as `AGENTS.md` requires.
 
-## 7. Verdict
+## 7. Conditions and open items before TDR goes live on 17/12
 
-**GO for build six at 3863e8b** (2026.12.15v0.12), on this evidence: every gate passes, all eight browser suites and the kill-switch test pass, the snapshots match the reviewed baselines, and all 104 cross-audience scenario checks pass with the production capability list. Both HIGH findings (F1, F2) and the MEDIUM next-step rule (F3) are fixed and re-proved. Build six makes no reply path materially slower (F9 is the one small, consistent drift).
-
-Conditions before TDR goes live on 17/12:
-
-1. **Speed (F4), owner decision.** Live voice misses the hard gate: instant replies 1.47 s (gate 1 s) and holding line 1.99 to 2.15 s (gate 1 s). This was true before build six too, and these are bench estimates. If the gate is applied to go-live as written, Live voice should be measured on Dev before it is offered to TDR visitors, or switched off for TDR until it passes. Typed chat passes every speed gate (instant 0.18 s; holding line 0.53 s).
-2. **Embed code (F6).** TDR re-copies the embed code from the console, or phone visitors do not get the full-screen chat and the live launcher logo.
-3. **Tags (F5).** Push the annotated version tags (2026.12.15v0.2 to v0.13) from a machine that can, before CI and packaging.
-4. **ICO line (F8).** Paul confirms "Detent GTM OS Ltd" and ZC321666 against Companies House and the ICO register.
-
-Still not tested here: Safari and real phones, real model answers and real latency, Live voice end to end, deployment and help publication (section 6).
+1. **F4, accepted:** run the Dev measurement in section 6, item 3, with the 500 ms silence trial, and record it.
+2. **F5:** push the annotated version tags from a machine with tag rights.
+3. Run section 6, items 1, 3, 5 and 6, on Dev with a real phone before visitors are let in. Items 2, 4 and 7 should follow.
