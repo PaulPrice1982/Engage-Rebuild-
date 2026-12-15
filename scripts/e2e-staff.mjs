@@ -274,6 +274,23 @@ try{
  if(workspaceId){
   const base='/admin/customers/'+workspaceId;
   for(const section of SECTIONS)await visit(owner,'owner',base+'?section='+section,'customer '+section,{allow:['shop','orders'].includes(section)?COMMERCE_OFF:[]});
+  // QA F11 (15/12/2026): no customer section scrolls sideways in the staff view, at a laptop width and a phone width,
+  // with the Staff controls card open (its read-outs were what overflowed). The widest offender is named on failure.
+  const desk=owner.viewportSize();
+  for(const width of [1360,390]){
+   await owner.setViewportSize({width,height:width>800?900:844});
+   for(const section of SECTIONS){
+    await pace();
+    await owner.goto(origin+base+'?section='+section,{waitUntil:'domcontentloaded'});
+    await owner.locator('#console-main').waitFor({timeout:30000}).catch(()=>{});
+    await owner.waitForLoadState('networkidle',{timeout:15000}).catch(()=>{});
+    await owner.evaluate(()=>{for(const card of document.querySelectorAll('details.ep-staff-controls'))card.open=true;});
+    await owner.waitForTimeout(300);
+    const fit=await owner.evaluate(()=>{const scroll=document.documentElement.scrollWidth,inner=window.innerWidth;let widest='';if(scroll>inner){let worst=0;for(const el of document.querySelectorAll('body *')){const r=el.getBoundingClientRect();if(r.right>inner+0.5&&r.width>0&&r.right>worst&&getComputedStyle(el).position!=='fixed'){worst=r.right;widest=el.tagName.toLowerCase()+(el.className&&typeof el.className==='string'?'.'+el.className.trim().split(/\s+/).slice(0,3).join('.'):'')+' "'+(el.textContent||'').trim().slice(0,40)+'" right '+Math.round(r.right);}}}return {scroll,inner,widest};});
+    check(fit.scroll<=fit.inner,'customer '+section+' at '+width+'px wide has no sideways scroll (page '+fit.scroll+'px'+(fit.widest?', widest '+fit.widest:'')+')');
+   }
+  }
+  if(desk)await owner.setViewportSize(desk);
   await visit(owner,'owner',base+'?section=ai','customer AI & voice (Compliance)');
   check(await owner.getByText(/Sector policy|Compliance/).count()>0,'AI & voice includes Compliance (sector policy and conversation audit export)');
   const staffGroup=await owner.locator('.ep-staff-group').innerText().catch(()=>'');

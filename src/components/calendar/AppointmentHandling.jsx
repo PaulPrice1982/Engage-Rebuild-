@@ -60,13 +60,15 @@ export default function AppointmentHandling({workspace,refresh=0,readOnly:readOn
  const selected=linkPicked?'link':choiceOf(handling);
  const linkError=linkUrl?linkProblem(linkUrl):'',linkBad=!!linkError;
  const fieldId='appointment-link-'+workspace.id;
- return <fieldset className={embedded?'ep-enq-handling space-y-3':'ep-card space-y-3 md:p-6'} aria-label="How appointment requests are handled">
+ // QA F11 (15/12/2026): min-w-0, because a fieldset is never narrower than its widest line by default, which pushed the
+ // staff controls card (and the whole page) sideways; the option rows wrap their words instead.
+ return <fieldset className={(embedded?'ep-enq-handling space-y-3':'ep-card space-y-3 md:p-6')+' min-w-0 max-w-full'} aria-label="How appointment requests are handled">
   <legend className={embedded?'font-semibold':'font-display text-2xl'}>How appointment requests are handled</legend>
   {embedded&&!readOnly&&<p className="text-xs text-muted-foreground">Choose one of three. It is saved as soon as you choose (your booking link once you save its address) and applies to the chat window and voice conversations alike.</p>}
   {handling.unavailable&&<p role="alert" className="text-sm text-destructive">Your {handling.diary||'Outlook'} diary has needed reconnecting since {whenText(handling.unavailable.at)}, so visitors are getting the enquiry form and no times are offered. Reconnect it on the Calendar page under Calendar connections; your choice is kept and booking starts again once it is reconnected.</p>}
-  {HANDLING_OPTIONS.map(option=>{const disabled=readOnly||busy||(option.value==='diary'&&!diaryReady);return <label key={option.value} className="flex gap-3 text-sm">
+  {HANDLING_OPTIONS.map(option=>{const disabled=readOnly||busy||(option.value==='diary'&&!diaryReady);return <label key={option.value} className="flex min-w-0 gap-3 text-sm">
    <input type="radio" name={'appointment-handling-'+workspace.id} value={option.value} checked={selected===option.value} disabled={disabled} onChange={()=>choose(option.value)}/>
-   <span><strong>{labelFor(option,handling.provider)}</strong><br/><span className="text-muted-foreground">{option.value==='diary'?diaryHelp(handling.provider):option.help}</span>{option.value==='diary'&&!diaryReady&&<><br/><span className="text-muted-foreground">Not available yet: {handling.diaryReason}</span></>}</span>
+   <span className="min-w-0 break-words"><strong>{labelFor(option,handling.provider)}</strong><br/><span className="text-muted-foreground">{option.value==='diary'?diaryHelp(handling.provider):option.help}</span>{option.value==='diary'&&!diaryReady&&<><br/><span className="text-muted-foreground">Not available yet: {handling.diaryReason}</span></>}</span>
   </label>;})}
   {selected==='link'&&(readOnly
    ?<p className="text-sm">Booking page: {handling.link?.url?<span className="break-all">{handling.link.url}</span>:'none saved'}{handling.link?.url?' (button: '+(handling.link.label||'Book your appointment')+')':''}</p>
@@ -79,7 +81,7 @@ export default function AppointmentHandling({workspace,refresh=0,readOnly:readOn
     <div className="sm:col-span-2"><button type="button" className="rounded-md border px-3 py-1.5 text-sm font-medium" disabled={busy||!linkUrl||linkBad} onClick={()=>save('link',{url:linkUrl.trim(),label:linkLabel})}>Save booking link</button></div>
    </div>)}
   {selected==='diary'&&handling.link?.url&&<p className="text-sm" data-diary-saved-link="">Saved booking link (read only): <span className="break-all">{handling.link.url}</span> (button: {handling.link.label||'Book your appointment'}). Steps in your conversation flow set to Send booking link still use it; every other step books into your diary. To change it, choose Send my booking link and save a new address.</p>}
-  <p className="text-sm">{handlingSummary(handling)}</p>
+  <p className="break-words text-sm">{handlingSummary(handling)}</p>
   {handling.changed_at&&<p className="text-xs text-muted-foreground">Last changed {whenText(handling.changed_at)}{handling.changed_by?' by '+handling.changed_by:''}.</p>}
   {notice&&<p role="status" className="text-sm">{notice}</p>}{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
  </fieldset>;
