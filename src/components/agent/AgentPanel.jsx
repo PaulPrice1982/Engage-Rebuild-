@@ -1,7 +1,7 @@
 import VoiceNoteButton from '@/components/agent/VoiceNoteButton';
 import AssistantBehaviourFields from './AssistantBehaviourFields';
 import {assistantBehaviour} from '../../../server/shared/assistant-behaviour.mjs';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -74,10 +74,12 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
     catch{setLogo(previous=>({...previous,error:'This image could not be read. Choose another file.'}));}
   };
 
-  // Build six fix (15/12/2026): the form takes a saved workspace before the screen updates (a layout effect). As a
-  // passive effect it ran after the Save button was enabled again, so a change made in that moment, such as Reset to
-  // default, was overwritten by the saved values.
-  useLayoutEffect(() => {
+  // Build six fix (15/12/2026): the form takes a new or saved workspace in the same render, before anything is shown
+  // or clickable. As a passive effect it ran after the Save button was enabled again, so a change made in that
+  // moment, such as Reset to default, was overwritten by the saved values.
+  const [formFor, setFormFor] = useState(null);
+  if (formFor !== workspace) {
+    setFormFor(workspace);
     setEditedBehaviour({});
     setLogo({pending:null,remove:false,error:''});
     setForm({
@@ -94,7 +96,7 @@ export default function AgentPanel({ workspace, onWorkspaceChange }) {
       cards_enabled: workspace.cards_enabled === true,
       card_image_hosts: (Array.isArray(workspace.card_image_hosts) ? workspace.card_image_hosts : []).join(', '),
     });
-  }, [workspace]);
+  }
 
   useEffect(()=>{
     if(workspace.assistant_behaviour){setLoadingBehaviour(false);return;}
