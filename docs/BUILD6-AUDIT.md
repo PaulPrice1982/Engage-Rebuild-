@@ -237,3 +237,15 @@ Named for Paul:
 - N2 LOW, pre-existing: the global 'callback-create' lock is shared by all tenants (throughput).
 Not verified: native date input format on Safari and phones.
 Note: from 15/12, audit commits use labels v0.80 to v0.89 (coordinator allocation). Earlier audit commits on this branch carry no label, as agreed at the time.
+
+### Release candidate aa11d4f (voice speed v0.16 to v0.22, plus Move booking): audit in progress (15/12/2026, about 20:15)
+
+Batch 1 findings and the coordinator's dispositions:
+- S1 MEDIUM: the holding sample was recorded at the server cue, not when heard. The voice builder is fixing it by recording cue and heard as separate samples, with heard reported by the widget.
+- S2: the 1 s targets are missed on the bench at 650 ms silence (first heard p95 1.11 to 1.22 s, instant 1.05 s). ACCEPTED BY PAUL 15/12/2026. The 500 ms silence goes to a Dev trial, and speed work continues in build seven.
+- S3: v0.21 browser-led holding is dead code, and the server trusted the client's holdingLed. It is being reverted with a labelled revert; the original is kept on a local branch.
+- S4 NOT VERIFIED: clip start, barge-in and fallback on a real iPhone and Android, and the 500 ms against 650 ms trial. These are on the Wednesday Dev iPhone checklist.
+- v0.20 and v0.22: two real product defects (Reset to default overwritten; stale 7-day report figures), now fixed in product code.
+- N1 is being fixed on claude/build6-polish.
+- N2 (global booking lock): PAUL DECIDED 15/12/2026 to fix it in build seven, after go-live. Named open item.
+Gates on aa11d4f so far: pnpm test 1772/1772. The rest are running.
