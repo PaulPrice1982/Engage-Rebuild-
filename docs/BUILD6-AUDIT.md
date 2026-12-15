@@ -183,3 +183,11 @@ New: 13 MEDIUM, next-step messages ignore visitor_control, safeguarding and mino
 New: 14 MEDIUM, spoken-address TLD allowlist misses `.bridal` and other endings.
 New: 15 LOW, the sentence split on "St." breaks the spoken fallback.
 Result: NO GO until 13 and 14 are fixed.
+
+### Final re-audit at 3863e8b (15/12/2026): GO
+
+Gates (clean install, Node 22): pnpm test 1747/1747, test:workflows exit 0, typecheck pass, build pass; help file CRLF 1171/1171.
+Closed: 13 (blockedConversation in chooseNextStep, so all four paths are covered), 14 (any domain ending; `.bridal` removed from speech and refused on save; no false positives on common abbreviations or decimals), 15, baseline note.
+Open: 0 HIGH, 0 MEDIUM. Accepted LOW: 7, 16.
+Go-live (not code): enter TDR's pace and six next-step messages on Live through the console. QA owns e2e, phone and WebKit sign-off.
+Result: GO for build six at 3863e8bc193f3388a115704fa270a94db8d15a62.
