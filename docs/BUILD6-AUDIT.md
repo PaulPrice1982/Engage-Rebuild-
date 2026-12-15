@@ -223,3 +223,17 @@ Fix:
 - keep the error through the reload;
 - make the e2e assert that the alert is still present after the reload.
 Reopened as named items for Paul: 7 and 16 (tags and version subjects), QA F6 (old embed on phones), 9 (TDR Live set-up), plus the not-verified list.
+
+### Early audit of claude/build6-f7-int at ace9d364 (15/12/2026, about 20:05)
+
+Gates: test 1750/1750, workflows, typecheck, lint, build, e2e-features 237/237. Help file CRLF 1171/1171.
+F7-R closed. The switch ("Let your team move bookings") is correct:
+- an absent setting counts as on;
+- only the owner or an admin can change it, with an audit entry;
+- the server refuses moves before any read and checks again under the lock;
+- the sweep ignores the switch.
+Named for Paul:
+- N1 LOW: an open tab shows Move booking until it reloads; the server refuses with the reason.
+- N2 LOW, pre-existing: the global 'callback-create' lock is shared by all tenants (throughput).
+Not verified: native date input format on Safari and phones.
+Note: from 15/12, audit commits use labels v0.80 to v0.89 (coordinator allocation). Earlier audit commits on this branch carry no label, as agreed at the time.
