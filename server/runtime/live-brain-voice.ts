@@ -200,6 +200,11 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
  // localTurn: this turn's instant reply is being played from its clips, so any reply Live starts for it is cancelled.
  let localSaid='',localTurnAt=0;
  let holdingTimer:any=null,holdingSent=false,holdingHeard=false,holdingId='',holdingWanted=false,holdingCancelled=false,holdingDone=false,holdingPlaying=false,holdingEvent='',holdingN=0,holdingLocal=false,localTurn=false;
+ // Auditor S1 (15/12/2026): a recorded line is counted as heard only when the browser says it started playing
+ // (localHoldingStarted), not when it is cued. holdingFromClip: this turn's heard sample came from that report;
+ // heardKept: the heard value kept for this turn (so a report that arrives after the answer's audio replaces it);
+ // cuedMs and heardMs go into the turn's trace.
+ let holdingFromClip=false,heardKept:number|null=null,cuedMs:number|null=null,heardMs:number|null=null;
  const disarm=()=>{if(holdingTimer){clearTimeout(holdingTimer);holdingTimer=null;}};
  const localReady=()=>{try{return !!localHolding?.ready();}catch{return false;}};
  const cancelHolding=(clear:boolean)=>{disarm();if(!holdingSent||holdingCancelled)return;
@@ -208,14 +213,15 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   if(!holdingId){holdingWanted=true;return;}
   holdingCancelled=true;if(!holdingDone)send({type:'response.cancel',response_id:holdingId,event_id:holdingEvent+'_cancel'});
   if(clear&&(holdingPlaying||!holdingDone))send({type:'output_audio_buffer.clear',event_id:holdingEvent+'_clear'});holdingPlaying=false;};
- const arm=()=>{disarm();holdingSent=false;holdingHeard=false;holdingId='';holdingWanted=false;holdingCancelled=false;holdingDone=false;holdingPlaying=false;holdingEvent='';holdingLocal=false;
+ const arm=()=>{disarm();holdingSent=false;holdingHeard=false;holdingId='';holdingWanted=false;holdingCancelled=false;holdingDone=false;holdingPlaying=false;holdingEvent='';holdingLocal=false;holdingFromClip=false;heardKept=null;cuedMs=null;heardMs=null;
   if(!holdingLine||!(holdingMs>0))return;const turn=speechStopped,wait=localReady()?Math.max(0,Number(localHolding?.ms??LOCAL_HOLDING_AFTER_MS)):holdingMs;
   holdingTimer=setTimeout(()=>sayHolding(turn),wait);holdingTimer.unref?.();};
  const sayHolding=(turn:number)=>{disarm();if(closed||turn!==speechStopped||turnSpoke||turnForced||firstAudio||holdingSent||!holdingLine||!(holdingMs>0))return;
   let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(!line)return;
-  // Build six speed: the clip in the browser when it has one for this line; heard as soon as it is delivered.
+  // Build six speed: the clip in the browser when it has one for this line. The cue is recorded as cued; the line is
+  // heard only when the browser reports it started (localHoldingStarted).
   if(localReady()){let played=false;try{played=localHolding!.play(line);}catch{played=false;}
-   if(played){holdingSent=true;holdingLocal=true;holdingHeard=true;if(speechStopped)keep(samples.holding,now()-speechStopped);return;}}
+   if(played){holdingSent=true;holdingLocal=true;if(speechStopped){cuedMs=Math.round(now()-speechStopped);keep(samples.cued,cuedMs);}return;}}
   sayModelHolding(line);};
  const sayModelHolding=(line:string)=>{
   holdingEvent='engage_holding_'+(++holdingN);
@@ -239,7 +245,11 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
  const earlier:string[]=[];
  // Responsiveness dashboard: speech end to the holding line, and speech end to the useful answer (milliseconds only).
  // Instant first: speech end to first audio by answer source (instant, knowledge, model), so the dashboard can show each.
- const samples={useful:[] as number[],holding:[] as number[],instant:[] as number[],knowledge:[] as number[],model:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
+ const samples={useful:[] as number[],holding:[] as number[],cued:[] as number[],instant:[] as number[],knowledge:[] as number[],model:[] as number[]};const keep=(list:number[],value:number)=>{if(Number.isFinite(value)&&value>=0&&value<60000){list.push(Math.round(value));if(list.length>200)list.shift();}};
+ // The first thing heard in a turn (holding_samples). Kept once per turn; an earlier time reported later replaces it.
+ const heardAt=(value:number)=>{if(!Number.isFinite(value)||value<0||value>=60000)return;const v=Math.round(value);
+  if(heardKept===null){keep(samples.holding,v);heardKept=v;heardMs=v;return;}
+  if(v<heardKept){const i=samples.holding.lastIndexOf(heardKept);if(i>=0)samples.holding[i]=v;heardKept=v;heardMs=v;}};
  // The spoken transcript so far, per response, and the responses stopped by formCut (with the text kept).
  const spoken=new Map<string,string>(),cut=new Map<string,{kept:string,kind:'form'|'figure'}>();
  // H-REL-2: this turn's other lookup results, earlier ones in the call, and everything the visitor has said in the call.
@@ -251,7 +261,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
   // playing, so this delays nothing the visitor hears); history never shows an answer above its question.
   await visitorSaved;
   const timings={...(instantSkipped?{instant_skipped:instantSkipped}:{}),...(speechStopped?{speech_end_to_audio_ms:firstAudio?Math.max(0,firstAudio-speechStopped):null,answer_ready_ms:Math.max(0,now()-speechStopped)}:{}),
-   ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{}),answer_source:lookups.length?'knowledge':'model'};
+   ...(classify?{response_class:classify(question,lookups.length)}:{}),...(serverLookupMs!==null?{server_lookup_ms:serverLookupMs}:{}),...(cuedMs!==null?{holding_cued_ms:cuedMs}:{}),...(heardMs!==null?{holding_heard_ms:heardMs}:{}),answer_source:lookups.length?'knowledge':'model'};
   // The start of the answer itself (after any holding line), as for useful_samples.
   if(!interrupted&&speechStopped&&(lastAudio||firstAudio))keep(lookups.length?samples.knowledge:samples.model,(lastAudio||firstAudio)-speechStopped);
   // The approved answers count as support, as in typed chat (live-chat.ts), so an approved answer's figures pass.
@@ -342,7 +352,8 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      const id=String(event.response_id||'');
      // The holding line's own audio: timed as the holding sample; it is not Live's reply, so it neither counts as the
      // answer's first audio nor stops a forced instant reply.
-     if(holdingSent&&(id?id===holdingId:!holdingHeard&&!holdingCancelled&&!instantAudio)){if(!holdingHeard&&!holdingCancelled){holdingHeard=true;holdingPlaying=true;if(speechStopped)keep(samples.holding,now()-speechStopped);onState('speaking');}break;}
+     // A holding line played in the browser (holdingLocal) has no audio here: any audio is Live's.
+     if(holdingSent&&!holdingLocal&&(id?id===holdingId:!holdingHeard&&!holdingCancelled&&!instantAudio)){if(!holdingHeard&&!holdingCancelled){holdingHeard=true;holdingPlaying=true;if(speechStopped)heardAt(now()-speechStopped);onState('speaking');}break;}
      // Live's own audio for this turn has started: a holding line not yet heard is cancelled (not cleared, so Live's
      // answer is not cut).
      if(holdingSent&&!holdingCancelled&&(!id||(!forcedIds.has(id)&&thisTurn(id)))&&!(instantAudio&&(!id||id===instantResponse)))cancelHolding(false);
@@ -390,7 +401,7 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
      if(calls.length&&interrupted){await visitorSaved;
       for(const call of calls.filter((item:any)=>item.name==='record_details')){let args:any={};try{args=JSON.parse(call.arguments||'{}');}catch{args={};}await tools('record_details',args).catch(()=>null);}}
      if(calls.length&&!interrupted){toolsRunning++;try{
-      if(said&&speechStopped&&firstAudio&&!onlySaving&&!holdingHeard)keep(samples.holding,firstAudio-speechStopped);
+      if(said&&speechStopped&&firstAudio&&!onlySaving&&!holdingHeard)heardAt(firstAudio-speechStopped);
       // RC2.1 speed: a knowledge search does not use the saved visitor message, so with prefetch on it does not wait for
       // that save; every other lookup (details, guidance, booking) still does. The reply is still saved after it.
       if(!prefetch||!calls.every((call:any)=>PREFETCHABLE.has(String(call.name||''))))await visitorSaved;
@@ -435,13 +446,19 @@ export function createLiveVoiceBrain({send:rawSend,tools,saveVisitor,saveAgent,o
    if(!sent){instantAudio=false;cancelInstant(pendingInstant);pendingInstant=null;}},
   // Build six speed: the browser could not play this turn's holding clip. If nothing has been heard for the turn yet,
   // the holding line is said by Live instead, as it was before clips (the caller stops offering clips for the call).
+  // Auditor S1: the browser reports that this turn's cued line started playing. Counted as heard now (the report
+  // reaches the server about half a round trip after the start, so the figure errs late, never early).
+  localHoldingStarted(){if(!holdingLocal||!holdingSent||holdingFromClip||!speechStopped||closed)return;
+   holdingFromClip=true;holdingHeard=true;heardAt(now()-speechStopped);},
   localHoldingFailed(){if(!holdingLocal||!holdingSent)return;const wasCancelled=holdingCancelled;
-   holdingLocal=false;holdingSent=false;holdingHeard=false;holdingCancelled=false;samples.holding.pop();
+   // Only a line counted as heard from its clip is taken back; a cue that never played was never counted.
+   if(holdingFromClip&&heardKept!==null){const i=samples.holding.lastIndexOf(heardKept);if(i>=0)samples.holding.splice(i,1);heardKept=null;heardMs=null;}
+   holdingLocal=false;holdingSent=false;holdingHeard=false;holdingCancelled=false;holdingFromClip=false;
    if(wasCancelled||closed||turnSpoke||turnForced||firstAudio||!speechStopped||!holdingLine||!(holdingMs>0))return;
    let line='';try{line=String(holdingLine()||'').trim();}catch{line='';}if(line)sayModelHolding(line);},
   // simple_samples and grounded_samples feed the latency budgets (latency-budgets.ts): instant replies are simple,
   // every other useful answer is grounded. instant/knowledge/model_samples are speech end to first audio by source.
-  stats:()=>({useful_samples:[...samples.useful],holding_samples:[...samples.holding],simple_samples:[...samples.instant],grounded_samples:[...samples.useful],
+  stats:()=>({useful_samples:[...samples.useful],holding_samples:[...samples.holding],holding_cued_samples:[...samples.cued],simple_samples:[...samples.instant],grounded_samples:[...samples.useful],
    instant_samples:[...samples.instant],knowledge_samples:[...samples.knowledge],model_samples:[...samples.model]}),
  };
 }

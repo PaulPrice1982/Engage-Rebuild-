@@ -257,3 +257,20 @@ test('build six speed: a visitor who talks over an instant reply clip is reporte
  assert.equal(receipt.status,'interrupted');assert.equal(receipt.failed,undefined);
  connection.close();
 });
+
+// Auditor S1 (v0.24): the widget tells the server when a cued holding clip actually starts, so it is counted as heard.
+test('S1: a cued holding clip that starts is reported with its cue; one that fails is not reported as started',async()=>{
+ const played=[];const c=localClips({statuses:[HOLDING,{holdingCue:{seq:3,n:1}}],holdingPlayer:holdingStub(played)});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ try{c.state.peer.channel.onmessage({data:JSON.stringify({type:'session.created'})});await tick(700);
+  assert.equal(played.length,1);
+  const started=c.statusCalls().filter(call=>call.body.holdingStarted!==undefined);
+  assert.equal(started.length,1,'Reported once');assert.equal(started[0].body.holdingStarted,3,'With the cue it answers');
+ }finally{connection.close();}
+ const p2=[];const f=localClips({statuses:[HOLDING,{holdingCue:{seq:1,n:0}}],holdingPlayer:holdingStub(p2,true)});
+ const failing=await connectLiveVoice(f.options,f.deps);
+ try{f.state.peer.channel.onmessage({data:JSON.stringify({type:'session.created'})});await tick(700);
+  assert.equal(f.statusCalls().some(call=>call.body.holdingStarted!==undefined),false,'A clip that never started is not counted');
+  assert.ok(f.statusCalls().some(call=>call.body.holdingFailed===true),'It is reported as failed instead');
+ }finally{failing.close();}
+});

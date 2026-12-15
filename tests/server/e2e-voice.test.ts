@@ -698,3 +698,22 @@ test('build six speed: an approved instant reply plays from its recordings word 
  assert.ok(forced.response.instructions.includes(JSON.stringify('Appointments are free.')),'The same approved words');assert.equal(forced.response.conversation,'none');
  await c.stop();
 });
+
+test('S1: a cued holding clip is counted as heard only on the browser\'s start report for that cue; the call record keeps both',async()=>{
+ const {localHoldingLines}=await import('../../server/shared/local-voice-clips.ts');
+ const workspace=await plainWorkspace();await recordFor(workspace,localHoldingLines());
+ const v=visitor(workspace.embed_key);const c=await startCall(v);assert.equal(c.started.status,200);
+ await until(async()=>{const r=await c.status({holdingLoaded:false});return r.data.holdingClips?.length?r.data:null;},4000,'the holding clips');
+ await c.status({holdingLoaded:true,cueAfter:0});
+ c.event({type:'input_audio_buffer.speech_started'});c.event({type:'input_audio_buffer.speech_stopped'});
+ const cue=await until(async()=>{const r=await c.status({holdingLoaded:true,cueAfter:0});return r.data.holdingCue;},2000,'a holding cue');
+ // A report for another cue is ignored; the right one counts once.
+ assert.equal((await c.status({holdingLoaded:true,cueAfter:cue.seq,holdingStarted:cue.seq+5})).status,200);
+ await c.status({holdingLoaded:true,cueAfter:cue.seq,holdingStarted:cue.seq});
+ await c.status({holdingLoaded:true,cueAfter:cue.seq,holdingStarted:cue.seq});
+ await c.stop();
+ const usage=await until(async()=>(await store.entity('AgentUsage').filter({conversation_id:v.session.conversationId,operation:'live_voice_session'})).find((row:any)=>row.status==='closed'),3000,'the closed call record');
+ assert.equal(usage.voice_timing.holding_cued_samples.length,1,'Cued once');
+ assert.equal(usage.voice_timing.holding_samples.length,1,'Heard once, from the start report');
+ assert.ok(usage.voice_timing.holding_samples[0]>=usage.voice_timing.holding_cued_samples[0]);
+});

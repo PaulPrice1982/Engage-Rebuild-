@@ -850,6 +850,22 @@ p95, checked useful answer about 5 s (an answer and a separate check, in sequenc
 silence is kept; checked useful 2.27 s (two Live rounds, lookup then answer); converse checked useful about 5 s. These
 need Dev measurement, not bench tuning.
 
+### Holding line timing: cued against heard (v0.24, auditor S1)
+
+Until v0.24 a recorded holding line was counted as heard the moment the server cued it, which understated the time to
+first heard on the dashboard and in turn traces. Now the cue is kept separately (`holding_cued_samples` in the call's
+voice timing, `holding_cued_ms` in the turn trace), and the line counts as heard (`holding_samples`, the dashboard's
+"Voice: first holding reply", and `holding_heard_ms` in the trace) only when the widget reports that the clip for that
+cue started playing (`holdingStarted`, the cue's sequence number; the server ignores any other number). The report
+reaches the server about half a round trip after the start, so the heard figure errs late, never early. If no report
+arrives, the first audio of the answer is what counts as heard. If the clip fails, Live says the line and its audio is
+counted as before.
+
+Browser-led holding (v0.21) was taken out of the release in v0.23 (no measured gain, and the server trusted a client
+flag). It is kept on the local branch `claude/build6-browser-holding` for a Dev trial; its bench findings (a floor of
+about 1.0 s first heard at the 650 ms silence on this bench, and a holding line started before an instant reply when
+transcription is slow) are in that commit.
+
 ### Must be measured on Dev and a real iPhone (20 turns or more of each type)
 
 Transcription time (an instant reply waits for the visitor's words), real clip decode and start on iOS Safari, whether

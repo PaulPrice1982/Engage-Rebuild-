@@ -579,7 +579,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   const holdingLine=()=>{const lines=localReady()?clips.lines():VOICE_HOLDING_LINES;const line=nextHoldingLine(holdingUsed.filter(l=>lines.includes(l)),{lines});holdingUsed.push(line);if(holdingUsed.length>200)holdingUsed.shift();return line;};
   const cue=(n:number)=>{entry.cueSeq=(entry.cueSeq||0)+1;entry.holdingCue={seq:entry.cueSeq,n};entry.notify();};
   const localHolding={ready:localReady,ms:liveVoiceLocalHoldingMs(),stop:()=>{if(entry.holdingCue?.n>=0)cue(-1);},
-   play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);return true;}};
+   play:(line:string)=>{const n=clips.lines().indexOf(line);if(n<0||!localReady())return false;cue(n);entry.playCueSeq=entry.cueSeq;return true;}};
   // An approved instant reply from its recorded clips: queued for the browser like any exact-wording clip (audioClips).
   const localInstant=(said:string)=>{const list=clips.instant(said);if(!list||entry.closed)return false;
    const response=(entry.localResponse=(entry.localResponse||0)+1);
@@ -699,6 +699,8 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    if(!entry.localInstant.size&&entry.voiceState==='speaking'){entry.voiceState='listening';entry.notify();}};
   // Build six speed: the browser could not play a holding clip. Clips are not used again in this call (the holding line
   // is said by Live, as before), and this turn's line is said by Live if nothing has been heard yet.
+  // Auditor S1: the browser says the clip for this cue started playing; only the latest play cue counts, once.
+  entry.holdingStartedNow=(seq:number)=>{if(!Number.isInteger(seq)||seq<=0||seq!==entry.playCueSeq)return;entry.playCueSeq=0;try{brain.localHoldingStarted();}catch{}};
   entry.holdingFailedNow=()=>{if(entry.holdingFailed)return;entry.holdingFailed=true;entry.clipsDelivered=false;try{brain.localHoldingFailed();}catch{}};
   entry.close=()=>{
    if(entry.closed)return;entry.closed=true;stopFormWatch();void leaseRelease(VOICE_LEASE+id);brain.close();clearTimeout(entry.timer);entry.cancelTimers?.();clearInterval(entry.heartbeat);if(checkpoint)clearInterval(checkpoint);

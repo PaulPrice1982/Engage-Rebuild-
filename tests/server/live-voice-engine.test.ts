@@ -272,7 +272,9 @@ test('build six speed: the holding line is a local clip cued straight away, cut 
  const c=localBrain();
  await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
  assert.deepEqual(c.cues,['One moment while I check.'],'Cued after the short local wait, not the 200 ms model wait');
- assert.equal(c.modelHolds().length,0);assert.equal(c.brain.stats().holding_samples.length,1);
+ // Changed v0.24 (auditor S1): this test counted the cue as heard, which is the defect: a cue is only a request to
+ // the browser. It is now kept as cued, and heard only when the browser reports the clip started (tested below).
+ assert.equal(c.modelHolds().length,0);assert.equal(c.brain.stats().holding_cued_samples.length,1);assert.equal(c.brain.stats().holding_samples.length,0);
  await c.brain.handle({type:'input_audio_buffer.speech_started'});
  assert.deepEqual(c.cues,['One moment while I check.','stop'],'The visitor talking stops the clip');
  // Live answering quickly: no clip at all.
@@ -361,4 +363,55 @@ test('build six speed: the loudspeaker silence stays 650 ms unless Dev sets LIVE
   process.env.LIVE_VOICE_SILENCE_MS='100';assert.equal((liveTurnDetection('speakerphone') as any).silence_duration_ms,650,'Out of range: the default');
   assert.equal(liveTurnDetection('wired_headset').type,'semantic_vad');}
  finally{if(before===undefined)delete process.env.LIVE_VOICE_SILENCE_MS;else process.env.LIVE_VOICE_SILENCE_MS=before;}
+});
+
+// Auditor S1 (v0.24): a cued holding clip is counted as heard only when the browser reports it started.
+const until=async(check:()=>boolean,ms=2000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw new Error('timed out');await pause(10);}};
+test('S1: a cued clip is kept as cued; heard only when the browser reports it started, once, and both are in the turn trace',async()=>{
+ const saved:any[]=[];const c=localBrain({saveAgent:async(r:any)=>{saved.push(r);return {};}});
+ await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ assert.equal(c.brain.stats().holding_cued_samples.length,1);assert.equal(c.brain.stats().holding_samples.length,0,'Not heard yet');
+ await pause(30);c.brain.localHoldingStarted();c.brain.localHoldingStarted();
+ const heard=c.brain.stats().holding_samples;assert.equal(heard.length,1,'Counted once');
+ assert.ok(heard[0]>=c.brain.stats().holding_cued_samples[0]+25,'Heard is the start report, later than the cue');
+ await c.brain.handle({type:'input_audio_buffer.committed'});
+ await c.brain.handle({type:'conversation.item.input_audio_transcription.completed',transcript:'Do you have size 12?'});
+ await c.brain.handle({type:'output_audio_buffer.started',response_id:'r1'});
+ await c.brain.handle({type:'response.output_audio_transcript.delta',response_id:'r1',delta:'Yes, we do.'});
+ await c.brain.handle({type:'response.done',response:{id:'r1',status:'completed',output:[{type:'message',content:[{type:'output_audio',transcript:'Yes, we do.'}]}]}});
+ await until(()=>saved.length>0);
+ assert.equal(saved[0].timings.holding_cued_ms,c.brain.stats().holding_cued_samples[0]);assert.equal(saved[0].timings.holding_heard_ms,heard[0]);
+ assert.equal(c.brain.stats().holding_samples.length,1,'Live\'s audio is not counted as the holding line as well');
+ // A report for no cue, or after the call has moved on to the next turn, counts nothing.
+ const idle=localBrain();idle.brain.localHoldingStarted();assert.equal(idle.brain.stats().holding_samples.length,0);
+ const next=localBrain();await next.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ next.set({ready:false});await next.brain.handle({type:'input_audio_buffer.speech_started'});await next.brain.handle({type:'input_audio_buffer.speech_stopped'});
+ next.brain.localHoldingStarted();assert.equal(next.brain.stats().holding_samples.length,0,'The next turn has no cued clip');
+});
+
+test('S1: the clip report reaching the server after the answer\'s audio still records the earlier time; never two samples',async()=>{
+ const c=localBrain();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ // Live's audio arrives first (no response id: it must not be taken for the clip), then the late clip report.
+ await c.brain.handle({type:'output_audio_buffer.started'});
+ assert.equal(c.brain.stats().holding_samples.length,0,'Live\'s audio is never counted as the browser\'s clip');
+ c.brain.localHoldingStarted();assert.equal(c.brain.stats().holding_samples.length,1);
+});
+
+test('S1: a clip that fails before it started is never counted; Live says the line and that is what is heard',async()=>{
+ const c=localBrain();await c.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ // An earlier heard sample from another call path must not be removed by this failure.
+ c.set({ready:false});c.brain.localHoldingFailed();
+ assert.equal(c.brain.stats().holding_samples.length,0,'Nothing heard yet, nothing taken back');
+ assert.equal(c.modelHolds().length,1,'Live says the line');
+ await c.brain.handle({type:'output_audio_buffer.started'});
+ assert.equal(c.brain.stats().holding_samples.length,1,'Live\'s holding line is the first thing heard');
+ c.brain.localHoldingStarted();assert.equal(c.brain.stats().holding_samples.length,1,'A stale clip report after the failure counts nothing');
+ // Failing after it started (it broke off): the heard sample is taken back and Live says the line instead.
+ const d=localBrain();await d.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);d.brain.localHoldingStarted();
+ assert.equal(d.brain.stats().holding_samples.length,1);d.set({ready:false});d.brain.localHoldingFailed();
+ assert.equal(d.brain.stats().holding_samples.length,0);assert.equal(d.modelHolds().length,1);
+ // Two turns: the second turn's failure leaves the first turn's heard sample alone.
+ const e=localBrain();await e.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);e.brain.localHoldingStarted();
+ await e.brain.handle({type:'input_audio_buffer.speech_started'});await e.brain.handle({type:'input_audio_buffer.speech_stopped'});await pause(40);
+ e.set({ready:false});e.brain.localHoldingFailed();assert.equal(e.brain.stats().holding_samples.length,1,'The first turn stays counted');
 });

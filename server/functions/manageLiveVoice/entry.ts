@@ -52,6 +52,9 @@ export default async function(req){
     // holding cue it has seen (cueAfter). Clips not yet held, and a new cue, end the wait at once.
     // holdingFailed: a holding clip could not play in the browser; clips are not offered again in this call.
     if(body.holdingFailed===true&&entry.live)entry.holdingFailedNow?.();
+    // holdingStarted: the cue seq of a holding clip the browser has started playing (counted as heard; the server
+    // ignores any seq other than its latest play cue, so a client cannot add samples).
+    if(body.holdingStarted!==undefined&&entry.live&&!entry.holdingFailed)entry.holdingStartedNow?.(Number(body.holdingStarted));
     if(body.holdingLoaded===true&&entry.live&&!entry.holdingFailed&&(entry.holdingClips||[]).length)entry.clipsDelivered=true;
     const offerClips=body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length>0;
     const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration())||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==generation())
