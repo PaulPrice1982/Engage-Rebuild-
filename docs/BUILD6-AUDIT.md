@@ -1,0 +1,157 @@
+# Builds six to eight: audit checklist
+
+Auditor's checklist for Detent Engage builds six, seven and eight. Base studied: `claude/build6-int` at `3e6eab9`
+(2026.12.11v0.1). This file holds no product code. A build is released only on the auditor's GO, and GO needs zero
+HIGH and zero MEDIUM findings open.
+
+Severity:
+- HIGH: breaks a non-negotiable, leaks data or credentials, crosses tenants, or a visitor sees something wrong.
+- MEDIUM: a setting saved but never used, a screen that cannot be reached, a runtime value nobody can edit, help
+  that does not match the code, a missing rollback, or a weakened test.
+- LOW: wording, tidiness, small gaps with no effect on a customer or visitor.
+
+Each finding is reported as: number, severity, `file:line`, why it matters, what to fix.
+
+## 1. How each merged SHA is audited
+
+1. `git fetch origin <branch>` and diff the merged SHA against the previous audited SHA (`3e6eab9` for build six).
+2. Read the commit message: version, annotated tag, Summary, Changes and Validation sections (docs/COMMIT_VERSIONS.md).
+   Validation claims must be ones that were run. No reused skip-CI markers.
+3. Run, on the merged SHA: `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm test:workflows`, `pnpm lint`,
+   `pnpm typecheck`, `pnpm build`, and `pnpm test:sql` where SQL changed. Record pass or fail with output.
+4. Walk every changed setting end to end (section 2), then the non-negotiables (sections 3 to 8).
+5. Send numbered findings to the coordinator. Re-check each fix on its new SHA; never mark a finding closed on the
+   strength of a description.
+
+## 2. Three front ends: every change, end to end
+
+For each new or changed setting, field or behaviour, trace and record:
+
+| Step | Where to look | Pass when |
+|---|---|---|
+| Customer console can set it | `src/components/bd`, `knowledge`, `seller`, `agent`, `src/pages/Portal.jsx` | A reachable screen edits it, with validation and a saved state that reloads correctly |
+| Staff console can see it (and set it where staff should) | `src/pages/Admin*.jsx`, `src/components/admin` | Visible on the customer record or the relevant staff page |
+| Server stores it | `server/functions/manage*`, `server/runtime/store.ts` | Written only for the caller's workspace, permission checked |
+| Runtime reads it | `server/shared/live-brain.ts`, `live-chat.ts`, `live-turn-plan.ts`, `conversation-web.ts`, `server/functions/chatWithAgent`, `converseWithAgent` | The value actually changes what the visitor gets |
+| Widget shows it (desktop and phone) | `src/components/widget/WidgetChat.jsx`, `src/pages/Widget.jsx`, `src/components/embed/buildSnippet.js` | Seen at 1280 px and 390 px; `pnpm test:e2e:widget-layout` passes |
+| Help covers it | `server/content/engage-help.json` | Article matches menus, buttons, defaults, validation, permissions and voice behaviour |
+
+Specific hunts:
+- [ ] Settings saved but never read: grep each new field name across `server/shared` and `server/functions`; a field
+      with a writer and no reader is MEDIUM.
+- [ ] Runtime reads that nobody can edit: grep new `workspace.<field>` / `behaviour.<field>` reads in the Live path;
+      no console control is MEDIUM (HIGH if it changes what a visitor is told).
+- [ ] Unreachable screens: every new component is imported and routed or tabbed from `Portal.jsx` or an `Admin*` page,
+      and is visible to the roles meant to use it.
+- [ ] Staff console parity: staff can see any new customer setting on the customer record.
+- [ ] Phone: launcher, panel, input, cards and forms usable at 390 px with the keyboard open; no horizontal scroll.
+- [ ] Embed: `buildSnippet.js` output unchanged unless intended; a snippet change needs a help update and a note for
+      customers who already installed the old one.
+
+## 3. Reply content
+
+- [ ] Customer-written replies are verbatim. Instant replies (`approvedAnswers`, `server/shared/live-chat.ts:58`),
+      next-step messages, team handover lines, the "don't know" line and form acknowledgements reach the visitor
+      byte for byte. Check every path: instant, checked, Live text, Live voice, streamed parts, cache hits, warm cache.
+      No model rewording, no appended follow-up glued into the customer's text unless the spec allows it
+      (`instantFollowUp`, `live-turn-plan.ts`).
+- [ ] No figures outside approved knowledge. `numbersIn` (`conversation-web.ts`) and the Live figure audit
+      (`FIGURE_LOOKUPS`, `live-brain.ts`) cover every new lookup or card that returns prices, sizes or dates. Any new
+      tool that returns business figures must be added to `FIGURE_LOOKUPS`. Example conversations stay figure-free
+      (`withoutFigures`).
+- [ ] Voice never reads URLs. `VOICE_LINK_RULE` (`booking-method.ts`) and the voice line in `buildInstructions` stay
+      in force; any new spoken text (holding lines, switched-off line, handover lines, next-step messages) is checked
+      for URLs, email addresses and symbols before it reaches speech.
+- [ ] Knowledge sources are never shown to visitors, but are kept on the message for the console audit trail
+      (`Message.sources`, `knowledge_used`). See baseline finding B1.
+- [ ] No claims about unshipped capability in replies, console copy or help.
+
+## 4. Speed
+
+Targets: instant replies under 1 s, checked replies under 2 s (target 1.5 s), holding line shown within 1 s.
+
+- [ ] Any new await on the instant path (database read, lookup, kill-switch read) is measured. The platform switch
+      is cached for 2 s (`kill-switch.ts:23`); a new per-turn read must be cached or parallel.
+- [ ] Live timings (`timings.first_text_ms`, `total_ms`) recorded for the changed path; `docs/RESPONSIVENESS.md`
+      method used, real measurements only.
+- [ ] Holding line: typed chat `SLOW_REPLY` in `WidgetChat.jsx`; voice `LIVE_VOICE_HOLDING_MS`. A change must not
+      push the first visible text past 1 s.
+- [ ] `CORE_BUDGET` (`live-brain.ts`) and `MAX_TOOL_ROUNDS` not raised without a measured reason.
+
+## 5. Kill switch and visitor endpoints
+
+- [ ] Every new visitor-callable function is added to `VISITOR_FUNCTIONS` (`server/shared/kill-switch.ts:80`).
+      A visitor endpoint missing from that list keeps working when the assistant is switched off: HIGH.
+- [ ] `visitorGate` only runs when `body.key` is a string. A new endpoint taking the key from the query string or a
+      header bypasses the gate: HIGH.
+- [ ] The gate still fails closed (`GATE_UNAVAILABLE`, 503) on a database fault.
+- [ ] Customer, Detent and platform switches all reflected in the customer console, staff console and widget
+      (widget draws nothing; open widget shows `SWITCHED_OFF_LINE`; live voice ended). `pnpm test:kill-browser`.
+- [ ] Each switch change still audited (who, when, which switch, reason) in `kill-switch-admin.ts`.
+
+## 6. Engineering rules
+
+- [ ] Keys stored only as SHA-256 digests and never logged. Check new tokens, API keys and session secrets use the
+      existing digest helpers (`admin-auth.ts:5 tokenHash`, `callback-schema.ts:7`). Grep new `console.*` and
+      `JSON.stringify` log lines for key, token, password, secret, authorization.
+- [ ] No card numbers anywhere: forms, `record_details`, transcripts, logs, exports. A visitor typing a card number is
+      redacted before storage.
+- [ ] Credentials never in model context, prompts or logs: nothing from `saveOpenAIKey`, `saveAnthropicKey`,
+      `saveElevenLabsKey`, SMTP or calendar connections reaches `buildInstructions`, a tool result or a log.
+- [ ] Tenant context: see baseline B3. Whatever the agreed mechanism, no new connection-wide or session-wide tenant
+      setting; every new query filters by `workspace_id` through `server/runtime/store.ts`.
+- [ ] Tenant isolation on every new query: new `filter`, `get`, `update`, `delete` calls carry the caller's
+      workspace; ids from the request body are checked against it. Cross-tenant learning stays anonymised aggregates.
+- [ ] Server binds `0.0.0.0` (`server/index.ts:31`, `HOST` default) and nothing changes that default.
+- [ ] Migrations have rollbacks: each new SQL Server change has a down script and is reflected in
+      `docs/SQLSERVER-SCHEMA.md` and the SQLite store (`store-sqlite.ts`). `pnpm test:sql` passes.
+- [ ] CRLF kept in `server/content/engage-help.json` (base: 1143 CR characters, CRLF throughout). Check with
+      `file` and a CR count; any LF-only line is a finding.
+- [ ] One test file per CI gate; no test deleted, skipped or loosened without a stated reason in the commit message.
+      Diff `tests/` for removed assertions, `.skip`, `todo`, widened tolerances and changed expected strings.
+- [ ] All database access through `server/runtime/store.ts`. IIS serves only `dist`.
+- [ ] No secrets or exported customer data in git; `local/engage.env` and `exports/` untouched.
+
+## 7. Help and console copy
+
+- [ ] Every user-visible change has its help article updated in the same change, or the commit says why none is
+      needed (AGENTS.md).
+- [ ] Help and console copy describe what the code does today: defaults, limits, who can change it, voice behaviour.
+- [ ] No claims about unshipped capability, in help, console tooltips, empty states or the widget.
+- [ ] Help not reported as active until publication is verified.
+- [ ] Plain UK English, no em dashes, in all new copy.
+
+## 8. Retention and data
+
+- [ ] New stored visitor data follows docs/DATA_RETENTION_AND_TELEMETRY.md (30 days history, 90-day archive,
+      30-day post-contract deletion) and appears in customer export and erasure.
+- [ ] Usage and cost figures are measured, never estimated or back-filled.
+
+## 9. Baseline findings at `3e6eab9` (before build six)
+
+These are already in the base. They are raised now so the builds can fix them or the coordinator can rule on them.
+
+**B1. HIGH. Knowledge source titles are shown to visitors.**
+`src/components/widget/WidgetChat.jsx:724-735` renders `message.sources` as chips under each agent reply. The server
+fills `sources` for visitors on several paths: `server/functions/chatWithAgent/entry.ts:483` (cache hit), `:547`,
+`:642`, `:644` (streamed and early answers), `:585` (checked answer), `:704` (Conversation Web variant), and
+`server/functions/converseWithAgent` returns `sources` in its JSON response. This breaks "knowledge sources are never
+shown to visitors". Fix: stop sending `sources` in every visitor response and stream event (send an empty list or
+drop the field), remove the chips from the widget, and keep `sources` and `knowledge_used` on the stored `Message`
+for the console audit trail. Add a test that every visitor response path returns no source titles.
+
+**B2. Clarification. Embed key stored in plain text.**
+`server/shared/access.ts:20` looks up `Workspace.embed_key` by its plain value. The embed key is public by design (it
+is in the snippet), so this may be outside the "keys stored only as SHA-256 digests" rule. Coordinator to confirm the
+rule covers secret keys only. Any new secret key in builds six to eight must be stored as a digest.
+
+**B3. Clarification. "SET LOCAL app.tenant_id only" does not match this stack.**
+Production is SQL Server and the local copy is SQLite; no code uses `SET LOCAL` or a session tenant context. Tenant
+isolation is by `workspace_id` filters in `server/runtime/store.ts`. Coordinator to confirm how this rule applies.
+Until then the check is: no new connection-wide tenant setting, and every new query is workspace-scoped.
+
+## 10. Audit log
+
+| Build | SHA audited | Findings (H/M/L) | Result |
+|---|---|---|---|
+| Base | 3e6eab9 | 1 HIGH (B1), 2 clarifications | Baseline only |
