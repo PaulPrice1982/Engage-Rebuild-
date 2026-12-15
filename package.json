@@ -31,7 +31,8 @@
     "test:e2e:features": "node --import tsx scripts/e2e-features.mjs",
     "test:e2e:widget-layout": "node --import tsx scripts/e2e-widget-layout.mjs",
     "test:e2e:select": "node --import tsx scripts/e2e-select.mjs",
-    "test:e2e:next-step": "node --import tsx scripts/e2e-next-step.mjs"
+    "test:e2e:next-step": "node --import tsx scripts/e2e-next-step.mjs",
+    "test:e2e:widget-branding": "node --import tsx scripts/e2e-widget-branding.mjs"
   },
   "dependencies": {
     "@elevenlabs/client": "1.38.0",

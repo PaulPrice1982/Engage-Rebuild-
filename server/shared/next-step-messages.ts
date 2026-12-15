@@ -1,6 +1,9 @@
-// Build six: next-step messages. A next-step message is written by the business and sent EXACTLY as written, as its
-// own assistant bubble after the answer, when the visitor says one of the business's triggers. It is never reworded by
-// the model and never sent to it: matching is deterministic word work (no model call, well under 5 ms for 50 messages
+// Build six: next-step messages. A next-step message is written by the business and shown on screen EXACTLY as written,
+// as its own assistant bubble after the answer, when the visitor says one of the business's triggers; on screen it is
+// never reworded. In voice its spoken version is said (spokenNextStep, never a web address, domain or email): read
+// exactly by the standard voice (speakAgentReply), and in a Live voice call spoken by the Realtime voice model from the
+// spoken version, then checked against what it actually said (next-step-turn.ts heardVoiceNextStep records
+// next_step.spoken_match). Matching is deterministic word work (no model call, well under 5 ms for 50 messages
 // of 30 triggers each, tests/server/next-step-messages.test.ts).
 //
 // Stored on the workspace record as next_step_messages (like instant_replies), written only under the workspace's
@@ -18,6 +21,7 @@
 // where a next-step message is sent.
 import {normaliseQuestion} from './answer-cache.ts';
 import {matchWords,factWords} from './instant-match.ts';
+import {ON_SCREEN_LINE,hasAddress,withoutAddresses,spokenFor} from './spoken-address.mjs';
 
 export type NextStepTiming='immediate'|'after_repeats'|'conversation_end';
 export type NextStepStatus='draft'|'live'|'paused';
@@ -40,6 +44,25 @@ const line=(value:any,limit:number)=>String(value??'').replace(/\s+/g,' ').trim(
 const body=(value:any,limit:number)=>String(value??'').replace(/\r\n?/g,'\n').replace(/\s+$/,'').slice(0,limit);
 const day=(value:any)=>DAY.test(String(value||''))?String(value):'';
 const newId=()=>'nsm_'+Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4);
+
+// What is wrong with a message the console is saving, or '' when nothing is. Save refuses rather than shortens: the
+// normaliser below still trims stored (older) records to the limits, but a customer's edit is never cut off silently.
+export function nextStepSaveProblem(raw:any):string{
+ const value=raw&&typeof raw==='object'?raw:{};
+ const L=NEXT_STEP_LIMITS;
+ const name=String(value.name??'').trim();
+ if(!name)return 'Give the message a name.';
+ if(name.length>L.name)return 'Keep the name to '+L.name+' characters or fewer.';
+ const triggers=(Array.isArray(value.triggers)?value.triggers:[]).map((t:any)=>String(t??'').trim()).filter(Boolean);
+ if(triggers.length>L.triggers)return 'A message can have up to '+L.triggers+' triggers.';
+ if(triggers.some((t:string)=>t.length>L.trigger))return 'Keep each trigger to '+L.trigger+' characters or fewer.';
+ const message=String(value.message??'').replace(/\r\n?/g,'\n').replace(/\s+$/,'');
+ if(message.length>L.message)return 'Keep the message to 1,500 characters or fewer.';
+ const spoken=String(value.spoken??'').trim();
+ if(spoken.length>L.spoken)return 'Keep the spoken version to '+L.spoken+' characters or fewer.';
+ if(hasAddress(spoken))return 'The spoken version is read aloud, so leave out web addresses and email addresses (including ones like example.co.uk or bit.ly/offer). The links are shown on screen.';
+ return '';
+}
 
 export function normaliseNextStepMessage(raw:any):NextStepMessage{
  const value=raw&&typeof raw==='object'?raw:{};
@@ -211,20 +234,17 @@ export function chooseNextStep(workspace:any,conversation:any,visitorText:any,{n
 
 // --- Delivery --------------------------------------------------------------------------------------------------
 const URL_PATTERN=/\bhttps?:\/\/[^\s<>"'()]+/gi;
-const WWW_PATTERN=/\bwww\.[^\s<>"'()]+/gi;
 const trimUrl=(url:string)=>url.replace(/[.,!?;:]+$/,'');
 // The links in a message, in order, each once.
 export const messageLinks=(text:any)=>[...new Set((String(text||'').match(URL_PATTERN)||[]).map(trimUrl))];
-// A line is never read aloud with a web address in it.
-const keepPunctuation=(url:string)=>url.match(/[.,!?;:]+$/)?.[0]||'';
-export const withoutUrls=(text:any)=>String(text||'').replace(URL_PATTERN,keepPunctuation).replace(WWW_PATTERN,keepPunctuation).replace(/\s+([.,!?;:])/g,'$1').replace(/[ \t]+/g,' ').replace(/:\s*$/,'.').trim();
-export const ON_SCREEN_LINE='I\'ve put the details on screen.';
-// What voice says: the business's spoken version, or the first sentence of the message and "I've put the details on screen."
+// A line is never read aloud with a web address, bare domain or email address in it (shared/spoken-address.mjs, the
+// same rule the console editor and manageNextStepMessages save apply).
+export const withoutUrls=(text:any)=>withoutAddresses(text);
+export {ON_SCREEN_LINE,hasAddress};
+// What voice says: the business's spoken version, or the first sentence of the message that can be spoken whole (a
+// sentence that would lose its link is left out), then "I've put the details on screen."
 export function spokenNextStep(message:{message:string,spoken?:string}){
- const own=withoutUrls(message.spoken||'');
- if(own)return own;
- const first=withoutUrls(String(message.message||'').split(/\n+/).map(l=>l.trim()).find(l=>withoutUrls(l))||'').split(/(?<=[.!?])\s+/)[0]||'';
- return [first,ON_SCREEN_LINE].filter(Boolean).join(' ');
+ return spokenFor({message:String(message?.message||''),spoken:String(message?.spoken||'')});
 }
 // What the widget and the reply carry: the text exactly as written, its links and the spoken line.
 export function nextStepPayload(choice:{message:NextStepMessage,trigger:string},messageId:string){

@@ -667,7 +667,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    if(event.type==='input_audio_buffer.speech_started')speechRevision++;
    else if(event.type==='response.created'&&event.response?.id){responseRevision.set(String(event.response.id),speechRevision);if(responseRevision.size>16)responseRevision.delete(responseRevision.keys().next().value as string);}
    else if(event.type==='response.done')callRevision=responseRevision.get(String(event.response?.id||''))??speechRevision;
-   void brain.handle(event).catch(()=>{});});
+   void brain.handle(event).catch(()=>{});void nextStep.heard(event).catch(()=>{});});
   socket.on('error',()=>{entry.error='The voice connection was interrupted. Please retry or type your question.';entry.close();});socket.on('close',()=>entry.close());
   try{
    await new Promise((resolve,reject)=>{socket.once('open',()=>resolve(undefined));socket.once('error',()=>reject(Error('The live voice control connection could not open.')));});

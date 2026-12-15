@@ -66,8 +66,8 @@ import {proactiveRouteEntry} from '../../shared/proactive.ts';
 import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
 // Build six: Helpful first pacing and next-step messages (shared/pace.ts, shared/next-step-turn.ts). Deterministic work
 // on records already loaded: no model call is added to any turn.
-import {paceGate,pacePatch,buyingIntent} from '../../shared/pace.ts';
-import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend} from '../../shared/next-step-turn.ts';
+import {paceGate,pacePatch,buyingIntent,instantPaceCheck} from '../../shared/pace.ts';
+import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend,nextStepAfter} from '../../shared/next-step-turn.ts';
 import {bookingAsked} from '../../shared/live-turn-plan.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
@@ -299,7 +299,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const nextStep:any=planNextStep({workspace,conversation,text:visitorText,channel,turn:inputRevision,includeDrafts:testHarness});
     const stepDue=nextStep.fires&&!stepOpenedNow(conversation);
     let paced:any=null;
-    if(follow&&(stepDue||behaviour.pace!=='book_actively')){
+    if(instantPaceCheck({follow,stepDue,behaviour})){
      paced=stepDue?null:paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:historyRead?asList(await historyRead.catch(()=>[])).filter(m=>m.role==='visitor'&&m.id!==visitorMessage.id).map(m=>String(m.content||'')):[],text:visitorText,asksToBook:bookingAsked(visitorText)});
      if(stepDue||(paced?.helpful&&!paced.questionAllowed))follow=null;
     }
@@ -972,7 +972,8 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});
   // Build six: the next-step message, exactly as written, as its own bubble after the answer. Only after an answer (or
   // a social reply), never with a question, a form, booking step or clarification in the same turn.
-  const stepNow=stepDue&&!bd?.question&&!stepOpenedNow(bd)&&!needsClarification&&['answered',SMALL_TALK_STATUS].includes(answerStatus)&&!outsideApprovedScope;
+  // Build six (QA): a due message fires whether or not the knowledge answered (next-step-turn.ts nextStepAfter).
+  const stepNow=stepDue&&!bd?.question&&!stepOpenedNow(bd)&&!needsClarification&&nextStepAfter(answerStatus);
   const sentStep=stepNow?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
   const stepRecord=sentStep?nextStep:withoutSend(nextStep);
   if(testTrace)(testTrace as any).nextStep=stepRecord.trace||stepRecord.reason;

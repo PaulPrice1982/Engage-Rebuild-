@@ -6,6 +6,11 @@
 // Stored inside the existing conversation_state JSON (conversation-state.ts allows extra keys), so no schema change.
 // Topics come from the business's own knowledge used for the turn (the source a lookup returned), never from a model
 // call: deterministic, free and the same for typed chat and Live voice. Pure functions only.
+//
+// Build six (QA F2): a source title or file name is never shown or spoken to a visitor. The title only tells topics
+// apart (label, used for matching and in the staff summary). What a visitor sees or hears, the return offer and the
+// topic list given to Live, uses the topic's name: words from the visitor's own question that opened it
+// (visitorTopicName). A topic with no safe name is never offered back.
 import {readState} from './conversation-state.ts';
 import {meaningWords} from './instant-match.ts';
 
@@ -24,7 +29,7 @@ export function readThreads(stateOrConversation:any){
  if(!raw||typeof raw!=='object'||Array.isArray(raw))return emptyThreads();
  const topics=(Array.isArray(raw.topics)?raw.topics:[]).filter((t:any)=>t&&typeof t==='object'&&clean(t.id,80)&&clean(t.label,80)&&STATUSES.includes(t.status))
   .map((t:any)=>({id:clean(t.id,80),label:clean(t.label,80),status:t.status,started_turn:Number(t.started_turn)||0,turns:Number(t.turns)||0,last:clean(t.last,200),
-   asked:t.asked===true,offered:t.offered===true,...(t.paused_turn?{paused_turn:Number(t.paused_turn)||0}:{})})).slice(-TOPIC_LIMIT);
+   asked:t.asked===true,offered:t.offered===true,...(safeName(t.name)?{name:safeName(t.name)}:{}),...(t.paused_turn?{paused_turn:Number(t.paused_turn)||0}:{})})).slice(-TOPIC_LIMIT);
  return {turn:Number(raw.turn)||0,topics,offer_for:clean(raw.offer_for,80),offer_turn:Number(raw.offer_turn)||0};
 }
 
@@ -48,6 +53,25 @@ export function topicFromSources(sources:any[]){
  return null;
 }
 
+// The visitor-facing name of a topic, from the visitor's own question: "How much do alterations cost?" gives
+// "alterations"; "What happens at an appointment?" gives "the appointment". '' when nothing safe is left (no content
+// word, an address, or too long to read naturally).
+const LEAD=/^(?:(?:hi|hello|hey|ok(?:ay)?|so|and|also|right|thanks|thank you|great|lovely|please)[,!.]?\s+)*(?:(?:do|does|did|can|could|would|will|is|are|was|have|has)\s+(?:you|i|we|they|it|there|your|the shop)\s+(?:(?:guys\s+)?(?:do|have|sell|stock|offer|make|provide|carry|got|need|any|be|get|book|bring|try(?: on)?|see|come in(?: for)?|tell me about|install|fit|build|deliver|supply|hire|cover|work on|repair|alter|clean)\s+)?|what\s+time\s+(?:do|does|are|is)\s+(?:you|it|they|the shop)\s+|how\s+(?:much|long|many|often|far|soon|early)\s+(?:(?:do|does|is|are|will|would|can|should)\s+)?|what\s+(?:about|happens\s+(?:at|during|in|with)|is|are|do|does|kind of|sort of|type of|types of)\s+|tell me (?:more )?about\s+|i(?:'|’)?d like (?:to know )?about\s+|i(?:'|’)?m (?:interested in|looking for|after)\s+|any\s+)/i;
+const TRAIL=/\s+(?:cost|costs|take|takes|cost me|for|please|then|again|at all|available|like|work|works|mean|involve)$/i;
+// A stored name is kept only if it still looks like the visitor's words (never an address or a file name).
+const safeName=(value:any)=>{const name=clean(value,60);return name&&!/https?:|www\.|@|\.[a-z0-9]{2,4}\b|_/i.test(name)?name:'';};
+export function visitorTopicName(text:any){
+ let value=clean(text,200).replace(/[?!.…]+$/,'').trim();
+ if(!value||/https?:|www\.|@|\.[a-z]{2,4}\b/i.test(value))return '';
+ for(let i=0;i<3;i++){const next=value.replace(LEAD,'').trim();if(next===value)break;value=next;}
+ for(let i=0;i<2;i++)value=value.replace(TRAIL,'').trim();
+ value=value.replace(/^(?:an?|the|your|any|some)\s+/i,'').replace(/[,;:]+$/,'').trim().replace(/^(?:my|our)\b/i,'your');
+ // A capital only because it started the visitor's sentence is dropped; a name ("the Aurora gown") keeps its own.
+ value=/^[A-Z][a-z]/.test(value)&&clean(text,200).startsWith(value)?value[0].toLowerCase()+value.slice(1):value;
+ if(!value||value.split(/\s+/).length>6||!meaningWords(value).size||/^(?:yes|yeah|yep|no|nope|ok(?:ay)?|sure|please|thanks?|thank you|great|lovely|perfect|fine|cool)$/i.test(value))return '';
+ return /\b(?:appointment|consultation|fitting|visit|trial)\b/i.test(value)&&!/^(?:my|our|this|that)\b/i.test(value)?'the '+value:value;
+}
+
 const words=(text:string)=>meaningWords(String(text||''));
 // The visitor names a topic already raised ("what about the Aurora again?").
 export function labelOverlap(text:any,label:any){
@@ -58,7 +82,7 @@ export function labelOverlap(text:any,label:any){
 function namedMatch(text:any,threads:any){
  let best:any=null;
  for(const topic of threads.topics){
-  const score=labelOverlap(text,topic.label);
+  const score=Math.max(labelOverlap(text,topic.label),topic.name?labelOverlap(text,topic.name):0);
   if(score>=0.5&&(!best||score>best.score))best={topic,score};
  }
  return best;
@@ -86,10 +110,13 @@ export function returnTarget(text:any,threads:any){
  return null;
 }
 
-// The offer, in plain words. One short sentence, never two questions.
+// The offer, in plain words. One short sentence, never two questions. Only the topics' names (the visitor's own words)
+// are used, never a source title; with no name for the earlier topic there is no offer ('').
 export function returnOffer(current:any,earlier:any,channel:'text'|'voice'='text'){
- return channel==='voice'?'Shall we keep going with '+current.label+', or go back to '+earlier.label+'?'
-  :'Happy to keep going with '+current.label+', or shall we go back to '+earlier.label+'?';
+ if(!earlier?.name)return '';
+ const now=current?.name||'this';
+ return channel==='voice'?'Shall we keep going with '+now+', or go back to '+earlier.name+'?'
+  :'Happy to keep going with '+now+', or shall we go back to '+earlier.name+'?';
 }
 
 // Whether the paused topic was left open: talked about for more than one exchange, or the assistant's last reply on it
@@ -134,7 +161,7 @@ export function settleThreads({threads:input,text,sources,reply,allowOffer=true,
   if(!activeBefore||activeBefore.id!==now.id){
    if(activeBefore&&activeBefore.status==='active'){activeBefore.status=unfinished(activeBefore)?'paused':'answered';activeBefore.paused_turn=turn;if(activeBefore.status==='paused')switched=true;}
    if(topic){topic.status='active';if(!back)topic.offered=false;}
-   else{topic={id:now.id,label:now.label,status:'active',started_turn:turn,turns:0,last:'',asked:false,offered:false};threads.topics.push(topic);}
+   else{const name=visitorTopicName(text);topic={id:now.id,label:now.label,...(name?{name}:{}),status:'active',started_turn:turn,turns:0,last:'',asked:false,offered:false};threads.topics.push(topic);}
    // A visitor who goes back to a topic has chosen it: the one they left is not offered back to them in this reply.
    if(back&&activeBefore)activeBefore.offered=true;
   }
@@ -144,7 +171,8 @@ export function settleThreads({threads:input,text,sources,reply,allowOffer=true,
  const current=threads.topics.find((t:any)=>t.status==='active');
  if(enabled&&allowOffer&&switched&&current&&!replyAsks&&!back){
   const earlier=threads.topics.filter((t:any)=>t.status==='paused'&&!t.offered&&t.id!==current.id&&t.paused_turn===turn).at(-1);
-  if(earlier){offer=returnOffer(current,earlier,channel);earlier.offered=true;threads.offer_for=earlier.id;threads.offer_turn=turn;}
+  const sentence=earlier?returnOffer(current,earlier,channel):'';
+  if(sentence){offer=sentence;earlier.offered=true;threads.offer_for=earlier.id;threads.offer_turn=turn;}
  }
  // Keep the record small: finished and answered topics drop off first, then the oldest paused one; the active one stays.
  while(threads.topics.length>TOPIC_LIMIT){
@@ -215,14 +243,16 @@ export function threadsInstructions(threads:any,{channel='text',enabled=true,res
  const topics=(threads?.topics||[]).filter((t:any)=>t.status!=='finished');
  if(!topics.length&&!resume)return '';
  const lines:string[]=['TOPICS IN THIS CONVERSATION (the visitor\'s separate interests, oldest first; remember all of them):'];
- for(const t of topics)lines.push('- '+t.label+': '+({active:'current',paused:'paused, not finished',answered:'answered',declined:'visitor chose not to go back to it'} as any)[t.status]+(t.last?'. Where you had got to: "'+t.last+'"':''));
- if(resume)lines.push('- The visitor wants to go back to '+resume.label+'. Pick it up from where you had got to'+(resume.last?' ("'+resume.last+'")':'')+'. Do not repeat what you already told them; move it on.');
+ const shown=(t:any)=>t.name||(t.status==='active'?'the current question':'an earlier question');
+ for(const t of topics)lines.push('- '+shown(t)+': '+({active:'current',paused:'paused, not finished',answered:'answered',declined:'visitor chose not to go back to it'} as any)[t.status]+(t.last?'. Where you had got to: "'+t.last+'"':''));
+ if(resume)lines.push('- The visitor wants to go back to '+shown(resume)+'. Pick it up from where you had got to'+(resume.last?' ("'+resume.last+'")':'')+'. Do not repeat what you already told them; move it on.');
  if(channel==='voice'&&enabled&&offersAllowed){
-  const open=topics.filter((t:any)=>t.status==='paused'&&!t.offered);
-  const done=topics.filter((t:any)=>t.status==='paused'&&t.offered);
+  const open=topics.filter((t:any)=>t.status==='paused'&&!t.offered&&t.name);
+  const done=topics.filter((t:any)=>t.status==='paused'&&t.offered&&t.name);
   lines.push('- If the visitor moves on to something new while the current topic or a paused one is not finished, answer the new question first, then ask once, in one short sentence, whether they would like to keep going with the new topic or go back to the paused one. Never more than one such offer in a reply, never with a form, booking, a request for details or a question of your own, and never for a topic the visitor said they are done with.');
-  if(open.length)lines.push('- Not yet offered: '+open.map((t:any)=>t.label).join(', ')+'.');
-  if(done.length)lines.push('- Already offered, do not offer again unless the visitor brings it up: '+done.map((t:any)=>t.label).join(', ')+'.');
+  if(open.length)lines.push('- Not yet offered: '+open.map((t:any)=>t.name).join(', ')+'.');
+  if(done.length)lines.push('- Already offered, do not offer again unless the visitor brings it up: '+done.map((t:any)=>t.name).join(', ')+'.');
+  lines.push('- Name a topic only in the words listed here. Never say the name of a document, file or page.');
  }else lines.push('- Do not offer to go back to an earlier topic yourself'+(enabled&&channel==='text'?'; that is handled for you':'')+'. If the visitor brings one up, pick it up from where you had got to.');
  return lines.join('\n');
 }

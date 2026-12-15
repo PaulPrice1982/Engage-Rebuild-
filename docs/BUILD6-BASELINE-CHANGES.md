@@ -56,11 +56,39 @@ Each was reviewed in the diff between the Book actively and Helpful first runs:
 The bridal preset (server/content/bridal-preset.json) is unchanged in this build. Removing its starter replies' booking
 questions would also change existing workspaces.
 
+## Audit fixes (2026.12.15v0.10): source titles out of Live's topic list
+
+QA finding F2: the conversation topics list given to Live, and the typed "go back to" offer, named topics by
+knowledge source titles. A visitor could see or hear a title such as "QA-Sentinel alterations price list.pdf". Topics
+are now named in the visitor's own words from the question that opened them (conversation-threads.ts
+visitorTopicName). The source title still tells topics apart internally and in the staff summary.
+
+All three model-input baselines and the persona baseline were regenerated after review. The only differences are in
+the TOPICS IN THIS CONVERSATION block:
+
+| Snapshot | Before (source title) | After (visitor's words) |
+|---|---|---|
+| model input, bridal-multi-turn | Opening hours and appointments | the fitting |
+| model input, bridal-voice-question | Opening hours and appointments | open on Saturday |
+| model input, garden-voice-checked-price | Rooms and prices | small garden office |
+| persona, 32 cases | Services, prices and hours | the visitor's question words, for example "the standard visit" or "plus size wedding dresses" |
+
+Because of these changes, the plain baseline is no longer byte identical to 3e6eab9. It is identical apart from these
+topic names.
+
 ## Tests changed
 
 - tests/server/early-answer.test.ts: the expected early-answer payload no longer carries `sources`. This is a new
   requirement: visitors are never shown which knowledge source an answer came from.
-- tests/server/booking-options.test.ts: the help article's `reviewed_at` is compared as "on or after 2026-12-09". The
-  article was reviewed again for this build.
+- tests/server/booking-options.test.ts: the review dates of how-visitors-book and conversations are pinned to
+  2026-12-15. Both articles were reviewed again for this build. The other articles stay pinned to 2026-12-09.
+- tests/server/next-step-messages.test.ts: the spoken fallback expectations "Visit to book." and "Our guide is at, have
+  a look." were wrong. Each kept a sentence with a hole where its address had been. Audit finding 3 drops such a
+  sentence instead.
+- tests/server/conversation-threads.test.ts and tests/server/e2e-voice.test.ts (QA F2):
+  - Offers and the Live topic list now use the visitor's words ("cathedral veils", "garden offices", "the appointment to
+    see the cathedral veils") instead of the source titles ("Cathedral veils", "Garden offices").
+  - Topic records written by hand in two tests now carry a name. A topic without one, stored before this fix, is never
+    offered.
 
 No other existing test was changed. New tests are in tests/server/next-step-messages.test.ts.

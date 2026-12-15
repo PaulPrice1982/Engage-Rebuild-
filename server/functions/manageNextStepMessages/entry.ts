@@ -12,7 +12,7 @@ import {recordStaffAudit} from '../../shared/staff-audit.ts';
 import {normaliseAssistantBehaviour,readAssistantBehaviour,ASSISTANT_PACES} from '../../shared/assistant-behaviour.mjs';
 import {paceOf} from '../../shared/pace.ts';
 import {nextStepMessages,saveNextStepMessage,setStatus,rollbackNextStep,publishProblems,findClashes,withNextStepLock,matchNextStep,nearMisses,
- chooseNextStep,NEXT_STEP_LIMITS,type NextStepMessage} from '../../shared/next-step-messages.ts';
+ chooseNextStep,NEXT_STEP_LIMITS,nextStepSaveProblem,type NextStepMessage} from '../../shared/next-step-messages.ts';
 
 const CONVERSATIONS=500;
 const SAMPLES=5;
@@ -94,7 +94,8 @@ export default async function(req:Request){
   if(body.action==='save'){
    const raw=body.message&&typeof body.message==='object'?body.message:null;
    if(!raw)return Response.json({error:'Nothing to save.'},{status:400});
-   if(!String(raw.name||'').trim())return Response.json({error:'Give the message a name.'},{status:400});
+   // Build six audit: checked here, not cut to fit (shared/next-step-messages.ts nextStepSaveProblem).
+   const problem=nextStepSaveProblem(raw);if(problem)return Response.json({error:problem},{status:400});
    const outcome:any=await write((list)=>{try{return saveNextStepMessage(list,raw,{actor,now});}catch(error:any){return {error:error?.message||'The message could not be saved.',status:error?.status||400};}});
    if(outcome.error)return Response.json({error:outcome.error},{status:outcome.status||400});
    await audit('next_step_message_save',{id:outcome.saved.id,version:outcome.saved.version},'Next-step message saved for the customer');

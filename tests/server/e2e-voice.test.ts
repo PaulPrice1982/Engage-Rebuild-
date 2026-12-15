@@ -516,7 +516,7 @@ test('threads. a form opened mid-reply: no return offer is allowed, stored or in
  assert.equal(stored.content,'We have cathedral veils from £150. I\'ve put a short form on your screen.');
  // The next instructions keep both topics and the form, and invite no offer while the form is up.
  const after=await until(()=>updates().slice(sentBefore).filter(text=>/Aurora gown: paused/.test(text)).at(-1),3000,'the refreshed topics block');
- assert.match(after,/Cathedral veils: current/);assert.match(after,/FORM ON SCREEN/);
+ assert.match(after,/the appointment to see the cathedral veils: current/,'Build six (QA F2): the topic is named in the visitor\'s words, not by its source title');assert.match(after,/FORM ON SCREEN/);
  assert.doesNotMatch(after,/ask once|Not yet offered/);
  const conversation=await store.entity('Conversation').get(v.session.conversationId);
  assert.deepEqual(conversation.conversation_state.threads.topics.map((t:any)=>[t.label,t.status]),[['Aurora gown','paused'],['Cathedral veils','active']]);

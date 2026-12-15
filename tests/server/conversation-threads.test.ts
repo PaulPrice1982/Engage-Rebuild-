@@ -98,7 +98,7 @@ test('voice: the instructions carry the refreshed topics block, a spoken offer i
  let t:any=turn(emptyThreads(),'Tell me about the Aurora gown?',[AURORA],'It is lace. What size are you?',{allowOffer:false,channel:'voice'}).threads;
  t=turn(t,'Do you sell cathedral veils?',[VEILS],'Yes, from £120.',{allowOffer:false,channel:'voice'}).threads;
  let block=threadsInstructions(t,{channel:'voice'});
- assert.match(block,/Aurora gown: paused, not finished/);assert.match(block,/Cathedral veils: current/);
+ assert.match(block,/Aurora gown: paused, not finished/);assert.match(block,/cathedral veils: current/);
  assert.match(block,/ask once, in one short sentence/);assert.match(block,/Not yet offered: Aurora gown/);
  t=noteSpokenOffer(t,'Yes, from £120. Shall we keep going with veils, or go back to the Aurora gown?');
  block=threadsInstructions(t,{channel:'voice'});
@@ -136,7 +136,8 @@ test('Live typed chat: A then B gets one offer; "go back" resumes A with Live to
  const first=await send(ctx,'Tell me about the Aurora gown?');
  assert.equal(offers(first.answer),0);
  const second=await send(ctx,'Do you sell cathedral veils?',first);
- assert.equal(second.answer,'Yes, we stock cathedral veils from £120.\n\nHappy to keep going with Cathedral veils, or shall we go back to Aurora gown?');
+ // Build six (QA F2): the offer names topics in the visitor's own words, never by a source title ('Cathedral veils | ...').
+ assert.equal(second.answer,'Yes, we stock cathedral veils from £120.\n\nHappy to keep going with cathedral veils, or shall we go back to Aurora gown?');
  assert.match(calls[1].instructions,/Do not offer to go back to an earlier topic yourself; that is handled for you/);
  const third=await send(ctx,'Do they come in ivory?',first);
  assert.equal(offers(third.answer),0,'Offered once only');
@@ -188,12 +189,12 @@ test('answer cache: a kept answer is stored without the offer, and a cached repl
  // A second conversation that was part-way through an unfinished topic asks the same, self-contained question.
  const opener=await ask({message:'Hello'});
  const row=ctx.tables.Conversation.find((c:any)=>c.id===opener.conversationId);
- row.conversation_state={...readState(row),threads:{turn:2,offer_for:'',offer_turn:0,topics:[{id:'aurora-gown',label:'Aurora gown',status:'active',started_turn:1,turns:2,last:'It is lace.',asked:true,offered:false}]}};
+ row.conversation_state={...readState(row),threads:{turn:2,offer_for:'',offer_turn:0,topics:[{id:'aurora-gown',label:'Aurora gown',name:'Aurora gown',status:'active',started_turn:1,turns:2,last:'It is lace.',asked:true,offered:false}]}};
  const prompts=ctx.answerPrompts.length;
  const cached=await ask({message:QUESTION,conversationId:opener.conversationId,sessionToken:opener.sessionToken});
  assert.equal(ctx.answerPrompts.length,prompts,'Served from the cache');
  assert.ok(cached.answer.startsWith(first.answer.split('\n\n')[0]),'The cached text comes first');
- assert.equal(offers(cached.answer),1,JSON.stringify({answer:cached.answer,bd:cached.bd,status:cached.answerStatus,threads:readState(row).threads}));assert.match(cached.answer,/\n\nHappy to keep going with Garden offices, or shall we go back to Aurora gown\?$/);
+ assert.equal(offers(cached.answer),1,JSON.stringify({answer:cached.answer,bd:cached.bd,status:cached.answerStatus,threads:readState(row).threads}));assert.match(cached.answer,/\n\nHappy to keep going with garden offices, or shall we go back to Aurora gown\?$/,"Build six (QA F2): the visitor's words, not the source title");
  // The kept answer is unchanged by the offer, and a fresh conversation gets it with no offer.
  assert.equal((await store.read('ws-synthetic',file))!.toString(),kept);
  const fresh=await ask({message:QUESTION});
@@ -240,7 +241,7 @@ test('audit 1: the legacy engine makes no offer in answer-only mode',()=>withNon
   const opener=await ask({message:'Hello'});
   const row=ctx.tables.Conversation.find((c:any)=>c.id===opener.conversationId);
   const base=mode==='answer_only'?answerOnly(readState(row)):readState(row);
-  row.conversation_state={...base,threads:{turn:2,offer_for:'',offer_turn:0,topics:[{id:'aurora-gown',label:'Aurora gown',status:'active',started_turn:1,turns:2,last:'It is lace.',asked:true,offered:false}]}};
+  row.conversation_state={...base,threads:{turn:2,offer_for:'',offer_turn:0,topics:[{id:'aurora-gown',label:'Aurora gown',name:'Aurora gown',status:'active',started_turn:1,turns:2,last:'It is lace.',asked:true,offered:false}]}};
   const reply=await ask({message:'Do you install garden offices?',conversationId:opener.conversationId,sessionToken:opener.sessionToken});
   assert.equal(offers(reply.answer),mode==='open'?1:0,mode+': '+reply.answer);
  }

@@ -1,6 +1,7 @@
 // Build six: console helpers for next-step messages (Enquiry setup). Pure functions only, so they can be unit tested
 // without React. The server (server/shared/next-step-messages.ts, manageNextStepMessages) is the authority on limits,
 // matching and firing; these mirror its limits so a customer sees a problem before saving.
+import {hasAddress,spokenFor} from '../../server/shared/spoken-address.mjs';
 
 export const NEXT_STEP_LIMITS={messages:50,triggers:30,trigger:300,message:1500,spoken:400,name:80,repeatsMin:2,repeatsMax:5};
 
@@ -47,15 +48,11 @@ export function splitLinks(text){
 }
 export const linksIn=text=>splitLinks(text).filter(part=>part.type==='link').map(part=>part.value);
 
-// The words spoken in voice when the customer leaves the spoken version empty: the first sentence of the message,
-// without any web address, then "I've put the details on screen."
+// The words spoken in voice when the customer leaves the spoken version empty: the first sentence of the message that
+// can be spoken whole (one that would lose its web address is left out), then "I've put the details on screen."
 export function defaultSpoken(message){
- const value=String(message||'').replace(/\s+/g,' ').trim();
- const sentence=(value.match(/^.*?[.!?](?=\s|$)/)||[value])[0];
- const plain=splitLinks(sentence).filter(part=>part.type==='text').map(part=>part.value).join(' ')
-  .replace(/\s+/g,' ').replace(/\s+([.,!?;:])/g,'$1').trim().replace(/[:,;]+([.!?]?)$/,'$1');
- const first=plain&&!/[.!?]$/.test(plain)?plain+'.':plain;
- return [first,SPOKEN_SUFFIX].filter(Boolean).join(' ');
+ // The server's own rule (server/shared/spoken-address.mjs), so the hint shows exactly what voice will say.
+ return spokenFor({message:String(message||'')});
 }
 
 const key=value=>String(value||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
@@ -93,7 +90,7 @@ export function validateNextStep(draft,others=[]){
  else if(message.length>L.message)errors.message='Keep the message to '+L.message.toLocaleString('en-GB')+' characters or fewer.';
  const spoken=String(draft?.spoken||'');
  if(spoken.length>L.spoken)errors.spoken='Keep the spoken version to '+L.spoken+' characters or fewer.';
- else if(linksIn(spoken).length||/\bwww\./i.test(spoken))errors.spoken='The spoken version is read aloud, so leave out web addresses. The links are shown on screen.';
+ else if(hasAddress(spoken))errors.spoken='The spoken version is read aloud, so leave out web addresses and email addresses (including ones like example.co.uk or bit.ly/offer). The links are shown on screen.';
  if(draft?.timing==='after_repeats'){const n=Number(draft.repeats);if(!Number.isInteger(n)||n<L.repeatsMin||n>L.repeatsMax)errors.repeats='Choose between '+L.repeatsMin+' and '+L.repeatsMax+' times.';}
  else if(!NEXT_STEP_TIMINGS.some(t=>t.value===draft?.timing))errors.timing='Choose when to send the message.';
  const from=String(draft?.active_from||''),to=String(draft?.active_to||'');

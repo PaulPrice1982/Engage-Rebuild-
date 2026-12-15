@@ -3,7 +3,7 @@ import {voiceAccess,reserveVoiceUse,validVoiceSession} from '../../shared/voice.
 import {validateElevenVoice} from '../../shared/elevenlabs.ts';
 import {renderAgentSpeech} from '../../shared/agent-speech.ts';
 import {withUsageContext} from '../../shared/usage.ts';
-import {spokenNextStep,withoutUrls} from '../../shared/next-step-messages.ts';
+import {spokenNextStep} from '../../shared/next-step-messages.ts';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req),body=await req.json().catch(()=>({}));
@@ -14,7 +14,8 @@ export default async function(req) {
   if(!message||message.workspace_id!==auth.workspace.id||message.conversation_id!==body.conversationId||message.role!=='agent')return Response.json({error:'That assistant reply is unavailable.'},{status:404});
   // Build six: a next-step message is spoken as its short spoken version (never a web address); the full text and links
   // stay on screen.
-  const input=message.next_step?withoutUrls(String(message.spoken_text||'')||spokenNextStep({message:String(message.content||'')})):String(message.content||'');
+  // The stored line goes through the same rule again, so no address (web, domain or email) is ever read out.
+  const input=message.next_step?spokenNextStep({message:String(message.content||''),spoken:String(message.spoken_text||'')}):String(message.content||'');
   if(!input||input.length>2500)return Response.json({error:'This reply is available as text only.'},{status:400});
   if(!await reserveVoiceUse(base44,auth.workspace,'speak'))return Response.json({error:'Voice usage limit reached. The answer is available as text.'},{status:429});
   await validateElevenVoice(auth.workspace);

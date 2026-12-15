@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
  nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
-import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace} from '../../server/shared/pace.ts';
-import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields} from '../../server/shared/next-step-turn.ts';
+import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace,instantPaceCheck} from '../../server/shared/pace.ts';
+import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields,heardVoiceNextStep,nextStepAfter} from '../../server/shared/next-step-turn.ts';
 import {liveTurnPlan} from '../../server/shared/live-turn-plan.ts';
 import {buildInstructions,HELPFUL_FIRST_RULE} from '../../server/shared/live-brain.ts';
 import {normaliseAssistantBehaviour,assistantBehaviour,readAssistantBehaviour} from '../../server/shared/assistant-behaviour.mjs';
@@ -17,9 +17,13 @@ import {recordNextStepClick} from '../../server/functions/recordBookingLinkClick
 import {bridalDemoKey} from '../../server/shared/speech-engine.ts';
 import {memoryService} from './helpers/memory-service.ts';
 import {loadSource} from './helpers/load-source.ts';
-import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {fixture,withNonGuidedOrigin,PASSAGE} from './helpers/chat-fixture.ts';
+import {emptyThreads,settleThreads,voiceThreadsTurn,threadsInstructions,readThreads} from '../../server/shared/conversation-threads.ts';
 import {useLiveTurn} from '../../server/shared/live-chat.ts';
 import {earlyAnswerPayload} from '../../server/shared/early-answer.ts';
+import {hasAddress} from '../../server/shared/spoken-address.mjs';
+import {messageSourceLabel} from '../../server/shared/message-source.mjs';
+import {defaultSpoken,validateNextStep} from '../../src/lib/nextStepMessages.js';
 import {visitorSafe,visitorSafeResponse,consoleRequest} from '../../server/shared/visitor-safe.ts';
 
 const NOW=Date.parse('2026-12-15T12:00:00Z');
@@ -182,12 +186,65 @@ test('the message is carried byte for byte with its links; voice speaks the shor
  assert.deepEqual(payload.links,['https://www.thedressingroomsbridal.co.uk/the-experience','https://www.thedressingroomsbridal.co.uk/book-appointment']);
  assert.equal(payload.spoken,seed.spoken);
  assert.equal(nextStepTraceLine(choice),'Next-step message: The TDR experience (matched "What happens at an appointment?")');
- // No spoken version: the first sentence and the on-screen line, with any address removed.
- assert.equal(spokenNextStep({message:'Visit https://example.invalid/book to book.\nSee you soon!'}),'Visit to book. '+ON_SCREEN_LINE);
- assert.equal(spokenNextStep({message:'Our guide is here: https://example.invalid/guide',spoken:'Our guide is at www.example.invalid, have a look.'}),'Our guide is at, have a look.');
+ // No spoken version: the first sentence that can be spoken whole, then the on-screen line. Build six audit: a sentence
+ // that would lose its address ("Visit to book.") is left out, not spoken with a hole in it.
+ assert.equal(spokenNextStep({message:'Visit https://example.invalid/book to book.\nSee you soon!'}),'See you soon! '+ON_SCREEN_LINE);
+ assert.equal(spokenNextStep({message:'Our guide is here: https://example.invalid/guide',spoken:'Our guide is at www.example.invalid, have a look.'}),ON_SCREEN_LINE);
  for(const m of TDR_NEXT_STEP_MESSAGES)assert.ok(!/https?:|www\./i.test(spokenNextStep({...m,spoken:''})),m.name);
  assert.equal(withoutUrls('Book here: https://example.invalid/book'),'Book here.');
  assert.deepEqual(voiceNextStepEvent('Hello there.').response.metadata,{engage:'forced',kind:'next_step'});
+ assert.deepEqual(voiceNextStepEvent('Hello there.','msg-1').response.metadata,{engage:'forced',kind:'next_step',message_id:'msg-1'});
+});
+
+test('no address is ever spoken: web addresses, bare domains, emails and spelled-out addresses',()=>{
+ const cases:[string,string][]=[
+  ['Book your fitting at tdrbridal.co.uk/appointments today.','Book your fitting at today.'],
+  ['Email us at hello@tdrbridal.co.uk for details.','Email us at for details.'],
+  ['visit bit.ly/tdr','visit'],
+  ['Go to tdrbridal dot co dot uk slash appointments now.','Go to now.'],
+  ['See https://example.invalid/sale for the sale.','See for the sale.'],
+  ['Or www.tdrbridal.co.uk.','Or.']];
+ for(const [text,stripped] of cases){
+  assert.equal(hasAddress(text),true,text);
+  assert.equal(withoutUrls(text),stripped,text);
+  // Spoken: a sentence that loses its address is dropped, never said with a hole in it.
+  assert.equal(spokenNextStep({message:text}),ON_SCREEN_LINE,text);
+  assert.equal(spokenNextStep({message:text+'\nWe hope to see you soon!'}),'We hope to see you soon! '+ON_SCREEN_LINE,text);
+  assert.equal(spokenNextStep({message:'x',spoken:'Thank you. '+text}),'Thank you. '+ON_SCREEN_LINE,text);
+  assert.ok(!hasAddress(spokenNextStep({message:text,spoken:text})));
+ }
+ for(const text of ['We are open 9.30 to 5.30, e.g. Saturdays.','Prices start at £1,200.','Hello, we stock sizes 6 to 30.','Thanks so much!'])assert.equal(hasAddress(text),false,text);
+ assert.equal(spokenNextStep({message:'See https://example.invalid/sale for the sale.'}),ON_SCREEN_LINE,'"See for the sale." is never said');
+ assert.equal(spokenNextStep({message:'Our range is here: https://example.invalid/range\nThanks!'}),'Our range is here. '+ON_SCREEN_LINE,'An address that ends a sentence after a colon leaves a whole sentence');
+ // The console editor uses the same rule, so its hint and its error match what the server does.
+ assert.equal(defaultSpoken('Book your fitting at tdrbridal.co.uk/appointments today.\nSee you soon!'),'See you soon! '+ON_SCREEN_LINE);
+ for(const spoken of ['Book your fitting at tdrbridal.co.uk/appointments today.','Email us at hello@tdrbridal.co.uk for details.','visit bit.ly/tdr'])
+  assert.match(validateNextStep({name:'N',triggers:['Hi'],message:'M',spoken,timing:'immediate'}).spoken||'',/leave out web addresses and email addresses/,spoken);
+});
+
+test('Live voice: what the voice model actually said is checked against the spoken version and recorded',async()=>{
+ const {service,tables}=memoryService({Message:[{id:'m-ns',role:'agent',next_step:{id:'a',name:'A',version:1,trigger:'t'},turn_trace:{version:2,engine:'next_step',next_step:{id:'a',version:1}}},{id:'m-other',role:'agent'}]});
+ const store=(name:string)=>service.entities[name];
+ const done=(id:string,transcript:string,status='completed')=>({type:'response.done',response:{id:'r1',status,metadata:{engage:'forced',kind:'next_step',message_id:id},output:[{type:'message',content:[{type:'output_audio',transcript}]}]}});
+ const expected=(id:string)=>id==='m-ns'?'Huge congratulations! I\'ve put the details on screen.':undefined;
+ assert.deepEqual(await heardVoiceNextStep(done('m-ns','huge congratulations, I’ve put the details on screen'),{store,expected}),{messageId:'m-ns',spoken_match:true,heard:'huge congratulations, I’ve put the details on screen'});
+ assert.equal(tables.Message[0].next_step.spoken_match,true);assert.equal(tables.Message[0].turn_trace.next_step.spoken_match,true);
+ assert.equal(messageSourceLabel(tables.Message[0]),' · Next-step message');
+ assert.equal((await heardVoiceNextStep(done('m-ns','Congratulations! Would you like to book an appointment?'),{store,expected}))?.spoken_match,false);
+ assert.equal(tables.Message[0].next_step.spoken_match,false);assert.equal(tables.Message[0].next_step.id,'a','The rest of the record is kept');
+ assert.equal(messageSourceLabel(tables.Message[0]),' · Next-step message, spoken differently');
+ assert.equal((await heardVoiceNextStep(done('m-ns','Huge congratu','cancelled'),{store,expected}))?.spoken_match,false,'A reply cut off is not a match');
+ assert.equal(await heardVoiceNextStep({type:'response.done',response:{metadata:{engage:'forced',kind:'opening'}}},{store,expected}),null);
+ assert.equal(await heardVoiceNextStep(done('m-other','x'),{store,expected}),null,'Only a message this call asked the voice to say');
+ // createVoiceNextStep sends the message id with the spoken line and checks the finished response itself.
+ const {service:s2,tables:t2}=memoryService({Workspace:[{id:'ws-v2',owner_email:'o@example.invalid',...tdr()}],Conversation:[{id:'c-v2',workspace_id:'ws-v2',message_count:2,input_revision:0}],Message:[]});
+ const sent:any[]=[];
+ const nextStep=createVoiceNextStep({workspace:()=>t2.Workspace[0],conversation:{id:'c-v2'},store:(name:string)=>s2.entities[name],lock:async(_k,work)=>work(),service:s2,
+  formOpen:()=>false,send:e=>sent.push(e),voiceState:()=>'listening',visitorAt:()=>1});
+ const payload=await nextStep('We\'ve just got engaged!');
+ assert.equal(sent[0].response.metadata.message_id,payload.messageId);
+ await nextStep.heard(done(payload.messageId,payload.spoken));
+ assert.equal(t2.Message.find((m:any)=>m.id===payload.messageId).next_step.spoken_match,true);
 });
 
 test('Live voice: a matching turn saves the message, speaks it once the reply has finished, and returns it for the screen',async()=>{
@@ -220,6 +277,19 @@ test('pace: an existing workspace with no saved pace keeps Book actively, its se
  assert.equal(helpfulFirst(withPace({goal:'qualify_and_book'},{id:'ws-old'})),false);
  const gate=paceGate({behaviour:{pace:'book_actively',goal:'qualify_and_book'},conversation:{},turn:1,text:'Hello'});
  assert.deepEqual([gate.helpful,gate.questionAllowed,gate.offerAllowed],[false,true,true]);
+});
+
+test('speed: the instant path never waits for the history when no pace is saved (Book actively)',()=>{
+ const follow={key:'need'};
+ assert.equal(instantPaceCheck({follow,stepDue:false,behaviour:{goal:'qualify_and_book'}}),false,'No pace saved: no history read');
+ assert.equal(instantPaceCheck({follow,stepDue:false,behaviour:{goal:'qualify_and_book',pace:'book_actively'}}),false);
+ assert.equal(instantPaceCheck({follow,stepDue:false,behaviour:{goal:'qualify_and_book',pace:'helpful_first'}}),true);
+ assert.equal(instantPaceCheck({follow,stepDue:true,behaviour:{goal:'qualify_and_book'}}),true,'A next-step message due this turn');
+ assert.equal(instantPaceCheck({follow:null,stepDue:true,behaviour:{pace:'helpful_first'}}),false,'No follow-up question: nothing to check');
+ const chat=readFileSync(new URL('../../server/functions/chatWithAgent/entry.ts',import.meta.url),'utf8');
+ assert.ok(chat.includes('if(instantPaceCheck({follow,stepDue,behaviour})){'));assert.ok(!chat.includes("pace!=='book_actively'"));
+ // The history is awaited inside the guarded block only: nothing between the instant reply and the guard waits for it.
+ const block=chat.slice(chat.indexOf('if(instant?.answer){'),chat.indexOf('if(instantPaceCheck('));assert.ok(block.length>0&&!block.includes('await historyRead'));
 });
 
 test('pace: a new workspace starts on Helpful first, until the customer chooses a pace',async()=>{
@@ -333,6 +403,21 @@ test('manageNextStepMessages: list, save, publish, test, set pace; owner access 
  assert.equal((await call({action:'set_pace',pace:'book_actively'})).data.pace,'book_actively');
  assert.equal(tables.Workspace[0].assistant_behaviour.opening,'Hello','Only the pace changes');
  assert.equal((await call({action:'set_pace',pace:'fast'})).status,400);
+ // Build six audit: save refuses an over-long field or a spoken address instead of cutting it short.
+ const base={name:'Valid',triggers:['Do you sell veils?'],message:'Yes.',timing:'immediate'};
+ const refused:[any,RegExp][]=[
+  [{...base,message:'x'.repeat(1501)},/message to 1,500 characters/],
+  [{...base,spoken:'y'.repeat(401)},/spoken version to 400 characters/],
+  [{...base,name:'n'.repeat(81)},/name to 80 characters/],
+  [{...base,triggers:['t'.repeat(301)]},/each trigger to 300 characters/],
+  [{...base,spoken:'Book your fitting at tdrbridal.co.uk/appointments today.'},/leave out web addresses and email addresses/],
+  [{...base,spoken:'Email us at hello@tdrbridal.co.uk for details.'},/leave out web addresses and email addresses/],
+  [{...base,spoken:'visit bit.ly/tdr'},/leave out web addresses and email addresses/]];
+ const before=JSON.stringify(tables.Workspace[0].next_step_messages||[]);
+ for(const [message,error] of refused){const res=await call({action:'save',message});assert.equal(res.status,400);assert.match(res.data.error,error);}
+ assert.equal(JSON.stringify(tables.Workspace[0].next_step_messages||[]),before,'Nothing is saved');
+ const atLimits=await call({action:'save',message:{...base,message:'x'.repeat(1500),spoken:'y'.repeat(400)}});
+ assert.equal(atLimits.status,200,'At the limits is fine');await call({action:'delete',ids:[atLimits.data.message.id]});
  assert.equal((await call({action:'delete',ids:[id]})).data.messages.length,1);
  const report=await call({action:'report',days:7});assert.deepEqual(report.data.per_message.map((m:any)=>m.fired),[0]);
  const coverage=await call({action:'coverage'});assert.ok(Array.isArray(coverage.data.per_message)&&Array.isArray(coverage.data.unmatched_sample));
@@ -435,3 +520,58 @@ test('visitorSafe cleans nested results and pushed lines, and keeps sources only
  const {VISITOR_FUNCTIONS}=await import('../../server/shared/kill-switch.ts');
  for(const name of ['chatWithAgent','converseWithAgent','manageLiveVoice','resumeConversation'])assert.ok(VISITOR_FUNCTIONS.includes(name),name);
 });
+
+// --- QA F2: a knowledge source's title never reaches a visitor through the "go back to" offer ----------------------
+
+const SENTINEL='QA-Sentinel alterations price list.pdf',HOURS='Opening hours and appointments';
+const leaks=(text:any)=>/QA-Sentinel|price list\.pdf|\.pdf\b|Opening hours and appointments/i.test(String(text||''));
+
+test('QA F2: topic offers and Live topic lists use the visitor\'s words, never a source title (typed, converse, Live typed and Live voice)',()=>withNonGuidedOrigin(async()=>{
+ const said=['Do you do alterations?','How much do alterations cost?','What happens at an appointment?'];
+ const sourcesFor=(text:string)=>/appointment/i.test(text)?[HOURS]:[SENTINEL];
+ // The shared rules every path uses (settleThreads for typed chat and converse, voiceThreadsTurn and threadsInstructions
+ // for Live voice, threadsInstructions for Live typed).
+ for(const channel of ['text','voice'] as const){
+  let threads:any=emptyThreads();let offer='';
+  for(const text of said){const r=settleThreads({threads,text,sources:sourcesFor(text),reply:'Yes, we can help with that.',channel});threads=r.threads;offer=r.offer||offer;}
+  assert.match(offer,/go back to alterations\?$/,channel+': '+offer);assert.ok(!leaks(offer),offer);
+  const note=threadsInstructions(threads,{channel,enabled:true,offersAllowed:true});
+  assert.ok(!leaks(note),note);assert.match(note,/alterations: paused/);
+ }
+ let voice:any=emptyThreads();
+ for(const text of said)voice=voiceThreadsTurn({threads:voice,text,sources:sourcesFor(text),reply:'Yes, we can help with that.'}).threads;
+ assert.ok(!leaks(threadsInstructions(voice,{channel:'voice',enabled:true,offersAllowed:true})));
+ // A topic stored before this fix (label from a title, no name) is never offered or named to the visitor.
+ const old={turn:2,offer_for:'',offer_turn:0,topics:[{id:'qa',label:SENTINEL,status:'active',started_turn:1,turns:2,last:'',asked:true,offered:false}]};
+ const r=settleThreads({threads:readThreads({conversation_state:{threads:old}}),text:'What happens at an appointment?',sources:[HOURS],reply:'You try on dresses.'});
+ assert.equal(r.offer,'');assert.ok(!leaks(threadsInstructions(r.threads,{channel:'voice',enabled:true,offersAllowed:true})));
+ // Typed chat end to end (converseWithAgent speaks this same reply): no answer ever carries a source title.
+ const search=(query:string)=>[{id:'chunk-'+query.length,source_id:/appointment/i.test(query)?'s-hours':'s-qa',source_title:/appointment/i.test(query)?HOURS:SENTINEL,content:PASSAGE}];
+ const ctx=await fixture({questions:()=>[],modules:{'../../shared/knowledge-review.ts':{knowledgeReviewTurn:async()=>null,workspaceKnowledgeSearch:async()=>({hasSources:true,indexStatus:'ready',search})}}});
+ let previous:any=null;
+ for(const message of said){
+  const response=await visitorSafeResponse(await ctx.post(ctx.chat,{message,...(previous?{conversationId:previous.conversationId,sessionToken:previous.sessionToken}:{})}));
+  const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));
+  assert.ok(!leaks(JSON.stringify(body)),message+': '+JSON.stringify(body));previous=body;
+ }
+ for(const row of ctx.tables.Message.filter((m:any)=>m.role==='agent'))assert.ok(!leaks(row.content),row.content);
+}));
+
+test('QA: a matching next-step message fires on the checked path (typed and spoken) even when the knowledge cannot answer',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  const christmas={...TDR_NEXT_STEP_MESSAGES.find(m=>m.id==='tdr-christmas-hours')!,status:'live',active_from:day(-1),active_to:day(1)};
+  for(const inputMode of ['text','voice']){
+   for(const unavailable of [false,true]){
+    const ctx=await fixture({workspaceExtra:{display_timezone:'Europe/London',next_step_messages:[christmas]}});
+    ctx.setAnswerUnavailable(unavailable);
+    const body=await (await ctx.post(ctx.chat,{message:'Are you open over Christmas?',inputMode})).json();
+    assert.equal(body.nextStep?.name,'Christmas hours',inputMode+(unavailable?', knowledge could not answer: ':': ')+JSON.stringify({status:body.answerStatus,answer:body.answer}));
+    if(unavailable)assert.notEqual(body.answerStatus,'answered','The knowledge really did not answer');
+    assert.ok(ctx.tables.Message.some((m:any)=>m.next_step?.id==='tdr-christmas-hours'&&m.content===christmas.message),'Stored word for word');
+   }
+  }
+  assert.equal(nextStepAfter('no_retrieved_evidence'),true);assert.equal(nextStepAfter('unsupported'),true);assert.equal(nextStepAfter('out_of_scope'),true);
+  for(const status of ['repeat_question','handoff','person_in_control','policy_refused'])assert.equal(nextStepAfter(status),false,status);
+ }finally{if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));

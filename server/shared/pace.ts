@@ -28,6 +28,11 @@ export const withPace=(behaviour:any,workspace:any)=>behaviour?.pace||!workspace
 // True when helpful-first rules apply to this business (not for answer_only, which never qualifies anyway).
 export const helpfulFirst=(behaviour:any)=>paceOf(behaviour)==='helpful_first'&&behaviour?.goal!=='answer_only';
 
+// The instant path (under 1 s): whether an instant reply's follow-up question must be checked against the pace, which
+// waits for the conversation's history. Only under Helpful first, or when a next-step message is due; a workspace with no
+// pace saved (Book actively) never waits for it (build six audit, finding 4).
+export const instantPaceCheck=({follow,stepDue,behaviour}:{follow:any,stepDue:boolean,behaviour:any})=>!!follow&&(stepDue||helpfulFirst(behaviour));
+
 // Buying intent in the visitor's own words.
 const INTENT=/\b(?:book(?:ing|ed)?|appointments?|consultations?|availab(?:le|ility)|free (?:slot|time|date)s?|slots?|prices?|pric(?:ing|ed)|costs?|how much|fees?|quotes?|deposits?|budget|afford|(?:want|like|love|hoping|plan(?:ning)?|going) to (?:visit|come in|come and|pop in|try|buy|order|purchase|get one|book)|(?:can|could) i (?:visit|come in|come and|pop in|try|buy|order|purchase)|try (?:it|them|one|some|dresses|on)|try-?on|come in|visit (?:you|the (?:shop|store|boutique|showroom))|in stock|are you free|any (?:free )?(?:time|space|spaces|gaps))\b/i;
 export const buyingIntent=(text:any)=>INTENT.test(String(text||'').replace(/[’]/g,"'"))||!!schedulingIntent(String(text||''));
