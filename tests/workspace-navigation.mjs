@@ -18,7 +18,11 @@ function mount(file,name,globals){
   useRef(initial){const i=cursor++;if(!(i in slots))slots[i]={current:initial};return slots[i];},
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
- const source=fs.readFileSync(file,'utf8').replaceAll('import.meta.env.VITE_DEPLOYMENT_ENV', 'deploymentEnv').replace(/^import .*;\r?\n/gm,'').replaceAll('export default ','').replaceAll('export ','');
+ // Build six: ConsoleLayout imports the ICO registration line (src/lib/icoRegistration.js, no imports of its own);
+ // the import is stripped below, so its constants are inlined first, as tests/helpers/ui-mount.mjs does.
+ const raw=fs.readFileSync(file,'utf8');
+ const ico=/from '@\/lib\/icoRegistration';/.test(raw)?fs.readFileSync('src/lib/icoRegistration.js','utf8').replaceAll('export ','')+'\n':'';
+ const source=ico+raw.replaceAll('import.meta.env.VITE_DEPLOYMENT_ENV', 'deploymentEnv').replace(/^import .*;\r?\n/gm,'').replaceAll('export default ','').replaceAll('export ','');
  const context=vm.createContext({...hooks,...globals,URLSearchParams,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const tree=context.Component(props);effects.forEach(fn=>fn());return tree;},unmount(){slots.forEach(slot=>slot?.cleanup?.());}};

@@ -430,7 +430,9 @@ for(const cut of [false,true]){const calls=[];const streams=[];
  check(words(t).includes('1 conversation added so far, 1 step in your Conversation Web'),'the counts are worded as conversations and steps, singular when one');
  t=panel.render({workspace:active});check(words(t).includes('Your assistant is live with these conversations'),'with the assistant on, the same screen says it is live');}
 // Changed for build six: AgentPanel also renders ChatColours and checks colourProblems before saving.
-const settingsGlobals={...components,ChatColours:'ChatColours',colourProblems,VoiceNoteButton:'VoiceNoteButton',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',base44:{functions:{invoke}},useToast:()=>({toast(){}})};
+// Build six: Enquiry setup now loads next-step messages and the booking pace (useNextStepMessages) and renders
+// PaceSetting and NextStepMessages; this harness stubs them (they have their own tests: next-step-console.test.ts and e2e-next-step).
+const settingsGlobals={...components,useNextStepMessages:()=>({data:null,call:async()=>({}),setData(){}}),PaceSetting:'PaceSetting',NextStepMessages:'NextStepMessages',ChatColours:'ChatColours',colourProblems,VoiceNoteButton:'VoiceNoteButton',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',base44:{functions:{invoke}},useToast:()=>({toast(){}})};
 failure=false;workspace={id:'tenant-c',agent_instructions:'Existing style',sector_script:'Existing script'};
 const instructions=mount('src/components/agent/AgentInstructionsPanel.jsx','AgentInstructionsPanel',settingsGlobals);
 let settingsProps={workspace,onWorkspaceChange(){}};tree=instructions.render(settingsProps);await flush();tree=instructions.render(settingsProps);
