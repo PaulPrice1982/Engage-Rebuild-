@@ -60,6 +60,7 @@ try{
  const signIn=async(email,password,viewport)=>{const ctx=await browser.newContext({viewport,locale:'en-GB',isMobile:viewport.width<700,hasTouch:viewport.width<700});const p=await ctx.newPage();const errs=[];p.on('pageerror',e=>errs.push(e.message.slice(0,200)));
   await p.goto(origin+'/login',{waitUntil:'domcontentloaded'});await p.locator('#email').fill(email);await p.locator('#password').fill(password);await p.locator('button[type="submit"]').click();await p.waitForURL(u=>!u.pathname.startsWith('/login'),{timeout:60000});return {ctx,p,errs};};
  const fnCall=(p,name,body)=>p.evaluate(async([n,b])=>{const r=await fetch('/api/functions/'+n,{method:'POST',headers:{'content-type':'application/json'},credentials:'include',body:JSON.stringify(b)});let data={};try{data=await r.json();}catch{}return {status:r.status,data};},[name,body]);
+ const isOn=async l=>(await l.getAttribute('aria-checked'))==='true'||(await l.isChecked().catch(()=>false));
  const moveButtons=p=>p.getByRole('button',{name:/^Move booking/i});
  const openBooking=async p=>{await until(async()=>!(await p.getByText('Loading calendar').count()),30000,'calendar loaded').catch(()=>{});
   for(let i=0;i<10&&!(await p.getByText('Mona Movable').first().isVisible().catch(()=>false));i++){await p.getByRole('button',{name:'Next'}).first().click();await wait(1500);}
@@ -72,28 +73,38 @@ try{
   // ---- Customer (owner): on by default, switches it off, buttons go, API refuses, switches back on.
   const c=await signIn(OWNER,OWNER_PASSWORD,viewport);
   await c.p.goto(origin+'/portal?section=calendar',{waitUntil:'domcontentloaded'});
-  const sw=c.p.locator('#calendar-moving-bookings input[role="switch"]');
+  const sw=c.p.locator('#calendar-moving-bookings [role="switch"]');
   const has=await sw.waitFor({timeout:60000}).then(()=>true,()=>false);
   check(has,`customer ${w}: Calendar shows "Moving bookings" with the switch`);
   if(!has){await shot(c.p,'customer-missing-'+w);await c.ctx.close();continue;}
-  check(await sw.isChecked()&&await sw.isEnabled(),`customer ${w}: the switch is on by default and can be changed`);
+  check(await isOn(sw)&&await sw.isEnabled(),`customer ${w}: the switch is on by default and can be changed`);
   const box=await sw.boundingBox();note(`customer ${w}: switch control ${Math.round(box.width)}x${Math.round(box.height)} (a 16px checkbox; its label is part of the target)`);
   const labelBox=await c.p.locator('#calendar-moving-bookings label').boundingBox();
-  check(labelBox&&labelBox.height>=24,`customer ${w}: the switch's tap target (label) is at least 24px tall`,JSON.stringify(labelBox));
+  check(labelBox&&labelBox.height>=44,`customer ${w}: the switch's clickable label is at least 44px tall`,JSON.stringify(labelBox));
   const opened=await openBooking(c.p);check(opened,`customer ${w}: the booking is shown on Calendar and opens`);
   const mvOn=await moveButtons(c.p).count();
   check(mvOn>=1,`customer ${w}: Move booking is offered on the booking while on`,String(mvOn));
-  await shot(c.p,'customer-booking-on-'+w);await closeDialog(c.p);
+  await shot(c.p,'customer-booking-on-'+w);
+  if(mvOn){await moveButtons(c.p).first().click();const md=c.p.getByRole('dialog',{name:'Move booking'});await md.waitFor({timeout:10000}).catch(()=>{});
+   const words=await md.locator('[data-date-words]').first().innerText({timeout:5000}).catch(()=>'');
+   check(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) \d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) \d{4}$/.test(words.trim()),`customer ${w}: the Move booking Day field shows its date in words, UK style`,words);
+   await shot(c.p,'customer-move-dialog-'+w);}
+  await closeDialog(c.p);await closeDialog(c.p);
   check(await sideways(c.p)<=1,`customer ${w}: Calendar has no sideways scrolling`);
   await shot(c.p,'customer-on-'+w);
   await sw.click();
   const saved=await c.p.locator('#calendar-moving-bookings [role="status"]').innerText({timeout:10000}).catch(()=>'');
-  check(/Saved\. Move booking is hidden/.test(saved),`customer ${w}: switching off says what it did`,saved);
-  check(!(await sw.isChecked()),`customer ${w}: the switch shows off`);
+  check(saved.trim()==='Saved.',`customer ${w}: switching off confirms with just "Saved."`,saved);
+  check(!(await isOn(sw)),`customer ${w}: the switch shows off`);
   await openBooking(c.p);
   check(await moveButtons(c.p).count()===0,`customer ${w}: no Move booking on the booking while off`,String(await moveButtons(c.p).count()));
   const dlg=await c.p.getByRole('dialog').first().innerText().catch(()=>'');note(`customer ${w}: booking window while off says: `+((dlg.match(/[^\n]*(switched off|Moving bookings)[^\n]*/i)||['(no mention)'])[0]));
-  await shot(c.p,'customer-booking-off-'+w);await closeDialog(c.p);
+  await shot(c.p,'customer-booking-off-'+w);
+  const link=c.p.getByRole('dialog').first().getByRole('link',{name:/Moving bookings/});
+  if(check(await link.count()===1,`customer ${w}: the reason links to Moving bookings`)){await link.click();await wait(1500);
+   const vis=await c.p.locator('#calendar-moving-bookings').evaluate(e=>{const r=e.getBoundingClientRect();return r.top<innerHeight&&r.bottom>0;});
+   check(vis&&!(await c.p.getByRole('dialog').count()),`customer ${w}: the link closes the window and shows the switch`,String(vis));}
+  else await closeDialog(c.p);
   const calText=await c.p.locator('body').innerText();
   check(/Off: Move booking is hidden/.test(calText),`customer ${w}: Calendar says moving is off`);
   check(/Last changed \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(calText),`customer ${w}: "Last changed" is shown in UK date and 24-hour time`,(calText.match(/Last changed[^\n]*/)||[''])[0]);
@@ -109,10 +120,10 @@ try{
   // ---- Staff: read-only, same value, API refuses a change.
   const s=await signIn('staff@qa-move.invalid',staffPassword,viewport);
   await s.p.goto(origin+'/admin/customers/'+seeded.id+'?section=calendar',{waitUntil:'domcontentloaded'});
-  const ssw=s.p.locator('#calendar-moving-bookings input[role="switch"]');
+  const ssw=s.p.locator('#calendar-moving-bookings [role="switch"]');
   const shas=await ssw.waitFor({timeout:60000}).then(()=>true,()=>false);
   check(shas,`staff ${w}: the customer's Calendar shows the switch`);
-  if(shas){check(!(await ssw.isChecked())&&await ssw.isDisabled(),`staff ${w}: the switch shows the customer's off and is read-only`);
+  if(shas){check(!(await isOn(ssw))&&await ssw.isDisabled(),`staff ${w}: the switch shows the customer's off and is read-only`);
    check(/This is the customer's choice/.test(await s.p.locator('#calendar-moving-bookings').innerText()),`staff ${w}: it says it is the customer's choice`);
    await openBooking(s.p);check(await moveButtons(s.p).count()===0,`staff ${w}: no Move booking for staff on the customer's booking`);await closeDialog(s.p);
    check(await sideways(s.p)<=1,`staff ${w}: the customer's Calendar has no sideways scrolling`);}
@@ -123,13 +134,16 @@ try{
   const card=await s.p.locator('[aria-label="Staff controls"]').innerText().catch(()=>'');
   check(/Moving bookings|move bookings/i.test(card),`staff ${w}: the Staff controls card shows the Move booking setting`,card.slice(0,300));
   await shot(s.p,'staff-'+w);
+  const wide=[];for(const sec of ['dashboard','agent','instant','knowledge','bd','seller','flows','catalogue','proactive','leads','calendar','team','content','live','embed','preview','conversations','preferences','connections','actions','shop','orders','charges','billing','data','company','timeline','audit','ai','users','support','care']){
+   await s.p.goto(origin+'/admin/customers/'+seeded.id+'?section='+sec,{waitUntil:'domcontentloaded'});await wait(2000);const o=await sideways(s.p);if(o>1)wide.push(sec+' +'+o+'px');}
+  check(!wide.length,`staff ${w}: no customer section scrolls sideways (32 sections)`,wide.join(', '));
   check(!s.errs.length,`staff ${w}: no page errors`,s.errs.join(' | '));await s.ctx.close();
   // ---- Customer switches back on: buttons return.
   await c.p.goto(origin+'/portal?section=calendar',{waitUntil:'domcontentloaded'});
   await sw.waitFor({timeout:60000});await sw.click();
-  await until(async()=>await sw.isChecked(),10000,'switch on').catch(()=>{});
+  await until(async()=>await isOn(sw),10000,'switch on').catch(()=>{});
   await wait(1500);await openBooking(c.p);
-  check(await sw.isChecked()&&(await moveButtons(c.p).count())>=1,`customer ${w}: switching back on brings Move booking back`);await closeDialog(c.p);
+  check(await isOn(sw)&&(await moveButtons(c.p).count())>=1,`customer ${w}: switching back on brings Move booking back`);await closeDialog(c.p);
   check(!c.errs.length,`customer ${w}: no page errors`,c.errs.join(' | '));
   await c.ctx.close();
  }
