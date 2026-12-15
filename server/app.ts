@@ -36,6 +36,7 @@ import {answerCacheOptions} from './shared/answer-cache.ts';
 import {withEarlyAnswer,turnPushEnabled,pushProbeResponse} from './shared/early-answer.ts';
 import {logoResponse} from './shared/workspace-logo.ts';
 import {VISITOR_FUNCTIONS,visitorGate,assistantOffReason,WIDGET_CONFIG_MAX_AGE_S} from './shared/kill-switch.ts';
+import {visitorSafeResponse,consoleRequest} from './shared/visitor-safe.ts';
 import {registerCommerceRoutes} from './shared/commerce/routes.ts';
 import {handoverConfirmPage,handoverConfirmPost} from './shared/handover-confirm.ts';
 import {workspaceByEmbedKey,configCacheStats,configCacheEnabled} from './runtime/config-cache.ts';// v0.7 scale
@@ -138,7 +139,9 @@ export async function createApp(){
  const base=req.params.name==='chatWithAgent'?(request:Request,extra:any={})=>handler(request,{admit:(run:any,key:string)=>atomic(key,run),admission:sharedAdmission,lock:(key:string,run:any)=>atomic(key,run),...answerCacheOptions(),...extra}):req.params.name==='converseWithAgent'?(request:Request,extra:any={})=>handler(request,{admission:sharedAdmission,...extra}):(request:Request,extra:any={})=>handler(request,extra);
  // Speed step 1: a typed turn can reply with its checked answer first (server/shared/early-answer.ts).
  const work=['chatWithAgent','converseWithAgent'].includes(req.params.name)?async(request:Request)=>{const body:any=await request.clone().json().catch(()=>({}));return body?.earlyAnswer===true&&body?.inputMode!=='voice'?withEarlyAnswer(onAnswerReady=>base(request,{onAnswerReady}),{push:body?.push===true&&turnPushEnabled()}):base(request);}:name==='ingestDocument'&&backgroundUploads?(request:Request)=>handler(request,{enqueue:enqueueUpload}):handler;
- return execute(req,res,work,transactional);});
+ // Build six: what a visitor-facing function sends to the browser never names a knowledge source (shared/visitor-safe.ts).
+ const visitorWork=VISITOR_FUNCTIONS.includes(name)?async(request:Request)=>{const staff=await consoleRequest(request);const response=await work(request);return staff?response:visitorSafeResponse(response);}:work;
+ return execute(req,res,visitorWork,transactional);});
  app.all('/api/auth/:action',(req,res)=>{if(!['GET','POST'].includes(req.method)||(req.method==='GET'&&req.params.action!=='me'))return res.sendStatus(405);return execute(req,res,async request=>{if(req.params.action==='invite'){const user=await requestUser(createClientFromRequest(request),request);if(user?.role!=='admin')return Response.json({error:'Administrator access required.'},{status:403});const body=await request.json();return Response.json(await invite(body.email));}return authAction(String(req.params.action),request);});});
  app.get('/api/oauth/:provider/start',(req,res)=>execute(req,res,r=>oauthStart(String(req.params.provider),r)));
  app.get('/api/oauth/:provider/callback',(req,res)=>execute(req,res,r=>oauthCallback(String(req.params.provider),r)));

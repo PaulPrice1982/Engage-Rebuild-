@@ -1,0 +1,437 @@
+// Build six: Helpful first pacing and next-step messages. Matching is deterministic (no model call); the business's
+// message is sent word for word as its own bubble after the answer; voice never reads a web address. Synthetic data,
+// except the six approved The Dressing Rooms Bridal demo messages (server/content/tdr-next-step-messages.json).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {normaliseNextStepMessage,nextStepMessages,matchNextStep,nearMisses,findClashes,chooseNextStep,spokenNextStep,withoutUrls,messageLinks,
+ nextStepPayload,nextStepTraceLine,saveNextStepMessage,setStatus,rollbackNextStep,localDay,NEXT_STEP_LIMITS,ON_SCREEN_LINE} from '../../server/shared/next-step-messages.ts';
+import {paceGate,pacePatch,paceOf,helpfulFirst,withoutPacedQuestion,buyingIntent,withPace} from '../../server/shared/pace.ts';
+import {planNextStep,stepOpen,createVoiceNextStep,voiceNextStepEvent,nextStepFields} from '../../server/shared/next-step-turn.ts';
+import {liveTurnPlan} from '../../server/shared/live-turn-plan.ts';
+import {buildInstructions,HELPFUL_FIRST_RULE} from '../../server/shared/live-brain.ts';
+import {normaliseAssistantBehaviour,assistantBehaviour,readAssistantBehaviour} from '../../server/shared/assistant-behaviour.mjs';
+import {newCustomer} from '../../server/shared/customer-onboarding.ts';
+import {TDR_NEXT_STEP_MESSAGES,seededNextSteps,configureDemoNextSteps} from '../../server/shared/configure-demo-next-steps.ts';
+import {recordNextStepClick} from '../../server/functions/recordBookingLinkClick/entry.ts';
+import {bridalDemoKey} from '../../server/shared/speech-engine.ts';
+import {memoryService} from './helpers/memory-service.ts';
+import {loadSource} from './helpers/load-source.ts';
+import {fixture,withNonGuidedOrigin} from './helpers/chat-fixture.ts';
+import {useLiveTurn} from '../../server/shared/live-chat.ts';
+import {earlyAnswerPayload} from '../../server/shared/early-answer.ts';
+import {visitorSafe,visitorSafeResponse,consoleRequest} from '../../server/shared/visitor-safe.ts';
+
+const NOW=Date.parse('2026-12-15T12:00:00Z');
+const live=(rows:any[])=>rows.map(m=>({...m,status:'live'}));
+const tdr=()=>({id:'ws-tdr',display_timezone:'Europe/London',next_step_messages:live(TDR_NEXT_STEP_MESSAGES)});
+const msg=(over:any={})=>normaliseNextStepMessage({id:'m1',name:'Test',triggers:['Do you do alterations?'],timing:'immediate',message:'See https://example.invalid/alterations for details.',status:'live',...over});
+const day=(offset:number)=>localDay(Date.now()+offset*86400000,'Europe/London');
+
+// --- The approved TDR wording ---------------------------------------------------------------------------------------
+
+test('the six TDR messages are stored word for word, with their line breaks, capitals, sign-offs and links',()=>{
+ const raw=JSON.parse(readFileSync(new URL('../../server/content/tdr-next-step-messages.json',import.meta.url),'utf8')).messages;
+ assert.deepEqual(raw.map((m:any)=>m.name),['Dress enquiries','Newly engaged','Alterations','The TDR experience','Three next steps','Christmas hours']);
+ assert.deepEqual(raw.map((m:any)=>m.timing),['after_repeats','immediate','immediate','immediate','conversation_end','immediate']);
+ assert.equal(raw[0].repeats,2);assert.equal(raw[5].active_from,'2026-12-01');assert.equal(raw[5].active_to,'2027-01-06');
+ // Normalising never changes the message itself.
+ for(const m of raw)assert.equal(normaliseNextStepMessage(m).message,m.message,m.name);
+ assert.ok(raw[0].message.startsWith('We\'ve loved chatting all things wedding dresses with you.'));
+ assert.ok(raw[0].message.includes('\nExplore our dresses: https://www.thedressingroomsbridal.co.uk/dresses\nDownload your FREE guide: https://www.thedressingroomsbridal.co.uk/freeguide\n\nHappy dress dreaming! Love, Team TDR x'));
+ for(const m of raw)assert.ok(!/over 500\b/.test(m.message+m.spoken),'The dress count is over 600 everywhere: '+m.name);
+ assert.ok(raw[4].message.includes('collection of over 600 wedding dresses'));
+ assert.ok(raw[4].message.includes('\n\nJUST GETTING STARTED?\n')&&raw[4].message.endsWith('\nLove, Team TDR x'));
+ assert.ok(raw[5].message.endsWith('make lots more wedding dress magic in the New Year!'));
+ for(const m of raw){assert.ok(m.spoken&&!/https?:|www\./i.test(m.spoken),'Spoken versions carry no web address: '+m.name);assert.ok(!m.message.includes('—'));}
+ assert.deepEqual(messageLinks(raw[4].message),['https://www.thedressingroomsbridal.co.uk/freeguide','https://www.thedressingroomsbridal.co.uk/dresses','https://www.thedressingroomsbridal.co.uk/book-appointment']);
+});
+
+test('the TDR seed writes only to the bridal demo workspace, live, and changes nothing when run again',async()=>{
+ const {service,tables}=memoryService({Workspace:[{id:'ws-demo',embed_key:bridalDemoKey,next_step_messages:[{id:'own',name:'Own',triggers:['Hello there'],message:'Hi',status:'draft'}]},{id:'ws-other',embed_key:'kb_other_workspace_key_0001'}],BDConfigVersion:[{id:'c-demo',workspace_id:'ws-demo',status:'published',version:2,goal:'qualify_and_book',greeting:'Hello from the demo.'}]});
+ await assert.rejects(configureDemoNextSteps(service,tables.Workspace[1]),/only into The Dressing Rooms Bridal demo/);
+ assert.equal(tables.Workspace[1].next_step_messages,undefined,'Another workspace is never changed');
+ const first:any=await configureDemoNextSteps(service,tables.Workspace[0],'2026-12-15T10:00:00.000Z');
+ assert.deepEqual([first.changed,first.messages],[6,7]);
+ const stored=nextStepMessages(tables.Workspace[0]);
+ assert.equal(stored.find(m=>m.id==='own')?.status,'draft','The business\'s own messages are kept');
+ for(const seed of TDR_NEXT_STEP_MESSAGES){const m=stored.find(x=>x.id===seed.id)!;assert.equal(m.status,'live');assert.equal(m.message,seed.message);assert.deepEqual(m.triggers,seed.triggers);}
+ assert.equal(tables.Workspace[0].assistant_behaviour.pace,'helpful_first','The demo workspace is set to Helpful first explicitly');
+ assert.equal(tables.Workspace[0].assistant_behaviour.opening,'Hello from the demo.','Its other settings are kept as they read');
+ const again:any=await configureDemoNextSteps(service,tables.Workspace[0]);
+ assert.equal(again.unchanged,true);
+ // A changed wording is restored as a new live version, the changed one kept in history.
+ const edited=stored.map(m=>m.id==='tdr-alterations'?{...m,message:'Changed'}:m);
+ const {list,changed}=seededNextSteps(edited,'2026-12-16T00:00:00.000Z');
+ const restored=list.find(m=>m.id==='tdr-alterations')!;
+ assert.equal(changed,1);assert.equal(restored.version,2);assert.equal(restored.history.at(-1)?.snapshot.message,'Changed');
+});
+
+// --- Matching -----------------------------------------------------------------------------------------------------
+
+test('close matching takes rewordings; strict matching takes only the trigger wording itself',()=>{
+ const ws=tdr();
+ assert.equal(matchNextStep(ws,'do you offer alterations',{now:NOW})?.message.name,'Alterations');
+ assert.equal(matchNextStep(ws,'We just got engaged!',{now:NOW})?.message.name,'Newly engaged');
+ assert.equal(matchNextStep(ws,'Do you sell veils?',{now:NOW}),null,'An unrelated question does not match');
+ const strict={next_step_messages:[msg({strict:true})]};
+ assert.equal(matchNextStep(strict,'do you do alterations',{now:NOW})?.score,1,'Capitals and punctuation are ignored');
+ assert.equal(matchNextStep(strict,'Do you offer alterations?',{now:NOW}),null,'A reworded question does not match a strict trigger');
+ assert.equal(nearMisses(strict,'Do you offer alterations?',{now:NOW})[0]?.id,'m1','It is listed as a near miss');
+ assert.equal(matchNextStep({next_step_messages:[msg()]},'Do you offer alterations?',{now:NOW})?.message.id,'m1','The same trigger, not strict, matches');
+});
+
+test('matching is fast: 50 messages of 30 triggers each',()=>{
+ const words=['gown','veil','shoes','tiara','corset','train','lace','silk','satin','tulle','sleeve','bodice','hem','button','zip','petticoat','garter','belt','cape','jacket','bag','gloves','earrings','necklace','bracelet','ring','flowers','hairpiece','comb','pin'];
+ const names=['ivory','blush','champagne','silver','gold','navy','sage','dusty','plum','emerald','ruby','coral','lilac','mint','peach','cream','pearl','taupe','mocha','teal',
+  'scarlet','amber','olive','violet','indigo','rose','sand','stone','slate','copper','bronze','berry','cherry','lemon','lime','aqua','denim','khaki','mauve','orchid',
+  'pewter','rust','saffron','sienna','tan','topaz','wine','azure','cobalt','fuchsia'];
+ const messages=Array.from({length:NEXT_STEP_LIMITS.messages},(_,i)=>({id:'m'+i,name:'Message '+i,status:'live',message:'Text '+i,
+  triggers:Array.from({length:NEXT_STEP_LIMITS.triggers},(_,j)=>'Do you have the '+words[j]+' in '+names[i]+'?')}));
+ const ws={next_step_messages:messages};
+ matchNextStep(ws,'warm up',{now:NOW});
+ // The median of 21 runs, so a busy machine (the full suite runs test files in parallel) does not decide the result.
+ const times:number[]=[];let hit:any=null;
+ for(let i=0;i<21;i++){const started=performance.now();hit=matchNextStep(ws,'Do you have the veil in fuchsia?',{now:NOW});times.push(performance.now()-started);}
+ const took=times.sort((x,y)=>x-y)[10];
+ assert.equal(hit?.message.id,'m49');
+ assert.ok(took<20,'One message against 1,500 triggers took '+took.toFixed(2)+' ms (median)');
+});
+
+test('clashes: triggers in two messages that would match each other',()=>{
+ const a=msg({id:'a',name:'A',triggers:['Do you do alterations?']}),b=msg({id:'b',name:'B',triggers:['do you do alterations']}),c=msg({id:'c',name:'C',triggers:['Are you open on Sundays?']});
+ const clashes=findClashes([a,b,c]);
+ assert.equal(clashes.length,1);assert.deepEqual([clashes[0].a,clashes[0].b].sort(),['a','b']);
+ assert.equal(findClashes([a,{...b,status:'paused'},c]).length,0,'A paused message does not clash');
+});
+
+// --- Firing rules -------------------------------------------------------------------------------------------------
+
+test('immediate fires on the matching turn; once per conversation; at least 3 visitor turns between messages',()=>{
+ const ws={next_step_messages:[msg(),msg({id:'m2',name:'Hours',triggers:['What are your opening hours?'],message:'Our hours are on https://example.invalid/hours'})]};
+ const first=chooseNextStep(ws,{},'Do you do alterations?',{now:NOW,turn:1});
+ assert.equal(first.message?.id,'m1');assert.match(first.reason,/^Next-step message: Test \(matched "Do you do alterations\?"\)$/);
+ const conv={next_step_state:first.state};
+ const again=chooseNextStep(ws,conv,'Do you do alterations?',{now:NOW,turn:5});
+ assert.equal(again.message,null);assert.match(again.reason,/already sent/);
+ const soon=chooseNextStep(ws,conv,'What are your opening hours?',{now:NOW,turn:3});
+ assert.equal(soon.message,null);assert.match(soon.reason,/less than 3 visitor turns/);
+ assert.equal(chooseNextStep(ws,conv,'What are your opening hours?',{now:NOW,turn:4}).message?.id,'m2');
+});
+
+test('after_repeats fires when matching messages reach the count, counted per conversation',()=>{
+ const ws=tdr();
+ const one=chooseNextStep(ws,{},'What wedding dress styles do you have?',{now:NOW,turn:1});
+ assert.equal(one.message,null);assert.match(one.reason,/1 of 2 matching messages/);
+ const two=chooseNextStep(ws,{next_step_state:one.state},'Which designers do you stock?',{now:NOW,turn:2});
+ assert.equal(two.message?.name,'Dress enquiries');
+ const three=chooseNextStep(ws,{next_step_state:two.state},'Do you have lace dresses?',{now:NOW,turn:3});
+ assert.equal(three.message,null,'Not sent twice');
+});
+
+test('conversation_end: when the visitor is finishing, and only if no next-step message or booking has happened',()=>{
+ const ws=tdr();
+ const end=chooseNextStep(ws,{},'Thanks, that\'s all',{now:NOW,turn:4});
+ assert.equal(end.message?.name,'Three next steps');
+ assert.equal(chooseNextStep(ws,{},'Brilliant, thank you so much for your help!',{now:NOW,turn:4}).message?.name,'Three next steps','Any clear finishing message');
+ assert.equal(chooseNextStep(ws,{},'Thanks! Do you do alterations?',{now:NOW,turn:4}).message?.name,'Alterations','A thank-you with a question is not finishing');
+ const after=chooseNextStep(ws,{next_step_state:{sent:[{id:'tdr-alterations',version:1,turn:1,at:''}],matches:{}}},'Thanks, that\'s all',{now:NOW,turn:9});
+ assert.equal(after.message,null,'Another next-step message was already sent');
+ assert.equal(chooseNextStep(ws,{lead_id:'lead-1'},'Thanks, that\'s all',{now:NOW,turn:4}).message,null,'A request was already made');
+});
+
+test('date window in the workspace time zone; drafts only when trying the assistant; paused never',()=>{
+ const ws=tdr();
+ assert.equal(chooseNextStep(ws,{},'Are you open over Christmas?',{now:NOW,turn:1}).message?.name,'Christmas hours');
+ assert.equal(chooseNextStep(ws,{},'Are you open over Christmas?',{now:Date.parse('2027-02-01T12:00:00Z'),turn:1}).message,null,'Outside its dates it is not sent');
+ assert.equal(chooseNextStep(ws,{},'Are you open over Christmas?',{now:Date.parse('2027-01-07T00:30:00Z'),turn:1}).message,null,'Just after midnight on 7 January in London');
+ assert.equal(chooseNextStep(ws,{},'Are you open over Christmas?',{now:Date.parse('2027-01-06T12:00:00Z'),turn:1}).message?.name,'Christmas hours','The end date is inclusive');
+ const draft={next_step_messages:[msg({status:'draft'})]};
+ assert.equal(chooseNextStep(draft,{},'Do you do alterations?',{now:NOW,turn:1}).message,null,'A draft is never sent to visitors');
+ assert.equal(chooseNextStep(draft,{},'Do you do alterations?',{now:NOW,turn:1,includeDrafts:true}).message?.id,'m1','Drafts are used in Try assistant');
+ assert.equal(chooseNextStep({next_step_messages:[msg({status:'paused'})]},{},'Do you do alterations?',{now:NOW,turn:1,includeDrafts:true}).message,null);
+});
+
+test('never while a form, booking or payment step is open, nor in a message where the visitor declined',()=>{
+ const ws={next_step_messages:[msg()]};
+ const blocked=chooseNextStep(ws,{},'Do you do alterations?',{now:NOW,turn:1,formOpen:true});
+ assert.equal(blocked.message,null);assert.match(blocked.reason,/form, booking or payment step is open/);
+ assert.equal(stepOpen({live_form:{status:'open'}}),true);assert.equal(stepOpen({commerce_active:true}),true);
+ assert.equal(stepOpen({bd_state:'details_required',bd_handoff:'accepted'}),true);assert.equal(stepOpen({}),false);
+ assert.equal(planNextStep({workspace:ws,conversation:{live_form:{status:'open'}},text:'Do you do alterations?',turn:1}).fires,false);
+ const declined=chooseNextStep({next_step_messages:[msg({triggers:['No thanks, maybe later']})]},{},'No thanks, maybe later',{now:NOW,turn:1});
+ assert.equal(declined.message,null);assert.match(declined.reason,/declined/);
+ // The match is still counted, and a blocked send is not recorded as sent.
+ const plan=planNextStep({workspace:ws,conversation:{},text:'Do you do alterations?',turn:1});
+ assert.deepEqual(nextStepFields(plan,false).next_step_state?.sent,[]);
+});
+
+test('an answer-only assistant still sends next-step messages; pace never applies to it',()=>{
+ const behaviour=normaliseAssistantBehaviour({goal:'answer_only'});
+ assert.equal(helpfulFirst(behaviour),false);
+ assert.equal(chooseNextStep({assistant_behaviour:behaviour,next_step_messages:[msg()]},{},'Do you do alterations?',{now:NOW,turn:1}).message?.id,'m1');
+});
+
+// --- Verbatim text and voice --------------------------------------------------------------------------------------
+
+test('the message is carried byte for byte with its links; voice speaks the short version and never a web address',()=>{
+ const ws=tdr();const choice:any=chooseNextStep(ws,{},'What happens at an appointment?',{now:NOW,turn:1});
+ const payload=nextStepPayload(choice,'msg-1');
+ const seed=TDR_NEXT_STEP_MESSAGES.find((m:any)=>m.id==='tdr-experience');
+ assert.equal(Buffer.compare(Buffer.from(payload.text),Buffer.from(seed.message)),0);
+ assert.deepEqual(payload.links,['https://www.thedressingroomsbridal.co.uk/the-experience','https://www.thedressingroomsbridal.co.uk/book-appointment']);
+ assert.equal(payload.spoken,seed.spoken);
+ assert.equal(nextStepTraceLine(choice),'Next-step message: The TDR experience (matched "What happens at an appointment?")');
+ // No spoken version: the first sentence and the on-screen line, with any address removed.
+ assert.equal(spokenNextStep({message:'Visit https://example.invalid/book to book.\nSee you soon!'}),'Visit to book. '+ON_SCREEN_LINE);
+ assert.equal(spokenNextStep({message:'Our guide is here: https://example.invalid/guide',spoken:'Our guide is at www.example.invalid, have a look.'}),'Our guide is at, have a look.');
+ for(const m of TDR_NEXT_STEP_MESSAGES)assert.ok(!/https?:|www\./i.test(spokenNextStep({...m,spoken:''})),m.name);
+ assert.equal(withoutUrls('Book here: https://example.invalid/book'),'Book here.');
+ assert.deepEqual(voiceNextStepEvent('Hello there.').response.metadata,{engage:'forced',kind:'next_step'});
+});
+
+test('Live voice: a matching turn saves the message, speaks it once the reply has finished, and returns it for the screen',async()=>{
+ const {service,tables}=memoryService({Workspace:[{id:'ws-v',owner_email:'o@example.invalid',...tdr(),id_:'x'}],Conversation:[{id:'c-v',workspace_id:'ws-v',message_count:2,input_revision:0}],Message:[]});
+ const sent:any[]=[];let state='speaking';const heard=Date.now();
+ const nextStep=createVoiceNextStep({workspace:()=>tables.Workspace[0],conversation:{id:'c-v'},store:(name:string)=>service.entities[name],lock:async(_k,work)=>work(),service,
+  formOpen:()=>false,send:e=>sent.push(e),voiceState:()=>state,visitorAt:()=>heard});
+ const payload=await nextStep('We\'ve just got engaged!');
+ assert.equal(payload.name,'Newly engaged');
+ const saved=tables.Message.find((m:any)=>m.id===payload.messageId);
+ assert.equal(saved.content,TDR_NEXT_STEP_MESSAGES[1].message);assert.deepEqual(saved.next_step,{id:'tdr-newly-engaged',name:'Newly engaged',version:1,trigger:'We\'ve just got engaged'});
+ assert.equal(sent.length,0,'Nothing is said while the reply is still playing');
+ state='listening';await new Promise(r=>setTimeout(r,300));
+ assert.equal(sent.length,1);assert.ok(!/https?:|www\./.test(JSON.stringify(sent[0])));assert.ok(JSON.stringify(sent[0]).includes('Huge congratulations'));
+ assert.equal(tables.Conversation[0].message_count,3);
+ assert.equal(await nextStep('Do you do alterations?'),null,'Within 3 visitor turns of the last one');
+});
+
+// --- Helpful first ------------------------------------------------------------------------------------------------
+
+test('pace: an existing workspace with no saved pace keeps Book actively, its settings read back unchanged',async()=>{
+ assert.equal('pace' in normaliseAssistantBehaviour({}),false,'No pace is added to settings that have none');
+ assert.equal(normaliseAssistantBehaviour({pace:'book_actively'}).pace,'book_actively');
+ assert.equal('pace' in normaliseAssistantBehaviour({pace:'rush'}),false);
+ assert.equal(paceOf(undefined),'book_actively');
+ assert.equal(paceOf(assistantBehaviour({assistant_behaviour:{goal:'qualify_and_book',tone:'warm'}})),'book_actively');
+ const {service}=memoryService({BDConfigVersion:[{id:'c1',workspace_id:'ws-old',status:'published',version:3,goal:'qualify_and_book'}]});
+ const old=await readAssistantBehaviour(service,{id:'ws-old'});
+ assert.equal(paceOf(old),'book_actively');assert.equal('pace' in old,false);
+ assert.equal(helpfulFirst(withPace({goal:'qualify_and_book'},{id:'ws-old'})),false);
+ const gate=paceGate({behaviour:{pace:'book_actively',goal:'qualify_and_book'},conversation:{},turn:1,text:'Hello'});
+ assert.deepEqual([gate.helpful,gate.questionAllowed,gate.offerAllowed],[false,true,true]);
+});
+
+test('pace: a new workspace starts on Helpful first, until the customer chooses a pace',async()=>{
+ const created=newCustomer({business_name:'New Bridal',owner_email:'owner@example.invalid',website_url:'https://new.example.invalid',sector:'bridal'},'req-1','staff@example.invalid');
+ assert.equal(created.assistant_pace,'helpful_first');
+ assert.equal(created.assistant_behaviour,undefined,'The published settings are still read as before');
+ const {service}=memoryService({BDConfigVersion:[{id:'c2',workspace_id:'ws-new',status:'published',version:1,goal:'qualify_and_book'}]});
+ assert.equal(paceOf(await readAssistantBehaviour(service,{id:'ws-new',...created})),'helpful_first');
+ assert.equal(paceOf(assistantBehaviour({...created,assistant_behaviour:{goal:'qualify_and_book'}})),'helpful_first');
+ assert.equal(paceOf(assistantBehaviour({...created,assistant_behaviour:{goal:'qualify_and_book',pace:'book_actively'}})),'book_actively','The customer\'s choice wins');
+ assert.equal(helpfulFirst(withPace({goal:'qualify_and_book'},created)),true);
+ const workspace={...created,sector:'bridal'};
+ assert.match(buildInstructions({workspace,channel:'text'}),new RegExp(HELPFUL_FIRST_RULE.slice(0,40).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
+ assert.doesNotMatch(buildInstructions({workspace:{sector:'bridal'},channel:'text'}),new RegExp(HELPFUL_FIRST_RULE.slice(0,40).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')),'An existing workspace is not given the Helpful first rule');
+});
+
+test('Helpful first rule 1: no qualifying question until buying intent or three questions',()=>{
+ const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
+ assert.equal(paceGate({behaviour,conversation:{},turn:1,text:'Do you have lace dresses?'}).questionAllowed,false);
+ assert.equal(paceGate({behaviour,conversation:{},turn:2,visitorTexts:['Do you have lace dresses?'],text:'Which designers do you stock?'}).questionAllowed,false);
+ assert.equal(paceGate({behaviour,conversation:{},turn:3,visitorTexts:['Do you have lace dresses?','Which designers do you stock?'],text:'Do you do alterations?'}).questionAllowed,true,'Three questions');
+ for(const text of ['How much are your dresses?','Can I book an appointment?','I\'d love to come in and try some on','Are you free on Saturday?'])
+  assert.equal(paceGate({behaviour,conversation:{},turn:1,text}).questionAllowed,true,text);
+ assert.equal(buyingIntent('What styles do you have?'),false);
+ assert.equal(paceGate({behaviour,conversation:{pace_intent:true},turn:1,text:'And veils?'}).questionAllowed,true,'Intent shown earlier is remembered');
+});
+
+test('Helpful first rules 2 to 5: one question every 3 turns, one offer, none after a decline, booking always served',()=>{
+ const behaviour={pace:'helpful_first',goal:'qualify_and_book'};
+ assert.equal(paceGate({behaviour,conversation:{pace_intent:true,pace_question_turn:4},turn:6,text:'OK'}).questionAllowed,false,'Rule 2');
+ assert.equal(paceGate({behaviour,conversation:{pace_intent:true,pace_question_turn:4},turn:7,text:'OK'}).questionAllowed,true);
+ assert.equal(paceGate({behaviour,conversation:{pace_intent:true,pace_offers:1},turn:9,text:'OK'}).offerAllowed,false,'Rule 3');
+ assert.equal(paceGate({behaviour,conversation:{pace_intent:true,bd_handoff:'declined'},turn:9,text:'OK'}).offerAllowed,false,'Rule 4');
+ const booking=paceGate({behaviour,conversation:{pace_offers:1,bd_handoff:'offered'},turn:1,text:'Can I book?',asksToBook:true});
+ assert.deepEqual([booking.questionAllowed,booking.offerAllowed],[true,true],'Rule 5');
+ assert.deepEqual(pacePatch({behaviour,conversation:{pace_offers:1},turn:5,asked:true,offer:true,intent:true}),{pace_question_turn:5,pace_offers:2,pace_intent:true});
+ assert.deepEqual(pacePatch({behaviour:{pace:'book_actively'},conversation:{},turn:5,asked:true,offer:true,intent:true}),{},'Book actively records nothing new');
+ const trimmed=withoutPacedQuestion('Yes, we stock lace gowns. When is your wedding?',{isQualifying:()=>true});
+ assert.deepEqual(trimmed,{text:'Yes, we stock lace gowns.',removed:true});
+ assert.equal(withoutPacedQuestion('Would you like to know more?',{isQualifying:()=>true}).removed,false,'Nothing left: kept');
+});
+
+test('rule 6: Live is told to help first only under Helpful first; Book actively instructions are unchanged',()=>{
+ const workspace={business_name:'Synthetic Bridal'};
+ const book=buildInstructions({workspace,behaviour:{pace:'book_actively',goal:'qualify_and_book'},channel:'text'});
+ const helpful=buildInstructions({workspace,behaviour:{pace:'helpful_first',goal:'qualify_and_book'},channel:'text'});
+ assert.ok(helpful.includes(HELPFUL_FIRST_RULE));assert.ok(!book.includes(HELPFUL_FIRST_RULE));
+ assert.ok(book.includes('move the conversation towards the visitor\'s goal'));assert.ok(!helpful.includes('move the conversation towards the visitor\'s goal'));
+ assert.ok(!/offer an appointment to try it|Then offer to have the team follow it up/.test(helpful));
+});
+
+test('a turn that sends a next-step message asks no question and makes no offer; Book actively without one is unchanged',()=>{
+ const base={conversation:{},engagement:null,graph:null,state:{},position:null,text:'Do you do alterations?'};
+ const plain=liveTurnPlan(base as any);
+ const stepped=liveTurnPlan({...base,pace:{questionAllowed:true,offerAllowed:true,nextStep:true}} as any);
+ assert.equal(stepped.paced,true);assert.deepEqual(stepped.askNext,[]);assert.match(stepped.instructions,/next-step message is shown straight after your reply/);
+ assert.equal(plain.paced,false);assert.doesNotMatch(plain.instructions,/next-step/);
+});
+
+// --- Link clicks --------------------------------------------------------------------------------------------------
+
+test('a link click is recorded only for a link in a next-step message sent in this conversation',async()=>{
+ const {service,tables}=memoryService({Conversation:[{id:'c1',workspace_id:'w',next_step_state:{sent:[{id:'tdr-alterations',version:1,turn:1,at:''}],matches:{}}}],
+  Message:[{id:'m-step',conversation_id:'c1',role:'agent',content:TDR_NEXT_STEP_MESSAGES[2].message,next_step:{id:'tdr-alterations',name:'Alterations',version:1,trigger:'x'}}]});
+ const conversation=tables.Conversation[0];
+ const url='https://www.thedressingroomsbridal.co.uk/alterations';
+ assert.equal((await recordNextStepClick(service,conversation,{nextStepId:'tdr-alterations',messageId:'m-step',url:'https://evil.invalid/'})).status,409);
+ assert.equal((await recordNextStepClick(service,conversation,{nextStepId:'tdr-experience',messageId:'m-step',url})).status,409);
+ const ok=await recordNextStepClick(service,conversation,{nextStepId:'tdr-alterations',messageId:'m-step',url},'2026-12-15T10:00:00.000Z');
+ assert.equal(ok.status,200);
+ assert.deepEqual(tables.Conversation[0].next_step_clicks,[{id:'tdr-alterations',version:1,url,at:'2026-12-15T10:00:00.000Z'}]);
+ assert.equal(tables.Conversation[0].next_step_link_clicked_at,'2026-12-15T10:00:00.000Z');
+ const memory=readFileSync(new URL('../../server/shared/detent-memory.ts',import.meta.url),'utf8');
+ assert.match(memory,/const converted=[^\n]*next_step_link_clicked_at/,'Detent Memory counts it as a positive outcome');
+});
+
+// --- Saving, versions and the API ---------------------------------------------------------------------------------
+
+test('saving: new and edited messages save as draft with a new version; rollback restores a snapshot as a new draft',()=>{
+ const at={actor:'owner@example.invalid',now:'2026-12-15T10:00:00.000Z'};
+ const first=saveNextStepMessage([],{name:'Hours',triggers:['When are you open?'],message:'Mon to Sat.',status:'live'},at);
+ assert.equal(first.saved.status,'draft');assert.equal(first.saved.version,1);
+ const published=setStatus(first.list,[first.saved.id],'live',at);
+ const edited=saveNextStepMessage(published,{...published[0],message:'Mon to Fri.'},{...at,now:'2026-12-15T11:00:00.000Z'});
+ assert.deepEqual([edited.saved.version,edited.saved.status,edited.saved.history.length],[2,'draft',1]);
+ const back=rollbackNextStep(edited.list,first.saved.id,1,at)!;
+ assert.deepEqual([back.saved.version,back.saved.message,back.saved.status],[3,'Mon to Sat.','draft']);
+ const long=normaliseNextStepMessage({triggers:Array.from({length:40},(_,i)=>'Question number '+i),message:'x'.repeat(2000),name:'n'.repeat(100),spoken:'s'.repeat(500)});
+ assert.deepEqual([long.triggers.length,long.message.length,long.name.length,long.spoken.length],[30,1500,80,400]);
+});
+
+test('manageNextStepMessages: list, save, publish, test, set pace; owner access only',async()=>{
+ const {service,tables}=memoryService({Workspace:[{id:'ws-api',owner_email:'owner@example.invalid',status:'active',assistant_behaviour:normaliseAssistantBehaviour({goal:'qualify_and_book',opening:'Hello'})}],StaffAuditEvent:[]});
+ let user:any={email:'owner@example.invalid',role:'user'};
+ const {default:handler}=await loadSource('server/functions/manageNextStepMessages/entry.ts',{'../../runtime/client.ts':{createClientFromRequest:()=>({asServiceRole:service})},
+  '../../shared/pilot.ts':{requestUser:async()=>user},
+  '../../shared/access.ts':{authorizeWorkspace:async(_c:any,u:any,id:string)=>u.email==='owner@example.invalid'||u.role==='admin'?{workspace:structuredClone(tables.Workspace.find((w:any)=>w.id===id))}:{error:'You do not have access to this.',status:403}}});
+ const call=async(body:any)=>{const res=await handler(new Request('https://api.example.invalid/x',{method:'POST',body:JSON.stringify({workspaceId:'ws-api',...body})}));return {status:res.status,data:await res.json()};};
+ assert.deepEqual((await call({action:'list'})).data,{messages:[],pace:'book_actively'},'An existing workspace with no pace saved is on Book actively');
+ assert.equal((await call({action:'set_pace',pace:'helpful_first'})).data.pace,'helpful_first');
+ assert.equal((await call({action:'list'})).data.pace,'helpful_first');
+ const saved=await call({action:'save',message:{name:'Alterations',triggers:['Do you do alterations?'],timing:'immediate',message:'See https://example.invalid/alterations',status:'live'}});
+ assert.equal(saved.data.message.status,'draft');assert.deepEqual(saved.data.clashes,[]);
+ const id=saved.data.message.id;
+ const clash=await call({action:'save',message:{name:'Fittings',triggers:['do you do alterations'],message:'Fittings info'}});
+ assert.equal(clash.data.clashes.length,1,'A clash is reported on save');
+ const tried=await call({action:'test',text:'Do you offer alterations?'});
+ assert.equal(tried.data.match.id,id);assert.equal(tried.data.match.would_fire,true,'Drafts are tried');
+ assert.equal((await call({action:'publish',id})).data.message.status,'live');
+ assert.equal((await call({action:'bulk_status',ids:[id],status:'paused'})).data.messages.find((m:any)=>m.id===id).status,'paused');
+ assert.equal((await call({action:'set_pace',pace:'book_actively'})).data.pace,'book_actively');
+ assert.equal(tables.Workspace[0].assistant_behaviour.opening,'Hello','Only the pace changes');
+ assert.equal((await call({action:'set_pace',pace:'fast'})).status,400);
+ assert.equal((await call({action:'delete',ids:[id]})).data.messages.length,1);
+ const report=await call({action:'report',days:7});assert.deepEqual(report.data.per_message.map((m:any)=>m.fired),[0]);
+ const coverage=await call({action:'coverage'});assert.ok(Array.isArray(coverage.data.per_message)&&Array.isArray(coverage.data.unmatched_sample));
+ user={email:'someone@example.invalid',role:'user'};
+ assert.equal((await call({action:'list'})).status,403);
+});
+
+// --- End to end: the bridal conversation through the real chat handler ---------------------------------------------
+
+test('end to end: a bridal conversation gets each TDR message at the right moment, after the answer',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  // Christmas hours with dates around today (inside) and in the past (outside), so this test does not depend on the date.
+  const messages=(christmas:any)=>live(TDR_NEXT_STEP_MESSAGES).map(m=>m.id==='tdr-christmas-hours'?{...m,...christmas}:m);
+  const run=async(texts:string[],christmas:any={active_from:day(-1),active_to:day(1)})=>{
+   const ctx=await fixture({workspaceExtra:{display_timezone:'Europe/London',next_step_messages:messages(christmas),assistant_behaviour:normaliseAssistantBehaviour({goal:'qualify_and_book',pace:'helpful_first'})}});
+   const out:any[]=[];let ids:any={};
+   for(const message of texts){const body=await (await ctx.post(ctx.chat,{message,...ids})).json();ids={conversationId:body.conversationId,sessionToken:body.sessionToken};out.push(body);}
+   return {out,ctx};
+  };
+  const names=(out:any[])=>out.map(b=>b.nextStep?.name||null);
+  const dress=await run(['What wedding dress styles do you have?','Which designers do you stock?','Do you have A-line dresses?']);
+  assert.deepEqual(names(dress.out),[null,'Dress enquiries',null],'Dress enquiries after the second dress question, once');
+  const second=dress.out[1];
+  assert.ok(second.answer&&second.answer!==second.nextStep.text,'The question is answered first');
+  const stored=dress.ctx.tables.Message.filter((m:any)=>m.conversation_id===second.conversationId&&m.role==='agent');
+  const step=stored.find((m:any)=>m.next_step);
+  assert.equal(step.content,TDR_NEXT_STEP_MESSAGES[0].message,'Stored word for word');
+  assert.ok(Date.parse(step.created_date)>=Date.parse(stored.find((m:any)=>m.id===second.messageId)?.created_date||0),'Stored after the answer');
+  assert.deepEqual((await run(['We\'ve just got engaged!'])).out.map(b=>b.nextStep?.name),['Newly engaged']);
+  assert.deepEqual((await run(['Do you do alterations?'])).out.map(b=>b.nextStep?.name),['Alterations']);
+  assert.deepEqual((await run(['What happens at an appointment?'])).out.map(b=>b.nextStep?.name),['The TDR experience']);
+  assert.deepEqual(names((await run(['Do you sell veils?','Thanks, that\'s all'])).out),[null,'Three next steps']);
+  assert.deepEqual((await run(['Are you open over Christmas?'])).out.map(b=>b.nextStep?.name),['Christmas hours']);
+  const outside=await run(['Are you open over Christmas?'],{active_from:day(-30),active_to:day(-20)});
+  assert.equal(outside.out[0].nextStep,undefined,'Outside its dates the question is answered normally');assert.ok(outside.out[0].answer);
+ }finally{if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('Live typed: the next-step message follows Live\'s answer, Live is told not to ask or offer, and a trailing question is held back',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;process.env.OPENAI_API_KEY='test-key';
+ try{
+  const seen:any[]=[];
+  useLiveTurn(async(args:any)=>{seen.push(args.instructions);return {reply:'Yes, our in-house team does alterations. When is your wedding?',calls:[],lookups:[],timings:{first_text_ms:100,total_ms:200}};});
+  const ctx=await fixture({workspaceExtra:{next_step_messages:live(TDR_NEXT_STEP_MESSAGES),assistant_behaviour:normaliseAssistantBehaviour({goal:'qualify_and_book',pace:'helpful_first'})}});
+  const body=await (await ctx.post(ctx.chat,{message:'Do you do alterations?'})).json();
+  assert.equal(body.nextStep?.name,'Alterations');assert.equal(body.nextStep.text,TDR_NEXT_STEP_MESSAGES[2].message);
+  assert.equal(body.answer,'Yes, our in-house team does alterations.','No qualifying question in the turn a next-step message is sent');
+  assert.match(seen[0],/next-step message is shown straight after your reply/);
+  const conversation=ctx.tables.Conversation.find((c:any)=>c.id===body.conversationId);
+  assert.equal(conversation.next_step_state.sent[0].id,'tdr-alterations');
+ }finally{useLiveTurn(null);if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+// --- Visitors never see knowledge sources -------------------------------------------------------------------------
+
+test('no visitor response names a knowledge source; the stored message keeps them for the console',()=>withNonGuidedOrigin(async()=>{
+ const saved=process.env.OPENAI_API_KEY;delete process.env.OPENAI_API_KEY;
+ try{
+  const ctx=await fixture();
+  const released:any[]=[];
+  const handlerResponse=await ctx.post(ctx.chat,{message:'Do you install garden offices?'},{onAnswerReady:(e:any)=>released.push(e)});
+  assert.ok(released.length>0,'The checked answer is released early');
+  for(const e of released){assert.ok(!('sources' in e),'An early or streamed answer carries no sources');assert.ok(!JSON.stringify(earlyAnswerPayload(e)).includes('"sources"'));}
+  const raw=await handlerResponse.clone().json();
+  const sent=await (await visitorSafeResponse(handlerResponse)).json();
+  const text=JSON.stringify(sent);
+  for(const key of ['"sources"','"source_title"','"chunk_id"','"evidence"','"excerpt_id"','Services'])assert.ok(!text.includes(key),key+' must not reach the visitor');
+  assert.equal(sent.answer,raw.answer,'The answer itself is unchanged');
+  const stored=ctx.tables.Message.find((m:any)=>m.id===raw.messageId);
+  assert.ok(Array.isArray(stored.sources)&&stored.sources.length>0,'The stored assistant message keeps its sources');
+  // The resumed transcript a visitor sees carries no sources either.
+  const resumed=await (await ctx.post(ctx.resume,{conversationId:raw.conversationId,sessionToken:raw.sessionToken})).json();
+  assert.ok(!JSON.stringify(resumed).includes('"sources"'));
+ }finally{if(saved===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=saved;}
+}));
+
+test('no streamed or early answer is handed sources by any chat path (chatWithAgent, Live typed, converse, Live voice)',()=>{
+ for(const file of ['server/functions/chatWithAgent/entry.ts','server/shared/live-chat.ts','server/functions/converseWithAgent/entry.ts','server/runtime/live-voice.ts','server/shared/early-answer.ts']){
+  const text=readFileSync(new URL('../../'+file,import.meta.url),'utf8');
+  for(const line of text.split('\n').filter(l=>/onAnswerReady\(\{/.test(l)))assert.ok(!/sources:/.test(line.slice(line.indexOf('onAnswerReady('))),file+': '+line.trim().slice(0,120));
+ }
+ assert.ok(!JSON.stringify(earlyAnswerPayload({text:'A',answer:'A',turn:'t',conversationId:'c',sessionToken:'s',sources:['Price list.pdf']} as any)).includes('Price list'));
+});
+
+test('visitorSafe cleans nested results and pushed lines, and keeps sources only inside the owner\'s Test trace',async()=>{
+ const cleaned=visitorSafe({answer:'Yes.',sources:['Brochure.pdf'],testTrace:{engine:'live'},turns:[{reply:{answer:'Hi',sources:['Price list'],evidence:[{chunk_id:'c1'}],cards:[{title:'Aurora',source_id:'s1'}]}}]});
+ assert.deepEqual(cleaned,{answer:'Yes.',testTrace:{engine:'live',sources:['Brochure.pdf']},turns:[{reply:{answer:'Hi',cards:[{title:'Aurora'}]}}]});
+ const lines=new Response(JSON.stringify({answer:'A',partial:true,sources:['x']})+'\n'+JSON.stringify({final:true,body:{answer:'A',sources:['x']}})+'\n',{headers:{'content-type':'application/x-ndjson; charset=utf-8'}});
+ const out=await (await visitorSafeResponse(lines)).text();
+ assert.equal(out,JSON.stringify({answer:'A',partial:true})+'\n'+JSON.stringify({final:true,body:{answer:'A'}})+'\n');
+ const app=readFileSync(new URL('../../server/app.ts',import.meta.url),'utf8');
+ assert.match(app,/VISITOR_FUNCTIONS\.includes\(name\)\?async\(request:Request\)=>\{const staff=await consoleRequest\(request\);const response=await work\(request\);return staff\?response:visitorSafeResponse\(response\);\}:work/,'Every visitor-facing function response is cleaned at the HTTP boundary');
+ // A visitor names the assistant by embed key; only a signed-in console call by workspaceId (a lead's detail) keeps its sources.
+ const req=(body:any)=>new Request('http://x/',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+ assert.equal(await consoleRequest(req({key:'k',message:'hi'})),false);
+ assert.equal(await consoleRequest(req({key:'k',workspaceId:'w'})),false);
+ assert.equal(await consoleRequest(req({workspaceId:'w',action:'detail'})),true);
+ assert.equal(await consoleRequest(new Request('http://x/',{method:'POST',body:'x'})),false);
+ const {VISITOR_FUNCTIONS}=await import('../../server/shared/kill-switch.ts');
+ for(const name of ['chatWithAgent','converseWithAgent','manageLiveVoice','resumeConversation'])assert.ok(VISITOR_FUNCTIONS.includes(name),name);
+});

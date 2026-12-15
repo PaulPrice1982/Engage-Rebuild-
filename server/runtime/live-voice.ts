@@ -56,6 +56,9 @@ import {registerDetentActionTools,detentActionInstructions} from '../shared/dete
 import {registerCardTools,cardInstructions,finishCardTurn} from '../shared/live-cards.ts';
 import {liveApprovedTracker,liveVoiceClass,voiceInstantReply,approvedAnswerSaid} from '../shared/answer-first.ts';
 import {instantReplyDigest} from '../shared/usage-hits.ts';
+// Build six: next-step messages and Helpful first pacing on a Live voice call.
+import {createVoiceNextStep} from '../shared/next-step-turn.ts';
+import {paceGate,pacePatch,buyingIntent} from '../shared/pace.ts';
 import {buildInstructions,exampleExchanges,liveModel,runTool} from '../shared/live-brain.ts';
 import {openLiveCall,liveVoiceSession,createLiveVoiceBrain,LIVE_VOICE_PROVIDER,createLookupMemo,liveVoicePrefetchEnabled,PREFETCHABLE,FIGURE_CORRECTION,unsourcedFiguresMode,liveVoiceHoldingMs} from './live-brain-voice.ts';
 import {nextHoldingLine,VOICE_HOLDING_LINES} from '../shared/holding-lines.mjs';
@@ -418,9 +421,9 @@ export async function voiceHeartbeatTick({access,valid,switchedOff,close,refresh
 // answer. Recorded as a normal spoken turn: the visitor's words (saveVisitor), the reply with an instant turn trace
 // (usage counts and the responsiveness dashboard), the conversation's message count and anything this call has learned.
 // workspace and approved are read on every turn, so a reply edited or withdrawn during the call applies at once.
-export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,visitorAt,guarded,entry,live,conversation,store=entity,lock=atomic}:{
+export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,visitorAt,guarded,entry,live,conversation,store=entity,lock=atomic,nextStep}:{
  workspace:()=>any,approved:()=>any[],lastReply:()=>string,setLastReply:(said:string)=>void,visitorAt:()=>number,guarded:()=>boolean,entry:any,live:any,conversation:any,
- store?:(name:string)=>any,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>}){
+ store?:(name:string)=>any,lock?:(key:string,work:()=>Promise<any>)=>Promise<any>,nextStep?:(text:string)=>Promise<any>}){
  const formOpen=()=>!!entry.formActive||live.form?.status==='open'||!!live.formShown||['details_required','finding_time'].includes(String(live.bd?.state||live.keptBd?.state||''));
  return {
   instant:(text:string)=>voiceInstantReply({workspace:workspace(),approved:approved(),message:text,lastReply:lastReply(),formOpen:formOpen(),
@@ -433,7 +436,9 @@ export function voiceInstantHooks({workspace,approved,lastReply,setLastReply,vis
    await lock('conversation:'+conversation.id,async()=>{const fresh=await store('Conversation').get(conversation.id);
     await store('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(text||'').slice(0,160),...liveConversationPatch(fresh,live)});});
    const bd=liveBd(live);live.ops.length=0;live.bd=null;live.formDirty=false;
-   return {messageId:reply.id,sources:[],grounded:true,bd,answer:said};},
+   // Build six: a next-step message that matches is saved after the reply and said once the reply has been heard.
+   const step=nextStep?await nextStep(String(text||'')).catch(()=>null):null;
+   return {messageId:reply.id,sources:[],grounded:true,bd,answer:said,...(step?{nextStep:step}:{})};},
   // TDR testing (2026.12.09): a forced instant reply cancelled before it finished is kept in the transcript but marked,
   // so it is not counted as a use of the reply.
   onInstantCancelled:async(messageId:string)=>{const row=await store('Message').get(messageId).catch(()=>null);
@@ -534,6 +539,19 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
   // (holding-lines.mjs nextHoldingLine over VOICE_HOLDING_LINES), never one already said in this call until all have
   // been used, and never two in a row starting with the same word. Said only when Live has not begun its own reply
   // LIVE_VOICE_HOLDING_MS (700 ms) after the visitor stops speaking (live-brain-voice.ts).
+  // Build six: next-step messages on a Live voice call (next-step-turn.ts createVoiceNextStep). Chosen without a model
+  // call from the visitor's words once the reply is saved; never while a form, booking or payment step is on screen.
+  const voiceFormOpen=()=>!!entry.formActive||live.form?.status==='open'||!!live.formShown||['details_required','finding_time'].includes(String(live.bd?.state||live.keptBd?.state||''))||conversation?.commerce_active===true;
+  const nextStep=createVoiceNextStep({workspace:instantWorkspace,conversation,store:entity,lock:atomic,service,formOpen:voiceFormOpen,send:sendProvider,
+   voiceState:()=>entry.voiceState,visitorAt:()=>Number(lastVisitor.at)});
+  // Build six: Helpful first on a Live voice call. The guidance tool is told whether a qualifying question or a booking
+  // offer is allowed this turn (live-turn-plan.ts pace); what was asked is recorded after each reply.
+  const paceTexts:string[]=[];let paceTurn=0;
+  live.pace=(said:any)=>{const gate=paceGate({behaviour,conversation,turn:paceTurn+1,visitorTexts:paceTexts,text:String(said?.text||lastVisitor.text||'')});
+   return gate.helpful?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:false}:null;};
+  const paceAfter=(visitorText:string,reply:string)=>{paceTurn++;const last=String(reply||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';const question=/\?\s*$/.test(last);
+   const fields:any=pacePatch({behaviour,conversation,turn:paceTurn,asked:question,offer:question&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(last),intent:buyingIntent(visitorText)});
+   paceTexts.push(String(visitorText||''));if(paceTexts.length>40)paceTexts.shift();Object.assign(conversation,fields);return fields;};
   const holdingUsed:string[]=[];
   const holdingLine=()=>{const line=nextHoldingLine(holdingUsed,{lines:VOICE_HOLDING_LINES});holdingUsed.push(line);return line;};
   const brain=createLiveVoiceBrain({send:sendProvider,tools:voiceTools,core,holdingLine,holdingMs:liveVoiceHoldingMs(),classify:(question:string,lookups:number)=>liveVoiceClass(workspace,question,lookups),
@@ -570,7 +588,7 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
    // words (saveVisitor), the reply with an instant turn trace (usage counts and the responsiveness dashboard), the
    // conversation's message count and anything this call has learned.
    ...voiceInstantHooks({workspace:instantWorkspace,approved:()=>approvedNow.approved(),lastReply:()=>lastAgentText,setLastReply:(said:string)=>{lastAgentText=said;},
-    visitorAt:()=>Number(lastVisitor.at),guarded:()=>!!guardNote,entry,live,conversation}),
+    visitorAt:()=>Number(lastVisitor.at),guarded:()=>!!guardNote,entry,live,conversation,nextStep:(text:string)=>{paceAfter(text,lastAgentText);return nextStep(text);}}),
    approved:()=>approvedNow.approved().map((a:any)=>String(a.answer||'')),onDiscard:()=>discardVoiceTurn(live),
    saveGuard:async({decision,message}:any)=>{if(!message)return null;lastAgentText=String(decision.reply||'');
     if(decision.kind==='scope'){
@@ -629,11 +647,13 @@ async function openLiveBrainSession(req:any,body:any,auth:any,conversation:any,d
      // stops asking for those details and confirms the team has them.
      const onScreen=readLiveForm(fresh).form;const formSent=onScreen?.status==='sent'&&live.form?.status==='open';
      if(formSent){live.form=onScreen;live.formDirty=true;live.formShown=false;live.keptBd=null;}
-     await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live),...(cardTurn.commerce?{commerce_active:true}:{})});
+     await entity('Conversation').update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:String(lastVisitor.text||'').slice(0,160),...liveConversationPatch(fresh,live),...(cardTurn.commerce?{commerce_active:true}:{}),...(interrupted?{}:paceAfter(lastVisitor.text,text))});
      const learned=live.ops.length>0||formSent||live.formDirty;live.ops.length=0;live.bd=null;live.formDirty=false;
      // Live keeps what the visitor has told it up to date for the rest of the call.
      if(learned)sendProvider({type:'session.update',session:{type:'realtime',instructions:voiceInstructions()}});});
-    return {messageId:message.id,sources,grounded,bd,...(formAsks.length||offerRemoved?{answer:text}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
+    // Build six: a next-step message that matches is saved after the reply and said once the reply has been heard.
+    const step=!interrupted&&String(text||'').trim()&&!formAsks.length?await nextStep(String(lastVisitor.text||'')).catch(()=>null):null;
+    return {messageId:message.id,sources,grounded,bd,...(step?{nextStep:step}:{}),...(formAsks.length||offerRemoved?{answer:text}:{}),...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{})};},
    onTurn:(turn:any)=>{knowledgeSearch.clear?.();entry.seq++;entry.turns.push({...turn,seq:entry.seq});if(entry.turns.length>10)entry.turns.shift();entry.notify();},
    onState:(state:string)=>{entry.voiceState=state;entry.notify();}});
   entry.close=()=>{

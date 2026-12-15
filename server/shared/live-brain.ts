@@ -14,6 +14,7 @@
 // Accuracy: lookups only. Live may only state facts, figures, sizes, prices and availability that a lookup returned in
 // this conversation. Every reply is audited afterwards against what the lookups returned; anything unsupported is
 // recorded on the reply for the business and Detent Memory. LIVE_MODEL sets the model (default gpt-realtime-2).
+import {helpfulFirst,workspacePace} from './pace.ts';
 import {APPROVED_SCOPE_POLICY} from './approved-scope.ts';
 import {VOICE_HOLDING_LINES} from './holding-lines.mjs';
 import {UK_ACCENT} from './tenant-preferences.mjs';
@@ -98,6 +99,10 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  const tone=String(behaviour?.tone||workspace?.assistant_behaviour?.tone||workspace?.tone||'friendly');
  const unsupportedLine=clean(behaviour?.unsupported||workspace?.assistant_behaviour?.unsupported,300);
  const goal=String(behaviour?.goal||workspace?.assistant_behaviour?.goal||'');
+ // Build six: Helpful first (shared/pace.ts) words the push lines as help-first lines. Book actively
+ // keeps every line below byte for byte as it was.
+ const helpful=helpfulFirst({...(workspace?.assistant_behaviour||{}),...(behaviour||{}),pace:behaviour?.pace||workspacePace(workspace),goal});
+ const toGoal=helpful?' Ask at most one question at a time, and only when it helps the visitor with what they asked.':' Ask one question at a time, and move the conversation towards the visitor\'s goal.';
  // The name the business gave its assistant (Assistant screen) is the name it answers to.
  const named=clean(workspace?.agent_name,60);
  const agentName=/^(the )?(ai )?assistant$/i.test(named)?'':named;
@@ -105,17 +110,17 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
   `You are ${agentName?agentName+', ':''}the ${tone==='friendly'?'warm, ':''}knowledgeable assistant for ${business}, speaking with a visitor on its website. Use British English.`+(agentName?` If asked your name, say you are ${agentName}.`:''),
   channel==='voice'?UK_ACCENT+' You are speaking aloud: keep each reply to one to three short sentences, natural and conversational. Never read out lists, links or symbols.'
    :'You are typing in a chat window: keep replies short (one to four sentences), friendly and easy to read. No markdown headings.',
-  tone==='formal'?'Be courteous and professional. If the visitor mentions a wedding or another milestone, acknowledge it politely before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
-   :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words. Ask one question at a time, and move the conversation towards the visitor\'s goal.'
-   :'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else. Ask one question at a time, and move the conversation towards the visitor\'s goal.',
-  'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.',
+  tone==='formal'?'Be courteous and professional. If the visitor mentions a wedding or another milestone, acknowledge it politely before anything else.'+toGoal
+   :tone==='concise'?'Be brief and to the point. Acknowledge a wedding or other milestone in a few words.'+toGoal
+   :'Be personable. Respond to what the visitor shares as the business\'s best people would: if they mention a wedding, a new home or another milestone, congratulate them warmly before anything else.'+toGoal,
+  'FACTS: You know nothing about this business except its CORE KNOWLEDGE below and what your lookups return. If the core knowledge answers the question, answer straight away with no lookup and no holding line. For anything it does not cover (a particular product, style, size, colour, stock or availability, or any detail you are unsure of), call search_knowledge first. Only state facts, figures, sizes and prices found in the core knowledge or a lookup. If neither covers it, say you will check with the team and offer to arrange that. Never guess.'.replace(' and offer to arrange that.',helpful?'; if they would like the team to follow it up, they can ask.':' and offer to arrange that.'),
   // Live voice with the server's holding line on (live-brain-voice.ts, 09/12/2026): the application says the holding
   // line when a reply is slow, so Live does not say its own as well. Off (LIVE_VOICE_HOLDING_MS=off) and typed chat keep
   // Live's own holding line.
   channel==='voice'&&serverHolding?'HOLDING: do not say a holding line such as "Let me check that for you" yourself. When a lookup takes a moment, the application says one for you. Call search_knowledge or booking_options straight away, then answer from what it returns.':
   `HOLDING: when you are about to call search_knowledge or booking_options, first say one short, natural holding line, then call it, as ChatGPT does. Vary it: do not reuse a line you have already said in this conversation, and do not start two in a row with the same word. Choose from: ${HOLDING_LINES.map(line=>'"'+line+'"').join(', ')}. Keep it under eight words. Do not use one for greetings, small talk, acknowledgements or when no lookup is needed.`,
   'If the visitor interrupts you, stop, and respond to what they have just said. Keep answers short so they rarely need to.',
-  'RANGES AND OPTIONS: when knowledge gives a range or list that includes what the visitor asked for (for example sizes 8 to 16 and they asked for a 14, or colours ivory or blush and they asked for blush), say so plainly and positively ("the Aurora comes in UK sizes 8 to 16, so a 14 is one of its sizes"). Say "comes in", never "in stock", "definitely available" or "available today", unless the knowledge says so; offer an appointment to try it.',
+  'RANGES AND OPTIONS: when knowledge gives a range or list that includes what the visitor asked for (for example sizes 8 to 16 and they asked for a 14, or colours ivory or blush and they asked for blush), say so plainly and positively ("the Aurora comes in UK sizes 8 to 16, so a 14 is one of its sizes"). Say "comes in", never "in stock", "definitely available" or "available today", unless the knowledge says so; '+(helpful?'if they would like to see it, mention they can try it at an appointment.':'offer an appointment to try it.'),
   'FLOW: call conversation_guidance at the start of a new topic to learn what this business does at that step and what to ask next. When the visitor gives a detail about themselves (a wedding date or month, budget, style, size, who is coming, name, email, phone), call record_details in the SAME response as your reply, with no holding line, so it costs no time. Never ask for a detail they have already given.',
   'BOOKING: whenever the visitor asks to book, arrange an appointment or speak to someone, call booking_options in that turn, every time, even if you offered booking before, and then tell them what it returned. Never say a button, form or list of times is on their screen unless booking_options returned it in this turn.',
   // Spec v3.2 D3: typed chat never asks for name, email or phone (the on-screen form collects them); voice does.
@@ -132,13 +137,15 @@ export function buildInstructions({workspace,guidance=[],examples=[],approved=[]
  const platform=platformRules(guardrails,channel);
  if(platform)lines.push(platform);
  // v0.7 seller: the business's own words for a question its knowledge does not answer, and its goal for the assistant.
- if(unsupportedLine&&unsupportedLine!==DEFAULT_UNSUPPORTED)lines.push('WHEN NEITHER THE CORE KNOWLEDGE NOR A LOOKUP ANSWERS THE QUESTION: say this business\'s own line, in these words or very close to them: "'+unsupportedLine+'" Then offer to have the team follow it up.');
+ if(unsupportedLine&&unsupportedLine!==DEFAULT_UNSUPPORTED)lines.push('WHEN NEITHER THE CORE KNOWLEDGE NOR A LOOKUP ANSWERS THE QUESTION: say this business\'s own line, in these words or very close to them: "'+unsupportedLine+'" '+(helpful?'If they would like, the team can follow it up.':'Then offer to have the team follow it up.'));
  if(goal==='answer_only')lines.push('THIS BUSINESS\'S GOAL: answer questions and respond to contact requests. Do not ask qualifying questions and do not offer a booking; if the visitor asks to be contacted or to book, call booking_options.');
  if(guidance.length)lines.push('THE BUSINESS\'S OWN GUIDANCE (follow it):\n'+guidance.map(g=>'- '+clean(g,400)).join('\n'));
 if(core)lines.push('CORE KNOWLEDGE (approved by the business; state these facts directly):\n'+core);
  if(approved.length)lines.push('APPROVED ANSWERS (when the visitor asks one of these, give this answer in your own natural words, keeping every figure exactly):\n'+approved.slice(0,40).map(a=>'Q: '+clean(a.question,160)+'\nA: '+clean(a.answer,400)).join('\n'));
  // v0.7 live START: an approved answer is an aside, not the end of the journey.
- if(approved.length)lines.push(APPROVED_ANSWER_RETURN);
+ if(approved.length)lines.push(helpful?APPROVED_ANSWER_RETURN_HELPFUL:APPROVED_ANSWER_RETURN);
+ // Build six: Helpful first. The server decides each turn whether a qualifying question is allowed (THIS TURN below).
+ if(helpful)lines.push(HELPFUL_FIRST_RULE);
  // v0.7 live END
  // Booking options (09/12/2026): in a voice call the button goes in the chat and the address is never spoken.
  if(booking?.method==='booking_link')lines.push(channel==='voice'?VOICE_LINK_RULE:'This business books appointments through its own booking page. When booking_options returns a link, tell the visitor a booking button is on their screen. Never write out the web address.');
@@ -312,4 +319,7 @@ export async function runTurn({send,nextDone,userText,tools,onHolding=(_text:str
 }
 // v0.7 live START
 export const APPROVED_ANSWER_RETURN='AFTER AN APPROVED ANSWER: if the visitor was part-way through the conversation, give the answer, then return to the step they were on in the same reply: ask the question that is still outstanding, or the next step\'s question, unless they have asked you to stop or only want answers. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
+// Build six: the same rule under Helpful first, without the push back into the flow.
+export const APPROVED_ANSWER_RETURN_HELPFUL='AFTER AN APPROVED ANSWER: give the answer in full. Only ask a question afterwards if THIS TURN allows one. An approved answer never opens a form, offers a booking on its own or ends the conversation, and never ask again for anything the visitor has already told you.';
+export const HELPFUL_FIRST_RULE='HELPFUL FIRST: help the visitor with what they ask and let them lead. Do not ask qualifying questions or offer a booking, callback or appointment until they show they are interested (they ask about booking, appointments, availability or prices, or say they want to visit, try or buy), or THIS TURN allows a question. Offer a booking at most once in a conversation unless they ask. When they ask to book, call booking_options straight away.';
 // v0.7 live END

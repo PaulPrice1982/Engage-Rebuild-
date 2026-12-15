@@ -1,4 +1,5 @@
 import {emailDisplay,emailCaption} from '@/lib/contactDisplay';
+import NextStepText from './NextStepText';
 import {ALL_HOLDING_LINES,nextHoldingLine} from '../../../server/shared/holding-lines.mjs';
 // The line ends with an ellipsis on screen while the reply is being checked.
 const onScreenHolding=(line)=>String(line).replace(/[.!]$/,'')+'…';
@@ -374,6 +375,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       tokenRef.current = data.sessionToken || tokenRef.current;
       try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
       if(!data.silent&&data.answer)setMessages(prev=>[...prev,{role:'agent',content:data.answer,...(data.cards?.length?{cards:data.cards}:{})}]);
+      // Build six: the business's next-step message, exactly as written, as its own bubble after the answer.
+      if(!data.silent&&data.nextStep?.text)setMessages(prev=>[...prev,{role:'agent',content:data.nextStep.text,nextStep:data.nextStep}]);
       // UX-06: a request to stop also ends voice; the microphone is released and typing still works.
       if(data.stopVoice)voiceStopRef.current?.();
       if(data.liveHandover&&['waiting','live'].includes(data.liveHandover.status))setLive(data.liveHandover);
@@ -434,7 +437,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
       // CH07: an interrupted answer is stale and is not shown as current; a confirmed request receipt still is.
       const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
-      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[])]);
+      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[]),
+        ...(!interrupted&&reply.nextStep?.text?[{role:'agent',content:reply.nextStep.text,nextStep:reply.nextStep}]:[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
       // UX-06: after the spoken "I'll stop here", voice ends and the conversation carries on in text.
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
@@ -733,7 +737,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                 )}
               >
                 {message.author&&<span className="mb-0.5 block text-xs font-medium text-muted-foreground">{message.author}</span>}
-                {emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
+                {message.nextStep?<NextStepText text={message.content} step={message.nextStep} workspaceKey={workspaceKey} hostOrigin={hostOrigin} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})}/>:emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
               </div>
               {message.cards?.length>0&&<ChatCards cards={message.cards} disabled={switchedOff} onTool={cardTool}/>}
             </div>

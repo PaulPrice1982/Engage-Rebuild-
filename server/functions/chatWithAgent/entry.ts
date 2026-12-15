@@ -64,6 +64,11 @@ import {answerCacheEnabled,answerCacheKey,contextDigest,hasContactDetails,normal
 import {readThreads,settleThreads,threadsOp,returnOffersEnabled} from '../../shared/conversation-threads.ts';
 import {proactiveRouteEntry} from '../../shared/proactive.ts';
 import {cachedConfigReads} from '../../shared/turn-config-cache.ts';// v0.7 RC2.1 speed (Live review F17)
+// Build six: Helpful first pacing and next-step messages (shared/pace.ts, shared/next-step-turn.ts). Deterministic work
+// on records already loaded: no model call is added to any turn.
+import {paceGate,pacePatch,buyingIntent} from '../../shared/pace.ts';
+import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend} from '../../shared/next-step-turn.ts';
+import {bookingAsked} from '../../shared/live-turn-plan.ts';
 const unclearAppointmentOffer='Would you like me to schedule an appointment?';
 function acceptsAppointmentOffer(message,previous){
  return previous?.role==='agent'&&previous.content===unclearAppointmentOffer&&/^(?:yes(?:[, ]+please)?|please do|sure|okay|ok|go ahead)[.! ]*$/i.test(message);
@@ -287,12 +292,21 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    if(instant?.answer){
     // v0.7 live START: an instant reply mid-journey is followed by the flow's next question in the same turn (the linked
     // step's question, or the one still outstanding), so the conversation keeps its place and does not stall.
-    const follow=instantFollowUp({conversation,state:visitorState,entry:instant.entry,graph:instant.graph,questions:instant.questions,answer:instant.answer});
+    let follow=instantFollowUp({conversation,state:visitorState,entry:instant.entry,graph:instant.graph,questions:instant.questions,answer:instant.answer});
     // v0.7 live END
+    // Build six: a next-step message due this turn follows the instant reply instead of a question; under Helpful first a
+    // question follows only when the pace allows one (the history is read only then).
+    const nextStep:any=planNextStep({workspace,conversation,text:visitorText,channel,turn:inputRevision,includeDrafts:testHarness});
+    const stepDue=nextStep.fires&&!stepOpenedNow(conversation);
+    let paced:any=null;
+    if(follow&&(stepDue||behaviour.pace!=='book_actively')){
+     paced=stepDue?null:paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:historyRead?asList(await historyRead.catch(()=>[])).filter(m=>m.role==='visitor'&&m.id!==visitorMessage.id).map(m=>String(m.content||'')):[],text:visitorText,asksToBook:bookingAsked(visitorText)});
+     if(stepDue||(paced?.helpful&&!paced.questionAllowed))follow=null;
+    }
     const answer=instant.answer+(follow?' '+follow.wording:''),answerReadyMs=Math.round(performance.now()-requestStarted);
     const response:any={conversationId:conversation.id,sessionToken:token,answer,grounded:true,sources:[],answerStatus:'answered',bd:null,questionMessageId:'',answerVersion:'instant-v1',responseClass:'instant'};
     // Released at once: the widget shows it and voice starts speaking it while the turn is recorded.
-    if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[],responseClass:'instant'});}catch{}
+    if(typeof onAnswerReady==='function'&&!signal?.aborted)try{onAnswerReady({text:answer,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,responseClass:'instant'});}catch{}
     // RUN-01e: a journey the visitor is part-way through is suspended, not lost, so it can be resumed afterwards.
     if(instant.entry)applyState(s=>{const web=(s as any)?.web||{};const stack=Array.isArray(web.stack)?web.stack:[];
      const kept=web.route&&web.node&&web.route!==instant.entry.route?suspendRoute(stack,{route:String(web.route),node:String(web.node)}):stack.filter((item:any)=>item.route!==instant.entry.route);
@@ -302,6 +316,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      timings:{answer_ready_ms:answerReadyMs,total_ms:Math.round(performance.now()-requestStarted)}};
     const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[],grounded:true,turn_trace:turnTrace});
     response.messageId=reply.id;
+    const sentStep=stepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
+    if(sentStep)response.nextStep=sentStep.payload;
+    if(testHarness)response.testTrace={version:2,engine:'instant',nextStep:(sentStep?nextStep:withoutSend(nextStep)).trace||withoutSend(nextStep).reason,...(paced?.helpful?{pace:paced.reason}:{})};
     // v0.7 live START: a new question asked after the reply is recorded as the outstanding question, as on every other path.
     const askedNew=follow&&!follow.repeat?follow:null;
     if(askedNew)applyState(s=>recordQuestion(s,{key:askedNew.key,concept:askedNew.concept,wording:askedNew.wording,messageId:reply.id,channel}).state,'question');
@@ -309,8 +326,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     const committed=await conversationLock(async()=>{
      const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
      if(!isCurrentRevision(fresh,inputRevision))return false;
-     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
+     await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(sentStep?1:0),preview:visitorText.slice(0,160),
       ...(stateOps.length?{conversation_state:stateOps.reduce((next,item)=>item.op(next),readState(fresh))}:{}),
+      ...nextStepFields(sentStep?nextStep:withoutSend(nextStep),!!sentStep),...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!askedNew,offer:false,intent:buyingIntent(visitorText)}),
       // v0.7 live
       ...(askedNew?{bd_pending_question:{...pendingRecord(askedNew,reply.id),concept:askedNew.concept},bd_asked_keys:[...new Set([...(Array.isArray(fresh.bd_asked_keys)?fresh.bd_asked_keys:[]),askedNew.key])].slice(-60)}:{}),
       chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response}),...(testHarness?{test_harness:true}:{})});
@@ -318,6 +336,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     });
     if(committed)return Response.json(response);
     await service.entities.Message.delete(reply.id).catch(()=>{});
+    if(sentStep)await service.entities.Message.delete(sentStep.record.id).catch(()=>{});
     await conversationLock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;const facts=stateOps.filter(item=>item.kind==='fact');
      await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
       ...(facts.length?{conversation_state:facts.reduce((next,item)=>item.op(next),readState(fresh))}:{})});});
@@ -337,7 +356,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
     guidance:asList(guidanceRows).map((row:any)=>String(row?.guidance||'')).filter(Boolean),lock:conversationLock,
     calendarLive:calendar?.live===true&&behaviour.goal==='qualify_and_book',started:requestStarted,onAnswerReady,turnId:turnId||'',
     // v0.7 live: this message's facts (contacts, corrections, declined contacts, booking preferences) reach Live too.
-    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,
+    stateOps,handoffPrefix,contentSuffix,contentRecord,core:livePrefetch.core,proactive:body.proactive,instantSkipped:skippedMatch,testHarness,
     // The index read at the start of this turn is used for every lookup in it, so no read runs between Live's rounds.
     search:async(query:string,limit:number)=>{const index=await livePrefetch.index;return index?.search?index.search(query,false,limit):[];}});
   }
@@ -534,9 +553,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
         render:input=>renderApprovedReply({...input,localCheck:riskBasedChecksEnabled()?(text:string,quotes:string[])=>lowRiskAnswer({message,answer:text,evidence:quotes}).ok:undefined,maxSentences:voiceSentenceLimit(channel,guardrails.maxSentences),allowExactQuotes:guardrails.allowExactQuotes,responsePolicy:guardrails.responsePolicy??RESPONSE_QUALITY_POLICY,negativePrompts:guardrails.negativePrompts,verify:request=>generateTurn(service,workspace,{...request,timeoutMs:7_000})}),
         format:text=>conversationTimeFormat(fullConversationWords(text),workspace.time_format),
         loadSourceRows:()=>Promise.resolve().then(()=>service.entities.KnowledgeSource.filter({workspace_id:workspace.id},'-updated_date',500)).then(asList)});
-       let streamSources:string[]=[],parts=0;
+       let parts=0;
        streamed=createStreamedAnswer({channel,signal,
-        check:async(unit,context)=>{const verdict:any=await unitCheck(unit,context);if(verdict.ok)streamSources=verdict.sources;return verdict;},
+        check:async(unit,context)=>{const verdict:any=await unitCheck(unit,context);return verdict;},
         // The incremental release hook: the first sentence is released like an early answer (typed chat shows it);
         // later ones are marked append, so voice adds them after the words already spoken and never repeats them.
         onUnit:unit=>{
@@ -544,7 +563,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
          const shown=conversationTimeFormat(fullConversationWords(unit),workspace.time_format),text=plainConversationText(shown);
          if(!text)return '';
          if(!parts)firstSentenceMs=Math.round(performance.now()-requestStarted);
-         try{onAnswerReady({text,answer:shown,streamed:true,part:parts,...(parts?{append:true}:{}),turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...streamSources]});}catch{}
+         try{onAnswerReady({text,answer:shown,streamed:true,part:parts,...(parts?{append:true}:{}),turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token});}catch{}
          parts++;
          return text;
         }});
@@ -639,9 +658,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    const early=replyMode==='quotation'?answer:plainConversationText(answer);
    // Speed step 2: after streamed sentences, only the rest of the final answer is released, and only when the final
    // answer begins with them. Otherwise nothing more is released early and the final reply replaces the early words.
-   if(streamed?.count()){released=true;const rest=streamed.remainder(early);if(rest)try{onAnswerReady({text:rest,answer,streamed:true,append:true,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...sources]});}catch{}return;}
+   if(streamed?.count()){released=true;const rest=streamed.remainder(early);if(rest)try{onAnswerReady({text:rest,answer,streamed:true,append:true,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token});}catch{}return;}
    // Voice uses text; typed chat (speed step 1) shows answer, so it needs the conversation and session to continue.
-   if(early){released=true;try{onAnswerReady({text:early,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token,sources:[...sources]});}catch{}}
+   if(early){released=true;try{onAnswerReady({text:early,answer,turn:turnKey,turnId:turnId||'',conversationId:conversation.id,sessionToken:token});}catch{}}
   };
   // Fast first words: a grounded answer is final here. The scope update, the Conversation Web step, qualification
   // and storage below act only when there is no grounded answer, or add a separate question, so they are not needed
@@ -726,6 +745,11 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    return Response.json({warmed:stored,answerStatus,grounded,answerReadyMs});
   }
   releaseAnswer();
+  // Build six: the next-step message due this turn, and whether Helpful first allows a qualifying question or a booking
+  // offer now. Pure work on what this turn has already loaded (shared/pace.ts, shared/next-step-messages.ts).
+  const nextStep:any=planNextStep({workspace,conversation,text:visitorText,channel,turn:inputRevision,includeDrafts:testHarness});
+  const paceNow=paceGate({behaviour,conversation,turn:inputRevision,visitorTexts:history.filter(m=>m.role==='visitor').map(m=>String(m.content||'')),text:visitorText,asksToBook:bookingAsked(visitorText)});
+  const stepDue=!!nextStep.fires;
   let bd=null,bdRoutingFailed=false;
   const outsideApprovedScope=!smallTalkAnswer&&(domain==='outside'||suspicious||(humanRequest&&!contactOnly&&!handoffSourceId&&domain!=='related'&&/\b(?:about|regarding|concerning)\s+\S/i.test(message)));
   if(!needsClarification&&!smallTalk&&!smallTalkAnswer&&!outsideApprovedScope&&!holdQualification&&(handoffSourceId||declineHandoff||replyToQuestion)){
@@ -807,6 +831,13 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      if(guided&&question?.key==='handoff_interest')question={...question,wording:handoffOffer(requestType,conversation.callback_config?.provider,behaviour.offer)};
      // The active Conversation Web node decides which follow-up concepts may be asked here.
      if(question&&webAllowed&&question.key!=='handoff_interest'&&!webAllowed.has(conceptFor(question))){question=null;if(state==='qualifying')state='answering';}
+     // Build six: no qualifying question or booking offer in a turn that sends a next-step message, and under Helpful first
+     // only when the visitor has shown interest (or asked 3 questions), one per 3 turns, and the offer once. A visitor
+     // asking to book or accepting the offer is never held back (requesting).
+     if(question&&!requesting&&(stepDue||paceNow.helpful)&&!(question.key==='handoff_interest'?paceNow.offerAllowed&&!stepDue:paceNow.questionAllowed&&!stepDue)){
+      if(question.key==='handoff_interest'&&flags.handoff==='offered'&&priorHandoff.bd_handoff!=='offered')flags.handoff='';
+      question=null;if(state==='qualifying')state='answering';
+     }
      // v0.9: a reply to the assistant's question moves straight on with the next question's approved wording, without
      // a second AI call to rephrase it (about a second saved); other turns still get a natural, context-aware wording.
      if(question&&question.key!=='handoff_interest'&&!(guided&&requesting&&question.key==='timeframe')&&!(replyToQuestion&&String(question.wording||'').trim().endsWith('?'))){
@@ -817,7 +848,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
      }
      const priorAsked=Array.isArray(conversation.bd_asked_keys)?conversation.bd_asked_keys:[];
      const nextAskedKeys=question?[...new Set([...priorAsked,question.key])]:priorAsked;
-     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
+     if(!superseded)await conversationLock(async()=>{if(!await stillCurrent()){superseded=true;return;}await service.entities.Conversation.update(conversation.id,{bd_score_percentage:scored.percentage,bd_lead_qualified:conversation.bd_lead_qualified===true||handoffQualified,bd_state:state,bd_version:config.version,bd_handoff:flags.handoff||'',bd_booking_requested:flags.bookingRequested,bd_answered_keys:Object.keys(known),bd_asked_keys:nextAskedKeys,...pacePatch({behaviour,conversation,turn:inputRevision,asked:!!question&&question.key!=='handoff_interest',offer:question?.key==='handoff_interest',intent:buyingIntent(visitorText)}),...(state==='link_offered'&&!conversation.booking_link_offered_at?{booking_link_offered_at:new Date().toISOString()}:{}),...(guided?{guided_request_type:requestType,...(config.version===-2?{guided_handoff_config:{version:config.version,meta:config.meta,questions:config.questions}}:{})}:{})});});
      // A session that already holds an appointment can see it, move it or cancel it from the thread.
      const appointment=listRows(await service.entities.Booking.filter({workspace_id:workspace.id,conversation_id:conversation.id},'-created_date',3)).find(item=>item.state!=='failed')||null;
      bd={state,version:config.version,mode:bookingMeta.booking_mode||'callback_request',calendarReady:calendarLive,
@@ -864,8 +895,9 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    else if(bd.detailsRequired&&!bd.requestPreserved){answer=bd.requestType==='appointment'?'Please complete the appointment request below. The team will confirm a time.':'Please add your details below, then review and confirm your callback request.';answerStatus='handoff';}
   }
   // Configured clients without a published BD version keep the sector script follow-up as before.
-  if(grounded&&handoffSourceId&&!bd&&(workspace.sector||workspace.agent_instructions||workspace.sector_script)){
-   const options=scriptQuestions(workspace).filter(item=>!history.some(m=>m.role==='agent'&&String(m.content||'').includes(item.text)));
+  if(grounded&&handoffSourceId&&!bd&&(workspace.sector||workspace.agent_instructions||workspace.sector_script)&&!stepDue&&(!paceNow.helpful||paceNow.questionAllowed)){
+   // Build six: under Helpful first a script question that offers to book or send a request waits until an offer is allowed.
+   const options=scriptQuestions(workspace).filter(item=>!history.some(m=>m.role==='agent'&&String(m.content||'').includes(item.text))).filter(item=>!paceNow.helpful||paceNow.offerAllowed||!/^would you like to (?:book|send|arrange)\b/i.test(item.text));
    if(options.length){
     try{
      const profile=profileGuidance(workspace,await adoptedGuidance(service,workspace.id),{channel});
@@ -884,7 +916,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    }else if(needsClarification&&history.some(item=>item.role==='agent'&&item.clarification&&item.content===answer)){
     answer='I still can’t tell which service or detail you mean. Could you name it or ask another way?';
    }
-   if(grounded&&suggestedFollowUpText&&!requestsHandoff&&!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!answer.includes(suggestedFollowUpText))answer+='\n\n'+suggestedFollowUpText;
+   if(grounded&&suggestedFollowUpText&&!requestsHandoff&&!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!answer.includes(suggestedFollowUpText)&&!stepDue&&(!paceNow.helpful||paceNow.questionAllowed))answer+='\n\n'+suggestedFollowUpText;
    if(replyMode!=='quotation')answer=plainConversationText(answer)||fallback;
   }
   const qualificationQuestion=bd?.question?.wording || '';
@@ -896,6 +928,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
    bd:{version:engagement?.version??null,
     action:outsideApprovedScope?'scope_declined':bdRoutingFailed?'unavailable':bd?.detailsRequired?'request_details':bd?.question?.key==='handoff_interest'?'handoff_offer':bd?.question?'follow_up':needsClarification?'clarification':'answer_only',
     question:qualificationQuestion,objective:bd?.question?.key==='handoff_interest'?'Team handover':bd?.question?.label||'',requestType:bd?.requestType||''},
+   ...(paceNow.helpful?{pace:paceNow.reason||'Helpful first: a question is allowed this turn.'}:{}),
   }:undefined;
   signal?.throwIfAborted();
   // The welcome-back opening is offered once; memory_recall.delivered records that, as the voice opening does.
@@ -904,14 +937,14 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(handoffPrefix)answer=handoffPrefix+'\n\n'+answer;
   let contentOffered=false;
   // v0.7 live: the offer is saved with the reply, and only when it is shown (nothing is written before the reply).
-  if(contentSuffix&&!(bd?.question||bd?.detailsRequired||needsClarification)){answer+='\n\n'+contentSuffix;contentOffered=true;}
+  if(contentSuffix&&!(bd?.question||bd?.detailsRequired||needsClarification)&&!stepDue){answer+='\n\n'+contentSuffix;contentOffered=true;}
   const recallOffered=!!conversation.memory_recall?.need&&!conversation.memory_recall.delivered&&!(Number(conversation.message_count)>0);
   if(recallOffered)answer=(welcomeBack(conversation.memory_recall.need)+' '+answer).trim();
   // v0.7 threads: the offer is added after everything else, so a kept answer (answer cache) is stored without it and a
   // reply served from the cache gets a fresh offer only when this conversation needs one: never dropped, never doubled.
   if(answerStatus==='answered'&&!outstanding&&!smallTalkAnswer&&!rehearsal&&!warm){
    const settled=settleThreads({threads:readThreads(visitorState),text:visitorText,sources:knowledgeUsed.map((item:any)=>item.title).concat(sources),reply:answer,enabled:returnOffersEnabled(behaviour),channel:channel==='voice'?'voice':'text',
-    allowOffer:!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!bd?.bookingLink&&!needsClarification&&!handoffPrefix&&!contentOffered&&!recallOffered&&!holdQualification&&!conversation.safeguarding&&!conversation.visitor_control&&currentFact(visitorState,'engagement.mode')!=='answer_only'});
+    allowOffer:!bd?.question&&!bd?.detailsRequired&&!bd?.booking&&!bd?.bookingLink&&!needsClarification&&!handoffPrefix&&!contentOffered&&!recallOffered&&!stepDue&&!holdQualification&&!conversation.safeguarding&&!conversation.visitor_control&&currentFact(visitorState,'engagement.mode')!=='answer_only'});
    applyState(threadsOp(settled.threads),'question');
    if(settled.offer)answer+='\n\n'+settled.offer;
   }
@@ -937,6 +970,12 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   // The selected qualification question is stored in the transcript, so a lead shows exactly what was asked.
   let questionMessage=null;
   if(bd?.question&&bd.question.wording!==answer)questionMessage=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:bd.question.wording,sources:[],grounded:false});
+  // Build six: the next-step message, exactly as written, as its own bubble after the answer. Only after an answer (or
+  // a social reply), never with a question, a form, booking step or clarification in the same turn.
+  const stepNow=stepDue&&!bd?.question&&!stepOpenedNow(bd)&&!needsClarification&&['answered',SMALL_TALK_STATUS].includes(answerStatus)&&!outsideApprovedScope;
+  const sentStep=stepNow?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel}).catch(()=>null):null;
+  const stepRecord=sentStep?nextStep:withoutSend(nextStep);
+  if(testTrace)(testTrace as any).nextStep=stepRecord.trace||stepRecord.reason;
   // Only a question actually stored in the transcript becomes the outstanding question; a repeat keeps the original record.
   const questionState:any=smallTalkAnswer?{}:outstanding?{bd_question_repeats:repeatRecords(conversation.bd_question_repeats,outstanding.key,reply.id)}:bd?.question?{bd_pending_question:pendingRecord(bd.question,questionMessage?.id||reply.id)}:unanswerable?{bd_pending_question:null}:{};
   const deliveredQuestion=bd?.question&&!outstanding?(engagement?.questions||[]).find(q=>q.key===bd.question.key)||{key:bd.question.key}:null;
@@ -944,14 +983,14 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(outstanding)applyState(s=>recordQuestion(s,{key:outstanding.key,concept:conceptFor(restoredQuestion(engagement,outstanding)||{key:outstanding.key}),wording:outstanding.wording,messageId:reply.id,channel,reason:'visitor_requested_repeat'}).state,'question');
   // Spec v3.2 D3: details the visitor has already given are put into the on-screen form for them to check.
   if(bd?.detailsRequired&&channel!=='voice'){const prefill=formPrefill(currentContacts(visitorState));if(Object.keys(prefill).length)bd={...bd,prefill};}
-  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified',...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
+  const result={conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources,...(testTrace?{testTrace}:{}),...(sentStep?{nextStep:sentStep.payload}:{}),answerStatus,bd,questionMessageId:questionMessage?.id||'',answerVersion:'approved-scope-v1',responseClass:'verified',...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
   // Commit against the freshly read record: counts and state are applied to what is stored now, not to the
   // copy read when the turn began, and the turn's outcome is recorded for retries.
   const committed=await conversationLock(async()=>{
    const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
    if(!isCurrentRevision(fresh,inputRevision))return false;
    if(stateOps.length)questionState.conversation_state=stateOps.reduce((next,item)=>item.op(next),readState(fresh));
-   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0),preview:visitorText.slice(0,160),...questionState,...(contentOffered&&contentRecord?contentRecord:{}),
+   await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(questionMessage?1:0)+(sentStep?1:0),preview:visitorText.slice(0,160),...questionState,...nextStepFields(stepRecord,!!sentStep),...(contentOffered&&contentRecord?contentRecord:{}),
     ...(recallOffered&&fresh.memory_recall&&!fresh.memory_recall.delivered?{memory_recall:{...fresh.memory_recall,delivered:'chat_opening'}}:{}),
     chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response:result}),...(testHarness?{test_harness:true}:{})});
    return true;
@@ -959,6 +998,7 @@ async function chatTurn(req,{admit=(work,_key=undefined)=>work(),admission=undef
   if(!committed){
    await service.entities.Message.delete(reply.id).catch(()=>{});
    if(questionMessage)await service.entities.Message.delete(questionMessage.id).catch(()=>{});
+   if(sentStep)await service.entities.Message.delete(sentStep.record.id).catch(()=>{});
    return supersede();
   }
   // The answer is stored only now the whole turn has committed as a plain factual answer: still grounded and

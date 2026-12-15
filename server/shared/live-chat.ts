@@ -34,6 +34,11 @@ import {cardsEnabled,withoutOutsideLinks} from './cards.ts';
 // v0.7 provider busy: retry OpenAI with a short backoff, then a calm line and the enquiry form (provider-retry.ts).
 import {withProviderRetry,RETRY_TURN_TIMEOUT_MS,PROVIDER_BUSY_LINE,PROVIDER_BUSY_RETRY_LINE,PROVIDER_BUSY_SENT_LINE,PROVIDER_BUSY_FORM_LINE} from './provider-retry.ts';
 import {readThreads,returnTarget,settleThreads,threadsInstructions,threadsOp,returnOffersEnabled,offersAllowed,stripReturnOffer} from './conversation-threads.ts';
+// Build six: Helpful first pacing and next-step messages (pace.ts, next-step-turn.ts). Pure work on records already
+// loaded: no database read and no model call is added before the reply.
+import {paceGate,pacePatch,withoutPacedQuestion,buyingIntent,withPace} from './pace.ts';
+import {planNextStep,stepOpenedNow,saveNextStep,nextStepFields,withoutSend} from './next-step-turn.ts';
+import {questionConcept,UNMAPPED_QUESTION} from './live-turn-plan.ts';
 
 // Tests replace the Live connection with a simulated one; production always uses liveTextTurn.
 import {providerStubEnabled,stubLiveTurn} from './provider-stub.ts';
@@ -140,7 +145,7 @@ export function liveTools({service,workspace,conversation,engagement,calendarLiv
    // memory is applied, and a second call in the same turn does not skip a step.
    const said=visitor();
    if(self.voicePlan&&self.voicePlan.for===said.id&&said.id)return self.voicePlan.result;
-   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true});
+   const plan:any=liveTurnPlan({conversation,engagement,graph,state:self.state,position:self.position,text:message||said.text,channel,deferTopics:true,pace:typeof self.pace==='function'?self.pace(said):null});
    for(const op of [...plan.factOps,...plan.turnOps])apply(op);
    self.position=webPosition({conversation_state:self.state});
    let result:any=null;
@@ -341,14 +346,20 @@ export async function liveChatTurn(ctx:any){
  let coreText='';
  // Instant first (2026.12.09): when the first words (a holding line) reached the visitor, for the responsiveness dashboard.
  let firstOutputMs=0;
- const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);if(!firstOutputMs)firstOutputMs=Math.round(performance.now()-started);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token,sources:[]});}catch{}};
+ const holding=(raw:string)=>{if(typeof onAnswerReady!=='function'||!raw)return;const text=safeHolding(raw);if(!firstOutputMs)firstOutputMs=Math.round(performance.now()-started);try{onAnswerReady({text,answer:text,holding:true,turn:turnKey,turnId,conversationId:conversation.id,sessionToken:token});}catch{}};
  const actionsReady=registerDetentActionTools(live,{service,workspace,conversation,channel:'text',onWaiting:holding,
   visitor:()=>({id:visitorMessage.id,text:visitorText})}).catch(()=>[]);
  const cardsReady=registerCardTools(live,{service,workspace,conversation,channel:'text',search,visitor:()=>({id:visitorMessage.id,text:visitorText}),
   stillCurrent:async()=>isCurrentRevision(await service.entities.Conversation.get(conversation.id).catch(()=>null),inputRevision)}).catch(()=>[]);
  const graph=live.graph,booking=live.booking;
  // v0.7 live START
- const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null});
+ // Build six: whether a qualifying question or a booking offer may be made this turn (Helpful first), and whether a
+ // next-step message is due. Book actively with no next-step message gives no pace, so the plan is exactly as before.
+ const turnNumber=Number(inputRevision)||0;
+ const gate=paceGate({behaviour:withPace(ctx.behaviour||workspace?.assistant_behaviour||{},workspace),conversation,turn:turnNumber,visitorTexts:(history||[]).filter((m:any)=>m.role==='visitor').map((m:any)=>String(m.content||'')),text:visitorText,asksToBook:bookingAsked(visitorText)});
+ const nextStep:any=ctx.nextStepPlan!==undefined?ctx.nextStepPlan:planNextStep({workspace,conversation,text:visitorText,channel:channel==='voice'?'voice':'text',turn:turnNumber,includeDrafts:ctx.testHarness===true});
+ const pace=gate.helpful||nextStep?.fires?{questionAllowed:gate.questionAllowed,offerAllowed:gate.offerAllowed,nextStep:!!nextStep?.fires}:null;
+ const plan:any=liveTurnPlan({conversation,engagement,graph,state:live.state,position:live.position,text:visitorText,channel:channel==='voice'?'voice':'text',deferTopics:true,proactive:ctx.proactive||null,pace});
  for(const op of plan.factOps)live.apply(op);
  live.plan=plan;if(plan.web)live.position={...live.position,...plan.web};
  const turnOps:any[]=[...plan.turnOps];
@@ -421,6 +432,16 @@ export async function liveChatTurn(ctx:any){
   const flat=(text:string)=>text.replace(/\s+/g,' ').trim();
   if(flat(stripped)!==flat(answer))answer=stripped||NO_FORM_CONTACT_LINE;
  }
+ // Build six: Helpful first and next-step turns never end on a qualifying question or a booking offer the pace does not
+ // allow (the instructions say so too; this is the server's own check). String work only.
+ const nextStepDue=!!nextStep?.fires&&answerStatus==='answered'&&!plan.repeat&&!injection&&!stepOpenedNow(live.bd)&&!live.formShown;
+ let pacedRemoved=false;
+ if(answerStatus==='answered'&&!plan.repeat&&!injection&&!stepOpenedNow(live.bd)&&!live.formShown&&(nextStepDue||(gate.helpful&&(!gate.questionAllowed||!gate.offerAllowed)))){
+  const questions=engagement?.questions||[];
+  const qualifying=(sentence:string)=>{const found=questionConcept(sentence,questions);return !!found&&(nextStepDue||!gate.questionAllowed);};
+  const held=withoutPacedQuestion(answer,{isQualifying:qualifying});
+  if(held.removed){answer=held.text;pacedRemoved=true;}
+ }
  // Form-aware Live: replies that point to the open form are counted, so the gentle reminder is given only once.
  if(answerStatus==='answered'&&live.form?.status==='open'&&mentionsForm(answer)){live.form={...live.form,reminders:(Number(live.form.reminders)||0)+1};live.formDirty=true;}
  // Earlier replies in this conversation were themselves built from lookups, so a figure from them is not new.
@@ -459,14 +480,14 @@ export async function liveChatTurn(ctx:any){
  // and nobody is available, that is said plainly first (ctx.handoffPrefix). A relevant content offer is added only
  // when the reply asks nothing else, and the offer is saved with the reply, never before it (content-send.ts).
  const liveAnswer=answer;
- const contentOffered=!!ctx.contentSuffix&&answerStatus==='answered'&&!plan.repeat&&!/\?\s*$/.test(answer)&&!live.bd&&!live.formShown;
+ const contentOffered=!!ctx.contentSuffix&&answerStatus==='answered'&&!plan.repeat&&!/\?\s*$/.test(answer)&&!live.bd&&!live.formShown&&!nextStepDue;
  if(ctx.handoffPrefix&&answerStatus==='answered')answer=ctx.handoffPrefix+'\n\n'+answer;
  if(contentOffered)answer+='\n\n'+ctx.contentSuffix;
  // v0.7 threads: the topic of this turn is recorded and, after a move to a new topic, one short offer to go back to the
  // unfinished one is added. Never with a form, booking step, handover message, content offer, claim correction, Detent
  // Action, or for a visitor who said stop, raised a safeguarding concern or is under 18.
  const threadOffer=threadsTurn(live,{conversation,text:visitorText,reply:liveAnswer,enabled:threadsEnabled,answered:answerStatus==='answered'&&!plan.repeat,
-  allowOffer:!live.bd&&!live.formShown&&!ctx.handoffPrefix&&!contentOffered&&!claimGate.length&&!(live.detentActionRuns||[]).length});
+  allowOffer:!live.bd&&!live.formShown&&!ctx.handoffPrefix&&!contentOffered&&!claimGate.length&&!(live.detentActionRuns||[]).length&&!nextStepDue});
  if(threadOffer.op)turnOps.push(threadOffer.op);
  if(threadOffer.offer)answer=stripReturnOffer(answer)+'\n\n'+threadOffer.offer;
  // v0.7 live END
@@ -475,19 +496,30 @@ export async function liveChatTurn(ctx:any){
  const cardTurn=finishCardTurn(live,workspace);
  if(cardsEnabled(workspace)&&answerStatus==='answered'){const cleaned=withoutOutsideLinks(answer,workspace);if(cleaned.removed){answer=cleaned.text||answer.replace(/https?:\/\/\S+/gi,'').trim();(turnTrace as any).outside_links_removed=cleaned.removed;}}
  if(cardTurn.cards.length)(turnTrace as any).cards=cardTurn.cards.map((c:any)=>c.type+':'+c.id);
+ if(nextStep?.fires||nextStep?.changed)(turnTrace as any).next_step=nextStepDue?{id:nextStep.message.id,version:nextStep.message.version,sent:true}:{sent:false};
+ if(pacedRemoved)(turnTrace as any).paced_question_removed=true;
  const reply=await service.entities.Message.create({conversation_id:conversation.id,workspace_id:workspace.id,owner_email:workspace.owner_email,role:'agent',content:answer,sources:[...live.sources],grounded,turn_trace:turnTrace,...(cardTurn.cards.length?{cards:cardTurn.cards}:{})});
+ // Build six: the next-step message, exactly as the business wrote it, as its own bubble after the answer.
+ const sentStep=nextStepDue?await saveNextStep(service,{workspace,conversation,plan:nextStep,channel:channel==='voice'?'voice':'text'}).catch(()=>null):null;
+ const stepRecord=sentStep?nextStep:withoutSend(nextStep);
  const response={...(cardTurn.cards.length?{cards:cardTurn.cards}:{}),...(cardTurn.commerce?{commerce:cardTurn.commerce}:{}),conversationId:conversation.id,sessionToken:token,messageId:reply.id,answer,grounded,sources:[...live.sources],answerStatus,bd:plan.repeat?{...(liveBd(live)||{}),question:{key:plan.repeat.key,wording:plan.repeat.wording}}:liveBd(live),questionMessageId:'',answerVersion:'live-v1',responseClass:'verified',...(result?.simulated?{simulated:true}:{}),
-  ...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(ctx.handoffPrefix?{liveHandover:{status:'unavailable'}}:{})};
+  ...(contentOffered?{contentEmail:{status:'offered',actions:['Yes, email it','No thanks']}}:{}),...(ctx.handoffPrefix?{liveHandover:{status:'unavailable'}}:{}),
+  ...(sentStep?{nextStep:sentStep.payload}:{}),...(ctx.testHarness===true?{testTrace:{version:2,engine:'live',timings:{totalMs:answerReadyMs},nextStep:stepRecord?.trace||stepRecord?.reason||'No next-step messages are set up.',...(gate.helpful?{pace:gate.reason||'Helpful first: a question is allowed this turn.'}:{})}}:{})};
  // v0.7 live START: the question Live asked becomes the outstanding question, with its concept and delivered wording.
  // The provider-busy line is not a question the visitor owes an answer to: nothing is recorded as outstanding.
  const asked=answerStatus==='provider_busy'?{ops:[] as any[],fields:{}}:questionPatch({conversation,plan,reply:liveAnswer,messageId:reply.id,state:live.state,questions:engagement?.questions||[],channel:channel==='voice'?'voice':'text'});
  turnOps.push(...asked.ops);
+ // Build six: Helpful first records the turn a qualifying question or booking offer was made (one per PACE_GAP turns).
+ const askedConcept=String((asked.fields as any)?.bd_pending_question?.concept||'');
+ const lastSentence=String(liveAnswer||'').trim().split(/(?<=[.?!])\s+/).at(-1)||'';
+ const paceFields=pacePatch({behaviour:withPace(ctx.behaviour||workspace?.assistant_behaviour||{},workspace),conversation,turn:turnNumber,asked:!!askedConcept&&askedConcept!==UNMAPPED_QUESTION&&!pacedRemoved,
+  offer:/\?\s*$/.test(lastSentence)&&/\b(?:book|appointment|consultation|arrange|call ?back)\b/i.test(lastSentence)&&!pacedRemoved,intent:buyingIntent(visitorText)});
  // v0.7 live END
  const committed=await lock(async()=>{
   const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
   if(!isCurrentRevision(fresh,inputRevision))return false;
-  await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2,preview:visitorText.slice(0,160),
-   ...liveConversationPatch(fresh,{...live,ops:[...live.ops,...turnOps]}),...asked.fields,...(cardTurn.commerce?{commerce_active:true}:{}),...(contentOffered&&ctx.contentRecord?ctx.contentRecord:{}),
+  await service.entities.Conversation.update(conversation.id,{message_count:(fresh.message_count||0)+2+(sentStep?1:0),preview:visitorText.slice(0,160),
+   ...liveConversationPatch(fresh,{...live,ops:[...live.ops,...turnOps]}),...asked.fields,...paceFields,...nextStepFields(stepRecord,!!sentStep),...(cardTurn.commerce?{commerce_active:true}:{}),...(contentOffered&&ctx.contentRecord?ctx.contentRecord:{}),
    chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'completed',messageId:reply.id,response})});
   return true;
  });
@@ -496,6 +528,7 @@ export async function liveChatTurn(ctx:any){
  if(!committed){
   // A newer message replaced this turn: facts the visitor gave are kept; the reply is withdrawn (as the previous engine did).
   await service.entities.Message.delete(reply.id).catch(()=>{});
+  if(sentStep)await service.entities.Message.delete(sentStep.record.id).catch(()=>{});
   await lock(async()=>{const fresh=await service.entities.Conversation.get(conversation.id).catch(()=>conversation);if(isAnonymised(fresh))return false;
    await service.entities.Conversation.update(conversation.id,{chat_turns:finishTurn(fresh.chat_turns,turnKey,{status:'superseded'}),message_count:(fresh.message_count||0)+1,
     ...(live.ops.length?{conversation_state:live.ops.reduce((next:any,op:any)=>op(next),readState(fresh))}:{})});});

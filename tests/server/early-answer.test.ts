@@ -14,7 +14,8 @@ test('only a complete early answer with its conversation and session can be sent
  assert.equal(earlyAnswerPayload({answer:'Yes.',conversationId:'c1'}),null,'Without the session the widget could not continue');
  assert.equal(earlyAnswerPayload({answer:'  ',conversationId:'c1',sessionToken:'s'}),null);
  assert.deepEqual(earlyAnswerPayload({answer:'Yes, we do.',conversationId:'c1',sessionToken:'s',turnId:'t1',sources:['Services'],text:'ignored'}),
-  {answer:'Yes, we do.',partial:true,conversationId:'c1',sessionToken:'s',turnId:'t1',sources:['Services'],grounded:true,answerStatus:'answered'});
+  // Build six: visitors no longer see which knowledge source an answer came from, so the early answer carries none.
+  {answer:'Yes, we do.',partial:true,conversationId:'c1',sessionToken:'s',turnId:'t1',grounded:true,answerStatus:'answered'});
 });
 
 test('the early reply is sent as soon as the answer is released, and the turn carries on to completion',async()=>{

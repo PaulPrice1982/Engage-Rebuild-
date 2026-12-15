@@ -43,6 +43,17 @@ export default function useVoiceConversation(options) {
      spoken.current=[...spoken.current,String(answer.answer||'')].slice(-3);
      speaking.current=true;cut.current=false;capture.listen();setPhase('speaking');
      try{await capture.play(bytes.buffer);}finally{speaking.current=false;}
+     // Build six: a next-step message is then spoken in its short spoken version (never a web address); its full text and
+     // links are on screen. Skipped if the visitor spoke over the answer.
+     if(answer?.nextStep?.messageId&&!cut.current&&active.current&&version===epoch.current){
+      const step=read(await base44.functions.invoke('speakAgentReply',{key:current.workspaceKey,hostOrigin:current.hostOrigin,conversationId:answer.conversationId,sessionToken:answer.sessionToken,messageId:answer.nextStep.messageId}).catch(()=>null));
+      if(step&&typeof step.audio==='string'&&step.audio.length<=6000000&&active.current&&version===epoch.current&&!cut.current){
+       const raw=atob(step.audio),audio=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)audio[i]=raw.charCodeAt(i);
+       spoken.current=[...spoken.current,String(answer.nextStep.spoken||'')].slice(-3);
+       speaking.current=true;setPhase('speaking');
+       try{await capture.play(audio.buffer);}finally{speaking.current=false;}
+      }
+     }
      if(active.current&&version===epoch.current){if(cut.current)setPhase('listening');else listen();}
     }catch(error){if(active.current&&version===epoch.current)fail(error);}
    },fail,()=>{if(speaking.current&&!cut.current){cut.current=true;device.current?.interrupt();}latest.current.onVisitorSpeech?.();});

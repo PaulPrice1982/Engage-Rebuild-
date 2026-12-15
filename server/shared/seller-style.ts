@@ -12,7 +12,7 @@
 //
 // The block sits below the safety, facts, policy, form and booking rules in buildInstructions and says itself that
 // every rule above it wins. The Conversation Web still decides what to ask next; this block decides how it is said.
-import {sectorTemplate} from './persona.ts';
+import {sectorTemplate,pacedScript} from './persona.ts';
 import {scriptForChannel,channelOf} from './form-details.ts';
 
 export const SELLER_BLOCK_BUDGET=1200;
@@ -40,7 +40,9 @@ const memo=new Map<string,string>();
 export function assistantSettingsBlock(workspace:any,channel:any='text'){
  const ch=channelOf(channel);
  const template=sectorTemplate(workspace?.sector);
- const inputs=[ch,workspace?.sector||'',workspace?.assistant_behaviour?.tone||workspace?.tone||'',workspace?.agent_instructions||'',workspace?.sector_script||''];
+ // Build six: the script as paced (persona.ts pacedScript): Helpful first gives an unedited sector template its
+ // help-first wording; Book actively and the business's own scripts are unchanged.
+ const inputs=[ch,workspace?.sector||'',workspace?.assistant_behaviour?.tone||workspace?.tone||'',workspace?.agent_instructions||'',workspace?.sector_script?pacedScript(workspace):''];
  const key=JSON.stringify(inputs);
  const cached=memo.get(key);if(cached!==undefined)return cached;
  const lines:string[]=[];

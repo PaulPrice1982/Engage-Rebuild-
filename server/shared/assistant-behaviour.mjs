@@ -6,6 +6,11 @@ export const ASSISTANT_GOALS = [
   { value: 'answer_only', label: 'Answer questions and respond to contact requests' },
 ];
 
+export const ASSISTANT_PACES = [
+  { value: 'helpful_first', label: 'Helpful first' },
+  { value: 'book_actively', label: 'Book actively' },
+];
+
 const disclosure = 'I am an AI assistant.';
 const opening = 'Hello. What can I help you with today?';
 const unsupported = 'I don’t have that information.';
@@ -26,11 +31,17 @@ export function normaliseAssistantBehaviour(raw = {}) {
     confirmation: clean(raw.confirmation, 400),
     // v0.7 threads: offer once to go back to an earlier, unfinished topic (default on).
     returnToTopics: raw.returnToTopics !== false,
+    // Build six: how readily the assistant moves towards booking (server/shared/pace.ts). Kept only when one is set: a
+    // workspace without a pace keeps the behaviour it had before build six (Book actively), and its settings read back
+    // exactly as they did.
+    ...(ASSISTANT_PACES.some(item => item.value === raw.pace) ? { pace: raw.pace } : {}),
   };
 }
 
 export function assistantBehaviour(workspace = {}, legacy = {}) {
-  if (workspace.assistant_behaviour) return normaliseAssistantBehaviour(workspace.assistant_behaviour);
+  // Build six: a workspace created from build six on carries assistant_pace 'helpful_first' (customer-onboarding.ts
+  // newCustomer); it is the pace until the customer chooses one in Assistant settings. An existing workspace has none.
+  if (workspace.assistant_behaviour) return normaliseAssistantBehaviour({ ...workspace.assistant_behaviour, pace: workspace.assistant_behaviour.pace || workspace.assistant_pace });
   return normaliseAssistantBehaviour({
     opening: legacy.greeting || workspace.greeting,
     disclosure: legacy.disclosure,
@@ -42,6 +53,8 @@ export function assistantBehaviour(workspace = {}, legacy = {}) {
     requestType: configuredRequestType(legacy),
     offer: legacy.handoff_offer === 'Would you like a specialist to talk this through with you?' ? '' : legacy.handoff_offer,
     confirmation: legacy.confirmation_text === 'Your callback request has been saved. The team will confirm a time.' ? '' : legacy.confirmation_text,
+    // Build six: a pace kept with the published settings, else the new-workspace default, else none (Book actively).
+    pace: legacy.pace || workspace.assistant_pace,
   });
 }
 
