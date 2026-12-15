@@ -850,63 +850,21 @@ p95, checked useful answer about 5 s (an answer and a separate check, in sequenc
 silence is kept; checked useful 2.27 s (two Live rounds, lookup then answer); converse checked useful about 5 s. These
 need Dev measurement, not bench tuning.
 
-### Browser-led holding (v0.21): built, measured, left off by default
+### Holding line timing: cued against heard (v0.24, auditor S1)
 
-The widget can start the holding line itself when OpenAI's data channel says the visitor has stopped
-(`input_audio_buffer.speech_stopped`), with no trip through the server, after a short local delay. It uses the same
-twelve lines in the server's rotation order (`holdingOrder`, every line once before any repeats, never the same line
-twice running) and the same stop rules: nothing starts, or what has started stops, if the visitor speaks again, Live's
-audio starts, a reply clip arrives or the server sends a stop (before an instant or safety reply). The server then sends
-no cue and no model line, only stops; the widget tells it when a line started (`holdingPlayed`) so the holding sample
-is kept, and a clip that fails is reported as before and Live says the line instead. It is switched on with
-`LIVE_VOICE_BROWSER_HOLDING_MS` (0 to 2000 ms); unset, the server cues the line as in v0.17.
+Until v0.24 a recorded holding line was counted as heard the moment the server cued it, which understated the time to
+first heard on the dashboard and in turn traces. Now the cue is kept separately (`holding_cued_samples` in the call's
+voice timing, `holding_cued_ms` in the turn trace), and the line counts as heard (`holding_samples`, the dashboard's
+"Voice: first holding reply", and `holding_heard_ms` in the trace) only when the widget reports that the clip for that
+cue started playing (`holdingStarted`, the cue's sequence number; the server ignores any other number). The report
+reaches the server about half a round trip after the start, so the heard figure errs late, never early. If no report
+arrives, the first audio of the answer is what counts as heard. If the clip fails, Live says the line and its audio is
+counted as before.
 
-The bench (20 samples, 650 ms silence unchanged, same seed) models it as the widget does: the browser hears
-speech_stopped half a round trip after OpenAI sends it. Two new stated profile entries: `live_voice.holding_clip_ms`
-(1,200 ms, a typical recorded line, used only to report cuts) and `live_voice.transcript_ms` (0, the assumption the bench
-always made; a 300 ms sensitivity run is shown). First heard p50 / p95:
-
-| Live voice row | Server cue (default) | Browser, 50 ms | Browser, 150 ms | Browser, 250 ms |
-|---|---|---|---|---|
-| Instant reply | 0.88 / 1.23 s | 0.87 / 1.10 s | 0.86 / 1.03 s | 0.94 / 1.09 s |
-| Reply to the assistant's question | 0.91 / 1.08 s | 0.82 / 1.14 s | 0.92 / 1.16 s | 0.97 / 1.18 s |
-| Plain new question | 1.00 / 1.21 s | 0.84 / 1.00 s | 0.94 / 1.20 s | 1.04 / 1.30 s |
-| Checked question | 0.84 / 0.97 s | 0.81 / 1.06 s | 0.93 / 1.18 s | 1.03 / 1.28 s |
-| Slow first Live round | 0.90 / 1.12 s | 0.77 / 0.92 s | 0.95 / 1.22 s | 1.12 / 1.44 s |
-
-Holding lines cut short by the answer (browser-led, of 20 turns; how much was heard before the cut, p50 / p95):
-
-| Row | 50 ms | 150 ms | 150 ms with a 300 ms transcript |
-|---|---|---|---|
-| Instant reply | 7 cut after 0.06 / 0.08 s | none started | 20 cut after 0.24 / 0.36 s |
-| Reply to the assistant's question | 20 cut after 0.37 / 0.50 s | 20 cut after 0.33 / 0.51 s | 20 cut after 0.30 / 0.47 s |
-| Plain new question | 13 of 20 | 17 of 20 | 15 of 20 |
-| Checked question | 12 of 20 | 17 of 20 | 11 of 20 |
-
-Findings:
-
-- No delay brings first heard p95 under 1.0 s on every row at the 650 ms silence. The bench draws the silence itself
-  with the profile's spread (1.35), so the silence alone is about 0.88 s at p95, before the half round trip and the
-  80 ms clip start. Any path that waits for the silence has a floor of about 1.0 s here. That spread on a fixed product
-  setting is an assumption, left unchanged: Dev must measure it.
-- At 150 ms the browser path is no faster than the server cue (the long-poll is already open, so the cue costs about
-  one half round trip, the same as the data channel). At 50 ms it is faster by about 0.1 s but starts a line before 7
-  of 20 instant replies and cuts it after 60 ms: an audible blip. That is not acceptable.
-- A reply to the assistant's own question is answered by Live in about 1.2 s, so a holding line starts and is cut
-  after about 0.3 to 0.5 s on every path, server cue included. This was already true in v0.17.
-- If transcription takes about 300 ms (not yet measured), every instant reply is preceded by a holding line cut after
-  about a quarter of a second, on the server cue too (the server-cue run with 300 ms gave instant first heard
-  0.87 / 1.01 s with a holding line on all 20). The line is started before the words are known, so neither path can
-  tell an instant reply is coming. Waiting for the transcript would remove this but adds the transcript time to every
-  holding line. This needs the Dev transcription figure before deciding.
-- An instant reply cued from the browser was not built. Guards (stop, safeguarding, card numbers) and the instant reply
-  gating run on the server on the transcript; moving them to the browser would trade safety for speed. The only saving
-  left is the clip transfer (about 24 KB, about 25 ms at 8 Mbit/s); preloading every instant clip would cost up to
-  4 MB per call.
-
-Decision: browser-led holding stays in the build, tested, but off by default. Turn it on on Dev with
-`LIVE_VOICE_BROWSER_HOLDING_MS=150` only to compare against the server cue on a real phone network, where the long-poll
-may be slower than the bench assumes.
+Browser-led holding (v0.21) was taken out of the release in v0.23 (no measured gain, and the server trusted a client
+flag). It is kept on the local branch `claude/build6-browser-holding` for a Dev trial; its bench findings (a floor of
+about 1.0 s first heard at the 650 ms silence on this bench, and a holding line started before an instant reply when
+transcription is slow) are in that commit.
 
 ### Must be measured on Dev and a real iPhone (20 turns or more of each type)
 

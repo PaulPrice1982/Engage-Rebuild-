@@ -258,44 +258,19 @@ test('build six speed: a visitor who talks over an instant reply clip is reporte
  connection.close();
 });
 
-// Build six speed v0.21: browser-led holding (opt-in on the server with LIVE_VOICE_BROWSER_HOLDING_MS). The widget starts
-// the line itself on speech_stopped, after the delay it was sent, in the server's rotation order.
-const LED={holdingClips:[{n:0,audio:'QUFB',mimeType:'audio/mpeg'},{n:1,audio:'QkJC',mimeType:'audio/mpeg'},{n:2,audio:'Q0ND',mimeType:'audio/mpeg'}],holdingOrder:[2,0,1,1,2,0],holdingAfterMs:60};
-const ledCall=async(statuses,player)=>{const c=localClips({statuses,holdingPlayer:player});const connection=await connectLiveVoice(c.options,c.deps);
- const emit=type=>c.state.peer.channel.onmessage({data:JSON.stringify({type})});emit('session.created');await tick(450);return {c,connection,emit};};
-
-test('build six speed v0.21: browser-led: the line starts on speech_stopped after the delay, in the rotation order, and the server is told',async()=>{
- const played=[];const {c,connection,emit}=await ledCall([LED],holdingStub(played));
- try{
- emit('input_audio_buffer.speech_stopped');await tick(20);assert.equal(played.length,0,'Not before the delay');
- await tick(80);assert.deepEqual(played.map(p=>p.audio),['Q0ND'],'First in the order');
- assert.ok(c.statusCalls().some(call=>call.body.holdingPlayed===true&&call.body.holdingLed===true),'The server hears it started, from a widget that leads');
- for(const want of ['QUFB','QkJC','QkJC']){emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');await tick(100);assert.equal(played.at(-1).audio,want);}
- assert.equal(c.attrs['data-voice-clip'],'holding');
+// Auditor S1 (v0.24): the widget tells the server when a cued holding clip actually starts, so it is counted as heard.
+test('S1: a cued holding clip that starts is reported with its cue; one that fails is not reported as started',async()=>{
+ const played=[];const c=localClips({statuses:[HOLDING,{holdingCue:{seq:3,n:1}}],holdingPlayer:holdingStub(played)});
+ const connection=await connectLiveVoice(c.options,c.deps);
+ try{c.state.peer.channel.onmessage({data:JSON.stringify({type:'session.created'})});await tick(700);
+  assert.equal(played.length,1);
+  const started=c.statusCalls().filter(call=>call.body.holdingStarted!==undefined);
+  assert.equal(started.length,1,'Reported once');assert.equal(started[0].body.holdingStarted,3,'With the cue it answers');
  }finally{connection.close();}
-});
-
-test('build six speed v0.21: browser-led: nothing starts if the visitor speaks again, Live or a reply clip is heard, or the server says stop',async()=>{
- let played=[];let r=await ledCall([LED],holdingStub(played));
- r.emit('input_audio_buffer.speech_stopped');r.emit('input_audio_buffer.speech_started');await tick(100);
- assert.equal(played.length,0,'The visitor carried on');
- r.emit('input_audio_buffer.speech_stopped');r.emit('output_audio_buffer.started');await tick(100);
- assert.equal(played.length,0,'Live answered first');r.connection.close();
- // A stop cue from the server reaches the widget before the (here long) delay ends: the pending line is cancelled.
- played=[];const statuses:any[]=[{...LED,holdingAfterMs:1500}];r=await ledCall(statuses,holdingStub(played));
- try{r.emit('input_audio_buffer.speech_stopped');for(let i=1;i<60;i++)if(!statuses[i])statuses[i]={holdingCue:{seq:1,n:-1}};
- await tick(1800);assert.equal(played.length,0,'The server stopped it');}finally{r.connection.close();}
-});
-
-test('build six speed v0.21: browser-led: a clip that fails is reported once and never led again; without an order the server cues as before',async()=>{
- const played=[];const {c,connection,emit}=await ledCall([LED],holdingStub(played,true));
- emit('input_audio_buffer.speech_stopped');await tick(100);
- assert.equal(played.length,1);assert.ok(c.statusCalls().some(call=>call.body.holdingFailed===true),'The server is told (Live says the line)');
- emit('input_audio_buffer.speech_started');emit('input_audio_buffer.speech_stopped');await tick(100);
- assert.equal(played.length,1,'Not tried again');assert.equal(connection.closed,false,'The call carries on');
- assert.deepEqual(c.state.errors,[]);connection.close();
- // No order sent (the default): the widget does not lead and plays only on the server's cue.
- const p2=[];const r=await ledCall([HOLDING,{holdingCue:{seq:1,n:0}}],holdingStub(p2));
- assert.equal(r.c.statusCalls().some(call=>call.body.holdingLed===true),false,'It does not claim to lead');
- r.emit('input_audio_buffer.speech_stopped');await tick(300);assert.equal(p2.length,1,'The cue alone played it');r.connection.close();
+ const p2=[];const f=localClips({statuses:[HOLDING,{holdingCue:{seq:1,n:0}}],holdingPlayer:holdingStub(p2,true)});
+ const failing=await connectLiveVoice(f.options,f.deps);
+ try{f.state.peer.channel.onmessage({data:JSON.stringify({type:'session.created'})});await tick(700);
+  assert.equal(f.statusCalls().some(call=>call.body.holdingStarted!==undefined),false,'A clip that never started is not counted');
+  assert.ok(f.statusCalls().some(call=>call.body.holdingFailed===true),'It is reported as failed instead');
+ }finally{failing.close();}
 });

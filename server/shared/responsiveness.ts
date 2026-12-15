@@ -28,7 +28,7 @@ export const AREAS=[
  {key:'text_ready',channel:'text',label:'Typed chat: answer ready',detail:'Server time to a checked answer.',reference:''},
  {key:'text_total',channel:'text',label:'Typed chat: full reply',detail:'Server time to the complete reply, including any follow-up question.',reference:''},
  {key:'voice_first_audio',channel:'voice',label:'Voice: first useful words',detail:'From the visitor stopping talking to the first words of the answer being spoken.',reference:'voice_first_audio_ms'},
- {key:'voice_holding',channel:'voice',label:'Voice: first holding reply',detail:'From the visitor stopping talking to a short holding reply, such as "Let me check".',reference:''},
+ {key:'voice_holding',channel:'voice',label:'Voice: first holding reply',detail:'From the visitor stopping talking to hearing a short holding reply, such as "Let me check". A recorded line counts from when it starts playing in the visitor\'s browser.',reference:''},
  {key:'voice_ready',channel:'voice',label:'Voice: answer ready',detail:'Server time to a checked spoken answer.',reference:''},
  {key:'voice_interrupt',channel:'voice',label:'Voice: stops when interrupted',detail:'From the visitor starting to talk over the assistant to it stopping.',reference:'voice_interrupt_ms'},
  {key:'first_sentence',channel:'all',label:'First checked sentence',detail:'Server time to the first checked sentence of a new answer, released while the rest is still being written (streaming answers only).',reference:''},

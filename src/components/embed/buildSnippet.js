@@ -43,8 +43,14 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  const safeLogo=scriptValue(logoUrl.startsWith('https://')?logoUrl:''), markJSON=scriptValue(DEFAULT_MARK);
  const safeOrigin=scriptValue(origin),safeKey=scriptValue(key),safeColour=scriptValue(/^#[a-f0-9]{6}$/i.test(colour)?colour:'#0E1B2A');
  // Spec v3.2 C1: the launcher is drawn only while the widget configuration says "on". The script reads it on load,
- // every CHECK_MS (the answer may be cached for 20 seconds) and again, fresh, when the launcher is opened. When it says
- // "off" nothing is drawn: no button, no frame, no error. An open chat is removed as soon as the visitor closes it.
+ // every CHECK_MS and again, fresh, when the launcher is opened. When it says "off" nothing is drawn: no button, no
+ // frame, no error. An open chat is removed as soon as the visitor closes it.
+ // Build six (15/12/2026, switch-off timing): CHECK_MS is 15 s and the server caches the answer for 10 s
+ // (WIDGET_CONFIG_MAX_AGE_S), shorter than the re-check, so every re-check reaches the server and a launcher with no
+ // chat open goes within about 15 s. With a chat open, the launcher is hidden as soon as the switch is seen, by this
+ // script's own check or by the chat (detent:off from this snippet's own frame and origin, which the chat sends when it
+ // learns it is off); the chat stays on screen with its switched-off line until the visitor closes it, then everything
+ // is removed. Code copied before this change re-checks every 20 s and keeps its launcher until the chat is closed.
  // v0.7 accessibility: the launcher's spoken name starts with its visible word "Chat" (M1). Opening moves focus into the
  // chat, and the launcher comes before the chat in the page order so Tab goes into it (H1); closing returns focus to the
  // launcher. On a short screen (under 500px tall: phone landscape, on-screen keyboard open, 200% zoom) the open chat is a
@@ -66,9 +72,9 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  window.__detentEngageLoaded = true;
  var ORIGIN = ${safeOrigin};
  var KEY = ${safeKey};
- var CHECK_MS = 20000;
+ var CHECK_MS = 15000;
  var LIFT = '0 8px 25px #0e1b2a30', SHADOW = LIFT;
- var host = null, root = null, panel = null, frame = null, button = null, label = null, mark = null, logoImg = null, open = false, removeOnClose = false;
+ var host = null, root = null, panel = null, frame = null, button = null, label = null, mark = null, logoImg = null, open = false, removeOnClose = false, offSeen = false;
  var proactive = null;
  var locked = null, expanded = false, SIZE_KEY = 'detent_size_' + KEY, sizeSent = '';
  try { expanded = window.sessionStorage.getItem(SIZE_KEY) === '1'; } catch (e) {}
@@ -92,7 +98,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  function remove() {
   lock(false);
   if (host && host.parentNode) host.parentNode.removeChild(host);
-  host = root = panel = frame = button = label = mark = logoImg = null; open = false; removeOnClose = false;
+  host = root = panel = frame = button = label = mark = logoImg = null; open = false; removeOnClose = false; offSeen = false;
  }
  function setOpen(value) {
   if (!button) return;
@@ -115,7 +121,7 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   var v=window.visualViewport,m=phone(),s=open&&window.innerHeight<500,z=host.currentCSSZoom||1,wide=wideOK(),big=wide&&expanded;
   var size=big?'width:640px;height:calc(100dvh/'+z+' - 120px);':wide?'width:420px;height:680px;':'width:380px;height:600px;';
   panel.style.cssText=PANEL+(m?'position:fixed;left:0;right:0;top:'+(v?v.offsetTop|0:0)/z+'px;height:'+(v?v.height:window.innerHeight)/z+'px;border-radius:0;box-shadow:none;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);':s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+size+'max-width:calc(100vw/'+z+' - 40px);max-height:calc(100dvh/'+z+' - 120px);')+'display:'+(open?'block':'none');
-  button.style.display=s||m?'none':'flex';lock(m);
+  button.style.display=offSeen||s||m?'none':'flex';lock(m);
   panel.scrollTop=0;panel.scrollLeft=0;
   sizeState(false);
  }
@@ -161,9 +167,9 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   document.body.appendChild(host);
 ${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(window, document, {key: KEY, root: root, colour: COLOURS(BASE).link, post: post, open: function () { if (!open) setOpen(true); }}); } catch (error) { proactive = null; } }` : ''}
  }
- function apply(state) {
-  if (state === 'on') { removeOnClose = false; draw(); }
-  else if (state === 'off' && host) { if (open) { removeOnClose = true; post('detent:off'); } else remove(); }
+ function apply(state, fromChat) {
+  if (state === 'on') { removeOnClose = false; if (offSeen) { offSeen = false; layout(); } draw(); }
+  else if (state === 'off' && host) { if (open) { removeOnClose = true; offSeen = true; layout(); if (!fromChat) post('detent:off'); } else remove(); }
  }
  function check() { status(false, apply); }
  function start() { check(); setInterval(check, CHECK_MS); }
@@ -171,7 +177,7 @@ ${withProactive ? `  if (!proactive) { try { proactive = (${runtimeSource()})(wi
  window.addEventListener('message', function (e) {
   if (!frame || e.origin !== ORIGIN || e.source !== frame.contentWindow) return;
   if (e.data === 'detent:close') setOpen(false);
-  if (e.data === 'detent:off') apply('off');
+  if (e.data === 'detent:off') apply('off', true);
   if (e.data === 'detent:size-ready') sizeState(true);
   if (e.data && e.data.type === 'detent:size' && typeof e.data.expanded === 'boolean') size(e.data.expanded);
 ${withProactive ? `  else if (proactive && e.data && e.data.type === 'detent:proactive-config') { try { proactive.config(e.data); } catch (error) {} }` : ''}
