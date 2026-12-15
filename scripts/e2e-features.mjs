@@ -25,6 +25,9 @@ import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {buildSnippet} from '../src/components/embed/buildSnippet.js';
 import {dateWords} from '../src/lib/dateWords.js';
+// 15/12/2026: Chromium starts in UK English (--lang=en-GB, LANG=en_GB.UTF-8), so navigator.language, Intl defaults and
+// native date fields read as they do for a UK owner, and screenshots match. A context's own locale still wins.
+const UK_BROWSER={args:['--lang=en-GB'],env:{...process.env,LANG:'en_GB.UTF-8',LANGUAGE:'en_GB:en'}};
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const apiPort=Number(process.env.E2E_API_PORT||3127),webPort=Number(process.env.E2E_WEB_PORT||5227),hostPort=Number(process.env.E2E_HOST_PORT||5327);
@@ -238,7 +241,7 @@ async function main(){
  await new Promise((r,f)=>{host.once('error',f);host.listen(hostPort,'0.0.0.0',r);});
  started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
  const {chromium}=createRequire(import.meta.url)('playwright');
- const browser=await chromium.launch();
+ const browser=await chromium.launch(UK_BROWSER);
  const c={browser,seeded,owner,ws:seeded.workspaceId};
  try{
   // E2E_PHASES (optional): a regular expression; only phases whose name matches run. The Ask Detent phases stand alone;
@@ -801,6 +804,8 @@ const PHASES=[
   // Auditor N1: a third tab shows the lead (with Move booking) before the switch goes off, and is not reloaded.
   const stale=await context.newPage();stale.setDefaultTimeout(30000);stale.setDefaultNavigationTimeout(120000);const staleWatch=watchConsole(stale,'move-switch-stale');
   await openLead(stale,c.ws,tess.name);
+  // The lead's booking loads after the row opens, so wait for Move booking rather than counting at once.
+  await stale.getByRole('button',{name:'Move booking'}).waitFor({timeout:15000}).catch(()=>{});
   check(await stale.getByRole('button',{name:'Move booking'}).count()===1,'a second lead tab, opened while the switch is on, offers Move booking');
   const other=await context.newPage();other.setDefaultTimeout(30000);other.setDefaultNavigationTimeout(120000);const otherWatch=watchConsole(other,'move-switch-calendar');
   await openCalendar(other,c.ws);

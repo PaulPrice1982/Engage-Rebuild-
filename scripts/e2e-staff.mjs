@@ -22,6 +22,9 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+// 15/12/2026: Chromium starts in UK English (--lang=en-GB, LANG=en_GB.UTF-8), so navigator.language, Intl defaults and
+// native date fields read as they do for a UK owner, and screenshots match. A context's own locale still wins.
+const UK_BROWSER={args:['--lang=en-GB'],env:{...process.env,LANG:'en_GB.UTF-8',LANGUAGE:'en_GB:en'}};
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const remote=(process.env.E2E_BASE_URL||'').replace(/\/+$/,'');
@@ -174,7 +177,7 @@ try{
   started.push({exitCode:null,kill:()=>{vite.close();},on:(_e,done)=>{vite.close().then(done);}});
  }else if(!staff.owner.email||!staff.owner.password||!staff.administrator.email||!staff.administrator.password)throw new Error('Set E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD, E2E_ADMIN_EMAIL and E2E_ADMIN_PASSWORD for a remote run.');
 
- browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
+ browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox',...UK_BROWSER.args],env:UK_BROWSER.env});
  const newContext=()=>browser.newContext({viewport:{width:1440,height:1000},locale:'en-GB',timezoneId:'Europe/London'});
  const owner=await signIn(await newContext(),'owner');
 

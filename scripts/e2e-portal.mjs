@@ -16,6 +16,9 @@
 // The exit code is the number of failed checks (capped at 100); a summary and every finding are printed at the end.
 import {spawn} from 'node:child_process';
 import {ALL_HOLDING_LINES} from '../server/shared/holding-lines.mjs';
+// 15/12/2026: Chromium starts in UK English (--lang=en-GB, LANG=en_GB.UTF-8), so navigator.language, Intl defaults and
+// native date fields read as they do for a UK owner, and screenshots match. A context's own locale still wins.
+const UK_BROWSER={args:['--lang=en-GB'],env:{...process.env,LANG:'en_GB.UTF-8',LANGUAGE:'en_GB:en'}};
 // RC2.1: any of the rotating holding lines (with a full stop or the on-screen ellipsis) means the reply is not in yet.
 const HOLDING_ENDING=new RegExp('(?:'+ALL_HOLDING_LINES.map(line=>line.replace(/[.!]$/,'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')[.…]?\\s*$');
 import {mkdtempSync,mkdirSync,rmSync,readdirSync,readFileSync,writeFileSync} from 'node:fs';
@@ -155,9 +158,12 @@ export async function main(){
   await new Promise((r,f)=>{hostServer.once('error',f);hostServer.listen(hostPort,'0.0.0.0',r);});
   started.push({exitCode:null,kill:()=>hostServer.close(),on:(_e,done)=>hostServer.close(()=>done())});
  }
- const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/usr/bin/google-chrome',headless:true,args:['--no-sandbox',...UK_BROWSER.args],env:UK_BROWSER.env});
  try{
   const ctx={browser,owner,staff,base,remote,changes,hostOrigin,dir,shots,setHostHtml:html=>{hostHtml=html;}};
+  // The browser itself (a context with no locale of its own) reads as UK English, as a UK owner's would.
+  {const probe=await browser.newContext();const page=await probe.newPage();const lang=await page.evaluate(()=>[navigator.language,new Intl.DateTimeFormat().format(new Date(Date.UTC(2026,11,17)))]).catch(()=>[]);await probe.close();
+   check(lang[0]==='en-GB'&&lang[1]==='17/12/2026','Chromium starts in UK English (navigator.language en-GB, dates 17/12/2026)',JSON.stringify(lang));}
   for(const phase of PHASES){
    if(phase.when&&!phase.when(ctx)){console.log('skip '+phase.name);continue;}
    console.log('\n== '+phase.name);

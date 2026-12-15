@@ -20,6 +20,9 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+// 15/12/2026: Chromium starts in UK English (--lang=en-GB, LANG=en_GB.UTF-8), so navigator.language, Intl defaults and
+// native date fields read as they do for a UK owner, and screenshots match. A context's own locale still wins.
+const UK_BROWSER={args:['--lang=en-GB'],env:{...process.env,LANG:'en_GB.UTF-8',LANGUAGE:'en_GB:en'}};
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const apiPort=Number(process.env.E2E_API_PORT||3124),webPort=Number(process.env.E2E_WEB_PORT||5224);
@@ -180,7 +183,7 @@ try{
  started.push({exitCode:null,kill:()=>{vite.close();},on:(_e,done)=>{vite.close().then(done);}});
 
  const {chromium}=createRequire(import.meta.url)('playwright');
- browser=await chromium.launch();
+ browser=await chromium.launch(UK_BROWSER);
  const context=await browser.newContext({viewport:{width:1280,height:900}});const page=await context.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message.slice(0,300)));
  await page.goto(origin+'/login',{waitUntil:'domcontentloaded'});

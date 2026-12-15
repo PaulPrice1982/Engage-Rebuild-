@@ -18,6 +18,9 @@ import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {buildSnippet} from '../src/components/embed/buildSnippet.js';
+// 15/12/2026: Chromium starts in UK English (--lang=en-GB, LANG=en_GB.UTF-8), so navigator.language, Intl defaults and
+// native date fields read as they do for a UK owner, and screenshots match. A context's own locale still wins.
+const UK_BROWSER={args:['--lang=en-GB'],env:{...process.env,LANG:'en_GB.UTF-8',LANGUAGE:'en_GB:en'}};
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const apiPort=Number(process.env.E2E_API_PORT||3123),webPort=Number(process.env.E2E_WEB_PORT||5223),hostPort=Number(process.env.E2E_HOST_PORT||5323);
@@ -78,7 +81,7 @@ try{
  started.push({exitCode:null,kill:()=>host.close(),on:(_e,done)=>host.close(()=>done())});
 
  const {chromium}=createRequire(import.meta.url)('playwright');
- browser=await chromium.launch();
+ browser=await chromium.launch(UK_BROWSER);
 
  // Laptop: H1 (focus into the chat, Tab order), H2 (focus kept after a message and on form steps), H3 (focus ring), M1.
  {const context=await browser.newContext({viewport:{width:1280,height:800}});const p=await context.newPage();
