@@ -250,3 +250,27 @@ Batch 1 findings and the coordinator's dispositions:
 - N2 (global booking lock): PAUL DECIDED 15/12/2026 to fix it in build seven, after go-live. Named open item.
 Gates on aa11d4f so far: pnpm test 1772/1772. The rest are running.
 Gates on aa11d4f (complete): test 1772/1772, workflows, typecheck, lint, build pass; persona 256/256 identical (1,092 model requests).
+
+### Final release candidate: polish d6c580d, voice fixes 920efc8, P1 fix beaefd6 (15/12/2026, about 22:00)
+
+Polish v0.44 to v0.49 (d6c580d), code review:
+- v0.44 "Saved." alone and v0.45 the Switch with a 44 px label: correct. The changed tests state their reasons.
+- v0.46 link and N1: correct on Calendar, appointment leads and callback leads. A 403 opens the window straight onto the reason, with nothing to choose, and Move booking goes from the page. N1 CLOSED. The link reaches owners and admins only in practice: an agent_user never reaches WorkspaceConsole (Portal.jsx).
+- v0.47 dates in words: UK form, impossible dates rejected, all 24 console date fields wrapped. Help matches the code; CRLF kept (1171/1171).
+- v0.48 min-w-0 (QA F11): correct, with an e2e-staff overflow check at 1360 and 390 px.
+- v0.49 Chromium in en-GB: fine.
+Gates on d6c580d: install, test 1772/1772, workflows, typecheck, lint, build pass.
+
+Voice fixes v0.23 to v0.25 (920efc8), code review:
+- v0.23 revert of v0.21 browser-led holding: clean, nothing left in code or docs. S3 CLOSED.
+- v0.24 S1: a cue is kept only as holding_cued. A clip counts as heard only on holdingStarted for the latest play cue, once per turn. A later report replaces the sample only if it is earlier, so no turn gets two samples. A failure takes back only a sample that came from a clip report. The one changed engine assertion states its reason. The dashboard detail and the help say a recorded line counts from when it starts playing. S1 CLOSED.
+- v0.25 switch-off timing: the 10 s cache is shorter than the 15 s re-check, so the worst case is about 15 s for new code and about 20 s for older code, matching the help and GO-LIVE.md. The chat's detent:off is accepted only from the snippet's own frame and origin. There is no echo, so code copied earlier cannot start a loop (switchOff is ref-guarded).
+Gates on 920efc8, all pass:
+- install, test 1771/1771 (the v0.21 test was removed with the revert), workflows, typecheck, lint, build;
+- persona 256/256 identical;
+- kill-browser 55, e2e-features 247/247 twice, next-step 69, widget-branding 84, widget-layout 731, e2e-staff 649, portal 457.
+
+Finding P1 LOW (pre-existing; three-front-ends rule): the visitor wedding date box (EnquiryForm.jsx:8 and :17) showed the browser's own format with no UK words. Fixed in v0.51 (beaefd6) in EnquiryForm, BdCallbackForm (box and review step) and RequestDetailsEditor, with 4 customer-ui checks. P1 CLOSED.
+Targeted gates on beaefd6, as asked, with no repeat full run: customer-ui, typecheck, lint, build pass. The v0.51 diff touches only those three widget files and the test file.
+
+Open HIGH 0. Open MEDIUM 0. Verdict waits for QA's report (due 23:00).
