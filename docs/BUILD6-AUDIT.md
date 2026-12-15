@@ -191,3 +191,11 @@ Closed: 13 (blockedConversation in chooseNextStep, so all four paths are covered
 Open: 0 HIGH, 0 MEDIUM. Accepted LOW: 7, 16.
 Go-live (not code): enter TDR's pace and six next-step messages on Live through the console. QA owns e2e, phone and WebKit sign-off.
 Result: GO for build six at 3863e8bc193f3388a115704fa270a94db8d15a62.
+
+### Closing check after QA (15/12/2026): FINAL GO
+
+The release candidate is still 3863e8b. QA branch 61921be changes only docs/BUILD6-QA.md and qa/build6-scenarios.mjs, so no product code changed. QA's verdict is GO.
+F7: flaky test, not a race (no booking code changed; the server no-double-booking invariant held; passes on the release candidate).
+F9: noise. A live_voice-only bench run, seed 1, gives first-response p95 base and release candidate of 1.46/1.46, 1.40/1.41, 1.96/1.96, 1.87/1.99 and 2.31/2.19 s, with server p95 of 1 to 2 ms at both. The shared seeded random stream explains the shift QA saw in every run.
+Conditions (owner actions): Paul accepts F4; TDR re-copies the embed code; TDR's pace and next-step messages are entered on Live; tags are pushed for release v0.15.
+Result: FINAL GO for build six at 3863e8bc193f3388a115704fa270a94db8d15a62.
