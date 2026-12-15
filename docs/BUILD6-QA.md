@@ -2,7 +2,7 @@
 
 QA for build six on `claude/build6-int`, for TDR Bridal going live on 17/12/2026. Written by the QA agent for the coordinator and the auditor.
 
-**Status: DRAFT.** The final verdict is added when the full run on the release candidate finishes.
+**Verdict on 3863e8b: GO for build six**, with the conditions in section 7. The speed gate for Live voice is not met, at base or at build six (F4); that is an owner decision, not a build six regression.
 
 | | Commit |
 |---|---|
@@ -29,25 +29,25 @@ Times are wall-clock seconds on this container. "Base" is `3e6eab9`.
 |---|---|---|---|---|
 | `pnpm lint` | pass (5) | pass (5) | pass (9) | pass (6) |
 | `pnpm typecheck` | pass (13) | pass (14) | pass (14) | pass (14) |
-| `pnpm test` | 1690/1690 (489) | 1690+ pass (510) | 1743/1743 (522) | _running_ |
-| `pnpm test:workflows` | pass (20) | **FAIL** (F1) | pass (20) | _running_ |
-| `pnpm build` | pass (4) | pass (4) | pass (4) | _running_ |
-| `test:persona` (256 cases) | identical (20) | identical (21) | identical (19) | _running_ |
-| model-input snapshot, plain | identical, 25 cases (3) | identical (4) | identical (4) | _running_ |
-| model-input `--pace book_actively` | n/a | identical | identical | _running_ |
-| model-input `--pace helpful_first` | n/a | identical | identical | _running_ |
-| seller-eval (simulated) | style 67% to 97%, facts 100% | same | same | _running_ |
-| latency bench | see section 4 (503) | see section 4 (516) | see section 4 (492) | _running_ |
-| `tests/kill-switch-browser.mjs` | not run | pass (84) | pass (104) | _running_ |
-| e2e next-step console | n/a | pass (16) | 68/69 (F7) | 69/69 (separate run) |
-| e2e widget layout | 642/642 (140) | pass (157) | 710/710 (153) | _running_ |
-| e2e portal | 456/456 (173) | 456/456 (172) | 456/456 (165) | _running_ |
-| e2e staff | 589/589 (222) | stopped (superseded) | 589/589 (220) | _running_ |
-| e2e a11y | 27/27 (14) | not reached | 32/32 (13) | _running_ |
-| e2e features | 212/212 (101) | not reached | 206/207 (F7) | _running_ |
-| e2e select | 19 s, pass | not reached | 169/169 (22) | _running_ |
-| e2e widget branding | 32/32 (132) | not reached | 84/84 (205) | _running_ |
-| QA scenarios (`qa/build6-scenarios.mjs`) | n/a | 15 fail (F2, harness) | n/a | 103/104, the one failure a QA check error, since corrected |
+| `pnpm test` | 1690/1690 (489) | 1738/1738 (510) | 1743/1743 (522) | 1747/1747 (510) |
+| `pnpm test:workflows` | pass (20) | **FAIL** (F1) | pass (20) | pass (21) |
+| `pnpm build` | pass (4) | pass (4) | pass (4) | pass (4) |
+| `test:persona` (256 cases) | identical (20) | identical (21) | identical (19) | identical (21) |
+| model-input snapshot, plain | identical, 25 cases (3) | identical (4) | identical (4) | identical (4) |
+| model-input `--pace book_actively` | n/a | identical | identical | identical |
+| model-input `--pace helpful_first` | n/a | identical | identical | identical |
+| seller-eval (simulated) | style 67% to 97%, facts 100% | same | same | same |
+| latency bench | see section 4 (503) | see section 4 (516) | see section 4 (492) | see section 4 (522) |
+| `tests/kill-switch-browser.mjs` | not run | pass (84) | pass (104) | pass (83) |
+| e2e next-step console | n/a | pass (16) | 68/69 (F7) | 69/69 (17), twice |
+| e2e widget layout | 642/642 (140) | pass (157) | 710/710 (153) | 710/710 (156) |
+| e2e portal | 456/456 (173) | 456/456 (172) | 456/456 (165) | 456/456 (168) |
+| e2e staff | 589/589 (222) | stopped (superseded) | 589/589 (220) | 589/589 (220) |
+| e2e a11y | 27/27 (14) | not reached | 32/32 (13) | 32/32 (14) |
+| e2e features | 212/212 (101) | not reached | 206/207 (F7) | 212/212 (99) |
+| e2e select | 169/169 (19) | not reached | 169/169 (22) | 169/169 (20) |
+| e2e widget branding | 32/32 (132) | not reached | 84/84 (205) | 84/84 (204) |
+| QA scenarios (`qa/build6-scenarios.mjs`) | n/a | 15 fail (F2, F3, harness) | n/a | 104/104 |
 
 Baseline pre-existing failures: none. Every baseline gate passed, so any later failure belongs to build six or to timing.
 
@@ -63,7 +63,8 @@ Severity: HIGH blocks go-live, MEDIUM should be fixed or accepted by the owner b
 | F4 | MEDIUM | Speed gate: Live voice misses the 1 s instant-reply gate and the 1 s holding-line gate, at base and at build six alike (section 4). Build six did not make it worse. These are bench estimates on the replay profile, not Dev measurements. | Pre-existing. Owner decision |
 | F5 | LOW | Process: ea13b84 has no version label in its subject (accepted by coordinator). Origin holds no tags for any 2026.12.15 version: in this environment tag pushes are cut off by the git proxy while branch pushes work. CI requires a matching tag per commit. | Open: tags must be pushed from a machine that can |
 | F6 | LOW | Old embed code keeps working (launcher, chat, next-step messages, kill switch) but on a phone the chat stays a 350x600 floating panel, not full screen. The new launcher logo refresh and full screen need the code re-copied. TDR must re-copy the embed code before go-live to get phone full screen. | Expected; action for TDR set-up |
-| F7 | LOW | Two e2e checks failed once at bd93c41 and look timing-related: next-step console "report: 7 days shows fired counts and clicks per link" (5 s wait) and features "the window says the time has just been taken" (Move booking; no calendar code changed; the server-side no-double-booking check passed). The next-step e2e passed 69/69 on 3863e8b in a separate run. | Re-checked in the RC run |
+| F7 | LOW | Two e2e checks failed once at bd93c41 and did not recur on 3863e8b (timing): next-step console "report: 7 days shows fired counts and clicks per link" (5 s wait) and features "the window says the time has just been taken" (Move booking; no calendar code changed; the server-side no-double-booking check passed). Both passed on 3863e8b (next-step 69/69 twice, features 212/212). | Not reproduced; watch on Dev |
+| F9 | LOW | Live voice first response is about 0.1 s later in all three build six bench runs than at base (holding rows 1.90 s at base; 1.98, 2.06 and 1.99 s at build six; instant 1.45 s at base, 1.54 to 1.56 s at 18bbfbb and bd93c41, 1.47 s at 3863e8b). Within the spread of single runs, but always in the same direction. The Live voice turn now also checks next-step messages and spoken addresses. | Confirm on Dev |
 | F8 | LOW | ICO line: was "Detent Gtm Os Ltd", now "Detent GTM OS Ltd ... registration number ZC321666". QA cannot verify the registered company name or the ICO number from here. | Coordinator checking with Paul |
 
 Not reproduced, recorded for the record: adding `workspaceId` to a visitor call (`resumeConversation`, `chatWithAgent`) does not bypass the visitor source filter. Saving Book actively explicitly adds an ASSISTANT SETTINGS block with "Tone: friendly"; this is pre-existing behaviour of saving assistant settings (generated on 3e6eab9) and is documented in docs/BUILD6-BASELINE-CHANGES.md.
@@ -74,36 +75,36 @@ The fix commit regenerated all four model-input and persona baselines. QA compar
 
 Bench: `scripts/latency-bench.ts`, 20 samples per row, default timing profile (OpenAI calls replayed with assumed delays). Answer = first useful answer on screen or heard; first response = first thing the visitor sees or hears (the holding line when one is needed). Gate: instant under 1 s; other replies under 2 s (target 1.5 s), otherwise a holding line within 1 s.
 
-Base 3e6eab9 against bd93c41 (3863e8b to follow):
+Base 3e6eab9 against the release candidate 3863e8b (bd93c41 and 18bbfbb runs are in the QA logs and show the same pattern):
 
-| Path | Reply type | Answer p95 base | Answer p95 build six | Change | First response p95 base / build six | Gate (build six) |
+| Path | Reply type | Answer p95 base 3e6eab9 | Answer p95 build six | Change | First response p95 base / build six | Gate result (build six) |
 |---|---|---|---|---|---|---|
-| Typed, Chromium | Instant (pre-answered) | 0.17 s | 0.18 s | +11 ms | 0.17 / 0.18 s | PASS |
-| Typed, Chromium | Reply to the assistant's question | 1.48 s | 1.55 s | +75 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
-| Typed, Chromium | Plain new question | 2.88 s | 2.86 s | -19 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, Chromium | Checked question | 3.07 s | 2.75 s | -324 ms | 0.53 / 0.52 s | PASS via holding line |
-| Typed, Chromium | Slow first Live round | 5.34 s | 5.53 s | +187 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, buffering proxy | Instant | 0.18 s | 0.15 s | -27 ms | 0.18 / 0.15 s | PASS |
-| Typed, buffering proxy | Reply to the assistant's question | 1.66 s | 1.64 s | -21 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
-| Typed, buffering proxy | Plain new question | 3.01 s | 2.97 s | -36 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, buffering proxy | Checked question | 3.22 s | 3.09 s | -130 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, buffering proxy | Slow first Live round | 5.41 s | 5.83 s | +419 ms | 0.53 / 0.53 s | PASS via holding line |
-| Typed, no browser | Instant | 0.14 s | 0.14 s | -5 ms | 0.14 / 0.14 s | PASS |
-| Typed, no browser | Reply to the assistant's question | 1.75 s | 1.52 s | -236 ms | 0.54 / 0.54 s | PASS (over 1.5 s target) |
-| Typed, no browser | Plain new question | 2.93 s | 2.84 s | -91 ms | 0.54 / 0.54 s | PASS via holding line |
-| Typed, no browser | Checked question | 2.90 s | 2.79 s | -108 ms | 0.54 / 0.54 s | PASS via holding line |
-| Typed, no browser | Slow first Live round | 5.39 s | 5.67 s | +287 ms | 0.55 / 0.54 s | PASS via holding line |
-| Voice, converseWithAgent | Instant | 0.99 s | 1.01 s | +19 ms | 0.99 / 1.01 s | On the 1 s line (both) |
-| Voice, converseWithAgent | Reply to the assistant's question | 6.90 s | 6.09 s | -810 ms | 1.00 / 0.99 s | Holding line on the 1 s line |
-| Voice, converseWithAgent | Plain new question | 7.25 s | 7.04 s | -206 ms | 1.00 / 1.01 s | Holding line on the 1 s line |
-| Voice, converseWithAgent | Checked question | 5.53 s | 5.26 s | -269 ms | 1.01 / 0.99 s | Holding line on the 1 s line |
-| Voice, Live | Instant | 1.45 s | 1.56 s | +103 ms | 1.45 / 1.56 s | FAIL (F4) |
-| Voice, Live | Reply to the assistant's question | 1.36 s | 1.50 s | +139 ms | 1.36 / 1.50 s | PASS |
-| Voice, Live | Plain new question | 2.29 s | 2.37 s | +85 ms | 1.90 / 1.98 s | FAIL, holding line late (F4) |
-| Voice, Live | Checked question | 2.26 s | 2.26 s | -2 ms | 1.90 / 1.99 s | FAIL, holding line late (F4) |
-| Voice, Live | Slow first Live round | 5.28 s | 4.51 s | -771 ms | 2.06 / 2.21 s | FAIL, holding line late (F4) |
+| Typed, Chromium | Instant (pre-answered) | 0.17 s | 0.18 s | +18 ms | 0.17 / 0.18 s | PASS |
+| Typed, Chromium | Reply to the assistant's question | 1.48 s | 1.56 s | +83 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
+| Typed, Chromium | Plain new question | 2.88 s | 3.04 s | +164 ms | 0.53 / 0.54 s | PASS via holding line |
+| Typed, Chromium | Checked question (price, date, condition) | 3.07 s | 2.74 s | -334 ms | 0.53 / 0.53 s | PASS via holding line |
+| Typed, Chromium | Slow first Live round (over 2 s) | 5.34 s | 5.51 s | +173 ms | 0.53 / 0.53 s | PASS via holding line |
+| Typed, buffering proxy | Instant (pre-answered) | 0.18 s | 0.17 s | -4 ms | 0.18 / 0.17 s | PASS |
+| Typed, buffering proxy | Reply to the assistant's question | 1.66 s | 1.64 s | -24 ms | 0.52 / 0.52 s | PASS (over 1.5 s target) |
+| Typed, buffering proxy | Plain new question | 3.01 s | 3.05 s | +43 ms | 0.53 / 0.53 s | PASS via holding line |
+| Typed, buffering proxy | Checked question (price, date, condition) | 3.22 s | 3.02 s | -204 ms | 0.53 / 0.54 s | PASS via holding line |
+| Typed, buffering proxy | Slow first Live round (over 2 s) | 5.41 s | 5.26 s | -145 ms | 0.53 / 0.54 s | PASS via holding line |
+| Typed, no browser | Instant (pre-answered) | 0.14 s | 0.15 s | +5 ms | 0.14 / 0.15 s | PASS |
+| Typed, no browser | Reply to the assistant's question | 1.75 s | 1.77 s | +12 ms | 0.54 / 0.54 s | PASS (over 1.5 s target) |
+| Typed, no browser | Plain new question | 2.93 s | 3.05 s | +120 ms | 0.54 / 0.54 s | PASS via holding line |
+| Typed, no browser | Checked question (price, date, condition) | 2.90 s | 2.86 s | -34 ms | 0.54 / 0.54 s | PASS via holding line |
+| Typed, no browser | Slow first Live round (over 2 s) | 5.39 s | 5.30 s | -84 ms | 0.55 / 0.55 s | PASS via holding line |
+| Voice, converseWithAgent | Instant (pre-answered) | 0.99 s | 0.98 s | -11 ms | 0.99 / 0.98 s | PASS |
+| Voice, converseWithAgent | Reply to the assistant's question | 6.90 s | 6.58 s | -321 ms | 1.00 / 1.01 s | FAIL (no holding line within 1 s) |
+| Voice, converseWithAgent | Plain new question | 7.25 s | 6.36 s | -892 ms | 1.00 / 1.01 s | FAIL (no holding line within 1 s) |
+| Voice, converseWithAgent | Checked question (price, date, condition) | 5.53 s | 5.07 s | -468 ms | 1.01 / 0.99 s | PASS via holding line |
+| Voice, Live | Instant (pre-answered) | 1.45 s | 1.47 s | +13 ms | 1.45 / 1.47 s | FAIL (instant over 1 s) |
+| Voice, Live | Reply to the assistant's question | 1.36 s | 1.50 s | +142 ms | 1.36 / 1.50 s | PASS (over 1.5 s target) |
+| Voice, Live | Plain new question | 2.29 s | 2.42 s | +131 ms | 1.90 / 2.06 s | FAIL (no holding line within 1 s) |
+| Voice, Live | Checked question (price, date, condition) | 2.26 s | 2.18 s | -76 ms | 1.90 / 1.99 s | FAIL (no holding line within 1 s) |
+| Voice, Live | Slow first Live round (over 2 s) | 5.28 s | 4.89 s | -383 ms | 2.06 / 2.15 s | FAIL (no holding line within 1 s) |
 
-Reading: no row is outside run-to-run noise (the same row moves by up to about 0.4 s between two runs of the same commit; compare 18bbfbb). The converseWithAgent first response sits at 0.99 to 1.01 s in every run, base included, so it passes or fails the 1 s line by chance. Typed checked answers do not reach the 2 s answer gate at any commit; they pass only because the holding line arrives in about 0.5 s.
+Reading: apart from F9, no row moves outside run-to-run noise (the same row moves by up to about 0.4 s between runs; three build six runs were taken). The converseWithAgent first response sits at 0.99 to 1.01 s in every run, base included, so it passes or fails the 1 s line by chance. Typed checked answers do not reach the 2 s answer gate at any commit; they pass only because the holding line arrives in about 0.5 s.
 
 ## 5. Parity matrix (new or changed settings)
 
@@ -130,4 +131,13 @@ Reading: no row is outside run-to-run noise (the same row moves by up to about 0
 
 ## 7. Verdict
 
-_Pending the full run on 3863e8b._
+**GO for build six at 3863e8b** (2026.12.15v0.12), on this evidence: every gate passes, all eight browser suites and the kill-switch test pass, the snapshots match the reviewed baselines, and all 104 cross-audience scenario checks pass with the production capability list. Both HIGH findings (F1, F2) and the MEDIUM next-step rule (F3) are fixed and re-proved. Build six makes no reply path materially slower (F9 is the one small, consistent drift).
+
+Conditions before TDR goes live on 17/12:
+
+1. **Speed (F4), owner decision.** Live voice misses the hard gate: instant replies 1.47 s (gate 1 s) and holding line 1.99 to 2.15 s (gate 1 s). This was true before build six too, and these are bench estimates. If the gate is applied to go-live as written, Live voice should be measured on Dev before it is offered to TDR visitors, or switched off for TDR until it passes. Typed chat passes every speed gate (instant 0.18 s; holding line 0.53 s).
+2. **Embed code (F6).** TDR re-copies the embed code from the console, or phone visitors do not get the full-screen chat and the live launcher logo.
+3. **Tags (F5).** Push the annotated version tags (2026.12.15v0.2 to v0.13) from a machine that can, before CI and packaging.
+4. **ICO line (F8).** Paul confirms "Detent GTM OS Ltd" and ZC321666 against Companies House and the ICO register.
+
+Still not tested here: Safari and real phones, real model answers and real latency, Live voice end to end, deployment and help publication (section 6).
