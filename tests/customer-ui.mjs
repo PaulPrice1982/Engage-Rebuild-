@@ -1255,13 +1255,19 @@ console.log('9 small talk staff rule checks passed.');
    ok(!moveIn(ea)&&calWords(ea).includes(OFF)&&calNodes(ea).find(n=>n.type==='BookingMoveSwitch')?.props.enabled===false,'a workspace saved with the switch off hides Move booking');}
   // The switch itself: labelled, explained in one line, saved through the calendar, refused changes shown as an alert.
   {const sent=[];const savedWith=[];let refuse='';
-   const switchView=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{base44:{functions:{invoke:async(name,body)=>{sent.push({name,...body});if(refuse)throw Object.assign(new Error('Request failed'),{response:{data:{error:refuse}}});return {data:{enabled:body.on,changed:{at:'2026-12-15T12:00:00.000Z',by:'owner@example.invalid'}}};}}}});
+   const switchView=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{Switch:'Switch',base44:{functions:{invoke:async(name,body)=>{sent.push({name,...body});if(refuse)throw Object.assign(new Error('Request failed'),{response:{data:{error:refuse}}});return {data:{enabled:body.on,changed:{at:'2026-12-15T12:00:00.000Z',by:'owner@example.invalid'}}};}}}});
    const sp={workspace:ws,enabled:true,changed:{at:'2026-12-14T09:30:00.000Z',by:'admin@example.invalid'},onSaved:(enabled,changed)=>savedWith.push({enabled,changed})};
-   let st=switchView.render(sp);const input=()=>calNodes(st).find(n=>n.type==='input'&&n.props.role==='switch');
-   ok(input()?.props.type==='checkbox'&&input().props.checked===true&&!input().props.disabled&&calWords(st).includes('Let your team move bookings')&&calWords(st).includes('Moving bookings'),'the switch is a labelled on/off control, on by default');
+   // Changed (15/12/2026 QA, item 3): the switch was a 16px checkbox given role="switch", and this test asserted exactly
+   // that (an input of type checkbox), so it was wrong once the console's own Switch component (src/components/ui/
+   // switch.jsx, a Radix switch) is used. It now checks the Switch, its name and the 44px clickable label.
+   let st=switchView.render(sp);const input=()=>calNodes(st).find(n=>n.type==='Switch');
+   const nameNode=()=>calNodes(st).find(n=>n.props?.id===input()?.props['aria-labelledby']);
+   const label=()=>calNodes(st).find(n=>n.type==='label'&&n.props.htmlFor===input()?.props.id);
+   ok(input()?.props.checked===true&&!input().props.disabled&&!calNodes(st).some(n=>n.type==='input')&&calWords(nameNode())==='Let your team move bookings'&&calWords(st).includes('Moving bookings'),'the switch is the console\'s Switch component, named "Let your team move bookings", on by default');
+   ok(/\bmin-h-11\b/.test(label()?.props.className||'')&&/cursor-pointer/.test(label().props.className)&&calNodes(label()).includes(input()),'the whole label is clickable (it holds the switch) and at least 44px tall');
    ok(calWords(st).includes('Owners and admins can move a confirmed booking to another free time, and the visitor is emailed the new time.')&&calWords(st).includes('Last changed 14/12/2026 09:30 by admin@example.invalid.'),'the switch explains itself in one line and says who changed it last, in UK dates');
    ok(input().props['aria-describedby']&&calNodes(st).some(n=>n.props?.id===input().props['aria-describedby']),'the explanation is linked to the switch for screen readers');
-   await input().props.onChange({target:{checked:false}});st=switchView.render(sp);
+   await input().props.onCheckedChange(false);st=switchView.render(sp);
    ok(sent.at(-1)?.name==='manageInternalCalendar'&&sent.at(-1).action==='setMoveSwitch'&&sent.at(-1).on===false&&sent.at(-1).workspaceId===ws.id,'switching it off is saved through the calendar');
    // Changed (15/12/2026 QA, item 1): the confirmation was "Saved." plus the same sentence as the Off line directly above
    // it, so the card said it twice. The test asserted that duplicated wording, so it was wrong; the confirmation is
@@ -1270,13 +1276,13 @@ console.log('9 small talk staff rule checks passed.');
    st=switchView.render({...sp,enabled:false});
    ok(savedWith.at(-1)?.enabled===false&&calWords(notice())==='Saved.'&&calWords(st).split('Move booking is hidden on Calendar and Leads, and no booking can be moved.').length===2,'the change is passed on and confirmed with just "Saved.", and the effect is said once');
    refuse='Only the business\'s owner or an admin can switch moving bookings on or off.';
-   await input().props.onChange({target:{checked:false}});st=switchView.render(sp);
+   await input().props.onCheckedChange(false);st=switchView.render(sp);
    ok(calNodes(st).some(n=>n.props?.role==='alert'&&calWords(n)===refuse)&&savedWith.length===1,'a refused change is shown as an alert and nothing is passed on');
    refuse='';
-   await input().props.onChange({target:{checked:true}});st=switchView.render({...sp,enabled:true});
+   await input().props.onCheckedChange(true);st=switchView.render({...sp,enabled:true});
    ok(savedWith.at(-1)?.enabled===true&&calWords(notice())==='Saved.'&&calWords(st).split('Move booking is offered on Calendar and Leads').length===2,'switching it back on is confirmed with just "Saved." too');
-   const ro=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{base44:{functions:{invoke:async()=>assert.fail('read-only never saves')}}});
-   const rt=ro.render({workspace:ws,enabled:false,readOnly:true});const roInput=calNodes(rt).find(n=>n.type==='input'&&n.props.role==='switch');
+   const ro=mount('src/components/calendar/BookingMoveSwitch.jsx','BookingMoveSwitch',{Switch:'Switch',base44:{functions:{invoke:async()=>assert.fail('read-only never saves')}}});
+   const rt=ro.render({workspace:ws,enabled:false,readOnly:true});const roInput=calNodes(rt).find(n=>n.type==='Switch');
    ok(roInput?.props.disabled===true&&roInput.props.checked===false&&calWords(rt).includes('This is the customer\'s choice. Only the business\'s owner or an admin can change it.')&&calWords(rt).includes('Off: Move booking is hidden on Calendar and Leads'),'read-only (Detent staff): the switch shows the customer\'s setting, cannot be changed and says why');}
   const calls=[];let movedMessage='';
   const times={timezone:z,zone:'UK time',date:'2030-01-07',current:{label:'Monday 7 January at 11:00'},times:[{start:'2030-01-08T14:00:00.000Z',label:'Tuesday 8 January at 14:00'},{start:'2030-01-08T15:00:00.000Z',label:'Tuesday 8 January at 15:00'}]};

@@ -801,6 +801,9 @@ const PHASES=[
   check(await other.getByRole('heading',{name:'Moving bookings'}).isVisible()&&await toggle.isChecked()&&await toggle.isEnabled(),'Calendar shows "Let your team move bookings" under Moving bookings, on');
   const card=other.locator('[data-booking-move-switch]');
   check((await card.innerText()).includes('Owners and admins can move a confirmed booking to another free time, and the visitor is emailed the new time.'),'the switch is explained in one line');
+  // 15/12/2026 QA, item 3: the console's switch (not a checkbox), its whole label clickable and at least 44px tall.
+  const switchLabel=card.locator('[data-move-switch-label]'),labelBox=await switchLabel.boundingBox();
+  check(await card.locator('input[type=checkbox]').count()===0&&(await toggle.getAttribute('aria-checked'))==='true'&&labelBox&&labelBox.height>=44,'the switch is a real on/off switch with a tap target at least 44px tall',JSON.stringify(labelBox));
   await toggle.click();
   await card.getByRole('status').filter({hasText:'Saved.'}).waitFor({timeout:15000}).catch(()=>{});
   // Changed (15/12/2026 QA, item 1): this asserted "Saved." followed by the Off sentence, which repeated the Off line
@@ -840,7 +843,8 @@ const PHASES=[
   check(Date.parse(row.start)===Date.parse(tess.start)&&!row.movedFrom&&mails()===0,'nothing moved and no email was sent',JSON.stringify({start:row.start,movedFrom:row.movedFrom,mails:mails()}));
   // Switched back on from Calendar: Move booking is offered again and a move works.
   const toggleAgain=other.getByRole('switch',{name:/Let your team move bookings/});
-  await toggleAgain.scrollIntoViewIfNeeded();await toggleAgain.click();
+  // Switched back on by its label text rather than the switch itself: the whole label is clickable.
+  await toggleAgain.scrollIntoViewIfNeeded();await other.locator('[data-move-switch-label] strong').click();
   await other.locator('[data-booking-move-switch]').getByRole('status').filter({hasText:'Saved.'}).waitFor({timeout:15000}).catch(()=>{});
   check(await toggleAgain.isChecked()&&(await listed()).moveEnabled===true,'switching it back on is saved');
   const again=await calendarBooking(other,tess.name);await again.click();
