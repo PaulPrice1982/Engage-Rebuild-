@@ -52,13 +52,17 @@ export default async function(req){
     // holding cue it has seen (cueAfter). Clips not yet held, and a new cue, end the wait at once.
     // holdingFailed: a holding clip could not play in the browser; clips are not offered again in this call.
     if(body.holdingFailed===true&&entry.live)entry.holdingFailedNow?.();
+    // holdingLed: this widget starts the holding line itself on the visitor's speech stopping (browser-led) and tells
+    // the server when it has (holdingPlayed). Only a widget that holds the clips can lead.
+    if(body.holdingLed===true&&entry.live&&!entry.holdingFailed)entry.holdingLed=true;
+    if(body.holdingPlayed===true&&entry.live)entry.holdingPlayedNow?.();
     if(body.holdingLoaded===true&&entry.live&&!entry.holdingFailed&&(entry.holdingClips||[]).length)entry.clipsDelivered=true;
     const offerClips=body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length>0;
     const fresh=()=>entry.closed||!!entry.error||entry.turns.some(t=>t.seq>Number(body.after||0))||(entry.audio||[]).some(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration())||(body.audioGeneration!==undefined&&Number(body.audioGeneration)!==generation())
      ||(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0))||offerClips;
     if(waitMs&&entry.wait&&!fresh()){await entry.wait(waitMs);body.waited=true;}
    }
-   const local=body.action==='status'&&entry.live?{...(body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length?{holdingClips:entry.holdingClips}:{}),...(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0)?{holdingCue:entry.holdingCue}:{})}:{};
+   const local=body.action==='status'&&entry.live?{...(body.holdingLoaded===false&&!entry.holdingFailed&&(entry.holdingClips||[]).length?{holdingClips:entry.holdingClips,holdingOrder:entry.holdingOrder||[],holdingAfterMs:entry.holdingAfterMs}:{}),...(Number(entry.holdingCue?.seq)>Number(body.cueAfter||0)?{holdingCue:entry.holdingCue}:{})}:{};
    return Response.json({waited:body.waited===true,closed:entry.closed,error:entry.error,notice:entry.notice||null,endReason:entry.endReason||'',switchedOff:entry.switchedOff===true,audioError:entry.audioError,voiceState:entry.voiceState,seq:entry.seq,turns:entry.turns.filter(t=>t.seq>Number(body.after||0)),audioGeneration:generation(),audioClips:(entry.audio||[]).filter(clip=>clip.seq>Number(body.audioAfter||0)&&clip.generation===clipGeneration()),...local});
   }
   if((realtime||(!engine&&auth.workspace.voice_provider!=='elevenlabs'))&&(typeof body.sdp!=='string'||body.sdp.length>64000||!body.sdp.startsWith('v=0')||!body.sdp.includes('m=audio')||!body.sdp.includes('m=application')))return Response.json({error:'A valid audio connection is required.'},{status:400});
