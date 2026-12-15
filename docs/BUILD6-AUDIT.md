@@ -211,3 +211,15 @@ Speed audit focus:
 - no checks or prompt rules removed;
 - tenant-safe, kill-switch-aware pre-warming;
 - help that states only measured speeds.
+
+### Zero-tolerance standard (Paul, 15/12/2026, about 18:16)
+
+- No LOW is accepted by default. Each item is fixed or named to Paul with its risk.
+- Flaky tests count as defects.
+- Anything unverifiable is listed as "not verified", with the check it needs.
+
+F7 re-ruled. F7-R, MEDIUM, a pre-existing product defect: MoveBookingDialog.jsx:52 shows the 409 "time has just been taken" error, then await load(date), and load() clears the error (line 44). The message vanishes once the times reload. The e2e passes or fails depending on that timing.
+Fix:
+- keep the error through the reload;
+- make the e2e assert that the alert is still present after the reload.
+Reopened as named items for Paul: 7 and 16 (tags and version subjects), QA F6 (old embed on phones), 9 (TDR Live set-up), plus the not-verified list.
