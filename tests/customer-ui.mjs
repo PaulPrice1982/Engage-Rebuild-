@@ -28,7 +28,8 @@ const withRangeSelection=source=>/import \{\s*useRangeSelection\s*\}/.test(sourc
 // the API), so that module is inlined first and branding.js's import line and re-export list are dropped.
 const inlineModule=file=>fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export \{[^}]*\};\r?\n/gm,'').replace(/\bexport (?=const|function)/g,'');
 // Build six: the ICO registration line is inlined the same way (src/lib/icoRegistration.js, no imports).
-const withBranding=source=>(/from '@\/lib\/icoRegistration';/.test(source)?inlineModule('src/lib/icoRegistration.js')+'\n':'')+(/from '\.\/branding';/.test(source)?inlineModule('server/shared/widget-colours.mjs')+'\n'+inlineModule('src/components/widget/branding.js')+'\n'+source:source);
+// Build six (audit P1): the visitor forms word their date boxes with src/lib/dateWords.js (no imports), inlined the same way.
+const withBranding=source=>(/from '@\/lib\/dateWords';/.test(source)?inlineModule('src/lib/dateWords.js')+'\n':'')+(/from '@\/lib\/icoRegistration';/.test(source)?inlineModule('src/lib/icoRegistration.js')+'\n':'')+(/from '\.\/branding';/.test(source)?inlineModule('server/shared/widget-colours.mjs')+'\n'+inlineModule('src/components/widget/branding.js')+'\n'+source:source);
 function mount(file,name,globals){
  const slots=[];let cursor=0,effects=[];
  const changed=(old,deps)=>!old||deps.some((value,i)=>value!==old[i]);
@@ -227,6 +228,12 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  const valueOf=label=>nodes(formTree).find(n=>n.type==='label'&&words(n).startsWith(label))?.children.flatMap(nodes).find(n=>n.type==='input')?.props.value;
  check(valueOf('Name')==='Jane Example'&&valueOf('Email address')==='jane@example.invalid'&&valueOf('Phone number')==='07700 900123','the callback form opens filled with the typed details');
  check(words(formTree).includes('We have added the details you gave in the chat. Please check them.'),'the visitor is asked to check the filled details');
+ // Build six (audit P1): the appointment and callback form words its date boxes in UK form too.
+ {const dated=mount('src/components/widget/BdCallbackForm.jsx','BdCallbackForm',{base44:{functions:{invoke:async()=>({data:{config:{fields:[{key:'wedding_date',label:'Wedding date',type:'date',required:false,max_length:10}],privacy_text:'Privacy',duration:15,timezone:'Europe/London'}}})}},crypto:{randomUUID:()=>'key'}});
+  let datedTree=dated.render(formProps);await flush();datedTree=dated.render(formProps);datedTree=dated.render(formProps);
+  const dateInput=nodes(datedTree).find(n=>n.props?.field?.type==='date');check(dateInput&&!nodes(datedTree).some(n=>n.props?.['data-date-words']!==undefined),'audit P1: the callback form\'s empty date box shows no date words');
+  dateInput?.props.onChange('2027-06-12');datedTree=dated.render(formProps);
+  check(nodes(datedTree).some(n=>n.props?.['data-date-words']!==undefined&&words(n)==='Saturday 12 June 2027'),'audit P1: the callback form shows the date in UK words under the box');}
  // Go-live rehearsal R1: on a plain http:// retailer page crypto.randomUUID is undefined (secure contexts only), and the
  // callback form called it unguarded, so "Talk to a person" blanked the whole widget. It must render with no randomUUID,
  // and with no crypto at all; the request key is still a version 4 UUID.
@@ -270,7 +277,9 @@ await answer({detailsRequired:true,qualifiedForHandoff:true,requestType:'appoint
  check(sentEnquiry[0]?.name==='manageCallbacks'&&sentEnquiry[0].body.action==='context','the enquiry form reads the shop\'s questions and appointment types');
  const typeBox=nodes(extraTree).find(n=>n.type==='select'&&n.props['aria-label']==='Appointment type'),dateBox=nodes(extraTree).find(n=>n.type==='input'&&n.props['aria-label']==='Wedding date');
  check(typeBox&&words(typeBox).includes('Fitting')&&dateBox?.props.type==='date'&&dateBox.props.required===true,'the enquiry form shows the appointment type and the wedding date');
- typeBox.props.onChange({target:{value:'Fitting'}});dateBox.props.onChange({target:{value:'2027-06-12'}});extraTree=extraForm.render(extraProps);
+ check(!nodes(extraTree).some(n=>n.props?.['data-date-words']!==undefined),'audit P1: an empty wedding date shows no date words');
+typeBox.props.onChange({target:{value:'Fitting'}});dateBox.props.onChange({target:{value:'2027-06-12'}});extraTree=extraForm.render(extraProps);
+ check(nodes(extraTree).some(n=>n.props?.['data-date-words']!==undefined&&words(n)==='Saturday 12 June 2027'),'audit P1: the wedding date is also shown in UK words under the box');
  await nodes(extraTree).find(n=>n.type==='form').props.onSubmit({preventDefault(){},currentTarget:{}});await flush();
  const lead=sentEnquiry.find(c=>c.name==='manageLeadRequest');
  check(lead&&lead.body.appointmentType==='Fitting'&&lead.body.answers?.wedding_date==='2027-06-12','the type and the wedding date are sent with the request');

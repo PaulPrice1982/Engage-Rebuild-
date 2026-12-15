@@ -1,6 +1,8 @@
 import {useEffect,useState} from 'react';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
 import {Button} from '@/components/ui/button';
+// Build six (audit P1): a date box shows its value in the browser's own format, so the date is also given in UK words.
+import {dateWords} from '@/lib/dateWords';
 
 export default function RequestDetailsEditor({form,busy,onSave}){
  const [open,setOpen]=useState(false),[values,setValues]=useState({}),[saving,setSaving]=useState(false),[error,setError]=useState(''),[editingVersion,setEditingVersion]=useState(form.version);
@@ -14,7 +16,7 @@ export default function RequestDetailsEditor({form,busy,onSave}){
      :field.type==='single_select'?<select className={input} required={field.required} value={values[field.key]||''} onChange={event=>setValues({...values,[field.key]:event.target.value})}><option value="">Choose</option>{field.options.map(option=><option key={option} value={option}>{option}</option>)}</select>
      :field.type==='multi_select'?<span className="block space-y-2">{field.options.map(option=><span key={option} className="flex items-center gap-2"><input type="checkbox" checked={(values[field.key]||[]).includes(option)} onChange={event=>setValues({...values,[field.key]:event.target.checked?[...(values[field.key]||[]),option]:(values[field.key]||[]).filter(value=>value!==option)})}/>{option}</span>)}</span>
      :field.type==='long_text'?<textarea className={input} rows={3} required={field.required} maxLength={field.maxLength||2000} value={values[field.key]||''} onChange={event=>setValues({...values,[field.key]:event.target.value})}/>
-     :<input className={input} type={field.type==='email'?'email':field.type==='phone'?'tel':field.type==='date'?'date':'text'} autoComplete="off" required={field.required} maxLength={field.maxLength||300} value={values[field.key]||''} onChange={event=>setValues({...values,[field.key]:event.target.value})}/>}</label>)}
+     :<input className={input} type={field.type==='email'?'email':field.type==='phone'?'tel':field.type==='date'?'date':'text'} autoComplete="off" required={field.required} maxLength={field.maxLength||300} value={values[field.key]||''} onChange={event=>setValues({...values,[field.key]:event.target.value})}/>}{field.type==='date'&&dateWords(values[field.key])&&<span data-date-words="" className="block text-xs text-muted-foreground">{dateWords(values[field.key])}</span>}</label>)}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={saving} onClick={()=>setOpen(false)}>Cancel</Button><Button disabled={saving||busy}>{saving?'Saving…':'Save changes'}</Button></div>
    </form></DialogContent></Dialog>
  </>;

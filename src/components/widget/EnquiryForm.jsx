@@ -1,5 +1,7 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
+// Build six (audit P1): a date box shows its value in the browser's own format, so the date is also given in UK words.
+import {dateWords} from '@/lib/dateWords';
 // The details this form has a box for; server messages for these appear under the box.
 const SHOWN=['name','email','phone'];
 // The server records the shop's own time zone on the request (QA D14), so the visitor's browser time zone is not sent.
@@ -14,7 +16,7 @@ function extraField({field:f,value,onChange}){
  if(['single_select','multi_select'].includes(f.type))return <select key={f.key} aria-label={label} required={f.required} multiple={f.type==='multi_select'} className={box} value={value??(f.type==='multi_select'?[]:'')} onChange={e=>onChange(f.type==='multi_select'?Array.from(e.target.selectedOptions).map(o=>o.value):e.target.value)}>{f.type==='single_select'&&<option value="">{f.label}</option>}{(f.options||[]).map(o=><option key={o} value={o}>{o}</option>)}</select>;
  if(f.type==='yes_no')return <select key={f.key} aria-label={label} required={f.required} className={box} value={value===undefined?'':String(value)} onChange={e=>onChange(e.target.value===''?undefined:e.target.value==='true')}><option value="">{f.label}</option><option value="true">Yes</option><option value="false">No</option></select>;
  if(f.type==='long_text')return <textarea key={f.key} aria-label={label} required={f.required} rows={3} maxLength={f.max_length} placeholder={label} className={box} value={value||''} onChange={e=>onChange(e.target.value)}/>;
- return <label key={f.key} className="block space-y-1"><span>{label}</span><input aria-label={label} required={f.required} type={f.type==='email'?'email':f.type==='phone'?'tel':f.type==='date'?'date':'text'} maxLength={f.max_length} className={box} value={value||''} onChange={e=>onChange(e.target.value)}/></label>;
+ return <label key={f.key} className="block space-y-1"><span>{label}</span><input aria-label={label} required={f.required} type={f.type==='email'?'email':f.type==='phone'?'tel':f.type==='date'?'date':'text'} maxLength={f.max_length} className={box} value={value||''} onChange={e=>onChange(e.target.value)}/>{f.type==='date'&&dateWords(value)&&<span data-date-words="" className="block text-xs text-muted-foreground">{dateWords(value)}</span>}</label>;
 }
 // RC2.1 (review H2): the visitor says which they want, an appointment or a callback. The choice starts from what they
 // asked for in the chat (kind) and is sent as the request type, so the handover, its subject and Leads follow the
