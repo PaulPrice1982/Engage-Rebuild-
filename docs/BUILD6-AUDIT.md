@@ -173,3 +173,13 @@ Until then the check is: no new connection-wide tenant setting, and every new qu
 12. LOW. Confirm the registered company name and number in `src/lib/icoRegistration.js`.
 
 Gates at 18bbfbb: pnpm test pass (1738/1738), pnpm build pass, pnpm test:workflows FAIL.
+
+### Re-audit at bd93c41 (15/12/2026)
+
+Gates (clean install, Node 22): pnpm test 1743/1743, test:workflows exit 0, build pass, typecheck pass.
+Closed: 1, 2, 3, 4, 5, 6, 8, 11, 12. Accepted LOW: 7, 16 (default merge subject).
+Baselines: topic names changed, plus one new instruction line that BUILD6-BASELINE-CHANGES.md does not mention (LOW).
+New: 13 MEDIUM, next-step messages ignore visitor_control, safeguarding and minor flags on later turns.
+New: 14 MEDIUM, spoken-address TLD allowlist misses `.bridal` and other endings.
+New: 15 LOW, the sentence split on "St." breaks the spoken fallback.
+Result: NO GO until 13 and 14 are fixed.
