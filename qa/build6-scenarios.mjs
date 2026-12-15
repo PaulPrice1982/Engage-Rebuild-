@@ -219,6 +219,10 @@ try{
   const icoLine=(ico.match(/[^\n]*Information Commissioner[^\n]*/)||[''])[0];
   check(!!icoLine,'visitor: the privacy notice states the ICO registration',icoLine);
   if(icoLine)note('ICO line shown to visitors: '+icoLine);
+  {const priv=(ico.split('\n').filter(l=>/privacy|data|record|store|ICO|Information Commissioner|delete|days|voice|AI/i.test(l)).join(' / ')).slice(0,1500);
+   note('privacy notice (visitor, phone): '+priv);
+   check(!/—/.test(ico),'visitor: the privacy notice has no em dash',(ico.match(/[^\n]*—[^\n]*/)||[''])[0]);
+   if(shots)await p.screenshot({path:join(shots,'visitor-privacy-phone.png')});}
   await p.keyboard.press('Escape').catch(()=>{});await wait(500);
   if(shots)await p.screenshot({path:join(shots,'visitor-phone-new.png')});
   await x.click({timeout:10000}).catch(async e=>{note('X click: '+e.message.slice(0,200));if(shots)await p.screenshot({path:join(shots,'x-click-fail.png')});});
@@ -267,11 +271,23 @@ try{
  // ---- 4. Customer switches the assistant off: the launcher goes within 60 s (real time, new and old code) ----
  {const {ctx,p}=await visitor({viewport:{width:1280,height:800},mobile:false});
   const old=oldSnippet?await visitor({path:'/old',viewport:{width:1280,height:800},mobile:false}):null;
+  const open=await visitor({viewport:phone,mobile:true});
+  const ob=launcher(open.p);await ob.waitFor({timeout:60000});await ob.click();
+  const of=open.p.frameLocator('iframe').first();const obox=of.locator('textarea[aria-label="Your question"]');await obox.waitFor({timeout:60000});
+  await obox.fill('Do you do alterations?');await obox.press('Enter');
+  await until(async()=>(await of.locator('[role="log"]').innerText()).includes('alterations team'),60000,'typed reply before switch').catch(()=>{});
   await launcher(p).waitFor({timeout:60000});if(old)await launcher(old.p).waitFor({timeout:60000});
   const r=await ownerPage.request.post(origin+'/api/functions/manageAssistantSwitch',{data:{action:'setCustomer',workspaceId:seeded.id,on:false,confirm:true,reason:'QA build six'}});
   const offAt=Date.now();const body=await r.text();
   check(r.ok(),'customer: switching the assistant off is accepted',r.status()+' '+body.slice(0,200));
   const gone=async q=>{const end=Date.now()+90000;while(Date.now()<end){if(!(await launcher(q).isVisible().catch(()=>false)))return (Date.now()-offAt)/1000;await wait(500);}return null;};
+  const typedOff=await (async()=>{const end=Date.now()+90000;while(Date.now()<end){const t=await of.locator('body').innerText().catch(()=>'');if(t.includes('Sorry, this chat has been switched off.'))return (Date.now()-offAt)/1000;await wait(500);}return null;})();
+  check(typedOff!==null&&typedOff<=60,'visitor (phone, open typed chat): the chat says it has been switched off within 60 s',typedOff===null?'not shown after 90 s':typedOff.toFixed(1)+' s');
+  if(typedOff!==null)note(`open typed chat told it was switched off after ${typedOff.toFixed(1)} s`);
+  await obox.fill('Are you still there?').catch(()=>{});
+  check(await obox.isDisabled().catch(()=>true),'visitor (phone, open typed chat): the question box accepts nothing more');
+  if(shots)await open.p.screenshot({path:join(shots,'visitor-switched-off-phone.png')});
+  await open.ctx.close();
   const [tNew,tOld]=await Promise.all([gone(p),old?gone(old.p):Promise.resolve(-1)]);
   check(tNew!==null&&tNew<=60,'visitor (new code): the launcher is hidden within 60 s of the switch',tNew===null?'still shown after 90 s':tNew.toFixed(1)+' s');
   if(old)check(tOld!==null&&tOld<=60,'visitor (old code): the launcher is hidden within 60 s of the switch',tOld===null?'still shown after 90 s':tOld.toFixed(1)+' s');
@@ -283,6 +299,7 @@ try{
   check(!!st,'staff: the customer shows as switched off by the customer',(await staffPage.locator('body').innerText()).match(/[^\n]*(switch|Live|off)[^\n]*/gi)?.slice(0,8).join(' | '));
   await ownerPage.request.post(origin+'/api/functions/manageAssistantSwitch',{data:{action:'setCustomer',workspaceId:seeded.id,on:true,confirm:false}});
   await ctx.close();if(old)await old.ctx.close();}
+ if(shots){for(const [who,pg,base] of [['customer',ownerPage,origin+'/portal'],['staff',staffPage,origin+'/admin/customers/'+seeded.id]]){for(const sec of ['agent','bd','dashboard']){for(const [w,h] of [[1360,1000],[390,844]]){await pg.setViewportSize({width:w,height:h});await pg.goto(base+'?section='+sec,{waitUntil:'domcontentloaded'});await wait(2500);await pg.screenshot({path:join(shots,`console-${who}-${sec}-${w}.png`),fullPage:true});const over=await pg.evaluate(()=>document.scrollingElement.scrollWidth-innerWidth);check(over<=1,`${who} console ${sec} at ${w}px: no sideways scrolling`,over+'px');}}}}
  check(!pageErrors.length,'customer console: no page errors',pageErrors.join(' | '));
 }catch(error){check(false,'harness',error.stack||error.message);}
 finally{try{await browser?.close();}catch{}await stopAll();if(!process.env.E2E_KEEP)rmSync(dir,{recursive:true,force:true});}
