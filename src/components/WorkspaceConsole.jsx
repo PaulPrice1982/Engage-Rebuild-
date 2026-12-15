@@ -145,7 +145,7 @@ export default function WorkspaceConsole({ workspace, adminMode = false, staff =
         {section==='catalogue'&&<div><CatalogueManager key={ws.id} workspace={ws}/></div>}
         {section==='flows'&&<div><ConversationFlowsPage workspace={ws}/></div>}
         {section==='proactive'&&inPlan&&<div><ProactiveMessagesPanel workspace={ws}/></div>}
-        {section==='leads'&&<div><LeadsInbox workspace={ws} staff={adminMode||staff}/></div>}
+        {section==='leads'&&<div><LeadsInbox workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/></div>}
         {section==='calendar'&&<div><CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/></div>}
         {section==='live'&&inPlan&&<div><LiveConversations workspace={ws}/></div>}
         {section==='team'&&<div><TeamCalendars workspace={ws}/></div>}

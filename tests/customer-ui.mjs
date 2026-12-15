@@ -54,6 +54,8 @@ const componentNames=['QualificationCriteria','RowMenu','Search','Info','Sparkle
  'MoveBookingDialog',
  // Build six: Calendar and the staff controls card render the Move booking switch (Moving bookings); stubbed like every other child (checked below).
  'BookingMoveSwitch',
+ // 15/12/2026 QA: the reason Move booking is hidden links "Moving bookings" to the switch (MoveSwitchLink); stubbed like every other child (checked below).
+ 'MoveSwitchLink',
  // Spec v3.1 QQ-01: InstantRepliesPanel now renders the Suggested quick replies drawer and its button icon; stubbed like every other child (tested in spec31-ui.mjs).
  'SuggestionsDrawer','Lightbulb',
  // Spec v3.2 E1: Calendar now renders the hours grid, month mini-calendar and key as child components; stubbed like every other child (grid maths checked below).
@@ -586,7 +588,10 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  // for changed; the behaviour checked (staff mode reaches Leads and Calendar) is the same.
  // Changed for build six (Move booking switch): Calendar is also given onWorkspaceChange, so the source looked for
  // changed; the test matched the whole tag rather than the staff prop it checks. The behaviour checked is the same.
- check(console.includes('<LeadsInbox workspace={ws} staff={adminMode||staff}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');
+ // Changed (auditor N1, 15/12/2026): Leads now also gets the console's update function, so a lead that finds moving
+// bookings switched off updates the console's workspace. This source check matched the old tag exactly, so it is
+// updated to the new one; what it checks (staff mode reaches Leads and Calendar) is unchanged.
+check(console.includes('<LeadsInbox workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/>')&&console.includes('<CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/>'),'the Command Centre passes Detent staff mode to Leads and Calendar');
  check(fs.readFileSync('src/pages/Portal.jsx','utf8').includes('<WorkspaceConsole key={ws.id} workspace={ws} staff={entry.staff===true}/>'),'Portal passes staff mode for Detent staff opening a customer workspace, so Move booking is hidden');}
 // 09/12 move a booking ("you can't move a booking from the lead"): a lead with a confirmed future booking shows it with
 // Move booking, which opens the move window for that booking; after the move the lead reloads and says what happened.
@@ -664,6 +669,44 @@ tree=leads.render({workspace});await flush();tree=leads.render({workspace});chec
  check(!moveShown(sc)&&!words(sc).includes(OFF),'Detent staff still see neither Move booking nor the customer note on a callback lead');
  const consoleSource=fs.readFileSync('src/components/WorkspaceConsole.jsx','utf8');
  check(consoleSource.includes('<BookingMoveSwitch workspace={ws} enabled={ws.booking_move_enabled!==false} changed={ws.booking_move_changed||null} readOnly/>')&&consoleSource.includes('<CalendarPanel workspace={ws} staff={adminMode||staff} onWorkspaceChange={update}/>'),'the staff controls card shows the switch read-only, and a change on Calendar updates the console\'s workspace for Leads');}
+// 15/12/2026 QA, item 2: "Moving bookings" in that reason is a link to the switch, for an owner or admin only.
+{const OFF='Move booking is switched off for this workspace. An owner or admin can switch it on in Calendar, under Moving bookings.';
+ const future=new Date(Date.now()+5*86400000).toISOString();
+ const detailData={lead:{id:'L1',name:'Amelia Rose',appointment_request:true,appointment_id:'R1',callback_state:'confirmed'},answers:[],messages:[],activity:[],booking:{id:'R1',start:future,end:future,timezone:'Europe/London',status:'Scheduled',reservation:'reserved',provider:'internal',kind:'appointment',name:'Amelia Rose',movedFrom:''}};
+ const leadGlobals={...components,ArrowLeft:'ArrowLeft',BadgeCheck:'BadgeCheck',StickyNote:'StickyNote',LeadAnswers:'LeadAnswers',Select:'Select',SelectContent:'SelectContent',SelectItem:'SelectItem',SelectTrigger:'SelectTrigger',SelectValue:'SelectValue',HandoverPanel:'HandoverPanel',useToast:()=>({toast(){}}),base44:{functions:{invoke:async()=>({data:structuredClone(detailData)})}}};
+ const link=tree=>nodes(tree).find(n=>n.type==='MoveSwitchLink');
+ const offLead=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);const op={workspace:{...workspace,booking_move_enabled:false},leadId:'L1',onClose(){}};let ol=offLead.render(op);await flush();ol=offLead.render(op);
+ check(link(ol)?.props.canChange===true&&!link(ol).props.onCalendar&&words(link(ol))==='Moving bookings'&&words(ol).includes(OFF),'an owner or admin sees "Moving bookings" in the reason on a lead as a link to the switch');
+ // Auditor N1: a lead opened while the switch was on still offers Move booking after it goes off elsewhere. The move
+ // window's refusal hides Move booking on the lead at once and updates the console's workspace.
+ const changes=[];const onLead=mount('src/components/leads/LeadDetail.jsx','LeadDetail',leadGlobals);const np={workspace:{...workspace,booking_move_enabled:true},leadId:'L1',onClose(){},onWorkspaceChange:next=>changes.push(next)};let nl=onLead.render(np);await flush();nl=onLead.render(np);
+ nodes(nl).find(n=>n.type==='Button'&&words(n)==='Move booking').props.onClick();nl=onLead.render(np);
+ nodes(nl).find(n=>n.type==='MoveBookingDialog').props.onSwitchedOff();nl=onLead.render(np);
+ check(!nodes(nl).some(n=>n.type==='Button'&&words(n)==='Move booking')&&words(nl).includes(OFF)&&nodes(nl).some(n=>n.type==='MoveBookingDialog')&&changes.at(-1)?.booking_move_enabled===false,'N1: the refusal hides Move booking on the lead at once, keeps the window open with the reason, and updates the console');
+ const request={id:'CR1',name:'Jo Visitor',email:'jo@example.invalid',phone:'+447700900333',status:'Scheduled',reservation_state:'reserved',start:future,end:future,timezone:'Europe/London',appointment_kind:'appointment',answers:{}};
+ const crmGlobals={...components,HandoverPanel:'HandoverPanel',base44:{functions:{invoke:async()=>({data:{request,history:[],messages:[],activity:[]}})}}};
+ const offCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',crmGlobals);const ocp={workspace:{...workspace,booking_move_enabled:false},embedded:true,requestId:'CR1',onClose(){}};let ot=offCrm.render(ocp);await flush();ot=offCrm.render(ocp);
+ check(link(ot)?.props.canChange===true&&words(ot).includes(OFF),'a callback lead links "Moving bookings" to the switch too');
+ const crmChanges=[];const onCrm=mount('src/components/leads/CallbackCrm.jsx','WorkspaceCallbackCrm',crmGlobals);const cp={workspace:{...workspace,booking_move_enabled:true},embedded:true,requestId:'CR1',onClose(){},onWorkspaceChange:next=>crmChanges.push(next)};let ct=onCrm.render(cp);await flush();ct=onCrm.render(cp);
+ nodes(ct).find(n=>n.type==='Button'&&words(n)==='Move booking').props.onClick();ct=onCrm.render(cp);nodes(ct).find(n=>n.type==='MoveBookingDialog').props.onSwitchedOff();ct=onCrm.render(cp);
+ check(!nodes(ct).some(n=>n.type==='Button'&&words(n)==='Move booking')&&words(ct).includes(OFF)&&crmChanges.at(-1)?.booking_move_enabled===false,'N1: on a callback lead too, the refusal hides Move booking at once and updates the console');
+ // The link itself: plain text for anyone who cannot change the switch; on Calendar a same-page link that hands over
+ // to the page (onGo); from Leads a link to Calendar that keeps the workspace and lands on the card's anchor.
+ const linkView=uiMount.mount('src/components/calendar/MoveSwitchLink.jsx','MoveSwitchLink',{Link:'Link',URLSearchParams,window:{location:{pathname:'/portal',search:'?workspace=w1&section=leads&lead=lead:L1'}},document:undefined});
+ const plain=linkView.render({canChange:false,children:'Moving bookings'});
+ check(!uiMount.nodes(plain).some(n=>n.type==='Link'||n.type==='a')&&uiMount.words(plain)==='Moving bookings','team members and staff see "Moving bookings" as plain text');
+ const toLeads=linkView.render({canChange:true,children:'Moving bookings'});const to=uiMount.nodes(toLeads).find(n=>n.type==='Link')?.props.to;
+ check(to?.pathname==='/portal'&&to.search==='?workspace=w1&section=calendar'&&to.hash==='#calendar-moving-bookings','from Leads the link opens Calendar for the same workspace at the Moving bookings card');
+ let went=0,prevented=0;const same=linkView.render({canChange:true,onCalendar:true,onGo:()=>went++,children:'Moving bookings'});const anchor=uiMount.nodes(same).find(n=>n.type==='a');
+ anchor.props.onClick({preventDefault:()=>prevented++});
+ check(anchor.props.href==='#calendar-moving-bookings'&&went===1&&prevented===1,'on Calendar the link stays on the page and hands over to it to scroll to the switch and focus it');
+ // The move window opened from a page that still offered Move booking: its first request is refused, so it opens
+ // straight onto the reason, with no day, no times and no Move button, and tells the page once.
+ let told=0;const offWindow=uiMount.mount('src/components/calendar/MoveBookingDialog.jsx','MoveBookingDialog',{...components,base44:{functions:{invoke:async()=>{throw Object.assign(new Error('Request failed'),{status:403,response:{status:403,data:{error:OFF}}});}}}});
+ const wp={workspace,booking:{id:'R1',start:future,timezone:'Europe/London',name:'Amelia Rose'},onClose(){},onMoved(){},onSwitchedOff:()=>told++};
+ let wt=offWindow.render(wp);await flush();wt=offWindow.render(wp);await flush();wt=offWindow.render(wp);
+ const all=uiMount.nodes(wt);
+ check(all.some(n=>n.props?.role==='alert'&&uiMount.words(n)===OFF)&&!all.some(n=>n.type==='input')&&!all.some(n=>n.type==='Button'&&/^Move/.test(uiMount.words(n)))&&!uiMount.words(wt).includes('Checking')&&all.some(n=>n.type==='Button'&&uiMount.words(n)==='Keep current time')&&told===1,'N1: the move window opens straight onto the switched-off reason, with nothing to choose, and tells the page once');}
 const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
 
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');
@@ -1246,6 +1289,17 @@ console.log('9 small talk staff rule checks passed.');
    await card.props.onSaved(true,{at:'2026-12-15T11:00:00.000Z',by:'owner@example.invalid'});off=offView.render(offProps);
    ok(moveIn(off)&&!calWords(off).includes(OFF)&&calNodes(off).find(n=>n.type==='BookingMoveSwitch')?.props.enabled===true,'switching it back on offers Move booking again at once');
    ok(changes.at(-1)?.booking_move_enabled===true&&changes.at(-1)?.id===ws.id,'the console\'s copy of the workspace is updated, so Leads follows the switch');
+   // 15/12/2026 QA, item 2, and auditor N1 on Calendar: the reason's link closes the booking window to go to the switch;
+   // a move window refused because the switch went off elsewhere hides Move booking here and updates the console.
+   await card.props.onSaved(false,{at:'2026-12-15T11:30:00.000Z',by:'owner@example.invalid'});off=offView.render(offProps);calNodes(off).find(n=>n.type==='CalendarGrid').props.onOpenBooking(offData.items[1]);off=offView.render(offProps);
+   const reasonLink=calNodes(off).find(n=>n.type==='MoveSwitchLink');
+   ok(reasonLink?.props.canChange===true&&reasonLink.props.onCalendar===true&&calWords(reasonLink)==='Moving bookings','on Calendar "Moving bookings" in the reason is a same-page link to the switch');
+   reasonLink.props.onGo();off=offView.render(offProps);
+   ok(calNodes(off).find(n=>n.type==='Dialog'&&n.props.open===false&&calNodes(n).some(c=>typeof c.props?.onCloseAutoFocus==='function'))!==undefined&&!calWords(off).includes(OFF),'the link closes the booking window, which then hands focus to the switch rather than the booking');
+   await card.props.onSaved(true,{at:'2026-12-15T11:40:00.000Z',by:'owner@example.invalid'});off=offView.render(offProps);calNodes(off).find(n=>n.type==='CalendarGrid').props.onOpenBooking(offData.items[1]);off=offView.render(offProps);
+   calNodes(off).find(n=>n.type==='Button'&&calWords(n)==='Move booking').props.onClick();off=offView.render(offProps);
+   calNodes(off).find(n=>n.type==='MoveBookingDialog').props.onSwitchedOff();off=offView.render(offProps);
+   ok(calNodes(off).find(n=>n.type==='BookingMoveSwitch')?.props.enabled===false&&changes.at(-1)?.booking_move_enabled===false,'N1: a move window refused because the switch went off elsewhere switches Calendar and the console off at once');
    const staffOff=mount('src/components/calendar/CalendarPanel.jsx','InternalCalendar',{...components,CallbackSettings:'CallbackSettings',base44:{functions:{invoke:async()=>({data:offData})}}});
    let so=staffOff.render({workspace:ws,staff:true});await flush();so=staffOff.render({workspace:ws,staff:true});
    ok(calNodes(so).find(n=>n.type==='BookingMoveSwitch')?.props.readOnly===true,'Detent staff see the switch on Calendar read-only');

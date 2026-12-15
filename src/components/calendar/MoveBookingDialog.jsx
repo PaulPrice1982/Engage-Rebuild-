@@ -14,10 +14,15 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '@
 // that opened it or, when that has gone, the nearest sensible place the opener names.
 const localDay=(value,zone)=>new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));
 // "Tue 8 Jan, 14:00": the day in the calendar's zone, the time as the server worded it (the business's 12 or 24 hour).
+// Auditor N1: the server's refusal while the business has switched moving bookings off (403, MOVE_SWITCHED_OFF in
+// server/shared/booking-move.ts). A page opened before the switch went off still offers Move booking; the window's first
+// request (moveTimes) is then refused, so the window opens straight onto the reason as an alert, with no day or times,
+// and tells the page (onSwitchedOff) so it hides Move booking and it cannot be pressed again.
+const switchedOffError=e=>(e?.status||e?.response?.status)===403&&/^Move booking is switched off for this workspace\./.test(String(e?.response?.data?.error||''));
 const shortChoice=(time,zone)=>new Intl.DateTimeFormat('en-GB',{timeZone:zone,weekday:'short',day:'numeric',month:'short'}).format(new Date(time.start))+', '+time.label.replace(/^.* at /,'');
 
-/** @param {{workspace:any,booking:{id:string,start:string,timezone?:string,name?:string},onClose:()=>void,onMoved:(booking:any,message:string)=>any,returnFocus?:()=>void}} props */
-export default function MoveBookingDialog({workspace,booking,onClose,onMoved,returnFocus=undefined}){
+/** @param {{workspace:any,booking:{id:string,start:string,timezone?:string,name?:string},onClose:()=>void,onMoved:(booking:any,message:string)=>any,returnFocus?:()=>void,onSwitchedOff?:()=>void}} props */
+export default function MoveBookingDialog({workspace,booking,onClose,onMoved,returnFocus=undefined,onSwitchedOff=undefined}){
  // '' until the server has answered: it then gives the booking's day in the calendar's own zone.
  const [date,setDate]=useState('');
  const [data,setData]=useState(null),[choice,setChoice]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState('');
@@ -32,6 +37,9 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
  // Set as the click happens, before React re-renders, so a double click sends one request.
  const sending=useRef(false);
  const timeRefs=useRef([]);
+ const [switchedOff,setSwitchedOff]=useState(false);
+ const refusedOff=useRef(onSwitchedOff);refusedOff.current=onSwitchedOff;
+ const offRefusal=e=>{if(!switchedOffError(e))return false;setSwitchedOff(true);setData(null);setChoice('');refusedOff.current?.();return true;};
  // Focus back to the opener once the window has gone (after the dialog's own focus handling, which would leave it on
  // the page body because the window was not opened by a dialog trigger).
  const focusBack=useRef(returnFocus);focusBack.current=returnFocus;
@@ -44,14 +52,14 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
    const {data:result}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'moveTimes',bookingId:booking.id,date:day});
    if(mine!==generation.current||(day&&(result?.date!==day||currentDay.current!==day)))return;
    applied.current=mine;if(!keepError)setError('');setData(result);loadedDay.current=String(result?.date||day||'');if(!day&&result?.date)setDate(result.date);
-  }catch(e){if(mine!==generation.current)return;setData(null);setError(e?.response?.data?.error||e?.message||'Free times could not be loaded. Please try again.');}
+  }catch(e){if(mine!==generation.current)return;offRefusal(e);setData(null);setError(e?.response?.data?.error||e?.message||'Free times could not be loaded. Please try again.');}
   finally{if(mine===generation.current)setLoading(false);}
  },[workspace.id,booking.id]);
  useEffect(()=>{if(date&&date===loadedDay.current&&applied.current===generation.current)return;load(date);},[load,date]);
  const submit=async()=>{
   if(!choice||sending.current)return;sending.current=true;setBusy(true);setError('');
   try{const {data:result}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'move',bookingId:booking.id,start:choice,date:data?.date||date,idempotencyKey:key.current});await onMoved(result.booking,result.message||'Booking moved.');}
-  catch(e){setError(e?.response?.data?.error||e?.message||'The booking could not be moved. Please try again.');key.current=randomId();sending.current=false;setBusy(false);if((e?.status||e?.response?.status)===409)await load(date,{keepError:true});}
+  catch(e){setError(e?.response?.data?.error||e?.message||'The booking could not be moved. Please try again.');key.current=randomId();sending.current=false;setBusy(false);if(offRefusal(e))return;if((e?.status||e?.response?.status)===409)await load(date,{keepError:true});}
  };
  const times=data?.times||[],zone=data?.timezone||booking.timezone||'Europe/London';
  const chosen=times.find(time=>time.start===choice);
@@ -62,13 +70,15 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
   if(next<0)return;event.preventDefault();setError('');setChoice(times[next].start);timeRefs.current[next]?.focus();
  };
  const tabStop=times.some(time=>time.start===choice)?choice:times[0]?.start;
- const now=data?.current?.label?'Now booked for '+data.current.label+(data.zone?' '+data.zone:'')+'.':'Checking the current time…';
+ const now=switchedOff?'This booking keeps its current time.':data?.current?.label?'Now booked for '+data.current.label+(data.zone?' '+data.zone:'')+'.':'Checking the current time…';
  return <Dialog open onOpenChange={open=>{if(!open&&!busy)onClose();}}><DialogContent className="max-h-[90vh] overflow-y-auto" onCloseAutoFocus={event=>{if(focusBack.current){event.preventDefault();focusBack.current();}}}><DialogHeader><DialogTitle>Move booking</DialogTitle><DialogDescription>{(booking.name?booking.name+'. ':'')+now+(data?.zone?' Choose a new free time; times are in '+data.zone+'.':'')}</DialogDescription></DialogHeader>
  <div className="space-y-4">
+  {!switchedOff&&<>
   <label className="block text-sm">Day<input type="date" className="w-full rounded-md border border-input bg-background p-2 text-sm" value={date||(data?.date||localDay(booking.start,zone))} disabled={busy} onChange={e=>{setError('');setDate(e.target.value);}}/></label>
   {loading?<p role="status" className="text-sm text-muted-foreground">Checking free times…</p>:times.length?<fieldset className="space-y-2"><legend id="move-free-times" className="text-sm font-medium">Free times</legend><div role="radiogroup" aria-labelledby="move-free-times" className="flex flex-wrap gap-2">{times.map((time,index)=><button key={time.start} ref={el=>{timeRefs.current[index]=el;}} type="button" role="radio" aria-checked={choice===time.start} tabIndex={time.start===tabStop?0:-1} disabled={busy} className={'rounded-md border px-3 py-1.5 text-sm '+(choice===time.start?'border-primary bg-primary text-primary-foreground':'border-input')} onClick={()=>{setError('');setChoice(time.start);}} onKeyDown={event=>onTimeKey(event,index)}>{time.label.replace(/^.* at /,'')}</button>)}</div></fieldset>:!error&&<p role="status" className="text-sm text-muted-foreground">{data?.reason||'No free times on this day. Choose another day.'}</p>}
   <p className="text-xs text-muted-foreground">The visitor is emailed the new time straight away. Agree it with them first if you can. A booking in a connected Outlook or Google diary is moved there too.</p>
+  </>}
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-  <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Keep current time</Button><Button type="button" disabled={busy||!choice} onClick={submit}>{busy?'Moving…':chosen?'Move to '+shortChoice(chosen,zone):'Move booking'}</Button></div>
+  <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Keep current time</Button>{!switchedOff&&<Button type="button" disabled={busy||!choice} onClick={submit}>{busy?'Moving…':chosen?'Move to '+shortChoice(chosen,zone):'Move booking'}</Button>}</div>
  </div></DialogContent></Dialog>;
 }

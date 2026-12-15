@@ -794,6 +794,10 @@ const PHASES=[
   const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
   await chooseDay(dialog,c.seeded.open[5]);
   await timeButtons(dialog).first().click();
+  // Auditor N1: a third tab shows the lead (with Move booking) before the switch goes off, and is not reloaded.
+  const stale=await context.newPage();stale.setDefaultTimeout(30000);stale.setDefaultNavigationTimeout(120000);const staleWatch=watchConsole(stale,'move-switch-stale');
+  await openLead(stale,c.ws,tess.name);
+  check(await stale.getByRole('button',{name:'Move booking'}).count()===1,'a second lead tab, opened while the switch is on, offers Move booking');
   const other=await context.newPage();other.setDefaultTimeout(30000);other.setDefaultNavigationTimeout(120000);const otherWatch=watchConsole(other,'move-switch-calendar');
   await openCalendar(other,c.ws);
   const toggle=other.getByRole('switch',{name:/Let your team move bookings/});
@@ -822,18 +826,43 @@ const PHASES=[
   let row=await tessNow();
   check(Date.parse(row.start)===Date.parse(tess.start)&&!row.movedFrom,'the booking keeps its time on the server');
   await dialog.getByRole('button',{name:'Keep current time'}).click();await dialog.waitFor({state:'detached',timeout:10000}).catch(()=>{});
+  check(!(await page.getByRole('button',{name:'Move booking'}).count())&&(await page.locator('[data-section="leads"]').innerText()).includes(OFF),'after the refusal, the lead in that tab hides Move booking and says why without a reload');
+  // Auditor N1: the tab that has not been reloaded still shows Move booking. Pressing it opens the window straight onto
+  // the reason (the first request for times is refused), with no day or times to choose, and the button goes.
+  await stale.bringToFront();await stale.getByRole('button',{name:'Move booking'}).click();
+  const staleDialog=moveDialog(stale);await staleDialog.waitFor({timeout:10000});
+  const staleAlert=staleDialog.locator('[role=alert]');await staleAlert.waitFor({timeout:15000}).catch(()=>{});
+  check((await staleAlert.innerText().catch(()=>''))===OFF&&!(await staleDialog.locator('input').count())&&!(await moveConfirm(staleDialog).count())&&!/Checking/.test(await staleDialog.innerText()),'N1: Move booking pressed in a tab opened before the switch went off opens straight onto the reason, with nothing to choose',(await staleDialog.innerText().catch(()=>'')).replace(/\s+/g,' ').slice(0,200));
+  check(!(await stale.getByRole('button',{name:'Move booking'}).count())&&(await stale.locator('[data-section="leads"]').innerText()).includes(OFF),'N1: that tab hides Move booking at once and says why, so it cannot be pressed again');
+  await shot(stale,'move-switch-stale-tab-refused');
+  await staleDialog.getByRole('button',{name:'Keep current time'}).click();await staleDialog.waitFor({state:'detached',timeout:10000}).catch(()=>{});
+  consoleClean(staleWatch,'Move booking switch (tab opened before it went off)',['403']);await stale.close();
   // The lead, reloaded, offers no Move booking and says why.
   await openLead(page,c.ws,tess.name);
   await page.locator('[data-section="leads"]').getByText(OFF).first().waitFor({timeout:15000}).catch(()=>{});
   check(!(await page.getByRole('button',{name:'Move booking'}).count())&&(await page.locator('[data-section="leads"]').innerText()).includes(OFF),'switched off: the lead offers no Move booking and says why');
   await shot(page,'move-switch-off-lead');
+  // 15/12/2026 QA, item 2: "Moving bookings" in the reason is a link for an owner. On a phone the card is far down a
+  // long Calendar page, so the link must open Calendar, scroll the card into view and put focus on the switch.
+  const reasonLink=page.locator('[data-section="leads"] [data-move-switch-link]').first();
+  check((await reasonLink.innerText()).trim()==='Moving bookings','the reason links "Moving bookings" for an owner');
+  const desk=page.viewportSize();await page.setViewportSize({width:390,height:844});
+  await reasonLink.click();
+  const landed=()=>page.evaluate(()=>{const el=document.activeElement,r=el?.getBoundingClientRect();return {role:el?.getAttribute('role'),name:el?.getAttribute('aria-labelledby')?document.getElementById(el.getAttribute('aria-labelledby'))?.textContent:'',inView:!!r&&r.top>=0&&r.bottom<=innerHeight,section:new URLSearchParams(location.search).get('section'),y:scrollY};});
+  const at=await until(async()=>{const s=await landed();return s.role==='switch'&&s.inView?s:null;},15000,'the switch to be focused in view').catch(async()=>landed());
+  check(at.role==='switch'&&at.name==='Let your team move bookings'&&at.inView&&at.section==='calendar'&&at.y>0,'on a phone the link opens Calendar, scrolls the card into view and focuses the switch',JSON.stringify(at));
+  await shot(page,'move-switch-link-phone');
+  if(desk)await page.setViewportSize(desk);
   // Calendar: the booking window offers no Move booking either.
   await openCalendar(other,c.ws);
   const event=await calendarBooking(other,tess.name);await event.click();
   const detail=other.getByRole('dialog',{name:tess.name});await detail.waitFor({timeout:10000});
   check(!(await detail.getByRole('button',{name:/Move/}).count())&&(await detail.innerText()).includes(OFF),'switched off: the Calendar booking offers no Move booking and says why');
   await shot(other,'move-switch-off-calendar');
-  await other.keyboard.press('Escape');await detail.waitFor({state:'detached',timeout:5000}).catch(()=>{});
+  // The same link in the Calendar booking window closes the window and focuses the switch on this page.
+  await detail.locator('[data-move-switch-link]').click();await detail.waitFor({state:'detached',timeout:5000}).catch(()=>{});
+  const onCal=await until(async()=>{const s=await other.evaluate(()=>{const el=document.activeElement,r=el?.getBoundingClientRect();return {role:el?.getAttribute('role'),inView:!!r&&r.top>=0&&r.bottom<=innerHeight};});return s.role==='switch'&&s.inView?s:null;},10000,'the switch to be focused').catch(()=>null);
+  check(!!onCal&&!(await detail.count()),'on Calendar the link in the booking window closes it and focuses the switch in view');
   // A direct API move is refused, and so is asking for free times; nothing changes and nothing is sent.
   const times=await api(page,'manageInternalCalendar',{workspaceId:c.ws,action:'moveTimes',bookingId:tess.id,date:c.seeded.open[5]});
   check(times.status===403&&times.data.error===OFF,'switched off: the server refuses to list times',times.status+' '+JSON.stringify(times.data).slice(0,160));
