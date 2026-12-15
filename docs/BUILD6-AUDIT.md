@@ -249,3 +249,4 @@ Batch 1 findings and the coordinator's dispositions:
 - N1 is being fixed on claude/build6-polish.
 - N2 (global booking lock): PAUL DECIDED 15/12/2026 to fix it in build seven, after go-live. Named open item.
 Gates on aa11d4f so far: pnpm test 1772/1772. The rest are running.
+Gates on aa11d4f (complete): test 1772/1772, workflows, typecheck, lint, build pass; persona 256/256 identical (1,092 model requests).
