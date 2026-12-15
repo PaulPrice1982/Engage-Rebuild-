@@ -22,6 +22,7 @@
 // three cards drawn as one sideways row with its link and photo attributes unchanged.
 // Folded footer (9 December 2026): the conversation gains the height of the old voice row and footer lines, "AI
 // assistant" stays visible, the microphone sits beside Send and Privacy opens one panel with both privacy sections.
+// Build six: with voice ready, the labelled Start voice conversation button and its cost in conversation height.
 // For each it checks first open (before any message), again a second later, after a reply and after close and reopen;
 // then rotating, the on-screen keyboard (emulated as a shorter visible area) and a returning visitor whose conversation
 // is restored:
@@ -371,11 +372,13 @@ try{
   box=await panelBox(p);check(box.width===420&&(await expandButton(again).getAttribute('aria-label'))==='Expand chat',name+': closing the chat resets it to the normal size',box.width+'px wide');
   await context.close();
  }
- // Phone: no expand button, and the same 380x600 panel (capped at 100vw - 40px) as before.
+ // Phone: no expand button. Changed 15/12/2026 (build six): this checked the 380x600 floating panel (capped at 100vw -
+ // 40px). The product owner now wants the open chat to fill a phone screen, so that size is wrong; it is now the whole
+ // screen (the phone full screen checks below cover the rest).
  {const context=await browser.newContext({...devices['iPhone 13']});const p=await context.newPage();
   await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(500);
-  const box=await panelBox(p),{width:vw,height:vh}=devices['iPhone 13'].viewport,w=Math.min(380,vw-40),h=Math.min(600,vh-120);
-  check(box.width===w&&box.height===h,'iPhone 13 (390px): the panel is unchanged, '+w+'x'+h+' (380x600 within the same caps)',box.width+'x'+box.height);
+  const box=await panelBox(p),{width:vw,height:vh}=devices['iPhone 13'].viewport,w=vw,h=vh;
+  check(box.width===w&&box.height===h,'iPhone 13 (390px): the open chat fills the screen, '+w+'x'+h,box.width+'x'+box.height);
   check(await expandButton(frame).count()===0,'iPhone 13 (390px): there is no expand button');
   await p.evaluate(()=>window.postMessage({type:'detent:size',expanded:true},'*'));await wait(300);
   check((await panelBox(p)).width===box.width,'iPhone 13 (390px): a size message changes nothing');
@@ -452,6 +455,9 @@ try{
   check(await panel.isVisible()&&await panel.getByRole('heading',{name:'Privacy and memory'}).isVisible()&&await panel.getByRole('heading',{name:'Voice privacy'}).isVisible()&&await panel.getByRole('checkbox',{name:'Remember this conversation on this device'}).count()===1,label+': Privacy opens one panel with Privacy and memory and Voice privacy');
   const box=await panel.boundingBox(),frameBox=await (await p.$('#detent-engage-widget >> iframe')).boundingBox();
   check(box&&frameBox&&box.y>=frameBox.y-1&&box.y+box.height<=frameBox.y+frameBox.height+1,label+': the Privacy panel fits inside the chat');
+  // Build six: Detent's ICO registration closes the privacy notice, in small muted text.
+  const ico=panel.locator('[data-ico-registration]');
+  check(await ico.isVisible()&&(await ico.textContent())==="Detent Gtm Os Ltd is registered with the Information Commissioner's Office, registration number ZC321666."&&await ico.evaluate(e=>getComputedStyle(e).fontSize==='12px'),label+': the privacy notice ends with Detent\'s ICO registration, ZC321666');
   if(name==='1280x720')await shot(p,'fold-1280x720-privacy');
   await p.keyboard.press('Escape');
   check(!(await panel.isVisible())&&await frame.evaluate(()=>document.activeElement?.textContent==='Privacy'),label+': Escape closes the panel and returns focus to Privacy');
@@ -463,6 +469,89 @@ try{
    console.log('note '+label+', expanded: conversation '+BEFORE['1280x720 expanded']+'px before, '+expanded+'px now');
    await shot(p,'fold-1280x720-expanded');
   }
+  await context.close();
+ }
+ // Build six (voice prominence): with voice on and ready (the configuration answer is adjusted in the browser; no voice
+ // provider is used) the labelled Start voice conversation button sits above the actions, 44px or taller, in the
+ // launcher's panel at every size; the conversation keeps most of what the folded footer reclaimed (at least 100px
+ // more than before it at 1280x720, more than before it on iPhone 13), and the short sheet keeps the microphone beside
+ // Send so it is no taller than with the folded footer alone.
+ for(const [name,device,extra] of [['1280x720',{viewport:{width:1280,height:720}},100],['iPhone 13',devices['iPhone 13'],1],['iPhone SE',devices['iPhone SE'],0],['320x568',{viewport:{width:320,height:568},hasTouch:true,isMobile:true},0],['short 568x270',{viewport:{width:568,height:270},hasTouch:true},0]]){
+  const label='voice button, '+name;
+  const context=await browser.newContext({...device});
+  await context.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const json=await response.json();if(json?.config){json.config.voiceEnabled=true;json.config.voiceReady=true;}await route.fulfill({response,json});});
+  const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(800);
+  const v=await frame.evaluate(()=>{const b=document.querySelector('.kb-voice-start button'),m=document.querySelector('button.kb-voice-compact'),r=b?.getBoundingClientRect();return {shown:!!b&&b.offsetParent!==null,compact:!!m&&m.offsetParent!==null,height:r?Math.round(r.height):0,bottom:r?r.bottom:0,right:r?r.right:0,width:window.innerWidth,innerHeight:window.innerHeight,scroll:document.querySelector('.kb-widget').scrollWidth,content:document.querySelector('.kb-widget').scrollHeight};});
+  const height=await conversationHeight(p,frame);
+  if(name==='short 568x270'){
+   check(!v.shown&&v.compact,label+': the microphone beside Send replaces the labelled button',JSON.stringify(v));
+   check(v.content<BEFORE[name],label+': the whole chat is still shorter than before the folded footer ('+BEFORE[name]+'px before, now '+v.content+'px)');
+  }else{
+   check(v.shown&&!v.compact&&v.height>=44,label+': the labelled voice button is shown, '+v.height+'px tall',JSON.stringify(v));
+   check(v.bottom<=v.innerHeight&&v.right<=v.width&&v.scroll<=v.width,label+': it is in view without scrolling and nothing scrolls sideways',JSON.stringify(v));
+   if(BEFORE[name])check(height>=BEFORE[name]+extra,label+': the conversation is '+height+'px, at least '+extra+'px more than before the folded footer ('+BEFORE[name]+'px)');
+   assertLayout(await measure(p,frame),label);
+   console.log('note '+label+': conversation '+height+'px');
+  }
+  await shot(p,'voice-'+name.replace(/\W+/g,'-').toLowerCase());
+  await context.close();
+ }
+ // Build six (phone full screen): under 700px wide the open chat fills the screen, the launcher is hidden, the page
+ // behind it does not scroll, and the close X is top right, 44px and readable on the banner colour. The X returns the
+ // visitor to the page where they were, with its scroll and focus restored, and the conversation is kept. With the
+ // on-screen keyboard open (the visible area shrinks) the question box stays in view. 1280x800 is unchanged.
+ for(const [name,viewport] of [['390x844',{width:390,height:844}],['360x740',{width:360,height:740}]]){
+  const label='phone full screen, '+name;
+  const context=await browser.newContext({viewport,isMobile:true,hasTouch:true,deviceScaleFactor:shots?2:1});
+  // The banner colour is set in the configuration answer (in the browser), so the X is checked on a customer colour.
+  await context.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const json=await response.json();if(json?.config)json.config.bannerColour='#1F3A5F';await route.fulfill({response,json});});
+  const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});await launcherButton(p).waitFor({timeout:30000});
+  await p.evaluate(()=>{document.body.style.overflow='auto';window.scrollTo(0,400);});
+  if(name==='390x844')await shot(p,'phone-full-390x844-closed');
+  const before=await p.evaluate(()=>({html:document.documentElement.style.overflow,body:document.body.style.overflow,y:Math.round(window.scrollY)}));
+  const frame=await openChat(p);await wait(800);
+  const state=()=>p.evaluate(()=>{const root=document.getElementById('detent-engage-widget').shadowRoot,panel=root.getElementById('detent-engage-chat-panel'),r=panel.getBoundingClientRect(),b=root.querySelector('[aria-controls="detent-engage-chat-panel"]');
+   return {panel:{left:r.left,top:r.top,right:r.right,bottom:r.bottom},shown:getComputedStyle(panel).display!=='none',w:innerWidth,h:innerHeight,launcher:getComputedStyle(b).display!=='none',html:document.documentElement.style.overflow,body:document.body.style.overflow,y:Math.round(window.scrollY),
+    focused:document.activeElement===root.host&&root.activeElement===b};});
+  const open=await state();
+  check(Math.abs(open.panel.left)<=1&&Math.abs(open.panel.top)<=1&&Math.abs(open.panel.right-open.w)<=1&&Math.abs(open.panel.bottom-open.h)<=1,label+': the open chat fills the screen',JSON.stringify(open));
+  check(!open.launcher,label+': the launcher is hidden while the chat is open');
+  check(open.html==='hidden'&&open.body==='hidden',label+': the page behind the chat does not scroll',JSON.stringify(open));
+  check(await frame.locator('[data-expand-chat]').count()===0,label+': no Expand chat control on a phone');
+  const x=await frame.locator('[data-close-chat]').boundingBox();
+  const look=await frame.evaluate(()=>{const b=document.querySelector('[data-close-chat]'),h=document.querySelector('header');const rgb=s=>s.match(/\d+(\.\d+)?/g).slice(0,3).map(Number);const lum=c=>{const [r,g,bl]=c.map(v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4;});return 0.2126*r+0.7152*g+0.0722*bl;};
+   const a=lum(rgb(getComputedStyle(b).color)),c=lum(rgb(getComputedStyle(h).backgroundColor));return {ratio:(Math.max(a,c)+0.05)/(Math.min(a,c)+0.05),header:getComputedStyle(h).backgroundColor,name:b.getAttribute('aria-label')};});
+  check(x&&x.width>=44&&x.height>=44&&x.x+x.width>=open.w-16&&x.y<=16,label+': the close X is top right and at least 44x44',JSON.stringify(x));
+  check(look.name==='Close chat'&&look.header==='rgb(31, 58, 95)'&&look.ratio>=4.5,label+': the X is in the banner text colour, '+look.ratio.toFixed(2)+':1 on the banner',JSON.stringify(look));
+  if(name==='390x844'){
+   await ask(frame,'Do you do alterations?');
+   await shot(p,'phone-full-390x844-open');
+  }
+  const messages=await frame.locator('[role="log"] > div:not([data-holding])').count();
+  // The on-screen keyboard: the visible area shrinks to 400px tall; the chat follows it and the question box stays in view.
+  await frame.locator('textarea[aria-label="Your question"]').focus();
+  await p.setViewportSize({width:viewport.width,height:400});await wait(600);
+  const typing=await state(),input=await frame.locator('textarea[aria-label="Your question"]').boundingBox();
+  check(Math.abs(typing.panel.bottom-400)<=1&&input&&input.y>=0&&input.y+input.height<=400,label+', keyboard open: the chat fits the 400px left and the question box is in view',JSON.stringify({panel:typing.panel,input}));
+  await p.setViewportSize(viewport);await wait(600);
+  await frame.locator('[data-close-chat]').click();await wait(500);
+  const closed=await state();
+  check(!closed.shown&&closed.launcher,label+': the X closes the chat and the launcher is back',JSON.stringify(closed));
+  check(closed.html===before.html&&closed.body===before.body&&closed.y===before.y,label+': the page scrolls again with its own settings, where the visitor left it',JSON.stringify({before,closed}));
+  check(closed.focused,label+': focus is back on the launcher');
+  await launcherButton(p).click();await wait(800);
+  check(await frame.locator('[role="log"] > div:not([data-holding])').count()===messages,label+': reopening shows the same conversation');
+  await context.close();
+ }
+ {const context=await browser.newContext({viewport:{width:1280,height:800}});const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});const frame=await openChat(p);await wait(600);
+  const d=await p.evaluate(()=>{const root=document.getElementById('detent-engage-widget').shadowRoot,panel=root.getElementById('detent-engage-chat-panel'),r=panel.getBoundingClientRect(),b=root.querySelector('[aria-controls="detent-engage-chat-panel"]');
+   return {width:Math.round(r.width),height:Math.round(r.height),right:Math.round(r.right),bottom:Math.round(r.bottom),radius:getComputedStyle(panel).borderTopLeftRadius,launcher:getComputedStyle(b).display,html:document.documentElement.style.overflow,body:document.body.style.overflow};});
+  check(d.width===420&&d.height===680&&d.right===1260&&d.bottom===708&&d.radius==='16px'&&d.launcher==='flex'&&d.html===''&&d.body==='',
+   '1280x800: the floating 420x680 panel above the launcher, rounded, the launcher shown and the page free to scroll, as before',JSON.stringify(d));
+  check(await frame.locator('[data-mobile-full]').count()===0&&await frame.locator('[data-expand-chat]').count()===1,'1280x800: the chat is not told it is full screen and keeps Expand chat');
   await context.close();
  }
  // Audit, 09/12/2026: on a page zoomed with CSS zoom the panel must stay between the left and right edges. Before the

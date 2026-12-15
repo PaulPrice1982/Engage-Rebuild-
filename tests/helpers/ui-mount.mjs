@@ -13,7 +13,11 @@ const withRandomId=source=>/import \{\s*randomId\s*\}/.test(source)?fs.readFileS
 const withRangeSelection=source=>/import \{\s*useRangeSelection\s*\}/.test(source)?fs.readFileSync('src/hooks/useRangeSelection.js','utf8')+'\n'+source:source;
 // Build five: the visitor chat's branding helpers (src/components/widget/branding.js) are inlined the same way, so the
 // stripped import still finds them.
-const withBranding=source=>/from '\.\/branding';/.test(source)?fs.readFileSync('src/components/widget/branding.js','utf8').replace(/\bexport (?=const|function)/g,'')+'\n'+source:source;
+// Changed for build six: branding.js now imports its colour helpers from server/shared/widget-colours.mjs (shared with
+// the API), so that module is inlined first and branding.js's import line and re-export list are dropped.
+const inlineModule=file=>fs.readFileSync(file,'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export \{[^}]*\};\r?\n/gm,'').replace(/\bexport (?=const|function)/g,'');
+// Build six: the ICO registration line is inlined the same way (src/lib/icoRegistration.js, no imports).
+const withBranding=source=>(/from '@\/lib\/icoRegistration';/.test(source)?inlineModule('src/lib/icoRegistration.js')+'\n':'')+(/from '\.\/branding';/.test(source)?inlineModule('server/shared/widget-colours.mjs')+'\n'+inlineModule('src/components/widget/branding.js')+'\n'+source:source);
 export function mount(file,name,globals){
  const slots=[];let cursor=0,effects=[];
  const changed=(old,deps)=>!old||!deps||deps.some((value,i)=>value!==old[i]);

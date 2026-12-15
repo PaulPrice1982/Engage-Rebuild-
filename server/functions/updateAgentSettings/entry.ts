@@ -10,6 +10,7 @@ import {auditStaff,changedFields} from '../../shared/staff-governance.ts';
 import {applySectorPreset} from '../../shared/sector-preset.ts';
 import {liveEngineEnabled} from '../../shared/live-switch.ts';
 import {bareHost} from '../../shared/cards.ts';
+import {COLOUR_FIELDS,colourProblems} from '../../shared/widget-colours.mjs';
 export default async function(req) {
  try {
   const base44=createClientFromRequest(req), user=await requestUser(base44,req);
@@ -44,6 +45,19 @@ export default async function(req) {
    changes.assistant_behaviour=normaliseAssistantBehaviour({...current,...values.assistant_behaviour});
   }
   if(/^#[0-9a-f]{6}$/i.test(values.accent_colour || ''))changes.accent_colour=values.accent_colour;
+  // Build six: banner, banner text, background and text colours. Each is #rrggbb or '' (not set: today's look). The
+  // combination about to be saved must reach WCAG AA (text on the background and banner text on the banner, 4.5:1),
+  // checked only when one of them changes, so an older saved combination never blocks saving anything else.
+  for(const {field,label} of COLOUR_FIELDS){
+   if(!(field in values))continue;
+   const value=String(values[field]??'').trim();
+   if(value&&!/^#[0-9a-f]{6}$/i.test(value))return Response.json({error:label+' must be a colour such as #1F7A4D.'},{status:400});
+   changes[field]=value.toUpperCase();
+  }
+  if(COLOUR_FIELDS.some(({field})=>field in changes&&changes[field]!==String(auth.workspace[field]||'').toUpperCase())){
+   const problems=colourProblems({...auth.workspace,...changes});
+   if(problems.length)return Response.json({error:problems[0].message+' Choose another colour or use the suggested colour '+problems[0].suggestion+'.',field:problems[0].field,suggestion:problems[0].suggestion},{status:400});
+  }
   if(Array.isArray(values.allowed_origins)){
    const origins=values.allowed_origins.map(normaliseOrigin);
    if(origins.some(o=>!o) || origins.length>20)return Response.json({error:'Enter valid website origins, such as https://example.com.'},{status:400});

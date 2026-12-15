@@ -21,6 +21,11 @@
 //    #FFD400 and #FFFFFF its label is at least 4.5:1 on its fill (the same colours as the chat), a fill under 3:1
 //    against the white page has a 1px line of at least 3:1, and a colour saved while the page is open repaints the
 //    button with the same rule at its next 20-second check.
+// Build six: the chat button with the customer's logo (left of Chat, alt="", white backing on a dark fill, the Detent
+// mark when it fails to load, added and removed while the page is open); the banner, background and text colours in an
+// open chat, a new set reaching it at the next check and a failing old combination drawn with a passing shade; the
+// labelled Start voice conversation button at 375px, 320px and on a short screen; and the console's Chat colours (the
+// contrast check, Save blocked, Use suggested colour, the preview, Reset to default and the saved values served).
 // Environment (all optional): E2E_API_PORT (3134), E2E_WEB_PORT (5234), E2E_HOST_PORT (5334), E2E_SHOTS (screenshot folder). The exit code
 // is the number of failed checks (capped at 100).
 import {spawn} from 'node:child_process';
@@ -33,8 +38,12 @@ import {fileURLToPath} from 'node:url';
 import {createServer as httpServer} from 'node:http';
 import {contrast,widgetTheme} from '../src/components/widget/branding.js';
 import {buildSnippet} from '../src/components/embed/buildSnippet.js';
+import {readFileSync} from 'node:fs';
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
+// The seeded owner's sign-in (scripts/e2e-booking-seed.ts), read from the seed rather than importing it (it opens the store).
+const seedSource=readFileSync(join(root,'scripts/e2e-booking-seed.ts'),'utf8');
+const BRIDAL_OWNER=/BRIDAL_OWNER='([^']+)'/.exec(seedSource)[1],BRIDAL_PASSWORD=/BRIDAL_PASSWORD='([^']+)'/.exec(seedSource)[1];
 const apiPort=Number(process.env.E2E_API_PORT||3134),webPort=Number(process.env.E2E_WEB_PORT||5234),hostPort=Number(process.env.E2E_HOST_PORT||5334);
 const dir=mkdtempSync(join(tmpdir(),'engage-branding-e2e-'));
 const shots=process.env.E2E_SHOTS||'';if(shots)mkdirSync(shots,{recursive:true});
@@ -111,6 +120,10 @@ try{
  check(agentRows.every(r=>r.logoRight<=r.bubbleLeft&&Math.abs(r.logoTop-r.bubbleTop)<=4),'390x844: the logo sits to the left of its message, level with its top');
  check(layout.rows.every(r=>r.bubbleRight<=layout.width+0.5)&&layout.scroll<=layout.width&&layout.history<=0,'390x844: nothing overflows sideways',JSON.stringify({width:layout.width,scroll:layout.scroll,history:layout.history}));
  await shot('390x844');
+ // Build six: knowledge sources are never shown to the visitor. No source chip or file name sits under any assistant
+ // message, whatever the reply carried (the chips were rounded-full bordered labels inside the message row).
+ const sourcesShown=await page.evaluate(()=>{const log=document.querySelector('[role="log"]');return {chips:log.querySelectorAll('span.rounded-full.border').length,names:[...log.querySelectorAll('span,a')].map(e=>e.textContent.trim()).filter(t=>/\.(?:pdf|docx?|xlsx?|csv|txt|md|html?)$/i.test(t)||/^(?:Source|Sources):/i.test(t))};});
+ check(sourcesShown.chips===0&&sourcesShown.names.length===0,'no knowledge source label appears under the assistant\'s answers',JSON.stringify(sourcesShown));
 
  // 2. The colour: the visitor's bubble, Send and the focus outline; readable text.
  const colours=async()=>page.evaluate(()=>{const visitor=document.querySelector('.rounded-br-sm'),send=document.querySelector('button[aria-label="Send"]'),root=document.querySelector('.kb-branded');
@@ -203,6 +216,165 @@ try{
  await livePage.evaluate(()=>document.activeElement?.blur?.());await livePage.mouse.click(10,10);
  expectButton(await launcher(livePage),'#FFD400','open page, after keyboard focus leaves:');
  await liveContext.close();
+
+ // Build six, 8. The chat button with the customer's logo (from /api/widget-config, so no code is copied again): left of
+ // the label, alt="", the button's name unchanged, a white backing on a dark fill and none on a pale one, the Detent
+ // mark for a logo that fails to load, and a logo added or removed while the page is open shown at the next check.
+ const logoRoute=async context=>context.route('https://logo.example.invalid/**',route=>{const url=route.request().url();if(url===LOGO_BROKEN)return route.fulfill({status:404,body:''});return route.fulfill({status:200,contentType:'image/svg+xml',body:url===LOGO_A?'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="48"><rect width="120" height="48" rx="6" fill="#0E1B2A"/><text x="60" y="32" font-size="22" text-anchor="middle" fill="#F4A23B" font-family="sans-serif">IVORY</text></svg>':svg('#1F7A4D')});});
+ const launcherLogo=p=>p.evaluate(()=>{const b=document.getElementById('detent-engage-widget')?.shadowRoot?.querySelector('button[aria-controls]');if(!b)return null;const img=b.querySelector('img'),label=[...b.querySelectorAll('span')].pop(),mark=img?.parentElement,box=b.getBoundingClientRect(),i=img?.getBoundingClientRect(),l=label.getBoundingClientRect();
+  return {img:!!img,alt:img?.getAttribute('alt'),loaded:!!img&&img.complete&&img.naturalWidth>0,src:img?.getAttribute('src')||'',svg:!!b.querySelector('svg'),name:b.getAttribute('aria-label'),label:label.textContent,height:Math.round(box.height),left:Math.round(box.left),right:Math.round(box.right),imgRight:i?i.right:0,imgHeight:i?Math.round(i.height):0,labelLeft:l.left,backing:mark?getComputedStyle(mark).backgroundColor:'',width:window.innerWidth,scroll:document.scrollingElement.scrollWidth};});
+ await save(seeded.id,{accent_colour:'#0E1B2A',logo_url:LOGO_A,logo_asset:null});await wait(1500);
+ for(const [width,height] of [[1280,800],[320,640]]){
+  const c=await browser.newContext({viewport:{width,height},deviceScaleFactor:shots?2:1});await logoRoute(c);const p=await c.newPage();
+  await p.goto('http://127.0.0.1:'+hostPort+'/');
+  const seenLogo=await until(async()=>{const v=await launcherLogo(p);return v?.loaded?v:null;},20000,'the logo on the chat button');
+  const label='chat button logo at '+width+'px';
+  check(seenLogo.alt===''&&seenLogo.imgRight<=seenLogo.labelLeft&&seenLogo.label==='Chat'&&seenLogo.name==='Chat with the AI assistant',label+': the logo sits left of "Chat" with alt="", and the button keeps its name',JSON.stringify(seenLogo));
+  check(seenLogo.height===56&&seenLogo.imgHeight>=20&&seenLogo.imgHeight<=24,label+': the button stays 56px tall and the logo is 20 to 24px tall',JSON.stringify(seenLogo));
+  check(seenLogo.backing==='rgb(255, 255, 255)',label+': on the dark navy button the logo sits on a white backing',seenLogo.backing);
+  check(seenLogo.left>=0&&seenLogo.right<=seenLogo.width&&seenLogo.scroll<=seenLogo.width,label+': the button fits the screen with no sideways scroll',JSON.stringify(seenLogo));
+  if(width===320){
+   const b=p.locator('#detent-engage-widget button[aria-controls]');await b.focus();
+   const ring=await b.evaluate(e=>e.style.boxShadow);
+   check(ring.includes('0px 0px 0px 3px')||ring.includes('0 0 0 3px'),label+': keyboard focus still shows the launcher ring',ring);
+   await p.keyboard.press('Enter');
+   await until(async()=>(await b.getAttribute('aria-expanded'))==='true',20000,'the chat to open from the keyboard').then(()=>check(true,label+': Enter opens the chat'),e=>check(false,label+': Enter opens the chat',e.message));
+   await p.keyboard.press('Escape');
+  }
+  if(shots&&width===1280){await p.locator('#detent-engage-widget button[aria-controls]').blur();await p.mouse.click(10,10);await p.screenshot({path:join(shots,'launcher-logo.png'),clip:{x:1040,y:680,width:240,height:120}});}
+  await c.close();
+ }
+ // A pale fill: no backing. A logo that cannot load: the Detent mark, never a broken image.
+ await save(seeded.id,{accent_colour:'#FFD400'});await wait(1500);
+ {const c=await browser.newContext({viewport:{width:1280,height:800}});await logoRoute(c);const p=await c.newPage();await p.goto('http://127.0.0.1:'+hostPort+'/');
+  const v=await until(async()=>{const x=await launcherLogo(p);return x?.loaded&&x.backing!==''&&x.backing!=='rgb(255, 255, 255)'?x:x?.loaded&&x.backing==='rgba(0, 0, 0, 0)'?x:null;},20000,'the pale button with its logo').catch(async()=>launcherLogo(p));
+  check(v?.loaded&&v.backing!=='rgb(255, 255, 255)','chat button logo on a pale yellow fill: no white backing (navy label)',JSON.stringify(v));await c.close();}
+ await save(seeded.id,{accent_colour:'#0E1B2A',logo_url:LOGO_BROKEN});await wait(1500);
+ {const c=await browser.newContext({viewport:{width:1280,height:800}});await logoRoute(c);const p=await c.newPage();await p.goto('http://127.0.0.1:'+hostPort+'/');
+  await until(async()=>(await launcherLogo(p))?.svg,20000,'the Detent mark').catch(()=>{});
+  const v=await launcherLogo(p);check(v&&v.svg&&!v.img&&v.label==='Chat'&&v.backing!=='rgb(255, 255, 255)','chat button: a logo that fails to load is replaced by the Detent mark, label kept, no broken image',JSON.stringify(v));await c.close();}
+ // Added and removed while the page is open.
+ await save(seeded.id,{logo_url:''});await wait(1500);
+ {const c=await browser.newContext({viewport:{width:1280,height:800}});await logoRoute(c);const p=await c.newPage();await p.clock.install();await p.goto('http://127.0.0.1:'+hostPort+'/');
+  await until(async()=>(await launcherLogo(p))?.svg,20000,'no logo: the Detent mark');
+  check((await launcherLogo(p)).img===false,'chat button with no logo saved: today\'s button with the Detent mark');
+  await save(seeded.id,{logo_url:LOGO_B});await wait(21_500);await p.clock.runFor(21_000);
+  const added=await until(async()=>{const v=await launcherLogo(p);return v?.loaded?v:null;},20000,'the added logo').catch(()=>null);
+  check(added?.src===LOGO_B,'chat button: a logo saved while the page is open appears at the next check, no code copied again',JSON.stringify(added));
+  await save(seeded.id,{logo_url:''});await wait(21_500);await p.clock.runFor(21_000);
+  const removed=await until(async()=>{const v=await launcherLogo(p);return v&&!v.img&&v.svg?v:null;},20000,'the removed logo').catch(()=>null);
+  check(!!removed,'chat button: a logo removed while the page is open goes back to the Detent mark at the next check',JSON.stringify(removed));
+  await c.close();}
+
+ // Build six, 9. Banner, background and text colours in the visitor chat, a newly saved set reaching an open chat, and a
+ // failing combination saved outside the console (old data) drawn with a passing text colour.
+ await save(seeded.id,{accent_colour:'#7A1F3D',logo_url:LOGO_A,banner_colour:'#1F3A5F',background_colour:'#FFF8EC',text_colour:'#3A2A1A',banner_text_colour:''});await wait(1500);
+ const themed=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:shots?2:1});await logoRoute(themed);
+ const tp=await themed.newPage();await tp.clock.install();
+ await tp.goto(origin+'/widget?key='+encodeURIComponent(seeded.key));
+ await tp.locator('textarea[aria-label="Your question"]').waitFor({timeout:120000});
+ await tp.locator('textarea[aria-label="Your question"]').fill('Do you do made to order dresses?');await tp.locator('textarea[aria-label="Your question"]').press('Enter');
+ await until(async()=>(await tp.locator('.rounded-bl-sm').count())>=3,60000,'the reply');
+ const painted=async()=>tp.evaluate(()=>{const head=document.querySelector('header'),name=head.querySelector('p'),sub=head.querySelector('[data-ai-disclosure]'),close=head.querySelector('button'),bubble=document.querySelector('.rounded-bl-sm'),log=document.querySelector('[role="log"]'),root=document.querySelector('.kb-branded'),foot=document.querySelector('[data-footer-line]');
+  const bg=e=>getComputedStyle(e).backgroundColor,fg=e=>getComputedStyle(e).color;
+  return {header:bg(head),name:fg(name),sub:fg(sub),close:close?fg(close):'',root:bg(root),bubble:bg(bubble),bubbleText:fg(bubble),foot:fg(foot),banner:root.getAttribute('data-banner'),scroll:document.scrollingElement.scrollWidth,width:window.innerWidth};});
+ const want=widgetTheme('#7A1F3D',{bannerColour:'#1F3A5F',backgroundColour:'#FFF8EC',textColour:'#3A2A1A'});
+ let p9=await painted();
+ check(p9.header===rgb('#1F3A5F')&&p9.name===rgb(want.banner.text)&&p9.sub===rgb(want.banner.text)&&contrast('#1F3A5F',hexOf(p9.name))>=4.5,'the banner fills the header; its name and AI assistant line are '+want.banner.text+' at '+contrast('#1F3A5F',want.banner.text).toFixed(2)+':1',JSON.stringify(p9));
+ check(p9.root===rgb('#FFF8EC')&&p9.bubbleText===rgb('#3A2A1A')&&contrast(hexOf(p9.bubbleText),hexOf(p9.bubble))>=4.5&&contrast('#3A2A1A','#FFF8EC')>=4.5,'the background and text colours: assistant text '+contrast('#3A2A1A',want.chat.surface).toFixed(2)+':1 on its bubble',JSON.stringify(p9));
+ check(contrast(hexOf(p9.foot),'#FFF8EC')>=4.5,'the footer line\'s secondary text is at least 4.5:1 on the background',p9.foot);
+ check(p9.scroll<=p9.width,'390px: nothing overflows sideways with the colours');
+ await tp.locator('button[aria-label="Talk to a person"]').focus();await tp.keyboard.press('Shift+Tab');await tp.keyboard.press('Tab');
+ const ring9=await tp.evaluate(()=>getComputedStyle(document.activeElement).outlineColor);
+ check(contrast(hexOf(ring9),'#FFF8EC')>=3,'the focus outline is at least 3:1 on the customer background',ring9);
+ if(shots)await tp.screenshot({path:join(shots,'chat-colours-390.png')});
+ // A new set saved while the chat is open: the next minute's check repaints it, with no reload.
+ await save(seeded.id,{banner_colour:'#F4E3B5',background_colour:'#101820',text_colour:'#F5F5F5'});await wait(1500);
+ await tp.clock.runFor(76_000);
+ const want2=widgetTheme('#7A1F3D',{bannerColour:'#F4E3B5',backgroundColour:'#101820',textColour:'#F5F5F5'});
+ await until(async()=>(await painted()).root===rgb('#101820'),15000,'the new colours').catch(()=>{});
+ p9=await painted();
+ check(p9.header===rgb('#F4E3B5')&&p9.name===rgb(want2.banner.text)&&p9.root===rgb('#101820')&&p9.bubbleText===rgb('#F5F5F5'),'a new banner, background and text colour reach the open chat at its next check, with automatic navy banner text on a pale banner',JSON.stringify(p9));
+ const link9=want2.link;check(contrast(link9,'#101820')>=4.5&&link9!=='#7A1F3D','links on the dark background use a lighter shade of the colour ('+link9+')');
+ // Old data: text too close to the background. The chat draws the nearest passing shade instead.
+ await save(seeded.id,{banner_colour:'',background_colour:'#FFFFFF',text_colour:'#C8C8C8'});await wait(1500);
+ await tp.clock.runFor(76_000);
+ await until(async()=>(await painted()).root===rgb('#FFFFFF'),15000,'the failing set').catch(()=>{});
+ p9=await painted();
+ check(p9.header===rgb('#FFFFFF')&&!p9.banner,'a banner reset to default: the header is back to the chat background',JSON.stringify(p9));
+ check(contrast(hexOf(p9.bubbleText),'#FFFFFF')>=4.5&&p9.bubbleText!==rgb('#C8C8C8'),'a saved text colour under 4.5:1 is drawn with the nearest passing shade',p9.bubbleText);
+ await themed.close();
+
+ // Build six, 10. The labelled voice button, with voice on and ready (the configuration answer is adjusted in the
+ // browser; no voice provider is used). Shown without scrolling, 44px or taller, in the brand colours, fitting 375px
+ // and 320px phones; the first press opens the voice privacy notice and Not now returns focus to it; on a short screen
+ // the microphone beside Send takes its place.
+ await save(seeded.id,{accent_colour:'#7A1F3D',logo_url:LOGO_A,banner_colour:'',background_colour:'',text_colour:''});await wait(1500);
+ for(const [w,h,short] of [[375,812,false],[320,568,false],[568,270,true]]){
+  const c=await browser.newContext({viewport:{width:w,height:h},isMobile:!short,hasTouch:true,deviceScaleFactor:shots?2:1});await logoRoute(c);
+  await c.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const body=await response.json();if(body?.config){body.config.voiceEnabled=true;body.config.voiceReady=true;}await route.fulfill({response,json:body});});
+  const p=await c.newPage();await p.goto(origin+'/widget?key='+encodeURIComponent(seeded.key));
+  await p.locator('textarea[aria-label="Your question"]').waitFor({timeout:120000});await wait(500);
+  const label=w+'x'+h+' voice button';
+  const v=await p.evaluate(()=>{const b=document.querySelector('.kb-voice-start button[data-voice-button]'),m=document.querySelector('button.kb-voice-compact');const r=b?.getBoundingClientRect();const s=b?getComputedStyle(b):null;
+   return {shown:!!b&&b.offsetParent!==null,compact:!!m&&m.offsetParent!==null,text:b?.textContent.trim(),height:r?Math.round(r.height):0,top:r?r.top:0,bottom:r?r.bottom:0,left:r?r.left:0,right:r?r.right:0,bg:s?.backgroundColor,fg:s?.color,width:window.innerWidth,height2:window.innerHeight,scroll:document.scrollingElement.scrollWidth,widget:document.querySelector('.kb-widget').scrollWidth,mic:!!b?.querySelector('svg')};});
+  if(short){check(!v.shown&&v.compact,label+': on a short screen the labelled button gives way to the microphone beside Send',JSON.stringify(v));await c.close();continue;}
+  check(v.shown&&v.text==='Start voice conversation'&&v.mic,label+': a labelled "Start voice conversation" button with a microphone',JSON.stringify(v));
+  check(v.height>=44,label+': at least 44px tall ('+v.height+'px)');
+  check(v.top>=0&&v.bottom<=v.height2,label+': visible without scrolling',JSON.stringify(v));
+  check(v.left>=0&&v.right<=v.width&&v.scroll<=v.width&&v.widget<=v.width,label+': fits with no sideways scroll',JSON.stringify(v));
+  check(v.bg===rgb('#7A1F3D')&&contrast(hexOf(v.bg),hexOf(v.fg))>=4.5,label+': in the brand colour with text of at least 4.5:1',v.bg+' / '+v.fg);
+  check(!v.compact,label+': no second voice button beside Send');
+  const button=p.getByRole('button',{name:'Start voice conversation'});
+  check(await button.count()===1,label+': one button named Start voice conversation for screen readers');
+  await button.focus();await p.keyboard.press('Enter');
+  const notice=p.getByRole('heading',{name:'Before you start voice'});
+  await notice.waitFor({timeout:10000}).then(()=>check(true,label+': the first press opens the voice privacy notice, no microphone requested'),e=>check(false,label+': the first press opens the voice privacy notice',e.message));
+  await p.getByRole('button',{name:'Not now'}).click();
+  check(await p.evaluate(()=>document.activeElement?.matches?.('.kb-voice-start button')),label+': Not now returns focus to the voice button');
+  if(shots&&w===375)await p.screenshot({path:join(shots,'voice-button-375.png')});
+  await c.close();
+ }
+ // 1280x720 layout cost: the conversation height in a 420x680 chat with the voice button (the folded footer's checks
+ // in e2e-widget-layout.mjs run with voice not set up).
+ {const c=await browser.newContext({viewport:{width:420,height:680}});await logoRoute(c);
+  await c.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const body=await response.json();if(body?.config){body.config.voiceEnabled=true;body.config.voiceReady=true;}await route.fulfill({response,json:body});});
+  const p=await c.newPage();await p.goto(origin+'/widget?key='+encodeURIComponent(seeded.key));await p.locator('textarea[aria-label="Your question"]').waitFor({timeout:120000});await wait(500);
+  const conv=await p.evaluate(()=>Math.round(document.querySelector('[role="log"]').getBoundingClientRect().height));
+  check(conv>=342,'420x680 chat with the voice button: the conversation is '+conv+'px, still at least 100px more than before the folded footer (242px)');
+  console.log('note 420x680 with the voice button: conversation '+conv+'px');
+  await c.close();}
+
+ // Build six, 11. The console: Assistant, Chat colours. A failing text colour shows the check, Save is blocked, Use
+ // suggested colour passes, and the saved colours reach the public widget configuration.
+ {const c=await browser.newContext({viewport:{width:1440,height:1000},deviceScaleFactor:shots?2:1});await logoRoute(c);const p=await c.newPage();
+  await p.goto(origin+'/login',{waitUntil:'domcontentloaded'});await p.fill('#email',BRIDAL_OWNER);await p.fill('#password',BRIDAL_PASSWORD);await p.click('button[type=submit]');
+  await p.waitForURL(u=>!u.pathname.startsWith('/login'),{timeout:30000,waitUntil:'commit'});
+  await p.goto(origin+'/portal?workspace='+encodeURIComponent(seeded.id)+'&section=agent',{waitUntil:'domcontentloaded'});
+  const panel=p.locator('[data-chat-colours]');await panel.waitFor({timeout:60000});
+  await p.fill('#chat_banner_colour_hex','#1F3A5F');
+  await p.fill('#chat_background_colour_hex','#FFF8EC');
+  await p.fill('#chat_text_colour_hex','#E8D8C0');
+  const problem=p.locator('[data-contrast-problem="text_colour"]');
+  check(await problem.isVisible()&&/4\.5:1/.test(await problem.innerText()),'console: a text colour under 4.5:1 shows the contrast message');
+  check(await p.getByRole('button',{name:'Save assistant'}).isDisabled(),'console: Save assistant cannot be selected while the check fails');
+  await problem.getByRole('button',{name:'Use suggested colour'}).click();
+  // The field updates on the next render; wait for it rather than read it at once (a loaded machine was too slow).
+  await until(async()=>(await p.inputValue('#chat_text_colour_hex'))!=='#E8D8C0',10000,'the suggested colour').catch(()=>{});
+  const suggested=await p.inputValue('#chat_text_colour_hex');
+  check(contrast(suggested,'#FFF8EC')>=4.5&&await p.locator('[data-contrast-problem]').count()===0&&await p.getByRole('button',{name:'Save assistant'}).isEnabled(),'console: Use suggested colour picks a passing shade ('+suggested+') and Save is available again');
+  const preview=await p.evaluate(()=>{const b=document.querySelector('[data-preview-banner]'),a=document.querySelector('[data-preview-assistant]'),root=document.querySelector('[data-preview-chat]');return {banner:getComputedStyle(b).backgroundColor,text:getComputedStyle(a).color,bg:getComputedStyle(root).backgroundColor};});
+  check(preview.banner===rgb('#1F3A5F')&&preview.bg===rgb('#FFF8EC')&&preview.text===rgb(suggested),'console: the preview shows the banner, background and text colours',JSON.stringify(preview));
+  check(await p.locator('[data-testid="logo-preview"]').isVisible()&&await p.getByRole('button',{name:'Upload logo'}).isVisible(),'console: the logo upload is still on the screen');
+  await p.fill('#chat_text_colour_hex','#3A2A1A');
+  await p.locator('[data-chat-colours]').scrollIntoViewIfNeeded();
+  if(shots)await panel.screenshot({path:join(shots,'console-chat-colours.png')});
+  await p.getByRole('button',{name:'Save assistant'}).click();
+  await until(async()=>{const r=await (await fetch(origin+'/api/widget-config?fresh=1&key='+encodeURIComponent(seeded.key))).json();return r.bannerColour==='#1F3A5F'&&r.backgroundColour==='#FFF8EC'&&r.textColour==='#3A2A1A';},20000,'the saved colours in the widget configuration').then(()=>check(true,'console: saved colours reach the public widget configuration'),e=>check(false,'console: saved colours reach the public widget configuration',e.message));
+  await p.locator('#chat_banner_colour_hex').waitFor();
+  await panel.getByRole('button',{name:'Reset to default'}).first().click();
+  check(await p.inputValue('#chat_banner_colour_hex')==='','console: Reset to default clears the banner colour');
+  await c.close();}
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}
 finally{await browser?.close().catch(()=>{});await stopAll();rmSync(dir,{recursive:true,force:true});}
 console.log(`\n${passes} passed, ${failures} failed`);

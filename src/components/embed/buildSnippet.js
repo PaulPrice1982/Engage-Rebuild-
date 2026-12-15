@@ -32,6 +32,11 @@ export const brandSource=()=>String(brandColours).split('\n').map(line=>line.tri
 // Accepted only from this snippet's own frame and origin, like detent:close. The snippet tells the chat whether that
 // is offered (detent:size-state), so a chat inside an older snippet never shows an expand control it cannot use. The
 // choice lasts for the browser session (sessionStorage) and is cleared when the chat is closed.
+// Build six (launcher logo): the customer's logo sits to the left of "Chat", 22px tall with its shape kept (at most
+// 64px wide) and slightly rounded corners, alt="" (the button keeps its name). On a dark fill (white label) it sits on a small white rounded backing
+// so a dark transparent logo stays visible. A logo that fails to load is replaced by the default mark, never a broken
+// image. The logo comes from /api/widget-config each time it is checked, so a new, changed or removed logo reaches the
+// button without the code being copied again; the one in the copied code is used only until the first answer.
 // 09/12 audit: the snippet's look() applies the colour and logo saved in the Command Centre (reported by /api/widget-config),
 // so they win over the ones in the copied code and changing them does not need the code to be copied again.
 export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {proactive: withProactive = true} = {}) {
@@ -44,7 +49,12 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  // chat, and the launcher comes before the chat in the page order so Tab goes into it (H1); closing returns focus to the
  // launcher. On a short screen (under 500px tall: phone landscape, on-screen keyboard open, 200% zoom) the open chat is a
  // full-height sheet sized to the visible area (visualViewport), with the launcher hidden while it is open (H4).
- // RC2.1: the launcher's keyboard focus ring is its own, not the browser's: a white ring inside a navy ring, so one of
+ // Build six (phone full screen): under 700px wide the open chat fills the visible screen (sized to visualViewport, so
+// the on-screen keyboard never covers the question box), with square corners, no shadow and the notch and home bar
+// kept clear (safe-area padding). The launcher is hidden while it is open, the page behind it stops scrolling, and its
+// own overflow values are put back on close, on widening to 700px or more and on removal. The chat is told (mobile:
+// true, sent only then) so it shows the larger close X. From 700px wide nothing changes.
+// RC2.1: the launcher's keyboard focus ring is its own, not the browser's: a white ring inside a navy ring, so one of
  // the two contrasts with any page background and with any launcher colour.
  // It is set on the button itself when it takes keyboard focus (no style sheet, so a shop's content security policy
  // cannot block it and the shop's own styles are untouched). Mouse clicks show no ring; Windows high contrast shows the
@@ -58,9 +68,9 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  var KEY = ${safeKey};
  var CHECK_MS = 20000;
  var LIFT = '0 8px 25px #0e1b2a30', SHADOW = LIFT;
- var host = null, root = null, panel = null, frame = null, button = null, label = null, open = false, removeOnClose = false;
+ var host = null, root = null, panel = null, frame = null, button = null, label = null, mark = null, logoImg = null, open = false, removeOnClose = false;
  var proactive = null;
- var expanded = false, SIZE_KEY = 'detent_size_' + KEY, sizeSent = '';
+ var locked = null, expanded = false, SIZE_KEY = 'detent_size_' + KEY, sizeSent = '';
  try { expanded = window.sessionStorage.getItem(SIZE_KEY) === '1'; } catch (e) {}
  function post(message) { if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, ORIGIN); }
  function status(fresh, done) {
@@ -71,15 +81,18 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
     .then(function (d) { if (d && d.status === 'on') look(d); done(d && (d.status === 'on' || d.status === 'off') ? d.status : null); }, function () { done(null); });
   } catch (e) { done(null); }
  }
- var liveColour = null, liveLogo = null, BASE = ${safeColour};
+ var liveColour = null, liveLogo = null, BASE = ${safeColour}, MARK = ${markJSON};
  var COLOURS = (${brandSource()});
  function tone() { return COLOURS(liveColour || BASE); }
  function edge(t) { SHADOW = (t.pageEdge ? 'inset 0 0 0 1px ' + t.pageEdge + ',' : '') + LIFT; return SHADOW; }
- function paint() { if (!button) return; var t = tone(), ring = !!button.style.outline; button.style.background = t.accent; button.style.color = t.text; edge(t); button.style.boxShadow = (ring ? '0 0 0 3px #FFFFFF,0 0 0 6px #0E1B2A,' : '') + SHADOW; }
- function look(d) {var c=d.accentColour,l=d.logoUrl,i;if(/^#[a-f0-9]{6}$/i.test(c||'')){liveColour=c;paint();}if(typeof l=='string'&&!l.indexOf('https://')&&l!=liveLogo){liveLogo=l;i=button&&button.querySelector('img');if(i)i.src=l;}}
+ function paint() { if (!button) return; var t = tone(), ring = !!button.style.outline; button.style.background = t.accent; button.style.color = t.text; edge(t); button.style.boxShadow = (ring ? '0 0 0 3px #FFFFFF,0 0 0 6px #0E1B2A,' : '') + SHADOW; backing(); }
+ function backing(){var s=mark&&mark.style,on=logoImg&&tone().text=='#FFFFFF';if(s){s.background=on?'#FFF':'';s.padding=on?'2px':'';s.borderRadius=on?'6px':'';}}
+ function logoMark(u){var i;if(!mark)return;mark.innerHTML=u?'':MARK;logoImg=null;if(u){i=logoImg=document.createElement('img');i.alt='';i.style.cssText='height:22px;max-width:64px;object-fit:contain;border-radius:4px';i.onerror=function(){if(logoImg==i)logoMark('');};i.src=u;mark.appendChild(i);}backing();}
+ function look(d){var c=d.accentColour,l=d.logoUrl;if(/^#[a-f0-9]{6}$/i.test(c||'')){liveColour=c;paint();}l=typeof l=='string'&&!l.indexOf('https://')?l:'';if(l!==liveLogo){liveLogo=l;logoMark(l);}}
  function remove() {
+  lock(false);
   if (host && host.parentNode) host.parentNode.removeChild(host);
-  host = root = panel = frame = button = label = null; open = false; removeOnClose = false;
+  host = root = panel = frame = button = label = mark = logoImg = null; open = false; removeOnClose = false;
  }
  function setOpen(value) {
   if (!button) return;
@@ -99,15 +112,17 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
  var PANEL='border-radius:16px;overflow:hidden;overflow:clip;background:white;box-shadow:0 20px 70px #0e1b2a30;',FLOAT='position:absolute;right:0;bottom:72px;';
  function layout(){
   if(!panel)return;
-  var v=window.visualViewport,s=open&&window.innerHeight<500,z=host.currentCSSZoom||1,wide=wideOK(),big=wide&&expanded;
+  var v=window.visualViewport,m=phone(),s=open&&window.innerHeight<500,z=host.currentCSSZoom||1,wide=wideOK(),big=wide&&expanded;
   var size=big?'width:640px;height:calc(100dvh/'+z+' - 120px);':wide?'width:420px;height:680px;':'width:380px;height:600px;';
-  panel.style.cssText=PANEL+(s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+size+'max-width:calc(100vw/'+z+' - 40px);max-height:calc(100dvh/'+z+' - 120px);')+'display:'+(open?'block':'none');
-  button.style.display=s?'none':'flex';
+  panel.style.cssText=PANEL+(m?'position:fixed;left:0;right:0;top:'+(v?v.offsetTop|0:0)/z+'px;height:'+(v?v.height:window.innerHeight)/z+'px;border-radius:0;box-shadow:none;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);':s?'position:fixed;left:8px;right:8px;top:'+(8+(v?v.offsetTop|0:0))/z+'px;height:'+Math.max(160,(v?v.height:window.innerHeight)-16|0)/z+'px;':FLOAT+size+'max-width:calc(100vw/'+z+' - 40px);max-height:calc(100dvh/'+z+' - 120px);')+'display:'+(open?'block':'none');
+  button.style.display=s||m?'none':'flex';lock(m);
   panel.scrollTop=0;panel.scrollLeft=0;
   sizeState(false);
  }
  function wideOK(){return !(open&&window.innerHeight<500)&&window.innerWidth>=700;}
- function sizeState(force){var wide=wideOK(),key=wide+','+(wide&&expanded);if(!force&&key==sizeSent)return;sizeSent=key;post({type:'detent:size-state',available:wide,expanded:wide&&expanded});}
+ function phone(){return open&&window.innerWidth<700;}
+ function lock(on){if(!on==!locked)return;var d=document.documentElement.style,b=document.body.style;if(on){locked=[d.overflow,b.overflow];d.overflow=b.overflow='hidden';}else{d.overflow=locked[0];b.overflow=locked[1];locked=null;}}
+ function sizeState(force){var wide=wideOK(),m=phone(),key=wide+','+(wide&&expanded)+m;if(!force&&key==sizeSent)return;sizeSent=key;var o={type:'detent:size-state',available:wide,expanded:wide&&expanded};if(m)o.mobile=true;post(o);}
  function size(value){if(!wideOK())return;expanded=value===true;try{if(expanded)window.sessionStorage.setItem(SIZE_KEY,'1');else window.sessionStorage.removeItem(SIZE_KEY);}catch(e){}layout();sizeState(true);}
  function draw() {
   if (host) return;
@@ -128,15 +143,13 @@ export function buildSnippet(origin, key, colour = '#0E1B2A', logoUrl = '', {pro
   panel.appendChild(frame);
   button = document.createElement('button');
   button.type = 'button';
-  var mark = document.createElement('span'); mark.style.cssText = 'display:inline-flex;align-items:center;margin-right:8px;';
-  var logo = liveLogo || ${safeLogo}, MARK = ${markJSON};
-  if (logo) { var image = document.createElement('img'); image.alt = ''; image.width = 20; image.height = 20; image.style.cssText = 'width:20px;height:20px;object-fit:contain;'; image.onerror = function () { mark.innerHTML = MARK; }; image.src = logo; mark.appendChild(image); }
-  else { mark.innerHTML = MARK; }
+  mark = document.createElement('span'); mark.style.cssText = 'display:inline-flex;align-items:center;margin-right:8px;';
   label = document.createElement('span'); label.textContent = 'Chat'; button.appendChild(mark); button.appendChild(label);
   button.setAttribute('aria-label','Chat with the AI assistant');
   button.setAttribute('aria-expanded','false');
   button.setAttribute('aria-controls',panel.id);
   button.style.cssText = 'min-width:68px;height:56px;padding:0 18px;border:0;border-radius:28px;background:' + tone().accent + ';color:' + tone().text + ';font:600 15px system-ui;cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:' + edge(tone()) + ';';
+  logoMark(liveLogo === null ? ${safeLogo} : liveLogo);
   layout();
   button.onclick = function () {
    if (open) { setOpen(false); return; }
@@ -166,5 +179,4 @@ ${withProactive ? `  else if (proactive && e.data && e.data.type === 'detent:pro
  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && open) setOpen(false); });
  var vv=window.visualViewport;window.addEventListener('resize',layout);if(vv){vv.addEventListener('resize',layout);vv.addEventListener('scroll',layout);}
 })();
-<\/script>`.split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n');
-}
+<\/script>`.split('\n').map(line=>line.trim()).filter(line=>line&&!line.startsWith('//')).join('\n');}

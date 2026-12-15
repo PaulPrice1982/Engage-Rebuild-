@@ -1,5 +1,6 @@
 // v0.7 accessibility check of the visitor chat in a real browser (docs/reviews/REVIEW-A11Y.md, H1 to H4, M1, M2), and
-// the launcher's own keyboard focus ring (RC2.1).
+// the launcher's own keyboard focus ring (RC2.1). Build six: the labelled Start voice conversation button and the chat
+// button with the customer's logo, by keyboard and accessible name.
 //
 //   node --import tsx scripts/e2e-a11y.mjs
 //
@@ -161,6 +162,34 @@ try{
   const frame=await openChat(p);
   const send=await frame.getByRole('button',{name:'Send'}).boundingBox();
   check(send&&Math.round(send.width)>=44&&Math.round(send.height)>=44,'M2: Send is at least 44 by 44 on a phone',send?Math.round(send.width)+'x'+Math.round(send.height):'');
+  await context.close();}
+ // Build six: the labelled Start voice conversation button (voice on and ready; the configuration answer is adjusted in
+ // the browser, no voice provider is used) and the chat button with a logo, for keyboard and screen-reader users.
+ {const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  await context.route('https://logo.example.invalid/**',route=>route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="30" fill="#0E1B2A"/></svg>'}));
+  await context.route('**/api/widget-config?*',async route=>{const response=await route.fetch();const json=await response.json();if(json?.status==='on')json.logoUrl='https://logo.example.invalid/logo.svg';await route.fulfill({response,json});});
+  await context.route('**/api/functions/getWidgetConfig',async route=>{const response=await route.fetch();const json=await response.json();if(json?.config){json.config.voiceEnabled=true;json.config.voiceReady=true;}await route.fulfill({response,json});});
+  const p=await context.newPage();
+  await p.goto(hostOrigin+'/',{waitUntil:'domcontentloaded'});
+  const launcher=p.getByRole('button',{name:'Chat with the AI assistant',exact:true});await launcher.waitFor({timeout:30000});
+  const logo=await until(async()=>p.evaluate(()=>{const i=document.getElementById('detent-engage-widget').shadowRoot.querySelector('button img');return i&&i.complete&&i.naturalWidth>0?{alt:i.getAttribute('alt')}:null;}),20000,'the logo on the chat button');
+  check(logo.alt===''&&await launcher.count()===1,'build six: the chat button with a logo keeps the name "Chat with the AI assistant"; the logo is decorative (alt="")');
+  await launcher.focus();await p.keyboard.press('Enter');
+  const frame=await chatFrame(p);await frame.locator('textarea[aria-label="Your question"]').waitFor({timeout:60000});
+  const voice=frame.getByRole('button',{name:'Start voice conversation',exact:true});
+  check(await voice.count()===1&&await voice.isVisible(),'build six: one visible button named Start voice conversation');
+  const box=frame.locator('textarea[aria-label="Your question"]');await box.focus();
+  for(let i=0;i<12&&!/Start voice conversation/.test(await frameFocus(frame));i++)await p.keyboard.press('Shift+Tab');
+  const ring=await voice.evaluate(e=>{const s=getComputedStyle(e);return {style:s.outlineStyle,width:s.outlineWidth};});
+  check(/Start voice conversation/.test(await frameFocus(frame))&&ring.style==='solid'&&ring.width==='2px','build six: the voice button is reached with the keyboard and shows a 2px focus outline',JSON.stringify(ring));
+  await p.keyboard.press('Enter');
+  await until(async()=>/H2:Before you start voice/.test(await frameFocus(frame)),10000,'the voice notice heading').catch(()=>{});
+  check(/H2:Before you start voice/.test(await frameFocus(frame)),'build six: Enter opens the voice privacy notice and focus moves to its heading',await frameFocus(frame));
+  await p.keyboard.press('Escape');
+  await until(async()=>/Start voice conversation/.test(await frameFocus(frame)),5000,'focus back on the voice button').catch(()=>{});
+  // At 390px the open chat is full screen and the launcher is hidden, so the chat's own Close chat X shows it is still open.
+  check(/Start voice conversation/.test(await frameFocus(frame))&&await frame.getByRole('button',{name:'Close chat'}).count()===1,'build six: Escape closes the notice, focus returns to the voice button and the chat stays open',await frameFocus(frame));
+  if(shots)await p.screenshot({path:join(shots,'voice-button-focus.png')});
   await context.close();}
 }catch(error){failures++;console.log('FAIL '+String(error?.message||error).slice(0,600));}
 finally{await browser?.close().catch(()=>{});await stopAll();rmSync(dir,{recursive:true,force:true});}

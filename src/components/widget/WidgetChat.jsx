@@ -5,6 +5,7 @@ const onScreenHolding=(line)=>String(line).replace(/[.!]$/,'')+'…';
 import ConversationForm from './ConversationForm';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, Loader2, X, Mic, Square, Volume2, Maximize2, Minimize2 } from 'lucide-react';
+import { ICO_LINE } from '@/lib/icoRegistration';
 import { base44 } from '@/api/base44Client';
 import { cn } from '@/lib/utils';
 import { randomId } from '@/lib/randomId';
@@ -23,7 +24,9 @@ import { widgetHostOrigin } from '@/lib/widget-origin';
 import { readMemoryToken, createMemoryToken, clearMemoryToken } from './visitorMemory';
 import { unlockAudio } from '@/lib/audioUnlock';
 import { notifyOff } from '@/lib/widgetSwitch';
-import { BRANDING_CHECK_MS, DEFAULT_AVATAR, logoSource, mergeBranding, showsLogo, widgetTheme } from './branding';
+import { BRANDING_CHECK_MS, COLOUR_FIELDS, DEFAULT_AVATAR, logoSource, mergeBranding, savedColours, showsLogo, widgetTheme } from './branding';
+// The configuration's colour keys (bannerColour...) as the workspace field names savedColours reads.
+const configColours = config => Object.fromEntries(COLOUR_FIELDS.map(({ field, key }) => [field, config?.[key]]));
 import './branding.css';
 
 // Spec v3.2 C1: the one line a visitor sees and hears when the assistant is switched off during a conversation.
@@ -75,9 +78,10 @@ function framedPage(){const raw=typeof window!=='undefined'&&window.self!==windo
 // Responsiveness dashboard: report when a reply is actually drawn. Never allowed to affect the chat: any missing
 // browser feature or failed request is ignored.
 const now=()=>{try{return globalThis.performance?.now?.()??Date.now();}catch{return Date.now();}};
-// A source uploaded as a file is titled with its file name (ivory-lane-faq.txt). Visitors see a plain title instead:
-// no extension, spaces for dashes and underscores, first letter capitalised (Ivory lane faq). Other titles are unchanged.
-export const sourceLabel=value=>{const text=String(value||'');const m=/^([^\s/\\]+)\.(?:txt|md|csv|tsv|pdf|docx?|xlsx?|json|html?|rtf|zip)$/i.exec(text.trim());if(!m)return text;const plain=m[1].replace(/[-_.]+/g,' ').replace(/\s+/g,' ').trim();return plain?plain.charAt(0).toUpperCase()+plain.slice(1):text;};
+// Build six: visitors never see the knowledge sources behind an answer (the customer console keeps them for audit),
+// so the chat neither shows nor keeps them; sourceLabel and the source chips under assistant messages are gone. A
+// restored conversation is stored without them too, whatever the server sends.
+const withoutSources=message=>{if(!message||typeof message!=='object'||!('sources' in message))return message;const copy={...message};delete copy.sources;return copy;};
 // Visitors who ask their device for reduced motion get the newest message without the smooth scrolling animation.
 const scrollMotion=()=>{try{return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth';}catch{return 'smooth';}};
 function reportDisplayed(sentAt,body,shownMs=null){
@@ -128,12 +132,12 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // full-screen sheet) and whether it is in use. Older embed code never says so, and then there is no expand control.
   // The button's label says the state (Expand chat / Return to normal size), so it has no aria-pressed as well (audit,
   // 09/12: a screen reader announced the state twice). kb-close makes it 44px on touch screens, like Close and Send.
-  const [size, setSize] = useState({available:false,expanded:false});
+  const [size, setSize] = useState({available:false,expanded:false,mobile:false});
   // Folded footer (9 Dec 2026): one Privacy panel holds Privacy and memory and Voice privacy. 'voice' is the first
   // press of the microphone in this browser session: the voice privacy notice is shown, and audio starts only when the
   // visitor chooses Continue and start voice.
   const [privacyOpen, setPrivacyOpen] = useState(''); // '', 'open' or 'voice'
-  const privacyButtonRef = useRef(null), micButtonRef = useRef(null), privacyHeadingRef = useRef(null), endVoiceRef = useRef(null), focusEndVoiceRef = useRef(false);
+  const privacyButtonRef = useRef(null), micButtonRef = useRef(null), micIconRef = useRef(null), privacyHeadingRef = useRef(null), endVoiceRef = useRef(null), focusEndVoiceRef = useRef(false);
   useEffect(()=>{if(privacyOpen)privacyHeadingRef.current?.focus?.({preventScroll:true});},[privacyOpen]);
   const shopTurnRef = useRef(false);
   const [changing, setChanging] = useState(false);
@@ -194,9 +198,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const showError = message => { if (message === SWITCHED_OFF_LINE) switchOff(); else setError(message); };
   // Build five (widget branding): the business's colour and logo as last reported. They start from the configuration
   // the chat opened with and follow a newly saved colour or logo without a page reload (see the refresh below).
-  const [branding, setBranding] = useState(() => ({ accentColour: config.accentColour, logoUrl: config.logoUrl }));
-  useEffect(() => { setBranding({ accentColour: config.accentColour, logoUrl: config.logoUrl }); }, [config.accentColour, config.logoUrl]);
-  const theme = widgetTheme(branding.accentColour);
+  // Build six: plus the banner, banner text, background and text colours (savedColours: only the ones set).
+  const [branding, setBranding] = useState(() => ({ accentColour: config.accentColour, logoUrl: config.logoUrl, ...savedColours(configColours(config)) }));
+  useEffect(() => { setBranding({ accentColour: config.accentColour, logoUrl: config.logoUrl, ...savedColours(configColours(config)) }); }, [config.accentColour, config.logoUrl, config.bannerColour, config.bannerTextColour, config.backgroundColour, config.textColour]);
+  const theme = widgetTheme(branding.accentColour, branding);
   // A logo that fails to load (moved, deleted, blocked) falls back to the default avatar everywhere, as the launcher does.
   const [brokenLogo, setBrokenLogo] = useState('');
   const logo = logoSource(branding.logoUrl, brokenLogo, (() => { try { return window.location.origin; } catch { return ''; } })());
@@ -246,7 +251,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         busyRef.current=true;setBusy(true);setRestoring(true);
         base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:saved.id,sessionToken:saved.token,hostOrigin})
         .then(({data})=>{
-            setMessages([...opening(),...(data.messages||[]),...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
+            setMessages([...opening(),...(data.messages||[]).map(withoutSources),...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
             if(testHarness){const history=data.messages||[];history.forEach((message,index)=>{if(message.role==='agent'&&message.test_trace)onTestTrace?.({question:[...history.slice(0,index)].reverse().find(item=>item.role==='visitor')?.content||'Previous test question',answer:message.content,trace:message.test_trace,createdAt:message.created_date});});}
             setBd(data.bd||null);
             Promise.resolve(base44.functions.invoke('visitorLive',{action:'poll',key:workspaceKey,hostOrigin,conversationId:saved.id,sessionToken:saved.token})).then(response=>{const view=response?.data??response;const latest=view?.messages?.[view.messages.length-1];if(latest)liveAfterRef.current=latest.created_date;if(view?.handover&&['waiting','live'].includes(view.handover.status))setLive(view.handover);}).catch(()=>{});
@@ -346,7 +351,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         conversationRef.current = data.conversationId;
         tokenRef.current = data.sessionToken || tokenRef.current;
         try { sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
-        setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[],early:true}]);
+        setMessages(prev=>[...prev,{role:'agent',content:data.answer,early:true}]);
         earlyMs=Math.round(now()-sentAt);
         const early=data;
         const pushed=response?.rest?await response.rest:null;
@@ -354,7 +359,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         const full=pushedOutcome!==undefined?pushedOutcome:await collectTurn(fn,{...request,conversationId:early.conversationId,sessionToken:tokenRef.current});
         // Keep the answer already shown if the rest cannot be collected (for example a newer message replaced it).
         // A holding line ("Let me just check that for you") is never left as the answer: the visitor is told to ask again.
-        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY,sources:[]}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
+        if(!full){setMessages(prev=>prev.map(m=>m.early?{...m,early:false,...(early.holding?{content:SLOW_REPLY}:{})}:m));return {...early,partial:false,...(early.holding?{answer:SLOW_REPLY}:{})};}
         data=full;
         setMessages(prev=>{const next=[...prev];const index=next.findIndex(m=>m.early);if(index>=0)next.splice(index,1);return next;});
       }
@@ -368,7 +373,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       conversationRef.current = data.conversationId;
       tokenRef.current = data.sessionToken || tokenRef.current;
       try { if (data.conversationId) sessionStorage.setItem('detent_session_'+workspaceKey,JSON.stringify({id:data.conversationId,token:tokenRef.current})); } catch {}
-      if(!data.silent&&data.answer)setMessages(prev=>[...prev,{role:'agent',content:data.answer,sources:data.sources||[],...(data.cards?.length?{cards:data.cards}:{})}]);
+      if(!data.silent&&data.answer)setMessages(prev=>[...prev,{role:'agent',content:data.answer,...(data.cards?.length?{cards:data.cards}:{})}]);
       // UX-06: a request to stop also ends voice; the microphone is released and typing still works.
       if(data.stopVoice)voiceStopRef.current?.();
       if(data.liveHandover&&['waiting','live'].includes(data.liveHandover.status))setLive(data.liveHandover);
@@ -414,7 +419,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   // last spoken turn that finished while switching.
   const applyHandover=data=>{
     if(!data?.messages)return;
-    setMessages([...opening(),...data.messages,...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
+    setMessages([...opening(),...data.messages.map(withoutSources),...(data.confirmation?[{role:'agent',content:data.confirmation}]:[])]);
     setBd(previous=>previous?.state==='requested'?previous:data.bd||null);
     if(data.handover?.recoverable)setError('Your last spoken request is still being finished. It will appear here shortly.');
     if(data.handover?.recoverable&&conversationRef.current)window.setTimeout(()=>{base44.functions.invoke('resumeConversation',{key:workspaceKey,conversationId:conversationRef.current,sessionToken:tokenRef.current,hostOrigin}).then(({data:later})=>{if(later?.messages){setMessages([...opening(),...later.messages]);setBd(previous=>previous?.state==='requested'?previous:later.bd||null);setError('');}}).catch(()=>{});},4000);
@@ -429,7 +434,7 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       if(reply.testTrace)onTestTrace?.({question,answer:reply.answer,trace:reply.testTrace});
       // CH07: an interrupted answer is stale and is not shown as current; a confirmed request receipt still is.
       const receipt=interrupted&&(isConfirmedAppointment(reply)||reply.bd?.voiceForm?.phase==='complete'||reply.bd?.requestSaved)?(reply.bd?.voiceForm?.receipt?.message||reply.answer):'';
-      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,sources:reply.sources||[],...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[])]);
+      setMessages(previous=>[...previous,{role:'visitor',content:question},...(!interrupted?[{role:'agent',content:reply.answer,...(reply.cards?.length?{cards:reply.cards}:{})}]:receipt?[{role:'agent',content:receipt}]:[])]);
       if(!interrupted&&reply.knowledgeReview)onKnowledgeReview?.();
       // UX-06: after the spoken "I'll stop here", voice ends and the conversation carries on in text.
       if(!interrupted&&reply.stopVoice)window.setTimeout(()=>{void liveVoice.handover();},4000);
@@ -484,7 +489,8 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
         return;
       }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data?.type==='detent:size-state'){
-        setSize({available:event.data.available===true,expanded:event.data.available===true&&event.data.expanded===true});
+        // Build six: mobile is true when the launcher shows the chat full screen on a phone (under 700px wide).
+        setSize({available:event.data.available===true,expanded:event.data.available===true&&event.data.expanded===true,mobile:event.data.mobile===true});
         return;
       }
       if(event.source===window.parent&&event.origin===(hostOrigin||window.location.origin)&&event.data==='detent:pause'){
@@ -632,8 +638,11 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
   const pressMic=async()=>{if(insecurePage()){voiceBusy(VOICE_NEEDS_HTTPS);return;}if(!voiceNoticeSeen()){setPrivacyOpen('voice');return;}await startVoice();};
   // After Continue and start voice the notice closes: focus goes to the microphone button at once (not to the page
   // body), then to End voice as soon as the call is on. Never scrolls (preventScroll).
-  const continueVoice=async()=>{try{sessionStorage.setItem(VOICE_NOTICE_KEY,'1');}catch{}setPrivacyOpen('');focusEndVoiceRef.current=true;try{micButtonRef.current?.focus?.({preventScroll:true});}catch{}await startVoice();};
-  const closePrivacy=()=>{const back=privacyOpen==='voice'?micButtonRef.current:privacyButtonRef.current;setPrivacyOpen('');try{back?.focus?.({preventScroll:true});}catch{}};
+  // Build six: with voice ready there are two voice buttons, the labelled one above the conversation's actions and,
+  // on short screens only (where the labelled one is hidden), the microphone beside Send. Focus goes to the one shown.
+  const voiceButton=()=>{const big=micButtonRef.current;return big&&big.offsetParent===null&&micIconRef.current?micIconRef.current:big||micIconRef.current;};
+  const continueVoice=async()=>{try{sessionStorage.setItem(VOICE_NOTICE_KEY,'1');}catch{}setPrivacyOpen('');focusEndVoiceRef.current=true;try{voiceButton()?.focus?.({preventScroll:true});}catch{}await startVoice();};
+  const closePrivacy=()=>{const back=privacyOpen==='voice'?voiceButton():privacyButtonRef.current;setPrivacyOpen('');try{back?.focus?.({preventScroll:true});}catch{}};
   const hasPrivacy=!testHarness||(config.voiceEnabled&&!switchedOff);
   const voicePrivacySection=<section aria-labelledby="kb-voice-privacy-title" className="text-xs text-muted-foreground"><h3 id="kb-voice-privacy-title" className="py-1 font-medium text-foreground">Voice privacy</h3><p className="mt-1">{voicePrivacyText}</p></section>;
   const privacyPanel=privacyOpen&&hasPrivacy&&<div id="kb-privacy-panel" role="dialog" aria-modal="false" aria-labelledby="kb-privacy-title" data-privacy-panel={privacyOpen==='voice'?'voice':'open'}
@@ -646,15 +655,17 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       <button type="button" onClick={closePrivacy} className="min-h-[24px] text-xs underline">Not now</button></div></div>}
     {!testHarness&&<section aria-labelledby="kb-privacy-memory-title" className="text-xs text-muted-foreground"><h3 id="kb-privacy-memory-title" className="py-1 font-medium text-foreground">Privacy and memory</h3>{privacyMemoryBody}</section>}
     {privacyOpen!=='voice'&&config.voiceEnabled&&!switchedOff&&voicePrivacySection}
+    <p className="text-xs text-muted-foreground" data-ico-registration="">{ICO_LINE}</p>
   </div>;
 
   return (
     // Build five: the business's colour reaches every button, the visitor's messages, focus rings and links through the
     // --primary, --ring and --kb-* variables (branding.js widgetTheme, branding.css).
-    <div className={cn('kb-branded flex h-full flex-col bg-background',theme.edge&&'kb-pale')} style={theme.style} data-accent={theme.accent} data-accent-fallback={theme.fallback?'true':undefined} data-accent-adjusted={theme.adjusted?'true':undefined}>
+    <div className={cn('kb-branded flex h-full flex-col bg-background',theme.edge&&'kb-pale')} style={theme.style} data-accent={theme.accent} data-accent-fallback={theme.fallback?'true':undefined} data-accent-adjusted={theme.adjusted?'true':undefined} data-banner={theme.banner?theme.banner.fill:undefined} data-chat-background={theme.chat.requestedBackground||undefined} data-chat-text={theme.chat.custom?theme.chat.text:undefined} data-mobile-full={size.mobile?'':undefined}>
       {/* The header stays at the top of the chat's scrolling page (sticky, opaque), so on a very short sheet that scrolls
-          the "AI assistant" disclosure is still on screen (audit, 09/12). */}
-      <header style={{borderTop:'3px solid '+(theme.requested || theme.accent)}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
+          the "AI assistant" disclosure is still on screen (audit, 09/12). Build six: with a banner colour the header is
+          filled with it and its text and icons use the banner text colour (branding.css [data-banner]). */}
+      <header style={{borderTop:'3px solid '+(theme.banner?.fill || theme.requested || theme.accent)}} className="kb-head sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-background px-4 py-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-sm font-semibold text-primary-foreground">
           {/* A business logo that fails to load (moved, deleted, blocked) falls back to the default avatar, as the launcher does. */}
           {<img src={logo} alt="" data-header-logo="" onError={logoFailed} className="h-9 w-9 rounded-full bg-white object-contain"/>}
@@ -690,10 +701,13 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           <button
             type="button"
             aria-label="Close chat"
+            title="Close chat"
+            data-close-chat=""
             onClick={closeChat}
             className="kb-close -mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground"
           >
-            <X className="h-4 w-4" />
+            {/* Build six: full screen on a phone the X is the way back to the page: 44px, in the banner's text colour (branding.css). */}
+            <X className="h-4 w-4" aria-hidden="true"/>
           </button>
         )}
       </header>
@@ -721,18 +735,6 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
                 {message.author&&<span className="mb-0.5 block text-xs font-medium text-muted-foreground">{message.author}</span>}
                 {emailDisplay(message.content,message.role==='visitor'&&/email address/i.test(messages[index-1]?.content||'')&&!/\b(?:name|phone|telephone|mobile)\b/i.test(messages[index-1]?.content||''))}
               </div>
-              {message.sources?.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {message.sources.map((source) => (
-                    <span
-                      key={source}
-                      className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground"
-                    >
-                      {sourceLabel(source)}
-                    </span>
-                  ))}
-                </div>
-              )}
               {message.cards?.length>0&&<ChatCards cards={message.cards} disabled={switchedOff} onTool={cardTool}/>}
             </div>
           </div>
@@ -754,6 +756,14 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       {live&&['waiting','live'].includes(live.status)&&<p role="status" aria-live="polite" className="mx-4 mb-2 rounded-sm border border-border bg-muted/40 px-3 py-2 text-xs">{live.status==='live'?(live.personName||'A member of the team')+' from the team has joined this chat. The assistant will stay quiet until they hand back.':'Waiting for a member of the team to join. If nobody is free in a moment, I’ll offer you a callback instead.'}</p>}
       {offerActions?.length>0&&!busy&&<div role="group" aria-label="Suggested replies" className="flex flex-wrap gap-2 px-4 pb-2">{offerActions.map(action=><button key={action} type="button" disabled={voiceActive} className="rounded-full border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50" onClick={()=>{setOfferActions(null);ask(action).catch(()=>{});}}>{action}</button>)}</div>}
       {commerce?.enabled && <ShopPanel commerce={commerce} workspaceKey={workspaceKey} hostOrigin={hostOrigin} inputMode={voiceActive?'voice':'text'} disabled={busy} session={()=>({conversationId:conversationRef.current,sessionToken:tokenRef.current})} onChange={setCommerce} onMessage={content=>setMessages(prev=>prev[prev.length-1]?.content===content?prev:[...prev,{role:'agent',content}])}/>}
+      {/* Build six (voice prominence): with voice on and ready, a labelled button in the brand colours sits above the
+          actions, full width and at least 44px tall, so visitors see it without scrolling. The first press opens the
+          voice privacy notice as before. Short screens hide it and keep the microphone beside Send (branding.css). */}
+      {config.voiceEnabled && !switchedOff && !voiceActive && voiceReady && <div className="kb-voice-start mx-4 mb-2">
+        <button type="button" ref={micButtonRef} title="Start voice conversation" data-voice-button="" disabled={busy || !voiceReady} onClick={pressMic}
+          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+        ><Mic className="h-4 w-4 shrink-0" aria-hidden="true"/>Start voice conversation</button>
+      </div>}
       {/* Folded footer: Talk to a person and Start a new conversation share one row. */}
       <div className="kb-actions mx-4 mb-2 flex flex-wrap items-center gap-x-4 gap-y-1" data-chat-actions="">
       <button type="button" disabled={busy || switchedOff || personOpen || bd?.state==='requested' || ['waiting','live'].includes(live?.status)} aria-label="Talk to a person" className="rounded-sm border border-border px-3 py-1.5 text-xs disabled:opacity-50" onClick={()=>{void requestPerson();}}>Talk to a person</button>
@@ -786,8 +796,9 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
       <form onSubmit={send} className="kb-chat-form relative border-t border-border px-4 py-3">
         {privacyPanel}
         {error && <p role="alert" className="mb-2 text-xs text-rose-600">{error}</p>}
-        {/* Voice (folded footer, 9 Dec 2026): the microphone is a button beside Send; while a call is on, its status and
-            controls show here, above the question box. */}
+        {/* Voice (folded footer, 9 Dec 2026): while a call is on, its status and controls show here, above the question
+            box. Build six: before voice is set up the microphone beside Send says Voice awaiting setup; once it is ready
+            the labelled Start voice conversation button above is shown, and the microphone only on short screens. */}
         {config.voiceEnabled && !switchedOff && voiceInvite&&!voiceActive&&<p role="status" className="mb-2 text-xs">Would you rather talk? Press Start voice conversation. Your microphone only turns on when you press it.</p>}
         {config.voiceEnabled && !switchedOff && voiceActive && <section className="kb-voice mb-2 rounded-sm bg-muted/40 px-3 py-2" aria-label="Voice conversation">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1"><p role="status" aria-live="polite" className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-full bg-emerald-600"/>{voiceLabels[voice.phase]}</p><div className="flex gap-3">
@@ -818,10 +829,10 @@ export default function WidgetChat({ config, workspaceKey,testHarness=false,onTe
           />
           {config.voiceEnabled && !switchedOff && !voiceActive && <button
             type="button"
-            ref={micButtonRef}
+            ref={voiceReady?micIconRef:micButtonRef}
             title={voiceReady?'Start voice conversation':'Voice awaiting setup'}
-            data-voice-button=""
-            className="kb-send -my-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+            data-voice-button={voiceReady?'compact':''}
+            className={cn('kb-send -my-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40',voiceReady&&'kb-voice-compact')}
             disabled={busy || !voiceReady}
             onClick={pressMic}
           ><Mic className="h-4 w-4" aria-hidden="true"/><span className="sr-only">{voiceReady?'Start voice conversation':'Voice awaiting setup'}</span></button>}
