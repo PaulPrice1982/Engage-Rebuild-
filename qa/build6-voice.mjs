@@ -56,7 +56,8 @@ try{
   const notice=await cont.waitFor({timeout:5000}).then(()=>true,()=>false);
   check(notice,`${label}: the first press shows the voice privacy notice`);
   if(notice){const text=await frame.locator('body').innerText();const lines=text.split('\n').filter(l=>/voice|record|microphone|transcri|privacy|store|keep|delete|day/i.test(l));note(`${label}: voice notice text: `+lines.join(' / ').slice(0,1200));
-   check(!/—/.test(text),`${label}: the voice notice has no em dash`);if(shots)await page.screenshot({path:join(shots,'voice-notice-'+label.replace(/\W+/g,'-')+'.png')});}
+   check(!/—/.test(text),`${label}: the voice notice has no em dash`);
+   check(!/Provider account retention settings apply/i.test(text),`${label}: the voice notice no longer says "Provider account retention settings apply."`);if(shots)await page.screenshot({path:join(shots,'voice-notice-'+label.replace(/\W+/g,'-')+'.png')});}
   const pressed=Date.now();if(notice)await cont.click();
   const listening=await frame.getByText('Listening').first().waitFor({timeout:15000}).then(()=>Date.now()-pressed,()=>null);
   check(listening!==null,`${label}: the call opens and shows Listening`);
@@ -65,6 +66,10 @@ try{
   const end=frame.getByRole('button',{name:/End voice/}).first();
   const endBox=await end.boundingBox().catch(()=>null);
   check(endBox&&endBox.height>=44&&endBox.width>=44,`${label}: End voice is at least 44 by 44`,JSON.stringify(endBox));
+  const sendNow=frame.getByRole('button',{name:/Send now/}).first();const sendBox=await sendNow.boundingBox().catch(()=>null);
+  check(!sendBox||sendBox.height>=44,`${label}: Send now is at least 44px tall`,JSON.stringify(sendBox));
+  const endLook=await end.evaluate(b=>{const c=getComputedStyle(b);return {bg:c.backgroundColor,underline:c.textDecorationLine,text:b.textContent.trim()};}).catch(()=>null);
+  note(`${label}: End voice ${endBox?Math.round(endBox.width)+'x'+Math.round(endBox.height):'absent'} ${JSON.stringify(endLook)}`);
   await end.click().catch(()=>{});
   const ended=await frame.getByText('Listening').count().then(n=>n===0);
   check(ended,`${label}: End voice closes the call`);
