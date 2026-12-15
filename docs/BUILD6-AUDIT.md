@@ -274,3 +274,34 @@ Finding P1 LOW (pre-existing; three-front-ends rule): the visitor wedding date b
 Targeted gates on beaefd6, as asked, with no repeat full run: customer-ui, typecheck, lint, build pass. The v0.51 diff touches only those three widget files and the test file.
 
 Open HIGH 0. Open MEDIUM 0. Verdict waits for QA's report (due 23:00).
+
+### FINAL verdict on beaefd675c464a612bea46a6b34f28fc14aa64a2 (15/12/2026, about 22:50)
+
+QA: GO on beaefd6 (docs/BUILD6-QA.md, claude/build6-qa 4576648).
+
+QA's 43.2 s launcher time is an artefact of the QA script, not a product defect, and it does not block. In qa/build6-scenarios.mjs, section 4:
+- The launcher pages are polled only after the open-chat steps have finished. Those steps are:
+  - the typed-chat wait (13.2 s);
+  - `obox.fill('Are you still there?')` on the question box, which is disabled once the chat is switched off. Playwright waits its default 30 s for the box to become enabled, then the `.catch` swallows it;
+  - a screenshot and a context close.
+- `gone()` then reports the time of its first poll: 13.2 + 30.0 = 43.2 s. So the figure is when polling began, not when the launcher went. That is why new and old code read exactly the same.
+- The launcher pages in that block are also 1280x800 desktop pages, not phone pages.
+- From the code: the 10 s cache is shorter than the 15 s re-check, the server cache is revalidated each second, and an opened launcher does a fresh check. The worst case is about 15 s for new code and 20 s for old. test:kill-browser measures this directly (55/55, 15.1 s and 20.1 s).
+- The QA script should start polling the launcher pages before the open-chat steps (or drop the fill). Not blocking; QA can fix it.
+
+Result: FINAL GO for build six at beaefd675c464a612bea46a6b34f28fc14aa64a2. Open HIGH 0, open MEDIUM 0.
+
+Named open items for Paul (decided or for decision):
+- N2: the global booking lock is shared by all tenants. Paul decided: fix in build seven.
+- S2: the 1 s voice targets are missed on the bench at 650 ms (first heard about 1.1 s). Accepted by Paul; the 500 ms Dev trial follows.
+- Checked Live voice answers: bench p95 2.37 s (QA) against Paul's acceptance of about 2.3 s, behind a holding line heard by about 1.04 s. Paul to confirm it on the Dev measurement.
+- QA F6: old embed code on phones; TDR should copy the code again.
+- TDR Live set-up: pace and the six next-step messages entered through the console on Live.
+- Tags (7 and 16): to be pushed from a machine that can push tags; only the release commit is tagged.
+
+Not verified here, with the check needed before go-live:
+- Real iPhone (Safari) and Android: holding clip start, barge-in, clip fallback, and the 500 ms against 650 ms silence trial (S4). Use the Wednesday Dev iPhone checklist.
+- Safari and WebKit native date fields with the new UK words, in the console and the widget: check on a real iPhone.
+- Real model latency and Live voice end to end with a real key: measure on Dev.
+- Switch-off timing on Dev with a stopwatch: two tabs, one with the chat open, each within 60 s (expected about 15 s).
+- Dev and Live deployment, and the help refresh after deploy.
