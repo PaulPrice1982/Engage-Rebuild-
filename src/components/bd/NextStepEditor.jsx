@@ -2,6 +2,7 @@ import {useMemo,useRef,useState} from 'react';
 import {Pause,Plus,Save,Send,X} from 'lucide-react';
 import {Button} from '@/components/ui/button';
 import {NEXT_STEP_LIMITS as L,NEXT_STEP_STATUS,addTriggerLines,clashTarget,clashText,defaultSpoken,splitLinks,validateNextStep} from '@/lib/nextStepMessages';
+import DateWords from '@/components/ui/date-words';
 
 // The message as a chat bubble, exactly as written, with web addresses as links (they open in a new tab).
 export function NextStepBubble({text,name='Preview'}){
@@ -120,8 +121,8 @@ export default function NextStepEditor({draft,setDraft,others,busy,clashes=[],on
      <legend>Dates</legend>
      <label className="ep-ns-toggle"><input type="checkbox" className="ep-check" checked={dated} onChange={e=>set(e.target.checked?{dated:true}:{dated:false,active_from:'',active_to:''})}/><span>Only show between</span></label>
      {dated&&<div className="ep-ns-dates">
-      <label>First date<input id="ns-from" type="date" className="ep-field" value={draft.active_from||''} aria-invalid={!!shown.dates} onChange={e=>set({active_from:e.target.value})}/></label>
-      <label>Last date<input id="ns-to" type="date" className="ep-field" value={draft.active_to||''} aria-invalid={!!shown.dates} onChange={e=>set({active_to:e.target.value})}/></label>
+      <label>First date<DateWords><input id="ns-from" type="date" className="ep-field" value={draft.active_from||''} aria-invalid={!!shown.dates} onChange={e=>set({active_from:e.target.value})}/></DateWords></label>
+      <label>Last date<DateWords><input id="ns-to" type="date" className="ep-field" value={draft.active_to||''} aria-invalid={!!shown.dates} onChange={e=>set({active_to:e.target.value})}/></DateWords></label>
      </div>}
      <small>Both dates are included, in your workspace time zone. Outside them the message is not sent. Leave a date empty for no limit on that side.</small>
      {shown.dates&&<small id="ns-err-dates" className="ep-ns-invalid">{shown.dates}</small>}

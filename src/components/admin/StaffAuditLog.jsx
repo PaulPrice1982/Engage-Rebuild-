@@ -2,6 +2,7 @@ import {useCallback,useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {formatDateTime} from '@/lib/format';
+import DateWords from '@/components/ui/date-words';
 // v0.7 staff console: the staff audit log. On Command Centre, Governance, Audit log it lists every customer; inside a
 // customer (workspaceId) it lists only that customer. Filters: customer, actor, action and dates. Verify chain checks
 // that no event has been changed or removed since it was written.
@@ -24,8 +25,8 @@ export default function StaffAuditLog({workspaceId=undefined,customers=[]}){
    {!workspaceId&&<label className="text-sm">Customer<select aria-label="Customer" className={input} value={filters.workspaceId} onChange={e=>set('workspaceId',e.target.value)}><option value="">All customers</option>{customers.map(ws=><option key={ws.id} value={ws.id}>{ws.business_name}</option>)}</select></label>}
    <label className="text-sm">Actor<input aria-label="Actor" className={input} value={filters.actor} onChange={e=>set('actor',e.target.value)} placeholder="name@detent.example"/></label>
    <label className="text-sm">Action<select aria-label="Action" className={input} value={filters.actionName} onChange={e=>set('actionName',e.target.value)}><option value="">All actions</option>{actions.map(item=><option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-   <label className="text-sm">From<input aria-label="From date" type="date" className={input} value={filters.from} onChange={e=>set('from',e.target.value)}/></label>
-   <label className="text-sm">To<input aria-label="To date" type="date" className={input} value={filters.to} onChange={e=>set('to',e.target.value)}/></label>
+   <label className="text-sm">From<DateWords><input aria-label="From date" type="date" className={input} value={filters.from} onChange={e=>set('from',e.target.value)}/></DateWords></label>
+   <label className="text-sm">To<DateWords><input aria-label="To date" type="date" className={input} value={filters.to} onChange={e=>set('to',e.target.value)}/></DateWords></label>
    <div className="flex gap-2"><Button>Apply</Button><Button type="button" variant="outline" onClick={()=>{const clear={workspaceId:workspaceId||'',actor:'',actionName:'',from:'',to:''};setFilters(clear);setApplied(clear);}}>Clear</Button></div>
   </form>
   {!workspaceId&&<section className="ep-card flex flex-wrap items-center gap-4" aria-label="Verify chain"><Button type="button" variant="outline" disabled={verifying} onClick={runVerify}>{verifying?'Checking…':'Verify chain'}</Button>

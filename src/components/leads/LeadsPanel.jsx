@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {useRegionalFormat} from '@/lib/RegionalContext';
 import LeadDetail from './LeadDetail';
+import DateWords from '@/components/ui/date-words';
 
 const STAGES = [['new', 'New'], ['qualifying', 'Qualifying'], ['qualified', 'Qualified'], ['follow_up', 'Follow up'], ['converted', 'Converted'], ['closed', 'Closed']];
 const CALLBACKS = [['none', 'No callback'], ['requested', 'Requested'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['cancelled', 'Cancelled'], ['completed', 'Completed'], ['no_show', 'No show']];
@@ -99,8 +100,8 @@ export default function LeadsPanel({ workspace, embedded = false }) {
         </div>
         <div className="space-y-2"><label className="text-xs text-muted-foreground" htmlFor="lead-owner-filter">Owner email</label><Input id="lead-owner-filter" type="email" value={ownerHost} onChange={event=>setOwnerHost(event.target.value)} placeholder="Any owner" maxLength={200}/></div>
         <div className="space-y-2"><label className="text-xs text-muted-foreground" htmlFor="lead-service-filter">Service</label><Input id="lead-service-filter" value={service} onChange={event=>setService(event.target.value)} placeholder="Any service" maxLength={80}/></div>
-        <div className="space-y-2"><label className="text-xs text-muted-foreground" htmlFor="lead-date-from">Created from</label><Input id="lead-date-from" type="date" value={dateFrom} onChange={event=>setDateFrom(event.target.value)}/></div>
-        <div className="space-y-2"><label className="text-xs text-muted-foreground" htmlFor="lead-date-to">Created to</label><Input id="lead-date-to" type="date" value={dateTo} onChange={event=>setDateTo(event.target.value)}/></div>
+        <div className="space-y-2"><label className="text-xs text-muted-foreground" htmlFor="lead-date-from">Created from</label><DateWords><Input id="lead-date-from" type="date" value={dateFrom} onChange={event=>setDateFrom(event.target.value)}/></DateWords></div>
+        <div className="space-y-2"><label className="text-xs text-muted-foreground" htmlFor="lead-date-to">Created to</label><DateWords><Input id="lead-date-to" type="date" value={dateTo} onChange={event=>setDateTo(event.target.value)}/></DateWords></div>
         <Button variant="ghost" onClick={()=>{setStage('all');setCallbackState('all');setSearch('');setOwnerHost('');setService('');setDateFrom('');setDateTo('');}}>Clear filters</Button>
         <Button variant="outline" onClick={load} disabled={loading}><Filter className="mr-1.5 h-4 w-4" />Refresh</Button>
       </div>

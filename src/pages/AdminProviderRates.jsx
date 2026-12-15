@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
+import DateWords from '@/components/ui/date-words';
 
 // v0.7 cost: Command Centre > Platform settings > Provider rates. The USD rates used to estimate provider cost.
 // Every change is recorded in the staff audit log on the server.
@@ -53,7 +54,7 @@ export default function AdminProviderRates(){
     <label className="block space-y-1 text-sm">Model<input className="block w-full rounded-md border bg-background px-3 py-2" value={draft.model} required disabled={saving} onChange={event=>edit('model',event.target.value)}/></label>
     <label className="block space-y-1 text-sm">Unit<select className="block w-full rounded-md border bg-background px-3 py-2" value={draft.unit} disabled={saving} onChange={event=>edit('unit',event.target.value)}>{Object.entries(units).map(([key,unit])=><option key={key} value={key}>{unit.label} ({unit.perLabel})</option>)}</select></label>
     <label className="block space-y-1 text-sm">Rate in US dollars<input className="block w-full rounded-md border bg-background px-3 py-2" inputMode="decimal" value={draft.rate_usd} placeholder="Leave blank if the rate is not known" disabled={saving} onChange={event=>edit('rate_usd',event.target.value)}/></label>
-    <label className="block space-y-1 text-sm">Applies from<input type="date" className="block w-full rounded-md border bg-background px-3 py-2" value={draft.valid_from} required disabled={saving} onChange={event=>edit('valid_from',event.target.value)}/></label>
+    <label className="block space-y-1 text-sm">Applies from<DateWords><input type="date" className="block w-full rounded-md border bg-background px-3 py-2" value={draft.valid_from} required disabled={saving} onChange={event=>edit('valid_from',event.target.value)}/></DateWords></label>
     <label className="block space-y-1 text-sm">Long-context tier: input tokens above<input className="block w-full rounded-md border bg-background px-3 py-2" inputMode="numeric" value={draft.min_input_tokens} disabled={saving} onChange={event=>edit('min_input_tokens',event.target.value)}/></label>
     <label className="block space-y-1 text-sm sm:col-span-2">Note<input className="block w-full rounded-md border bg-background px-3 py-2" maxLength={500} value={draft.note} disabled={saving} onChange={event=>edit('note',event.target.value)}/></label>
     <label className="block space-y-1 text-sm sm:col-span-2">Reason for the change (kept in the audit log)<input className="block w-full rounded-md border bg-background px-3 py-2" maxLength={1000} value={reason} disabled={saving} onChange={event=>setReason(event.target.value)}/></label>

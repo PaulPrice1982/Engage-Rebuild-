@@ -3,6 +3,7 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {StatementTable} from '@/components/billing/ChargesPage';
 import {CURRENCIES,money,ukDay,cycleLabel,errorText} from '@/lib/billingFormat';
+import DateWords from '@/components/ui/date-words';
 
 // v0.7 billing (spec v3.2 B1 plan editor): the staff "Plan and billing" page for one customer. Staff assign a plan from
 // the catalogue, override its prices, set a discount, cycle, currency and dates, and see the customer's statement. A
@@ -48,10 +49,10 @@ export default function PlanBillingPanel({workspace}){
     <label className="text-sm">Currency<select aria-label="Currency" className={field} value={form.currency} onChange={e=>set('currency',e.target.value)}>{CURRENCIES.map(code=><option key={code} value={code}>{code}</option>)}</select></label>
     {PRICE_FIELDS.map(([key,label])=><label key={key} className="text-sm">{label}<input aria-label={label} type="number" min="0" step={key.startsWith('included')?'1':'0.01'} className={field} disabled={fixedPrices} placeholder={tier?String(tier[key]??''):''} value={form.overrides[key]} onChange={e=>setOverride(key,e.target.value)}/></label>)}
     <label className="text-sm">Discount (%)<input aria-label="Discount" type="number" min="0" max="100" disabled={fixedPrices} className={field} value={form.discount_pct} onChange={e=>set('discount_pct',e.target.value)}/></label>
-    <label className="text-sm">Discount ends<input aria-label="Discount ends" type="date" disabled={fixedPrices} className={field} value={form.discount_end_date} onChange={e=>set('discount_end_date',e.target.value)}/></label>
-    <label className="text-sm">Start date<input aria-label="Start date" type="date" className={field} value={form.start_date} onChange={e=>set('start_date',e.target.value)}/></label>
-    <label className="text-sm">Renewal date<input aria-label="Renewal date" type="date" className={field} value={form.renewal_date} onChange={e=>set('renewal_date',e.target.value)}/></label>
-    {subscription&&<label className="text-sm">Change takes effect<input aria-label="Change takes effect" type="date" className={field} value={form.effective_date} onChange={e=>set('effective_date',e.target.value)}/></label>}
+    <label className="text-sm">Discount ends<DateWords><input aria-label="Discount ends" type="date" disabled={fixedPrices} className={field} value={form.discount_end_date} onChange={e=>set('discount_end_date',e.target.value)}/></DateWords></label>
+    <label className="text-sm">Start date<DateWords><input aria-label="Start date" type="date" className={field} value={form.start_date} onChange={e=>set('start_date',e.target.value)}/></DateWords></label>
+    <label className="text-sm">Renewal date<DateWords><input aria-label="Renewal date" type="date" className={field} value={form.renewal_date} onChange={e=>set('renewal_date',e.target.value)}/></DateWords></label>
+    {subscription&&<label className="text-sm">Change takes effect<DateWords><input aria-label="Change takes effect" type="date" className={field} value={form.effective_date} onChange={e=>set('effective_date',e.target.value)}/></DateWords></label>}
     {subscription&&data.closedBefore&&form.effective_date&&form.effective_date<data.closedBefore&&<label className="flex items-start gap-2 text-sm md:col-span-3"><input aria-label="Restate closed months" type="checkbox" disabled={fixedPrices} checked={form.restate} onChange={e=>set('restate',e.target.checked)}/><span>Restate closed months. Months before {ukDay(data.closedBefore)} are closed and their statements change. Platform owners only; the reason is recorded and the earlier terms are kept in history.</span></label>}
     <label className="text-sm">Status<select aria-label="Status" className={field} value={form.status} onChange={e=>set('status',e.target.value)}><option value="active">Active</option><option value="cancelled">Cancelled</option></select></label>
    </div>

@@ -3,6 +3,7 @@ import {randomId} from '@/lib/randomId';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '@/components/ui/dialog';
+import DateWords from '@/components/ui/date-words';
 
 // Move a booked appointment to another free time (server/shared/booking-move.ts). Opened from a booking on Calendar
 // and from the lead. Only the free times a visitor could book are offered, for the booking's own length. One request
@@ -74,7 +75,7 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
  return <Dialog open onOpenChange={open=>{if(!open&&!busy)onClose();}}><DialogContent className="max-h-[90vh] overflow-y-auto" onCloseAutoFocus={event=>{if(focusBack.current){event.preventDefault();focusBack.current();}}}><DialogHeader><DialogTitle>Move booking</DialogTitle><DialogDescription>{(booking.name?booking.name+'. ':'')+now+(data?.zone?' Choose a new free time; times are in '+data.zone+'.':'')}</DialogDescription></DialogHeader>
  <div className="space-y-4">
   {!switchedOff&&<>
-  <label className="block text-sm">Day<input type="date" className="w-full rounded-md border border-input bg-background p-2 text-sm" value={date||(data?.date||localDay(booking.start,zone))} disabled={busy} onChange={e=>{setError('');setDate(e.target.value);}}/></label>
+  <label className="block text-sm">Day<DateWords><input type="date" className="w-full rounded-md border border-input bg-background p-2 text-sm" value={date||(data?.date||localDay(booking.start,zone))} disabled={busy} onChange={e=>{setError('');setDate(e.target.value);}}/></DateWords></label>
   {loading?<p role="status" className="text-sm text-muted-foreground">Checking free times…</p>:times.length?<fieldset className="space-y-2"><legend id="move-free-times" className="text-sm font-medium">Free times</legend><div role="radiogroup" aria-labelledby="move-free-times" className="flex flex-wrap gap-2">{times.map((time,index)=><button key={time.start} ref={el=>{timeRefs.current[index]=el;}} type="button" role="radio" aria-checked={choice===time.start} tabIndex={time.start===tabStop?0:-1} disabled={busy} className={'rounded-md border px-3 py-1.5 text-sm '+(choice===time.start?'border-primary bg-primary text-primary-foreground':'border-input')} onClick={()=>{setError('');setChoice(time.start);}} onKeyDown={event=>onTimeKey(event,index)}>{time.label.replace(/^.* at /,'')}</button>)}</div></fieldset>:!error&&<p role="status" className="text-sm text-muted-foreground">{data?.reason||'No free times on this day. Choose another day.'}</p>}
   <p className="text-xs text-muted-foreground">The visitor is emailed the new time straight away. Agree it with them first if you can. A booking in a connected Outlook or Google diary is moved there too.</p>
   </>}

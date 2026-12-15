@@ -11,6 +11,7 @@ import HandoverPanel from '@/components/handover/HandoverPanel';
 import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
 import AddLeadDialog from './AddLeadDialog';
 import {useRangeSelection} from '@/hooks/useRangeSelection';
+import DateWords from '@/components/ui/date-words';
 // v0.7 handover: the email state of each lead's handover, and a link from a handover email (?lead=<source>:<id>).
 const HANDOVER_STATES={queued:'Being prepared',sending:'Sending',sent:'Emailed',retrying:'Email failed, retrying',failed:'Email failed',no_recipient:'Not emailed, no address',covered:'Covered by a later request',notice_sent:'Not emailed, no confirmed address'};
 const linkedLead=()=>{try{const m=/^(callback|enquiry|handover):([A-Za-z0-9_-]{1,80})$/.exec(new URLSearchParams(window.location?.search||'').get('lead')||'');return m?{source:m[1],requestId:m[2]}:null;}catch{return null;}};
@@ -51,7 +52,7 @@ function LeadList({workspace,staff,onWorkspaceChange}){
    <label><span className="sr-only">Lead status</span><select aria-label="Lead status" className="ep-field" value={filters.status} onChange={e=>set('status',e.target.value)}><option value="all">All statuses</option>{(data?.statuses||[]).map(status=><option key={status}>{status}</option>)}</select></label>
   </div>
   <div className="ep-lead-more">
-   {[['dateFrom','Created from'],['dateTo','Created to']].map(([key,label])=><label key={key}>{label}<input className="ep-field" type="date" value={filters[key]} onChange={e=>set(key,e.target.value)}/></label>)}
+   {[['dateFrom','Created from'],['dateTo','Created to']].map(([key,label])=><label key={key}>{label}<DateWords><input className="ep-field" type="date" value={filters[key]} onChange={e=>set(key,e.target.value)}/></DateWords></label>)}
    <button type="button" className="ep-btn" onClick={()=>setFilters(EMPTY)}>Clear filters</button>
    <button type="button" className="ep-btn" disabled={loading} onClick={load}><RefreshCw aria-hidden="true"/>Refresh</button>
    {data&&<p className="ep-lead-counts" aria-label="Lead counts">{[['shown','shown',data.counts.shown],['appointment','appointments',data.counts.appointments||0],['callback','callbacks',data.counts.callbacks],['enquiry','enquiries',data.counts.enquiries],['to follow up','to follow up',data.counts.followUp]].map(([one,many,value])=><span key={many}><b>{value}</b> {value===1?one:many}</span>)}</p>}

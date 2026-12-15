@@ -24,6 +24,7 @@ import {join,resolve} from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {buildSnippet} from '../src/components/embed/buildSnippet.js';
+import {dateWords} from '../src/lib/dateWords.js';
 
 const root=resolve(fileURLToPath(new URL('..',import.meta.url)));
 const apiPort=Number(process.env.E2E_API_PORT||3127),webPort=Number(process.env.E2E_WEB_PORT||5227),hostPort=Number(process.env.E2E_HOST_PORT||5327);
@@ -793,6 +794,9 @@ const PHASES=[
   await page.getByRole('button',{name:'Move booking'}).click();
   const dialog=moveDialog(page);await dialog.waitFor({timeout:10000});
   await chooseDay(dialog,c.seeded.open[5]);
+  // 15/12/2026 QA, item 4: the chosen day is written out in UK form under the field, whatever the browser's language.
+  const dayWords=(await dialog.locator('[data-date-words]').innerText()).trim();
+  check(dayWords===dateWords(c.seeded.open[5])&&/^[A-Z][a-z]+day \d{1,2} [A-Z][a-z]+ \d{4}$/.test(dayWords)&&(await dialog.locator('input[type=date]').getAttribute('aria-describedby')||'').length>0,'Move booking writes the chosen day out in UK form beside the Day field',dayWords);
   await timeButtons(dialog).first().click();
   // Auditor N1: a third tab shows the lead (with Move booking) before the switch goes off, and is not reloaded.
   const stale=await context.newPage();stale.setDefaultTimeout(30000);stale.setDefaultNavigationTimeout(120000);const staleWatch=watchConsole(stale,'move-switch-stale');

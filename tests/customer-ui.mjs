@@ -1,6 +1,7 @@
 import {formatDate,formatDateTime,formatZonedDateTime,formatBookingTime} from '../src/lib/format.js';
 import {emailDisplay,emailCaption} from '../src/lib/contactDisplay.js';
 import {workflowAvailable} from '../src/lib/backendCapabilities.js';
+import {dateWords,dateTimeWords} from '../src/lib/dateWords.js';
 import {ALL_HOLDING_LINES,nextHoldingLine} from '../server/shared/holding-lines.mjs';
 // Instant replies (merged in build two): Conversations labels each reply with the shared messageSourceLabel; the real one is used.
 import {messageSourceLabel} from '../server/shared/message-source.mjs';
@@ -39,7 +40,8 @@ function mount(file,name,globals){
  };
  const source=withBranding(withRangeSelection(withRandomId(fs.readFileSync(file,'utf8')))).replace(/^import .*;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
  // Fragment: the booking form (v0.7 fix-booking) groups times under day headings; the harness renders it as a plain node.
- const context=vm.createContext({...hooks,Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime,formatBookingTime:(value,zone)=>formatBookingTime(value,zone,{})}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+// 15/12/2026 QA: native date fields are wrapped in DateWords; stubbed like every other child unless a test passes its own.
+ const context=vm.createContext({...hooks,DateWords:'DateWords',Fragment:'Fragment',formatZonedDateTime,useRegionalFormat:()=>({formatDate,formatDateTime,formatZonedDateTime,formatBookingTime:(value,zone)=>formatBookingTime(value,zone,{})}),...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }
@@ -707,6 +709,27 @@ check(console.includes('<LeadsInbox workspace={ws} staff={adminMode||staff} onWo
  let wt=offWindow.render(wp);await flush();wt=offWindow.render(wp);await flush();wt=offWindow.render(wp);
  const all=uiMount.nodes(wt);
  check(all.some(n=>n.props?.role==='alert'&&uiMount.words(n)===OFF)&&!all.some(n=>n.type==='input')&&!all.some(n=>n.type==='Button'&&/^Move/.test(uiMount.words(n)))&&!uiMount.words(wt).includes('Checking')&&all.some(n=>n.type==='Button'&&uiMount.words(n)==='Keep current time')&&told===1,'N1: the move window opens straight onto the switched-off reason, with nothing to choose, and tells the page once');}
+// 15/12/2026 QA, item 4: a native date field shows US order (12/17/2026) when the browser is set to English (United
+// States). Every date and datetime field in the consoles shows its value in words in UK form beside it.
+{check(dateWords('2026-12-17')==='Thursday 17 December 2026'&&dateWords('2026-12-17',{short:true})==='Thu 17 Dec 2026'&&dateWords('2027-01-01')==='Friday 1 January 2027','a date is worded in UK form: weekday, day, month, year');
+ check(dateTimeWords('2026-12-17T14:30','Europe/London')==='Thu 17 Dec 2026, 14:30 UK time'&&dateTimeWords('2026-12-17T09:05','America/New_York')==='Thu 17 Dec 2026, 09:05 America/New York time'&&dateTimeWords('2026-12-17T14:30')==='Thu 17 Dec 2026, 14:30','a date and time is worded with the 24-hour time and the zone the form states');
+ check(dateTimeWords('2026-03-29T01:30','Europe/London')==='Sun 29 Mar 2026, 01:30 UK time'&&dateWords('2026-10-25')==='Sunday 25 October 2026','the wall-clock value is worded as it stands, never converted, including on the days the clocks change');
+ check(dateWords('')===''&&dateWords('2026-02-30')===''&&dateWords('17/12/2026')===''&&dateTimeWords('2026-12-17')===''&&dateTimeWords('2026-12-17T25:00')==='','an empty, impossible or incomplete value shows no words');
+ const wordsView=uiMount.mount('src/components/ui/date-words.jsx','DateWords',{dateWords,dateTimeWords,useId:()=>':d1:',cloneElement:(element,props)=>({...element,props:{...element.props,...props}})});
+ const field=(props)=>({type:'input',props,children:[]});
+ const shown=tree=>uiMount.nodes(tree).find(n=>n.props?.['data-date-words']!==undefined);
+ let dw=wordsView.render({children:field({type:'date',value:'2026-12-17','aria-label':'From date'})});
+ const wrapped=uiMount.nodes(dw).find(n=>n.type==='input');
+ check(uiMount.words(shown(dw))==='Thursday 17 December 2026'&&wrapped.props['aria-describedby']===':d1:'&&shown(dw).props.id===':d1:'&&wrapped.props['aria-label']==='From date','the field keeps its name and is described by its date in words');
+ dw=wordsView.render({zone:'Europe/London',children:field({type:'datetime-local',value:'2026-12-17T14:30','aria-describedby':'hint'})});
+ check(uiMount.words(shown(dw))==='Thu 17 Dec 2026, 14:30 UK time'&&uiMount.nodes(dw).find(n=>n.type==='input').props['aria-describedby']==='hint :d1:','a date and time field shows the time in the business\'s zone and keeps its own description');
+ dw=wordsView.render({inline:true,children:field({type:'date',value:''})});
+ check(uiMount.words(shown(dw))===''&&/inline-flex/.test(dw.props.className),'an empty field shows no words, and an inline field stays in its line');
+ // Every native date and datetime field in the customer and staff consoles is wrapped (the visitor chat is not a console).
+ const consoleFiles=[];const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const file=dir+'/'+entry.name;if(entry.isDirectory()){if(file!=='src/components/widget')walk(file);}else if(file.endsWith('.jsx'))consoleFiles.push(file);}};walk('src');
+ const bare=consoleFiles.flatMap(file=>{const source=fs.readFileSync(file,'utf8');return [...source.matchAll(/<(?:input|Input)\b[^>]*?type="(?:date|datetime-local)"/g)].filter(m=>!source.slice(0,m.index).endsWith('>')||!/<DateWords[^>]*>$/.test(source.slice(Math.max(0,m.index-60),m.index))).map(()=>file);});
+ check(bare.length===0&&consoleFiles.filter(file=>/type="(?:date|datetime-local)"/.test(fs.readFileSync(file,'utf8'))).length>=14,'every native date and datetime field in the consoles shows its value in words',bare.join(', '));
+ check(fs.readFileSync('src/components/calendar/CalendarPanel.jsx','utf8').includes('<DateWords zone={form.timezone}><input required type="datetime-local"'),'Add booking words its date and time in the zone the booking is made in');}
 const mic=mount('src/components/agent/VoiceNoteButton.jsx','VoiceNoteButton',{...components,Mic:'Mic',Square:'Square',X:'X',document:{addEventListener(){},removeEventListener(){}},createVoiceCapture(){}});tree=mic.render({workspaceId:workspace.id,onText(){}});check(nodes(tree).some(n=>n.type==='Mic')&&nodes(tree).some(n=>n.props['aria-label']==='Record voice note')&&!words(tree).includes('Voice note'),'dictation uses an accessible microphone icon');
 
 const release=mount('src/components/ReleaseVersion.jsx','ReleaseVersion',{fetch:async()=>({ok:true,json:async()=>({version:'2026.11.18v0.3'})})});tree=release.render();await flush();tree=release.render();check(words(tree).includes('2026.11.18v0.3'),'the sidebar shows the published release version');

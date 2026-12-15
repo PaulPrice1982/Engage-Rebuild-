@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import DateWords from '@/components/ui/date-words';
 
 const KIND_LABEL = { unavailable: 'Blocked', extra: 'Extra time open' };
 
@@ -28,7 +29,7 @@ export default function CalendarExceptions({ exceptions = [], busy, onAdd, onDel
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-2"><Label htmlFor="ex-date">Date</Label>
-          <Input id="ex-date" type="date" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></div>
+          <DateWords><Input id="ex-date" type="date" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></DateWords></div>
         <div className="space-y-2"><Label htmlFor="ex-kind">Kind</Label>
           <Select value={form.kind} onValueChange={(kind) => setForm({ ...form, kind })}>
             <SelectTrigger id="ex-kind"><SelectValue /></SelectTrigger>

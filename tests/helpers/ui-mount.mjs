@@ -29,7 +29,9 @@ export function mount(file,name,globals){
   useEffect(fn,deps){const i=cursor++;if(changed(slots[i]?.deps,deps)){slots[i]?.cleanup?.();const slot=slots[i]={deps};effects.push(()=>{slot.cleanup=fn();});}},
  };
  const source=withBranding(withRangeSelection(withRandomId(fs.readFileSync(file,'utf8')))).replace(/^import [\s\S]*?;\r?\n/gm,'').replace('export default ','').replace(/\bexport (?=const|function)/g,'');
- const context=vm.createContext({...hooks,window:{addEventListener(){},removeEventListener(){}},setInterval:()=>0,clearInterval(){},...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
+// 15/12/2026 QA: native date fields are wrapped in DateWords (src/components/ui/date-words.jsx), which the stripped
+// import leaves undefined; it is stubbed like every other child component unless a test passes its own.
+ const context=vm.createContext({...hooks,window:{addEventListener(){},removeEventListener(){}},setInterval:()=>0,clearInterval(){},DateWords:'DateWords',...globals,React:{createElement:(type,props,...children)=>({type,props:props||{},children})}});
  vm.runInContext(ts.transpileModule(source,{compilerOptions:{jsx:ts.JsxEmit.React,target:ts.ScriptTarget.ES2022}}).outputText+'\nthis.Component='+name,context);
  return {render(props){cursor=0;effects=[];const result=context.Component(props);effects.forEach(fn=>fn());return result;}};
 }

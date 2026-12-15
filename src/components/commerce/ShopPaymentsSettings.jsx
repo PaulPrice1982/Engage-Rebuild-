@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
+import DateWords from '@/components/ui/date-words';
 
 // Commerce v0.7: Settings > Shop and payments. Connect the store (Shopify or the built-in test store) and the
 // retailer's own Stripe account, choose how visitors pay, set how long items are held and how long a payment page
@@ -55,8 +56,8 @@ function DeliveryEstimates({data,busy,onSave}){
   <div className="mt-3" aria-label="Close-downs">
    <p className="text-sm">Close-downs: dates with no dispatch, such as a holiday shutdown. Use the same date twice for a single day.</p>
    {d.closures.map((c,i)=><div key={i} className="mt-1 flex items-center gap-2 text-sm">
-    <input aria-label="Close-down from" className={field} type="date" value={c.from} onChange={e=>setClosure(i,'from',e.target.value)}/>to
-    <input aria-label="Close-down to" className={field} type="date" value={c.to} onChange={e=>setClosure(i,'to',e.target.value)}/>
+    <DateWords><input aria-label="Close-down from" className={field} type="date" value={c.from} onChange={e=>setClosure(i,'from',e.target.value)}/></DateWords>to
+    <DateWords><input aria-label="Close-down to" className={field} type="date" value={c.to} onChange={e=>setClosure(i,'to',e.target.value)}/></DateWords>
     <Button type="button" variant="outline" size="sm" onClick={()=>setD(v=>({...v,closures:v.closures.filter((_,j)=>j!==i)}))}>Remove</Button></div>)}
    <Button type="button" variant="outline" className="mt-1" onClick={()=>setD(v=>({...v,closures:[...v.closures,{from:'',to:''}]}))}>Add close-down</Button>
   </div>

@@ -1,6 +1,7 @@
 import {useState} from 'react';
 import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
+import DateWords from '@/components/ui/date-words';
 
 // Responsiveness dashboard: how quickly the assistant responds, by channel and stage, with the ChatGPT reference.
 // Figures come from real (non-test) conversations in the selected period. Medians need 5 replies and the 95th
@@ -26,7 +27,7 @@ export function ReferenceForm({reference,onSaved}){
  return <details className="mt-4 rounded-lg border p-4"><summary className="cursor-pointer text-sm font-medium">Detent only: ChatGPT reference times</summary>
   <p className="mt-2 text-xs text-muted-foreground">ChatGPT cannot be timed from inside Engage. Enter the median times, in milliseconds, from your own measured tests: the same questions, device and network, timed with a stopwatch, or from scripts/measure-openai-baseline.mjs. Every customer's dashboard compares against these values and shows the date and method.</p>
   <div className="mt-3 grid gap-3 sm:grid-cols-2">{field('text_first_words_ms','Typed: first words on screen (ms)')}{field('text_full_reply_ms','Typed: full reply on screen (ms)')}{field('voice_first_audio_ms','Voice: first words spoken (ms)')}{field('voice_interrupt_ms','Voice: stops when interrupted (ms)')}
-   <label className="grid gap-1 text-sm">Measured on<input type="date" aria-label="Measured on" className="rounded-md border bg-background px-3 py-2" value={values.measured_on} onChange={e=>setValues({...values,measured_on:e.target.value})}/></label>
+   <label className="grid gap-1 text-sm">Measured on<DateWords><input type="date" aria-label="Measured on" className="rounded-md border bg-background px-3 py-2" value={values.measured_on} onChange={e=>setValues({...values,measured_on:e.target.value})}/></DateWords></label>
    <label className="grid gap-1 text-sm">Method<select aria-label="Method" className="rounded-md border bg-background px-3 py-2" value={values.method} onChange={e=>setValues({...values,method:e.target.value})}>{Object.entries(METHOD_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
   </div>
   <label className="mt-3 grid gap-1 text-sm">Notes<input aria-label="Notes" maxLength={300} className="rounded-md border bg-background px-3 py-2" value={values.notes} onChange={e=>setValues({...values,notes:e.target.value})} placeholder="For example: 20 questions, iPhone 15, home broadband, ChatGPT app voice mode"/></label>

@@ -3,6 +3,7 @@ import {base44} from '@/api/base44Client';
 import {Button} from '@/components/ui/button';
 import {RATING_CLASSES,healthLabel,day,when} from '@/lib/customerCare';
 import BookingHealthBanner from '@/components/calendar/BookingHealthBanner';
+import DateWords from '@/components/ui/date-words';
 // v0.7 staff2: the Customer care section of a customer (Detent staff only). Health score with its reasons and the
 // "At risk" suggestion (item 14), the onboarding checklist (item 21), this customer's operations figures (item 22)
 // and the emails the platform sent them (item 20). Everything shown was worked out in the background.
@@ -42,7 +43,7 @@ export function OnboardingTab({workspace}){
    <p className="font-semibold">{c.progress.done} of {c.progress.total} done ({c.progress.percent}%)</p>
    <p className={c.target_overdue?'font-semibold text-red-800':'text-muted-foreground'}>{c.went_live_at?'Live on '+day(c.went_live_at)+', '+c.days_to_go_live+' days after onboarding started':c.days_in_onboarding+' days in onboarding'+(c.target_overdue?', target go-live date passed':'')}</p>
    <label>Onboarding owner<select aria-label="Onboarding owner" className="ml-2 rounded border bg-background px-2 py-1" value={c.owner} disabled={busy} onChange={e=>save({changes:{owner:e.target.value}})}>{owners()}</select></label>
-   <label>Target go-live<input type="date" aria-label="Target go-live date" className="ml-2 rounded border bg-background px-2 py-1" value={c.target_go_live} disabled={busy} onChange={e=>save({changes:{target_go_live:e.target.value}})}/></label>
+   <label>Target go-live<DateWords inline><input type="date" aria-label="Target go-live date" className="ml-2 rounded border bg-background px-2 py-1" value={c.target_go_live} disabled={busy} onChange={e=>save({changes:{target_go_live:e.target.value}})}/></DateWords></label>
   </div>
   <table className="w-full text-sm"><thead><tr className="border-b text-left text-xs text-muted-foreground"><th className="py-1 pr-2 font-medium">Step</th><th className="py-1 pr-2 font-medium">Status</th><th className="py-1 pr-2 font-medium">Owner</th><th className="py-1 font-medium">Due</th></tr></thead>
    <tbody>{c.items.map(item=><tr key={item.key} className={'border-b align-top last:border-0 '+(item.overdue?'bg-red-50':'')} data-step={item.key} data-overdue={item.overdue?'true':'false'}>
@@ -50,7 +51,7 @@ export function OnboardingTab({workspace}){
     <td className="py-2 pr-2">{item.auto?'Done':<><select aria-label={'Status of '+item.label} className="rounded border bg-background px-2 py-1" value={item.status} disabled={busy} onChange={e=>{const status=e.target.value;if(status==='blocked'){setReasons(r=>({...r,[item.key]:r[item.key]||''}));return;}save({itemKey:item.key,changes:{status}});}}><option value="todo">To do</option><option value="done">Done</option><option value="blocked">Blocked</option></select>
      {item.key in reasons&&<span className="mt-1 flex gap-1"><input aria-label={'Why '+item.label+' is blocked'} className="w-40 rounded border bg-background px-2 py-1 text-xs" value={reasons[item.key]} onChange={e=>setReasons(r=>({...r,[item.key]:e.target.value}))} placeholder="Why is it blocked?"/><Button size="sm" variant="outline" disabled={busy||reasons[item.key].trim().length<3} onClick={async()=>{if(await save({itemKey:item.key,changes:{status:'blocked',blocked_reason:reasons[item.key]}}))setReasons(r=>{const next={...r};delete next[item.key];return next;});}}>Save</Button></span>}</>}</td>
     <td className="py-2 pr-2"><select aria-label={'Owner of '+item.label} className="rounded border bg-background px-2 py-1" value={item.owner} disabled={busy} onChange={e=>save({itemKey:item.key,changes:{owner:e.target.value}})}>{owners()}</select></td>
-    <td className="py-2"><input type="date" aria-label={'Due date of '+item.label} className="rounded border bg-background px-2 py-1" value={item.due_date} disabled={busy} onChange={e=>save({itemKey:item.key,changes:{due_date:e.target.value}})}/></td>
+    <td className="py-2"><DateWords><input type="date" aria-label={'Due date of '+item.label} className="rounded border bg-background px-2 py-1" value={item.due_date} disabled={busy} onChange={e=>save({itemKey:item.key,changes:{due_date:e.target.value}})}/></DateWords></td>
    </tr>)}</tbody></table>
   <div className="flex flex-wrap items-center gap-2"><input aria-label="New step" className="rounded border bg-background px-3 py-2 text-sm" value={label} onChange={e=>setLabel(e.target.value)} placeholder="Add a step"/><Button size="sm" variant="outline" disabled={busy||label.trim().length<3} onClick={async()=>{if(await save({label},'addOnboardingItem'))setLabel('');}}>Add step</Button></div>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
