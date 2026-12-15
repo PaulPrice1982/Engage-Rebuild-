@@ -92,10 +92,20 @@ try{
   await closeDialog(c.p);await closeDialog(c.p);
   check(await sideways(c.p)<=1,`customer ${w}: Calendar has no sideways scrolling`);
   await shot(c.p,'customer-on-'+w);
+  // N1: a second tab with the booking already open, before the switch goes off.
+  const tabB=await c.ctx.newPage();await tabB.goto(origin+'/portal?section=calendar',{waitUntil:'domcontentloaded'});const bOpen=await openBooking(tabB);
+  const bHad=bOpen?await moveButtons(tabB).count():0;
   await sw.click();
   const saved=await c.p.locator('#calendar-moving-bookings [role="status"]').innerText({timeout:10000}).catch(()=>'');
   check(saved.trim()==='Saved.',`customer ${w}: switching off confirms with just "Saved."`,saved);
   check(!(await isOn(sw)),`customer ${w}: the switch shows off`);
+  if(bHad){await moveButtons(tabB).first().click().catch(()=>{});await wait(2500);
+   const reason=await tabB.locator('[role="alert"],[role="dialog"]').allInnerTexts().then(t=>t.join(' | ')).catch(()=>'');
+   check(reason.includes(MOVE_OFF.split('.')[0]),`customer ${w}: a stale tab pressing Move booking is shown the reason`,reason.slice(0,300));
+   check(await moveButtons(tabB).count()===0||!(await moveButtons(tabB).first().isVisible().catch(()=>false)),`customer ${w}: the stale tab's Move booking button is gone after the refusal`);
+   await tabB.screenshot({path:shots?join(shots,'move-stale-tab-'+w+'.png'):'/dev/null'}).catch(()=>{});}
+  else note(`customer ${w}: stale-tab check skipped (booking not opened in tab B)`);
+  await tabB.close();
   await openBooking(c.p);
   check(await moveButtons(c.p).count()===0,`customer ${w}: no Move booking on the booking while off`,String(await moveButtons(c.p).count()));
   const dlg=await c.p.getByRole('dialog').first().innerText().catch(()=>'');note(`customer ${w}: booking window while off says: `+((dlg.match(/[^\n]*(switched off|Moving bookings)[^\n]*/i)||['(no mention)'])[0]));
