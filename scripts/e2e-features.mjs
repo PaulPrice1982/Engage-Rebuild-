@@ -656,6 +656,10 @@ const PHASES=[
   await until(async()=>!(await dialog.getByText('Checking free times…').count()),15000,'the times to reload').catch(()=>{});
   const now=(await timeButtons(dialog).allInnerTexts()).map(t=>t.trim());
   check(!now.includes(label),'the times reload without the taken time',now.join(', '));
+  // Build six F7-R: the test used to read the alert only before the reload, so it passed or failed on timing while the
+  // window cleared the reason as soon as the times came back. The reason must still be on screen after the reload.
+  const after=await dialog.locator('[role=alert]').innerText().catch(()=>'');
+  check(/That time has just been taken\. Choose another time\./.test(after),'the reason is still shown after the times reload',after||'no message');
   check(!(await dialog.locator('[role=radio][aria-checked=true]').count())&&await moveConfirm(dialog).isDisabled(),'no time is left chosen after the reload');
   await shot(page,'move-taken');
   const row=(await calendarItems(page,c.ws)).find(r=>r.id===rhea.id);

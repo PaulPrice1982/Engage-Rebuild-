@@ -36,12 +36,14 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
  // the page body because the window was not opened by a dialog trigger).
  const focusBack=useRef(returnFocus);focusBack.current=returnFocus;
  useEffect(()=>()=>{setTimeout(()=>focusBack.current?.(),30);},[]);
- const load=useCallback(async(day)=>{
+ // keepError: after a refused move (409) the reason stays on screen through the reload, so the person sees why the
+ // move failed; it clears when they choose another day or time.
+ const load=useCallback(async(day,{keepError=false}={})=>{
   const mine=++generation.current;setLoading(true);setChoice('');
   try{
    const {data:result}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'moveTimes',bookingId:booking.id,date:day});
    if(mine!==generation.current||(day&&(result?.date!==day||currentDay.current!==day)))return;
-   applied.current=mine;setError('');setData(result);loadedDay.current=String(result?.date||day||'');if(!day&&result?.date)setDate(result.date);
+   applied.current=mine;if(!keepError)setError('');setData(result);loadedDay.current=String(result?.date||day||'');if(!day&&result?.date)setDate(result.date);
   }catch(e){if(mine!==generation.current)return;setData(null);setError(e?.response?.data?.error||e?.message||'Free times could not be loaded. Please try again.');}
   finally{if(mine===generation.current)setLoading(false);}
  },[workspace.id,booking.id]);
@@ -49,7 +51,7 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
  const submit=async()=>{
   if(!choice||sending.current)return;sending.current=true;setBusy(true);setError('');
   try{const {data:result}=await base44.functions.invoke('manageInternalCalendar',{workspaceId:workspace.id,action:'move',bookingId:booking.id,start:choice,date:data?.date||date,idempotencyKey:key.current});await onMoved(result.booking,result.message||'Booking moved.');}
-  catch(e){setError(e?.response?.data?.error||e?.message||'The booking could not be moved. Please try again.');key.current=randomId();sending.current=false;setBusy(false);if((e?.status||e?.response?.status)===409)await load(date);}
+  catch(e){setError(e?.response?.data?.error||e?.message||'The booking could not be moved. Please try again.');key.current=randomId();sending.current=false;setBusy(false);if((e?.status||e?.response?.status)===409)await load(date,{keepError:true});}
  };
  const times=data?.times||[],zone=data?.timezone||booking.timezone||'Europe/London';
  const chosen=times.find(time=>time.start===choice);
@@ -57,14 +59,14 @@ export default function MoveBookingDialog({workspace,booking,onClose,onMoved,ret
  const onTimeKey=(event,index)=>{
   const keys={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1};
   let next=event.key in keys?(index+keys[event.key]+times.length)%times.length:event.key==='Home'?0:event.key==='End'?times.length-1:-1;
-  if(next<0)return;event.preventDefault();setChoice(times[next].start);timeRefs.current[next]?.focus();
+  if(next<0)return;event.preventDefault();setError('');setChoice(times[next].start);timeRefs.current[next]?.focus();
  };
  const tabStop=times.some(time=>time.start===choice)?choice:times[0]?.start;
  const now=data?.current?.label?'Now booked for '+data.current.label+(data.zone?' '+data.zone:'')+'.':'Checking the current time…';
  return <Dialog open onOpenChange={open=>{if(!open&&!busy)onClose();}}><DialogContent className="max-h-[90vh] overflow-y-auto" onCloseAutoFocus={event=>{if(focusBack.current){event.preventDefault();focusBack.current();}}}><DialogHeader><DialogTitle>Move booking</DialogTitle><DialogDescription>{(booking.name?booking.name+'. ':'')+now+(data?.zone?' Choose a new free time; times are in '+data.zone+'.':'')}</DialogDescription></DialogHeader>
  <div className="space-y-4">
   <label className="block text-sm">Day<input type="date" className="w-full rounded-md border border-input bg-background p-2 text-sm" value={date||(data?.date||localDay(booking.start,zone))} disabled={busy} onChange={e=>{setError('');setDate(e.target.value);}}/></label>
-  {loading?<p role="status" className="text-sm text-muted-foreground">Checking free times…</p>:times.length?<fieldset className="space-y-2"><legend id="move-free-times" className="text-sm font-medium">Free times</legend><div role="radiogroup" aria-labelledby="move-free-times" className="flex flex-wrap gap-2">{times.map((time,index)=><button key={time.start} ref={el=>{timeRefs.current[index]=el;}} type="button" role="radio" aria-checked={choice===time.start} tabIndex={time.start===tabStop?0:-1} disabled={busy} className={'rounded-md border px-3 py-1.5 text-sm '+(choice===time.start?'border-primary bg-primary text-primary-foreground':'border-input')} onClick={()=>setChoice(time.start)} onKeyDown={event=>onTimeKey(event,index)}>{time.label.replace(/^.* at /,'')}</button>)}</div></fieldset>:!error&&<p role="status" className="text-sm text-muted-foreground">{data?.reason||'No free times on this day. Choose another day.'}</p>}
+  {loading?<p role="status" className="text-sm text-muted-foreground">Checking free times…</p>:times.length?<fieldset className="space-y-2"><legend id="move-free-times" className="text-sm font-medium">Free times</legend><div role="radiogroup" aria-labelledby="move-free-times" className="flex flex-wrap gap-2">{times.map((time,index)=><button key={time.start} ref={el=>{timeRefs.current[index]=el;}} type="button" role="radio" aria-checked={choice===time.start} tabIndex={time.start===tabStop?0:-1} disabled={busy} className={'rounded-md border px-3 py-1.5 text-sm '+(choice===time.start?'border-primary bg-primary text-primary-foreground':'border-input')} onClick={()=>{setError('');setChoice(time.start);}} onKeyDown={event=>onTimeKey(event,index)}>{time.label.replace(/^.* at /,'')}</button>)}</div></fieldset>:!error&&<p role="status" className="text-sm text-muted-foreground">{data?.reason||'No free times on this day. Choose another day.'}</p>}
   <p className="text-xs text-muted-foreground">The visitor is emailed the new time straight away. Agree it with them first if you can. A booking in a connected Outlook or Google diary is moved there too.</p>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   <div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={busy} onClick={onClose}>Keep current time</Button><Button type="button" disabled={busy||!choice} onClick={submit}>{busy?'Moving…':chosen?'Move to '+shortChoice(chosen,zone):'Move booking'}</Button></div>
